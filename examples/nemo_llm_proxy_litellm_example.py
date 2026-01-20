@@ -16,7 +16,7 @@ from pathlib import Path
 import httpx
 
 # Add src to path for development (not needed when installed via pip)
-sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
+sys.path.insert(0, str(Path(__file__).parent.parent / "production" / "src"))
 
 from nemo_llm_proxy import (
     NemoLLMProxy,
@@ -28,6 +28,7 @@ from nemo_llm_proxy import (
 # Path to the default config file
 DEFAULT_CONFIG_PATH = (
     Path(__file__).parent.parent 
+    / "production"
     / "config" 
     / "nemo_llm_proxy_litellm_strategy_config.default.yaml"
 )

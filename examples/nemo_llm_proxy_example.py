@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 # Add src to path for development (not needed when installed via pip)
-sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
+sys.path.insert(0, str(Path(__file__).parent.parent / "production" / "src"))
 
 from nemo_llm_proxy import (
     NemoLLMProxy,
@@ -28,7 +28,7 @@ def example_from_yaml():
     print("=" * 60)
     
     # Load config from YAML
-    config_path = Path(__file__).parent.parent / "config" / "nemo_llm_proxy_config.example.yaml"
+    config_path = Path(__file__).parent.parent / "production" / "config" / "nemo_llm_proxy_config.example.yaml"
     config = NemoLLMProxyConfig.from_yaml(config_path)
     
     print(f"Loaded strategies: {[s.value for s in config.strategies]}")
