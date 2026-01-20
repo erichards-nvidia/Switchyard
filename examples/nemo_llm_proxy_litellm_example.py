@@ -5,15 +5,19 @@ NemoLLMProxy LiteLLM Strategy Example Script
 This script demonstrates how to use the NemoLLMProxy library
 with the LiteLLM strategy for unified access to 100+ LLM providers.
 
-Configuration is loaded from config/nemo_llm_proxy_litellm_strategy_config.default.yaml
+The LiteLLM strategy requires no configuration - just set your API keys
+as environment variables and specify the model per-request.
+
+Environment variables:
+    OPENAI_API_KEY: For OpenAI models
+    ANTHROPIC_API_KEY: For Anthropic models
+    (See LiteLLM docs for other providers)
 """
 
 import asyncio
 import os
 import sys
 from pathlib import Path
-
-import httpx
 
 # Add src to path for development (not needed when installed via pip)
 sys.path.insert(0, str(Path(__file__).parent.parent / "production" / "src"))
@@ -22,186 +26,58 @@ from nemo_llm_proxy import (
     NemoLLMProxy,
     NemoLLMProxyConfig,
     NemoLLMProxyStrategyEnum,
-    NemoLLMProxyLiteLLMStrategyConfig,
-)
-
-# Path to the default config file
-DEFAULT_CONFIG_PATH = (
-    Path(__file__).parent.parent 
-    / "production"
-    / "config" 
-    / "nemo_llm_proxy_litellm_strategy_config.default.yaml"
 )
 
 
-def load_default_config() -> NemoLLMProxyLiteLLMStrategyConfig:
-    """Load the default LiteLLM strategy config from YAML."""
-    return NemoLLMProxyLiteLLMStrategyConfig.from_yaml(DEFAULT_CONFIG_PATH)
-
-
-def list_available_models(config: NemoLLMProxyLiteLLMStrategyConfig):
-    """Query the API to list available models."""
-    print("=" * 60)
-    print("Checking available models at API endpoint")
-    print("=" * 60)
+def create_proxy() -> NemoLLMProxy:
+    """
+    Create a NemoLLMProxy with the LiteLLM strategy.
     
-    api_key = os.environ.get("OPENAI_API_KEY")
-    if not api_key:
-        print("Warning: OPENAI_API_KEY not set. Cannot query models.")
-        return []
-    
-    api_base = config.api_base
-    if not api_base:
-        print("Warning: api_base not set in config. Cannot query models.")
-        return []
-    
-    print(f"API Base: {api_base}")
-    
-    try:
-        with httpx.Client() as client:
-            response = client.get(
-                f"{api_base}/models",
-                headers={"Authorization": f"Bearer {api_key}"},
-                timeout=30.0,
-            )
-            response.raise_for_status()
-            data = response.json()
-            
-            models = data.get("data", [])
-            print(f"Found {len(models)} available models:\n")
-            
-            for model in models:
-                model_id = model.get("id", "unknown")
-                owned_by = model.get("owned_by", "unknown")
-                print(f"  - {model_id} (owned by: {owned_by})")
-            
-            print()
-            return models
-            
-    except httpx.HTTPStatusError as e:
-        print(f"HTTP Error: {e.response.status_code} - {e.response.text}")
-        return []
-    except Exception as e:
-        print(f"Error querying models: {type(e).__name__}: {e}")
-        return []
-
-
-def example_from_yaml(strategy_config: NemoLLMProxyLiteLLMStrategyConfig):
-    """Example: Load LiteLLM configuration from a YAML file."""
-    print("=" * 60)
-    print("Example 1: Loading LiteLLM config from YAML")
-    print("=" * 60)
-    
-    print(f"Loaded LiteLLM config:")
-    print(f"  model: {strategy_config.model}")
-    print(f"  api_base: {strategy_config.api_base}")
-    print(f"  timeout: {strategy_config.timeout}")
-    print(f"  max_retries: {strategy_config.max_retries}")
-    
-    # Create main config with the strategy
+    No configuration needed - just specify the strategy.
+    """
     config = NemoLLMProxyConfig(
-        strategies=[NemoLLMProxyStrategyEnum.LITELLM],
-        strategy_configs={
-            NemoLLMProxyStrategyEnum.LITELLM: strategy_config
-        }
+        strategies=[NemoLLMProxyStrategyEnum.LITELLM]
     )
+    return NemoLLMProxy(config)
+
+
+def example_basic_usage():
+    """Example: Basic usage with different providers."""
+    print("=" * 60)
+    print("Example 1: Basic usage")
+    print("=" * 60)
     
-    # Create proxy
-    proxy = NemoLLMProxy(config)
-    print(f"Proxy initialized with {len(proxy.strategies)} strategies")
+    proxy = create_proxy()
+    print(f"Proxy initialized with {len(proxy.strategies)} strategy")
+    
+    # Show the pattern - model is specified per-request
+    print("\nUsage pattern:")
+    print("  # OpenAI")
+    print('  response = proxy.completion(model="openai/gpt-4o", messages=[...])')
+    print()
+    print("  # Anthropic")
+    print('  response = proxy.completion(model="anthropic/claude-sonnet-4-20250514", messages=[...])')
+    print()
+    print("  # Azure OpenAI")
+    print('  response = proxy.completion(model="azure/gpt-4-deployment", messages=[...])')
+    print()
+    print("  # Ollama (local)")
+    print('  response = proxy.completion(model="ollama/llama2", messages=[...])')
     
     return proxy
 
 
-def example_programmatic(strategy_config: NemoLLMProxyLiteLLMStrategyConfig):
-    """Example: Create LiteLLM configuration programmatically."""
-    print("\n" + "=" * 60)
-    print("Example 2: Programmatic LiteLLM configuration")
-    print("=" * 60)
-    
-    # Create config programmatically using values from YAML config
-    config = NemoLLMProxyConfig(
-        strategies=[NemoLLMProxyStrategyEnum.LITELLM],
-        strategy_configs={
-            NemoLLMProxyStrategyEnum.LITELLM: NemoLLMProxyLiteLLMStrategyConfig(
-                model=strategy_config.model,
-                api_base=strategy_config.api_base,
-                timeout=30.0,
-                max_retries=3,
-                drop_params=True,
-            )
-        }
-    )
-    
-    print(f"Created config with strategies: {[s.value for s in config.strategies]}")
-    print(f"  model: {strategy_config.model}")
-    print(f"  api_base: {strategy_config.api_base}")
-    
-    # Create proxy
-    proxy = NemoLLMProxy(config)
-    print(f"Proxy initialized with {len(proxy.strategies)} strategies")
-    
-    return proxy
-
-
-def example_different_providers(default_config: NemoLLMProxyLiteLLMStrategyConfig):
-    """Example: Using LiteLLM with different providers."""
-    print("\n" + "=" * 60)
-    print("Example 3: Different LLM providers with LiteLLM")
-    print("=" * 60)
-    
-    # Default provider (from YAML config)
-    print(f"Default config (from YAML): model={default_config.model}")
-    
-    # Anthropic Claude
-    anthropic_config = NemoLLMProxyLiteLLMStrategyConfig(
-        model="claude-3-opus-20240229",
-        timeout=60.0,
-    )
-    print(f"Anthropic config: model={anthropic_config.model}")
-    
-    # Azure OpenAI
-    azure_config = NemoLLMProxyLiteLLMStrategyConfig(
-        model="azure/gpt-4-deployment",
-        api_base="https://your-resource.openai.azure.com",
-        timeout=30.0,
-    )
-    print(f"Azure config: model={azure_config.model}")
-    
-    # Ollama (local)
-    ollama_config = NemoLLMProxyLiteLLMStrategyConfig(
-        model="ollama/llama2",
-        api_base="http://localhost:11434",
-        timeout=120.0,
-    )
-    print(f"Ollama config: model={ollama_config.model}")
-    
-    # Create proxy with default config
-    config = NemoLLMProxyConfig(
-        strategies=[NemoLLMProxyStrategyEnum.LITELLM],
-        strategy_configs={
-            NemoLLMProxyStrategyEnum.LITELLM: default_config
-        }
-    )
-    
-    proxy = NemoLLMProxy(config)
-    print(f"\nProxy initialized with default provider")
-    
-    return proxy
-
-
-def example_sync_completion(proxy: NemoLLMProxy):
+def example_sync_completion(proxy: NemoLLMProxy, model: str):
     """Example: Make a synchronous completion request."""
     print("\n" + "=" * 60)
-    print("Example 4: Synchronous completion")
+    print("Example 2: Synchronous completion")
     print("=" * 60)
     
-    # Note: This requires a valid API key set in environment
-    # For NVIDIA: export OPENAI_API_KEY=your-nvidia-api-key
+    print(f"Using model: {model}")
     
     try:
-        # Model is configured in the strategy, no need to specify here
         response = proxy.completion(
+            model=model,
             messages=[
                 {"role": "system", "content": "You are a helpful assistant."},
                 {"role": "user", "content": "What is the capital of France?"},
@@ -222,15 +98,17 @@ def example_sync_completion(proxy: NemoLLMProxy):
         return None
 
 
-async def example_async_completion(proxy: NemoLLMProxy):
+async def example_async_completion(proxy: NemoLLMProxy, model: str):
     """Example: Make an asynchronous completion request."""
     print("\n" + "=" * 60)
-    print("Example 5: Asynchronous completion")
+    print("Example 3: Asynchronous completion")
     print("=" * 60)
     
+    print(f"Using model: {model}")
+    
     try:
-        # Model is configured in the strategy, no need to specify here
         response = await proxy.acompletion(
+            model=model,
             messages=[
                 {"role": "system", "content": "You are a helpful assistant."},
                 {"role": "user", "content": "What is 2 + 2?"},
@@ -250,16 +128,17 @@ async def example_async_completion(proxy: NemoLLMProxy):
         return None
 
 
-def example_streaming(proxy: NemoLLMProxy):
+def example_streaming(proxy: NemoLLMProxy, model: str):
     """Example: Streaming completion with LiteLLM."""
     print("\n" + "=" * 60)
-    print("Example 6: Streaming completion")
+    print("Example 4: Streaming completion")
     print("=" * 60)
     
+    print(f"Using model: {model}")
+    
     try:
-        # LiteLLM supports streaming natively
-        # Model is configured in the strategy, no need to specify here
         response = proxy.completion(
+            model=model,
             messages=[
                 {"role": "user", "content": "Count from 1 to 5."},
             ],
@@ -276,36 +155,61 @@ def example_streaming(proxy: NemoLLMProxy):
         print(f"Error (expected if no API key): {type(e).__name__}: {e}")
 
 
+def example_multiple_providers(proxy: NemoLLMProxy):
+    """Example: Using multiple providers with the same proxy."""
+    print("\n" + "=" * 60)
+    print("Example 5: Multiple providers with same proxy")
+    print("=" * 60)
+    
+    print("The same proxy can call different providers - just change the model:")
+    print()
+    
+    providers = [
+        ("openai/gpt-4o", "OPENAI_API_KEY"),
+        ("anthropic/claude-sonnet-4-20250514", "ANTHROPIC_API_KEY"),
+        ("ollama/llama2", "(local, no key needed)"),
+    ]
+    
+    for model, key_env in providers:
+        print(f"  Model: {model}")
+        print(f"    API Key env: {key_env}")
+        print()
+
+
 def main():
     """Run all examples."""
     print("\n" + "#" * 60)
     print("# NemoLLMProxy LiteLLM Strategy Examples")
     print("#" * 60)
-    print(f"\nConfig file: {DEFAULT_CONFIG_PATH}\n")
     
-    # Load the default config from YAML (single source of truth)
-    default_config = load_default_config()
+    # Check for API key
+    api_key = os.environ.get("OPENAI_API_KEY")
+    if api_key:
+        print(f"\nOPENAI_API_KEY is set")
+    else:
+        print("\nNote: OPENAI_API_KEY not set. API calls will fail.")
+        print("Set your API key: export OPENAI_API_KEY=your-key")
     
-    # First, list available models from API
-    list_available_models(default_config)
+    # Default model for examples
+    # Change this to match your available models/API keys
+    default_model = os.environ.get("MODEL", "openai/gpt-4o")
+    print(f"Default model: {default_model}")
+    print("(Set MODEL env var to change)")
     
-    # Example 1: Load from YAML
-    proxy1 = example_from_yaml(default_config)
+    # Example 1: Basic usage
+    proxy = example_basic_usage()
     
-    # Example 2: Programmatic config
-    proxy2 = example_programmatic(default_config)
+    # Example 2: Sync completion (requires API key)
+    example_sync_completion(proxy, default_model)
     
-    # Example 3: Different providers
-    proxy3 = example_different_providers(default_config)
+    # Example 3: Async completion (requires API key)
+    asyncio.run(example_async_completion(proxy, default_model))
     
-    # Example 4: Sync completion (requires API key)
-    example_sync_completion(proxy1)
+    # Example 4: Streaming (requires API key)
+    example_streaming(proxy, default_model)
     
-    # Example 5: Async completion (requires API key)
-    asyncio.run(example_async_completion(proxy1))
-    
-    # Example 6: Streaming (requires API key)
-    example_streaming(proxy1)
+    # Example 5: Multiple providers
+    example_multiple_providers(proxy)
     
     print("\n" + "#" * 60)
     print("# Examples completed!")

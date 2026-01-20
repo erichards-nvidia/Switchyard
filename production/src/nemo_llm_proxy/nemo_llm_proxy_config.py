@@ -9,14 +9,13 @@ import yaml
 from .nemo_llm_proxy_exceptions import NemoLLMProxyYAMLError, NemoLLMProxyConfigError
 from .nemo_llm_proxy_strategy_enum import NemoLLMProxyStrategyEnum
 from .nemo_llm_proxy_routellm_strategy_config import NemoLLMProxyRouteLLMStrategyConfig
-from .nemo_llm_proxy_litellm_strategy_config import NemoLLMProxyLiteLLMStrategyConfig
 from .nemo_llm_proxy_stats_strategy_config import NemoLLMProxyStatsStrategyConfig
 
 
 # Mapping from strategy enum to its config class
+# Note: LITELLM strategy doesn't need config - it uses standard LiteLLM env vars
 STRATEGY_CONFIG_CLASSES: dict[NemoLLMProxyStrategyEnum, type] = {
     NemoLLMProxyStrategyEnum.ROUTELLM: NemoLLMProxyRouteLLMStrategyConfig,
-    NemoLLMProxyStrategyEnum.LITELLM: NemoLLMProxyLiteLLMStrategyConfig,
     NemoLLMProxyStrategyEnum.STATS: NemoLLMProxyStatsStrategyConfig,
 }
 

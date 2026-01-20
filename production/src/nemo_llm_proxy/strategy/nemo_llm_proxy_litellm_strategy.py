@@ -1,11 +1,10 @@
 """LiteLLM strategy for unified LLM provider access."""
 
-from typing import Any, Optional
+from typing import Any, Awaitable, Callable
 
 import litellm
 
 from .nemo_llm_proxy_strategy import NemoLLMProxyStrategy
-from ..nemo_llm_proxy_litellm_strategy_config import NemoLLMProxyLiteLLMStrategyConfig
 
 
 class NemoLLMProxyLiteLLMStrategy(NemoLLMProxyStrategy):
@@ -18,49 +17,40 @@ class NemoLLMProxyLiteLLMStrategy(NemoLLMProxyStrategy):
     This strategy is typically used as the final strategy in the chain
     to make the actual LLM API call.
     
+    Configuration is done the standard LiteLLM way via environment variables:
+    - OPENAI_API_KEY for OpenAI
+    - ANTHROPIC_API_KEY for Anthropic
+    - etc.
+    
     Example:
     
     ```python
-    config = NemoLLMProxyLiteLLMStrategyConfig(
-        model="gpt-4",
-        timeout=30.0,
-        max_retries=3,
-    )
-    strategy = NemoLLMProxyLiteLLMStrategy(config)
+    import os
+    os.environ["OPENAI_API_KEY"] = "your-openai-key"
+    
+    strategy = NemoLLMProxyLiteLLMStrategy()
     
     response = strategy.process(
+        model="openai/gpt-4o",
         messages=[{"role": "user", "content": "Hello"}],
-        model="gpt-4",
     )
     ```
     """
     
     def __init__(
         self,
-        config: Optional[NemoLLMProxyLiteLLMStrategyConfig] = None,
+        completion_fn: Callable[..., Any] | None = None,
+        acompletion_fn: Callable[..., Awaitable[Any]] | None = None,
     ) -> None:
         """
         Initialize the LiteLLM strategy.
         
         Args:
-            config: Strategy configuration. If None, uses default values.
+            completion_fn: Optional sync completion callable. Defaults to litellm.completion.
+            acompletion_fn: Optional async completion callable. Defaults to litellm.acompletion.
         """
-        if config is None:
-            config = NemoLLMProxyLiteLLMStrategyConfig()
-        
-        self.config = config
-        
-        # Configure LiteLLM global settings
-        if config.drop_params:
-            litellm.drop_params = True
-        
-        # Set API key if provided
-        if config.api_key:
-            litellm.api_key = config.api_key
-        
-        # Set API base if provided
-        if config.api_base:
-            litellm.api_base = config.api_base
+        self._completion = completion_fn or litellm.completion
+        self._acompletion = acompletion_fn or litellm.acompletion
     
     def process(self, **kwargs: Any) -> Any:
         """
@@ -68,30 +58,13 @@ class NemoLLMProxyLiteLLMStrategy(NemoLLMProxyStrategy):
         
         Args:
             **kwargs: Request parameters in OpenAI format.
-                Required: messages (list of message dicts)
-                Optional: model, temperature, max_tokens, etc.
+                Required: model, messages (list of message dicts)
+                Optional: temperature, max_tokens, etc.
             
         Returns:
             The completion response from LiteLLM.
         """
-        # Use config model as default if not specified in kwargs
-        if "model" not in kwargs and self.config.model:
-            kwargs["model"] = self.config.model
-        
-        # Apply config settings
-        if self.config.timeout and "timeout" not in kwargs:
-            kwargs["timeout"] = self.config.timeout
-        
-        if self.config.max_retries and "num_retries" not in kwargs:
-            kwargs["num_retries"] = self.config.max_retries
-        
-        if self.config.metadata:
-            kwargs.setdefault("metadata", {}).update(self.config.metadata)
-        
-        # Call LiteLLM completion
-        response = litellm.completion(**kwargs)
-        
-        return response
+        return self._completion(**kwargs)
     
     async def aprocess(self, **kwargs: Any) -> Any:
         """
@@ -99,27 +72,10 @@ class NemoLLMProxyLiteLLMStrategy(NemoLLMProxyStrategy):
         
         Args:
             **kwargs: Request parameters in OpenAI format.
-                Required: messages (list of message dicts)
-                Optional: model, temperature, max_tokens, etc.
+                Required: model, messages (list of message dicts)
+                Optional: temperature, max_tokens, etc.
             
         Returns:
             The completion response from LiteLLM.
         """
-        # Use config model as default if not specified in kwargs
-        if "model" not in kwargs and self.config.model:
-            kwargs["model"] = self.config.model
-        
-        # Apply config settings
-        if self.config.timeout and "timeout" not in kwargs:
-            kwargs["timeout"] = self.config.timeout
-        
-        if self.config.max_retries and "num_retries" not in kwargs:
-            kwargs["num_retries"] = self.config.max_retries
-        
-        if self.config.metadata:
-            kwargs.setdefault("metadata", {}).update(self.config.metadata)
-        
-        # Call LiteLLM async completion
-        response = await litellm.acompletion(**kwargs)
-        
-        return response
+        return await self._acompletion(**kwargs)

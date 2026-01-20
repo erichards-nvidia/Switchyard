@@ -9,7 +9,6 @@ from .nemo_llm_proxy import NemoLLMProxy
 from .nemo_llm_proxy_config import NemoLLMProxyConfig
 from .nemo_llm_proxy_strategy_enum import NemoLLMProxyStrategyEnum
 from .nemo_llm_proxy_routellm_strategy_config import NemoLLMProxyRouteLLMStrategyConfig
-from .nemo_llm_proxy_litellm_strategy_config import NemoLLMProxyLiteLLMStrategyConfig
 from .nemo_llm_proxy_stats_strategy_config import NemoLLMProxyStatsStrategyConfig
 from .nemo_llm_proxy_exceptions import (
     NemoLLMProxyError,
@@ -26,7 +25,6 @@ __all__ = [
     "NemoLLMProxyStrategyEnum",
     # Strategy configs
     "NemoLLMProxyRouteLLMStrategyConfig",
-    "NemoLLMProxyLiteLLMStrategyConfig",
     "NemoLLMProxyStatsStrategyConfig",
     # Exceptions
     "NemoLLMProxyError",
