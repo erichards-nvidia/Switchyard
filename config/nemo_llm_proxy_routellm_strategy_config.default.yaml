@@ -1,0 +1,31 @@
+# Default configuration for NemoLLMProxyRouteLLMStrategy
+#
+# This file contains the default values for the RouteLLM strategy.
+# You can use this as a starting point for your own configuration.
+#
+# This config is set up for NVIDIA Inference API.
+
+# RouteLLM router type
+# Options: "mf" (matrix factorization), "bert", "sw_ranking", "causal_llm"
+# "mf" is recommended - lightweight and performant
+router_type: mf
+
+# The strong/expensive model for complex queries
+# For NVIDIA, use the full model path
+strong_model: nvidia/nvidia/Nemotron-3-Nano-30B-A3B
+
+# The weak/cheap model for simple queries
+# For NVIDIA, use a smaller/cheaper model from their catalog
+weak_model: nvidia/nvidia/Nemotron-3-Nano-30B-A3B
+
+# Routing threshold (0.0 - 1.0)
+# Higher values = more queries to weak model = more cost savings
+# Lower values = more queries to strong model = higher quality
+threshold: 0.5
+
+# Custom API base URL (optional)
+# For NVIDIA Inference API (no /v1 suffix)
+api_base: https://inference-api.nvidia.com
+
+# API key (optional - uses OPENAI_API_KEY env var if not set)
+# api_key: your-nvidia-api-key

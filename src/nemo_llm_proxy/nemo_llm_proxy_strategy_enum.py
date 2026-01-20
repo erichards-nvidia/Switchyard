@@ -1,0 +1,20 @@
+"""Strategy enum registry for NemoLLMProxy."""
+
+from enum import Enum
+
+
+class NemoLLMProxyStrategyEnum(Enum):
+    """
+    Enum representing available proxy strategies.
+    
+    Each strategy type has a unique enum value that can be used
+    in configuration to specify which strategies to apply.
+    """
+    
+    ROUTELLM = "routellm"
+    LITELLM = "litellm"
+    STATS = "stats"
+    # Future strategies can be added here:
+    # CACHE = "cache"
+    # LOGGING = "logging"
+    # RATE_LIMIT = "rate_limit"

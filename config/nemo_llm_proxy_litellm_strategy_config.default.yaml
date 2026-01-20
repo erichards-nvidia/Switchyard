@@ -1,0 +1,32 @@
+# Default configuration for the LiteLLM strategy
+#
+# LiteLLM provides a unified interface to 100+ LLM providers.
+# See https://docs.litellm.ai/ for full documentation.
+#
+# This config is set up for NVIDIA Inference API.
+
+# Default model to use (can be overridden per-request)
+# For NVIDIA Inference API, use the model path from their catalog
+# Format: openai/<nvidia_model_name> - the openai/ prefix tells LiteLLM to use OpenAI format
+model: openai/nvidia/nvidia/Nemotron-3-Nano-30B-A3B
+
+# Custom API base URL
+# NVIDIA Inference API endpoint (no /v1 suffix)
+api_base: https://inference-api.nvidia.com
+
+# API key (optional - LiteLLM will use environment variables if not set)
+# For NVIDIA, set OPENAI_API_KEY environment variable with your NVIDIA API key
+# api_key: your-nvidia-api-key
+
+# Request timeout in seconds (optional)
+timeout: 30.0
+
+# Maximum retry attempts on failure
+max_retries: 2
+
+# Drop unsupported parameters instead of raising errors
+# Useful when switching between providers with different parameter support
+drop_params: true
+
+# Additional metadata to include with requests (optional)
+metadata: {}
