@@ -9,6 +9,8 @@ from .strategy.nemo_llm_proxy_strategy import NemoLLMProxyStrategy
 from .strategy.nemo_llm_proxy_routellm_strategy import NemoLLMProxyRouteLLMStrategy
 from .strategy.nemo_llm_proxy_litellm_strategy import NemoLLMProxyLiteLLMStrategy
 from .strategy.nemo_llm_proxy_stats_strategy import NemoLLMProxyStatsStrategy
+from .strategy.nemo_llm_proxy_anthropic_to_openai_strategy import NemoLLMProxyAnthropicToOpenAIStrategy
+from .strategy.nemo_llm_proxy_openai_to_anthropic_strategy import NemoLLMProxyOpenAIToAnthropicStrategy
 
 
 class NemoLLMProxy:
@@ -39,6 +41,8 @@ class NemoLLMProxy:
         NemoLLMProxyStrategyEnum.ROUTELLM: NemoLLMProxyRouteLLMStrategy,
         NemoLLMProxyStrategyEnum.LITELLM: NemoLLMProxyLiteLLMStrategy,
         NemoLLMProxyStrategyEnum.STATS: NemoLLMProxyStatsStrategy,
+        NemoLLMProxyStrategyEnum.ANTHROPIC_TO_OPENAI: NemoLLMProxyAnthropicToOpenAIStrategy,
+        NemoLLMProxyStrategyEnum.OPENAI_TO_ANTHROPIC: NemoLLMProxyOpenAIToAnthropicStrategy,
     }
     
     def __init__(self, config: NemoLLMProxyConfig) -> None:

@@ -14,6 +14,8 @@ class NemoLLMProxyStrategyEnum(Enum):
     ROUTELLM = "routellm"
     LITELLM = "litellm"
     STATS = "stats"
+    ANTHROPIC_TO_OPENAI = "anthropic_to_openai"
+    OPENAI_TO_ANTHROPIC = "openai_to_anthropic"
     # Future strategies can be added here:
     # CACHE = "cache"
     # LOGGING = "logging"

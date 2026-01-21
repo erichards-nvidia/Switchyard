@@ -10,6 +10,7 @@ from .nemo_llm_proxy_exceptions import NemoLLMProxyYAMLError, NemoLLMProxyConfig
 from .nemo_llm_proxy_strategy_enum import NemoLLMProxyStrategyEnum
 from .nemo_llm_proxy_routellm_strategy_config import NemoLLMProxyRouteLLMStrategyConfig
 from .nemo_llm_proxy_stats_strategy_config import NemoLLMProxyStatsStrategyConfig
+from .nemo_llm_proxy_translator_strategy_config import NemoLLMProxyTranslatorStrategyConfig
 
 
 # Mapping from strategy enum to its config class
@@ -17,6 +18,8 @@ from .nemo_llm_proxy_stats_strategy_config import NemoLLMProxyStatsStrategyConfi
 STRATEGY_CONFIG_CLASSES: dict[NemoLLMProxyStrategyEnum, type] = {
     NemoLLMProxyStrategyEnum.ROUTELLM: NemoLLMProxyRouteLLMStrategyConfig,
     NemoLLMProxyStrategyEnum.STATS: NemoLLMProxyStatsStrategyConfig,
+    NemoLLMProxyStrategyEnum.ANTHROPIC_TO_OPENAI: NemoLLMProxyTranslatorStrategyConfig,
+    NemoLLMProxyStrategyEnum.OPENAI_TO_ANTHROPIC: NemoLLMProxyTranslatorStrategyConfig,
 }
 
 
