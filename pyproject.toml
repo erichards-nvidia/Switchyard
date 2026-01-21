@@ -3,7 +3,7 @@ requires = ["setuptools>=61.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "nemo-llm-proxy"
+name = "adaptive-inference-proxy"
 version = "0.1.0"
 description = "A chainable LLM proxy service with strategy pattern for intelligent model routing"
 readme = "README.md"
@@ -54,9 +54,9 @@ all = [
 nemo-llm-proxy = "nemo_llm_proxy.server:main"
 
 [project.urls]
-Homepage = "https://github.com/yourusername/nemo-llm-proxy"
-Repository = "https://github.com/yourusername/nemo-llm-proxy"
-Issues = "https://github.com/yourusername/nemo-llm-proxy/issues"
+Homepage = "https://gitlab-master.nvidia.com/aire/agents/adaptive-inference-proxy"
+Repository = "https://gitlab-master.nvidia.com/aire/agents/adaptive-inference-proxy"
+Issues = "https://gitlab-master.nvidia.com/aire/agents/adaptive-inference-proxy/-/issues"
 
 [tool.setuptools.packages.find]
 where = ["."]

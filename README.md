@@ -1,8 +1,8 @@
-# NemoLLMProxy
+# Adaptive Inference Proxy
 
 A chainable LLM proxy service with strategy pattern for intelligent model routing.
 
-NemoLLMProxy acts as a drop-in replacement for LiteLLM, allowing you to route requests through a chain of strategies before making the actual LLM call.
+Adaptive Inference Proxy acts as a drop-in replacement for LiteLLM, allowing you to route requests through a chain of strategies before making the actual LLM call.
 
 ## Features
 
@@ -26,8 +26,8 @@ The easiest way to get started is using the setup script:
 
 ```bash
 # Clone the repository
-git clone https://github.com/yourusername/nemo-llm-proxy.git
-cd nemo-llm-proxy
+git clone https://gitlab-master.nvidia.com/aire/agents/adaptive-inference-proxy.git
+cd adaptive-inference-proxy
 
 # Basic installation
 ./setup.sh
@@ -177,7 +177,7 @@ response = proxy.completion(
 
 ### As a Proxy Server
 
-Run NemoLLMProxy as a standalone server that exposes OpenAI and Anthropic compatible endpoints:
+Run Adaptive Inference Proxy as a standalone server that exposes OpenAI and Anthropic compatible endpoints:
 
 ```bash
 # Start the server

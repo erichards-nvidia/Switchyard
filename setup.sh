@@ -7,7 +7,7 @@ GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 NC='\033[0m' # No Color
 
-echo -e "${GREEN}=== Nemo LLM Proxy Setup ===${NC}"
+echo -e "${GREEN}=== Adaptive Inference Proxy Setup ===${NC}"
 
 # Check if uv is installed
 if ! command -v uv &> /dev/null; then
