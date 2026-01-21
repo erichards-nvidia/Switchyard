@@ -7,12 +7,12 @@ inbound request was Anthropic format.
 
 from typing import Any, Optional
 
-from .nemo_llm_proxy_strategy import NemoLLMProxyStrategy
-from ..nemo_llm_proxy_translator_strategy_config import NemoLLMProxyTranslatorStrategyConfig
+from .adaptive_llm_proxy_strategy import AdaptiveLLMProxyStrategy
+from ..adaptive_llm_proxy_translator_strategy_config import AdaptiveLLMProxyTranslatorStrategyConfig
 from ..translation import convert_openai_response_to_anthropic
 
 
-class NemoLLMProxyOpenAIToAnthropicStrategy(NemoLLMProxyStrategy):
+class AdaptiveLLMProxyOpenAIToAnthropicStrategy(AdaptiveLLMProxyStrategy):
     """
     Strategy that converts OpenAI responses to Anthropic Messages format.
 
@@ -29,11 +29,11 @@ class NemoLLMProxyOpenAIToAnthropicStrategy(NemoLLMProxyStrategy):
     Example:
 
     ```python
-    config = NemoLLMProxyConfig(
+    config = AdaptiveLLMProxyConfig(
         strategies=[
-            NemoLLMProxyStrategyEnum.ANTHROPIC_TO_OPENAI,  # First: translate
-            NemoLLMProxyStrategyEnum.LITELLM,             # Then: call LLM
-            NemoLLMProxyStrategyEnum.OPENAI_TO_ANTHROPIC, # Finally: translate back
+            AdaptiveLLMProxyStrategyEnum.ANTHROPIC_TO_OPENAI,  # First: translate
+            AdaptiveLLMProxyStrategyEnum.LITELLM,             # Then: call LLM
+            AdaptiveLLMProxyStrategyEnum.OPENAI_TO_ANTHROPIC, # Finally: translate back
         ],
     )
     ```
@@ -41,7 +41,7 @@ class NemoLLMProxyOpenAIToAnthropicStrategy(NemoLLMProxyStrategy):
 
     def __init__(
         self,
-        config: Optional[NemoLLMProxyTranslatorStrategyConfig] = None,
+        config: Optional[AdaptiveLLMProxyTranslatorStrategyConfig] = None,
     ) -> None:
         """
         Initialize the OpenAI to Anthropic translator strategy.
@@ -49,7 +49,7 @@ class NemoLLMProxyOpenAIToAnthropicStrategy(NemoLLMProxyStrategy):
         Args:
             config: Strategy configuration. If None, uses default values.
         """
-        self.config = config or NemoLLMProxyTranslatorStrategyConfig()
+        self.config = config or AdaptiveLLMProxyTranslatorStrategyConfig()
 
     def process(self, **kwargs: Any) -> Any:
         """

@@ -4,10 +4,10 @@ from typing import Any, Awaitable, Callable
 
 import litellm
 
-from .nemo_llm_proxy_strategy import NemoLLMProxyStrategy
+from .adaptive_llm_proxy_strategy import AdaptiveLLMProxyStrategy
 
 
-class NemoLLMProxyLiteLLMStrategy(NemoLLMProxyStrategy):
+class AdaptiveLLMProxyLiteLLMStrategy(AdaptiveLLMProxyStrategy):
     """
     Strategy that uses LiteLLM for unified LLM provider access.
     
@@ -28,7 +28,7 @@ class NemoLLMProxyLiteLLMStrategy(NemoLLMProxyStrategy):
     import os
     os.environ["OPENAI_API_KEY"] = "your-openai-key"
     
-    strategy = NemoLLMProxyLiteLLMStrategy()
+    strategy = AdaptiveLLMProxyLiteLLMStrategy()
     
     response = strategy.process(
         model="openai/gpt-4o",

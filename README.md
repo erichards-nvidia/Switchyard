@@ -104,18 +104,18 @@ pip install ".[all]"
 #### Basic Example with LiteLLM Strategy
 
 ```python
-from nemo_llm_proxy import (
-    NemoLLMProxy,
-    NemoLLMProxyConfig,
-    NemoLLMProxyStrategyEnum,
-    NemoLLMProxyLiteLLMStrategyConfig,
+from adaptive_llm_proxy import (
+    AdaptiveLLMProxy,
+    AdaptiveLLMProxyConfig,
+    AdaptiveLLMProxyStrategyEnum,
+    AdaptiveLLMProxyLiteLLMStrategyConfig,
 )
 
 # Create configuration
-config = NemoLLMProxyConfig(
-    strategies=[NemoLLMProxyStrategyEnum.LITELLM],
+config = AdaptiveLLMProxyConfig(
+    strategies=[AdaptiveLLMProxyStrategyEnum.LITELLM],
     strategy_configs={
-        NemoLLMProxyStrategyEnum.LITELLM: NemoLLMProxyLiteLLMStrategyConfig(
+        AdaptiveLLMProxyStrategyEnum.LITELLM: AdaptiveLLMProxyLiteLLMStrategyConfig(
             model="openai/gpt-4",
             api_base="https://api.openai.com/v1",
         )
@@ -123,7 +123,7 @@ config = NemoLLMProxyConfig(
 )
 
 # Create proxy
-proxy = NemoLLMProxy(config)
+proxy = AdaptiveLLMProxy(config)
 
 # Synchronous completion
 response = proxy.completion(
@@ -158,10 +158,10 @@ strategy_configs:
 Load and use:
 
 ```python
-from nemo_llm_proxy import NemoLLMProxy, NemoLLMProxyConfig
+from adaptive_llm_proxy import AdaptiveLLMProxy, AdaptiveLLMProxyConfig
 
-config = NemoLLMProxyConfig.from_yaml("config.yaml")
-proxy = NemoLLMProxy(config)
+config = AdaptiveLLMProxyConfig.from_yaml("config.yaml")
+proxy = AdaptiveLLMProxy(config)
 
 response = proxy.completion(
     messages=[{"role": "user", "content": "Hello!"}]
@@ -176,17 +176,17 @@ response = proxy.completion(
 import os
 os.environ["OPENAI_API_KEY"] = "your-api-key"
 
-from nemo_llm_proxy import (
-    NemoLLMProxy,
-    NemoLLMProxyConfig,
-    NemoLLMProxyStrategyEnum,
-    NemoLLMProxyRouteLLMStrategyConfig,
+from adaptive_llm_proxy import (
+    AdaptiveLLMProxy,
+    AdaptiveLLMProxyConfig,
+    AdaptiveLLMProxyStrategyEnum,
+    AdaptiveLLMProxyRouteLLMStrategyConfig,
 )
 
-config = NemoLLMProxyConfig(
-    strategies=[NemoLLMProxyStrategyEnum.ROUTELLM],
+config = AdaptiveLLMProxyConfig(
+    strategies=[AdaptiveLLMProxyStrategyEnum.ROUTELLM],
     strategy_configs={
-        NemoLLMProxyStrategyEnum.ROUTELLM: NemoLLMProxyRouteLLMStrategyConfig(
+        AdaptiveLLMProxyStrategyEnum.ROUTELLM: AdaptiveLLMProxyRouteLLMStrategyConfig(
             router_type="mf",
             strong_model="gpt-4",
             weak_model="gpt-3.5-turbo",
@@ -195,7 +195,7 @@ config = NemoLLMProxyConfig(
     }
 )
 
-proxy = NemoLLMProxy(config)
+proxy = AdaptiveLLMProxy(config)
 response = proxy.completion(
     messages=[{"role": "user", "content": "What is 2+2?"}]
 )
@@ -207,10 +207,10 @@ Run Adaptive Inference Proxy as a standalone server that exposes OpenAI and Anth
 
 ```bash
 # Start the server
-nemo-llm-proxy --config config/nemo_llm_proxy_server_config.example.yaml
+adaptive-llm-proxy --config config/adaptive_llm_proxy_server_config.example.yaml
 
 # Or with uvicorn directly
-uvicorn nemo_llm_proxy.server:app --host 0.0.0.0 --port 8000
+uvicorn adaptive_llm_proxy.server:app --host 0.0.0.0 --port 8000
 ```
 
 The server exposes:
@@ -250,27 +250,27 @@ The server exposes:
 ## Project Structure
 
 ```
-nemo_llm_proxy/
+adaptive_llm_proxy/
 ├── __init__.py                 # Package exports
-├── nemo_llm_proxy.py           # Main proxy class
-├── nemo_llm_proxy_config.py    # Configuration classes
+├── adaptive_llm_proxy.py       # Main proxy class
+├── adaptive_llm_proxy_config.py    # Configuration classes
 ├── server/                     # Proxy server implementation
-│   ├── nemo_llm_proxy_server.py
+│   ├── adaptive_llm_proxy_server.py
 │   └── endpoints/              # API endpoints
 │       ├── openai_endpoint.py
 │       └── anthropic_endpoint.py
 └── strategy/                   # Strategy implementations
-    ├── nemo_llm_proxy_litellm_strategy.py
-    ├── nemo_llm_proxy_routellm_strategy.py
-    └── nemo_llm_proxy_stats_strategy.py
+    ├── adaptive_llm_proxy_litellm_strategy.py
+    ├── adaptive_llm_proxy_routellm_strategy.py
+    └── adaptive_llm_proxy_stats_strategy.py
 ```
 
 ## Examples
 
 See the `examples/` directory for complete examples:
 
-- `nemo_llm_proxy_example.py` — Basic usage with RouteLLM
-- `nemo_llm_proxy_litellm_example.py` — LiteLLM with NVIDIA API
+- `adaptive_llm_proxy_example.py` — Basic usage with RouteLLM
+- `adaptive_llm_proxy_litellm_example.py` — LiteLLM with NVIDIA API
 
 ## Development
 
@@ -283,13 +283,13 @@ source .venv/bin/activate
 pytest
 
 # Run tests with coverage
-pytest --cov=nemo_llm_proxy
+pytest --cov=adaptive_llm_proxy
 
 # Lint code
 ruff check .
 
 # Type check
-mypy nemo_llm_proxy
+mypy adaptive_llm_proxy
 ```
 
 ## Environment Variables

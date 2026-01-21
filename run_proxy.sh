@@ -8,7 +8,7 @@ cd "$SCRIPT_DIR"
 # Default values
 PORT=4000
 HOST="127.0.0.1"
-CONFIG="config/nemo_llm_proxy_server_config.example.yaml"
+CONFIG="config/adaptive_llm_proxy_server_config.example.yaml"
 
 # Parse command line arguments
 while [[ $# -gt 0 ]]; do
@@ -38,5 +38,5 @@ else
     echo "Continuing without virtual environment activation..."
 fi
 
-echo "Starting NemoLLMProxy server on ${HOST}:${PORT}..."
-nemo-llm-proxy --config "$CONFIG" --host "$HOST" --port "$PORT"
+echo "Starting AdaptiveLLMProxy server on ${HOST}:${PORT}..."
+adaptive-llm-proxy --config "$CONFIG" --host "$HOST" --port "$PORT"

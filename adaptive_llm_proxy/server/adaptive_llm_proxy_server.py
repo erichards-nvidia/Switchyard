@@ -1,4 +1,4 @@
-"""FastAPI application and server launcher for NemoLLMProxy."""
+"""FastAPI application and server launcher for AdaptiveLLMProxy."""
 
 import logging
 from contextlib import asynccontextmanager
@@ -8,15 +8,15 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from ..nemo_llm_proxy import NemoLLMProxy
-from .nemo_llm_proxy_server_config import NemoLLMProxyServerConfig
+from ..adaptive_llm_proxy import AdaptiveLLMProxy
+from .adaptive_llm_proxy_server_config import AdaptiveLLMProxyServerConfig
 from .endpoints import openai_router, anthropic_router
 
 
 logger = logging.getLogger(__name__)
 
 
-def create_app(config: NemoLLMProxyServerConfig) -> FastAPI:
+def create_app(config: AdaptiveLLMProxyServerConfig) -> FastAPI:
     """
     Create and configure the FastAPI application.
     
@@ -31,23 +31,23 @@ def create_app(config: NemoLLMProxyServerConfig) -> FastAPI:
     async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         """Application lifespan manager for startup/shutdown."""
         # Startup: Initialize the proxy
-        logger.info("Initializing NemoLLMProxy...")
-        proxy = NemoLLMProxy(config.proxy_config)
+        logger.info("Initializing AdaptiveLLMProxy...")
+        proxy = AdaptiveLLMProxy(config.proxy_config)
         app.state.proxy = proxy
         app.state.config = config
         
         logger.info(
-            f"NemoLLMProxy initialized with strategies: "
+            f"AdaptiveLLMProxy initialized with strategies: "
             f"{[s.value for s in config.proxy_config.strategies]}"
         )
         
         yield
         
         # Shutdown: Cleanup if needed
-        logger.info("Shutting down NemoLLMProxy server...")
+        logger.info("Shutting down AdaptiveLLMProxy server...")
     
     app = FastAPI(
-        title="NemoLLMProxy Server",
+        title="AdaptiveLLMProxy Server",
         description=(
             "Intelligent LLM routing proxy server. "
             "Supports OpenAI/LiteLLM and Anthropic API formats."
@@ -80,7 +80,7 @@ def create_app(config: NemoLLMProxyServerConfig) -> FastAPI:
     async def info() -> dict[str, str | list[str]]:
         """Server information endpoint."""
         return {
-            "name": "NemoLLMProxy Server",
+            "name": "AdaptiveLLMProxy Server",
             "version": "0.1.0",
             "strategies": [s.value for s in config.proxy_config.strategies],
             "endpoints": [
@@ -93,11 +93,11 @@ def create_app(config: NemoLLMProxyServerConfig) -> FastAPI:
 
 
 def run_server(
-    config: NemoLLMProxyServerConfig,
+    config: AdaptiveLLMProxyServerConfig,
     reload: bool = False,
 ) -> None:
     """
-    Run the NemoLLMProxy server using uvicorn.
+    Run the AdaptiveLLMProxy server using uvicorn.
     
     Args:
         config: Server configuration.
@@ -109,7 +109,7 @@ def run_server(
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     )
     
-    logger.info(f"Starting NemoLLMProxy server on {config.host}:{config.port}")
+    logger.info(f"Starting AdaptiveLLMProxy server on {config.host}:{config.port}")
     
     # Create the app
     app = create_app(config)

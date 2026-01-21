@@ -1,7 +1,7 @@
-"""Server mode for NemoLLMProxy - host as HTTP server."""
+"""Server mode for AdaptiveLLMProxy - host as HTTP server."""
 
-from .nemo_llm_proxy_server import create_app, run_server
-from .nemo_llm_proxy_server_config import NemoLLMProxyServerConfig
+from .adaptive_llm_proxy_server import create_app, run_server
+from .adaptive_llm_proxy_server_config import AdaptiveLLMProxyServerConfig
 
 
 def main() -> None:
@@ -9,7 +9,7 @@ def main() -> None:
     import argparse
     
     parser = argparse.ArgumentParser(
-        description="NemoLLMProxy Server - Intelligent LLM routing proxy"
+        description="AdaptiveLLMProxy Server - Intelligent LLM routing proxy"
     )
     parser.add_argument(
         "--config", "-c",
@@ -38,7 +38,7 @@ def main() -> None:
     args = parser.parse_args()
     
     # Load config and apply CLI overrides
-    config = NemoLLMProxyServerConfig.from_yaml(args.config)
+    config = AdaptiveLLMProxyServerConfig.from_yaml(args.config)
     
     if args.host is not None:
         config.host = args.host
@@ -51,6 +51,6 @@ def main() -> None:
 __all__ = [
     "create_app",
     "run_server",
-    "NemoLLMProxyServerConfig",
+    "AdaptiveLLMProxyServerConfig",
     "main",
 ]

@@ -6,13 +6,13 @@ from typing import Optional, Union
 
 import yaml
 
-from .nemo_llm_proxy_exceptions import NemoLLMProxyYAMLError
+from .adaptive_llm_proxy_exceptions import AdaptiveLLMProxyYAMLError
 
 
 @dataclass
-class NemoLLMProxyRouteLLMStrategyConfig:
+class AdaptiveLLMProxyRouteLLMStrategyConfig:
     """
-    Configuration for NemoLLMProxyRouteLLMStrategy.
+    Configuration for AdaptiveLLMProxyRouteLLMStrategy.
     
     Attributes:
         router_type: The RouteLLM router type to use (e.g., "mf", "bert", "sw_ranking").
@@ -31,7 +31,7 @@ class NemoLLMProxyRouteLLMStrategyConfig:
     api_key: Optional[str] = None
     
     @classmethod
-    def from_yaml(cls, path: Union[str, Path]) -> "NemoLLMProxyRouteLLMStrategyConfig":
+    def from_yaml(cls, path: Union[str, Path]) -> "AdaptiveLLMProxyRouteLLMStrategyConfig":
         """
         Load configuration from a YAML file.
         
@@ -39,10 +39,10 @@ class NemoLLMProxyRouteLLMStrategyConfig:
             path: Path to the YAML configuration file.
             
         Returns:
-            NemoLLMProxyRouteLLMStrategyConfig instance.
+            AdaptiveLLMProxyRouteLLMStrategyConfig instance.
             
         Raises:
-            NemoLLMProxyYAMLError: If the file cannot be read or parsed.
+            AdaptiveLLMProxyYAMLError: If the file cannot be read or parsed.
         """
         path = Path(path)
         
@@ -50,9 +50,9 @@ class NemoLLMProxyRouteLLMStrategyConfig:
             with open(path, "r") as f:
                 data = yaml.safe_load(f)
         except FileNotFoundError:
-            raise NemoLLMProxyYAMLError(f"Configuration file not found: {path}")
+            raise AdaptiveLLMProxyYAMLError(f"Configuration file not found: {path}")
         except yaml.YAMLError as e:
-            raise NemoLLMProxyYAMLError(f"Error parsing YAML file {path}: {e}")
+            raise AdaptiveLLMProxyYAMLError(f"Error parsing YAML file {path}: {e}")
         
         if data is None:
             data = {}

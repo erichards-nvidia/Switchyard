@@ -1,32 +1,32 @@
-"""Main NemoLLMProxy class - entry point for the library."""
+"""Main AdaptiveLLMProxy class - entry point for the library."""
 
 from typing import Any, Optional
 
-from .nemo_llm_proxy_config import NemoLLMProxyConfig
-from .nemo_llm_proxy_strategy_enum import NemoLLMProxyStrategyEnum
-from .nemo_llm_proxy_exceptions import NemoLLMProxyStrategyNotFoundError
-from .strategy.nemo_llm_proxy_strategy import NemoLLMProxyStrategy
-from .strategy.nemo_llm_proxy_routellm_strategy import NemoLLMProxyRouteLLMStrategy
-from .strategy.nemo_llm_proxy_litellm_strategy import NemoLLMProxyLiteLLMStrategy
-from .strategy.nemo_llm_proxy_stats_strategy import NemoLLMProxyStatsStrategy
-from .strategy.nemo_llm_proxy_anthropic_to_openai_strategy import NemoLLMProxyAnthropicToOpenAIStrategy
-from .strategy.nemo_llm_proxy_openai_to_anthropic_strategy import NemoLLMProxyOpenAIToAnthropicStrategy
+from .adaptive_llm_proxy_config import AdaptiveLLMProxyConfig
+from .adaptive_llm_proxy_strategy_enum import AdaptiveLLMProxyStrategyEnum
+from .adaptive_llm_proxy_exceptions import AdaptiveLLMProxyStrategyNotFoundError
+from .strategy.adaptive_llm_proxy_strategy import AdaptiveLLMProxyStrategy
+from .strategy.adaptive_llm_proxy_routellm_strategy import AdaptiveLLMProxyRouteLLMStrategy
+from .strategy.adaptive_llm_proxy_litellm_strategy import AdaptiveLLMProxyLiteLLMStrategy
+from .strategy.adaptive_llm_proxy_stats_strategy import AdaptiveLLMProxyStatsStrategy
+from .strategy.adaptive_llm_proxy_anthropic_to_openai_strategy import AdaptiveLLMProxyAnthropicToOpenAIStrategy
+from .strategy.adaptive_llm_proxy_openai_to_anthropic_strategy import AdaptiveLLMProxyOpenAIToAnthropicStrategy
 
 
-class NemoLLMProxy:
+class AdaptiveLLMProxy:
     """
-    Main entry point for the NemoLLMProxy library.
+    Main entry point for the AdaptiveLLMProxy library.
     
-    NemoLLMProxy acts as a drop-in replacement for LiteLLM, routing requests
+    AdaptiveLLMProxy acts as a drop-in replacement for LiteLLM, routing requests
     through a chain of strategies before making the actual LLM call.
     
     Example usage:
     
     ```python
-    from nemo_llm_proxy import NemoLLMProxy, NemoLLMProxyConfig
+    from adaptive_llm_proxy import AdaptiveLLMProxy, AdaptiveLLMProxyConfig
     
-    config = NemoLLMProxyConfig.from_yaml("config.yaml")
-    proxy = NemoLLMProxy(config)
+    config = AdaptiveLLMProxyConfig.from_yaml("config.yaml")
+    proxy = AdaptiveLLMProxy(config)
     
     # Sync usage
     response = proxy.completion(messages=[{"role": "user", "content": "Hello"}])
@@ -37,31 +37,31 @@ class NemoLLMProxy:
     """
     
     # Registry mapping strategy enums to their implementation classes
-    STRATEGY_REGISTRY: dict[NemoLLMProxyStrategyEnum, type[NemoLLMProxyStrategy]] = {
-        NemoLLMProxyStrategyEnum.ROUTELLM: NemoLLMProxyRouteLLMStrategy,
-        NemoLLMProxyStrategyEnum.LITELLM: NemoLLMProxyLiteLLMStrategy,
-        NemoLLMProxyStrategyEnum.STATS: NemoLLMProxyStatsStrategy,
-        NemoLLMProxyStrategyEnum.ANTHROPIC_TO_OPENAI: NemoLLMProxyAnthropicToOpenAIStrategy,
-        NemoLLMProxyStrategyEnum.OPENAI_TO_ANTHROPIC: NemoLLMProxyOpenAIToAnthropicStrategy,
+    STRATEGY_REGISTRY: dict[AdaptiveLLMProxyStrategyEnum, type[AdaptiveLLMProxyStrategy]] = {
+        AdaptiveLLMProxyStrategyEnum.ROUTELLM: AdaptiveLLMProxyRouteLLMStrategy,
+        AdaptiveLLMProxyStrategyEnum.LITELLM: AdaptiveLLMProxyLiteLLMStrategy,
+        AdaptiveLLMProxyStrategyEnum.STATS: AdaptiveLLMProxyStatsStrategy,
+        AdaptiveLLMProxyStrategyEnum.ANTHROPIC_TO_OPENAI: AdaptiveLLMProxyAnthropicToOpenAIStrategy,
+        AdaptiveLLMProxyStrategyEnum.OPENAI_TO_ANTHROPIC: AdaptiveLLMProxyOpenAIToAnthropicStrategy,
     }
     
-    def __init__(self, config: NemoLLMProxyConfig) -> None:
+    def __init__(self, config: AdaptiveLLMProxyConfig) -> None:
         """
-        Initialize NemoLLMProxy with the given configuration.
+        Initialize AdaptiveLLMProxy with the given configuration.
         
         Args:
             config: The proxy configuration specifying strategies and their configs.
             
         Raises:
-            NemoLLMProxyStrategyNotFoundError: If a requested strategy is not registered.
+            AdaptiveLLMProxyStrategyNotFoundError: If a requested strategy is not registered.
         """
         self.config = config
-        self.strategies: list[NemoLLMProxyStrategy] = []
+        self.strategies: list[AdaptiveLLMProxyStrategy] = []
         
         # Instantiate strategies from config
         for strategy_enum in config.strategies:
             if strategy_enum not in self.STRATEGY_REGISTRY:
-                raise NemoLLMProxyStrategyNotFoundError(
+                raise AdaptiveLLMProxyStrategyNotFoundError(
                     f"Strategy '{strategy_enum.value}' is not registered. "
                     f"Available strategies: {list(self.STRATEGY_REGISTRY.keys())}"
                 )
@@ -78,12 +78,12 @@ class NemoLLMProxy:
             self.strategies.append(strategy)
         
         # Map strategy enums to their instances for easy access
-        self._strategy_map: dict[NemoLLMProxyStrategyEnum, NemoLLMProxyStrategy] = {
+        self._strategy_map: dict[AdaptiveLLMProxyStrategyEnum, AdaptiveLLMProxyStrategy] = {
             enum: strategy 
             for enum, strategy in zip(config.strategies, self.strategies)
         }
     
-    def get_strategy(self, strategy_enum: NemoLLMProxyStrategyEnum) -> Optional[NemoLLMProxyStrategy]:
+    def get_strategy(self, strategy_enum: AdaptiveLLMProxyStrategyEnum) -> Optional[AdaptiveLLMProxyStrategy]:
         """
         Get a strategy instance by its enum.
         

@@ -166,7 +166,7 @@ async def chat_completions(
     OpenAI-compatible chat completions endpoint.
     
     Accepts standard OpenAI ChatCompletion requests and routes them
-    through the NemoLLMProxy strategy chain.
+    through the AdaptiveLLMProxy strategy chain.
     """
     # Get the proxy instance from app state
     proxy = request.app.state.proxy

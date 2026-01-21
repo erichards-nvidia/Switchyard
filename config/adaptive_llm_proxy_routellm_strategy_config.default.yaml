@@ -1,4 +1,4 @@
-# Default configuration for NemoLLMProxyRouteLLMStrategy
+# Default configuration for AdaptiveLLMProxyRouteLLMStrategy
 #
 # This file contains the default values for the RouteLLM strategy.
 # You can use this as a starting point for your own configuration.

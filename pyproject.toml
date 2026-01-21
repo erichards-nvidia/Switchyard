@@ -47,11 +47,11 @@ dev = [
     "respx>=0.20.0",
 ]
 all = [
-    "nemo-llm-proxy[routellm,dev]",
+    "adaptive-inference-proxy[routellm,dev]",
 ]
 
 [project.scripts]
-nemo-llm-proxy = "nemo_llm_proxy.server:main"
+adaptive-llm-proxy = "adaptive_llm_proxy.server:main"
 
 [project.urls]
 Homepage = "https://gitlab-master.nvidia.com/aire/agents/adaptive-inference-proxy"
@@ -62,7 +62,7 @@ Issues = "https://gitlab-master.nvidia.com/aire/agents/adaptive-inference-proxy/
 where = ["."]
 
 [tool.setuptools.package-data]
-nemo_llm_proxy = ["py.typed"]
+adaptive_llm_proxy = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

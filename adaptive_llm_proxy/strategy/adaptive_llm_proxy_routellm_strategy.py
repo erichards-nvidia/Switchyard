@@ -3,12 +3,12 @@
 import os
 from typing import Any, Optional
 
-from .nemo_llm_proxy_strategy import NemoLLMProxyStrategy
-from ..nemo_llm_proxy_routellm_strategy_config import NemoLLMProxyRouteLLMStrategyConfig
-from ..nemo_llm_proxy_exceptions import NemoLLMProxyStrategyError
+from .adaptive_llm_proxy_strategy import AdaptiveLLMProxyStrategy
+from ..adaptive_llm_proxy_routellm_strategy_config import AdaptiveLLMProxyRouteLLMStrategyConfig
+from ..adaptive_llm_proxy_exceptions import AdaptiveLLMProxyStrategyError
 
 
-class NemoLLMProxyRouteLLMStrategy(NemoLLMProxyStrategy):
+class AdaptiveLLMProxyRouteLLMStrategy(AdaptiveLLMProxyStrategy):
     """
     Strategy that uses RouteLLM for intelligent model routing.
     
@@ -22,13 +22,13 @@ class NemoLLMProxyRouteLLMStrategy(NemoLLMProxyStrategy):
     Example:
     
     ```python
-    config = NemoLLMProxyRouteLLMStrategyConfig(
+    config = AdaptiveLLMProxyRouteLLMStrategyConfig(
         router_type="mf",
         strong_model="gpt-4",
         weak_model="gpt-3.5-turbo",
         threshold=0.5,
     )
-    strategy = NemoLLMProxyRouteLLMStrategy(config)
+    strategy = AdaptiveLLMProxyRouteLLMStrategy(config)
     
     response = strategy.process(messages=[{"role": "user", "content": "Hello"}])
     ```
@@ -36,7 +36,7 @@ class NemoLLMProxyRouteLLMStrategy(NemoLLMProxyStrategy):
     
     def __init__(
         self,
-        config: Optional[NemoLLMProxyRouteLLMStrategyConfig] = None,
+        config: Optional[AdaptiveLLMProxyRouteLLMStrategyConfig] = None,
     ) -> None:
         """
         Initialize the RouteLLM strategy.
@@ -45,15 +45,15 @@ class NemoLLMProxyRouteLLMStrategy(NemoLLMProxyStrategy):
             config: Strategy configuration. If None, uses default values.
             
         Raises:
-            NemoLLMProxyStrategyError: If API key is not available.
+            AdaptiveLLMProxyStrategyError: If API key is not available.
         """
         if config is None:
-            config = NemoLLMProxyRouteLLMStrategyConfig()
+            config = AdaptiveLLMProxyRouteLLMStrategyConfig()
         
         # Get API key from config or environment
         api_key = config.api_key or os.environ.get("OPENAI_API_KEY")
         if not api_key:
-            raise NemoLLMProxyStrategyError(
+            raise AdaptiveLLMProxyStrategyError(
                 "API key is required for RouteLLM strategy. "
                 "Set it via config.api_key or OPENAI_API_KEY environment variable."
             )

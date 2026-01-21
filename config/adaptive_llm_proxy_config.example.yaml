@@ -1,6 +1,6 @@
-# NemoLLMProxy Configuration Example
+# AdaptiveLLMProxy Configuration Example
 #
-# This file demonstrates how to configure NemoLLMProxy with strategies.
+# This file demonstrates how to configure AdaptiveLLMProxy with strategies.
 # Copy this file and modify it to suit your needs.
 
 # List of strategies to apply in order.

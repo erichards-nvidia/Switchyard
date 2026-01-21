@@ -232,7 +232,7 @@ async def messages(
     Anthropic-compatible messages endpoint.
     
     Accepts Anthropic Messages API requests and routes them
-    through the NemoLLMProxy strategy chain.
+    through the AdaptiveLLMProxy strategy chain.
     """
     # Get the proxy instance from app state
     proxy = request.app.state.proxy

@@ -1,4 +1,4 @@
-"""API endpoints for NemoLLMProxy server."""
+"""API endpoints for AdaptiveLLMProxy server."""
 
 from .openai_endpoint import router as openai_router
 from .anthropic_endpoint import router as anthropic_router

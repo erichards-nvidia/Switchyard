@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-NemoLLMProxy Example Script
+AdaptiveLLMProxy Example Script
 
-This script demonstrates how to use the NemoLLMProxy library
+This script demonstrates how to use the AdaptiveLLMProxy library
 as a drop-in replacement for LiteLLM with intelligent model routing.
 """
 
@@ -13,11 +13,11 @@ from pathlib import Path
 # Add package to path for development (not needed when installed via pip)
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from nemo_llm_proxy import (
-    NemoLLMProxy,
-    NemoLLMProxyConfig,
-    NemoLLMProxyStrategyEnum,
-    NemoLLMProxyRouteLLMStrategyConfig,
+from adaptive_llm_proxy import (
+    AdaptiveLLMProxy,
+    AdaptiveLLMProxyConfig,
+    AdaptiveLLMProxyStrategyEnum,
+    AdaptiveLLMProxyRouteLLMStrategyConfig,
 )
 
 
@@ -28,14 +28,14 @@ def example_from_yaml():
     print("=" * 60)
     
     # Load config from YAML
-    config_path = Path(__file__).parent.parent / "config" / "nemo_llm_proxy_config.example.yaml"
-    config = NemoLLMProxyConfig.from_yaml(config_path)
+    config_path = Path(__file__).parent.parent / "config" / "adaptive_llm_proxy_config.example.yaml"
+    config = AdaptiveLLMProxyConfig.from_yaml(config_path)
     
     print(f"Loaded strategies: {[s.value for s in config.strategies]}")
     print(f"Strategy configs: {config.strategy_configs}")
     
     # Create proxy
-    proxy = NemoLLMProxy(config)
+    proxy = AdaptiveLLMProxy(config)
     print(f"Proxy initialized with {len(proxy.strategies)} strategies")
     
     return proxy
@@ -48,10 +48,10 @@ def example_programmatic():
     print("=" * 60)
     
     # Create config programmatically
-    config = NemoLLMProxyConfig(
-        strategies=[NemoLLMProxyStrategyEnum.ROUTELLM],
+    config = AdaptiveLLMProxyConfig(
+        strategies=[AdaptiveLLMProxyStrategyEnum.ROUTELLM],
         strategy_configs={
-            NemoLLMProxyStrategyEnum.ROUTELLM: NemoLLMProxyRouteLLMStrategyConfig(
+            AdaptiveLLMProxyStrategyEnum.ROUTELLM: AdaptiveLLMProxyRouteLLMStrategyConfig(
                 router_type="mf",
                 strong_model="gpt-4",
                 weak_model="gpt-3.5-turbo",
@@ -63,7 +63,7 @@ def example_programmatic():
     print(f"Created config with strategies: {[s.value for s in config.strategies]}")
     
     # Create proxy
-    proxy = NemoLLMProxy(config)
+    proxy = AdaptiveLLMProxy(config)
     print(f"Proxy initialized with {len(proxy.strategies)} strategies")
     
     return proxy
@@ -79,9 +79,9 @@ def example_load_strategy_config_separately():
     strategy_config_path = (
         Path(__file__).parent.parent 
         / "config" 
-        / "nemo_llm_proxy_routellm_strategy_config.default.yaml"
+        / "adaptive_llm_proxy_routellm_strategy_config.default.yaml"
     )
-    routellm_config = NemoLLMProxyRouteLLMStrategyConfig.from_yaml(strategy_config_path)
+    routellm_config = AdaptiveLLMProxyRouteLLMStrategyConfig.from_yaml(strategy_config_path)
     
     print(f"Router type: {routellm_config.router_type}")
     print(f"Strong model: {routellm_config.strong_model}")
@@ -89,20 +89,20 @@ def example_load_strategy_config_separately():
     print(f"Threshold: {routellm_config.threshold}")
     
     # Use the loaded strategy config in a proxy config
-    config = NemoLLMProxyConfig(
-        strategies=[NemoLLMProxyStrategyEnum.ROUTELLM],
+    config = AdaptiveLLMProxyConfig(
+        strategies=[AdaptiveLLMProxyStrategyEnum.ROUTELLM],
         strategy_configs={
-            NemoLLMProxyStrategyEnum.ROUTELLM: routellm_config
+            AdaptiveLLMProxyStrategyEnum.ROUTELLM: routellm_config
         }
     )
     
-    proxy = NemoLLMProxy(config)
+    proxy = AdaptiveLLMProxy(config)
     print(f"Proxy initialized with {len(proxy.strategies)} strategies")
     
     return proxy
 
 
-def example_sync_completion(proxy: NemoLLMProxy):
+def example_sync_completion(proxy: AdaptiveLLMProxy):
     """Example: Make a synchronous completion call."""
     print("\n" + "=" * 60)
     print("Example 4: Sync completion call")
@@ -120,7 +120,7 @@ def example_sync_completion(proxy: NemoLLMProxy):
     print("# print(response)")
 
 
-async def example_async_completion(proxy: NemoLLMProxy):
+async def example_async_completion(proxy: AdaptiveLLMProxy):
     """Example: Make an asynchronous completion call."""
     print("\n" + "=" * 60)
     print("Example 5: Async completion call")
@@ -140,7 +140,7 @@ async def example_async_completion(proxy: NemoLLMProxy):
 
 async def main():
     """Run all examples."""
-    print("NemoLLMProxy Examples")
+    print("AdaptiveLLMProxy Examples")
     print("=" * 60)
     print()
     

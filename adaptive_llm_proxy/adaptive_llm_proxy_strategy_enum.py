@@ -1,9 +1,9 @@
-"""Strategy enum registry for NemoLLMProxy."""
+"""Strategy enum registry for AdaptiveLLMProxy."""
 
 from enum import Enum
 
 
-class NemoLLMProxyStrategyEnum(Enum):
+class AdaptiveLLMProxyStrategyEnum(Enum):
     """
     Enum representing available proxy strategies.
     

@@ -1,4 +1,4 @@
-"""Server configuration for NemoLLMProxy."""
+"""Server configuration for AdaptiveLLMProxy."""
 
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -6,15 +6,15 @@ from typing import Any, Union
 
 import yaml
 
-from ..nemo_llm_proxy_exceptions import NemoLLMProxyYAMLError, NemoLLMProxyConfigError
-from ..nemo_llm_proxy_strategy_enum import NemoLLMProxyStrategyEnum
-from ..nemo_llm_proxy_config import NemoLLMProxyConfig, STRATEGY_CONFIG_CLASSES
+from ..adaptive_llm_proxy_exceptions import AdaptiveLLMProxyYAMLError, AdaptiveLLMProxyConfigError
+from ..adaptive_llm_proxy_strategy_enum import AdaptiveLLMProxyStrategyEnum
+from ..adaptive_llm_proxy_config import AdaptiveLLMProxyConfig, STRATEGY_CONFIG_CLASSES
 
 
 @dataclass
-class NemoLLMProxyServerConfig:
+class AdaptiveLLMProxyServerConfig:
     """
-    Server configuration for NemoLLMProxy.
+    Server configuration for AdaptiveLLMProxy.
     
     Combines server settings (host, port) with the proxy configuration
     (strategies and their configs).
@@ -22,15 +22,15 @@ class NemoLLMProxyServerConfig:
     Attributes:
         host: Host address to bind to (default: "0.0.0.0").
         port: Port number to bind to (default: 4000).
-        proxy_config: The underlying NemoLLMProxyConfig for strategy chain.
+        proxy_config: The underlying AdaptiveLLMProxyConfig for strategy chain.
     """
     
-    proxy_config: NemoLLMProxyConfig
+    proxy_config: AdaptiveLLMProxyConfig
     host: str = "0.0.0.0"
     port: int = 4000
     
     @classmethod
-    def from_yaml(cls, path: Union[str, Path]) -> "NemoLLMProxyServerConfig":
+    def from_yaml(cls, path: Union[str, Path]) -> "AdaptiveLLMProxyServerConfig":
         """
         Load server configuration from a YAML file.
         
@@ -57,11 +57,11 @@ class NemoLLMProxyServerConfig:
             path: Path to the YAML configuration file.
             
         Returns:
-            NemoLLMProxyServerConfig instance.
+            AdaptiveLLMProxyServerConfig instance.
             
         Raises:
-            NemoLLMProxyYAMLError: If the file cannot be read or parsed.
-            NemoLLMProxyConfigError: If the configuration is invalid.
+            AdaptiveLLMProxyYAMLError: If the file cannot be read or parsed.
+            AdaptiveLLMProxyConfigError: If the configuration is invalid.
         """
         path = Path(path)
         
@@ -69,12 +69,12 @@ class NemoLLMProxyServerConfig:
             with open(path, "r") as f:
                 data = yaml.safe_load(f)
         except FileNotFoundError:
-            raise NemoLLMProxyYAMLError(f"Configuration file not found: {path}")
+            raise AdaptiveLLMProxyYAMLError(f"Configuration file not found: {path}")
         except yaml.YAMLError as e:
-            raise NemoLLMProxyYAMLError(f"Error parsing YAML file {path}: {e}")
+            raise AdaptiveLLMProxyYAMLError(f"Error parsing YAML file {path}: {e}")
         
         if data is None:
-            raise NemoLLMProxyConfigError("Configuration file is empty")
+            raise AdaptiveLLMProxyConfigError("Configuration file is empty")
         
         # Extract server config
         server_data = data.get("server", {})
@@ -84,23 +84,23 @@ class NemoLLMProxyServerConfig:
         # Parse strategies list
         strategies_raw = data.get("strategies", [])
         if not strategies_raw:
-            raise NemoLLMProxyConfigError("No strategies specified in configuration")
+            raise AdaptiveLLMProxyConfigError("No strategies specified in configuration")
         
-        strategies: list[NemoLLMProxyStrategyEnum] = []
+        strategies: list[AdaptiveLLMProxyStrategyEnum] = []
         for strategy_name in strategies_raw:
             try:
-                strategy_enum = NemoLLMProxyStrategyEnum(strategy_name)
+                strategy_enum = AdaptiveLLMProxyStrategyEnum(strategy_name)
                 strategies.append(strategy_enum)
             except ValueError:
-                valid_strategies = [e.value for e in NemoLLMProxyStrategyEnum]
-                raise NemoLLMProxyConfigError(
+                valid_strategies = [e.value for e in AdaptiveLLMProxyStrategyEnum]
+                raise AdaptiveLLMProxyConfigError(
                     f"Unknown strategy '{strategy_name}'. "
                     f"Valid strategies are: {valid_strategies}"
                 )
         
         # Parse strategy configs
         strategy_configs_raw = data.get("strategy_configs", {})
-        strategy_configs: dict[NemoLLMProxyStrategyEnum, Any] = {}
+        strategy_configs: dict[AdaptiveLLMProxyStrategyEnum, Any] = {}
         
         for strategy_enum in strategies:
             strategy_name = strategy_enum.value
@@ -112,7 +112,7 @@ class NemoLLMProxyServerConfig:
                     try:
                         strategy_configs[strategy_enum] = config_class(**config_data)
                     except TypeError as e:
-                        raise NemoLLMProxyConfigError(
+                        raise AdaptiveLLMProxyConfigError(
                             f"Invalid configuration for strategy '{strategy_name}': {e}"
                         )
                 else:
@@ -120,7 +120,7 @@ class NemoLLMProxyServerConfig:
                     strategy_configs[strategy_enum] = config_data
         
         # Create the proxy config
-        proxy_config = NemoLLMProxyConfig(
+        proxy_config = AdaptiveLLMProxyConfig(
             strategies=strategies,
             strategy_configs=strategy_configs
         )

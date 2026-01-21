@@ -1,10 +1,10 @@
-"""Abstract base class for NemoLLMProxy strategies."""
+"""Abstract base class for AdaptiveLLMProxy strategies."""
 
 from abc import ABC, abstractmethod
 from typing import Any
 
 
-class NemoLLMProxyStrategy(ABC):
+class AdaptiveLLMProxyStrategy(ABC):
     """
     Abstract base class for all proxy strategies.
     

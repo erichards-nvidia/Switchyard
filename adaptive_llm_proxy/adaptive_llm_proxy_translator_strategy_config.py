@@ -5,7 +5,7 @@ from typing import Optional
 
 
 @dataclass
-class NemoLLMProxyTranslatorStrategyConfig:
+class AdaptiveLLMProxyTranslatorStrategyConfig:
     """
     Configuration for translator strategies (Anthropic↔OpenAI).
 

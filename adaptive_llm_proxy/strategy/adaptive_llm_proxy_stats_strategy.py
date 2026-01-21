@@ -4,8 +4,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Optional
 
-from .nemo_llm_proxy_strategy import NemoLLMProxyStrategy
-from ..nemo_llm_proxy_stats_strategy_config import NemoLLMProxyStatsStrategyConfig
+from .adaptive_llm_proxy_strategy import AdaptiveLLMProxyStrategy
+from ..adaptive_llm_proxy_stats_strategy_config import AdaptiveLLMProxyStatsStrategyConfig
 
 
 @dataclass
@@ -42,7 +42,7 @@ class AccumulatedStats:
         }
 
 
-class NemoLLMProxyStatsStrategy(NemoLLMProxyStrategy):
+class AdaptiveLLMProxyStatsStrategy(AdaptiveLLMProxyStrategy):
     """
     Strategy that tracks and accumulates token usage statistics.
     
@@ -53,30 +53,30 @@ class NemoLLMProxyStatsStrategy(NemoLLMProxyStrategy):
     Example:
     
     ```python
-    config = NemoLLMProxyConfig(
+    config = AdaptiveLLMProxyConfig(
         strategies=[
-            NemoLLMProxyStrategyEnum.LITELLM,
-            NemoLLMProxyStrategyEnum.STATS,  # After LLM strategy
+            AdaptiveLLMProxyStrategyEnum.LITELLM,
+            AdaptiveLLMProxyStrategyEnum.STATS,  # After LLM strategy
         ],
         strategy_configs={
-            NemoLLMProxyStrategyEnum.STATS: NemoLLMProxyStatsStrategyConfig(
+            AdaptiveLLMProxyStrategyEnum.STATS: AdaptiveLLMProxyStatsStrategyConfig(
                 log_per_request=True,
             ),
         }
     )
     
-    proxy = NemoLLMProxy(config)
+    proxy = AdaptiveLLMProxy(config)
     response = proxy.completion(messages=[...])
     
     # Get accumulated stats
-    stats_strategy = proxy.get_strategy(NemoLLMProxyStrategyEnum.STATS)
+    stats_strategy = proxy.get_strategy(AdaptiveLLMProxyStrategyEnum.STATS)
     print(stats_strategy.get_stats())
     ```
     """
     
     def __init__(
         self,
-        config: Optional[NemoLLMProxyStatsStrategyConfig] = None,
+        config: Optional[AdaptiveLLMProxyStatsStrategyConfig] = None,
     ) -> None:
         """
         Initialize the Stats strategy.
@@ -85,7 +85,7 @@ class NemoLLMProxyStatsStrategy(NemoLLMProxyStrategy):
             config: Strategy configuration. If None, uses default values.
         """
         if config is None:
-            config = NemoLLMProxyStatsStrategyConfig()
+            config = AdaptiveLLMProxyStatsStrategyConfig()
         
         self.config = config
         self._stats = AccumulatedStats()

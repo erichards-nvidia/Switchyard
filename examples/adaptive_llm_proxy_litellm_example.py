@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-NemoLLMProxy LiteLLM Strategy Example Script
+AdaptiveLLMProxy LiteLLM Strategy Example Script
 
-This script demonstrates how to use the NemoLLMProxy library
+This script demonstrates how to use the AdaptiveLLMProxy library
 with the LiteLLM strategy for unified access to 100+ LLM providers.
 
 The LiteLLM strategy requires no configuration - just set your API keys
@@ -22,23 +22,23 @@ from pathlib import Path
 # Add package to path for development (not needed when installed via pip)
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from nemo_llm_proxy import (
-    NemoLLMProxy,
-    NemoLLMProxyConfig,
-    NemoLLMProxyStrategyEnum,
+from adaptive_llm_proxy import (
+    AdaptiveLLMProxy,
+    AdaptiveLLMProxyConfig,
+    AdaptiveLLMProxyStrategyEnum,
 )
 
 
-def create_proxy() -> NemoLLMProxy:
+def create_proxy() -> AdaptiveLLMProxy:
     """
-    Create a NemoLLMProxy with the LiteLLM strategy.
+    Create a AdaptiveLLMProxy with the LiteLLM strategy.
     
     No configuration needed - just specify the strategy.
     """
-    config = NemoLLMProxyConfig(
-        strategies=[NemoLLMProxyStrategyEnum.LITELLM]
+    config = AdaptiveLLMProxyConfig(
+        strategies=[AdaptiveLLMProxyStrategyEnum.LITELLM]
     )
-    return NemoLLMProxy(config)
+    return AdaptiveLLMProxy(config)
 
 
 def example_basic_usage():
@@ -67,7 +67,7 @@ def example_basic_usage():
     return proxy
 
 
-def example_sync_completion(proxy: NemoLLMProxy, model: str):
+def example_sync_completion(proxy: AdaptiveLLMProxy, model: str):
     """Example: Make a synchronous completion request."""
     print("\n" + "=" * 60)
     print("Example 2: Synchronous completion")
@@ -98,7 +98,7 @@ def example_sync_completion(proxy: NemoLLMProxy, model: str):
         return None
 
 
-async def example_async_completion(proxy: NemoLLMProxy, model: str):
+async def example_async_completion(proxy: AdaptiveLLMProxy, model: str):
     """Example: Make an asynchronous completion request."""
     print("\n" + "=" * 60)
     print("Example 3: Asynchronous completion")
@@ -128,7 +128,7 @@ async def example_async_completion(proxy: NemoLLMProxy, model: str):
         return None
 
 
-def example_streaming(proxy: NemoLLMProxy, model: str):
+def example_streaming(proxy: AdaptiveLLMProxy, model: str):
     """Example: Streaming completion with LiteLLM."""
     print("\n" + "=" * 60)
     print("Example 4: Streaming completion")
@@ -155,7 +155,7 @@ def example_streaming(proxy: NemoLLMProxy, model: str):
         print(f"Error (expected if no API key): {type(e).__name__}: {e}")
 
 
-def example_multiple_providers(proxy: NemoLLMProxy):
+def example_multiple_providers(proxy: AdaptiveLLMProxy):
     """Example: Using multiple providers with the same proxy."""
     print("\n" + "=" * 60)
     print("Example 5: Multiple providers with same proxy")
@@ -179,7 +179,7 @@ def example_multiple_providers(proxy: NemoLLMProxy):
 def main():
     """Run all examples."""
     print("\n" + "#" * 60)
-    print("# NemoLLMProxy LiteLLM Strategy Examples")
+    print("# AdaptiveLLMProxy LiteLLM Strategy Examples")
     print("#" * 60)
     
     # Check for API key

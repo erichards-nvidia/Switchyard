@@ -1,11 +1,11 @@
-# NemoLLMProxy Server Configuration Example
+# AdaptiveLLMProxy Server Configuration Example
 #
-# This file demonstrates how to configure NemoLLMProxy in server mode.
+# This file demonstrates how to configure AdaptiveLLMProxy in server mode.
 # The server hosts the proxy as an HTTP service that intercepts LLM requests.
 #
 # Usage:
-#   nemo-llm-proxy --config this_file.yaml
-#   nemo-llm-proxy --config this_file.yaml --host 0.0.0.0 --port 8000
+#   adaptive-llm-proxy --config this_file.yaml
+#   adaptive-llm-proxy --config this_file.yaml --host 0.0.0.0 --port 8000
 #
 # Then point your clients to http://localhost:4000 (or your configured host:port)
 

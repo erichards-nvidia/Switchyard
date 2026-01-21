@@ -1,4 +1,4 @@
-"""Main configuration for NemoLLMProxy."""
+"""Main configuration for AdaptiveLLMProxy."""
 
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -6,38 +6,38 @@ from typing import Any, Union
 
 import yaml
 
-from .nemo_llm_proxy_exceptions import NemoLLMProxyYAMLError, NemoLLMProxyConfigError
-from .nemo_llm_proxy_strategy_enum import NemoLLMProxyStrategyEnum
-from .nemo_llm_proxy_routellm_strategy_config import NemoLLMProxyRouteLLMStrategyConfig
-from .nemo_llm_proxy_stats_strategy_config import NemoLLMProxyStatsStrategyConfig
-from .nemo_llm_proxy_translator_strategy_config import NemoLLMProxyTranslatorStrategyConfig
+from .adaptive_llm_proxy_exceptions import AdaptiveLLMProxyYAMLError, AdaptiveLLMProxyConfigError
+from .adaptive_llm_proxy_strategy_enum import AdaptiveLLMProxyStrategyEnum
+from .adaptive_llm_proxy_routellm_strategy_config import AdaptiveLLMProxyRouteLLMStrategyConfig
+from .adaptive_llm_proxy_stats_strategy_config import AdaptiveLLMProxyStatsStrategyConfig
+from .adaptive_llm_proxy_translator_strategy_config import AdaptiveLLMProxyTranslatorStrategyConfig
 
 
 # Mapping from strategy enum to its config class
 # Note: LITELLM strategy doesn't need config - it uses standard LiteLLM env vars
-STRATEGY_CONFIG_CLASSES: dict[NemoLLMProxyStrategyEnum, type] = {
-    NemoLLMProxyStrategyEnum.ROUTELLM: NemoLLMProxyRouteLLMStrategyConfig,
-    NemoLLMProxyStrategyEnum.STATS: NemoLLMProxyStatsStrategyConfig,
-    NemoLLMProxyStrategyEnum.ANTHROPIC_TO_OPENAI: NemoLLMProxyTranslatorStrategyConfig,
-    NemoLLMProxyStrategyEnum.OPENAI_TO_ANTHROPIC: NemoLLMProxyTranslatorStrategyConfig,
+STRATEGY_CONFIG_CLASSES: dict[AdaptiveLLMProxyStrategyEnum, type] = {
+    AdaptiveLLMProxyStrategyEnum.ROUTELLM: AdaptiveLLMProxyRouteLLMStrategyConfig,
+    AdaptiveLLMProxyStrategyEnum.STATS: AdaptiveLLMProxyStatsStrategyConfig,
+    AdaptiveLLMProxyStrategyEnum.ANTHROPIC_TO_OPENAI: AdaptiveLLMProxyTranslatorStrategyConfig,
+    AdaptiveLLMProxyStrategyEnum.OPENAI_TO_ANTHROPIC: AdaptiveLLMProxyTranslatorStrategyConfig,
 }
 
 
 @dataclass
-class NemoLLMProxyConfig:
+class AdaptiveLLMProxyConfig:
     """
-    Main configuration for NemoLLMProxy.
+    Main configuration for AdaptiveLLMProxy.
     
     Attributes:
         strategies: List of strategy enums in execution order.
         strategy_configs: Mapping from strategy enum to its configuration.
     """
     
-    strategies: list[NemoLLMProxyStrategyEnum]
-    strategy_configs: dict[NemoLLMProxyStrategyEnum, Any] = field(default_factory=dict)
+    strategies: list[AdaptiveLLMProxyStrategyEnum]
+    strategy_configs: dict[AdaptiveLLMProxyStrategyEnum, Any] = field(default_factory=dict)
     
     @classmethod
-    def from_yaml(cls, path: Union[str, Path]) -> "NemoLLMProxyConfig":
+    def from_yaml(cls, path: Union[str, Path]) -> "AdaptiveLLMProxyConfig":
         """
         Load configuration from a YAML file.
         
@@ -59,11 +59,11 @@ class NemoLLMProxyConfig:
             path: Path to the YAML configuration file.
             
         Returns:
-            NemoLLMProxyConfig instance.
+            AdaptiveLLMProxyConfig instance.
             
         Raises:
-            NemoLLMProxyYAMLError: If the file cannot be read or parsed.
-            NemoLLMProxyConfigError: If the configuration is invalid.
+            AdaptiveLLMProxyYAMLError: If the file cannot be read or parsed.
+            AdaptiveLLMProxyConfigError: If the configuration is invalid.
         """
         path = Path(path)
         
@@ -71,33 +71,33 @@ class NemoLLMProxyConfig:
             with open(path, "r") as f:
                 data = yaml.safe_load(f)
         except FileNotFoundError:
-            raise NemoLLMProxyYAMLError(f"Configuration file not found: {path}")
+            raise AdaptiveLLMProxyYAMLError(f"Configuration file not found: {path}")
         except yaml.YAMLError as e:
-            raise NemoLLMProxyYAMLError(f"Error parsing YAML file {path}: {e}")
+            raise AdaptiveLLMProxyYAMLError(f"Error parsing YAML file {path}: {e}")
         
         if data is None:
-            raise NemoLLMProxyConfigError("Configuration file is empty")
+            raise AdaptiveLLMProxyConfigError("Configuration file is empty")
         
         # Parse strategies list
         strategies_raw = data.get("strategies", [])
         if not strategies_raw:
-            raise NemoLLMProxyConfigError("No strategies specified in configuration")
+            raise AdaptiveLLMProxyConfigError("No strategies specified in configuration")
         
-        strategies: list[NemoLLMProxyStrategyEnum] = []
+        strategies: list[AdaptiveLLMProxyStrategyEnum] = []
         for strategy_name in strategies_raw:
             try:
-                strategy_enum = NemoLLMProxyStrategyEnum(strategy_name)
+                strategy_enum = AdaptiveLLMProxyStrategyEnum(strategy_name)
                 strategies.append(strategy_enum)
             except ValueError:
-                valid_strategies = [e.value for e in NemoLLMProxyStrategyEnum]
-                raise NemoLLMProxyConfigError(
+                valid_strategies = [e.value for e in AdaptiveLLMProxyStrategyEnum]
+                raise AdaptiveLLMProxyConfigError(
                     f"Unknown strategy '{strategy_name}'. "
                     f"Valid strategies are: {valid_strategies}"
                 )
         
         # Parse strategy configs
         strategy_configs_raw = data.get("strategy_configs", {})
-        strategy_configs: dict[NemoLLMProxyStrategyEnum, Any] = {}
+        strategy_configs: dict[AdaptiveLLMProxyStrategyEnum, Any] = {}
         
         for strategy_enum in strategies:
             strategy_name = strategy_enum.value
@@ -109,7 +109,7 @@ class NemoLLMProxyConfig:
                     try:
                         strategy_configs[strategy_enum] = config_class(**config_data)
                     except TypeError as e:
-                        raise NemoLLMProxyConfigError(
+                        raise AdaptiveLLMProxyConfigError(
                             f"Invalid configuration for strategy '{strategy_name}': {e}"
                         )
                 else:

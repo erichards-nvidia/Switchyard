@@ -6,13 +6,13 @@ from typing import Union
 
 import yaml
 
-from .nemo_llm_proxy_exceptions import NemoLLMProxyYAMLError
+from .adaptive_llm_proxy_exceptions import AdaptiveLLMProxyYAMLError
 
 
 @dataclass
-class NemoLLMProxyStatsStrategyConfig:
+class AdaptiveLLMProxyStatsStrategyConfig:
     """
-    Configuration for NemoLLMProxyStatsStrategy.
+    Configuration for AdaptiveLLMProxyStatsStrategy.
     
     This config controls how the stats strategy logs and tracks token usage.
     
@@ -27,7 +27,7 @@ class NemoLLMProxyStatsStrategyConfig:
     include_timestamps: bool = False
     
     @classmethod
-    def from_yaml(cls, path: Union[str, Path]) -> "NemoLLMProxyStatsStrategyConfig":
+    def from_yaml(cls, path: Union[str, Path]) -> "AdaptiveLLMProxyStatsStrategyConfig":
         """
         Load configuration from a YAML file.
         
@@ -35,10 +35,10 @@ class NemoLLMProxyStatsStrategyConfig:
             path: Path to the YAML configuration file.
             
         Returns:
-            NemoLLMProxyStatsStrategyConfig instance.
+            AdaptiveLLMProxyStatsStrategyConfig instance.
             
         Raises:
-            NemoLLMProxyYAMLError: If the file cannot be read or parsed.
+            AdaptiveLLMProxyYAMLError: If the file cannot be read or parsed.
         """
         path = Path(path)
         
@@ -46,9 +46,9 @@ class NemoLLMProxyStatsStrategyConfig:
             with open(path, "r") as f:
                 data = yaml.safe_load(f)
         except FileNotFoundError:
-            raise NemoLLMProxyYAMLError(f"Configuration file not found: {path}")
+            raise AdaptiveLLMProxyYAMLError(f"Configuration file not found: {path}")
         except yaml.YAMLError as e:
-            raise NemoLLMProxyYAMLError(f"Error parsing YAML file {path}: {e}")
+            raise AdaptiveLLMProxyYAMLError(f"Error parsing YAML file {path}: {e}")
         
         if data is None:
             data = {}
