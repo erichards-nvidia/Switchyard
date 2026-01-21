@@ -6,41 +6,76 @@ NemoLLMProxy acts as a drop-in replacement for LiteLLM, allowing you to route re
 
 ## Features
 
-- **Strategy Pattern**: Chain multiple strategies together (routing, caching, logging, etc.)
-- **LiteLLM Integration**: Access 100+ LLM providers with a unified interface
-- **RouteLLM Integration**: Intelligent model routing to reduce costs while maintaining quality
-- **YAML Configuration**: Configure strategies via YAML files or programmatically
-- **Sync & Async**: Full support for both synchronous and asynchronous operations
+- **Strategy Pattern** — Chain multiple strategies together (routing, caching, logging, etc.)
+- **LiteLLM Integration** — Access 100+ LLM providers with a unified interface
+- **RouteLLM Integration** — Intelligent model routing to reduce costs while maintaining quality
+- **OpenAI & Anthropic Compatible Server** — Run as a standalone proxy server
+- **YAML Configuration** — Configure strategies via YAML files or programmatically
+- **Sync & Async** — Full support for both synchronous and asynchronous operations
 
-## Installation
+## Requirements
 
-### Basic Installation (LiteLLM only)
-
-```bash
-pip install .
-```
-
-### With RouteLLM Support
-
-```bash
-pip install ".[routellm]"
-```
-
-### Development Installation
-
-```bash
-pip install -e ".[dev]"
-```
-
-### Full Installation (all features)
-
-```bash
-pip install ".[all]"
-```
+- Python 3.10+
+- [uv](https://github.com/astral-sh/uv) (recommended) or pip
 
 ## Quick Start
 
-### Using LiteLLM Strategy
+### Installation with uv (Recommended)
+
+The easiest way to get started is using the setup script:
+
+```bash
+# Clone the repository
+git clone https://github.com/yourusername/nemo-llm-proxy.git
+cd nemo-llm-proxy
+
+# Basic installation
+./setup.sh
+
+# Activate the virtual environment
+source .venv/bin/activate
+```
+
+#### Setup Options
+
+```bash
+# Development installation (includes pytest, ruff, mypy)
+./setup.sh --dev
+
+# With RouteLLM support
+./setup.sh --routellm
+
+# All optional dependencies
+./setup.sh --all
+
+# Specify Python version
+./setup.sh --python 3.12 --dev
+
+# Show all options
+./setup.sh --help
+```
+
+### Installation with pip
+
+```bash
+# Basic installation
+pip install .
+
+# With RouteLLM support
+pip install ".[routellm]"
+
+# Development installation
+pip install -e ".[dev]"
+
+# Full installation (all features)
+pip install ".[all]"
+```
+
+## Usage
+
+### As a Python Library
+
+#### Basic Example with LiteLLM Strategy
 
 ```python
 from nemo_llm_proxy import (
@@ -55,8 +90,8 @@ config = NemoLLMProxyConfig(
     strategies=[NemoLLMProxyStrategyEnum.LITELLM],
     strategy_configs={
         NemoLLMProxyStrategyEnum.LITELLM: NemoLLMProxyLiteLLMStrategyConfig(
-            model="openai/nvidia/nvidia/Nemotron-3-Nano-30B-A3B",
-            api_base="https://inference-api.nvidia.com",
+            model="openai/gpt-4",
+            api_base="https://api.openai.com/v1",
         )
     }
 )
@@ -64,7 +99,7 @@ config = NemoLLMProxyConfig(
 # Create proxy
 proxy = NemoLLMProxy(config)
 
-# Make completion request (sync)
+# Synchronous completion
 response = proxy.completion(
     messages=[{"role": "user", "content": "Hello!"}],
     temperature=0.7,
@@ -72,13 +107,13 @@ response = proxy.completion(
 )
 print(response.choices[0].message.content)
 
-# Make completion request (async)
+# Asynchronous completion
 response = await proxy.acompletion(
     messages=[{"role": "user", "content": "Hello!"}],
 )
 ```
 
-### Using YAML Configuration
+#### Using YAML Configuration
 
 Create a config file `config.yaml`:
 
@@ -88,8 +123,8 @@ strategies:
 
 strategy_configs:
   litellm:
-    model: openai/nvidia/nvidia/Nemotron-3-Nano-30B-A3B
-    api_base: https://inference-api.nvidia.com
+    model: openai/gpt-4
+    api_base: https://api.openai.com/v1
     timeout: 30.0
     max_retries: 2
 ```
@@ -107,7 +142,7 @@ response = proxy.completion(
 )
 ```
 
-### Using RouteLLM Strategy
+#### Using RouteLLM Strategy
 
 > **Note**: RouteLLM requires the `OPENAI_API_KEY` environment variable to be set.
 
@@ -140,14 +175,31 @@ response = proxy.completion(
 )
 ```
 
+### As a Proxy Server
+
+Run NemoLLMProxy as a standalone server that exposes OpenAI and Anthropic compatible endpoints:
+
+```bash
+# Start the server
+nemo-llm-proxy --config config/nemo_llm_proxy_server_config.example.yaml
+
+# Or with uvicorn directly
+uvicorn nemo_llm_proxy.server:app --host 0.0.0.0 --port 8000
+```
+
+The server exposes:
+- `/v1/chat/completions` — OpenAI-compatible chat completions
+- `/v1/messages` — Anthropic-compatible messages API
+
 ## Available Strategies
 
 | Strategy | Description | Optional Dependency |
 |----------|-------------|---------------------|
 | `LITELLM` | Unified LLM provider access (100+ providers) | Included |
 | `ROUTELLM` | Intelligent routing between strong/weak models | `pip install ".[routellm]"` |
+| `STATS` | Request statistics and logging | Included |
 
-## Configuration
+## Configuration Reference
 
 ### LiteLLM Strategy Config
 
@@ -164,23 +216,61 @@ response = proxy.completion(
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `router_type` | str | "mf" | Router type: "mf", "bert", "sw_ranking" |
+| `router_type` | str | "mf" | Router type: `mf`, `bert`, `sw_ranking` |
 | `strong_model` | str | "gpt-4" | Model for complex queries |
 | `weak_model` | str | "gpt-3.5-turbo" | Model for simple queries |
 | `threshold` | float | 0.5 | Routing threshold (0.0-1.0) |
+
+## Project Structure
+
+```
+nemo_llm_proxy/
+├── __init__.py                 # Package exports
+├── nemo_llm_proxy.py           # Main proxy class
+├── nemo_llm_proxy_config.py    # Configuration classes
+├── server/                     # Proxy server implementation
+│   ├── nemo_llm_proxy_server.py
+│   └── endpoints/              # API endpoints
+│       ├── openai_endpoint.py
+│       └── anthropic_endpoint.py
+└── strategy/                   # Strategy implementations
+    ├── nemo_llm_proxy_litellm_strategy.py
+    ├── nemo_llm_proxy_routellm_strategy.py
+    └── nemo_llm_proxy_stats_strategy.py
+```
 
 ## Examples
 
 See the `examples/` directory for complete examples:
 
-- `nemo_llm_proxy_example.py` - Basic usage with RouteLLM
-- `nemo_llm_proxy_litellm_example.py` - LiteLLM with NVIDIA API
+- `nemo_llm_proxy_example.py` — Basic usage with RouteLLM
+- `nemo_llm_proxy_litellm_example.py` — LiteLLM with NVIDIA API
+
+## Development
+
+```bash
+# Install with dev dependencies
+./setup.sh --dev
+source .venv/bin/activate
+
+# Run tests
+pytest
+
+# Run tests with coverage
+pytest --cov=nemo_llm_proxy
+
+# Lint code
+ruff check .
+
+# Type check
+mypy nemo_llm_proxy
+```
 
 ## Environment Variables
 
 | Variable | Description |
 |----------|-------------|
-| `OPENAI_API_KEY` | API key for OpenAI, NVIDIA, or other compatible APIs |
+| `OPENAI_API_KEY` | API key for OpenAI or compatible APIs |
 | `ANTHROPIC_API_KEY` | API key for Anthropic Claude |
 
 ## License
