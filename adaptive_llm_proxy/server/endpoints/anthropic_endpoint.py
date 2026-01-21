@@ -223,11 +223,11 @@ async def _stream_anthropic_response(
         yield f"event: error\ndata: {json.dumps(error_data)}\n\n"
 
 
-@router.post("/v1/messages")
+@router.post("/v1/messages", response_model=None)
 async def messages(
     request: Request,
     body: AnthropicMessagesRequest,
-) -> JSONResponse | EventSourceResponse:
+):
     """
     Anthropic-compatible messages endpoint.
     

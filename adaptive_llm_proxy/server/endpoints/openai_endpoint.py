@@ -157,11 +157,11 @@ async def _stream_response(
         yield f"data: {json.dumps(error_data)}\n\n"
 
 
-@router.post("/v1/chat/completions")
+@router.post("/v1/chat/completions", response_model=None)
 async def chat_completions(
     request: Request,
     body: ChatCompletionRequest,
-) -> JSONResponse | EventSourceResponse:
+):
     """
     OpenAI-compatible chat completions endpoint.
     

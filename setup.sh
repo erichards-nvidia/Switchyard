@@ -8,6 +8,13 @@ YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
 NC='\033[0m' # No Color
 
+# Don't run as root/sudo
+if [ "$(id -u)" = "0" ]; then
+    echo -e "${RED}Error: Do not run this script with sudo or as root.${NC}"
+    echo "Run it as your regular user: ./setup.sh"
+    exit 1
+fi
+
 echo -e "${GREEN}=== Adaptive Inference Proxy Setup ===${NC}"
 
 # Detect operating system
@@ -43,7 +50,7 @@ check_dependencies() {
         fi
     elif [ "$OS" = "linux" ]; then
         # Check for curl (needed for uv installation)
-        if ! command -v curl &> /dev/null; then
+        if ! which curl >/dev/null 2>&1; then
             echo -e "${RED}curl is required but not installed.${NC}"
             echo "Install it with:"
             echo "  Ubuntu/Debian: sudo apt-get install curl"
@@ -58,18 +65,14 @@ check_dependencies
 
 # Check if uv is installed
 install_uv() {
-    if ! command -v uv &> /dev/null; then
+    if ! which uv >/dev/null 2>&1; then
         echo -e "${YELLOW}uv is not installed. Installing uv...${NC}"
         curl -LsSf https://astral.sh/uv/install.sh | sh
         
         # Add uv to PATH for current session
-        if [ "$OS" = "macos" ]; then
-            export PATH="$HOME/.local/bin:$PATH"
-        else
-            export PATH="$HOME/.local/bin:$PATH"
-        fi
+        export PATH="$HOME/.local/bin:$PATH"
         
-        if ! command -v uv &> /dev/null; then
+        if ! which uv >/dev/null 2>&1; then
             echo -e "${RED}Failed to install uv. Please install manually:${NC}"
             echo "  curl -LsSf https://astral.sh/uv/install.sh | sh"
             exit 1
