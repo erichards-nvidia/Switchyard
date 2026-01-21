@@ -30,6 +30,9 @@ dependencies = [
     "litellm>=1.0.0",
     "tenacity>=8.0.0",
     "httpx>=0.28.0",
+    "fastapi>=0.109.0",
+    "uvicorn[standard]>=0.27.0",
+    "sse-starlette>=2.0.0",
 ]
 
 [project.optional-dependencies]
@@ -47,13 +50,16 @@ all = [
     "nemo-llm-proxy[routellm,dev]",
 ]
 
+[project.scripts]
+nemo-llm-proxy = "nemo_llm_proxy.server:main"
+
 [project.urls]
 Homepage = "https://github.com/yourusername/nemo-llm-proxy"
 Repository = "https://github.com/yourusername/nemo-llm-proxy"
 Issues = "https://github.com/yourusername/nemo-llm-proxy/issues"
 
 [tool.setuptools.packages.find]
-where = ["src"]
+where = ["."]
 
 [tool.setuptools.package-data]
 nemo_llm_proxy = ["py.typed"]

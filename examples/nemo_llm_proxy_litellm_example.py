@@ -19,8 +19,8 @@ import os
 import sys
 from pathlib import Path
 
-# Add src to path for development (not needed when installed via pip)
-sys.path.insert(0, str(Path(__file__).parent.parent / "production" / "src"))
+# Add package to path for development (not needed when installed via pip)
+sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from nemo_llm_proxy import (
     NemoLLMProxy,
