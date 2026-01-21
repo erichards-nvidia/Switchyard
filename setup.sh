@@ -5,26 +5,90 @@ set -e
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
 NC='\033[0m' # No Color
 
 echo -e "${GREEN}=== Adaptive Inference Proxy Setup ===${NC}"
 
-# Check if uv is installed
-if ! command -v uv &> /dev/null; then
-    echo -e "${YELLOW}uv is not installed. Installing uv...${NC}"
-    curl -LsSf https://astral.sh/uv/install.sh | sh
-    
-    # Add uv to PATH for current session
-    export PATH="$HOME/.local/bin:$PATH"
-    
-    if ! command -v uv &> /dev/null; then
-        echo -e "${RED}Failed to install uv. Please install manually:${NC}"
-        echo "  curl -LsSf https://astral.sh/uv/install.sh | sh"
-        exit 1
-    fi
-    echo -e "${GREEN}uv installed successfully!${NC}"
-fi
+# Detect operating system
+detect_os() {
+    case "$(uname -s)" in
+        Darwin*)
+            OS="macos"
+            OS_NAME="macOS"
+            ;;
+        Linux*)
+            OS="linux"
+            OS_NAME="Linux"
+            ;;
+        *)
+            OS="unknown"
+            OS_NAME="Unknown"
+            ;;
+    esac
+}
 
+detect_os
+echo -e "${BLUE}Detected OS: ${OS_NAME}${NC}"
+
+# Check for required dependencies based on OS
+check_dependencies() {
+    if [ "$OS" = "macos" ]; then
+        # Check for Xcode Command Line Tools (provides git, etc.)
+        if ! xcode-select -p &> /dev/null; then
+            echo -e "${YELLOW}Xcode Command Line Tools not found. Installing...${NC}"
+            xcode-select --install
+            echo -e "${YELLOW}Please re-run this script after installation completes.${NC}"
+            exit 1
+        fi
+    elif [ "$OS" = "linux" ]; then
+        # Check for curl (needed for uv installation)
+        if ! command -v curl &> /dev/null; then
+            echo -e "${RED}curl is required but not installed.${NC}"
+            echo "Install it with:"
+            echo "  Ubuntu/Debian: sudo apt-get install curl"
+            echo "  Fedora/RHEL:   sudo dnf install curl"
+            echo "  Arch:          sudo pacman -S curl"
+            exit 1
+        fi
+    fi
+}
+
+check_dependencies
+
+# Check if uv is installed
+install_uv() {
+    if ! command -v uv &> /dev/null; then
+        echo -e "${YELLOW}uv is not installed. Installing uv...${NC}"
+        curl -LsSf https://astral.sh/uv/install.sh | sh
+        
+        # Add uv to PATH for current session
+        if [ "$OS" = "macos" ]; then
+            export PATH="$HOME/.local/bin:$PATH"
+        else
+            export PATH="$HOME/.local/bin:$PATH"
+        fi
+        
+        if ! command -v uv &> /dev/null; then
+            echo -e "${RED}Failed to install uv. Please install manually:${NC}"
+            echo "  curl -LsSf https://astral.sh/uv/install.sh | sh"
+            exit 1
+        fi
+        echo -e "${GREEN}uv installed successfully!${NC}"
+        
+        # Remind user to add to shell profile
+        echo ""
+        echo -e "${YELLOW}Note: To make uv available in future sessions, add to your shell profile:${NC}"
+        if [ "$OS" = "macos" ]; then
+            echo -e "  ${BLUE}echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.zshrc${NC}"
+        else
+            echo -e "  ${BLUE}echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.bashrc${NC}"
+        fi
+        echo ""
+    fi
+}
+
+install_uv
 echo -e "${GREEN}uv version: $(uv --version)${NC}"
 
 # Parse arguments
@@ -46,6 +110,8 @@ print_usage() {
     echo "  $0 --dev        # Development installation"
     echo "  $0 --all        # Full installation with all extras"
     echo "  $0 --python 3.12 --dev  # Dev install with Python 3.12"
+    echo ""
+    echo "Supported platforms: macOS, Linux"
 }
 
 while [[ $# -gt 0 ]]; do
@@ -108,7 +174,11 @@ echo ""
 echo -e "${GREEN}=== Setup Complete! ===${NC}"
 echo ""
 echo "To activate the virtual environment:"
-echo -e "  ${YELLOW}source .venv/bin/activate${NC}"
+if [ "$OS" = "macos" ]; then
+    echo -e "  ${YELLOW}source .venv/bin/activate${NC}  (zsh/bash)"
+else
+    echo -e "  ${YELLOW}source .venv/bin/activate${NC}  (bash)"
+fi
 echo ""
 echo "To run the server:"
 echo -e "  ${YELLOW}nemo-llm-proxy --config config/nemo_llm_proxy_server_config.example.yaml${NC}"

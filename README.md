@@ -17,19 +17,43 @@ Adaptive Inference Proxy acts as a drop-in replacement for LiteLLM, allowing you
 
 - Python 3.10+
 - [uv](https://github.com/astral-sh/uv) (recommended) or pip
+- **Supported Platforms:** macOS, Linux
 
 ## Quick Start
 
 ### Installation with uv (Recommended)
 
-The easiest way to get started is using the setup script:
+The setup script auto-detects your operating system and handles platform-specific configuration.
+
+#### macOS
 
 ```bash
 # Clone the repository
 git clone https://gitlab-master.nvidia.com/aire/agents/adaptive-inference-proxy.git
 cd adaptive-inference-proxy
 
-# Basic installation
+# Run setup (requires Xcode Command Line Tools)
+./setup.sh
+
+# Activate the virtual environment
+source .venv/bin/activate
+```
+
+> **Note:** On macOS, the script will check for Xcode Command Line Tools and prompt you to install them if missing.
+
+#### Linux
+
+```bash
+# Clone the repository
+git clone https://gitlab-master.nvidia.com/aire/agents/adaptive-inference-proxy.git
+cd adaptive-inference-proxy
+
+# Ensure curl is installed (for uv installation)
+# Ubuntu/Debian: sudo apt-get install curl
+# Fedora/RHEL:   sudo dnf install curl
+# Arch:          sudo pacman -S curl
+
+# Run setup
 ./setup.sh
 
 # Activate the virtual environment
@@ -37,6 +61,8 @@ source .venv/bin/activate
 ```
 
 #### Setup Options
+
+The setup script supports the following options on both platforms:
 
 ```bash
 # Development installation (includes pytest, ruff, mypy)
