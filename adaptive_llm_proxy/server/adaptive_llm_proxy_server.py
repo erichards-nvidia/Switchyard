@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from ..adaptive_llm_proxy import AdaptiveLLMProxy
-from .adaptive_llm_proxy_server_config import AdaptiveLLMProxyServerConfig
+from .adaptive_llm_proxy_server_config import AdaptiveLLMProxyServerConfig, ApiFormat
 from .endpoints import openai_router, anthropic_router
 
 
@@ -38,7 +38,8 @@ def create_app(config: AdaptiveLLMProxyServerConfig) -> FastAPI:
         
         logger.info(
             f"AdaptiveLLMProxy initialized with strategies: "
-            f"{[s.value for s in config.proxy_config.strategies]}"
+            f"{[s.value for s in config.proxy_config.strategies]}, "
+            f"api_format: {config.api_format.value}"
         )
         
         yield
@@ -65,9 +66,13 @@ def create_app(config: AdaptiveLLMProxyServerConfig) -> FastAPI:
         allow_headers=["*"],
     )
     
-    # Include API routers
-    app.include_router(openai_router, tags=["OpenAI Compatible"])
-    app.include_router(anthropic_router, tags=["Anthropic Compatible"])
+    # Include API router based on configured format
+    if config.api_format == ApiFormat.OPENAI:
+        app.include_router(openai_router, tags=["OpenAI Compatible"])
+        endpoint_info = "/v1/chat/completions (OpenAI/LiteLLM)"
+    else:
+        app.include_router(anthropic_router, tags=["Anthropic Compatible"])
+        endpoint_info = "/v1/messages (Anthropic)"
     
     # Health check endpoint
     @app.get("/health")
@@ -82,11 +87,9 @@ def create_app(config: AdaptiveLLMProxyServerConfig) -> FastAPI:
         return {
             "name": "AdaptiveLLMProxy Server",
             "version": "0.1.0",
+            "api_format": config.api_format.value,
             "strategies": [s.value for s in config.proxy_config.strategies],
-            "endpoints": [
-                "/v1/chat/completions (OpenAI/LiteLLM)",
-                "/v1/messages (Anthropic)",
-            ],
+            "endpoint": endpoint_info,
         }
     
     return app

@@ -13,6 +13,7 @@
 server:
   host: "0.0.0.0"  # Bind to all interfaces (use "127.0.0.1" for localhost only)
   port: 4000       # Port to listen on
+  api_format: openai  # API format to serve: "openai" or "anthropic"
 
 # List of strategies to apply in order.
 # The last strategy should typically make the actual LLM call (e.g., litellm).
@@ -40,27 +41,33 @@ strategy_configs:
 
 # Example: Using the server with different clients
 #
-# OpenAI Python SDK:
-#   from openai import OpenAI
-#   client = OpenAI(base_url="http://localhost:4000/v1", api_key="unused")
-#   response = client.chat.completions.create(model="gpt-4", messages=[...])
+# When api_format: openai (default):
+#   Endpoint: /v1/chat/completions
 #
-# LiteLLM:
-#   import litellm
-#   litellm.api_base = "http://localhost:4000/v1"
-#   response = litellm.completion(model="gpt-4", messages=[...])
+#   OpenAI Python SDK:
+#     from openai import OpenAI
+#     client = OpenAI(base_url="http://localhost:4000/v1", api_key="unused")
+#     response = client.chat.completions.create(model="gpt-4", messages=[...])
 #
-# Anthropic Python SDK:
-#   from anthropic import Anthropic
-#   client = Anthropic(base_url="http://localhost:4000", api_key="unused")
-#   response = client.messages.create(model="claude-3-opus", messages=[...], max_tokens=1024)
+#   LiteLLM:
+#     import litellm
+#     litellm.api_base = "http://localhost:4000/v1"
+#     response = litellm.completion(model="gpt-4", messages=[...])
 #
-# curl (OpenAI format):
-#   curl http://localhost:4000/v1/chat/completions \
-#     -H "Content-Type: application/json" \
-#     -d '{"model": "gpt-4", "messages": [{"role": "user", "content": "Hello"}]}'
+#   curl:
+#     curl http://localhost:4000/v1/chat/completions \
+#       -H "Content-Type: application/json" \
+#       -d '{"model": "gpt-4", "messages": [{"role": "user", "content": "Hello"}]}'
 #
-# curl (Anthropic format):
-#   curl http://localhost:4000/v1/messages \
-#     -H "Content-Type: application/json" \
-#     -d '{"model": "claude-3-opus", "messages": [{"role": "user", "content": "Hello"}], "max_tokens": 1024}'
+# When api_format: anthropic:
+#   Endpoint: /v1/messages
+#
+#   Anthropic Python SDK:
+#     from anthropic import Anthropic
+#     client = Anthropic(base_url="http://localhost:4000", api_key="unused")
+#     response = client.messages.create(model="claude-3-opus", messages=[...], max_tokens=1024)
+#
+#   curl:
+#     curl http://localhost:4000/v1/messages \
+#       -H "Content-Type: application/json" \
+#       -d '{"model": "claude-3-opus", "messages": [{"role": "user", "content": "Hello"}], "max_tokens": 1024}'

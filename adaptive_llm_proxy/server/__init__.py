@@ -1,7 +1,7 @@
 """Server mode for AdaptiveLLMProxy - host as HTTP server."""
 
 from .adaptive_llm_proxy_server import create_app, run_server
-from .adaptive_llm_proxy_server_config import AdaptiveLLMProxyServerConfig
+from .adaptive_llm_proxy_server_config import AdaptiveLLMProxyServerConfig, ApiFormat
 
 
 def main() -> None:
@@ -30,6 +30,13 @@ def main() -> None:
         help="Port to bind to (overrides config, default: 4000)"
     )
     parser.add_argument(
+        "--api-format",
+        type=str,
+        choices=["openai", "anthropic"],
+        default=None,
+        help="API format to serve (overrides config, default: openai)"
+    )
+    parser.add_argument(
         "--reload",
         action="store_true",
         help="Enable auto-reload for development"
@@ -44,6 +51,8 @@ def main() -> None:
         config.host = args.host
     if args.port is not None:
         config.port = args.port
+    if args.api_format is not None:
+        config.api_format = ApiFormat(args.api_format)
     
     run_server(config, reload=args.reload)
 
@@ -52,5 +61,6 @@ __all__ = [
     "create_app",
     "run_server",
     "AdaptiveLLMProxyServerConfig",
+    "ApiFormat",
     "main",
 ]

@@ -1,6 +1,7 @@
 """Server configuration for AdaptiveLLMProxy."""
 
 from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path
 from typing import Any, Union
 
@@ -11,23 +12,31 @@ from ..adaptive_llm_proxy_strategy_enum import AdaptiveLLMProxyStrategyEnum
 from ..adaptive_llm_proxy_config import AdaptiveLLMProxyConfig, STRATEGY_CONFIG_CLASSES
 
 
+class ApiFormat(Enum):
+    """API format for the server to serve."""
+    OPENAI = "openai"
+    ANTHROPIC = "anthropic"
+
+
 @dataclass
 class AdaptiveLLMProxyServerConfig:
     """
     Server configuration for AdaptiveLLMProxy.
     
-    Combines server settings (host, port) with the proxy configuration
+    Combines server settings (host, port, api_format) with the proxy configuration
     (strategies and their configs).
     
     Attributes:
         host: Host address to bind to (default: "0.0.0.0").
         port: Port number to bind to (default: 4000).
+        api_format: API format to serve - "openai" or "anthropic" (default: "openai").
         proxy_config: The underlying AdaptiveLLMProxyConfig for strategy chain.
     """
     
     proxy_config: AdaptiveLLMProxyConfig
     host: str = "0.0.0.0"
     port: int = 4000
+    api_format: ApiFormat = ApiFormat.OPENAI
     
     @classmethod
     def from_yaml(cls, path: Union[str, Path]) -> "AdaptiveLLMProxyServerConfig":
@@ -40,6 +49,7 @@ class AdaptiveLLMProxyServerConfig:
         server:
           host: "0.0.0.0"
           port: 4000
+          api_format: openai  # or "anthropic"
         
         strategies:
           - routellm
@@ -80,6 +90,17 @@ class AdaptiveLLMProxyServerConfig:
         server_data = data.get("server", {})
         host = server_data.get("host", "0.0.0.0")
         port = server_data.get("port", 4000)
+        
+        # Parse api_format
+        api_format_raw = server_data.get("api_format", "openai")
+        try:
+            api_format = ApiFormat(api_format_raw)
+        except ValueError:
+            valid_formats = [f.value for f in ApiFormat]
+            raise AdaptiveLLMProxyConfigError(
+                f"Unknown api_format '{api_format_raw}'. "
+                f"Valid formats are: {valid_formats}"
+            )
         
         # Parse strategies list
         strategies_raw = data.get("strategies", [])
@@ -128,5 +149,6 @@ class AdaptiveLLMProxyServerConfig:
         return cls(
             host=host,
             port=port,
+            api_format=api_format,
             proxy_config=proxy_config,
         )
