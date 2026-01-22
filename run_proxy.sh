@@ -38,5 +38,5 @@ else
     echo "Continuing without virtual environment activation..."
 fi
 
-echo "Starting AdaptiveLLMProxy server on ${HOST}:${PORT}..."
-adaptive-llm-proxy --config "$CONFIG" --host "$HOST" --port "$PORT"
+echo "Starting AdaptiveLLMProxy server (OpenAI format) on ${HOST}:${PORT}..."
+adaptive-llm-proxy-openai --config "$CONFIG" --host "$HOST" --port "$PORT"

@@ -13,7 +13,9 @@
 server:
   host: "0.0.0.0"  # Bind to all interfaces (use "127.0.0.1" for localhost only)
   port: 4000       # Port to listen on
-  api_format: openai  # API format to serve: "openai" or "anthropic"
+  # api_format is determined by which script you run:
+  #   adaptive-llm-proxy-openai    -> OpenAI format (/v1/chat/completions)
+  #   adaptive-llm-proxy-anthropic -> Anthropic format (/v1/messages)
 
 # List of strategies to apply in order.
 # The last strategy should typically make the actual LLM call (e.g., litellm).
@@ -41,8 +43,7 @@ strategy_configs:
 
 # Example: Using the server with different clients
 #
-# When api_format: openai (default):
-#   Endpoint: /v1/chat/completions
+# With adaptive-llm-proxy-openai (endpoint: /v1/chat/completions):
 #
 #   OpenAI Python SDK:
 #     from openai import OpenAI
@@ -59,8 +60,7 @@ strategy_configs:
 #       -H "Content-Type: application/json" \
 #       -d '{"model": "gpt-4", "messages": [{"role": "user", "content": "Hello"}]}'
 #
-# When api_format: anthropic:
-#   Endpoint: /v1/messages
+# With adaptive-llm-proxy-anthropic (endpoint: /v1/messages):
 #
 #   Anthropic Python SDK:
 #     from anthropic import Anthropic

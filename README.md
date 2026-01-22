@@ -203,19 +203,23 @@ response = proxy.completion(
 
 ### As a Proxy Server
 
-Run Adaptive Inference Proxy as a standalone server that exposes either OpenAI or Anthropic compatible endpoint (configured via `api_format`):
+Run Adaptive Inference Proxy as a standalone server. Choose the script based on which API format you need:
 
 ```bash
-# Start the server
-adaptive-llm-proxy --config config/adaptive_llm_proxy_server_config.example.yaml
+# Start server with OpenAI format (/v1/chat/completions)
+adaptive-llm-proxy-openai --config config/adaptive_llm_proxy_server_config.example.yaml
 
-# Or with uvicorn directly
-uvicorn adaptive_llm_proxy.server:app --host 0.0.0.0 --port 8000
+# Start server with Anthropic format (/v1/messages)
+adaptive-llm-proxy-anthropic --config config/adaptive_llm_proxy_server_config.example.yaml
+
+# Or use the shell scripts
+./run_proxy.sh              # OpenAI format
+./run_proxy_anthropic.sh    # Anthropic format
 ```
 
-The server exposes one endpoint based on `api_format` in config:
-- `api_format: openai` → `/v1/chat/completions` (OpenAI/LiteLLM compatible)
-- `api_format: anthropic` → `/v1/messages` (Anthropic compatible)
+Each server exposes a single endpoint:
+- `adaptive-llm-proxy-openai` → `/v1/chat/completions` (OpenAI/LiteLLM compatible)
+- `adaptive-llm-proxy-anthropic` → `/v1/messages` (Anthropic compatible)
 
 ## Available Strategies
 
