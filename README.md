@@ -81,6 +81,28 @@ The setup script supports the following options on both platforms:
 ./setup.sh --help
 ```
 
+### Direct uv Commands (if uv is already installed)
+
+If you already have [uv](https://github.com/astral-sh/uv) installed, you can skip the setup script:
+
+```bash
+# Basic installation (creates .venv automatically)
+uv sync
+
+# With development dependencies
+uv sync --extra dev
+
+# With RouteLLM support
+uv sync --extra routellm
+
+# All optional dependencies
+uv sync --all-extras
+
+# Run commands in the virtual environment
+uv run pytest
+uv run adaptive-llm-proxy-openai --help
+```
+
 ### Installation with pip
 
 ```bash
@@ -283,17 +305,20 @@ See the `examples/` directory for complete examples:
 ./setup.sh --dev
 source .venv/bin/activate
 
+# Or use uv directly
+uv sync --extra dev
+
 # Run tests
-pytest
+uv run pytest
 
 # Run tests with coverage
-pytest --cov=adaptive_llm_proxy
+uv run pytest --cov=adaptive_llm_proxy
 
 # Lint code
-ruff check .
+uv run ruff check .
 
 # Type check
-mypy adaptive_llm_proxy
+uv run mypy adaptive_llm_proxy
 ```
 
 ## Environment Variables

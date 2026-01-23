@@ -4,8 +4,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Optional
 
-from .adaptive_llm_proxy_strategy import AdaptiveLLMProxyStrategy
-from ..adaptive_llm_proxy_stats_strategy_config import AdaptiveLLMProxyStatsStrategyConfig
+from adaptive_llm_proxy.strategy.adaptive_llm_proxy_strategy import AdaptiveLLMProxyStrategy
+from adaptive_llm_proxy.adaptive_llm_proxy_stats_strategy_config import AdaptiveLLMProxyStatsStrategyConfig
 
 
 @dataclass

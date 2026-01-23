@@ -6,7 +6,7 @@ from typing import Optional, Union
 
 import yaml
 
-from .adaptive_llm_proxy_exceptions import AdaptiveLLMProxyYAMLError
+from adaptive_llm_proxy.adaptive_llm_proxy_exceptions import AdaptiveLLMProxyYAMLError
 
 
 @dataclass

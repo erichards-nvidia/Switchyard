@@ -4,7 +4,7 @@ from typing import Any, Awaitable, Callable
 
 import litellm
 
-from .adaptive_llm_proxy_strategy import AdaptiveLLMProxyStrategy
+from adaptive_llm_proxy.strategy.adaptive_llm_proxy_strategy import AdaptiveLLMProxyStrategy
 
 
 class AdaptiveLLMProxyLiteLLMStrategy(AdaptiveLLMProxyStrategy):

@@ -7,9 +7,9 @@ from typing import Any, Union
 
 import yaml
 
-from ..adaptive_llm_proxy_exceptions import AdaptiveLLMProxyYAMLError, AdaptiveLLMProxyConfigError
-from ..adaptive_llm_proxy_strategy_enum import AdaptiveLLMProxyStrategyEnum
-from ..adaptive_llm_proxy_config import STRATEGY_CONFIG_CLASSES
+from adaptive_llm_proxy.adaptive_llm_proxy_exceptions import AdaptiveLLMProxyYAMLError, AdaptiveLLMProxyConfigError
+from adaptive_llm_proxy.adaptive_llm_proxy_strategy_enum import AdaptiveLLMProxyStrategyEnum
+from adaptive_llm_proxy.adaptive_llm_proxy_config import STRATEGY_CONFIG_CLASSES
 
 
 class ApiFormat(Enum):

@@ -147,29 +147,27 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-# Create virtual environment
-echo -e "${GREEN}Creating virtual environment...${NC}"
-if [ -n "$PYTHON_VERSION" ]; then
-    uv venv --python "$PYTHON_VERSION"
-else
-    uv venv
-fi
-
-# Install dependencies based on mode
+# Install dependencies based on mode using uv sync
 echo -e "${GREEN}Installing dependencies (mode: ${INSTALL_MODE})...${NC}"
+
+# Build uv sync command with optional Python version
+UV_SYNC_CMD="uv sync"
+if [ -n "$PYTHON_VERSION" ]; then
+    UV_SYNC_CMD="$UV_SYNC_CMD --python $PYTHON_VERSION"
+fi
 
 case $INSTALL_MODE in
     dev)
-        uv pip install -e ".[dev]"
+        $UV_SYNC_CMD --extra dev
         ;;
     routellm)
-        uv pip install -e ".[routellm]"
+        $UV_SYNC_CMD --extra routellm
         ;;
     all)
-        uv pip install -e ".[all]"
+        $UV_SYNC_CMD --all-extras
         ;;
     *)
-        uv pip install -e .
+        $UV_SYNC_CMD
         ;;
 esac
 
