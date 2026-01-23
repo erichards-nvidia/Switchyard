@@ -8,7 +8,6 @@ cd "$SCRIPT_DIR"
 # Default values
 PORT=4000
 HOST="127.0.0.1"
-CONFIG="config/adaptive_llm_proxy_server_config.example.yaml"
 
 # Parse command line arguments
 while [[ $# -gt 0 ]]; do
@@ -21,9 +20,17 @@ while [[ $# -gt 0 ]]; do
             PORT="${1#*=}"
             shift
             ;;
+        --host)
+            HOST="$2"
+            shift 2
+            ;;
+        --host=*)
+            HOST="${1#*=}"
+            shift
+            ;;
         *)
             echo "Unknown option: $1"
-            echo "Usage: $0 [--port PORT]"
+            echo "Usage: $0 [--host HOST] [--port PORT]"
             exit 1
             ;;
     esac
@@ -39,4 +46,4 @@ else
 fi
 
 echo "Starting AdaptiveLLMProxy server (OpenAI format) on ${HOST}:${PORT}..."
-adaptive-llm-proxy-openai --config "$CONFIG" --host "$HOST" --port "$PORT"
+adaptive-llm-proxy-openai --host "$HOST" --port "$PORT"
