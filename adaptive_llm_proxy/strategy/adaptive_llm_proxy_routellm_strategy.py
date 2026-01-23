@@ -3,9 +3,9 @@
 import os
 from typing import Any, Optional
 
-from .adaptive_llm_proxy_strategy import AdaptiveLLMProxyStrategy
-from ..adaptive_llm_proxy_routellm_strategy_config import AdaptiveLLMProxyRouteLLMStrategyConfig
-from ..adaptive_llm_proxy_exceptions import AdaptiveLLMProxyStrategyError
+from adaptive_llm_proxy.strategy.adaptive_llm_proxy_strategy import AdaptiveLLMProxyStrategy
+from adaptive_llm_proxy.adaptive_llm_proxy_routellm_strategy_config import AdaptiveLLMProxyRouteLLMStrategyConfig
+from adaptive_llm_proxy.adaptive_llm_proxy_exceptions import AdaptiveLLMProxyStrategyError
 
 
 class AdaptiveLLMProxyRouteLLMStrategy(AdaptiveLLMProxyStrategy):

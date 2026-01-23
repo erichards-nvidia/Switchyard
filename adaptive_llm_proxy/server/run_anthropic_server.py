@@ -4,9 +4,9 @@
 import argparse
 import logging
 
-from ..adaptive_llm_proxy import AdaptiveLLMProxy
-from ..adaptive_llm_proxy_strategy_enum import AdaptiveLLMProxyStrategyEnum
-from ..strategy import (
+from adaptive_llm_proxy.adaptive_llm_proxy import AdaptiveLLMProxy
+from adaptive_llm_proxy.adaptive_llm_proxy_strategy_enum import AdaptiveLLMProxyStrategyEnum
+from adaptive_llm_proxy.strategy import (
     AdaptiveLLMProxyStrategy,
     AdaptiveLLMProxyRouteLLMStrategy,
     AdaptiveLLMProxyLiteLLMStrategy,
@@ -14,8 +14,8 @@ from ..strategy import (
     AdaptiveLLMProxyAnthropicToOpenAIStrategy,
     AdaptiveLLMProxyOpenAIToAnthropicStrategy,
 )
-from .adaptive_llm_proxy_server import run_server
-from .adaptive_llm_proxy_server_config import AdaptiveLLMProxyServerConfig, ApiFormat
+from adaptive_llm_proxy.server.adaptive_llm_proxy_server import run_server
+from adaptive_llm_proxy.server.adaptive_llm_proxy_server_config import AdaptiveLLMProxyServerConfig, ApiFormat
 
 
 # Mapping from strategy enum to strategy class

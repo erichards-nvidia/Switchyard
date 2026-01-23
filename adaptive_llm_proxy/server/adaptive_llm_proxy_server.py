@@ -8,9 +8,9 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from ..adaptive_llm_proxy import AdaptiveLLMProxy
-from .adaptive_llm_proxy_server_config import AdaptiveLLMProxyServerConfig, ApiFormat
-from .endpoints import openai_router, anthropic_router
+from adaptive_llm_proxy.adaptive_llm_proxy import AdaptiveLLMProxy
+from adaptive_llm_proxy.server.adaptive_llm_proxy_server_config import AdaptiveLLMProxyServerConfig, ApiFormat
+from adaptive_llm_proxy.server.endpoints import openai_router, anthropic_router
 
 
 logger = logging.getLogger(__name__)

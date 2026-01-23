@@ -7,9 +7,9 @@ when accepting Anthropic inbound requests.
 
 from typing import Any, Optional
 
-from .adaptive_llm_proxy_strategy import AdaptiveLLMProxyStrategy
-from ..adaptive_llm_proxy_translator_strategy_config import AdaptiveLLMProxyTranslatorStrategyConfig
-from ..translation import convert_anthropic_request_to_openai
+from adaptive_llm_proxy.strategy.adaptive_llm_proxy_strategy import AdaptiveLLMProxyStrategy
+from adaptive_llm_proxy.adaptive_llm_proxy_translator_strategy_config import AdaptiveLLMProxyTranslatorStrategyConfig
+from adaptive_llm_proxy.translation import convert_anthropic_request_to_openai
 
 
 class AdaptiveLLMProxyAnthropicToOpenAIStrategy(AdaptiveLLMProxyStrategy):

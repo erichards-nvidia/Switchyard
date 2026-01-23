@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from .strategy.adaptive_llm_proxy_strategy import AdaptiveLLMProxyStrategy
+from adaptive_llm_proxy.strategy.adaptive_llm_proxy_strategy import AdaptiveLLMProxyStrategy
 
 
 class AdaptiveLLMProxy:

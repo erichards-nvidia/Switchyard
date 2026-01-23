@@ -1,6 +1,6 @@
 """Translation utilities for Anthropic ↔ OpenAI format conversion."""
 
-from .anthropic_openai import (
+from adaptive_llm_proxy.translation.anthropic_openai import (
     convert_anthropic_request_to_openai,
     convert_openai_response_to_anthropic,
     convert_openai_request_to_anthropic,
