@@ -6,6 +6,7 @@ from adaptive_llm_proxy.strategy.adaptive_llm_proxy_litellm_strategy import Adap
 from adaptive_llm_proxy.strategy.adaptive_llm_proxy_stats_strategy import AdaptiveLLMProxyStatsStrategy
 from adaptive_llm_proxy.strategy.adaptive_llm_proxy_anthropic_to_openai_strategy import AdaptiveLLMProxyAnthropicToOpenAIStrategy
 from adaptive_llm_proxy.strategy.adaptive_llm_proxy_openai_to_anthropic_strategy import AdaptiveLLMProxyOpenAIToAnthropicStrategy
+from adaptive_llm_proxy.strategy.adaptive_llm_proxy_rl_data_logging_strategy import AdaptiveLLMProxyRLDataLoggingStrategy
 
 __all__ = [
     "AdaptiveLLMProxyStrategy",
@@ -14,4 +15,5 @@ __all__ = [
     "AdaptiveLLMProxyStatsStrategy",
     "AdaptiveLLMProxyAnthropicToOpenAIStrategy",
     "AdaptiveLLMProxyOpenAIToAnthropicStrategy",
+    "AdaptiveLLMProxyRLDataLoggingStrategy",
 ]

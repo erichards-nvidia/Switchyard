@@ -16,7 +16,7 @@ class AdaptiveLLMProxyStrategyEnum(Enum):
     STATS = "stats"
     ANTHROPIC_TO_OPENAI = "anthropic_to_openai"
     OPENAI_TO_ANTHROPIC = "openai_to_anthropic"
+    RL_DATA_LOGGING = "rl_data_logging"
     # Future strategies can be added here:
     # CACHE = "cache"
-    # LOGGING = "logging"
     # RATE_LIMIT = "rate_limit"
