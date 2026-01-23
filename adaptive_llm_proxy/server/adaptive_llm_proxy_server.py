@@ -16,12 +16,16 @@ from .endpoints import openai_router, anthropic_router
 logger = logging.getLogger(__name__)
 
 
-def create_app(config: AdaptiveLLMProxyServerConfig) -> FastAPI:
+def create_app(
+    proxy: AdaptiveLLMProxy,
+    config: AdaptiveLLMProxyServerConfig,
+) -> FastAPI:
     """
     Create and configure the FastAPI application.
     
     Args:
-        config: Server configuration including proxy settings.
+        proxy: The AdaptiveLLMProxy instance to use for handling requests.
+        config: Server configuration including API format settings.
         
     Returns:
         Configured FastAPI application instance.
@@ -30,14 +34,12 @@ def create_app(config: AdaptiveLLMProxyServerConfig) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         """Application lifespan manager for startup/shutdown."""
-        # Startup: Initialize the proxy
-        logger.info("Initializing AdaptiveLLMProxy...")
-        proxy = AdaptiveLLMProxy(config.proxy_config)
+        # Store the proxy instance in app state
         app.state.proxy = proxy
         app.state.config = config
         
         logger.info(
-            f"AdaptiveLLMProxy initialized with strategies: "
+            f"AdaptiveLLMProxy server ready with strategies: "
             f"{[s.value for s in config.proxy_config.strategies]}, "
             f"api_format: {config.api_format.value}"
         )
@@ -96,6 +98,7 @@ def create_app(config: AdaptiveLLMProxyServerConfig) -> FastAPI:
 
 
 def run_server(
+    proxy: AdaptiveLLMProxy,
     config: AdaptiveLLMProxyServerConfig,
     reload: bool = False,
 ) -> None:
@@ -103,19 +106,14 @@ def run_server(
     Run the AdaptiveLLMProxy server using uvicorn.
     
     Args:
+        proxy: The AdaptiveLLMProxy instance to use for handling requests.
         config: Server configuration.
         reload: Enable auto-reload for development.
     """
-    # Configure logging
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-    )
-    
     logger.info(f"Starting AdaptiveLLMProxy server on {config.host}:{config.port}")
     
-    # Create the app
-    app = create_app(config)
+    # Create the app with the provided proxy
+    app = create_app(proxy, config)
     
     # Run with uvicorn
     uvicorn.run(

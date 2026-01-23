@@ -4,6 +4,7 @@
 import argparse
 import logging
 
+from ..adaptive_llm_proxy import AdaptiveLLMProxy
 from .adaptive_llm_proxy_server import run_server
 from .adaptive_llm_proxy_server_config import AdaptiveLLMProxyServerConfig, ApiFormat
 
@@ -55,7 +56,10 @@ def main() -> None:
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     )
     
-    run_server(config, reload=args.reload)
+    # Create the proxy instance explicitly
+    proxy = AdaptiveLLMProxy(config.proxy_config)
+    
+    run_server(proxy, config, reload=args.reload)
 
 
 if __name__ == "__main__":
