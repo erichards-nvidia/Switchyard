@@ -5,8 +5,27 @@ import argparse
 import logging
 
 from ..adaptive_llm_proxy import AdaptiveLLMProxy
+from ..adaptive_llm_proxy_strategy_enum import AdaptiveLLMProxyStrategyEnum
+from ..strategy import (
+    AdaptiveLLMProxyStrategy,
+    AdaptiveLLMProxyRouteLLMStrategy,
+    AdaptiveLLMProxyLiteLLMStrategy,
+    AdaptiveLLMProxyStatsStrategy,
+    AdaptiveLLMProxyAnthropicToOpenAIStrategy,
+    AdaptiveLLMProxyOpenAIToAnthropicStrategy,
+)
 from .adaptive_llm_proxy_server import run_server
 from .adaptive_llm_proxy_server_config import AdaptiveLLMProxyServerConfig, ApiFormat
+
+
+# Mapping from strategy enum to strategy class
+STRATEGY_CLASSES: dict[AdaptiveLLMProxyStrategyEnum, type[AdaptiveLLMProxyStrategy]] = {
+    AdaptiveLLMProxyStrategyEnum.ROUTELLM: AdaptiveLLMProxyRouteLLMStrategy,
+    AdaptiveLLMProxyStrategyEnum.LITELLM: AdaptiveLLMProxyLiteLLMStrategy,
+    AdaptiveLLMProxyStrategyEnum.STATS: AdaptiveLLMProxyStatsStrategy,
+    AdaptiveLLMProxyStrategyEnum.ANTHROPIC_TO_OPENAI: AdaptiveLLMProxyAnthropicToOpenAIStrategy,
+    AdaptiveLLMProxyStrategyEnum.OPENAI_TO_ANTHROPIC: AdaptiveLLMProxyOpenAIToAnthropicStrategy,
+}
 
 
 def main() -> None:
@@ -56,8 +75,21 @@ def main() -> None:
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     )
     
-    # Create the proxy instance explicitly
-    proxy = AdaptiveLLMProxy(config.proxy_config)
+    # Create strategy instances from config
+    strategies: list[AdaptiveLLMProxyStrategy] = []
+    for strategy_enum in config.strategies:
+        strategy_class = STRATEGY_CLASSES[strategy_enum]
+        strategy_config = config.strategy_configs.get(strategy_enum)
+        
+        if strategy_config is not None:
+            strategy = strategy_class(strategy_config)
+        else:
+            strategy = strategy_class()
+        
+        strategies.append(strategy)
+    
+    # Create the proxy with strategies
+    proxy = AdaptiveLLMProxy(strategies)
     
     run_server(proxy, config, reload=args.reload)
 

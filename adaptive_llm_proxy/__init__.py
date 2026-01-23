@@ -18,12 +18,27 @@ from .adaptive_llm_proxy_exceptions import (
     AdaptiveLLMProxyStrategyNotFoundError,
     AdaptiveLLMProxyYAMLError,
 )
+from .strategy import (
+    AdaptiveLLMProxyStrategy,
+    AdaptiveLLMProxyRouteLLMStrategy,
+    AdaptiveLLMProxyLiteLLMStrategy,
+    AdaptiveLLMProxyStatsStrategy,
+    AdaptiveLLMProxyAnthropicToOpenAIStrategy,
+    AdaptiveLLMProxyOpenAIToAnthropicStrategy,
+)
 
 __all__ = [
     # Main classes
     "AdaptiveLLMProxy",
     "AdaptiveLLMProxyConfig",
     "AdaptiveLLMProxyStrategyEnum",
+    # Strategy classes
+    "AdaptiveLLMProxyStrategy",
+    "AdaptiveLLMProxyRouteLLMStrategy",
+    "AdaptiveLLMProxyLiteLLMStrategy",
+    "AdaptiveLLMProxyStatsStrategy",
+    "AdaptiveLLMProxyAnthropicToOpenAIStrategy",
+    "AdaptiveLLMProxyOpenAIToAnthropicStrategy",
     # Strategy configs
     "AdaptiveLLMProxyRouteLLMStrategyConfig",
     "AdaptiveLLMProxyStatsStrategyConfig",

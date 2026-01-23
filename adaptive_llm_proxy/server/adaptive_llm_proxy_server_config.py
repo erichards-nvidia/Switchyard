@@ -9,7 +9,7 @@ import yaml
 
 from ..adaptive_llm_proxy_exceptions import AdaptiveLLMProxyYAMLError, AdaptiveLLMProxyConfigError
 from ..adaptive_llm_proxy_strategy_enum import AdaptiveLLMProxyStrategyEnum
-from ..adaptive_llm_proxy_config import AdaptiveLLMProxyConfig, STRATEGY_CONFIG_CLASSES
+from ..adaptive_llm_proxy_config import STRATEGY_CONFIG_CLASSES
 
 
 class ApiFormat(Enum):
@@ -23,17 +23,16 @@ class AdaptiveLLMProxyServerConfig:
     """
     Server configuration for AdaptiveLLMProxy.
     
-    Combines server settings (host, port, api_format) with the proxy configuration
-    (strategies and their configs).
-    
     Attributes:
         host: Host address to bind to (default: "0.0.0.0").
         port: Port number to bind to (default: 4000).
         api_format: API format to serve - "openai" or "anthropic" (default: "openai").
-        proxy_config: The underlying AdaptiveLLMProxyConfig for strategy chain.
+        strategies: List of strategy enums in execution order.
+        strategy_configs: Mapping from strategy enum to its configuration.
     """
     
-    proxy_config: AdaptiveLLMProxyConfig
+    strategies: list[AdaptiveLLMProxyStrategyEnum]
+    strategy_configs: dict[AdaptiveLLMProxyStrategyEnum, Any] = field(default_factory=dict)
     host: str = "0.0.0.0"
     port: int = 4000
     api_format: ApiFormat = ApiFormat.OPENAI
@@ -140,15 +139,10 @@ class AdaptiveLLMProxyServerConfig:
                     # Store raw config for strategies without a config class
                     strategy_configs[strategy_enum] = config_data
         
-        # Create the proxy config
-        proxy_config = AdaptiveLLMProxyConfig(
-            strategies=strategies,
-            strategy_configs=strategy_configs
-        )
-        
         return cls(
+            strategies=strategies,
+            strategy_configs=strategy_configs,
             host=host,
             port=port,
             api_format=api_format,
-            proxy_config=proxy_config,
         )

@@ -15,64 +15,47 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from adaptive_llm_proxy import (
     AdaptiveLLMProxy,
-    AdaptiveLLMProxyConfig,
-    AdaptiveLLMProxyStrategyEnum,
+    AdaptiveLLMProxyRouteLLMStrategy,
+    AdaptiveLLMProxyLiteLLMStrategy,
     AdaptiveLLMProxyRouteLLMStrategyConfig,
 )
 
 
-def example_from_yaml():
-    """Example: Load configuration from a YAML file."""
-    print("=" * 60)
-    print("Example 1: Loading config from YAML")
-    print("=" * 60)
-    
-    # Load config from YAML
-    config_path = Path(__file__).parent.parent / "config" / "adaptive_llm_proxy_config.example.yaml"
-    config = AdaptiveLLMProxyConfig.from_yaml(config_path)
-    
-    print(f"Loaded strategies: {[s.value for s in config.strategies]}")
-    print(f"Strategy configs: {config.strategy_configs}")
-    
-    # Create proxy
-    proxy = AdaptiveLLMProxy(config)
-    print(f"Proxy initialized with {len(proxy.strategies)} strategies")
-    
-    return proxy
-
-
 def example_programmatic():
-    """Example: Create configuration programmatically."""
-    print("\n" + "=" * 60)
-    print("Example 2: Programmatic configuration")
+    """Example: Create strategies programmatically."""
+    print("=" * 60)
+    print("Example 1: Programmatic configuration")
     print("=" * 60)
     
-    # Create config programmatically
-    config = AdaptiveLLMProxyConfig(
-        strategies=[AdaptiveLLMProxyStrategyEnum.ROUTELLM],
-        strategy_configs={
-            AdaptiveLLMProxyStrategyEnum.ROUTELLM: AdaptiveLLMProxyRouteLLMStrategyConfig(
-                router_type="mf",
-                strong_model="gpt-4",
-                weak_model="gpt-3.5-turbo",
-                threshold=0.5,
-            )
-        }
+    # Create strategy configs
+    routellm_config = AdaptiveLLMProxyRouteLLMStrategyConfig(
+        router_type="mf",
+        strong_model="gpt-4",
+        weak_model="gpt-3.5-turbo",
+        threshold=0.5,
     )
     
-    print(f"Created config with strategies: {[s.value for s in config.strategies]}")
+    # Create strategy instances
+    strategies = [
+        AdaptiveLLMProxyRouteLLMStrategy(routellm_config),
+        AdaptiveLLMProxyLiteLLMStrategy(),
+    ]
     
-    # Create proxy
-    proxy = AdaptiveLLMProxy(config)
+    print(f"Created {len(strategies)} strategies:")
+    for s in strategies:
+        print(f"  - {s.__class__.__name__}")
+    
+    # Create proxy with strategies
+    proxy = AdaptiveLLMProxy(strategies)
     print(f"Proxy initialized with {len(proxy.strategies)} strategies")
     
     return proxy
 
 
-def example_load_strategy_config_separately():
+def example_load_strategy_config_from_yaml():
     """Example: Load strategy config from its own YAML file."""
     print("\n" + "=" * 60)
-    print("Example 3: Loading strategy config separately")
+    print("Example 2: Loading strategy config from YAML")
     print("=" * 60)
     
     # Load the RouteLLM strategy config from its own YAML
@@ -88,16 +71,29 @@ def example_load_strategy_config_separately():
     print(f"Weak model: {routellm_config.weak_model}")
     print(f"Threshold: {routellm_config.threshold}")
     
-    # Use the loaded strategy config in a proxy config
-    config = AdaptiveLLMProxyConfig(
-        strategies=[AdaptiveLLMProxyStrategyEnum.ROUTELLM],
-        strategy_configs={
-            AdaptiveLLMProxyStrategyEnum.ROUTELLM: routellm_config
-        }
-    )
+    # Create strategy instances
+    strategies = [
+        AdaptiveLLMProxyRouteLLMStrategy(routellm_config),
+        AdaptiveLLMProxyLiteLLMStrategy(),
+    ]
     
-    proxy = AdaptiveLLMProxy(config)
+    proxy = AdaptiveLLMProxy(strategies)
     print(f"Proxy initialized with {len(proxy.strategies)} strategies")
+    
+    return proxy
+
+
+def example_litellm_only():
+    """Example: Use LiteLLM strategy only (simplest case)."""
+    print("\n" + "=" * 60)
+    print("Example 3: LiteLLM only (no routing)")
+    print("=" * 60)
+    
+    # Just LiteLLM - no routing, direct pass-through
+    strategies = [AdaptiveLLMProxyLiteLLMStrategy()]
+    
+    proxy = AdaptiveLLMProxy(strategies)
+    print(f"Proxy initialized with {len(proxy.strategies)} strategy (LiteLLM only)")
     
     return proxy
 
@@ -144,14 +140,14 @@ async def main():
     print("=" * 60)
     print()
     
-    # Example 1: Load from YAML
-    proxy1 = example_from_yaml()
+    # Example 1: Programmatic configuration
+    proxy1 = example_programmatic()
     
-    # Example 2: Programmatic configuration
-    proxy2 = example_programmatic()
+    # Example 2: Load strategy config from YAML
+    proxy2 = example_load_strategy_config_from_yaml()
     
-    # Example 3: Load strategy config separately
-    proxy3 = example_load_strategy_config_separately()
+    # Example 3: LiteLLM only
+    proxy3 = example_litellm_only()
     
     # Example 4: Sync completion (demonstration)
     example_sync_completion(proxy1)

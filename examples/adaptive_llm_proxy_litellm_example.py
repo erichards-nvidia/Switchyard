@@ -24,8 +24,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from adaptive_llm_proxy import (
     AdaptiveLLMProxy,
-    AdaptiveLLMProxyConfig,
-    AdaptiveLLMProxyStrategyEnum,
+    AdaptiveLLMProxyLiteLLMStrategy,
 )
 
 
@@ -33,12 +32,10 @@ def create_proxy() -> AdaptiveLLMProxy:
     """
     Create a AdaptiveLLMProxy with the LiteLLM strategy.
     
-    No configuration needed - just specify the strategy.
+    No configuration needed - just create the strategy.
     """
-    config = AdaptiveLLMProxyConfig(
-        strategies=[AdaptiveLLMProxyStrategyEnum.LITELLM]
-    )
-    return AdaptiveLLMProxy(config)
+    strategies = [AdaptiveLLMProxyLiteLLMStrategy()]
+    return AdaptiveLLMProxy(strategies)
 
 
 def example_basic_usage():

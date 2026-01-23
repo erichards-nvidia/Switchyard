@@ -1,32 +1,31 @@
 """Main AdaptiveLLMProxy class - entry point for the library."""
 
-from typing import Any, Optional
+from typing import Any
 
-from .adaptive_llm_proxy_config import AdaptiveLLMProxyConfig
-from .adaptive_llm_proxy_strategy_enum import AdaptiveLLMProxyStrategyEnum
-from .adaptive_llm_proxy_exceptions import AdaptiveLLMProxyStrategyNotFoundError
 from .strategy.adaptive_llm_proxy_strategy import AdaptiveLLMProxyStrategy
-from .strategy.adaptive_llm_proxy_routellm_strategy import AdaptiveLLMProxyRouteLLMStrategy
-from .strategy.adaptive_llm_proxy_litellm_strategy import AdaptiveLLMProxyLiteLLMStrategy
-from .strategy.adaptive_llm_proxy_stats_strategy import AdaptiveLLMProxyStatsStrategy
-from .strategy.adaptive_llm_proxy_anthropic_to_openai_strategy import AdaptiveLLMProxyAnthropicToOpenAIStrategy
-from .strategy.adaptive_llm_proxy_openai_to_anthropic_strategy import AdaptiveLLMProxyOpenAIToAnthropicStrategy
 
 
 class AdaptiveLLMProxy:
     """
     Main entry point for the AdaptiveLLMProxy library.
     
-    AdaptiveLLMProxy acts as a drop-in replacement for LiteLLM, routing requests
-    through a chain of strategies before making the actual LLM call.
+    AdaptiveLLMProxy routes requests through a chain of strategies
+    before making the actual LLM call.
     
     Example usage:
     
     ```python
-    from adaptive_llm_proxy import AdaptiveLLMProxy, AdaptiveLLMProxyConfig
+    from adaptive_llm_proxy import AdaptiveLLMProxy
+    from adaptive_llm_proxy.strategy import (
+        AdaptiveLLMProxyRouteLLMStrategy,
+        AdaptiveLLMProxyLiteLLMStrategy,
+    )
     
-    config = AdaptiveLLMProxyConfig.from_yaml("config.yaml")
-    proxy = AdaptiveLLMProxy(config)
+    strategies = [
+        AdaptiveLLMProxyRouteLLMStrategy(routellm_config),
+        AdaptiveLLMProxyLiteLLMStrategy(),
+    ]
+    proxy = AdaptiveLLMProxy(strategies)
     
     # Sync usage
     response = proxy.completion(messages=[{"role": "user", "content": "Hello"}])
@@ -36,64 +35,14 @@ class AdaptiveLLMProxy:
     ```
     """
     
-    # Registry mapping strategy enums to their implementation classes
-    STRATEGY_REGISTRY: dict[AdaptiveLLMProxyStrategyEnum, type[AdaptiveLLMProxyStrategy]] = {
-        AdaptiveLLMProxyStrategyEnum.ROUTELLM: AdaptiveLLMProxyRouteLLMStrategy,
-        AdaptiveLLMProxyStrategyEnum.LITELLM: AdaptiveLLMProxyLiteLLMStrategy,
-        AdaptiveLLMProxyStrategyEnum.STATS: AdaptiveLLMProxyStatsStrategy,
-        AdaptiveLLMProxyStrategyEnum.ANTHROPIC_TO_OPENAI: AdaptiveLLMProxyAnthropicToOpenAIStrategy,
-        AdaptiveLLMProxyStrategyEnum.OPENAI_TO_ANTHROPIC: AdaptiveLLMProxyOpenAIToAnthropicStrategy,
-    }
-    
-    def __init__(self, config: AdaptiveLLMProxyConfig) -> None:
+    def __init__(self, strategies: list[AdaptiveLLMProxyStrategy]) -> None:
         """
-        Initialize AdaptiveLLMProxy with the given configuration.
+        Initialize AdaptiveLLMProxy with a list of strategies.
         
         Args:
-            config: The proxy configuration specifying strategies and their configs.
-            
-        Raises:
-            AdaptiveLLMProxyStrategyNotFoundError: If a requested strategy is not registered.
+            strategies: List of strategy instances to process requests through.
         """
-        self.config = config
-        self.strategies: list[AdaptiveLLMProxyStrategy] = []
-        
-        # Instantiate strategies from config
-        for strategy_enum in config.strategies:
-            if strategy_enum not in self.STRATEGY_REGISTRY:
-                raise AdaptiveLLMProxyStrategyNotFoundError(
-                    f"Strategy '{strategy_enum.value}' is not registered. "
-                    f"Available strategies: {list(self.STRATEGY_REGISTRY.keys())}"
-                )
-            
-            strategy_class = self.STRATEGY_REGISTRY[strategy_enum]
-            strategy_config = config.strategy_configs.get(strategy_enum)
-            
-            # Instantiate strategy with or without config
-            if strategy_config is not None:
-                strategy = strategy_class(strategy_config)
-            else:
-                strategy = strategy_class()
-            
-            self.strategies.append(strategy)
-        
-        # Map strategy enums to their instances for easy access
-        self._strategy_map: dict[AdaptiveLLMProxyStrategyEnum, AdaptiveLLMProxyStrategy] = {
-            enum: strategy 
-            for enum, strategy in zip(config.strategies, self.strategies)
-        }
-    
-    def get_strategy(self, strategy_enum: AdaptiveLLMProxyStrategyEnum) -> Optional[AdaptiveLLMProxyStrategy]:
-        """
-        Get a strategy instance by its enum.
-        
-        Args:
-            strategy_enum: The strategy enum to look up.
-            
-        Returns:
-            The strategy instance, or None if not found.
-        """
-        return self._strategy_map.get(strategy_enum)
+        self.strategies = strategies
     
     def completion(self, **kwargs: Any) -> Any:
         """
