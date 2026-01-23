@@ -36,31 +36,31 @@ def main() -> None:
         action="store_true",
         help="Enable auto-reload for development"
     )
-    
+
     args = parser.parse_args()
-    
+
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     )
-    
+
     # Server config from CLI args
     config = AdaptiveLLMProxyServerConfig(
         host=args.host,
         port=args.port,
         api_format=ApiFormat.OPENAI,
     )
-    
+
     # Hardcoded strategy chain with default configs
     routellm_config = AdaptiveLLMProxyRouteLLMStrategyConfig()
     strategies = [
         AdaptiveLLMProxyRouteLLMStrategy(routellm_config),
         AdaptiveLLMProxyLiteLLMStrategy(),
     ]
-    
+
     # Create the proxy with strategies
     proxy = AdaptiveLLMProxy(strategies)
-    
+
     run_server(proxy, config, reload=args.reload)
 
 
