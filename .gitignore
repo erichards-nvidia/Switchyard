@@ -109,3 +109,6 @@ config/nemo_llm_proxy_server_config.yaml
 # Logs
 *.log
 logs/
+
+# RL training data
+rl_data/

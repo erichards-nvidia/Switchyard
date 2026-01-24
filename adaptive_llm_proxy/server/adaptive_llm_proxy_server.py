@@ -38,9 +38,10 @@ def create_app(
         app.state.proxy = proxy
         app.state.config = config
         
+        strategy_names = [type(s).__name__ for s in proxy.strategies]
         logger.info(
             f"AdaptiveLLMProxy server ready with strategies: "
-            f"{[s.value for s in config.strategies]}, "
+            f"{strategy_names}, "
             f"api_format: {config.api_format.value}"
         )
         
@@ -90,7 +91,7 @@ def create_app(
             "name": "AdaptiveLLMProxy Server",
             "version": "0.1.0",
             "api_format": config.api_format.value,
-            "strategies": [s.value for s in config.strategies],
+            "strategies": [type(s).__name__ for s in proxy.strategies],
             "endpoint": endpoint_info,
         }
     

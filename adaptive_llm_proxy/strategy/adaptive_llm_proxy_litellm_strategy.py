@@ -1,5 +1,6 @@
 """LiteLLM strategy for unified LLM provider access."""
 
+import os
 from typing import Any, Awaitable, Callable
 
 import litellm
@@ -55,27 +56,47 @@ class AdaptiveLLMProxyLiteLLMStrategy(AdaptiveLLMProxyStrategy):
     def process(self, **kwargs: Any) -> Any:
         """
         Sync: Complete the request using LiteLLM.
-        
+
         Args:
             **kwargs: Request parameters in OpenAI format.
                 Required: model, messages (list of message dicts)
                 Optional: temperature, max_tokens, etc.
-            
+
         Returns:
             The completion response from LiteLLM.
         """
+        # Add api_base from environment if not already set
+        if "api_base" not in kwargs:
+            api_base = os.environ.get("OPENAI_API_BASE")
+            if api_base:
+                kwargs["api_base"] = api_base
+                # Auto-prefix model with openai/ for custom OpenAI-compatible endpoints
+                model = kwargs.get("model", "")
+                if model and not model.startswith("openai/"):
+                    kwargs["model"] = f"openai/{model}"
+
         return self._completion(**kwargs)
     
     async def aprocess(self, **kwargs: Any) -> Any:
         """
         Async: Complete the request using LiteLLM.
-        
+
         Args:
             **kwargs: Request parameters in OpenAI format.
                 Required: model, messages (list of message dicts)
                 Optional: temperature, max_tokens, etc.
-            
+
         Returns:
             The completion response from LiteLLM.
         """
+        # Add api_base from environment if not already set
+        if "api_base" not in kwargs:
+            api_base = os.environ.get("OPENAI_API_BASE")
+            if api_base:
+                kwargs["api_base"] = api_base
+                # Auto-prefix model with openai/ for custom OpenAI-compatible endpoints
+                model = kwargs.get("model", "")
+                if model and not model.startswith("openai/"):
+                    kwargs["model"] = f"openai/{model}"
+
         return await self._acompletion(**kwargs)
