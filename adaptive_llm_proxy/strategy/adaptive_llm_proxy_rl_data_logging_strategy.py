@@ -223,12 +223,15 @@ class AdaptiveLLMProxyRLDataLoggingStrategy(AdaptiveLLMProxyStrategy):
         return token_count
 
     def _log_entry(self, entry: RLDataEntry) -> None:
+        should_flush = False
         with self._lock:
             self._buffer.append(entry)
             self._entries_logged += 1
+            should_flush = len(self._buffer) >= self.config.buffer_size
 
-            if len(self._buffer) >= self.config.buffer_size:
-                self._flush_sync()
+        # Flush outside the lock to avoid deadlock
+        if should_flush:
+            self._flush_sync()
 
     def _flush_sync(self) -> None:
         with self._lock:

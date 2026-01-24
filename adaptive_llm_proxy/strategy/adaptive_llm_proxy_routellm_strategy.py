@@ -83,42 +83,48 @@ class AdaptiveLLMProxyRouteLLMStrategy(AdaptiveLLMProxyStrategy):
     def process(self, **kwargs: Any) -> Any:
         """
         Sync: Route and complete the request using RouteLLM.
-        
+
         Args:
             **kwargs: Request parameters in OpenAI format.
-            
+
         Returns:
             The completion response from the routed model.
         """
         # Construct the model string for RouteLLM routing
         model = f"router-{self.router_type}-{self.threshold}"
-        
+
+        # Remove 'model' from kwargs to avoid duplicate argument error
+        kwargs.pop("model", None)
+
         # RouteLLM Controller handles routing + completion
         response = self.controller.chat.completions.create(
             model=model,
             **kwargs,
         )
-        
+
         return response
     
     async def aprocess(self, **kwargs: Any) -> Any:
         """
         Async: Route and complete the request using RouteLLM.
-        
+
         Args:
             **kwargs: Request parameters in OpenAI format.
-            
+
         Returns:
             The completion response from the routed model.
         """
         # Construct the model string for RouteLLM routing
         model = f"router-{self.router_type}-{self.threshold}"
-        
+
+        # Remove 'model' from kwargs to avoid duplicate argument error
+        kwargs.pop("model", None)
+
         # RouteLLM Controller handles routing + completion
         # Note: RouteLLM's async API
         response = await self.controller.chat.completions.acreate(
             model=model,
             **kwargs,
         )
-        
+
         return response
