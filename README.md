@@ -229,19 +229,68 @@ Run Adaptive Inference Proxy as a standalone server. Choose the script based on 
 
 ```bash
 # Start server with OpenAI format (/v1/chat/completions)
-adaptive-llm-proxy-openai --config config/adaptive_llm_proxy_server_config.example.yaml
+adaptive-llm-proxy-openai --port 8080
 
 # Start server with Anthropic format (/v1/messages)
-adaptive-llm-proxy-anthropic --config config/adaptive_llm_proxy_server_config.example.yaml
-
-# Or use the shell scripts
-./run_proxy.sh              # OpenAI format
-./run_proxy_anthropic.sh    # Anthropic format
+adaptive-llm-proxy-anthropic --port 8080
 ```
 
 Each server exposes a single endpoint:
 - `adaptive-llm-proxy-openai` → `/v1/chat/completions` (OpenAI/LiteLLM compatible)
 - `adaptive-llm-proxy-anthropic` → `/v1/messages` (Anthropic compatible)
+
+#### Claude Proxy with Custom OpenAI Backend (e.g., NVIDIA Inference API)
+
+This example shows how to run an Anthropic-compatible proxy that forwards requests to an OpenAI-compatible backend like NVIDIA's inference API. This is useful for tools like Claude Code that expect the Anthropic API format.
+
+```bash
+# Set environment variables for the backend
+export OPENAI_API_BASE=https://inference-api.nvidia.com/v1
+export OPENAI_API_KEY=your-nvidia-api-key
+
+# Start the Claude-compatible proxy with RL data logging
+uv run adaptive-llm-proxy-anthropic --port 8080 --enable-rl-logging
+
+# Or without RL logging
+uv run adaptive-llm-proxy-anthropic --port 8080
+```
+
+**CLI Options:**
+
+| Option | Description |
+|--------|-------------|
+| `--host` | Host to bind to (default: 0.0.0.0) |
+| `--port`, `-p` | Port to bind to (default: 4000) |
+| `--reload` | Enable auto-reload for development |
+| `--enable-rl-logging` | Enable RL data logging for training data collection |
+| `--rl-log-dir` | Directory for RL data logs (default: ./rl_data) |
+
+**Testing with curl:**
+
+```bash
+curl -X POST http://localhost:8080/v1/messages \
+  -H "Content-Type: application/json" \
+  -H "x-api-key: any-key" \
+  -H "anthropic-version: 2023-06-01" \
+  -d '{
+    "model": "nvidia/openai/gpt-oss-120b",
+    "max_tokens": 1024,
+    "stream": true,
+    "messages": [
+      {"role": "user", "content": "Hello, how are you?"}
+    ]
+  }'
+```
+
+**Using with Claude Code:**
+
+Configure Claude Code to use your proxy as a custom API endpoint:
+
+```bash
+# In Claude Code settings or environment
+export ANTHROPIC_BASE_URL=http://localhost:8080
+export ANTHROPIC_API_KEY=any-key
+```
 
 ## Available Strategies
 
