@@ -182,7 +182,8 @@ else
 fi
 echo ""
 echo "To run the server:"
-echo -e "  ${YELLOW}adaptive-llm-proxy --config config/adaptive_llm_proxy_server_config.example.yaml${NC}"
+echo -e "  ${YELLOW}adaptive-llm-proxy-openai --port 4000${NC}"
+echo -e "  ${YELLOW}adaptive-llm-proxy-anthropic --port 4000${NC}"
 echo ""
 echo "To run tests (if dev dependencies installed):"
 echo -e "  ${YELLOW}pytest${NC}"

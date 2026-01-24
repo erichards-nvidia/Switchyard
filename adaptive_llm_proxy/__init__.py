@@ -6,7 +6,6 @@ intelligent model routing via RouteLLM and extensible strategy chains.
 """
 
 from adaptive_llm_proxy.adaptive_llm_proxy import AdaptiveLLMProxy
-from adaptive_llm_proxy.adaptive_llm_proxy_config import AdaptiveLLMProxyConfig
 from adaptive_llm_proxy.adaptive_llm_proxy_strategy_enum import AdaptiveLLMProxyStrategyEnum
 from adaptive_llm_proxy.adaptive_llm_proxy_routellm_strategy_config import AdaptiveLLMProxyRouteLLMStrategyConfig
 from adaptive_llm_proxy.adaptive_llm_proxy_stats_strategy_config import AdaptiveLLMProxyStatsStrategyConfig
@@ -20,7 +19,6 @@ from adaptive_llm_proxy.adaptive_llm_proxy_exceptions import (
     AdaptiveLLMProxyConfigError,
     AdaptiveLLMProxyStrategyError,
     AdaptiveLLMProxyStrategyNotFoundError,
-    AdaptiveLLMProxyYAMLError,
 )
 from adaptive_llm_proxy.strategy import (
     AdaptiveLLMProxyStrategy,
@@ -30,12 +28,12 @@ from adaptive_llm_proxy.strategy import (
     AdaptiveLLMProxyAnthropicToOpenAIStrategy,
     AdaptiveLLMProxyOpenAIToAnthropicStrategy,
     AdaptiveLLMProxyRLDataLoggingStrategy,
+    AdaptiveLLMProxyNoOpStrategy,
 )
 
 __all__ = [
     # Main classes
     "AdaptiveLLMProxy",
-    "AdaptiveLLMProxyConfig",
     "AdaptiveLLMProxyStrategyEnum",
     # Strategy classes
     "AdaptiveLLMProxyStrategy",
@@ -45,6 +43,7 @@ __all__ = [
     "AdaptiveLLMProxyAnthropicToOpenAIStrategy",
     "AdaptiveLLMProxyOpenAIToAnthropicStrategy",
     "AdaptiveLLMProxyRLDataLoggingStrategy",
+    "AdaptiveLLMProxyNoOpStrategy",
     # Strategy configs
     "AdaptiveLLMProxyRouteLLMStrategyConfig",
     "AdaptiveLLMProxyStatsStrategyConfig",
@@ -56,7 +55,6 @@ __all__ = [
     "AdaptiveLLMProxyConfigError",
     "AdaptiveLLMProxyStrategyError",
     "AdaptiveLLMProxyStrategyNotFoundError",
-    "AdaptiveLLMProxyYAMLError",
 ]
 
 __version__ = "0.1.0"

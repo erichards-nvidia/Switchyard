@@ -19,8 +19,3 @@ class AdaptiveLLMProxyStrategyError(AdaptiveLLMProxyError):
 class AdaptiveLLMProxyStrategyNotFoundError(AdaptiveLLMProxyError):
     """Raised when a requested strategy is not found in the registry."""
     pass
-
-
-class AdaptiveLLMProxyYAMLError(AdaptiveLLMProxyConfigError):
-    """Raised when there is an error loading or parsing a YAML file."""
-    pass
