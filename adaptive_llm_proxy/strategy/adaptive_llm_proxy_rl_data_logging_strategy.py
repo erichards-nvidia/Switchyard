@@ -8,13 +8,16 @@ import uuid as uuid_lib
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from adaptive_llm_proxy.strategy.adaptive_llm_proxy_strategy import AdaptiveLLMProxyStrategy
 from adaptive_llm_proxy.adaptive_llm_proxy_rl_data_logging_strategy_config import (
     AdaptiveLLMProxyRLDataLoggingStrategyConfig,
     RLDataFormat,
 )
+
+if TYPE_CHECKING:
+    from adaptive_llm_proxy.proxy_context import ProxyContext
 
 
 logger = logging.getLogger(__name__)
@@ -278,23 +281,19 @@ class AdaptiveLLMProxyRLDataLoggingStrategy(AdaptiveLLMProxyStrategy):
         self._flush_sync()
         logger.info(f"RL Data Logging stopped. Total entries: {self._entries_flushed}")
 
-    def process(self, **kwargs: Any) -> Any:
+    def process(self, ctx: "ProxyContext", data: Any) -> Any:
         """
         Process the response and log RL data in customer template format.
 
         Args:
-            **kwargs: Contains '_response' with response object,
-                      and '_request_kwargs' with original request params.
+            ctx: The shared proxy context with metadata.
+            data: The LLM response object.
 
         Returns:
-            The response object unchanged.
+            The data unchanged (passes through to next strategy).
         """
-        response = kwargs.get("_response")
-
-        if response is None:
-            return kwargs
-
-        request_kwargs = kwargs.get("_request_kwargs", kwargs)
+        # Get original request from context metadata (set by RequestBufferStrategy)
+        request_kwargs = ctx.metadata.get("original_request") or {}
 
         messages = self._extract_messages_from_kwargs(request_kwargs)
         tools = self._extract_tools_from_kwargs(request_kwargs)
@@ -302,12 +301,12 @@ class AdaptiveLLMProxyRLDataLoggingStrategy(AdaptiveLLMProxyStrategy):
         if isinstance(tool_choice, dict):
             tool_choice = tool_choice.get("type", "auto")
 
-        response_content = self._extract_response_content(response)
+        response_content = self._extract_response_content(data)
 
         if response_content:
             messages.append({"role": "assistant", "content": response_content})
 
-        token_count = self._extract_token_count(response)
+        token_count = self._extract_token_count(data)
 
         entry = RLDataEntry(
             uuid=str(uuid_lib.uuid4()),
@@ -326,10 +325,10 @@ class AdaptiveLLMProxyRLDataLoggingStrategy(AdaptiveLLMProxyStrategy):
 
         self._log_entry(entry)
 
-        return response
+        return data
 
-    async def aprocess(self, **kwargs: Any) -> Any:
-        return self.process(**kwargs)
+    async def aprocess(self, ctx: "ProxyContext", data: Any) -> Any:
+        return self.process(ctx, data)
 
     def add_feedback(
         self,

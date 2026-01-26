@@ -5,11 +5,14 @@ API format. Should be placed at the end of the strategy chain when the
 inbound request was Anthropic format.
 """
 
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from adaptive_llm_proxy.strategy.adaptive_llm_proxy_strategy import AdaptiveLLMProxyStrategy
 from adaptive_llm_proxy.adaptive_llm_proxy_translator_strategy_config import AdaptiveLLMProxyTranslatorStrategyConfig
 from adaptive_llm_proxy.translation import convert_openai_response_to_anthropic
+
+if TYPE_CHECKING:
+    from adaptive_llm_proxy.proxy_context import ProxyContext
 
 
 class AdaptiveLLMProxyOpenAIToAnthropicStrategy(AdaptiveLLMProxyStrategy):
@@ -23,19 +26,17 @@ class AdaptiveLLMProxyOpenAIToAnthropicStrategy(AdaptiveLLMProxyStrategy):
     - tool_calls → tool_use blocks
     - finish_reason → stop_reason
 
-    This strategy expects to receive a response object via the _response key
-    (similar to the Stats strategy).
+    Uses ctx.response to get the OpenAI response and ctx.original_request
+    for metadata.
 
     Example:
 
     ```python
-    config = AdaptiveLLMProxyConfig(
-        strategies=[
-            AdaptiveLLMProxyStrategyEnum.ANTHROPIC_TO_OPENAI,  # First: translate
-            AdaptiveLLMProxyStrategyEnum.LITELLM,             # Then: call LLM
-            AdaptiveLLMProxyStrategyEnum.OPENAI_TO_ANTHROPIC, # Finally: translate back
-        ],
-    )
+    strategies = [
+        AdaptiveLLMProxyAnthropicToOpenAIStrategy(),  # First: translate
+        AdaptiveLLMProxyLiteLLMStrategy(),           # Then: call LLM
+        AdaptiveLLMProxyOpenAIToAnthropicStrategy(), # Finally: translate back
+    ]
     ```
     """
 
@@ -51,53 +52,33 @@ class AdaptiveLLMProxyOpenAIToAnthropicStrategy(AdaptiveLLMProxyStrategy):
         """
         self.config = config or AdaptiveLLMProxyTranslatorStrategyConfig()
 
-    def process(self, **kwargs: Any) -> Any:
+    def process(self, ctx: "ProxyContext", data: Any) -> Any:
         """
-        Sync: Convert OpenAI response to Anthropic format.
+        Convert OpenAI response to Anthropic format.
 
         Args:
-            **kwargs: Should contain '_response' key with the OpenAI response.
-                May also contain '_original_format' and '_original_model'.
+            ctx: The shared proxy context with metadata.
+            data: The OpenAI response object.
 
         Returns:
-            Anthropic-format response dict, or passthrough if not applicable.
+            Anthropic-format response dict, or data unchanged if not applicable.
         """
-        response = kwargs.get("_response")
-
-        if response is None:
-            # No response to translate, pass kwargs through
-            return kwargs
-
         # Check if we should translate (only if original was Anthropic)
-        original_format = kwargs.get("_original_format")
+        original_format = ctx.metadata.get("_original_format")
         if original_format != "anthropic":
-            # Not from Anthropic, return response unchanged
-            return response
+            # Not from Anthropic, return data unchanged
+            return data
 
-        return self._translate_response(response, kwargs)
+        return self._translate_response(data, ctx)
 
-    async def aprocess(self, **kwargs: Any) -> Any:
-        """
-        Async: Convert OpenAI response to Anthropic format.
+    async def aprocess(self, ctx: "ProxyContext", data: Any) -> Any:
+        """Convert OpenAI response to Anthropic format."""
+        return self.process(ctx, data)
 
-        Same as process() - translation is synchronous.
-
-        Args:
-            **kwargs: Should contain '_response' key with the OpenAI response.
-
-        Returns:
-            Anthropic-format response dict, or passthrough if not applicable.
-        """
-        return self.process(**kwargs)
-
-    def _translate_response(
-        self,
-        response: Any,
-        kwargs: dict[str, Any],
-    ) -> dict[str, Any]:
+    def _translate_response(self, response: Any, ctx: "ProxyContext") -> dict[str, Any]:
         """Perform the actual response translation."""
         # Get original model name if available
-        model = kwargs.get("_original_model")
+        model = ctx.metadata.get("_original_model")
 
         # Convert response
         anthropic_response = convert_openai_response_to_anthropic(

@@ -2,10 +2,13 @@
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from adaptive_llm_proxy.strategy.adaptive_llm_proxy_strategy import AdaptiveLLMProxyStrategy
 from adaptive_llm_proxy.adaptive_llm_proxy_stats_strategy_config import AdaptiveLLMProxyStatsStrategyConfig
+
+if TYPE_CHECKING:
+    from adaptive_llm_proxy.proxy_context import ProxyContext
 
 
 @dataclass
@@ -47,30 +50,20 @@ class AdaptiveLLMProxyStatsStrategy(AdaptiveLLMProxyStrategy):
     Strategy that tracks and accumulates token usage statistics.
     
     This strategy should be placed AFTER the LLM strategy (LiteLLM/RouteLLM)
-    in the chain. It receives the response, extracts token usage, accumulates
-    stats, and returns the response unchanged.
+    in the chain. It uses ctx.response to get the response and extract stats.
     
     Example:
     
     ```python
-    config = AdaptiveLLMProxyConfig(
-        strategies=[
-            AdaptiveLLMProxyStrategyEnum.LITELLM,
-            AdaptiveLLMProxyStrategyEnum.STATS,  # After LLM strategy
-        ],
-        strategy_configs={
-            AdaptiveLLMProxyStrategyEnum.STATS: AdaptiveLLMProxyStatsStrategyConfig(
-                log_per_request=True,
-            ),
-        }
-    )
+    strategies = [
+        AdaptiveLLMProxyLiteLLMStrategy(),
+        AdaptiveLLMProxyStatsStrategy(AdaptiveLLMProxyStatsStrategyConfig(
+            log_per_request=True,
+        )),
+    ]
     
-    proxy = AdaptiveLLMProxy(config)
+    proxy = AdaptiveLLMProxy(strategies)
     response = proxy.completion(messages=[...])
-    
-    # Get accumulated stats
-    stats_strategy = proxy.get_strategy(AdaptiveLLMProxyStrategyEnum.STATS)
-    print(stats_strategy.get_stats())
     ```
     """
     
@@ -151,46 +144,27 @@ class AdaptiveLLMProxyStatsStrategy(AdaptiveLLMProxyStrategy):
             f"total={request_stats.total_tokens}"
         )
     
-    def process(self, **kwargs: Any) -> Any:
+    def process(self, ctx: "ProxyContext", data: Any) -> Any:
         """
-        Sync: Process the response and record stats.
-        
-        This strategy expects to receive a response object from the previous
-        strategy via the _response key.
+        Process the response and record stats.
         
         Args:
-            **kwargs: Should contain '_response' key with the response object.
+            ctx: The shared proxy context.
+            data: The response object.
             
         Returns:
-            The response object unchanged.
+            The data unchanged.
         """
-        response = kwargs.get("_response")
-        
-        if response is None:
-            # No response to process
-            return kwargs
-        
         # Extract and record stats
-        request_stats = self._extract_usage(response)
+        request_stats = self._extract_usage(data)
         self._record_stats(request_stats)
         self._log_request(request_stats)
         
-        return response
+        return data
     
-    async def aprocess(self, **kwargs: Any) -> Any:
-        """
-        Async: Process the response and record stats.
-        
-        Same as process() but for async context.
-        
-        Args:
-            **kwargs: Should contain '_response' key with the response object.
-            
-        Returns:
-            The response object unchanged.
-        """
-        # Same logic as sync - stats tracking doesn't need async
-        return self.process(**kwargs)
+    async def aprocess(self, ctx: "ProxyContext", data: Any) -> Any:
+        """Process the response and record stats."""
+        return self.process(ctx, data)
     
     def get_stats(self) -> dict[str, Any]:
         """

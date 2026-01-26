@@ -2,6 +2,7 @@
 
 from typing import Any
 
+from adaptive_llm_proxy.proxy_context import ProxyContext
 from adaptive_llm_proxy.strategy.adaptive_llm_proxy_strategy import AdaptiveLLMProxyStrategy
 
 
@@ -56,27 +57,13 @@ class AdaptiveLLMProxy:
         Returns:
             The completion response from the LLM.
         """
-        original_kwargs = kwargs.copy()
-        current_kwargs = kwargs
+        ctx = ProxyContext()
+        data: Any = kwargs
 
-        for i, strategy in enumerate(self.strategies):
-            # Check if we're passing a response to a post-processing strategy
-            if not isinstance(current_kwargs, dict):
-                # Previous strategy returned a response object
-                # Pass it to the next strategy via _response key along with original request
-                result = strategy.process(_response=current_kwargs, _request_kwargs=original_kwargs)
-            else:
-                result = strategy.process(**current_kwargs)
+        for strategy in self.strategies:
+            data = strategy.process(ctx, data)
 
-            if i == len(self.strategies) - 1:
-                # Last strategy returns the final response
-                return result
-
-            # Result could be dict (modified kwargs) or response object
-            current_kwargs = result
-
-        # If no strategies, return kwargs as-is (shouldn't happen in practice)
-        return current_kwargs
+        return data
     
     async def acompletion(self, **kwargs: Any) -> Any:
         """
@@ -90,24 +77,10 @@ class AdaptiveLLMProxy:
         Returns:
             The completion response from the LLM.
         """
-        original_kwargs = kwargs.copy()
-        current_kwargs = kwargs
+        ctx = ProxyContext()
+        data: Any = kwargs
 
-        for i, strategy in enumerate(self.strategies):
-            # Check if we're passing a response to a post-processing strategy
-            if not isinstance(current_kwargs, dict):
-                # Previous strategy returned a response object
-                # Pass it to the next strategy via _response key along with original request
-                result = await strategy.aprocess(_response=current_kwargs, _request_kwargs=original_kwargs)
-            else:
-                result = await strategy.aprocess(**current_kwargs)
+        for strategy in self.strategies:
+            data = await strategy.aprocess(ctx, data)
 
-            if i == len(self.strategies) - 1:
-                # Last strategy returns the final response
-                return result
-
-            # Result could be dict (modified kwargs) or response object
-            current_kwargs = result
-
-        # If no strategies, return kwargs as-is (shouldn't happen in practice)
-        return current_kwargs
+        return data

@@ -6,10 +6,13 @@ import logging
 
 from adaptive_llm_proxy.adaptive_llm_proxy import AdaptiveLLMProxy
 from adaptive_llm_proxy.adaptive_llm_proxy_rl_data_logging_strategy_config import AdaptiveLLMProxyRLDataLoggingStrategyConfig
+from adaptive_llm_proxy.adaptive_llm_proxy_debug_strategy_config import AdaptiveLLMProxyDebugStrategyConfig
+from adaptive_llm_proxy.adaptive_llm_proxy_openai_client_strategy_config import AdaptiveLLMProxyOpenAIClientStrategyConfig
 from adaptive_llm_proxy.strategy import (
-    AdaptiveLLMProxyNoOpStrategy,
-    AdaptiveLLMProxyLiteLLMStrategy,
+    AdaptiveLLMProxyRequestBufferStrategy,
+    AdaptiveLLMProxyOpenAIClientStrategy,
     AdaptiveLLMProxyRLDataLoggingStrategy,
+    AdaptiveLLMProxyDebugStrategy,
 )
 from adaptive_llm_proxy.server.adaptive_llm_proxy_server import run_server
 from adaptive_llm_proxy.server.adaptive_llm_proxy_server_config import AdaptiveLLMProxyServerConfig, ApiFormat
@@ -23,6 +26,7 @@ def main() -> None:
     parser.add_argument("--host", type=str, default="0.0.0.0", help="Host to bind to")
     parser.add_argument("--port", "-p", type=int, default=4000, help="Port to bind to")
     parser.add_argument("--reload", action="store_true", help="Enable auto-reload")
+    parser.add_argument("--debug", action="store_true", help="Enable debug printing of request/response")
     parser.add_argument(
         "--rl-log-dir",
         type=str,
@@ -35,22 +39,35 @@ def main() -> None:
 
     config = AdaptiveLLMProxyServerConfig(host=args.host, port=args.port, api_format=ApiFormat.OPENAI)
 
+    # Configure OpenAI client (uses OPENAI_API_KEY and OPENAI_BASE_URL env vars)
+    openai_config = AdaptiveLLMProxyOpenAIClientStrategyConfig()
+
     # Configure RL logging (enabled by default for OpenCode trace collection)
     rl_config = AdaptiveLLMProxyRLDataLoggingStrategyConfig(
         log_dir=args.rl_log_dir,
         buffer_size=1,  # Flush immediately for testing
     )
 
-    # Build strategy chain with RL logging always enabled
+    # Configure debug strategy
+    debug_config = AdaptiveLLMProxyDebugStrategyConfig(enabled=args.debug)
+
+    # Build strategy chain:
+    # 1. RequestBuffer: stores original request in ctx.metadata["original_request"]
+    # 2. OpenAIClient: makes API call, returns response
+    # 3. RLDataLogging: reads ctx.metadata["original_request"] and response, logs data
+    # 4. Debug: prints response at the end
     strategies = [
-        AdaptiveLLMProxyNoOpStrategy(),
-        AdaptiveLLMProxyLiteLLMStrategy(),
-        AdaptiveLLMProxyRLDataLoggingStrategy(rl_config),  # Always included for trace collection
+        AdaptiveLLMProxyRequestBufferStrategy(),  # buffer request first
+        AdaptiveLLMProxyOpenAIClientStrategy(openai_config),
+        AdaptiveLLMProxyRLDataLoggingStrategy(rl_config),
+        AdaptiveLLMProxyDebugStrategy(debug_config),
     ]
 
     proxy = AdaptiveLLMProxy(strategies)
 
     logging.getLogger(__name__).info(f"OpenCode proxy starting with RL logging to: {args.rl_log_dir}")
+    if args.debug:
+        logging.getLogger(__name__).info("Debug mode enabled - request/response will be printed to terminal")
     run_server(proxy, config, reload=args.reload)
 
 

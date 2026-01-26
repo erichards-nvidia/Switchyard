@@ -1,59 +1,24 @@
 """NoOp (do nothing) strategy for demo and testing purposes."""
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from adaptive_llm_proxy.strategy.adaptive_llm_proxy_strategy import AdaptiveLLMProxyStrategy
+
+if TYPE_CHECKING:
+    from adaptive_llm_proxy.proxy_context import ProxyContext
 
 
 class AdaptiveLLMProxyNoOpStrategy(AdaptiveLLMProxyStrategy):
     """
-    Strategy that does nothing - passes through requests and responses unchanged.
+    Strategy that does nothing - passes through data unchanged.
     
-    This strategy is useful for demo and testing purposes when you want to
-    see the proxy working without any actual processing.
-    
-    Example:
-    
-    ```python
-    strategy = AdaptiveLLMProxyNoOpStrategy()
-    
-    # Request passes through unchanged
-    result = strategy.process(
-        model="gpt-4",
-        messages=[{"role": "user", "content": "Hello"}],
-    )
-    # result == {"model": "gpt-4", "messages": [...]}
-    ```
+    This strategy is useful for demo and testing purposes.
     """
 
-    def process(self, **kwargs: Any) -> dict[str, Any] | Any:
-        """
-        Sync: Pass through request/response unchanged.
-        
-        Args:
-            **kwargs: The request parameters or response.
-            
-        Returns:
-            The same kwargs unchanged, or the response if _response is present.
-        """
-        # If we received a response object, pass it through
-        if "_response" in kwargs:
-            return kwargs["_response"]
-        # Otherwise pass through kwargs unchanged
-        return kwargs
+    def process(self, ctx: "ProxyContext", data: Any) -> Any:
+        """Pass through data unchanged."""
+        return data
 
-    async def aprocess(self, **kwargs: Any) -> dict[str, Any] | Any:
-        """
-        Async: Pass through request/response unchanged.
-        
-        Args:
-            **kwargs: The request parameters or response.
-            
-        Returns:
-            The same kwargs unchanged, or the response if _response is present.
-        """
-        # If we received a response object, pass it through
-        if "_response" in kwargs:
-            return kwargs["_response"]
-        # Otherwise pass through kwargs unchanged
-        return kwargs
+    async def aprocess(self, ctx: "ProxyContext", data: Any) -> Any:
+        """Pass through data unchanged."""
+        return data

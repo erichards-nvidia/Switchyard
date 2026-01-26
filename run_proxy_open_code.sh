@@ -9,6 +9,7 @@ cd "$SCRIPT_DIR"
 PORT=4000
 HOST="127.0.0.1"
 RL_LOG_DIR="./rl_data"
+DEBUG=""
 
 # Parse command line arguments
 while [[ $# -gt 0 ]]; do
@@ -37,9 +38,13 @@ while [[ $# -gt 0 ]]; do
             RL_LOG_DIR="${1#*=}"
             shift
             ;;
+        --debug)
+            DEBUG="--debug"
+            shift
+            ;;
         *)
             echo "Unknown option: $1"
-            echo "Usage: $0 [--host HOST] [--port PORT] [--rl-log-dir DIR]"
+            echo "Usage: $0 [--host HOST] [--port PORT] [--rl-log-dir DIR] [--debug]"
             exit 1
             ;;
     esac
@@ -56,4 +61,7 @@ fi
 
 echo "Starting AdaptiveLLMProxy server (OpenCode) on ${HOST}:${PORT}..."
 echo "RL logging enabled, traces will be saved to: ${RL_LOG_DIR}"
-adaptive-llm-proxy-opencode --host "$HOST" --port "$PORT" --rl-log-dir "$RL_LOG_DIR"
+if [ -n "$DEBUG" ]; then
+    echo "Debug mode enabled - request/response will be printed to terminal"
+fi
+adaptive-llm-proxy-opencode --host "$HOST" --port "$PORT" --rl-log-dir "$RL_LOG_DIR" $DEBUG

@@ -5,7 +5,7 @@ import argparse
 import logging
 
 from adaptive_llm_proxy.adaptive_llm_proxy import AdaptiveLLMProxy
-from adaptive_llm_proxy.strategy import AdaptiveLLMProxyNoOpStrategy, AdaptiveLLMProxyLiteLLMStrategy
+from adaptive_llm_proxy.strategy import AdaptiveLLMProxyLiteLLMStrategy
 from adaptive_llm_proxy.server.adaptive_llm_proxy_server import run_server
 from adaptive_llm_proxy.server.adaptive_llm_proxy_server_config import AdaptiveLLMProxyServerConfig, ApiFormat
 
@@ -23,7 +23,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 
     config = AdaptiveLLMProxyServerConfig(host=args.host, port=args.port, api_format=ApiFormat.OPENAI)
-    strategies = [AdaptiveLLMProxyNoOpStrategy(), AdaptiveLLMProxyLiteLLMStrategy()]
+    strategies = [AdaptiveLLMProxyLiteLLMStrategy()]
     proxy = AdaptiveLLMProxy(strategies)
 
     run_server(proxy, config, reload=args.reload)

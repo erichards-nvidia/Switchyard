@@ -1,7 +1,10 @@
 """Abstract base class for AdaptiveLLMProxy strategies."""
 
 from abc import ABC, abstractmethod
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from adaptive_llm_proxy.proxy_context import ProxyContext
 
 
 class AdaptiveLLMProxyStrategy(ABC):
@@ -9,37 +12,41 @@ class AdaptiveLLMProxyStrategy(ABC):
     Abstract base class for all proxy strategies.
     
     Strategies are chained together in a linear pipeline. Each strategy
-    receives kwargs, processes them, and returns either:
-    - A dict of modified kwargs to pass to the next strategy
-    - A final response (only valid for the last strategy in the chain)
+    receives a ProxyContext and data, processes it, and returns the result
+    to pass to the next strategy.
+    
+    The data can be anything - request kwargs dict, response object, etc.
+    Strategies handle whatever they receive and return whatever makes sense.
+    
+    The ProxyContext provides shared state across the chain via ctx.metadata.
     
     All strategies must implement both sync and async versions.
     """
     
     @abstractmethod
-    def process(self, **kwargs: Any) -> dict[str, Any] | Any:
+    def process(self, ctx: "ProxyContext", data: Any) -> Any:
         """
-        Sync: Process the request.
+        Sync: Process the data.
         
         Args:
-            **kwargs: The request parameters (OpenAI format).
+            ctx: The shared proxy context for this request.
+            data: The data from the previous strategy (kwargs dict or response).
             
         Returns:
-            dict: Modified kwargs to pass to the next strategy.
-            Any: Final response (only valid for last strategy in chain).
+            Any: Result to pass to the next strategy.
         """
         pass
     
     @abstractmethod
-    async def aprocess(self, **kwargs: Any) -> dict[str, Any] | Any:
+    async def aprocess(self, ctx: "ProxyContext", data: Any) -> Any:
         """
-        Async: Process the request.
+        Async: Process the data.
         
         Args:
-            **kwargs: The request parameters (OpenAI format).
+            ctx: The shared proxy context for this request.
+            data: The data from the previous strategy (kwargs dict or response).
             
         Returns:
-            dict: Modified kwargs to pass to the next strategy.
-            Any: Final response (only valid for last strategy in chain).
+            Any: Result to pass to the next strategy.
         """
         pass
