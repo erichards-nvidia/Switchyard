@@ -35,6 +35,7 @@ export OPENAI_BASE_URL="https://api.openai.com/v1"
 | `--model` | (from request) | Model name to use (overrides model in incoming requests) |
 | `--rl-log-dir` | `./rl_data` | Directory to save RL training data traces |
 | `--debug` | disabled | Enable debug mode to print request/response to terminal |
+| `--debug-truncate` | `0` (none) | Max characters in debug output (0 = no truncation) |
 
 ## Environment Variables
 
@@ -93,12 +94,82 @@ The `--model` option overrides the model name from incoming requests, useful whe
   --debug
 ```
 
-## Configuring OpenCode
+## OpenCode CLI Setup
 
-Point OpenCode to use the proxy by setting:
+To configure OpenCode CLI to use this proxy:
 
-- **API Base URL**: `http://127.0.0.1:4000/v1`
-- **API Key**: Any value (the proxy uses its own configured key)
+### 1. Create or Edit Configuration File
+
+Create/edit `~/.config/opencode/opencode.json`:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "nvidia_internal/openai/gpt-oss-120b",
+  "provider": {
+    "nvidia_internal": {
+      "npm": "@ai-sdk/openai-compatible",
+      "options": {
+        "baseURL": "http://127.0.0.1:4000/v1",
+        "apiKey": "any-random-string",
+        "temperature": 0.7,
+        "maxTokens": 1024
+      },
+      "models": {
+        "openai/gpt-oss-120b": {
+          "name": "NVIDIA GPT 120B"
+        }
+      }
+    }
+  }
+}
+```
+
+**Note on `apiKey`**: The API key in this config can be any random string. The proxy does not use this key - it uses the `--api-key` argument or `OPENAI_API_KEY` environment variable to authenticate with the backend instead.
+
+**Note on `model`**: The model name in this config also does not matter when using the proxy with the `--model` argument. The proxy will override whatever model OpenCode sends with the model specified via `--model` CLI argument.
+
+### 2. Important: Disable Streaming for Trace Collection
+
+**Streaming is NOT supported for RL trace collection.** The RL data logging strategy cannot capture assistant responses from streaming requests.
+
+To collect traces, use the OpenCode CLI with `--format json` which disables streaming:
+
+```bash
+opencode run "your prompt here" --format json
+```
+
+Examples:
+
+```bash
+# Simple prompt
+opencode run "hi" --format json
+
+# Multi-line or complex prompts
+opencode run "explain how to implement a binary search tree" --format json
+```
+
+The `--format json` flag forces OpenCode to use non-streaming mode, allowing the proxy to capture the complete response for RL training data.
+
+### 3. Verify Connection
+
+1. Start the proxy:
+   ```bash
+   ./run_proxy_open_code.sh --api-key "your-backend-key" --base-url "https://your-backend/v1" --debug
+   ```
+
+2. Run a test command:
+   ```bash
+   opencode run "hi" --format json
+   ```
+
+3. Check the proxy terminal - you should see the request/response printed (if `--debug` is enabled), and a new trace file should appear in the `rl_data/` directory.
+
+### Notes
+
+- **API Key**: The `apiKey` in OpenCode's config is ignored by the proxy. The proxy authenticates with the backend using its own `--api-key` or `OPENAI_API_KEY` environment variable.
+- **Model**: The `model` in OpenCode's config is ignored when the proxy is started with `--model`. The proxy overrides the model from incoming requests with its `--model` argument.
+- **Streaming**: OpenCode uses streaming by default, but **streaming is NOT supported for RL trace collection**. Always use `opencode run "prompt" --format json` to disable streaming when collecting training data.
 
 ## Output
 
