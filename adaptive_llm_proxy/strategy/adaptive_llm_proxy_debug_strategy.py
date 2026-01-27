@@ -91,7 +91,7 @@ class AdaptiveLLMProxyDebugStrategy(AdaptiveLLMProxyStrategy):
     def _print_debug(self, ctx: "ProxyContext", data: Any) -> None:
         """Print debug info to terminal."""
         print(f"\n{'='*60}")
-        print("[DEBUG]")
+        print("[DEBUG STRATEGY OUTPUT]")
         print(f"{'='*60}")
 
         # Print original request from context metadata

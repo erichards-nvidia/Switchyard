@@ -17,5 +17,5 @@ class AdaptiveLLMProxyDebugStrategyConfig:
     """
 
     enabled: bool = False
-    truncate_content: int | None = 500
+    truncate_content: int | None = None  # No truncation by default
     pretty_print: bool = True

@@ -3,6 +3,7 @@
 
 import argparse
 import logging
+import os
 
 from adaptive_llm_proxy.adaptive_llm_proxy import AdaptiveLLMProxy
 from adaptive_llm_proxy.adaptive_llm_proxy_rl_data_logging_strategy_config import AdaptiveLLMProxyRLDataLoggingStrategyConfig
@@ -33,14 +34,48 @@ def main() -> None:
         default="./rl_data",
         help="Directory for RL data logs (default: ./rl_data)"
     )
+    parser.add_argument(
+        "--api-key",
+        type=str,
+        default=None,
+        help="API key for the backend LLM provider (falls back to OPENAI_API_KEY env var)"
+    )
+    parser.add_argument(
+        "--base-url",
+        type=str,
+        default=None,
+        help="Base URL for the backend LLM API (falls back to OPENAI_BASE_URL or OPENAI_API_BASE env var)"
+    )
+    parser.add_argument(
+        "--model",
+        type=str,
+        default=None,
+        help="Model name to use for backend requests (overrides model from incoming requests)"
+    )
+    parser.add_argument(
+        "--debug-truncate",
+        type=int,
+        default=0,
+        help="Max characters to show in debug output before truncating (0 = no truncation, default: 0)"
+    )
     args = parser.parse_args()
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+    # Set log level based on debug flag
+    log_level = logging.DEBUG if args.debug else logging.INFO
+    logging.basicConfig(level=log_level, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 
     config = AdaptiveLLMProxyServerConfig(host=args.host, port=args.port, api_format=ApiFormat.OPENAI)
 
-    # Configure OpenAI client (uses OPENAI_API_KEY and OPENAI_BASE_URL env vars)
-    openai_config = AdaptiveLLMProxyOpenAIClientStrategyConfig()
+    # Resolve API key and base URL: CLI args take precedence, then env vars
+    api_key = args.api_key or os.environ.get("OPENAI_API_KEY")
+    base_url = args.base_url or os.environ.get("OPENAI_BASE_URL") or os.environ.get("OPENAI_API_BASE")
+
+    # Configure OpenAI client
+    openai_config = AdaptiveLLMProxyOpenAIClientStrategyConfig(
+        api_key=api_key,
+        base_url=base_url,
+        model=args.model,
+    )
 
     # Configure RL logging (enabled by default for OpenCode trace collection)
     rl_config = AdaptiveLLMProxyRLDataLoggingStrategyConfig(
@@ -49,7 +84,12 @@ def main() -> None:
     )
 
     # Configure debug strategy
-    debug_config = AdaptiveLLMProxyDebugStrategyConfig(enabled=args.debug)
+    # truncate_content: None means no truncation, 0 from CLI also means no truncation
+    truncate_limit = None if args.debug_truncate == 0 else args.debug_truncate
+    debug_config = AdaptiveLLMProxyDebugStrategyConfig(
+        enabled=args.debug,
+        truncate_content=truncate_limit,
+    )
 
     # Build strategy chain:
     # 1. Debug: prints incoming request
