@@ -1,11 +1,14 @@
 """LiteLLM strategy for unified LLM provider access."""
 
 import os
-from typing import Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 import litellm
 
 from adaptive_llm_proxy.strategy.adaptive_llm_proxy_strategy import AdaptiveLLMProxyStrategy
+
+if TYPE_CHECKING:
+    from adaptive_llm_proxy.proxy_context import ProxyContext
 
 
 class AdaptiveLLMProxyLiteLLMStrategy(AdaptiveLLMProxyStrategy):
@@ -32,6 +35,7 @@ class AdaptiveLLMProxyLiteLLMStrategy(AdaptiveLLMProxyStrategy):
     strategy = AdaptiveLLMProxyLiteLLMStrategy()
     
     response = strategy.process(
+        ctx,
         model="openai/gpt-4o",
         messages=[{"role": "user", "content": "Hello"}],
     )
@@ -53,50 +57,48 @@ class AdaptiveLLMProxyLiteLLMStrategy(AdaptiveLLMProxyStrategy):
         self._completion = completion_fn or litellm.completion
         self._acompletion = acompletion_fn or litellm.acompletion
     
-    def process(self, **kwargs: Any) -> Any:
+    def process(self, ctx: "ProxyContext", data: Any) -> Any:
         """
         Sync: Complete the request using LiteLLM.
 
         Args:
-            **kwargs: Request parameters in OpenAI format.
-                Required: model, messages (list of message dicts)
-                Optional: temperature, max_tokens, etc.
+            ctx: The shared proxy context.
+            data: Request parameters dict in OpenAI format.
 
         Returns:
             The completion response from LiteLLM.
         """
         # Add api_base from environment if not already set
-        if "api_base" not in kwargs:
+        if "api_base" not in data:
             api_base = os.environ.get("OPENAI_API_BASE")
             if api_base:
-                kwargs["api_base"] = api_base
+                data["api_base"] = api_base
                 # Auto-prefix model with openai/ for custom OpenAI-compatible endpoints
-                model = kwargs.get("model", "")
+                model = data.get("model", "")
                 if model and not model.startswith("openai/"):
-                    kwargs["model"] = f"openai/{model}"
+                    data["model"] = f"openai/{model}"
 
-        return self._completion(**kwargs)
+        return self._completion(**data)
     
-    async def aprocess(self, **kwargs: Any) -> Any:
+    async def aprocess(self, ctx: "ProxyContext", data: Any) -> Any:
         """
         Async: Complete the request using LiteLLM.
 
         Args:
-            **kwargs: Request parameters in OpenAI format.
-                Required: model, messages (list of message dicts)
-                Optional: temperature, max_tokens, etc.
+            ctx: The shared proxy context.
+            data: Request parameters dict in OpenAI format.
 
         Returns:
             The completion response from LiteLLM.
         """
         # Add api_base from environment if not already set
-        if "api_base" not in kwargs:
+        if "api_base" not in data:
             api_base = os.environ.get("OPENAI_API_BASE")
             if api_base:
-                kwargs["api_base"] = api_base
+                data["api_base"] = api_base
                 # Auto-prefix model with openai/ for custom OpenAI-compatible endpoints
-                model = kwargs.get("model", "")
+                model = data.get("model", "")
                 if model and not model.startswith("openai/"):
-                    kwargs["model"] = f"openai/{model}"
+                    data["model"] = f"openai/{model}"
 
-        return await self._acompletion(**kwargs)
+        return await self._acompletion(**data)

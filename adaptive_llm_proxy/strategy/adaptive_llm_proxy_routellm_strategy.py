@@ -1,11 +1,14 @@
 """RouteLLM strategy for intelligent model routing."""
 
 import os
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from adaptive_llm_proxy.strategy.adaptive_llm_proxy_strategy import AdaptiveLLMProxyStrategy
 from adaptive_llm_proxy.adaptive_llm_proxy_routellm_strategy_config import AdaptiveLLMProxyRouteLLMStrategyConfig
 from adaptive_llm_proxy.adaptive_llm_proxy_exceptions import AdaptiveLLMProxyStrategyError
+
+if TYPE_CHECKING:
+    from adaptive_llm_proxy.proxy_context import ProxyContext
 
 
 class AdaptiveLLMProxyRouteLLMStrategy(AdaptiveLLMProxyStrategy):
@@ -30,7 +33,7 @@ class AdaptiveLLMProxyRouteLLMStrategy(AdaptiveLLMProxyStrategy):
     )
     strategy = AdaptiveLLMProxyRouteLLMStrategy(config)
     
-    response = strategy.process(messages=[{"role": "user", "content": "Hello"}])
+    response = strategy.process(ctx, messages=[{"role": "user", "content": "Hello"}])
     ```
     """
     
@@ -80,12 +83,13 @@ class AdaptiveLLMProxyRouteLLMStrategy(AdaptiveLLMProxyStrategy):
         # Initialize the RouteLLM Controller
         self.controller = Controller(**controller_kwargs)
     
-    def process(self, **kwargs: Any) -> Any:
+    def process(self, ctx: "ProxyContext", data: Any) -> Any:
         """
         Sync: Route and complete the request using RouteLLM.
 
         Args:
-            **kwargs: Request parameters in OpenAI format.
+            ctx: The shared proxy context.
+            data: Request parameters dict in OpenAI format.
 
         Returns:
             The completion response from the routed model.
@@ -93,23 +97,22 @@ class AdaptiveLLMProxyRouteLLMStrategy(AdaptiveLLMProxyStrategy):
         # Construct the model string for RouteLLM routing
         model = f"router-{self.router_type}-{self.threshold}"
 
-        # Remove 'model' from kwargs to avoid duplicate argument error
-        kwargs.pop("model", None)
+        # Remove 'model' from data to avoid duplicate argument error
+        data.pop("model", None)
 
         # RouteLLM Controller handles routing + completion
-        response = self.controller.chat.completions.create(
+        return self.controller.chat.completions.create(
             model=model,
-            **kwargs,
+            **data,
         )
-
-        return response
     
-    async def aprocess(self, **kwargs: Any) -> Any:
+    async def aprocess(self, ctx: "ProxyContext", data: Any) -> Any:
         """
         Async: Route and complete the request using RouteLLM.
 
         Args:
-            **kwargs: Request parameters in OpenAI format.
+            ctx: The shared proxy context.
+            data: Request parameters dict in OpenAI format.
 
         Returns:
             The completion response from the routed model.
@@ -117,14 +120,12 @@ class AdaptiveLLMProxyRouteLLMStrategy(AdaptiveLLMProxyStrategy):
         # Construct the model string for RouteLLM routing
         model = f"router-{self.router_type}-{self.threshold}"
 
-        # Remove 'model' from kwargs to avoid duplicate argument error
-        kwargs.pop("model", None)
+        # Remove 'model' from data to avoid duplicate argument error
+        data.pop("model", None)
 
         # RouteLLM Controller handles routing + completion
         # Note: RouteLLM's async API
-        response = await self.controller.chat.completions.acreate(
+        return await self.controller.chat.completions.acreate(
             model=model,
-            **kwargs,
+            **data,
         )
-
-        return response

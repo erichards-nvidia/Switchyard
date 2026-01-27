@@ -5,11 +5,14 @@ for internal processing. Should be placed at the start of the strategy chain
 when accepting Anthropic inbound requests.
 """
 
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from adaptive_llm_proxy.strategy.adaptive_llm_proxy_strategy import AdaptiveLLMProxyStrategy
 from adaptive_llm_proxy.adaptive_llm_proxy_translator_strategy_config import AdaptiveLLMProxyTranslatorStrategyConfig
 from adaptive_llm_proxy.translation import convert_anthropic_request_to_openai
+
+if TYPE_CHECKING:
+    from adaptive_llm_proxy.proxy_context import ProxyContext
 
 
 class AdaptiveLLMProxyAnthropicToOpenAIStrategy(AdaptiveLLMProxyStrategy):
@@ -27,13 +30,11 @@ class AdaptiveLLMProxyAnthropicToOpenAIStrategy(AdaptiveLLMProxyStrategy):
     Example:
 
     ```python
-    config = AdaptiveLLMProxyConfig(
-        strategies=[
-            AdaptiveLLMProxyStrategyEnum.ANTHROPIC_TO_OPENAI,  # First: translate
-            AdaptiveLLMProxyStrategyEnum.LITELLM,             # Then: call LLM
-            AdaptiveLLMProxyStrategyEnum.OPENAI_TO_ANTHROPIC, # Finally: translate back
-        ],
-    )
+    strategies = [
+        AdaptiveLLMProxyAnthropicToOpenAIStrategy(),  # First: translate
+        AdaptiveLLMProxyLiteLLMStrategy(),           # Then: call LLM
+        AdaptiveLLMProxyOpenAIToAnthropicStrategy(), # Finally: translate back
+    ]
     ```
     """
 
@@ -49,54 +50,41 @@ class AdaptiveLLMProxyAnthropicToOpenAIStrategy(AdaptiveLLMProxyStrategy):
         """
         self.config = config or AdaptiveLLMProxyTranslatorStrategyConfig()
 
-    def process(self, **kwargs: Any) -> dict[str, Any]:
+    def process(self, ctx: "ProxyContext", data: Any) -> Any:
         """
-        Sync: Convert Anthropic request to OpenAI format.
+        Convert Anthropic request to OpenAI format.
 
         Args:
-            **kwargs: Anthropic-format request parameters.
-                Expected keys: messages, system, tools, tool_choice, model, etc.
+            ctx: The shared proxy context.
+            data: Anthropic-format request dict, or response passthrough.
 
         Returns:
-            dict: OpenAI-format request kwargs to pass to the next strategy.
+            OpenAI-format request dict, or data unchanged if not a request dict.
         """
-        # Check if this is a response passthrough (post-processing chain)
-        if "_response" in kwargs:
-            return kwargs
+        # If not a dict, pass through (likely a response)
+        if not isinstance(data, dict):
+            return data
 
-        return self._translate_request(kwargs)
+        return self._translate_request(data)
 
-    async def aprocess(self, **kwargs: Any) -> dict[str, Any]:
-        """
-        Async: Convert Anthropic request to OpenAI format.
+    async def aprocess(self, ctx: "ProxyContext", data: Any) -> Any:
+        """Convert Anthropic request to OpenAI format."""
+        return self.process(ctx, data)
 
-        Same as process() - translation is synchronous.
-
-        Args:
-            **kwargs: Anthropic-format request parameters.
-
-        Returns:
-            dict: OpenAI-format request kwargs to pass to the next strategy.
-        """
-        if "_response" in kwargs:
-            return kwargs
-
-        return self._translate_request(kwargs)
-
-    def _translate_request(self, kwargs: dict[str, Any]) -> dict[str, Any]:
+    def _translate_request(self, data: dict[str, Any]) -> dict[str, Any]:
         """Perform the actual translation."""
         # Extract Anthropic-specific fields
-        messages = kwargs.get("messages", [])
-        system = kwargs.get("system")
-        tools = kwargs.get("tools")
-        tool_choice = kwargs.get("tool_choice")
-        model = kwargs.get("model")
-        max_tokens = kwargs.get("max_tokens")
-        temperature = kwargs.get("temperature")
-        top_p = kwargs.get("top_p")
-        top_k = kwargs.get("top_k")
-        stop_sequences = kwargs.get("stop_sequences")
-        stream = kwargs.get("stream")
+        messages = data.get("messages", [])
+        system = data.get("system")
+        tools = data.get("tools")
+        tool_choice = data.get("tool_choice")
+        model = data.get("model")
+        max_tokens = data.get("max_tokens")
+        temperature = data.get("temperature")
+        top_p = data.get("top_p")
+        top_k = data.get("top_k")
+        stop_sequences = data.get("stop_sequences")
+        stream = data.get("stream")
 
         # Normalize messages to dicts if they are Pydantic models
         normalized_messages = []
@@ -110,24 +98,24 @@ class AdaptiveLLMProxyAnthropicToOpenAIStrategy(AdaptiveLLMProxyStrategy):
             else:
                 normalized_messages.append({"role": "user", "content": str(msg)})
 
-        # Collect extra kwargs to pass through
-        extra_kwargs = {}
+        # Collect extra data to pass through
+        extra_data = {}
         known_keys = {
             "messages", "system", "tools", "tool_choice", "model",
             "max_tokens", "temperature", "top_p", "top_k",
             "stop_sequences", "stream", "metadata",
         }
         if self.config.preserve_extra_fields:
-            for key, value in kwargs.items():
+            for key, value in data.items():
                 if key not in known_keys:
-                    extra_kwargs[key] = value
+                    extra_data[key] = value
 
         # Store original format marker for response translation
-        extra_kwargs["_original_format"] = "anthropic"
-        extra_kwargs["_original_model"] = model
+        extra_data["_original_format"] = "anthropic"
+        extra_data["_original_model"] = model
 
         # Perform translation
-        openai_kwargs = convert_anthropic_request_to_openai(
+        openai_data = convert_anthropic_request_to_openai(
             messages=normalized_messages,
             system=system,
             tools=tools,
@@ -139,7 +127,7 @@ class AdaptiveLLMProxyAnthropicToOpenAIStrategy(AdaptiveLLMProxyStrategy):
             top_k=top_k,
             stop_sequences=stop_sequences,
             stream=stream,
-            **extra_kwargs,
+            **extra_data,
         )
 
-        return openai_kwargs
+        return openai_data

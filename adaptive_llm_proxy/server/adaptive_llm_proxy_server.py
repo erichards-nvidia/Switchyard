@@ -109,7 +109,7 @@ def run_server(
     Args:
         proxy: The AdaptiveLLMProxy instance to use for handling requests.
         config: Server configuration.
-        reload: Enable auto-reload for development.
+        reload: Enable auto-reload for development (note: reload with app object has limitations).
     """
     logger.info(f"Starting AdaptiveLLMProxy server on {config.host}:{config.port}")
     
@@ -117,9 +117,12 @@ def run_server(
     app = create_app(proxy, config)
     
     # Run with uvicorn
+    # Note: reload=True with an app object requires the app to be importable from a module
+    # For full reload support, use uvicorn CLI or pass app as string "module:app"
     uvicorn.run(
         app,
         host=config.host,
         port=config.port,
         log_level="info",
+        reload=reload,
     )

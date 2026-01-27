@@ -27,6 +27,7 @@ classifiers = [
 
 dependencies = [
     "litellm>=1.0.0",
+    "openai>=1.0.0",
     "tenacity>=8.0.0",
     "httpx>=0.28.0",
     "fastapi>=0.109.0",
@@ -54,6 +55,7 @@ all = [
 [project.scripts]
 adaptive-llm-proxy-openai = "adaptive_llm_proxy.server.run_openai_server:main"
 adaptive-llm-proxy-anthropic = "adaptive_llm_proxy.server.run_anthropic_server:main"
+adaptive-llm-proxy-opencode = "adaptive_llm_proxy.server.run_opencode_server:main"
 
 [project.urls]
 Homepage = "https://gitlab-master.nvidia.com/aire/agents/adaptive-inference-proxy"

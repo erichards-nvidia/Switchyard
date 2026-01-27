@@ -7,9 +7,9 @@ import logging
 from adaptive_llm_proxy.adaptive_llm_proxy import AdaptiveLLMProxy
 from adaptive_llm_proxy.adaptive_llm_proxy_rl_data_logging_strategy_config import AdaptiveLLMProxyRLDataLoggingStrategyConfig
 from adaptive_llm_proxy.strategy import (
-    AdaptiveLLMProxyNoOpStrategy,
     AdaptiveLLMProxyLiteLLMStrategy,
     AdaptiveLLMProxyRLDataLoggingStrategy,
+    AdaptiveLLMProxyRequestBufferStrategy,
 )
 from adaptive_llm_proxy.server.adaptive_llm_proxy_server import run_server
 from adaptive_llm_proxy.server.adaptive_llm_proxy_server_config import AdaptiveLLMProxyServerConfig, ApiFormat
@@ -41,7 +41,13 @@ def main() -> None:
     config = AdaptiveLLMProxyServerConfig(host=args.host, port=args.port, api_format=ApiFormat.ANTHROPIC)
 
     # Build strategy chain
-    strategies = [AdaptiveLLMProxyNoOpStrategy(), AdaptiveLLMProxyLiteLLMStrategy()]
+    strategies = []
+    
+    # Add request buffer if RL logging is enabled (to capture original request)
+    if args.enable_rl_logging:
+        strategies.append(AdaptiveLLMProxyRequestBufferStrategy())
+    
+    strategies.append(AdaptiveLLMProxyLiteLLMStrategy())
 
     # Add RL logging if enabled (must be after LiteLLM to capture responses)
     if args.enable_rl_logging:
