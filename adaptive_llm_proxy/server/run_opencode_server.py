@@ -52,15 +52,17 @@ def main() -> None:
     debug_config = AdaptiveLLMProxyDebugStrategyConfig(enabled=args.debug)
 
     # Build strategy chain:
-    # 1. RequestBuffer: stores original request in ctx.metadata["original_request"]
-    # 2. OpenAIClient: makes API call, returns response
-    # 3. RLDataLogging: reads ctx.metadata["original_request"] and response, logs data
-    # 4. Debug: prints response at the end
+    # 1. Debug: prints incoming request
+    # 2. RequestBuffer: stores original request in ctx.metadata["original_request"]
+    # 3. OpenAIClient: makes API call, returns response
+    # 4. RLDataLogging: reads ctx.metadata["original_request"] and response, logs data
+    # 5. Debug: prints response at the end
     strategies = [
-        AdaptiveLLMProxyRequestBufferStrategy(),  # buffer request first
+        AdaptiveLLMProxyDebugStrategy(debug_config),  # print request first
+        AdaptiveLLMProxyRequestBufferStrategy(),  # buffer request
         AdaptiveLLMProxyOpenAIClientStrategy(openai_config),
         AdaptiveLLMProxyRLDataLoggingStrategy(rl_config),
-        AdaptiveLLMProxyDebugStrategy(debug_config),
+        AdaptiveLLMProxyDebugStrategy(debug_config),  # print response at end
     ]
 
     proxy = AdaptiveLLMProxy(strategies)
