@@ -68,6 +68,11 @@ class AdaptiveLLMProxyLiteLLMStrategy(AdaptiveLLMProxyStrategy):
         Returns:
             The completion response from LiteLLM.
         """
+        # Override model with TARGET_MODEL if set
+        target_model = os.environ.get("TARGET_MODEL")
+        if target_model:
+            data["model"] = target_model
+
         # Add api_base from environment if not already set
         if "api_base" not in data:
             api_base = os.environ.get("OPENAI_API_BASE")
@@ -91,6 +96,11 @@ class AdaptiveLLMProxyLiteLLMStrategy(AdaptiveLLMProxyStrategy):
         Returns:
             The completion response from LiteLLM.
         """
+        # Override model with TARGET_MODEL if set
+        target_model = os.environ.get("TARGET_MODEL")
+        if target_model:
+            data["model"] = target_model
+
         # Add api_base from environment if not already set
         if "api_base" not in data:
             api_base = os.environ.get("OPENAI_API_BASE")
