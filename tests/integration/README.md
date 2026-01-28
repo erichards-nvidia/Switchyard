@@ -107,8 +107,8 @@ pytest -m "not integration" -v
 | `test_simple_prompt_returns_success` | Verifies OpenCode CLI returns exit code 0 |
 | `test_trace_is_logged` | Verifies a trace file is created |
 | `test_trace_contains_user_message` | Verifies the user prompt is in the trace |
-| `test_trace_contains_assistant_response` | Verifies the assistant response is captured |
-| `test_trace_has_model_info` | Verifies model name is logged |
+| `test_trace_contains_assistant_response` | Verifies the assistant response is captured (streaming) |
+| `test_trace_has_required_fields` | Verifies trace has uuid, messages, tools, etc. |
 | `test_multiple_requests_create_multiple_traces` | Verifies multiple requests create multiple traces |
 
 ## Troubleshooting
@@ -148,8 +148,30 @@ Tests use the following defaults (can be overridden via environment variables):
 | `NVIDIA_BASE_URL` | `https://inference-api.nvidia.com/v1` | API base URL |
 | `NVIDIA_MODEL` | `nvidia/openai/gpt-oss-20b` | Model to use |
 
+## Test Data Location
+
+RL data logs from integration tests are written to:
+
+```
+tmp/rl_data/
+```
+
+This directory is:
+- **Git-ignored** - won't be committed
+- **Persisted** - data remains after tests for inspection
+- **Manual cleanup** - clear with `rm -rf tmp/rl_data/*` if needed
+
+To inspect test traces:
+```bash
+# View latest trace
+tail -1 tmp/rl_data/*.jsonl | python -m json.tool
+
+# List all trace files
+ls -la tmp/rl_data/
+```
+
 ## Notes
 
-- Tests use `--format json` with OpenCode to disable streaming (required for RL trace capture)
-- Each test run creates a temporary directory for RL data logs
+- Tests use `--format json` with OpenCode to disable streaming output format
+- The streaming data logging strategy captures assistant responses even with streaming enabled
 - The proxy server is started once per test module (not per test) for efficiency

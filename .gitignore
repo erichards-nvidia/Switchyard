@@ -117,3 +117,7 @@ rl_data/
 secrets/*
 !secrets/secrets.template.json
 !secrets/README.md
+
+# Temporary test data (keep README)
+tmp/*
+!tmp/README.md

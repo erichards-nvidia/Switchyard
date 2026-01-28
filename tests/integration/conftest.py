@@ -11,7 +11,11 @@ from typing import Generator
 import pytest
 
 # Path to secrets file (relative to repo root)
-SECRETS_FILE = Path(__file__).parent.parent.parent / "secrets" / "secrets.json"
+REPO_ROOT = Path(__file__).parent.parent.parent
+SECRETS_FILE = REPO_ROOT / "secrets" / "secrets.json"
+
+# Path to tmp directory for test data (persisted for inspection)
+TMP_DIR = REPO_ROOT / "tmp"
 
 
 def load_secrets() -> dict:
@@ -83,12 +87,12 @@ DEFAULT_PROXY_PORT = 4000
 
 
 @pytest.fixture(scope="module")
-def proxy_server(tmp_path_factory: pytest.TempPathFactory) -> Generator[dict, None, None]:
+def proxy_server() -> Generator[dict, None, None]:
     """
     Start the proxy server as a subprocess for integration testing.
 
     This fixture:
-    1. Creates a temporary directory for RL data logs
+    1. Creates a directory for RL data logs in tmp/rl_data/
     2. Starts the proxy server on port 4000 (matches OpenCode's config)
     3. Waits for the server to be ready
     4. Yields server info to tests
@@ -103,6 +107,9 @@ def proxy_server(tmp_path_factory: pytest.TempPathFactory) -> Generator[dict, No
 
     Note: The proxy runs on port 4000 to match the OpenCode configuration in
     ~/.config/opencode/opencode.json. Make sure no other process is using this port.
+
+    Note: Test data is written to tmp/rl_data/ and persisted for inspection.
+    This directory is git-ignored. Clear it manually if needed.
     """
     # Get NVIDIA config from env vars or secrets file
     config = get_nvidia_config()
@@ -116,8 +123,9 @@ def proxy_server(tmp_path_factory: pytest.TempPathFactory) -> Generator[dict, No
             "or create secrets/secrets.json (copy from secrets/secrets.template.json)"
         )
 
-    # Create temporary directory for RL data
-    rl_dir = tmp_path_factory.mktemp("rl_data")
+    # Create directory for RL data logs (persisted in tmp/ for inspection)
+    rl_dir = TMP_DIR / "rl_data"
+    rl_dir.mkdir(parents=True, exist_ok=True)
     port = DEFAULT_PROXY_PORT
 
     # Start the proxy server
