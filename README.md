@@ -10,7 +10,6 @@ A chainable LLM proxy service with strategy pattern for intelligent model routin
 - **OpenAI & Anthropic Compatible Server** — Run as a standalone proxy server
 - **RL Data Logging** — Capture conversation traces for reinforcement learning training
 - **Streaming Support** — Full streaming support with response capture for RL logging
-- **YAML Configuration** — Configure strategies via YAML files or programmatically
 
 ## Requirements
 
@@ -71,25 +70,21 @@ export ANTHROPIC_API_KEY="your-api-key"
 ### As a Python Library
 
 ```python
-from adaptive_llm_proxy import (
-    AdaptiveLLMProxy,
-    AdaptiveLLMProxyConfig,
-    AdaptiveLLMProxyStrategyEnum,
-)
+from adaptive_llm_proxy import AdaptiveLLMProxy
+from adaptive_llm_proxy.strategy import AdaptiveLLMProxyLiteLLMStrategy
 
-config = AdaptiveLLMProxyConfig(
-    strategies=[AdaptiveLLMProxyStrategyEnum.LITELLM],
-)
-
-proxy = AdaptiveLLMProxy(config)
+strategies = [AdaptiveLLMProxyLiteLLMStrategy()]
+proxy = AdaptiveLLMProxy(strategies)
 
 # Synchronous
 response = proxy.completion(
+    model="openai/gpt-4",
     messages=[{"role": "user", "content": "Hello!"}],
 )
 
 # Asynchronous
 response = await proxy.acompletion(
+    model="openai/gpt-4",
     messages=[{"role": "user", "content": "Hello!"}],
 )
 ```
