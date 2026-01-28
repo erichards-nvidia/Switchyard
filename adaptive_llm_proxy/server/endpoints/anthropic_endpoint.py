@@ -24,10 +24,11 @@ def _filter_system_prompt(system: Optional[str | list[dict[str, Any]]]) -> Optio
     """
     Filter the system prompt based on environment variable settings.
 
-    If STRIP_SECURITY_RESTRICTION=true, removes the "Assist with defensive security tasks only"
-    restriction that causes some models to refuse non-security tasks.
+    By default, removes the "Assist with defensive security tasks only" restriction
+    that causes some models to refuse non-security tasks.
+    Set STRIP_SECURITY_RESTRICTION=false to disable this behavior.
     """
-    if not os.environ.get("STRIP_SECURITY_RESTRICTION", "").lower() in ("true", "1", "yes"):
+    if os.environ.get("STRIP_SECURITY_RESTRICTION", "").lower() in ("false", "0", "no"):
         return system
 
     if system is None:
