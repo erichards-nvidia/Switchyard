@@ -49,6 +49,30 @@ If CLI arguments are not provided, the following environment variables are used 
 
 **Priority**: CLI arguments > Environment variables
 
+## Secrets File (for Integration Tests)
+
+For integration testing, you can use a secrets file instead of environment variables:
+
+1. Copy the template:
+   ```bash
+   cp secrets/secrets.template.json secrets/secrets.json
+   ```
+
+2. Edit `secrets/secrets.json` with your credentials:
+   ```json
+   {
+     "nvidia": {
+       "api_key": "your-actual-api-key",
+       "base_url": "https://inference-api.nvidia.com/v1",
+       "model": "nvidia/openai/gpt-oss-20b"
+     }
+   }
+   ```
+
+The `secrets/` folder is git-ignored (except the template), so your credentials won't be committed.
+
+**Priority for integration tests**: Environment variables > Secrets file
+
 ## Examples
 
 ### Basic Usage with OpenAI
