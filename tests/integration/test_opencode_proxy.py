@@ -95,19 +95,26 @@ class TestOpenCodeProxy:
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
 
-        # Check for assistant response
-        assistant_response = trace.get("assistant_response", "")
+        # Check for assistant message in messages array
+        # The streaming data logging strategy adds the assistant response
+        # to the messages array after accumulating from streaming chunks
+        messages = trace.get("messages", [])
+        assistant_messages = [m for m in messages if m.get("role") == "assistant"]
 
-        # Note: With streaming disabled (--format json), the proxy should
-        # capture the full response. If this assertion fails, it might
-        # indicate streaming is still being used.
-        assert assistant_response, (
-            "Assistant response is empty. "
-            "This may indicate streaming is enabled (use --format json to disable)."
+        assert len(assistant_messages) > 0, (
+            "No assistant messages in trace. "
+            "The streaming data logging strategy should capture the response."
         )
 
-    def test_trace_has_model_info(self, proxy_server: dict) -> None:
-        """Test that the logged trace contains model information."""
+        # Check that at least one assistant message has content
+        assistant_content = assistant_messages[-1].get("content", "")
+        assert assistant_content, (
+            "Assistant message content is empty. "
+            "The streaming data logging strategy should have accumulated the response."
+        )
+
+    def test_trace_has_required_fields(self, proxy_server: dict) -> None:
+        """Test that the logged trace contains required fields."""
         result = run_opencode_cli("Hello", proxy_server["port"])
         assert result.returncode == 0, f"Command failed: {result.stderr}"
 
@@ -117,11 +124,16 @@ class TestOpenCodeProxy:
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
 
-        # Check for model info
-        model = trace.get("model")
-        assert model is not None, "Model not found in trace"
-        assert model == proxy_server["model"], (
-            f"Model mismatch: expected {proxy_server['model']}, got {model}"
+        # Check for required fields in the trace format
+        assert "uuid" in trace, "UUID not found in trace"
+        assert "messages" in trace, "Messages not found in trace"
+        assert "tools" in trace, "Tools not found in trace"
+        assert "tool_choice" in trace, "Tool choice not found in trace"
+        assert "is_valid" in trace, "is_valid flag not found in trace"
+
+        # UUID should be a valid string
+        assert isinstance(trace["uuid"], str) and len(trace["uuid"]) > 0, (
+            "UUID should be a non-empty string"
         )
 
     def test_multiple_requests_create_multiple_traces(self, proxy_server: dict) -> None:

@@ -6,13 +6,13 @@ import logging
 import os
 
 from adaptive_llm_proxy.adaptive_llm_proxy import AdaptiveLLMProxy
-from adaptive_llm_proxy.adaptive_llm_proxy_rl_data_logging_strategy_config import AdaptiveLLMProxyRLDataLoggingStrategyConfig
+from adaptive_llm_proxy.adaptive_llm_proxy_streaming_data_logging_strategy_config import AdaptiveLLMProxyStreamingDataLoggingStrategyConfig
 from adaptive_llm_proxy.adaptive_llm_proxy_debug_strategy_config import AdaptiveLLMProxyDebugStrategyConfig
 from adaptive_llm_proxy.adaptive_llm_proxy_openai_client_strategy_config import AdaptiveLLMProxyOpenAIClientStrategyConfig
 from adaptive_llm_proxy.strategy import (
     AdaptiveLLMProxyRequestBufferStrategy,
     AdaptiveLLMProxyOpenAIClientStrategy,
-    AdaptiveLLMProxyRLDataLoggingStrategy,
+    AdaptiveLLMProxyStreamingDataLoggingStrategy,
     AdaptiveLLMProxyDebugStrategy,
 )
 from adaptive_llm_proxy.server.adaptive_llm_proxy_server import run_server
@@ -77,8 +77,9 @@ def main() -> None:
         model=args.model,
     )
 
-    # Configure RL logging (enabled by default for OpenCode trace collection)
-    rl_config = AdaptiveLLMProxyRLDataLoggingStrategyConfig(
+    # Configure streaming data logging (enabled by default for OpenCode trace collection)
+    # This strategy wraps streaming responses to capture the full assistant response
+    streaming_config = AdaptiveLLMProxyStreamingDataLoggingStrategyConfig(
         log_dir=args.rl_log_dir,
         buffer_size=1,  # Flush immediately for testing
     )
@@ -94,20 +95,20 @@ def main() -> None:
     # Build strategy chain:
     # 1. Debug: prints incoming request
     # 2. RequestBuffer: stores original request in ctx.metadata["original_request"]
-    # 3. OpenAIClient: makes API call, returns response
-    # 4. RLDataLogging: reads ctx.metadata["original_request"] and response, logs data
+    # 3. OpenAIClient: makes API call, returns response (may be AsyncStream)
+    # 4. StreamingDataLogging: wraps AsyncStream to capture response while forwarding chunks
     # 5. Debug: prints response at the end
     strategies = [
         AdaptiveLLMProxyDebugStrategy(debug_config),  # print request first
         AdaptiveLLMProxyRequestBufferStrategy(),  # buffer request
         AdaptiveLLMProxyOpenAIClientStrategy(openai_config),
-        AdaptiveLLMProxyRLDataLoggingStrategy(rl_config),
+        AdaptiveLLMProxyStreamingDataLoggingStrategy(streaming_config),
         AdaptiveLLMProxyDebugStrategy(debug_config),  # print response at end
     ]
 
     proxy = AdaptiveLLMProxy(strategies)
 
-    logging.getLogger(__name__).info(f"OpenCode proxy starting with RL logging to: {args.rl_log_dir}")
+    logging.getLogger(__name__).info(f"OpenCode proxy starting with streaming data logging to: {args.rl_log_dir}")
     if args.debug:
         logging.getLogger(__name__).info("Debug mode enabled - request/response will be printed to terminal")
     run_server(proxy, config, reload=args.reload)
