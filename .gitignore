@@ -112,3 +112,12 @@ logs/
 
 # RL training data
 rl_data/
+
+# Secrets (keep template and README)
+secrets/*
+!secrets/secrets.template.json
+!secrets/README.md
+
+# Temporary test data (keep README)
+tmp/*
+!tmp/README.md

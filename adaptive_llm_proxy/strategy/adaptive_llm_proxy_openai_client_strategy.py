@@ -1,6 +1,7 @@
 """OpenAI Client strategy for direct OpenAI SDK usage."""
 
-from typing import TYPE_CHECKING, Any, Optional
+import logging
+from typing import TYPE_CHECKING, Any
 
 from openai import OpenAI, AsyncOpenAI
 
@@ -11,6 +12,18 @@ from adaptive_llm_proxy.adaptive_llm_proxy_openai_client_strategy_config import 
 
 if TYPE_CHECKING:
     from adaptive_llm_proxy.proxy_context import ProxyContext
+
+
+logger = logging.getLogger(__name__)
+
+
+def _mask_api_key(api_key: str | None) -> str:
+    """Mask API key for logging, showing only first 8 and last 4 chars."""
+    if not api_key:
+        return "<not set>"
+    if len(api_key) <= 12:
+        return "***"
+    return f"{api_key[:8]}...{api_key[-4:]}"
 
 
 class AdaptiveLLMProxyOpenAIClientStrategy(AdaptiveLLMProxyStrategy):
@@ -40,37 +53,62 @@ class AdaptiveLLMProxyOpenAIClientStrategy(AdaptiveLLMProxyStrategy):
 
     def __init__(
         self,
-        config: Optional[AdaptiveLLMProxyOpenAIClientStrategyConfig] = None,
+        config: AdaptiveLLMProxyOpenAIClientStrategyConfig,
     ) -> None:
         """
         Initialize the OpenAI Client strategy.
 
         Args:
-            config: Strategy configuration. If None, uses default values
-                    (falls back to environment variables).
+            config: Strategy configuration with api_key and base_url.
         """
-        if config is None:
-            config = AdaptiveLLMProxyOpenAIClientStrategyConfig()
-
         self.config = config
 
         # Build client kwargs
         client_kwargs: dict[str, Any] = {}
 
-        api_key = config.get_api_key()
-        if api_key:
-            client_kwargs["api_key"] = api_key
+        if config.api_key:
+            client_kwargs["api_key"] = config.api_key
 
-        base_url = config.get_base_url()
-        if base_url:
-            client_kwargs["base_url"] = base_url
+        if config.base_url:
+            client_kwargs["base_url"] = config.base_url
 
         if config.timeout is not None:
             client_kwargs["timeout"] = config.timeout
 
+        logger.info(
+            f"OpenAI Client initialized: base_url={config.base_url}, "
+            f"model={config.model or '<from request>'}, "
+            f"api_key={_mask_api_key(config.api_key)}"
+        )
+
         # Initialize sync and async clients
         self._client = OpenAI(**client_kwargs)
         self._async_client = AsyncOpenAI(**client_kwargs)
+
+    def _prepare_request(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Prepare request data, applying model override if configured.
+        
+        Raises:
+            ValueError: If no model is available (neither in config nor request).
+        """
+        # Make a copy to avoid mutating the original
+        request_data = data.copy()
+
+        # Override model if configured
+        if self.config.model:
+            original_model = request_data.get("model", "<unknown>")
+            request_data["model"] = self.config.model
+            logger.debug(f"Model override: {original_model} -> {self.config.model}")
+
+        # Validate model is present
+        model = request_data.get("model")
+        if not model:
+            raise ValueError(
+                "No model specified. Either configure a model in the strategy config "
+                "or ensure the incoming request includes a 'model' field."
+            )
+
+        return request_data
 
     def process(self, ctx: "ProxyContext", data: Any) -> Any:
         """
@@ -83,7 +121,18 @@ class AdaptiveLLMProxyOpenAIClientStrategy(AdaptiveLLMProxyStrategy):
         Returns:
             The completion response from the OpenAI API.
         """
-        return self._client.chat.completions.create(**data)
+        request_data = self._prepare_request(data)
+        model = request_data.get("model", "<unknown>")
+        stream = request_data.get("stream", False)
+        logger.debug(f"OpenAI request: model={model}, stream={stream}")
+
+        try:
+            response = self._client.chat.completions.create(**request_data)
+            logger.debug(f"OpenAI response received for model={model}")
+            return response
+        except Exception as e:
+            logger.error(f"OpenAI request failed: {type(e).__name__}: {e}")
+            raise
 
     async def aprocess(self, ctx: "ProxyContext", data: Any) -> Any:
         """
@@ -96,4 +145,15 @@ class AdaptiveLLMProxyOpenAIClientStrategy(AdaptiveLLMProxyStrategy):
         Returns:
             The completion response from the OpenAI API.
         """
-        return await self._async_client.chat.completions.create(**data)
+        request_data = self._prepare_request(data)
+        model = request_data.get("model", "<unknown>")
+        stream = request_data.get("stream", False)
+        logger.debug(f"OpenAI async request: model={model}, stream={stream}")
+
+        try:
+            response = await self._async_client.chat.completions.create(**request_data)
+            logger.debug(f"OpenAI async response received for model={model}")
+            return response
+        except Exception as e:
+            logger.error(f"OpenAI async request failed: {type(e).__name__}: {e}")
+            raise

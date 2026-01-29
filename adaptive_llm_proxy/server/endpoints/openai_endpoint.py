@@ -9,9 +9,8 @@ import uuid
 from typing import Any, AsyncGenerator, Optional
 
 from fastapi import APIRouter, Request, HTTPException
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
-from sse_starlette.sse import EventSourceResponse
 
 router = APIRouter()
 
@@ -183,8 +182,9 @@ async def chat_completions(
     model = body.model
     
     if stream:
-        # Return streaming response
-        return EventSourceResponse(
+        # Return streaming response using StreamingResponse
+        # We format SSE manually in _stream_response
+        return StreamingResponse(
             _stream_response(proxy, request_dict, model),
             media_type="text/event-stream",
         )
