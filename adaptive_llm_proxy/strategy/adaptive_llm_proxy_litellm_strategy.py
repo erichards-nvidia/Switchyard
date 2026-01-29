@@ -68,6 +68,11 @@ class AdaptiveLLMProxyLiteLLMStrategy(AdaptiveLLMProxyStrategy):
         Returns:
             The completion response from LiteLLM.
         """
+        # Override model with TARGET_MODEL (defaults to nvidia/openai/gpt-oss-120b)
+        target_model = os.environ.get("TARGET_MODEL", "nvidia/openai/gpt-oss-120b")
+        if target_model:
+            data["model"] = target_model
+
         # Add api_base from environment if not already set
         if "api_base" not in data:
             api_base = os.environ.get("OPENAI_API_BASE")
@@ -79,7 +84,7 @@ class AdaptiveLLMProxyLiteLLMStrategy(AdaptiveLLMProxyStrategy):
                     data["model"] = f"openai/{model}"
 
         return self._completion(**data)
-    
+
     async def aprocess(self, ctx: "ProxyContext", data: Any) -> Any:
         """
         Async: Complete the request using LiteLLM.
@@ -91,6 +96,9 @@ class AdaptiveLLMProxyLiteLLMStrategy(AdaptiveLLMProxyStrategy):
         Returns:
             The completion response from LiteLLM.
         """
+        # Override model with TARGET_MODEL (defaults to nvidia/openai/gpt-oss-120b)
+        target_model = os.environ.get("TARGET_MODEL", "nvidia/openai/gpt-oss-120b")
+
         # Add api_base from environment if not already set
         if "api_base" not in data:
             api_base = os.environ.get("OPENAI_API_BASE")

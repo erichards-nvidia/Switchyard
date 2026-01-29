@@ -36,10 +36,177 @@ source .venv/bin/activate
 #### Setup Options
 
 ```bash
+<<<<<<< HEAD
 ./setup.sh --dev       # Development dependencies (pytest, ruff, mypy)
 ./setup.sh --routellm  # RouteLLM support
 ./setup.sh --all       # All optional dependencies
 ./setup.sh --help      # Show all options
+=======
+# Development installation (includes pytest, ruff, mypy)
+./setup.sh --dev
+
+# Benchmark installation (includes benchmark dependencies)
+./setup.sh --benchmark
+
+# With RouteLLM support
+./setup.sh --routellm
+
+# All optional dependencies
+./setup.sh --all
+
+# Specify Python version
+./setup.sh --python 3.12 --dev
+
+# Show all options
+./setup.sh --help
+```
+
+### Direct uv Commands (if uv is already installed)
+
+If you already have [uv](https://github.com/astral-sh/uv) installed, you can skip the setup script:
+
+```bash
+# Basic installation (creates .venv automatically)
+uv sync
+
+# With development dependencies
+uv sync --extra dev
+
+# With RouteLLM support
+uv sync --extra routellm
+
+# With benchmark dependencies
+uv sync --extra benchmark
+
+# All optional dependencies
+uv sync --all-extras
+
+# Run commands in the virtual environment
+uv run pytest
+uv run adaptive-llm-proxy-openai --help
+```
+
+### Installation with pip
+
+If you prefer to use pip instead of uv:
+
+```bash
+# Basic installation
+uv pip install .
+
+# With RouteLLM support
+uv pip install ".[routellm]"
+
+# Development installation
+uv pip install -e ".[dev]"
+
+# Full installation (all features)
+uv pip install ".[all]"
+```
+
+## Usage
+
+### As a Python Library
+
+#### Basic Example with LiteLLM Strategy
+
+```python
+from adaptive_llm_proxy import (
+    AdaptiveLLMProxy,
+    AdaptiveLLMProxyConfig,
+    AdaptiveLLMProxyStrategyEnum,
+    AdaptiveLLMProxyLiteLLMStrategyConfig,
+)
+
+# Create configuration
+config = AdaptiveLLMProxyConfig(
+    strategies=[AdaptiveLLMProxyStrategyEnum.LITELLM],
+    strategy_configs={
+        AdaptiveLLMProxyStrategyEnum.LITELLM: AdaptiveLLMProxyLiteLLMStrategyConfig(
+            model="openai/gpt-4",
+            api_base="https://api.openai.com/v1",
+        )
+    }
+)
+
+# Create proxy
+proxy = AdaptiveLLMProxy(config)
+
+# Synchronous completion
+response = proxy.completion(
+    messages=[{"role": "user", "content": "Hello!"}],
+    temperature=0.7,
+    max_tokens=256,
+)
+print(response.choices[0].message.content)
+
+# Asynchronous completion
+response = await proxy.acompletion(
+    messages=[{"role": "user", "content": "Hello!"}],
+)
+```
+
+#### Using YAML Configuration
+
+Create a config file `config.yaml`:
+
+```yaml
+strategies:
+  - litellm
+
+strategy_configs:
+  litellm:
+    model: openai/gpt-4
+    api_base: https://api.openai.com/v1
+    timeout: 30.0
+    max_retries: 2
+```
+
+Load and use:
+
+```python
+from adaptive_llm_proxy import AdaptiveLLMProxy, AdaptiveLLMProxyConfig
+
+config = AdaptiveLLMProxyConfig.from_yaml("config.yaml")
+proxy = AdaptiveLLMProxy(config)
+
+response = proxy.completion(
+    messages=[{"role": "user", "content": "Hello!"}]
+)
+```
+
+#### Using RouteLLM Strategy
+
+> **Note**: RouteLLM requires the `OPENAI_API_KEY` environment variable to be set.
+
+```python
+import os
+os.environ["OPENAI_API_KEY"] = "your-api-key"
+
+from adaptive_llm_proxy import (
+    AdaptiveLLMProxy,
+    AdaptiveLLMProxyConfig,
+    AdaptiveLLMProxyStrategyEnum,
+    AdaptiveLLMProxyRouteLLMStrategyConfig,
+)
+
+config = AdaptiveLLMProxyConfig(
+    strategies=[AdaptiveLLMProxyStrategyEnum.ROUTELLM],
+    strategy_configs={
+        AdaptiveLLMProxyStrategyEnum.ROUTELLM: AdaptiveLLMProxyRouteLLMStrategyConfig(
+            router_type="mf",
+            strong_model="gpt-4",
+            weak_model="gpt-3.5-turbo",
+            threshold=0.5,
+        )
+    }
+)
+
+proxy = AdaptiveLLMProxy(config)
+response = proxy.completion(
+    messages=[{"role": "user", "content": "What is 2+2?"}]
+)
+>>>>>>> main
 ```
 
 ### As a Proxy Server

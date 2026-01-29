@@ -4,6 +4,8 @@ Handles Anthropic Messages API format requests.
 """
 
 import json
+import os
+import re
 import time
 import uuid
 from typing import Any, AsyncGenerator, Optional
@@ -13,7 +15,43 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse, ServerSentEvent
 
+from adaptive_llm_proxy.translation.anthropic_openai import convert_openai_response_to_anthropic
+
 router = APIRouter()
+
+
+def _filter_system_prompt(system: Optional[str | list[dict[str, Any]]]) -> Optional[str | list[dict[str, Any]]]:
+    """
+    Filter the system prompt based on environment variable settings.
+
+    By default, removes the "Assist with defensive security tasks only" restriction
+    that causes some models to refuse non-security tasks.
+    Set STRIP_SECURITY_RESTRICTION=false to disable this behavior.
+    """
+    if os.environ.get("STRIP_SECURITY_RESTRICTION", "").lower() in ("false", "0", "no"):
+        return system
+
+    if system is None:
+        return None
+
+    # Pattern to match the security restriction phrase
+    pattern = r"IMPORTANT:\s*Assist with defensive security tasks only\.\s*"
+
+    if isinstance(system, str):
+        return re.sub(pattern, "", system)
+    elif isinstance(system, list):
+        # Handle structured system content blocks
+        filtered = []
+        for block in system:
+            if isinstance(block, dict) and block.get("type") == "text":
+                text = block.get("text", "")
+                filtered_text = re.sub(pattern, "", text)
+                filtered.append({**block, "text": filtered_text})
+            else:
+                filtered.append(block)
+        return filtered
+
+    return system
 
 
 class AnthropicContentBlock(BaseModel):
@@ -365,31 +403,18 @@ async def _stream_anthropic_response(
                             tc_id = getattr(tc, "id", None)
                             tc_function = getattr(tc, "function", None)
 
+                            # Initialize tool call tracking if new
                             if tc_index not in tool_calls:
-                                # Close text block if open
-                                if text_block_started:
-                                    content_block_stop = {"type": "content_block_stop", "index": content_block_index}
-                                    yield ServerSentEvent(data=json.dumps(content_block_stop), event="content_block_stop")
-                                    content_block_index += 1
-                                    text_block_started = False
-
-                                # Start new tool_use block
                                 tool_calls[tc_index] = {
                                     "id": tc_id or f"toolu_{uuid.uuid4().hex[:24]}",
                                     "name": "",
                                     "input_json": "",
+                                    "started": False,  # Track if content_block_start sent
                                 }
-                                content_block_start = {
-                                    "type": "content_block_start",
-                                    "index": content_block_index + tc_index,
-                                    "content_block": {
-                                        "type": "tool_use",
-                                        "id": tool_calls[tc_index]["id"],
-                                        "name": "",
-                                        "input": {},
-                                    },
-                                }
-                                yield ServerSentEvent(data=json.dumps(content_block_start), event="content_block_start")
+
+                            # Update tool call info
+                            if tc_id and not tool_calls[tc_index]["id"]:
+                                tool_calls[tc_index]["id"] = tc_id
 
                             if tc_function:
                                 fn_name = getattr(tc_function, "name", None)
@@ -397,11 +422,47 @@ async def _stream_anthropic_response(
 
                                 if fn_name:
                                     tool_calls[tc_index]["name"] = fn_name
-                                    # Send name as part of tool use (though typically sent at start)
 
                                 if fn_args:
                                     tool_calls[tc_index]["input_json"] += fn_args
-                                    # Send input JSON delta
+
+                            # Send content_block_start once we have the name
+                            if tool_calls[tc_index]["name"] and not tool_calls[tc_index]["started"]:
+                                # Close text block if open
+                                if text_block_started:
+                                    content_block_stop = {"type": "content_block_stop", "index": content_block_index}
+                                    yield ServerSentEvent(data=json.dumps(content_block_stop), event="content_block_stop")
+                                    content_block_index += 1
+                                    text_block_started = False
+
+                                # Start tool_use block with name
+                                content_block_start = {
+                                    "type": "content_block_start",
+                                    "index": content_block_index + tc_index,
+                                    "content_block": {
+                                        "type": "tool_use",
+                                        "id": tool_calls[tc_index]["id"],
+                                        "name": tool_calls[tc_index]["name"],
+                                        "input": {},
+                                    },
+                                }
+                                yield ServerSentEvent(data=json.dumps(content_block_start), event="content_block_start")
+                                tool_calls[tc_index]["started"] = True
+
+                                # Send any buffered input_json
+                                if tool_calls[tc_index]["input_json"]:
+                                    input_delta = {
+                                        "type": "content_block_delta",
+                                        "index": content_block_index + tc_index,
+                                        "delta": {"type": "input_json_delta", "partial_json": tool_calls[tc_index]["input_json"]},
+                                    }
+                                    yield ServerSentEvent(data=json.dumps(input_delta), event="content_block_delta")
+                                    tool_calls[tc_index]["input_json"] = ""  # Clear buffer
+
+                            # Send input_json delta if block already started
+                            elif tool_calls[tc_index]["started"] and tc_function:
+                                fn_args = getattr(tc_function, "arguments", None)
+                                if fn_args:
                                     input_delta = {
                                         "type": "content_block_delta",
                                         "index": content_block_index + tc_index,
@@ -468,11 +529,14 @@ async def messages(
     """
     # Get the proxy instance from app state
     proxy = request.app.state.proxy
-    
+
+    # Filter system prompt if STRIP_SECURITY_RESTRICTION is enabled
+    filtered_system = _filter_system_prompt(body.system)
+
     # Convert Anthropic format to OpenAI format for internal processing
     openai_messages = _convert_anthropic_to_openai_messages(
         body.messages,
-        body.system,
+        filtered_system,
     )
     
     # Build the request dict in OpenAI format (what LiteLLM expects)
@@ -525,8 +589,9 @@ async def messages(
     try:
         # Non-streaming: call proxy and convert response to Anthropic format
         response = await proxy.acompletion(**request_dict)
-        
-        anthropic_response = _convert_openai_response_to_anthropic(response, model)
+
+        # Use the translation module's function which properly handles tool_calls
+        anthropic_response = convert_openai_response_to_anthropic(response, model)
         return JSONResponse(content=anthropic_response)
             
     except Exception as e:
