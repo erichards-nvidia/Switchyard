@@ -103,6 +103,7 @@ print_usage() {
     echo ""
     echo "Options:"
     echo "  --dev         Install with development dependencies"
+    echo "  --benchmark   Install with benchmark dependencies"
     echo "  --routellm    Install with RouteLLM support"
     echo "  --all         Install all optional dependencies"
     echo "  --python VER  Specify Python version (e.g., 3.11, 3.12)"
@@ -111,6 +112,7 @@ print_usage() {
     echo "Examples:"
     echo "  $0              # Basic installation"
     echo "  $0 --dev        # Development installation"
+    echo "  $0 --benchmark  # Benchmark installation"
     echo "  $0 --all        # Full installation with all extras"
     echo "  $0 --python 3.12 --dev  # Dev install with Python 3.12"
     echo ""
@@ -121,6 +123,10 @@ while [[ $# -gt 0 ]]; do
     case $1 in
         --dev)
             INSTALL_MODE="dev"
+            shift
+            ;;
+        --benchmark)
+            INSTALL_MODE="benchmark"
             shift
             ;;
         --routellm)
@@ -159,6 +165,9 @@ fi
 case $INSTALL_MODE in
     dev)
         $UV_SYNC_CMD --extra dev
+        ;;
+    benchmark)
+        $UV_SYNC_CMD --extra benchmark
         ;;
     routellm)
         $UV_SYNC_CMD --extra routellm

@@ -48,14 +48,21 @@ dev = [
     "ruff>=0.1.0",
     "mypy>=1.0.0",
 ]
+benchmark = [
+    "bfcl-eval>=2025.1.0",
+    "inspect_ai>=0.3.0",
+    "datasets>=2.14.0",
+    "swebench>=2.0.0",
+]
 all = [
-    "adaptive-inference-proxy[routellm,dev]",
+    "adaptive-inference-proxy[routellm,dev,benchmark]",
 ]
 
 [project.scripts]
 adaptive-llm-proxy-openai = "adaptive_llm_proxy.server.run_openai_server:main"
 adaptive-llm-proxy-anthropic = "adaptive_llm_proxy.server.run_anthropic_server:main"
 adaptive-llm-proxy-opencode = "adaptive_llm_proxy.server.run_opencode_server:main"
+adaptive-llm-proxy-benchmark = "benchmark.run_benchmarks:main"
 
 [project.urls]
 Homepage = "https://gitlab-master.nvidia.com/aire/agents/adaptive-inference-proxy"
