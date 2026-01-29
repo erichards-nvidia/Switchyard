@@ -4,7 +4,7 @@ HLE is a multi-modal benchmark at the frontier of human knowledge,
 designed to test raw model capability with expert-level academic questions.
 
 Installation:
-    pip install openai datasets
+    uv pip install openai datasets
 
 Documentation:
     https://github.com/centerforaisafety/hle
@@ -44,7 +44,7 @@ def check_hle_dependencies() -> tuple[bool, str]:
         missing.append("datasets")
     
     if missing:
-        return False, f"Missing dependencies: {', '.join(missing)}. Run: pip install {' '.join(missing)}"
+        return False, f"Missing dependencies: {', '.join(missing)}. Run: uv pip install {' '.join(missing)}"
     
     return True, ""
 

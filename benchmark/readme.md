@@ -35,19 +35,19 @@ This module provides tools to run various LLM benchmarks through the adaptive-in
 
 ```bash
 # Quick smoke test (minimal samples)
-python -m benchmark.run_benchmarks --smoke-test --benchmark bfcl
+uv run python -m benchmark.run_benchmarks --smoke-test --benchmark bfcl
 
 # Run specific benchmark
-python -m benchmark.run_benchmarks --benchmark hle --model gpt-4o
+uv run python -m benchmark.run_benchmarks --benchmark hle --model gpt-4o
 
 # Run with baseline comparison
-python -m benchmark.run_benchmarks --benchmark bfcl --compare-baseline
+uv run python -m benchmark.run_benchmarks --benchmark bfcl --compare-baseline
 
 # Run all benchmarks
-python -m benchmark.run_benchmarks --all
+uv run python -m benchmark.run_benchmarks --all
 
 # List available benchmarks
-python -m benchmark.run_benchmarks --list
+uv run python -m benchmark.run_benchmarks --list
 ```
 
 ## Benchmark Details
@@ -58,7 +58,7 @@ Tests function calling correctness - whether the model correctly selects tools a
 
 **Installation:**
 ```bash
-pip install bfcl-eval
+uv pip install bfcl-eval
 ```
 
 **What it measures:**
@@ -167,13 +167,13 @@ Generate a summary report:
 
 ```bash
 # Markdown report to stdout
-python -m benchmark.run_benchmarks --benchmark bfcl --compare-baseline
+uv run python -m benchmark.run_benchmarks --benchmark bfcl --compare-baseline
 
 # JSON output
-python -m benchmark.run_benchmarks --benchmark bfcl --json -o results.json
+uv run python -m benchmark.run_benchmarks --benchmark bfcl --json -o results.json
 
 # Save markdown report
-python -m benchmark.run_benchmarks --all -o report.md
+uv run python -m benchmark.run_benchmarks --all -o report.md
 ```
 
 ## Interpreting Results

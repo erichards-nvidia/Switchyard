@@ -4,7 +4,7 @@ SWE-bench tests software engineering capability - whether the agent can
 autonomously navigate a codebase and generate patches for real GitHub issues.
 
 Installation:
-    pip install swebench
+    uv pip install swebench
 
 Prerequisites:
     - Docker installed (for running evaluation)
@@ -49,7 +49,7 @@ def check_swebench_dependencies() -> tuple[bool, str]:
     try:
         import swebench
     except ImportError:
-        errors.append("swebench not installed. Run: pip install swebench")
+        errors.append("swebench not installed. Run: uv pip install swebench")
     
     # Check for Docker (needed for evaluation)
     if not shutil.which("docker"):

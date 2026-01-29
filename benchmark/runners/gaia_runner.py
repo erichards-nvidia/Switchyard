@@ -4,8 +4,8 @@ GAIA tests multi-step agent reasoning - whether the agent can combine
 reasoning, file reading, and tool usage to solve complex tasks.
 
 Installation:
-    pip install inspect_ai
-    pip install git+https://github.com/UKGovernmentBEIS/inspect_evals
+    uv pip install inspect_ai
+    uv pip install git+https://github.com/UKGovernmentBEIS/inspect_evals
 
 Prerequisites:
     - Docker installed and running
@@ -41,7 +41,7 @@ def check_gaia_dependencies() -> tuple[bool, str]:
     
     # Check for inspect CLI
     if not shutil.which("inspect"):
-        errors.append("inspect_ai not installed. Run: pip install inspect_ai")
+        errors.append("inspect_ai not installed. Run: uv pip install inspect_ai")
     
     # Check for Docker
     if not shutil.which("docker"):

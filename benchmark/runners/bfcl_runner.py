@@ -4,7 +4,7 @@ BFCL tests function calling correctness - whether the model correctly
 selects tools and formats arguments without syntax errors.
 
 Installation:
-    pip install bfcl-eval
+    uv pip install bfcl-eval
 
 Documentation:
     https://github.com/ShishirPatil/gorilla/tree/main/berkeley-function-call-leaderboard
@@ -73,7 +73,7 @@ def run_bfcl(
             benchmark=BenchmarkType.BFCL,
             model=config.model,
             via_proxy=via_proxy,
-            error="bfcl-eval not installed. Run: pip install bfcl-eval",
+            error="bfcl-eval not installed. Run: uv pip install bfcl-eval",
         )
 
     if not via_proxy:

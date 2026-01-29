@@ -3,19 +3,19 @@
 
 Usage:
     # Run all benchmarks
-    python -m benchmark.run_benchmarks --all
+    uv run python -m benchmark.run_benchmarks --all
     
     # Run specific benchmark
-    python -m benchmark.run_benchmarks --benchmark bfcl --model gpt-4o
+    uv run python -m benchmark.run_benchmarks --benchmark bfcl --model gpt-4o
     
     # Run with baseline comparison
-    python -m benchmark.run_benchmarks --benchmark hle --compare-baseline
+    uv run python -m benchmark.run_benchmarks --benchmark hle --compare-baseline
     
     # Quick smoke test (minimal samples)
-    python -m benchmark.run_benchmarks --smoke-test
+    uv run python -m benchmark.run_benchmarks --smoke-test
     
     # List available benchmarks
-    python -m benchmark.run_benchmarks --list
+    uv run python -m benchmark.run_benchmarks --list
 """
 
 import argparse

@@ -68,6 +68,9 @@ The setup script supports the following options on both platforms:
 # Development installation (includes pytest, ruff, mypy)
 ./setup.sh --dev
 
+# Benchmark installation (includes benchmark dependencies)
+./setup.sh --benchmark
+
 # With RouteLLM support
 ./setup.sh --routellm
 
@@ -95,6 +98,9 @@ uv sync --extra dev
 # With RouteLLM support
 uv sync --extra routellm
 
+# With benchmark dependencies
+uv sync --extra benchmark
+
 # All optional dependencies
 uv sync --all-extras
 
@@ -105,18 +111,20 @@ uv run adaptive-llm-proxy-openai --help
 
 ### Installation with pip
 
+If you prefer to use pip instead of uv:
+
 ```bash
 # Basic installation
-pip install .
+uv pip install .
 
 # With RouteLLM support
-pip install ".[routellm]"
+uv pip install ".[routellm]"
 
 # Development installation
-pip install -e ".[dev]"
+uv pip install -e ".[dev]"
 
 # Full installation (all features)
-pip install ".[all]"
+uv pip install ".[all]"
 ```
 
 ## Usage
@@ -297,7 +305,7 @@ export ANTHROPIC_API_KEY=any-key
 | Strategy | Description | Optional Dependency |
 |----------|-------------|---------------------|
 | `LITELLM` | Unified LLM provider access (100+ providers) | Included |
-| `ROUTELLM` | Intelligent routing between strong/weak models | `pip install ".[routellm]"` |
+| `ROUTELLM` | Intelligent routing between strong/weak models | `uv pip install ".[routellm]"` |
 | `STATS` | Request statistics and logging | Included |
 
 ## Configuration Reference
