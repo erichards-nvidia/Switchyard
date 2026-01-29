@@ -316,7 +316,7 @@ source .venv/bin/activate
 pytest tests/ -v
 
 # Run integration tests (requires API credentials)
-pytest tests/integration/ -v
+pytest tests/offline_production_tests/ -v
 
 # Lint and type check
 ruff check .
@@ -339,10 +339,10 @@ cp secrets/secrets.template.json secrets/secrets.json
 
 **Run:**
 ```bash
-pytest tests/integration/ -v
+pytest tests/offline_production_tests/ -v
 ```
 
-See [tests/integration/README.md](tests/integration/README.md) for details.
+See [tests/offline_production_tests/README.md](tests/offline_production_tests/README.md) for details.
 
 ## Environment Variables
 
@@ -357,7 +357,7 @@ See [tests/integration/README.md](tests/integration/README.md) for details.
 
 - [OpenCode Proxy Manual](run_proxy_open_code_manual.md)
 - [Anthropic Proxy Manual](run_proxy_anthropic_manual.md)
-- [Integration Tests](tests/integration/README.md)
+- [Offline Production Tests](tests/offline_production_tests/README.md)
 - [Secrets Setup](secrets/README.md)
 
 ## License

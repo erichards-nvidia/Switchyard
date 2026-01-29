@@ -9,7 +9,7 @@ Prerequisites:
     - The adaptive-llm-proxy-opencode command must be available
 
 Run with:
-    NVIDIA_API_KEY="your-key" pytest tests/integration/ -v
+    NVIDIA_API_KEY="your-key" pytest tests/offline_production_tests/ -v
 """
 
 import time

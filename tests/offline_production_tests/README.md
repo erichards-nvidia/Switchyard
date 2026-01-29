@@ -73,19 +73,19 @@ Then edit `secrets/secrets.json`:
 ### Run All Integration Tests
 
 ```bash
-pytest tests/integration/ -v
+pytest tests/offline_production_tests/ -v
 ```
 
 ### Run a Specific Test
 
 ```bash
-pytest tests/integration/test_opencode_proxy.py::TestOpenCodeProxy::test_simple_prompt_returns_success -v
+pytest tests/offline_production_tests/test_opencode_proxy.py::TestOpenCodeProxy::test_simple_prompt_returns_success -v
 ```
 
 ### Run with Verbose Output
 
 ```bash
-pytest tests/integration/ -v -s
+pytest tests/offline_production_tests/ -v -s
 ```
 
 ### Run Only Integration Tests (Skip Unit Tests)
@@ -135,7 +135,7 @@ Install OpenCode CLI:
 
 Tests have a default 120-second timeout. If your network is slow, you can increase it:
 ```bash
-pytest tests/integration/ -v --timeout=300
+pytest tests/offline_production_tests/ -v --timeout=300
 ```
 
 ## Configuration
