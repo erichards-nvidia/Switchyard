@@ -19,7 +19,7 @@ import pytest
 # Mark all tests in this module as integration tests
 pytestmark = pytest.mark.integration
 
-from tests.integration.conftest import (
+from tests.offline_production_tests.conftest import (
     get_all_traces,
     get_latest_trace,
     run_opencode_cli,
