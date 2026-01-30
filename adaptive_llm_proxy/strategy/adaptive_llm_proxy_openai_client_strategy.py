@@ -108,6 +108,15 @@ class AdaptiveLLMProxyOpenAIClientStrategy(AdaptiveLLMProxyStrategy):
                 "or ensure the incoming request includes a 'model' field."
             )
 
+        # Add stream_options.include_usage for streaming requests if configured
+        # This allows capturing token usage from the final streaming chunk
+        # Note: Some backends may not support this option (they'll ignore it or error)
+        if request_data.get("stream") and self.config.include_stream_usage:
+            stream_options = request_data.get("stream_options", {})
+            if isinstance(stream_options, dict):
+                stream_options["include_usage"] = True
+                request_data["stream_options"] = stream_options
+
         return request_data
 
     def process(self, ctx: "ProxyContext", data: Any) -> Any:

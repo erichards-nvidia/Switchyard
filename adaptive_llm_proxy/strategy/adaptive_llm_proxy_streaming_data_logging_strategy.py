@@ -33,7 +33,7 @@ class StreamingResponseWrapper:
         self,
         stream: AsyncIterator[Any],
         ctx: "ProxyContext",
-        log_callback: Callable[["ProxyContext", str, list[dict[str, Any]]], None],
+        log_callback: Callable[["ProxyContext", str, list[dict[str, Any]], dict[str, int]], None],
         max_content_length: int | None = None,
     ) -> None:
         """
@@ -54,6 +54,11 @@ class StreamingResponseWrapper:
         self._accumulated_content = ""
         self._tool_calls: list[dict[str, Any]] = []
         self._finish_reason: str | None = None
+        self._usage: dict[str, int] = {
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+        }
 
         # Track if we've already logged (to avoid double logging)
         self._logged = False
@@ -61,6 +66,14 @@ class StreamingResponseWrapper:
     def _accumulate_chunk(self, chunk: Any) -> None:
         """Extract and accumulate content from a streaming chunk."""
         try:
+            # Capture usage from the final chunk (when stream_options.include_usage=True)
+            # Usage appears at the top level of the chunk, not in choices
+            usage = getattr(chunk, "usage", None)
+            if usage:
+                self._usage["prompt_tokens"] = getattr(usage, "prompt_tokens", 0) or 0
+                self._usage["completion_tokens"] = getattr(usage, "completion_tokens", 0) or 0
+                self._usage["total_tokens"] = getattr(usage, "total_tokens", 0) or 0
+
             if not hasattr(chunk, "choices") or not chunk.choices:
                 return
 
@@ -125,7 +138,7 @@ class StreamingResponseWrapper:
             content = content[: self._max_content_length] + "...[truncated]"
 
         try:
-            self._log_callback(self._ctx, content, self._tool_calls)
+            self._log_callback(self._ctx, content, self._tool_calls, self._usage)
         except Exception as e:
             logger.error(f"Error in streaming log callback: {e}")
 
@@ -276,11 +289,18 @@ class AdaptiveLLMProxyStreamingDataLoggingStrategy(AdaptiveLLMProxyStrategy):
         ctx: "ProxyContext",
         accumulated_content: str,
         tool_calls: list[dict[str, Any]],
+        usage: dict[str, int],
     ) -> None:
         """
         Log the streaming response after accumulation.
 
         This is called by StreamingResponseWrapper when the stream ends.
+
+        Args:
+            ctx: The proxy context with request metadata.
+            accumulated_content: The accumulated assistant response content.
+            tool_calls: List of tool calls made by the assistant.
+            usage: Token usage dict with prompt_tokens, completion_tokens, total_tokens.
         """
         # Get original request from context
         request = ctx.metadata.get("original_request") or {}
@@ -304,16 +324,16 @@ class AdaptiveLLMProxyStreamingDataLoggingStrategy(AdaptiveLLMProxyStrategy):
         if isinstance(tool_choice, dict):
             tool_choice = tool_choice.get("type", "auto")
 
-        # Build entry
+        # Build entry with token usage from streaming response
         entry = {
             "uuid": str(uuid_lib.uuid4()),
             "messages": messages,
             "tools": tools,
             "tool_choice": tool_choice if isinstance(tool_choice, str) else "auto",
             "token_count": {
-                "prompt_tokens": 0,
-                "completion_tokens": 0,
-                "total_tokens": 0,
+                "prompt_tokens": usage.get("prompt_tokens", 0),
+                "completion_tokens": usage.get("completion_tokens", 0),
+                "total_tokens": usage.get("total_tokens", 0),
             },
             "is_valid": True,
         }
