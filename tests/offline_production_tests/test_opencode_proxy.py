@@ -1076,7 +1076,13 @@ class TestToolContentValidation:
         assert len(messages) > 0, "Should have messages in trace"
 
     def test_tool_definitions_structure(self, proxy_server: dict) -> None:
-        """Test that tool definitions in trace have correct structure."""
+        """Test that tool definitions in trace have correct structure.
+        
+        Note: The streaming data logging strategy transforms OpenAI tool format
+        into RL training data format:
+        - OpenAI: {"type": "function", "function": {"name": "...", ...}}
+        - RL data: {"id": "tool_name", "description": "...", "inputSchema": {...}}
+        """
         result = run_opencode_cli(
             "What tools do you have available?",
             proxy_server["port"],
@@ -1090,22 +1096,21 @@ class TestToolContentValidation:
         tools = trace.get("tools", [])
         assert isinstance(tools, list), "Tools should be a list"
 
-        # If tools are present, validate their structure
+        # If tools are present, validate their structure (RL data format)
         for tool in tools:
-            assert "type" in tool, "Tool should have type field"
-            assert tool["type"] == "function", "Tool type should be 'function'"
-            assert "function" in tool, "Tool should have function field"
+            # RL data format uses "id" instead of nested "function.name"
+            assert "id" in tool, "Tool should have id field"
+            assert isinstance(tool["id"], str), "Tool id should be string"
+            assert len(tool["id"]) > 0, "Tool id should not be empty"
 
-            func = tool["function"]
-            assert "name" in func, "Function should have name"
-            assert "description" in func, "Function should have description"
-            assert isinstance(func["name"], str), "Function name should be string"
-            assert len(func["name"]) > 0, "Function name should not be empty"
+            # Description should be present
+            assert "description" in tool, "Tool should have description field"
+            assert isinstance(tool["description"], str), "Description should be string"
 
-            # Parameters should be present (may be empty object)
-            if "parameters" in func:
-                assert isinstance(func["parameters"], dict), (
-                    "Parameters should be a dict"
+            # inputSchema is optional but should be dict if present
+            if "inputSchema" in tool:
+                assert isinstance(tool["inputSchema"], dict), (
+                    "inputSchema should be a dict"
                 )
 
     def test_tool_choice_values(self, proxy_server: dict) -> None:
