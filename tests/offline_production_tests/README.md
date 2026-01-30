@@ -134,6 +134,9 @@ pytest -m "not integration" -v
 
 ### TestMCPToolCalling (Mock MCP Tools)
 
+Tests use `opencode_integration_tests.json` (via `OPENCODE_CONFIG` env var) that
+registers a mock MCP server with fake tools, isolating tests from real external services.
+
 | Test | Description |
 |------|-------------|
 | `test_weather_tool` | Ask for weather, verify MCP tool integration |
@@ -278,11 +281,36 @@ rm -rf tmp/rl_data_*
 
 ```
 tests/offline_production_tests/
-├── conftest.py          # Pytest fixtures and helper functions
-├── mock_mcp_server.py   # Mock MCP server with dummy tools
+├── conftest.py             # Pytest fixtures and helper functions
+├── mock_mcp_server.py      # Mock MCP server with dummy tools
 ├── test_opencode_proxy.py  # All test classes
-└── README.md            # This file
+└── README.md               # This file
+
+project/data_collection/
+└── opencode_integration_tests.json  # OpenCode config template for tests
 ```
+
+### OpenCode Config for Tests
+
+The `project/data_collection/opencode_integration_tests.json` is a template OpenCode configuration that:
+
+1. **Points to the test proxy** at `http://127.0.0.1:4000/v1`
+2. **Adds mock MCP tools** for isolated testing
+
+**IMPORTANT:** The mock MCP tools are **additive** - OpenCode's built-in tools
+(file read, shell, grep, etc.) remain fully available. The config only adds
+our mock MCP server as an additional tool provider, it does NOT disable any
+of OpenCode's native capabilities.
+
+During tests, the `mcp_config_file` fixture:
+1. Loads this template from `project/data_collection/opencode_integration_tests.json`
+2. **Loads `apiKey`** from `secrets/secrets.json` (or `NVIDIA_API_KEY` env var)
+3. Updates the MCP command path to absolute (for portability)
+4. Writes to a temp file
+5. Sets `OPENCODE_CONFIG` env var when running OpenCode CLI
+
+This ensures MCP tool tests use our mock server instead of real external services,
+while still allowing OpenCode to use its built-in tools.
 
 ### Mock MCP Server
 

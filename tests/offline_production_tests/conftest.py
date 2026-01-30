@@ -196,6 +196,7 @@ def run_opencode_cli(
     session_id: str | None = None,
     continue_last: bool = False,
     output_format: str = "json",
+    config_file: Path | None = None,
 ) -> subprocess.CompletedProcess:
     """
     Run OpenCode CLI command against the proxy.
@@ -210,6 +211,7 @@ def run_opencode_cli(
         session_id: Optional session ID to continue a specific session (from previous response)
         continue_last: If True, continue the last session (uses --continue flag)
         output_format: Output format (default: "json")
+        config_file: Optional path to OpenCode config file (sets OPENCODE_CONFIG env var)
 
     Returns:
         CompletedProcess with stdout, stderr, and return code
@@ -221,11 +223,17 @@ def run_opencode_cli(
     elif continue_last:
         cmd.append("--continue")
     
+    # Set up environment with optional custom config
+    env = os.environ.copy()
+    if config_file:
+        env["OPENCODE_CONFIG"] = str(config_file)
+    
     return subprocess.run(
         cmd,
         capture_output=True,
         text=True,
         timeout=timeout,
+        env=env,
     )
 
 
@@ -404,26 +412,50 @@ def test_workspace(tmp_path_factory) -> Path:
     return workspace
 
 
+# Path to integration test OpenCode config template (in project/data_collection/)
+OPENCODE_CONFIG_TEMPLATE = REPO_ROOT / "project" / "data_collection" / "opencode_integration_tests.json"
+
+
 @pytest.fixture(scope="module")
-def mcp_config_file(tmp_path_factory) -> Path:
+def mcp_config_file(tmp_path_factory, proxy_server) -> Path:
     """
-    Create an OpenCode configuration file with the mock MCP server registered.
+    Create an OpenCode configuration file with:
+    1. The proxy server as the provider (port 4000)
+    2. The mock MCP server registered with absolute path
+    3. API key loaded from secrets/secrets.json
+
+    This config is based on opencode_integration_tests.json but updates:
+    - MCP server command to use an absolute path to mock_mcp_server.py
+    - API key from secrets file (or environment variable)
+
+    The config is used via OPENCODE_CONFIG environment variable to override
+    OpenCode's default configuration, ensuring:
+    - Requests go through our test proxy
+    - Mock MCP tools are available instead of real external services
 
     Returns:
         Path to the configuration file
     """
+    # Load the base config template
+    with open(OPENCODE_CONFIG_TEMPLATE) as f:
+        config = json.load(f)
+
+    # Update MCP command to use absolute path to mock server
+    # (needed because OpenCode may run from a different working directory)
+    config["mcp"]["mock-tools"]["command"] = ["python", str(MOCK_MCP_SERVER_PATH)]
+
+    # Load API key from secrets or environment variable
+    nvidia_config = get_nvidia_config()
+    if nvidia_config.get("api_key"):
+        # Find the provider config and update apiKey
+        # The provider name is dynamic (nvidia_internal), so we iterate
+        for provider_name, provider_config in config.get("provider", {}).items():
+            if isinstance(provider_config, dict) and "options" in provider_config:
+                provider_config["options"]["apiKey"] = nvidia_config["api_key"]
+
+    # Write to a temp file (we can't modify the template in-place)
     config_dir = tmp_path_factory.mktemp("opencode_config")
-    config_file = config_dir / "opencode.jsonc"
-
-    config = {
-        "mcp": {
-            "mock-tools": {
-                "type": "local",
-                "command": ["python", str(MOCK_MCP_SERVER_PATH)],
-                "enabled": True,
-            }
-        }
-    }
-
+    config_file = config_dir / "opencode.json"
     config_file.write_text(json.dumps(config, indent=2))
+
     return config_file

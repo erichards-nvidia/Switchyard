@@ -385,13 +385,25 @@ class TestBuiltinToolCalling:
 
 
 class TestMCPToolCalling:
-    """Tests for mock MCP tools (weather, location, stock, etc.)."""
+    """Tests for mock MCP tools (weather, location, stock, etc.).
+    
+    These tests use a custom OpenCode config (via OPENCODE_CONFIG env var) that:
+    1. Points to our test proxy server
+    2. Registers ADDITIONAL mock MCP tools (weather, search, stock, etc.)
+    
+    IMPORTANT: The mock MCP tools are ADDITIVE - OpenCode's built-in tools
+    (file read, shell, grep) remain fully available. The config only adds
+    our mock MCP server as an additional tool provider.
+    
+    This isolates tests from real external services and network dependencies.
+    """
 
     def test_weather_tool(self, proxy_server: dict, mcp_config_file: Path) -> None:
         """Test asking for weather triggers the MCP weather tool."""
         result = run_opencode_cli(
             "What's the weather like in San Francisco? Use the get_weather tool.",
             proxy_server["port"],
+            config_file=mcp_config_file,
         )
         assert result.returncode == 0, f"Weather request failed: {result.stderr}"
 
@@ -404,6 +416,7 @@ class TestMCPToolCalling:
         result = run_opencode_cli(
             "What is my current location? Use the get_location tool if available.",
             proxy_server["port"],
+            config_file=mcp_config_file,
         )
         assert result.returncode == 0, f"Location request failed: {result.stderr}"
 
@@ -414,8 +427,9 @@ class TestMCPToolCalling:
     def test_search_tool(self, proxy_server: dict, mcp_config_file: Path) -> None:
         """Test asking to search triggers the MCP search tool."""
         result = run_opencode_cli(
-            "Search the web for 'Python programming best practices' using search_web tool.",
+            "Use the search_web tool to search for 'test query'.",
             proxy_server["port"],
+            config_file=mcp_config_file,
         )
         assert result.returncode == 0, f"Search request failed: {result.stderr}"
 
@@ -428,6 +442,7 @@ class TestMCPToolCalling:
         result = run_opencode_cli(
             "What's the current stock price of NVDA? Use the get_stock_price tool.",
             proxy_server["port"],
+            config_file=mcp_config_file,
         )
         assert result.returncode == 0, f"Stock request failed: {result.stderr}"
 
@@ -440,6 +455,7 @@ class TestMCPToolCalling:
         result = run_opencode_cli(
             "Get the weather in New York and also tell me the current time.",
             proxy_server["port"],
+            config_file=mcp_config_file,
         )
         assert result.returncode == 0, f"Multi-tool request failed: {result.stderr}"
 
@@ -455,6 +471,7 @@ class TestMCPToolCalling:
         result = run_opencode_cli(
             "Calculate 15 * 7 + 23 using the calculate tool.",
             proxy_server["port"],
+            config_file=mcp_config_file,
         )
         assert result.returncode == 0, f"Calculate request failed: {result.stderr}"
 
@@ -468,6 +485,7 @@ class TestMCPToolCalling:
         result = run_opencode_cli(
             "Send a mock email to test@example.com with subject 'Test' and body 'Hello'.",
             proxy_server["port"],
+            config_file=mcp_config_file,
         )
         assert result.returncode == 0, f"Email request failed: {result.stderr}"
 
