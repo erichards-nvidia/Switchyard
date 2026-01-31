@@ -199,7 +199,6 @@ class TestMultiTurnConversation:
         
         # Extract session ID from response
         session_id = extract_session_id(result1)
-        time.sleep(2)  # Wait for trace to be flushed
 
         # Second turn: continue using the same session ID
         result2 = run_opencode_cli(
@@ -208,9 +207,8 @@ class TestMultiTurnConversation:
             session_id=session_id,
         )
         assert result2.returncode == 0, f"Second turn failed: {result2.stderr}"
-        time.sleep(2)  # Wait for trace to be flushed
 
-        # Verify traces were created
+        # Verify traces were created (sync mode - immediate write)
         traces = get_all_traces(proxy_server["rl_dir"])
         new_trace_count = len(traces) - initial_count
         assert new_trace_count >= 2, f"Expected at least 2 new traces, got {new_trace_count}"
@@ -223,7 +221,6 @@ class TestMultiTurnConversation:
             proxy_server["port"],
         )
         assert result1.returncode == 0, f"First message failed: {result1.stderr}"
-        time.sleep(2)
 
         # Continue the last session using --continue flag
         result2 = run_opencode_cli(
@@ -243,7 +240,6 @@ class TestMultiTurnConversation:
         assert result1.returncode == 0, f"Setup failed: {result1.stderr}"
         
         session_id = extract_session_id(result1)
-        time.sleep(2)
 
         # Reference context in second turn using session ID
         result2 = run_opencode_cli(
@@ -280,10 +276,8 @@ class TestMultiTurnConversation:
             # Extract session ID from first response
             if session_id is None:
                 session_id = extract_session_id(result)
-            time.sleep(1)
 
-        time.sleep(2)  # Wait for all traces to be written
-
+        # Verify traces (sync mode - immediate write)
         traces = get_all_traces(proxy_server["rl_dir"])
         new_trace_count = len(traces) - initial_count
         assert new_trace_count >= len(prompts), (
@@ -304,7 +298,6 @@ class TestBuiltinToolCalling:
         )
         assert result.returncode == 0, f"File read request failed: {result.stderr}"
 
-        time.sleep(1)
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
 
@@ -319,7 +312,6 @@ class TestBuiltinToolCalling:
         )
         assert result.returncode == 0, f"Shell command request failed: {result.stderr}"
 
-        time.sleep(1)
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
 
@@ -331,7 +323,6 @@ class TestBuiltinToolCalling:
         )
         assert result.returncode == 0, f"Grep request failed: {result.stderr}"
 
-        time.sleep(1)
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
 
@@ -345,7 +336,6 @@ class TestBuiltinToolCalling:
         )
         assert result.returncode == 0, f"Multi-tool request failed: {result.stderr}"
 
-        time.sleep(2)
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
 
@@ -361,7 +351,6 @@ class TestBuiltinToolCalling:
         )
         assert result.returncode == 0, f"Request failed: {result.stderr}"
 
-        time.sleep(2)
         traces = get_all_traces(proxy_server["rl_dir"])
         new_traces = traces[initial_count:]
 
@@ -393,7 +382,6 @@ class TestMCPToolCalling:
         )
         assert result.returncode == 0, f"Weather request failed: {result.stderr}"
 
-        time.sleep(1)
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
 
@@ -406,7 +394,6 @@ class TestMCPToolCalling:
         )
         assert result.returncode == 0, f"Location request failed: {result.stderr}"
 
-        time.sleep(1)
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
 
@@ -419,7 +406,6 @@ class TestMCPToolCalling:
         )
         assert result.returncode == 0, f"Search request failed: {result.stderr}"
 
-        time.sleep(1)
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
 
@@ -432,7 +418,6 @@ class TestMCPToolCalling:
         )
         assert result.returncode == 0, f"Stock request failed: {result.stderr}"
 
-        time.sleep(1)
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
 
@@ -445,7 +430,6 @@ class TestMCPToolCalling:
         )
         assert result.returncode == 0, f"Multi-tool request failed: {result.stderr}"
 
-        time.sleep(2)
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
 
@@ -461,7 +445,6 @@ class TestMCPToolCalling:
         )
         assert result.returncode == 0, f"Calculate request failed: {result.stderr}"
 
-        time.sleep(1)
         traces = get_all_traces(proxy_server["rl_dir"])
         new_traces = traces[initial_count:]
         assert len(new_traces) > 0, "No new traces were created"
@@ -475,7 +458,6 @@ class TestMCPToolCalling:
         )
         assert result.returncode == 0, f"Email request failed: {result.stderr}"
 
-        time.sleep(1)
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
 
@@ -510,9 +492,7 @@ class TestLongConversations:
             assert result.returncode == 0, f"Turn {i+1} failed: {result.stderr}"
             if session_id is None:
                 session_id = extract_session_id(result)
-            time.sleep(1)
 
-        time.sleep(2)
         traces = get_all_traces(proxy_server["rl_dir"])
         new_trace_count = len(traces) - initial_count
         assert new_trace_count >= 5, f"Expected at least 5 traces, got {new_trace_count}"
@@ -535,9 +515,7 @@ class TestLongConversations:
             assert result.returncode == 0, f"Turn {i+1} failed: {result.stderr}"
             if session_id is None:
                 session_id = extract_session_id(result)
-            time.sleep(0.5)
 
-        time.sleep(3)
         traces = get_all_traces(proxy_server["rl_dir"])
         new_trace_count = len(traces) - initial_count
         assert new_trace_count >= 10, f"Expected at least 10 traces, got {new_trace_count}"
@@ -563,7 +541,6 @@ class TestLongConversations:
             assert result.returncode == 0, f"Message {i+1} failed: {result.stderr}"
             if session_id is None:
                 session_id = extract_session_id(result)
-            time.sleep(1)
 
     def test_mixed_tool_long_conversation(
         self, proxy_server: dict, test_workspace: Path
@@ -589,7 +566,6 @@ class TestLongConversations:
             assert result.returncode == 0, f"Turn {i+1} failed: {result.stderr}"
             if session_id is None:
                 session_id = extract_session_id(result)
-            time.sleep(1.5)
 
 
 class TestTraceValidation:
