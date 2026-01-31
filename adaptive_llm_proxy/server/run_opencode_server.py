@@ -59,9 +59,9 @@ def main() -> None:
         help="Max characters to show in debug output before truncating (0 = no truncation, default: 0)"
     )
     parser.add_argument(
-        "--session-logging",
+        "--no-session-logging",
         action="store_true",
-        help="Enable session-based logging: flush to file when response has no tool_calls (session end heuristic)"
+        help="Disable session-based logging (default: enabled). When disabled, all entries go to a single JSONL file."
     )
     args = parser.parse_args()
 
@@ -84,10 +84,11 @@ def main() -> None:
 
     # Configure streaming data logging (enabled by default for OpenCode trace collection)
     # This strategy wraps streaming responses to capture the full assistant response
+    # Session-based logging is ON by default (one file per session)
     streaming_config = AdaptiveLLMProxyStreamingDataLoggingStrategyConfig(
         log_dir=args.rl_log_dir,
         buffer_size=1,  # Flush immediately for testing
-        session_based_logging=args.session_logging,
+        session_based_logging=not args.no_session_logging,
     )
 
     # Configure debug strategy
@@ -115,8 +116,10 @@ def main() -> None:
     proxy = AdaptiveLLMProxy(strategies)
 
     logging.getLogger(__name__).info(f"OpenCode proxy starting with streaming data logging to: {args.rl_log_dir}")
-    if args.session_logging:
-        logging.getLogger(__name__).info("Session-based logging enabled - will flush when response has no tool_calls")
+    if not args.no_session_logging:
+        logging.getLogger(__name__).info("Session-based logging enabled (default) - one JSON file per session")
+    else:
+        logging.getLogger(__name__).info("Session-based logging disabled - all entries go to single JSONL file")
     if args.debug:
         logging.getLogger(__name__).info("Debug mode enabled - request/response will be printed to terminal")
     run_server(proxy, config, reload=args.reload)

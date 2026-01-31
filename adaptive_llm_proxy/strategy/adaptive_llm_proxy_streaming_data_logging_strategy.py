@@ -227,9 +227,18 @@ class AdaptiveLLMProxyStreamingDataLoggingStrategy(AdaptiveLLMProxyStrategy):
         return self.log_dir / "streaming_data.jsonl"
 
     def _get_session_log_file(self, session_id: str) -> Path:
-        """Get the log file path for a specific session."""
-        date_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        return self.log_dir / f"session_{date_str}_{session_id}.jsonl"
+        """
+        Get the log file path for a specific session.
+
+        Naming convention: {timestamp}_ses_{session_id}_trace_{trace_id}_{suffix}.json
+        Example: 2026-01-23T19-51-22-407Z_ses_abc123def456_trace_mkraqggc_07ls1a01.json
+        """
+        # ISO timestamp with dashes instead of colons (file-safe)
+        timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H-%M-%S-%f")[:-3] + "Z"
+        # Generate trace and suffix IDs
+        trace_id = str(uuid_lib.uuid4())[:8]
+        suffix_id = str(uuid_lib.uuid4())[:8]
+        return self.log_dir / f"{timestamp}_ses_{session_id}_trace_{trace_id}_{suffix_id}.json"
 
     def _truncate_content(self, content: str) -> str:
         """Truncate content if it exceeds the configured limit."""
@@ -379,7 +388,8 @@ class AdaptiveLLMProxyStreamingDataLoggingStrategy(AdaptiveLLMProxyStrategy):
         with self._lock:
             # Start new session if needed
             if self._session_id is None:
-                self._session_id = str(uuid_lib.uuid4())[:8]
+                # Generate session ID similar to OpenCode format (longer ID)
+                self._session_id = str(uuid_lib.uuid4()).replace("-", "")[:24]
                 logger.info(f"Starting new session: {self._session_id}")
 
             self._session_buffer.append(entry)
@@ -394,7 +404,7 @@ class AdaptiveLLMProxyStreamingDataLoggingStrategy(AdaptiveLLMProxyStrategy):
                 self._flush_session()
 
     def _flush_session(self) -> None:
-        """Flush the current session buffer to a dedicated file."""
+        """Flush the current session buffer to a dedicated JSON file."""
         # Must be called with lock held
         if not self._session_buffer:
             return
@@ -406,10 +416,10 @@ class AdaptiveLLMProxyStreamingDataLoggingStrategy(AdaptiveLLMProxyStrategy):
 
         log_file = self._get_session_log_file(session_id)
         try:
+            # Write as a JSON array (proper .json format)
             with open(log_file, "w", encoding="utf-8") as f:
-                for entry in entries_to_write:
-                    f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-                    self._entries_flushed += 1
+                json.dump(entries_to_write, f, ensure_ascii=False, indent=2)
+            self._entries_flushed += len(entries_to_write)
             self._sessions_flushed += 1
             logger.info(f"Flushed session {session_id} ({len(entries_to_write)} entries) to {log_file}")
         except Exception as e:

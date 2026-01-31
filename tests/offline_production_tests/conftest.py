@@ -355,6 +355,10 @@ def get_all_traces(rl_dir: Path) -> list[dict]:
     """
     Get all traces from the RL data directory.
 
+    Supports both:
+    - .jsonl files (one JSON object per line)
+    - .json files (JSON array, used by session-based logging)
+
     Args:
         rl_dir: Path to the RL data directory
 
@@ -362,11 +366,20 @@ def get_all_traces(rl_dir: Path) -> list[dict]:
         List of all parsed JSON traces
     """
     traces = []
+    # Handle .jsonl files (one JSON object per line)
     for file in sorted(rl_dir.glob("*.jsonl")):
         with open(file) as f:
             for line in f:
                 if line.strip():
                     traces.append(json.loads(line))
+    # Handle .json files (session-based logging, JSON array)
+    for file in sorted(rl_dir.glob("*.json")):
+        with open(file) as f:
+            data = json.load(f)
+            if isinstance(data, list):
+                traces.extend(data)
+            else:
+                traces.append(data)
     return traces
 
 
