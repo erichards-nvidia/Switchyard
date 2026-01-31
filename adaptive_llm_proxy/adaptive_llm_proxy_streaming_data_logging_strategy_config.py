@@ -29,3 +29,5 @@ class AdaptiveLLMProxyStreamingDataLoggingStrategyConfig:
     include_tool_calls: bool = True
     include_system_prompt: bool = True
     max_content_length: int | None = None
+    # Session-based logging: flush when response has no tool_calls (session end heuristic)
+    session_based_logging: bool = False

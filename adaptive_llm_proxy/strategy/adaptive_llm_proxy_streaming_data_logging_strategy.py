@@ -203,9 +203,15 @@ class AdaptiveLLMProxyStreamingDataLoggingStrategy(AdaptiveLLMProxyStrategy):
         self._buffer: list[dict[str, Any]] = []
         self._lock = threading.Lock()
 
+        # Session buffer for session-based logging (Option B heuristic)
+        # Accumulates all turns until response has no tool_calls
+        self._session_buffer: list[dict[str, Any]] = []
+        self._session_id: str | None = None
+
         # Stats
         self._entries_logged = 0
         self._entries_flushed = 0
+        self._sessions_flushed = 0
 
         # Ensure log directory exists
         self.log_dir.mkdir(parents=True, exist_ok=True)
@@ -219,6 +225,11 @@ class AdaptiveLLMProxyStreamingDataLoggingStrategy(AdaptiveLLMProxyStrategy):
             date_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
             return self.log_dir / f"streaming_data_{date_str}.jsonl"
         return self.log_dir / "streaming_data.jsonl"
+
+    def _get_session_log_file(self, session_id: str) -> Path:
+        """Get the log file path for a specific session."""
+        date_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        return self.log_dir / f"session_{date_str}_{session_id}.jsonl"
 
     def _truncate_content(self, content: str) -> str:
         """Truncate content if it exceeds the configured limit."""
@@ -338,7 +349,10 @@ class AdaptiveLLMProxyStreamingDataLoggingStrategy(AdaptiveLLMProxyStrategy):
             "is_valid": True,
         }
 
-        self._write_entry(entry)
+        if self.config.session_based_logging:
+            self._write_entry_session_based(entry, has_tool_calls=bool(tool_calls))
+        else:
+            self._write_entry(entry)
 
     def _write_entry(self, entry: dict[str, Any]) -> None:
         """Write an entry to the buffer and flush if needed."""
@@ -350,6 +364,59 @@ class AdaptiveLLMProxyStreamingDataLoggingStrategy(AdaptiveLLMProxyStrategy):
 
         if should_flush:
             self._flush()
+
+    def _write_entry_session_based(self, entry: dict[str, Any], has_tool_calls: bool) -> None:
+        """
+        Write an entry using session-based logging.
+
+        Heuristic: If response has no tool_calls, the session is complete.
+        Flush all buffered entries for this session to a dedicated file.
+
+        Args:
+            entry: The entry to write.
+            has_tool_calls: Whether the response contained tool calls.
+        """
+        with self._lock:
+            # Start new session if needed
+            if self._session_id is None:
+                self._session_id = str(uuid_lib.uuid4())[:8]
+                logger.info(f"Starting new session: {self._session_id}")
+
+            self._session_buffer.append(entry)
+            self._entries_logged += 1
+
+            if not has_tool_calls:
+                # No tool calls = session end, flush the session
+                logger.info(
+                    f"Session {self._session_id} ended (no tool_calls). "
+                    f"Flushing {len(self._session_buffer)} entries."
+                )
+                self._flush_session()
+
+    def _flush_session(self) -> None:
+        """Flush the current session buffer to a dedicated file."""
+        # Must be called with lock held
+        if not self._session_buffer:
+            return
+
+        session_id = self._session_id or str(uuid_lib.uuid4())[:8]
+        entries_to_write = self._session_buffer.copy()
+        self._session_buffer.clear()
+        self._session_id = None  # Reset for next session
+
+        log_file = self._get_session_log_file(session_id)
+        try:
+            with open(log_file, "w", encoding="utf-8") as f:
+                for entry in entries_to_write:
+                    f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+                    self._entries_flushed += 1
+            self._sessions_flushed += 1
+            logger.info(f"Flushed session {session_id} ({len(entries_to_write)} entries) to {log_file}")
+        except Exception as e:
+            logger.error(f"Failed to flush session data: {e}")
+            # Put entries back in buffer
+            self._session_buffer = entries_to_write + self._session_buffer
+            self._session_id = session_id
 
     def _flush(self) -> None:
         """Flush buffered entries to disk."""
@@ -412,13 +479,25 @@ class AdaptiveLLMProxyStreamingDataLoggingStrategy(AdaptiveLLMProxyStrategy):
     def flush(self) -> None:
         """Manually flush any buffered entries."""
         self._flush()
+        # Also flush any pending session data
+        if self.config.session_based_logging:
+            with self._lock:
+                if self._session_buffer:
+                    logger.info(f"Force-flushing incomplete session {self._session_id}")
+                    self._flush_session()
 
     def get_stats(self) -> dict[str, Any]:
         """Get logging statistics."""
-        return {
+        stats = {
             "entries_logged": self._entries_logged,
             "entries_flushed": self._entries_flushed,
             "buffer_size": len(self._buffer),
             "log_dir": str(self.log_dir),
             "log_file": str(self._get_log_file()),
         }
+        if self.config.session_based_logging:
+            stats["session_based_logging"] = True
+            stats["sessions_flushed"] = self._sessions_flushed
+            stats["current_session_id"] = self._session_id
+            stats["session_buffer_size"] = len(self._session_buffer)
+        return stats

@@ -58,6 +58,11 @@ def main() -> None:
         default=0,
         help="Max characters to show in debug output before truncating (0 = no truncation, default: 0)"
     )
+    parser.add_argument(
+        "--session-logging",
+        action="store_true",
+        help="Enable session-based logging: flush to file when response has no tool_calls (session end heuristic)"
+    )
     args = parser.parse_args()
 
     # Set log level based on debug flag
@@ -82,6 +87,7 @@ def main() -> None:
     streaming_config = AdaptiveLLMProxyStreamingDataLoggingStrategyConfig(
         log_dir=args.rl_log_dir,
         buffer_size=1,  # Flush immediately for testing
+        session_based_logging=args.session_logging,
     )
 
     # Configure debug strategy
@@ -109,6 +115,8 @@ def main() -> None:
     proxy = AdaptiveLLMProxy(strategies)
 
     logging.getLogger(__name__).info(f"OpenCode proxy starting with streaming data logging to: {args.rl_log_dir}")
+    if args.session_logging:
+        logging.getLogger(__name__).info("Session-based logging enabled - will flush when response has no tool_calls")
     if args.debug:
         logging.getLogger(__name__).info("Debug mode enabled - request/response will be printed to terminal")
     run_server(proxy, config, reload=args.reload)

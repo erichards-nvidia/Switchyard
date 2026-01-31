@@ -4,6 +4,7 @@ Handles both OpenAI and LiteLLM format requests (they use the same format).
 """
 
 import json
+import logging
 import time
 import uuid
 from typing import Any, AsyncGenerator, Optional
@@ -11,6 +12,8 @@ from typing import Any, AsyncGenerator, Optional
 from fastapi import APIRouter, Request, HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -167,6 +170,17 @@ async def chat_completions(
     Accepts standard OpenAI ChatCompletion requests and routes them
     through the AdaptiveLLMProxy strategy chain.
     """
+    # DEBUG: Log all incoming headers to find session-related info
+    logger.info("=" * 60)
+    logger.info("INCOMING REQUEST HEADERS:")
+    for header_name, header_value in request.headers.items():
+        # Mask authorization header value for security
+        if header_name.lower() == "authorization":
+            logger.info(f"  {header_name}: [MASKED]")
+        else:
+            logger.info(f"  {header_name}: {header_value}")
+    logger.info("=" * 60)
+    
     # Get the proxy instance from app state
     proxy = request.app.state.proxy
     
