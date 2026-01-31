@@ -192,7 +192,7 @@ def proxy_server() -> Generator[dict, None, None]:
 def run_opencode_cli(
     prompt: str,
     port: int = DEFAULT_PROXY_PORT,
-    timeout: float = 120.0,
+    timeout: float = 60.0,
     session_id: str | None = None,
     continue_last: bool = False,
     output_format: str = "json",
@@ -207,7 +207,7 @@ def run_opencode_cli(
     Args:
         prompt: The prompt to send
         port: The proxy server port (for documentation, OpenCode uses its config)
-        timeout: Command timeout in seconds
+        timeout: Command timeout in seconds (default 60s, reduced since mock MCP tools are instant)
         session_id: Optional session ID to continue a specific session (from previous response)
         continue_last: If True, continue the last session (uses --continue flag)
         output_format: Output format (default: "json")

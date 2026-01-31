@@ -219,9 +219,10 @@ Install OpenCode CLI:
 
 ### Timeout Errors
 
-Tests have a default 120-second timeout. If your network is slow, you can increase it:
+Tests have a default 60-second timeout (reduced since mock MCP tools respond instantly).
+If your network is slow, you can increase it:
 ```bash
-pytest tests/offline_production_tests/ -v --timeout=300
+pytest tests/offline_production_tests/ -v --timeout=120
 ```
 
 ## Configuration
