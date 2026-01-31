@@ -264,8 +264,8 @@ ls -la tmp/
 # View traces from most recent run
 ls -la tmp/rl_data_*/
 
-# View latest trace (pretty-printed)
-tail -1 tmp/rl_data_*/*.jsonl | python -m json.tool
+# View latest trace (pretty-printed, from most recent session file)
+cat tmp/rl_data_*/*.json | python -m json.tool | head -100
 ```
 
 To automatically clean up traces after tests:

@@ -333,31 +333,34 @@ def get_latest_trace(rl_dir: Path) -> dict | None:
     """
     Get the most recent trace from the RL data directory.
 
+    Session-based logging writes .json files (one per session).
+    Returns the last trace from the most recent session file.
+
     Args:
         rl_dir: Path to the RL data directory
 
     Returns:
         The parsed JSON trace, or None if no traces found
     """
-    files = sorted(rl_dir.glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
+    files = sorted(rl_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
     if not files:
         return None
 
-    # Read the last line of the most recent file
+    # Read the most recent session file (JSON array)
     with open(files[0]) as f:
-        lines = f.readlines()
-        if not lines:
-            return None
-        return json.loads(lines[-1])
+        data = json.load(f)
+        if isinstance(data, list) and data:
+            return data[-1]  # Last trace in the session
+        elif isinstance(data, dict):
+            return data
+        return None
 
 
 def get_all_traces(rl_dir: Path) -> list[dict]:
     """
     Get all traces from the RL data directory.
 
-    Supports both:
-    - .jsonl files (one JSON object per line)
-    - .json files (JSON array, used by session-based logging)
+    Session-based logging writes .json files (JSON array, one file per session).
 
     Args:
         rl_dir: Path to the RL data directory
@@ -366,12 +369,6 @@ def get_all_traces(rl_dir: Path) -> list[dict]:
         List of all parsed JSON traces
     """
     traces = []
-    # Handle .jsonl files (one JSON object per line)
-    for file in sorted(rl_dir.glob("*.jsonl")):
-        with open(file) as f:
-            for line in f:
-                if line.strip():
-                    traces.append(json.loads(line))
     # Handle .json files (session-based logging, JSON array)
     for file in sorted(rl_dir.glob("*.json")):
         with open(file) as f:

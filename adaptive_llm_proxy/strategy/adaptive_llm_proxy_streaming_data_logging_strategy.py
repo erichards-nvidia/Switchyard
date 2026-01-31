@@ -167,6 +167,9 @@ class AdaptiveLLMProxyStreamingDataLoggingStrategy(AdaptiveLLMProxyStrategy):
     2. Accumulate content as chunks flow through
     3. Log the complete conversation when the stream ends
 
+    Session-based logging: Each session (sequence of tool calls ending with
+    a non-tool-call response) is written to a dedicated JSON file.
+
     For non-streaming responses, it passes through unchanged (use
     AdaptiveLLMProxyRLDataLoggingStrategy for non-streaming logging).
 
@@ -198,13 +201,9 @@ class AdaptiveLLMProxyStreamingDataLoggingStrategy(AdaptiveLLMProxyStrategy):
 
         self.config = config
         self.log_dir = Path(config.log_dir)
-
-        # Buffer for batching writes
-        self._buffer: list[dict[str, Any]] = []
         self._lock = threading.Lock()
 
-        # Session buffer for session-based logging (Option B heuristic)
-        # Accumulates all turns until response has no tool_calls
+        # Session buffer: accumulates all turns until response has no tool_calls
         self._session_buffer: list[dict[str, Any]] = []
         self._session_id: str | None = None
 
@@ -218,13 +217,6 @@ class AdaptiveLLMProxyStreamingDataLoggingStrategy(AdaptiveLLMProxyStrategy):
         logger.info(
             f"Streaming Data Logging initialized. Output: {self.log_dir}"
         )
-
-    def _get_log_file(self) -> Path:
-        """Get the current log file path."""
-        if self.config.daily_rotation:
-            date_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-            return self.log_dir / f"streaming_data_{date_str}.jsonl"
-        return self.log_dir / "streaming_data.jsonl"
 
     def _get_session_log_file(self, session_id: str) -> Path:
         """
@@ -358,21 +350,7 @@ class AdaptiveLLMProxyStreamingDataLoggingStrategy(AdaptiveLLMProxyStrategy):
             "is_valid": True,
         }
 
-        if self.config.session_based_logging:
-            self._write_entry_session_based(entry, has_tool_calls=bool(tool_calls))
-        else:
-            self._write_entry(entry)
-
-    def _write_entry(self, entry: dict[str, Any]) -> None:
-        """Write an entry to the buffer and flush if needed."""
-        should_flush = False
-        with self._lock:
-            self._buffer.append(entry)
-            self._entries_logged += 1
-            should_flush = len(self._buffer) >= self.config.buffer_size
-
-        if should_flush:
-            self._flush()
+        self._write_entry_session_based(entry, has_tool_calls=bool(tool_calls))
 
     def _write_entry_session_based(self, entry: dict[str, Any], has_tool_calls: bool) -> None:
         """
@@ -428,27 +406,6 @@ class AdaptiveLLMProxyStreamingDataLoggingStrategy(AdaptiveLLMProxyStrategy):
             self._session_buffer = entries_to_write + self._session_buffer
             self._session_id = session_id
 
-    def _flush(self) -> None:
-        """Flush buffered entries to disk."""
-        with self._lock:
-            if not self._buffer:
-                return
-            entries_to_write = self._buffer.copy()
-            self._buffer.clear()
-
-        log_file = self._get_log_file()
-        try:
-            with open(log_file, "a", encoding="utf-8") as f:
-                for entry in entries_to_write:
-                    f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-                    self._entries_flushed += 1
-            logger.debug(f"Flushed {len(entries_to_write)} streaming entries to {log_file}")
-        except Exception as e:
-            logger.error(f"Failed to flush streaming data: {e}")
-            # Put entries back in buffer
-            with self._lock:
-                self._buffer = entries_to_write + self._buffer
-
     def _is_async_stream(self, data: Any) -> bool:
         """Check if data is an async stream/iterator."""
         # Check for common async stream types
@@ -487,27 +444,19 @@ class AdaptiveLLMProxyStreamingDataLoggingStrategy(AdaptiveLLMProxyStrategy):
         return data
 
     def flush(self) -> None:
-        """Manually flush any buffered entries."""
-        self._flush()
-        # Also flush any pending session data
-        if self.config.session_based_logging:
-            with self._lock:
-                if self._session_buffer:
-                    logger.info(f"Force-flushing incomplete session {self._session_id}")
-                    self._flush_session()
+        """Manually flush any pending session data."""
+        with self._lock:
+            if self._session_buffer:
+                logger.info(f"Force-flushing incomplete session {self._session_id}")
+                self._flush_session()
 
     def get_stats(self) -> dict[str, Any]:
         """Get logging statistics."""
-        stats = {
+        return {
             "entries_logged": self._entries_logged,
             "entries_flushed": self._entries_flushed,
-            "buffer_size": len(self._buffer),
+            "sessions_flushed": self._sessions_flushed,
+            "current_session_id": self._session_id,
+            "session_buffer_size": len(self._session_buffer),
             "log_dir": str(self.log_dir),
-            "log_file": str(self._get_log_file()),
         }
-        if self.config.session_based_logging:
-            stats["session_based_logging"] = True
-            stats["sessions_flushed"] = self._sessions_flushed
-            stats["current_session_id"] = self._session_id
-            stats["session_buffer_size"] = len(self._session_buffer)
-        return stats
