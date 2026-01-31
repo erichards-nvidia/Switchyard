@@ -1,6 +1,5 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "_comment": "Integration test config - apiKey loaded from secrets/secrets.json, mock MCP tools are ADDITIVE",
   "model": "nvidia_internal/openai/gpt-oss-120b",
   "provider": {
     "nvidia_internal": {
@@ -19,7 +18,6 @@
     }
   },
   "mcp": {
-    "_comment": "Mock MCP tools for testing - ADDITIONAL tools, not replacements for OpenCode built-ins",
     "mock-tools": {
       "type": "local",
       "command": ["python", "mock_mcp_server.py"],
