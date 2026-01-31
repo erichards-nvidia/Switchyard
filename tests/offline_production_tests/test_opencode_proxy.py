@@ -1374,6 +1374,167 @@ class TestTraceDataIntegrity:
                 f"Trace file created {time_since_request:.1f}s after request - too slow"
             )
 
+    def test_single_trace_file_for_multi_tool_session(
+        self, proxy_server: dict, test_workspace: Path
+    ) -> None:
+        """Test that a single request with multiple tool calls produces exactly one trace file.
+
+        This is a critical test for trace data integrity. Regardless of how many tools
+        are called during a single session (from user prompt to complete answer),
+        the result should be exactly ONE trace file containing the entire conversation.
+        """
+        rl_dir = proxy_server["rl_dir"]
+
+        # Count initial trace files
+        initial_files = set(rl_dir.glob("*.json"))
+        initial_count = len(initial_files)
+
+        # Create files to read
+        file1 = test_workspace / "file1.txt"
+        file2 = test_workspace / "file2.txt"
+        file3 = test_workspace / "file3.txt"
+        file1.write_text("Content of file 1: Apple")
+        file2.write_text("Content of file 2: Banana")
+        file3.write_text("Content of file 3: Cherry")
+
+        # Request that requires multiple tool calls
+        # This should trigger 3 file reads + potentially other tools
+        result = run_opencode_cli(
+            f"Read all three files: {file1}, {file2}, and {file3}. "
+            "Then summarize what fruit is mentioned in each file.",
+            proxy_server["port"],
+        )
+        assert result.returncode == 0, f"Request failed: {result.stderr}"
+
+        # Count trace files after request
+        final_files = set(rl_dir.glob("*.json"))
+        new_files = final_files - initial_files
+
+        # CRITICAL: Should have exactly ONE new trace file for this session
+        assert len(new_files) == 1, (
+            f"Expected exactly 1 new trace file for multi-tool session, "
+            f"but got {len(new_files)}. Files: {[f.name for f in new_files]}"
+        )
+
+        # Verify the single trace file contains multiple tool calls
+        trace_file = list(new_files)[0]
+        with open(trace_file) as f:
+            data = json.load(f)
+
+        # Handle both list (session format) and dict formats
+        if isinstance(data, list):
+            # Session format: array of traces
+            assert len(data) >= 1, "Trace file should have at least one entry"
+            trace = data[-1]  # Get the last/final trace
+        else:
+            trace = data
+
+        # Verify trace structure
+        assert "messages" in trace, "Trace should have messages"
+        assert "uuid" in trace, "Trace should have uuid"
+
+        # Check that multiple tool calls are captured in this single trace
+        tool_calls = get_tool_calls_from_trace(trace)
+        tool_results = get_tool_results_from_trace(trace)
+
+        # We expect at least some tool activity (file reads)
+        # Note: The model might combine reads or use different strategies
+        if tool_calls:
+            # Verify all tool calls have proper structure
+            for tc in tool_calls:
+                verify_tool_call_structure(tc)
+
+            # Verify tool results match tool calls
+            tool_call_ids = {tc.get("id") for tc in tool_calls if tc.get("id")}
+            tool_result_ids = {tr.get("tool_call_id") for tr in tool_results if tr.get("tool_call_id")}
+
+            for result_id in tool_result_ids:
+                assert result_id in tool_call_ids, (
+                    f"Tool result {result_id} has no matching tool call"
+                )
+
+        # Verify the conversation has user and assistant messages
+        user_msgs = get_messages_by_role(trace, "user")
+        assistant_msgs = get_messages_by_role(trace, "assistant")
+
+        assert len(user_msgs) >= 1, "Should have at least one user message"
+        assert len(assistant_msgs) >= 1, "Should have at least one assistant response"
+
+    def test_one_trace_per_turn_in_multi_turn_conversation(
+        self, proxy_server: dict
+    ) -> None:
+        """Test that each turn in a multi-turn conversation creates exactly one trace.
+
+        In a multi-turn conversation:
+        - Turn 1 (user prompt -> assistant response) = 1 trace file
+        - Turn 2 (user prompt -> assistant response) = 1 trace file
+        - Turn 3 (user prompt -> assistant response) = 1 trace file
+        - Total: 3 turns = exactly 3 trace files
+
+        This is different from the single-session multi-tool test:
+        - Multi-tool single turn: 1 trace with multiple tool calls
+        - Multi-turn conversation: N traces, one per turn
+        """
+        rl_dir = proxy_server["rl_dir"]
+
+        # Count initial trace files
+        initial_files = set(rl_dir.glob("*.json"))
+        initial_count = len(initial_files)
+
+        # Define a 3-turn conversation with unique markers
+        turns = [
+            "TURN_ONE_MARKER: My name is Alice.",
+            "TURN_TWO_MARKER: What is my name?",
+            "TURN_THREE_MARKER: Thanks for remembering!",
+        ]
+
+        session_id = None
+        for i, prompt in enumerate(turns):
+            # Count files before this turn
+            files_before_turn = set(rl_dir.glob("*.json"))
+
+            result = run_opencode_cli(
+                prompt,
+                proxy_server["port"],
+                session_id=session_id,
+            )
+            assert result.returncode == 0, f"Turn {i+1} failed: {result.stderr}"
+
+            if session_id is None:
+                session_id = extract_session_id(result)
+
+            # Count files after this turn
+            files_after_turn = set(rl_dir.glob("*.json"))
+            new_files_this_turn = files_after_turn - files_before_turn
+
+            # Each turn should create exactly 1 new trace file
+            assert len(new_files_this_turn) == 1, (
+                f"Turn {i+1} should create exactly 1 trace file, "
+                f"but created {len(new_files_this_turn)}"
+            )
+
+        # Verify total: exactly 3 new trace files for 3 turns
+        final_files = set(rl_dir.glob("*.json"))
+        total_new_files = len(final_files) - initial_count
+
+        assert total_new_files == len(turns), (
+            f"Expected exactly {len(turns)} trace files for {len(turns)} turns, "
+            f"but got {total_new_files}"
+        )
+
+        # Verify each trace contains the corresponding turn's marker
+        all_traces = get_all_traces(rl_dir)
+        new_traces = all_traces[initial_count:]
+
+        for i, (trace, expected_marker) in enumerate(zip(new_traces, [t.split(":")[0] for t in turns])):
+            user_msgs = get_messages_by_role(trace, "user")
+            # The last user message should contain this turn's marker
+            last_user_content = str(user_msgs[-1].get("content", "")) if user_msgs else ""
+            assert expected_marker in last_user_content, (
+                f"Trace {i+1} should contain marker '{expected_marker}' "
+                f"but user message was: {last_user_content[:100]}..."
+            )
+
     def test_trace_token_count_present(self, proxy_server: dict) -> None:
         """Test that token count information is captured in trace."""
         result = run_opencode_cli(
