@@ -435,6 +435,98 @@ def get_all_traces(rl_dir: Path) -> list[dict]:
     return traces
 
 
+def get_messages_by_role(trace: dict, role: str) -> list[dict]:
+    """
+    Get all messages with a specific role from a trace.
+
+    Args:
+        trace: The trace dictionary
+        role: The role to filter by ("user", "assistant", "system", "tool")
+
+    Returns:
+        List of messages with the specified role
+    """
+    return [m for m in trace.get("messages", []) if m.get("role") == role]
+
+
+def get_tool_calls_from_trace(trace: dict) -> list[dict]:
+    """
+    Extract all tool calls from assistant messages in a trace.
+
+    Args:
+        trace: The trace dictionary
+
+    Returns:
+        List of tool call dictionaries
+    """
+    tool_calls = []
+    for msg in trace.get("messages", []):
+        if msg.get("role") == "assistant" and msg.get("tool_calls"):
+            tool_calls.extend(msg.get("tool_calls", []))
+    return tool_calls
+
+
+def get_tool_results_from_trace(trace: dict) -> list[dict]:
+    """
+    Extract all tool result messages from a trace.
+
+    Args:
+        trace: The trace dictionary
+
+    Returns:
+        List of tool result message dictionaries
+    """
+    return [m for m in trace.get("messages", []) if m.get("role") == "tool"]
+
+
+def trace_has_tool_calls(trace: dict) -> bool:
+    """
+    Check if a trace contains any tool calls.
+
+    Args:
+        trace: The trace dictionary
+
+    Returns:
+        True if the trace has tool calls, False otherwise
+    """
+    return len(get_tool_calls_from_trace(trace)) > 0
+
+
+def verify_tool_call_structure(tool_call: dict) -> None:
+    """
+    Verify that a tool call has the expected structure.
+
+    Args:
+        tool_call: The tool call dictionary
+
+    Raises:
+        AssertionError if structure is invalid
+    """
+    assert "id" in tool_call, "Tool call should have an id"
+    assert "type" in tool_call, "Tool call should have a type"
+    assert "function" in tool_call, "Tool call should have function info"
+
+    func = tool_call.get("function", {})
+    assert "name" in func, "Function should have a name"
+    assert "arguments" in func, "Function should have arguments"
+
+
+def parse_tool_arguments(tool_call: dict) -> dict:
+    """
+    Parse tool call arguments from string or dict format.
+
+    Args:
+        tool_call: The tool call dictionary
+
+    Returns:
+        Parsed arguments as a dictionary
+    """
+    args = tool_call.get("function", {}).get("arguments", "{}")
+    if isinstance(args, str):
+        return json.loads(args)
+    return args
+
+
 @pytest.fixture(scope="function")
 def test_workspace(tmp_path) -> Path:
     """
