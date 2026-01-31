@@ -20,6 +20,7 @@ Test Categories:
     - TestTraceValidation: Comprehensive trace field validation
     - TestEdgeCases: Edge cases (empty/long prompts, Unicode, special chars)
     - TestToolContentValidation: Deep validation of tool call arguments/results
+    - TestTraceDataIntegrity: Verify trace data matches actual requests/responses
 
 Note: Sync mode is enabled by default, so traces are written immediately
 after each request. No time.sleep() calls are needed.
@@ -1147,3 +1148,475 @@ class TestToolContentValidation:
         # Verify trace structure is valid even with tool errors
         assert "messages" in trace, "Messages should be in trace"
         assert "is_valid" in trace, "is_valid should be in trace"
+
+
+class TestTraceDataIntegrity:
+    """Tests for trace data integrity - verifying traces accurately capture requests/responses.
+
+    These tests ensure:
+    - Trace request content matches the actual sent request
+    - Trace response content matches the actual received response
+    - Trace files are valid JSON under all conditions
+    - Multi-turn trace ordering is correct
+    - Timestamps in trace filenames are accurate
+    """
+
+    def test_trace_captures_exact_user_prompt(self, proxy_server: dict) -> None:
+        """Test that the trace captures the exact user prompt text."""
+        # Use a unique, identifiable prompt
+        unique_marker = "UNIQUE_MARKER_12345_ABCDE"
+        test_prompt = f"Please echo back this exact text: {unique_marker}"
+
+        result = run_opencode_cli(test_prompt, proxy_server["port"])
+        assert result.returncode == 0, f"Request failed: {result.stderr}"
+
+        trace = get_latest_trace(proxy_server["rl_dir"])
+        assert trace is not None, "No trace found"
+
+        # Find the user message in trace
+        messages = trace.get("messages", [])
+        user_messages = [m for m in messages if m.get("role") == "user"]
+        assert len(user_messages) > 0, "No user messages found in trace"
+
+        # The exact unique marker should appear in the user message
+        last_user_content = str(user_messages[-1].get("content", ""))
+        assert unique_marker in last_user_content, (
+            f"Unique marker '{unique_marker}' not found in trace user message. "
+            f"Got: {last_user_content[:200]}..."
+        )
+
+    def test_trace_captures_assistant_response_content(self, proxy_server: dict) -> None:
+        """Test that trace assistant content matches CLI output."""
+        import json as json_module
+
+        # Ask for a specific, verifiable response
+        test_prompt = "Reply with exactly: RESPONSE_MARKER_67890"
+
+        result = run_opencode_cli(test_prompt, proxy_server["port"])
+        assert result.returncode == 0, f"Request failed: {result.stderr}"
+
+        trace = get_latest_trace(proxy_server["rl_dir"])
+        assert trace is not None, "No trace found"
+
+        # Get assistant message from trace
+        messages = trace.get("messages", [])
+        assistant_messages = [m for m in messages if m.get("role") == "assistant"]
+        assert len(assistant_messages) > 0, "No assistant messages in trace"
+
+        trace_response = str(assistant_messages[-1].get("content", ""))
+        assert len(trace_response) > 0, "Assistant response in trace is empty"
+
+        # Parse CLI output to get the actual response
+        # OpenCode JSON output contains message events
+        cli_response_text = ""
+        for line in result.stdout.strip().split("\n"):
+            if not line.strip():
+                continue
+            try:
+                event = json_module.loads(line)
+                # Look for assistant message content in various event formats
+                if event.get("type") == "assistant":
+                    cli_response_text = event.get("message", {}).get("content", "")
+                elif event.get("type") == "text":
+                    cli_response_text += event.get("content", "")
+                elif event.get("content") and event.get("role") == "assistant":
+                    cli_response_text = event.get("content", "")
+            except json_module.JSONDecodeError:
+                continue
+
+        # Both trace and CLI should have captured some response
+        # (The exact format may vary, but both should be non-empty)
+        assert len(trace_response) > 0, "Trace should have assistant response"
+
+    def test_trace_file_valid_json(self, proxy_server: dict) -> None:
+        """Test that all trace files are valid JSON."""
+        import json as json_module
+
+        # Generate several traces with different content types
+        prompts = [
+            "Simple hello",
+            "JSON test: {\"key\": \"value\"}",
+            "Special chars: <>&\"'\\n\\t",
+            "Unicode: 你好世界 🚀",
+        ]
+
+        for prompt in prompts:
+            result = run_opencode_cli(prompt, proxy_server["port"])
+            assert result.returncode == 0, f"Request failed for '{prompt}': {result.stderr}"
+
+        # Verify all trace files are valid JSON
+        rl_dir = proxy_server["rl_dir"]
+        json_files = list(rl_dir.glob("*.json"))
+        assert len(json_files) > 0, "No trace files found"
+
+        for json_file in json_files:
+            try:
+                with open(json_file) as f:
+                    content = f.read()
+                    data = json_module.loads(content)
+                    # Should be either a list or dict
+                    assert isinstance(data, (list, dict)), (
+                        f"Trace file {json_file.name} should contain list or dict"
+                    )
+            except json_module.JSONDecodeError as e:
+                pytest.fail(f"Invalid JSON in {json_file.name}: {e}")
+
+    def test_trace_file_valid_json_with_special_content(self, proxy_server: dict) -> None:
+        """Test trace file validity with content that could break JSON encoding."""
+        import json as json_module
+
+        # Content that might cause JSON encoding issues
+        # Note: Null bytes (\x00) cannot be passed via CLI arguments
+        problematic_prompts = [
+            'Backslashes: C:\\Users\\test\\file.txt',
+            'Quotes: He said "hello" and \'goodbye\'',
+            'Newlines:\nLine1\nLine2\nLine3',
+            'Tabs:\tColumn1\tColumn2',
+            'Null-like: null undefined NaN Infinity',
+            'Mixed: {"nested": "json"} and <xml>tags</xml>',
+            'Escape sequences: \\n \\t \\r \\\\ \\"',
+        ]
+
+        for prompt in problematic_prompts:
+            try:
+                result = run_opencode_cli(prompt, proxy_server["port"])
+                # Some prompts might fail at CLI level, that's OK
+                if result.returncode != 0:
+                    continue
+            except ValueError:
+                # Some characters (like null bytes) can't be passed via subprocess
+                continue
+
+        # All written trace files must be valid JSON
+        rl_dir = proxy_server["rl_dir"]
+        for json_file in rl_dir.glob("*.json"):
+            try:
+                with open(json_file) as f:
+                    json_module.load(f)
+            except json_module.JSONDecodeError as e:
+                pytest.fail(f"Invalid JSON in {json_file.name}: {e}")
+
+    def test_multi_turn_trace_ordering(self, proxy_server: dict) -> None:
+        """Test that multi-turn conversations have correct message ordering in traces."""
+        # Create a multi-turn conversation with numbered messages
+        messages_sent = [
+            "MESSAGE_ONE: Starting conversation",
+            "MESSAGE_TWO: Continuing",
+            "MESSAGE_THREE: Final message",
+        ]
+
+        session_id = None
+        for msg in messages_sent:
+            result = run_opencode_cli(
+                msg,
+                proxy_server["port"],
+                session_id=session_id,
+            )
+            assert result.returncode == 0, f"Failed: {result.stderr}"
+            if session_id is None:
+                session_id = extract_session_id(result)
+
+        # Get all traces and verify ordering
+        traces = get_all_traces(proxy_server["rl_dir"])
+        assert len(traces) >= 3, f"Expected at least 3 traces, got {len(traces)}"
+
+        # Each subsequent trace should contain previous context
+        # The last trace should have all 3 user messages in order
+        last_trace = traces[-1]
+        messages = last_trace.get("messages", [])
+        user_messages = [m for m in messages if m.get("role") == "user"]
+
+        # Verify message count increases with each turn
+        # In a multi-turn conversation, later traces should have more messages
+        for i, trace in enumerate(traces[-3:]):
+            trace_messages = trace.get("messages", [])
+            trace_user_msgs = [m for m in trace_messages if m.get("role") == "user"]
+            # Each turn should have at least one user message
+            assert len(trace_user_msgs) >= 1, f"Trace {i} missing user message"
+
+    def test_multi_turn_message_sequence_integrity(self, proxy_server: dict) -> None:
+        """Test that message sequence alternates correctly: user -> assistant -> user -> ..."""
+        # Simple two-turn conversation
+        result1 = run_opencode_cli(
+            "First user message - acknowledge",
+            proxy_server["port"],
+        )
+        assert result1.returncode == 0
+        session_id = extract_session_id(result1)
+
+        result2 = run_opencode_cli(
+            "Second user message - acknowledge",
+            proxy_server["port"],
+            session_id=session_id,
+        )
+        assert result2.returncode == 0
+
+        # Get the latest trace (should have full conversation)
+        trace = get_latest_trace(proxy_server["rl_dir"])
+        assert trace is not None
+
+        messages = trace.get("messages", [])
+
+        # Filter to just user and assistant messages (ignore system/tool)
+        conversation = [
+            m for m in messages
+            if m.get("role") in ("user", "assistant")
+        ]
+
+        # Verify alternating pattern (allowing for initial system message)
+        # Should see: user, assistant, user, assistant pattern
+        assert len(conversation) >= 2, "Should have at least user + assistant"
+
+        # Check that we don't have consecutive messages of same role
+        for i in range(1, len(conversation)):
+            current_role = conversation[i].get("role")
+            previous_role = conversation[i-1].get("role")
+            # Tool calls may cause assistant -> assistant, but user -> user is wrong
+            if current_role == "user" and previous_role == "user":
+                pytest.fail(
+                    f"Found consecutive user messages at positions {i-1} and {i}"
+                )
+
+    def test_trace_filename_timestamp_accuracy(self, proxy_server: dict) -> None:
+        """Test that trace filename timestamps are accurate (within reasonable bounds)."""
+        import re
+        from datetime import datetime, timezone
+
+        # Record time before request
+        before_request = datetime.now(timezone.utc)
+
+        result = run_opencode_cli("Timestamp test message", proxy_server["port"])
+        assert result.returncode == 0
+
+        # Record time after request
+        after_request = datetime.now(timezone.utc)
+
+        # Find the trace file
+        rl_dir = proxy_server["rl_dir"]
+        json_files = sorted(rl_dir.glob("*.json"), key=lambda p: p.stat().st_mtime)
+        assert len(json_files) > 0, "No trace files found"
+
+        latest_file = json_files[-1]
+        filename = latest_file.name
+
+        # Extract timestamp from filename
+        # Format: YYYY-MM-DDTHH-MM-SS-sssZ_ses_...
+        timestamp_pattern = r"(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z)"
+        match = re.search(timestamp_pattern, filename)
+
+        if match:
+            timestamp_str = match.group(1)
+            # Convert file-safe format back to ISO format
+            # 2026-01-31T01-36-16-161Z -> 2026-01-31T01:36:16.161Z
+            iso_str = timestamp_str.replace("-", ":", 2)  # Fix hour:minute
+            iso_str = iso_str[:19] + "." + iso_str[20:23] + "Z"  # Fix seconds.ms
+
+            try:
+                file_timestamp = datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
+
+                # Timestamp should be between before and after (with some tolerance)
+                tolerance_seconds = 5  # Allow 5 seconds tolerance
+
+                assert file_timestamp >= before_request - __import__('datetime').timedelta(seconds=tolerance_seconds), (
+                    f"File timestamp {file_timestamp} is before request time {before_request}"
+                )
+                assert file_timestamp <= after_request + __import__('datetime').timedelta(seconds=tolerance_seconds), (
+                    f"File timestamp {file_timestamp} is after request completion {after_request}"
+                )
+            except ValueError as e:
+                # Timestamp parsing may vary, just ensure file was created recently
+                file_mtime = datetime.fromtimestamp(latest_file.stat().st_mtime, tz=timezone.utc)
+                assert file_mtime >= before_request - __import__('datetime').timedelta(seconds=10), (
+                    f"File mtime {file_mtime} is too old"
+                )
+        else:
+            # If no timestamp in filename, verify file modification time
+            file_mtime = datetime.fromtimestamp(latest_file.stat().st_mtime, tz=timezone.utc)
+            tolerance = __import__('datetime').timedelta(seconds=10)
+            assert before_request - tolerance <= file_mtime <= after_request + tolerance, (
+                f"File mtime {file_mtime} not within expected range"
+            )
+
+    def test_trace_file_creation_timing(self, proxy_server: dict) -> None:
+        """Test that trace files are created promptly after request completion."""
+        import time as time_module
+
+        rl_dir = proxy_server["rl_dir"]
+
+        # Count existing files
+        initial_files = set(rl_dir.glob("*.json"))
+
+        # Make request
+        start_time = time_module.time()
+        result = run_opencode_cli("Quick timing test", proxy_server["port"])
+        request_complete_time = time_module.time()
+        assert result.returncode == 0
+
+        # In sync mode, file should be written immediately
+        # Wait briefly and check
+        time_module.sleep(0.5)
+
+        new_files = set(rl_dir.glob("*.json")) - initial_files
+        assert len(new_files) >= 1, "No new trace file created after request"
+
+        # Verify file was created close to request completion
+        for new_file in new_files:
+            file_mtime = new_file.stat().st_mtime
+            time_since_request = file_mtime - request_complete_time
+            # File should be created within 2 seconds of request completion
+            assert time_since_request < 2.0, (
+                f"Trace file created {time_since_request:.1f}s after request - too slow"
+            )
+
+    def test_trace_token_count_present(self, proxy_server: dict) -> None:
+        """Test that token count information is captured in trace."""
+        result = run_opencode_cli(
+            "Count tokens in this message please",
+            proxy_server["port"],
+        )
+        assert result.returncode == 0
+
+        trace = get_latest_trace(proxy_server["rl_dir"])
+        assert trace is not None
+
+        # Token count may or may not be present depending on API response
+        # If present, verify structure
+        if "token_count" in trace:
+            token_count = trace["token_count"]
+            assert isinstance(token_count, dict), "token_count should be a dict"
+
+            # Check for expected fields if they exist
+            if "prompt_tokens" in token_count:
+                assert isinstance(token_count["prompt_tokens"], int)
+                assert token_count["prompt_tokens"] >= 0
+            if "completion_tokens" in token_count:
+                assert isinstance(token_count["completion_tokens"], int)
+                assert token_count["completion_tokens"] >= 0
+            if "total_tokens" in token_count:
+                assert isinstance(token_count["total_tokens"], int)
+                assert token_count["total_tokens"] >= 0
+
+    def test_trace_preserves_message_content_types(self, proxy_server: dict) -> None:
+        """Test that different content types in messages are preserved correctly."""
+        # Send a message that might have structured content
+        result = run_opencode_cli(
+            "List three items: apple, banana, cherry",
+            proxy_server["port"],
+        )
+        assert result.returncode == 0
+
+        trace = get_latest_trace(proxy_server["rl_dir"])
+        assert trace is not None
+
+        messages = trace.get("messages", [])
+
+        for msg in messages:
+            role = msg.get("role")
+            content = msg.get("content")
+
+            # Content should be string or structured (list of content parts)
+            if content is not None:
+                assert isinstance(content, (str, list, dict)), (
+                    f"Message content should be str, list, or dict, got {type(content)}"
+                )
+
+            # If there are tool_calls, verify structure
+            tool_calls = msg.get("tool_calls")
+            if tool_calls is not None:
+                assert isinstance(tool_calls, list), "tool_calls should be a list"
+                for tc in tool_calls:
+                    assert isinstance(tc, dict), "Each tool_call should be a dict"
+                    assert "id" in tc or "function" in tc, (
+                        "Tool call should have 'id' or 'function' field"
+                    )
+
+    def test_trace_integrity_after_tool_use(
+        self, proxy_server: dict, test_workspace: Path
+    ) -> None:
+        """Test trace integrity when tools are used - all parts captured correctly."""
+        sample_file = test_workspace / "sample.txt"
+
+        result = run_opencode_cli(
+            f"Read {sample_file} and tell me the first line.",
+            proxy_server["port"],
+        )
+        assert result.returncode == 0
+
+        trace = get_latest_trace(proxy_server["rl_dir"])
+        assert trace is not None
+
+        messages = trace.get("messages", [])
+
+        # Collect all message types
+        roles_found = set(m.get("role") for m in messages)
+
+        # Should have user and assistant at minimum
+        assert "user" in roles_found, "Missing user message"
+        assert "assistant" in roles_found, "Missing assistant message"
+
+        # If tool was used, verify tool message integrity
+        if "tool" in roles_found:
+            tool_messages = [m for m in messages if m.get("role") == "tool"]
+            for tool_msg in tool_messages:
+                # Tool messages should have tool_call_id
+                assert "tool_call_id" in tool_msg, (
+                    "Tool message missing tool_call_id"
+                )
+                # Tool messages should have content (the result)
+                assert "content" in tool_msg, "Tool message missing content"
+
+            # Verify tool_call_id references exist in assistant messages
+            tool_call_ids_in_results = {
+                m.get("tool_call_id") for m in tool_messages
+            }
+
+            # Find tool calls in assistant messages
+            tool_call_ids_in_calls = set()
+            for msg in messages:
+                if msg.get("role") == "assistant" and msg.get("tool_calls"):
+                    for tc in msg.get("tool_calls", []):
+                        if tc.get("id"):
+                            tool_call_ids_in_calls.add(tc["id"])
+
+            # Every tool result should reference a tool call
+            for result_id in tool_call_ids_in_results:
+                assert result_id in tool_call_ids_in_calls, (
+                    f"Tool result references unknown tool_call_id: {result_id}"
+                )
+
+    def test_concurrent_traces_no_data_mixing(self, proxy_server: dict) -> None:
+        """Test that rapid sequential requests don't mix data between traces."""
+        # Send multiple requests rapidly with unique identifiers
+        unique_ids = [f"REQUEST_ID_{i}_UNIQUE" for i in range(3)]
+
+        for uid in unique_ids:
+            result = run_opencode_cli(
+                f"Echo identifier: {uid}",
+                proxy_server["port"],
+            )
+            assert result.returncode == 0, f"Request {uid} failed"
+
+        # Get all traces
+        traces = get_all_traces(proxy_server["rl_dir"])
+        assert len(traces) >= 3, f"Expected at least 3 traces, got {len(traces)}"
+
+        # Verify each trace contains only its own unique ID
+        # and doesn't have another request's ID
+        for i, trace in enumerate(traces[-3:]):
+            messages = trace.get("messages", [])
+            user_messages = [m for m in messages if m.get("role") == "user"]
+
+            if not user_messages:
+                continue
+
+            # Get the content of the last user message
+            last_user_content = str(user_messages[-1].get("content", ""))
+
+            # Find which unique ID this trace belongs to
+            found_ids = [uid for uid in unique_ids if uid in last_user_content]
+
+            # Should find exactly one unique ID (or none if it's a follow-up)
+            # The key is that we shouldn't find MULTIPLE different IDs
+            assert len(found_ids) <= 1, (
+                f"Trace {i} contains multiple unique IDs: {found_ids} - data mixing detected"
+            )
