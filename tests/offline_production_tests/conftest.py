@@ -93,29 +93,61 @@ DEFAULT_PROXY_PORT = 4000
 
 
 @pytest.fixture(scope="module")
-def proxy_server() -> Generator[dict, None, None]:
+def module_test_root(request) -> Generator[Path, None, None]:
     """
-    Start the proxy server as a subprocess for integration testing.
+    Create a module-level root directory for all test traces.
+
+    Structure: tmp/rl_data_YYYYMMDD_HHMMSS/
+    Each test will create its own subfolder within this root.
+
+    This fixture is module-scoped so all tests in a module share the same root,
+    making it easy to find all traces from a test run.
+    """
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    root_dir = TMP_DIR / f"rl_data_{timestamp}"
+    root_dir.mkdir(parents=True, exist_ok=True)
+
+    module_name = request.module.__name__.split(".")[-1]
+    print(f"\n[TestRoot] Created root directory: {root_dir}")
+    print(f"[TestRoot] Module: {module_name}")
+
+    yield root_dir
+
+    # Cleanup: optionally delete generated trace files
+    # By default, traces are KEPT for inspection
+    # Set CLEANUP_TRACES=1 to delete them after tests
+    if os.environ.get("CLEANUP_TRACES") == "1" and root_dir.exists():
+        shutil.rmtree(root_dir)
+        print(f"[TestRoot] Cleaned up: {root_dir}")
+
+
+@pytest.fixture(scope="function")
+def proxy_server(request, module_test_root: Path) -> Generator[dict, None, None]:
+    """
+    Start a proxy server for each individual test.
 
     This fixture:
-    1. Creates a timestamped directory for RL data logs (tmp/rl_data_YYYYMMDD_HHMMSS/)
-    2. Starts the proxy server on port 4000 (matches OpenCode's config)
+    1. Creates a test-specific subdirectory for RL data logs
+    2. Starts a fresh proxy server on port 4000
     3. Waits for the server to be ready
-    4. Yields server info to tests
-    5. Shuts down the server and cleans up trace files after tests complete
+    4. Yields server info to the test
+    5. Shuts down the server after the test completes
+
+    Each test gets complete isolation:
+    - Its own proxy server instance
+    - Its own trace directory (no correlation needed)
+
+    Directory structure:
+        tmp/rl_data_YYYYMMDD_HHMMSS/           (module root)
+            └── TestClassName__test_name/      (per-test folder)
+                └── trace_xxx.json
 
     Configuration sources (in priority order):
     1. Environment variables: NVIDIA_API_KEY, NVIDIA_BASE_URL, NVIDIA_MODEL
     2. Secrets file: secrets/secrets.json
 
-    To set up secrets file, copy secrets/secrets.template.json to secrets/secrets.json
-    and fill in your API key.
-
-    Note: The proxy runs on port 4000 to match the OpenCode configuration in
-    ~/.config/opencode/opencode.json. Make sure no other process is using this port.
-
-    Note: Each test run creates a unique timestamped directory under tmp/.
-    Trace files are automatically cleaned up after tests complete.
+    Note: The proxy runs on port 4000 to match the OpenCode configuration.
+    Tests run sequentially so port conflicts don't occur.
     """
     # Get NVIDIA config from env vars or secrets file
     config = get_nvidia_config()
@@ -129,14 +161,24 @@ def proxy_server() -> Generator[dict, None, None]:
             "or create secrets/secrets.json (copy from secrets/secrets.template.json)"
         )
 
-    # Create timestamped directory for RL data logs
-    # Each test run gets a unique folder: tmp/rl_data_20240130_153045/
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    rl_dir = TMP_DIR / f"rl_data_{timestamp}"
+    # Create test-specific subdirectory
+    # Format: ClassName__test_method_name (safe for filesystem)
+    test_name = request.node.name
+    if request.node.cls:
+        test_name = f"{request.node.cls.__name__}__{test_name}"
+    # Sanitize test name for filesystem (replace special chars)
+    test_name = test_name.replace("[", "_").replace("]", "_").replace("/", "_")
+
+    rl_dir = module_test_root / test_name
     rl_dir.mkdir(parents=True, exist_ok=True)
     port = DEFAULT_PROXY_PORT
 
     # Start the proxy server
+    print(f"\n[Proxy] === Test: {test_name} ===")
+    print(f"[Proxy] Starting proxy server on port {port}...")
+    print(f"[Proxy] RL data will be logged to: {rl_dir}")
+    print(f"[Proxy] Using model: {model}")
+
     proc = subprocess.Popen(
         [
             "adaptive-llm-proxy-opencode",
@@ -152,6 +194,7 @@ def proxy_server() -> Generator[dict, None, None]:
     )
 
     # Wait for server to be ready
+    print("[Proxy] Waiting for server to be ready...")
     server_ready = wait_for_server(port, timeout=30.0)
     if not server_ready:
         proc.terminate()
@@ -166,33 +209,32 @@ def proxy_server() -> Generator[dict, None, None]:
             f"stderr: {stderr.decode()}"
         )
 
+    print(f"[Proxy] Server ready at http://127.0.0.1:{port}")
+
     yield {
         "process": proc,
         "port": port,
         "rl_dir": rl_dir,
         "base_url": f"http://127.0.0.1:{port}",
         "model": model,
+        "test_name": test_name,
     }
 
     # Cleanup: terminate the server
+    print(f"\n[Proxy] Shutting down server for {test_name}...")
     proc.terminate()
     try:
         proc.wait(timeout=5.0)
     except subprocess.TimeoutExpired:
         proc.kill()
         proc.wait()
-
-    # Cleanup: optionally delete generated trace files
-    # By default, traces are KEPT for inspection
-    # Set CLEANUP_TRACES=1 to delete them after tests
-    if os.environ.get("CLEANUP_TRACES") == "1" and rl_dir.exists():
-        shutil.rmtree(rl_dir)
+    print("[Proxy] Server stopped")
 
 
 def run_opencode_cli(
     prompt: str,
     port: int = DEFAULT_PROXY_PORT,
-    timeout: float = 60.0,
+    timeout: float = 120.0,
     session_id: str | None = None,
     continue_last: bool = False,
     output_format: str = "json",
@@ -228,13 +270,25 @@ def run_opencode_cli(
     if config_file:
         env["OPENCODE_CONFIG"] = str(config_file)
     
-    return subprocess.run(
+    # Print progress for visibility during test runs
+    prompt_preview = prompt[:50] + "..." if len(prompt) > 50 else prompt
+    print(f"\n  [OpenCode] Running: {prompt_preview}")
+    print(f"  [OpenCode] Command: {' '.join(cmd[:4])}...")
+    
+    start_time = time.time()
+    result = subprocess.run(
         cmd,
         capture_output=True,
         text=True,
         timeout=timeout,
         env=env,
     )
+    elapsed = time.time() - start_time
+    
+    status = "OK" if result.returncode == 0 else f"FAILED (code={result.returncode})"
+    print(f"  [OpenCode] {status} in {elapsed:.1f}s")
+    
+    return result
 
 
 def extract_session_id(result: subprocess.CompletedProcess) -> str | None:
@@ -380,8 +434,8 @@ def get_all_traces(rl_dir: Path) -> list[dict]:
     return traces
 
 
-@pytest.fixture(scope="module")
-def test_workspace(tmp_path_factory) -> Path:
+@pytest.fixture(scope="function")
+def test_workspace(tmp_path) -> Path:
     """
     Create a temporary workspace directory for tool calling tests.
 
@@ -391,7 +445,8 @@ def test_workspace(tmp_path_factory) -> Path:
     Returns:
         Path to the temporary workspace directory
     """
-    workspace = tmp_path_factory.mktemp("test_workspace")
+    workspace = tmp_path / "test_workspace"
+    workspace.mkdir()
 
     # Create a sample text file
     sample_txt = workspace / "sample.txt"
@@ -426,8 +481,8 @@ def test_workspace(tmp_path_factory) -> Path:
 OPENCODE_CONFIG_TEMPLATE = REPO_ROOT / "project" / "data_collection" / "opencode_integration_tests.json"
 
 
-@pytest.fixture(scope="module")
-def mcp_config_file(tmp_path_factory, proxy_server) -> Path:
+@pytest.fixture(scope="function")
+def mcp_config_file(tmp_path, proxy_server) -> Path:
     """
     Create an OpenCode configuration file with:
     1. The proxy server as the provider (port 4000)
@@ -464,7 +519,8 @@ def mcp_config_file(tmp_path_factory, proxy_server) -> Path:
                 provider_config["options"]["apiKey"] = nvidia_config["api_key"]
 
     # Write to a temp file (we can't modify the template in-place)
-    config_dir = tmp_path_factory.mktemp("opencode_config")
+    config_dir = tmp_path / "opencode_config"
+    config_dir.mkdir()
     config_file = config_dir / "opencode.json"
     config_file.write_text(json.dumps(config, indent=2))
 
