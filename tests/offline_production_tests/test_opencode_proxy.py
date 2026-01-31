@@ -580,9 +580,7 @@ class TestTraceValidation:
         for i in range(3):
             result = run_opencode_cli(f"Test message {i+1}", proxy_server["port"])
             assert result.returncode == 0
-            time.sleep(0.5)
 
-        time.sleep(2)
         traces = get_all_traces(proxy_server["rl_dir"])
         new_traces = traces[initial_count:]
 
@@ -595,7 +593,6 @@ class TestTraceValidation:
         result = run_opencode_cli("Test message for structure validation", proxy_server["port"])
         assert result.returncode == 0
 
-        time.sleep(1)
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
 
@@ -615,7 +612,6 @@ class TestTraceValidation:
         result = run_opencode_cli("Hello, test tools array.", proxy_server["port"])
         assert result.returncode == 0
 
-        time.sleep(1)
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
 
@@ -631,7 +627,6 @@ class TestTraceValidation:
         )
         assert result.returncode == 0
 
-        time.sleep(2)
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
 
@@ -648,7 +643,6 @@ class TestTraceValidation:
         result = run_opencode_cli("Simple test for is_valid flag", proxy_server["port"])
         assert result.returncode == 0
 
-        time.sleep(1)
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
 
@@ -660,7 +654,6 @@ class TestTraceValidation:
         result = run_opencode_cli("Test for tool_choice field", proxy_server["port"])
         assert result.returncode == 0
 
-        time.sleep(1)
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
 
@@ -674,7 +667,6 @@ class TestTraceValidation:
         )
         assert result.returncode == 0
 
-        time.sleep(1)
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
 
@@ -693,9 +685,7 @@ class TestTraceValidation:
         for i in range(5):
             result = run_opencode_cli(f"Validation test {i+1}", proxy_server["port"])
             assert result.returncode == 0
-            time.sleep(0.3)
 
-        time.sleep(2)
         traces = get_all_traces(proxy_server["rl_dir"])
         new_traces = traces[initial_count:]
 
@@ -718,7 +708,6 @@ class TestEdgeCases:
         # We're testing that it doesn't crash the proxy
         # Note: OpenCode may reject empty prompts at CLI level
         if result.returncode == 0:
-            time.sleep(1)
             trace = get_latest_trace(proxy_server["rl_dir"])
             # If it succeeded, verify trace structure is still valid
             if trace:
@@ -730,7 +719,6 @@ class TestEdgeCases:
 
         # Similar to empty prompt - should not crash
         if result.returncode == 0:
-            time.sleep(1)
             trace = get_latest_trace(proxy_server["rl_dir"])
             if trace:
                 assert "messages" in trace, "Trace should have messages field"
@@ -744,7 +732,6 @@ class TestEdgeCases:
         result = run_opencode_cli(prompt, proxy_server["port"])
         assert result.returncode == 0, f"Long prompt failed: {result.stderr}"
 
-        time.sleep(2)
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found for long prompt"
 
@@ -764,7 +751,6 @@ class TestEdgeCases:
         result = run_opencode_cli(special_prompt, proxy_server["port"])
         assert result.returncode == 0, f"Special chars prompt failed: {result.stderr}"
 
-        time.sleep(1)
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
 
@@ -784,7 +770,6 @@ class TestEdgeCases:
         result = run_opencode_cli(unicode_prompt, proxy_server["port"])
         assert result.returncode == 0, f"Unicode prompt failed: {result.stderr}"
 
-        time.sleep(1)
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
 
@@ -805,7 +790,6 @@ class TestEdgeCases:
         result = run_opencode_cli(emoji_prompt, proxy_server["port"])
         assert result.returncode == 0, f"Emoji prompt failed: {result.stderr}"
 
-        time.sleep(1)
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
 
@@ -829,7 +813,6 @@ What lines did I write?"""
         result = run_opencode_cli(multiline_prompt, proxy_server["port"])
         assert result.returncode == 0, f"Multiline prompt failed: {result.stderr}"
 
-        time.sleep(1)
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
 
@@ -844,7 +827,6 @@ What lines did I write?"""
         result = run_opencode_cli(json_prompt, proxy_server["port"])
         assert result.returncode == 0, f"JSON prompt failed: {result.stderr}"
 
-        time.sleep(1)
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
 
@@ -868,7 +850,6 @@ def factorial(n):
         result = run_opencode_cli(code_prompt, proxy_server["port"])
         assert result.returncode == 0, f"Code prompt failed: {result.stderr}"
 
-        time.sleep(1)
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
 
@@ -895,7 +876,6 @@ class TestToolContentValidation:
         )
         assert result.returncode == 0, f"Request failed: {result.stderr}"
 
-        time.sleep(2)
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
 
@@ -935,7 +915,6 @@ class TestToolContentValidation:
         )
         assert result.returncode == 0, f"Request failed: {result.stderr}"
 
-        time.sleep(2)
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
 
@@ -975,7 +954,6 @@ class TestToolContentValidation:
         )
         assert result.returncode == 0, f"Request failed: {result.stderr}"
 
-        time.sleep(2)
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
 
@@ -1000,7 +978,6 @@ class TestToolContentValidation:
         )
         assert result.returncode == 0, f"Request failed: {result.stderr}"
 
-        time.sleep(2)
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
 
@@ -1040,7 +1017,6 @@ class TestToolContentValidation:
         )
         assert result.returncode == 0, f"Request failed: {result.stderr}"
 
-        time.sleep(3)
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
 
@@ -1069,7 +1045,6 @@ class TestToolContentValidation:
         )
         assert result.returncode == 0, f"Request failed: {result.stderr}"
 
-        time.sleep(1)
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
 
@@ -1101,7 +1076,6 @@ class TestToolContentValidation:
         )
         assert result.returncode == 0, f"Request failed: {result.stderr}"
 
-        time.sleep(1)
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
 
@@ -1129,7 +1103,6 @@ class TestToolContentValidation:
         )
         assert result.returncode == 0, f"Request failed: {result.stderr}"
 
-        time.sleep(2)
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
 
@@ -1168,7 +1141,6 @@ class TestToolContentValidation:
         # The request itself should still succeed (error handled by model)
         assert result.returncode == 0, f"Request failed: {result.stderr}"
 
-        time.sleep(2)
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
 
