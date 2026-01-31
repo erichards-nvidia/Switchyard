@@ -188,6 +188,7 @@ def proxy_server(request, module_test_root: Path) -> Generator[dict, None, None]
             "--base-url", base_url,
             "--model", model,
             "--rl-log-dir", str(rl_dir),
+            # sync_mode is default (True) - traces are written immediately
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

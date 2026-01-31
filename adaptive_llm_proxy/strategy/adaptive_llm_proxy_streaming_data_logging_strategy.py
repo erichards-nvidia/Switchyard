@@ -359,6 +359,8 @@ class AdaptiveLLMProxyStreamingDataLoggingStrategy(AdaptiveLLMProxyStrategy):
         Heuristic: If response has no tool_calls, the session is complete.
         Flush all buffered entries for this session to a dedicated file.
 
+        In sync_mode, each entry is flushed immediately regardless of tool_calls.
+
         Args:
             entry: The entry to write.
             has_tool_calls: Whether the response contained tool calls.
@@ -373,12 +375,21 @@ class AdaptiveLLMProxyStreamingDataLoggingStrategy(AdaptiveLLMProxyStrategy):
             self._session_buffer.append(entry)
             self._entries_logged += 1
 
-            if not has_tool_calls:
-                # No tool calls = session end, flush the session
-                logger.info(
-                    f"Session {self._session_id} ended (no tool_calls). "
-                    f"Flushing {len(self._session_buffer)} entries."
-                )
+            # In sync_mode, flush every entry immediately for testing reliability
+            # Otherwise, wait until session ends (no tool_calls) for better performance
+            should_flush = self.config.sync_mode or not has_tool_calls
+
+            if should_flush:
+                if self.config.sync_mode:
+                    logger.debug(
+                        f"Sync mode: flushing entry immediately "
+                        f"(session {self._session_id}, {len(self._session_buffer)} entries)"
+                    )
+                else:
+                    logger.info(
+                        f"Session {self._session_id} ended (no tool_calls). "
+                        f"Flushing {len(self._session_buffer)} entries."
+                    )
                 self._flush_session()
 
     def _flush_session(self) -> None:

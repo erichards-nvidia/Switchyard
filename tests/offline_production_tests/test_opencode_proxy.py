@@ -20,9 +20,11 @@ Test Categories:
     - TestTraceValidation: Comprehensive trace field validation
     - TestEdgeCases: Edge cases (empty/long prompts, Unicode, special chars)
     - TestToolContentValidation: Deep validation of tool call arguments/results
+
+Note: Sync mode is enabled by default, so traces are written immediately
+after each request. No time.sleep() calls are needed.
 """
 
-import time
 from pathlib import Path
 
 import pytest
@@ -64,10 +66,7 @@ class TestOpenCodeProxy:
         result = run_opencode_cli("What is 2+2?", proxy_server["port"])
         assert result.returncode == 0, f"Command failed: {result.stderr}"
 
-        # Wait a moment for the trace to be written
-        time.sleep(1)
-
-        # Check that a new trace was logged
+        # Check that a new trace was logged (sync mode - immediate write)
         traces = get_all_traces(proxy_server["rl_dir"])
         assert len(traces) > initial_count, "No new trace was logged"
 
@@ -77,9 +76,6 @@ class TestOpenCodeProxy:
 
         result = run_opencode_cli(test_prompt, proxy_server["port"])
         assert result.returncode == 0, f"Command failed: {result.stderr}"
-
-        # Wait for trace to be written
-        time.sleep(1)
 
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
@@ -103,9 +99,6 @@ class TestOpenCodeProxy:
         """Test that the logged trace contains the assistant's response."""
         result = run_opencode_cli("Say 'hello world'", proxy_server["port"])
         assert result.returncode == 0, f"Command failed: {result.stderr}"
-
-        # Wait for trace to be written
-        time.sleep(1)
 
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
@@ -133,9 +126,6 @@ class TestOpenCodeProxy:
         result = run_opencode_cli("Hello", proxy_server["port"])
         assert result.returncode == 0, f"Command failed: {result.stderr}"
 
-        # Wait for trace to be written
-        time.sleep(1)
-
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
 
@@ -161,12 +151,8 @@ class TestOpenCodeProxy:
         for prompt in prompts:
             result = run_opencode_cli(prompt, proxy_server["port"])
             assert result.returncode == 0, f"Command '{prompt}' failed: {result.stderr}"
-            time.sleep(0.5)  # Small delay between requests
 
-        # Wait for all traces to be written
-        time.sleep(2)
-
-        # Check trace count
+        # Check trace count (sync mode - traces written immediately)
         traces = get_all_traces(proxy_server["rl_dir"])
         new_traces = len(traces) - initial_count
 
