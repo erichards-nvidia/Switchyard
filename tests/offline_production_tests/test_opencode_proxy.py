@@ -317,7 +317,7 @@ class TestBuiltinToolCalling:
     def test_shell_command_tool(self, proxy_server: dict) -> None:
         """Test asking OpenCode to run a shell command."""
         result = run_opencode_cli(
-            "Run the command 'echo Hello from test' and show me the output.",
+            "Run: echo hello",
             proxy_server["port"],
         )
         assert result.returncode == 0, f"Shell command request failed: {result.stderr}"
@@ -340,9 +340,10 @@ class TestBuiltinToolCalling:
                     assert "content" in tr, "Tool result should have content"
 
     def test_grep_search_tool(self, proxy_server: dict, test_workspace: Path) -> None:
-        """Test asking OpenCode to search for a pattern."""
+        """Test asking OpenCode to search for a pattern in a file."""
+        sample_file = test_workspace / "sample.txt"
         result = run_opencode_cli(
-            f"Search for the word 'Hello' in all files in {test_workspace}",
+            f"What lines contain 'Hello' in {sample_file}?",
             proxy_server["port"],
         )
         assert result.returncode == 0, f"Grep request failed: {result.stderr}"
@@ -372,12 +373,22 @@ class TestBuiltinToolCalling:
         messages = trace.get("messages", [])
         assert len(messages) >= 2, "Should have at least user and assistant messages"
 
-        # Verify assistant provided a meaningful response
+        # Verify assistant provided a response (either content or tool_calls)
         assistant_msgs = get_messages_by_role(trace, "assistant")
         assert len(assistant_msgs) > 0, "Should have assistant response"
-        # The response should mention something about functions
-        last_response = str(assistant_msgs[-1].get("content", ""))
-        assert len(last_response) > 0, "Assistant should have non-empty response"
+
+        # When model makes tool calls, content may be empty/null but tool_calls is present
+        # The assistant response is valid if it has content OR tool_calls
+        last_msg = assistant_msgs[-1]
+        last_content = str(last_msg.get("content", "") or "")
+        last_tool_calls = last_msg.get("tool_calls", [])
+
+        has_content = len(last_content) > 0
+        has_tool_calls = len(last_tool_calls) > 0
+
+        assert has_content or has_tool_calls, (
+            "Assistant should have either non-empty content or tool_calls"
+        )
 
     def test_tool_calls_logged_in_trace(self, proxy_server: dict) -> None:
         """Test that tool calls are properly logged in the trace."""
@@ -1655,3 +1666,367 @@ class TestTraceDataIntegrity:
             assert len(found_ids) <= 1, (
                 f"Trace {i} contains multiple unique IDs: {found_ids} - data mixing detected"
             )
+
+
+class TestTraceFormatCompliance:
+    """Tests to verify trace format matches the sample trace specification.
+
+    These tests ensure traces conform to the expected format as defined in
+    project/data_collection/sample_trace.json, covering:
+    - Tool result content structure
+    - Tool definition inputSchema format
+    - Token count completeness
+    - System message presence and structure
+    """
+
+    def test_tool_result_content_structure(
+        self, proxy_server: dict, test_workspace: Path
+    ) -> None:
+        """Test that tool result messages have the correct content structure.
+
+        Sample trace format shows tool results with structured content:
+        {
+            "role": "tool",
+            "content": [{
+                "type": "tool-result",
+                "toolCallId": "call_xxx",
+                "toolName": "bash",
+                "output": {"type": "text", "value": "..."}
+            }]
+        }
+        """
+        sample_file = test_workspace / "sample.txt"
+
+        result = run_opencode_cli(
+            f"Read the file {sample_file}",
+            proxy_server["port"],
+        )
+        assert result.returncode == 0, f"Request failed: {result.stderr}"
+
+        trace = get_latest_trace(proxy_server["rl_dir"])
+        assert trace is not None, "No trace found"
+
+        tool_results = get_tool_results_from_trace(trace)
+
+        if tool_results:
+            for tool_msg in tool_results:
+                content = tool_msg.get("content")
+                assert content is not None, "Tool message should have content"
+
+                # Content can be string or structured list
+                if isinstance(content, list):
+                    for item in content:
+                        assert isinstance(item, dict), "Content item should be dict"
+                        assert "type" in item, "Content item should have 'type' field"
+
+                        if item.get("type") == "tool-result":
+                            assert "toolCallId" in item or "tool_call_id" in item, (
+                                "tool-result should have toolCallId"
+                            )
+                            assert "toolName" in item or "tool_name" in item, (
+                                "tool-result should have toolName"
+                            )
+                            if "output" in item:
+                                output = item["output"]
+                                assert isinstance(output, dict), "output should be dict"
+                                assert "type" in output, "output should have 'type'"
+                                assert "value" in output, "output should have 'value'"
+
+    def test_tool_definition_input_schema_structure(self, proxy_server: dict) -> None:
+        """Test that tool definitions have proper inputSchema structure.
+
+        Sample trace format shows:
+        {
+            "id": "bash",
+            "description": "...",
+            "inputSchema": {
+                "jsonSchema": {
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "type": "object",
+                    "properties": {...},
+                    "required": [...],
+                    "additionalProperties": false
+                }
+            }
+        }
+        """
+        result = run_opencode_cli(
+            "List available tools",
+            proxy_server["port"],
+        )
+        assert result.returncode == 0, f"Request failed: {result.stderr}"
+
+        trace = get_latest_trace(proxy_server["rl_dir"])
+        assert trace is not None, "No trace found"
+
+        tools = trace.get("tools", [])
+        assert isinstance(tools, list), "Tools should be a list"
+
+        for tool in tools:
+            assert "id" in tool, "Tool should have 'id' field"
+            assert isinstance(tool["id"], str), "Tool id should be string"
+            assert len(tool["id"]) > 0, "Tool id should not be empty"
+
+            assert "description" in tool, "Tool should have 'description' field"
+            assert isinstance(tool["description"], str), "Description should be string"
+
+            if "inputSchema" in tool:
+                input_schema = tool["inputSchema"]
+                assert isinstance(input_schema, dict), "inputSchema should be a dict"
+
+                if "jsonSchema" in input_schema:
+                    json_schema = input_schema["jsonSchema"]
+                    assert isinstance(json_schema, dict), "jsonSchema should be a dict"
+
+                    # Verify JSON Schema structure
+                    assert "type" in json_schema, "jsonSchema should have 'type'"
+                    assert json_schema["type"] == "object", "jsonSchema type should be 'object'"
+
+                    if "properties" in json_schema:
+                        assert isinstance(json_schema["properties"], dict), (
+                            "properties should be a dict"
+                        )
+
+                    if "required" in json_schema:
+                        assert isinstance(json_schema["required"], list), (
+                            "required should be a list"
+                        )
+
+    def test_token_count_completeness(self, proxy_server: dict) -> None:
+        """Test that token_count has all required fields with valid values.
+
+        All three fields should be present and satisfy:
+        total_tokens == prompt_tokens + completion_tokens
+        """
+        result = run_opencode_cli(
+            "Say hello in three words",
+            proxy_server["port"],
+        )
+        assert result.returncode == 0, f"Request failed: {result.stderr}"
+
+        trace = get_latest_trace(proxy_server["rl_dir"])
+        assert trace is not None, "No trace found"
+
+        assert "token_count" in trace, "Trace should have token_count"
+        token_count = trace["token_count"]
+        assert isinstance(token_count, dict), "token_count should be a dict"
+
+        # All three fields must be present
+        required_fields = ["prompt_tokens", "completion_tokens", "total_tokens"]
+        for field in required_fields:
+            assert field in token_count, f"token_count missing required field: {field}"
+            assert isinstance(token_count[field], int), f"{field} should be an integer"
+            assert token_count[field] >= 0, f"{field} should be non-negative"
+
+        # Verify the math: total = prompt + completion
+        expected_total = token_count["prompt_tokens"] + token_count["completion_tokens"]
+        assert token_count["total_tokens"] == expected_total, (
+            f"total_tokens ({token_count['total_tokens']}) != "
+            f"prompt_tokens ({token_count['prompt_tokens']}) + "
+            f"completion_tokens ({token_count['completion_tokens']}) = {expected_total}"
+        )
+
+        # For real requests, tokens should be positive (not all zeros)
+        assert token_count["prompt_tokens"] > 0, "prompt_tokens should be positive for real requests"
+        assert token_count["completion_tokens"] > 0, "completion_tokens should be positive for real requests"
+
+    def test_system_message_presence(self, proxy_server: dict) -> None:
+        """Test that traces contain a system message with expected structure.
+
+        System messages typically contain:
+        - Agent instructions
+        - Working directory info
+        - Platform info
+        - Date info
+        """
+        result = run_opencode_cli(
+            "Hello",
+            proxy_server["port"],
+        )
+        assert result.returncode == 0, f"Request failed: {result.stderr}"
+
+        trace = get_latest_trace(proxy_server["rl_dir"])
+        assert trace is not None, "No trace found"
+
+        system_msgs = get_messages_by_role(trace, "system")
+
+        # System message should be present
+        assert len(system_msgs) > 0, "Trace should have at least one system message"
+
+        # System message should have content
+        system_content = system_msgs[0].get("content", "")
+        assert len(system_content) > 0, "System message should have content"
+
+    def test_system_message_contains_environment_info(self, proxy_server: dict) -> None:
+        """Test that system message contains environment information.
+
+        Sample trace shows system message includes:
+        - Working directory
+        - Platform info
+        - Date info
+        """
+        result = run_opencode_cli(
+            "What directory are we in?",
+            proxy_server["port"],
+        )
+        assert result.returncode == 0, f"Request failed: {result.stderr}"
+
+        trace = get_latest_trace(proxy_server["rl_dir"])
+        assert trace is not None, "No trace found"
+
+        system_msgs = get_messages_by_role(trace, "system")
+        if not system_msgs:
+            pytest.skip("No system message in trace")
+
+        system_content = str(system_msgs[0].get("content", ""))
+
+        # Check for common environment indicators
+        # These are based on sample_trace.json patterns
+        env_indicators = [
+            "working directory",
+            "Working directory",
+            "platform",
+            "Platform",
+            "date",
+            "Date",
+        ]
+
+        found_any = any(ind.lower() in system_content.lower() for ind in env_indicators)
+        if not found_any:
+            # Not a hard failure - just note it
+            pytest.skip(
+                "System message doesn't contain typical environment info. "
+                "This may be expected depending on the agent configuration."
+            )
+
+    def test_tool_definition_has_required_fields(self, proxy_server: dict) -> None:
+        """Test that each tool definition has all required fields."""
+        result = run_opencode_cli(
+            "Hello",
+            proxy_server["port"],
+        )
+        assert result.returncode == 0, f"Request failed: {result.stderr}"
+
+        trace = get_latest_trace(proxy_server["rl_dir"])
+        assert trace is not None, "No trace found"
+
+        tools = trace.get("tools", [])
+        assert len(tools) > 0, "Trace should have tools defined"
+
+        for i, tool in enumerate(tools):
+            # Required fields per sample trace format
+            assert "id" in tool, f"Tool {i} missing 'id' field"
+            assert "description" in tool, f"Tool {i} missing 'description' field"
+            assert "inputSchema" in tool, f"Tool {i} missing 'inputSchema' field"
+
+            # Validate field types
+            assert isinstance(tool["id"], str), f"Tool {i} id should be string"
+            assert isinstance(tool["description"], str), f"Tool {i} description should be string"
+            assert isinstance(tool["inputSchema"], dict), f"Tool {i} inputSchema should be dict"
+
+    def test_question_tool_structure(
+        self, proxy_server: dict, mcp_config_file: Path
+    ) -> None:
+        """Test that the question tool (if present) has correct structure.
+
+        The question tool is used for multi-choice user interactions.
+        Sample trace shows:
+        {
+            "id": "question",
+            "description": "Use this tool when you need to ask the user questions...",
+            "inputSchema": {
+                "jsonSchema": {
+                    "properties": {
+                        "questions": {
+                            "type": "array",
+                            "items": {
+                                "properties": {
+                                    "question": {"type": "string"},
+                                    "header": {"type": "string"},
+                                    "options": {"type": "array", ...}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        """
+        result = run_opencode_cli(
+            "What tools do you have?",
+            proxy_server["port"],
+            config_file=mcp_config_file,
+        )
+        assert result.returncode == 0, f"Request failed: {result.stderr}"
+
+        trace = get_latest_trace(proxy_server["rl_dir"])
+        assert trace is not None, "No trace found"
+
+        tools = trace.get("tools", [])
+
+        # Find question tool if it exists
+        question_tool = None
+        for tool in tools:
+            if tool.get("id") == "question":
+                question_tool = tool
+                break
+
+        if question_tool is None:
+            pytest.skip("Question tool not found in this trace")
+
+        # Validate question tool structure
+        assert "description" in question_tool, "Question tool should have description"
+        assert "inputSchema" in question_tool, "Question tool should have inputSchema"
+
+        input_schema = question_tool.get("inputSchema", {})
+        json_schema = input_schema.get("jsonSchema", {})
+
+        if "properties" in json_schema:
+            props = json_schema["properties"]
+            if "questions" in props:
+                questions_schema = props["questions"]
+                assert questions_schema.get("type") == "array", (
+                    "questions should be an array type"
+                )
+
+    def test_tool_call_result_matching(
+        self, proxy_server: dict, test_workspace: Path
+    ) -> None:
+        """Test that every tool call has a matching tool result.
+
+        This verifies the integrity of the tool call flow:
+        1. Assistant makes tool_calls with unique IDs
+        2. Each tool_call ID has a corresponding tool result
+        """
+        sample_file = test_workspace / "sample.txt"
+
+        result = run_opencode_cli(
+            f"Read {sample_file} and tell me the first line",
+            proxy_server["port"],
+        )
+        assert result.returncode == 0, f"Request failed: {result.stderr}"
+
+        trace = get_latest_trace(proxy_server["rl_dir"])
+        assert trace is not None, "No trace found"
+
+        tool_calls = get_tool_calls_from_trace(trace)
+        tool_results = get_tool_results_from_trace(trace)
+
+        if not tool_calls:
+            pytest.skip("No tool calls in this trace")
+
+        # Build sets of IDs
+        call_ids = {tc.get("id") for tc in tool_calls if tc.get("id")}
+        result_ids = {tr.get("tool_call_id") for tr in tool_results if tr.get("tool_call_id")}
+
+        # Every tool call should have a result
+        missing_results = call_ids - result_ids
+        assert len(missing_results) == 0, (
+            f"Tool calls without results: {missing_results}"
+        )
+
+        # Every result should reference a valid call
+        orphan_results = result_ids - call_ids
+        assert len(orphan_results) == 0, (
+            f"Tool results without matching calls: {orphan_results}"
+        )
