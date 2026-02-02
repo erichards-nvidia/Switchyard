@@ -181,7 +181,7 @@ def proxy_server(request, module_test_root: Path) -> Generator[dict, None, None]
 
     proc = subprocess.Popen(
         [
-            "adaptive-llm-proxy-opencode",
+            "nemo-switchyard-opencode",
             "--host", "127.0.0.1",
             "--port", str(port),
             "--api-key", api_key,

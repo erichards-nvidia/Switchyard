@@ -206,7 +206,7 @@ Set up credentials using one of the methods in [Setup Credentials](#setup-creden
 ### Server Failed to Start
 
 Check that:
-- The `adaptive-llm-proxy-opencode` command is available (run `pip install -e .`)
+- The `nemo-switchyard-opencode` command is available (run `pip install -e .`)
 - No other process is using the test port (tests use random free ports)
 - Your NVIDIA API key is valid
 

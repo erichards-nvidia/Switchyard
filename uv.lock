@@ -18,85 +18,6 @@ resolution-markers = [
 ]
 
 [[package]]
-name = "adaptive-inference-proxy"
-version = "0.1.0"
-source = { editable = "." }
-dependencies = [
-    { name = "fastapi" },
-    { name = "httpx" },
-    { name = "litellm" },
-    { name = "openai" },
-    { name = "sse-starlette" },
-    { name = "tenacity" },
-    { name = "uvicorn", extra = ["standard"] },
-]
-
-[package.optional-dependencies]
-all = [
-    { name = "bfcl-eval" },
-    { name = "datasets" },
-    { name = "httpx" },
-    { name = "inspect-ai" },
-    { name = "mypy" },
-    { name = "pytest" },
-    { name = "pytest-asyncio" },
-    { name = "pytest-cov" },
-    { name = "pytest-mock" },
-    { name = "pytest-timeout" },
-    { name = "respx" },
-    { name = "routellm", extra = ["serve"] },
-    { name = "ruff" },
-    { name = "swebench" },
-]
-benchmark = [
-    { name = "bfcl-eval" },
-    { name = "datasets" },
-    { name = "inspect-ai" },
-    { name = "swebench" },
-]
-dev = [
-    { name = "httpx" },
-    { name = "mypy" },
-    { name = "pytest" },
-    { name = "pytest-asyncio" },
-    { name = "pytest-cov" },
-    { name = "pytest-mock" },
-    { name = "pytest-timeout" },
-    { name = "respx" },
-    { name = "ruff" },
-]
-routellm = [
-    { name = "routellm", extra = ["serve"] },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "adaptive-inference-proxy", extras = ["routellm", "dev", "benchmark"], marker = "extra == 'all'" },
-    { name = "bfcl-eval", marker = "extra == 'benchmark'", specifier = ">=2025.1.0" },
-    { name = "datasets", marker = "extra == 'benchmark'", specifier = ">=2.14.0" },
-    { name = "fastapi", specifier = ">=0.109.0" },
-    { name = "httpx", specifier = ">=0.28.0" },
-    { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.28.0" },
-    { name = "inspect-ai", marker = "extra == 'benchmark'", specifier = ">=0.3.0" },
-    { name = "litellm", specifier = ">=1.0.0" },
-    { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.0.0" },
-    { name = "openai", specifier = ">=1.0.0" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=7.4.0" },
-    { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.21.0" },
-    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=4.1.0" },
-    { name = "pytest-mock", marker = "extra == 'dev'", specifier = ">=3.12.0" },
-    { name = "pytest-timeout", marker = "extra == 'dev'", specifier = ">=2.2.0" },
-    { name = "respx", marker = "extra == 'dev'", specifier = ">=0.20.0" },
-    { name = "routellm", extras = ["serve"], marker = "extra == 'routellm'", specifier = ">=0.1.0" },
-    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.1.0" },
-    { name = "sse-starlette", specifier = ">=2.0.0" },
-    { name = "swebench", marker = "extra == 'benchmark'", specifier = ">=2.0.0" },
-    { name = "tenacity", specifier = ">=8.0.0" },
-    { name = "uvicorn", extras = ["standard"], specifier = ">=0.27.0" },
-]
-provides-extras = ["routellm", "dev", "benchmark", "all"]
-
-[[package]]
 name = "aioboto3"
 version = "15.5.0"
 source = { registry = "https://pypi.org/simple" }
@@ -2881,6 +2802,85 @@ sdist = { url = "https://files.pythonhosted.org/packages/a2/6e/371856a3fb9d31ca8
 wheels = [
     { url = "https://files.pythonhosted.org/packages/79/7b/2c79738432f5c924bef5071f933bcc9efd0473bac3b4aa584a6f7c1c8df8/mypy_extensions-1.1.0-py3-none-any.whl", hash = "sha256:1be4cccdb0f2482337c4743e60421de3a356cd97508abadd57d47403e94f5505", size = 4963, upload-time = "2025-04-22T14:54:22.983Z" },
 ]
+
+[[package]]
+name = "nemo-switchyard"
+version = "0.1.0"
+source = { editable = "." }
+dependencies = [
+    { name = "fastapi" },
+    { name = "httpx" },
+    { name = "litellm" },
+    { name = "openai" },
+    { name = "sse-starlette" },
+    { name = "tenacity" },
+    { name = "uvicorn", extra = ["standard"] },
+]
+
+[package.optional-dependencies]
+all = [
+    { name = "bfcl-eval" },
+    { name = "datasets" },
+    { name = "httpx" },
+    { name = "inspect-ai" },
+    { name = "mypy" },
+    { name = "pytest" },
+    { name = "pytest-asyncio" },
+    { name = "pytest-cov" },
+    { name = "pytest-mock" },
+    { name = "pytest-timeout" },
+    { name = "respx" },
+    { name = "routellm", extra = ["serve"] },
+    { name = "ruff" },
+    { name = "swebench" },
+]
+benchmark = [
+    { name = "bfcl-eval" },
+    { name = "datasets" },
+    { name = "inspect-ai" },
+    { name = "swebench" },
+]
+dev = [
+    { name = "httpx" },
+    { name = "mypy" },
+    { name = "pytest" },
+    { name = "pytest-asyncio" },
+    { name = "pytest-cov" },
+    { name = "pytest-mock" },
+    { name = "pytest-timeout" },
+    { name = "respx" },
+    { name = "ruff" },
+]
+routellm = [
+    { name = "routellm", extra = ["serve"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "bfcl-eval", marker = "extra == 'benchmark'", specifier = ">=2025.1.0" },
+    { name = "datasets", marker = "extra == 'benchmark'", specifier = ">=2.14.0" },
+    { name = "fastapi", specifier = ">=0.109.0" },
+    { name = "httpx", specifier = ">=0.28.0" },
+    { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.28.0" },
+    { name = "inspect-ai", marker = "extra == 'benchmark'", specifier = ">=0.3.0" },
+    { name = "litellm", specifier = ">=1.0.0" },
+    { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.0.0" },
+    { name = "nemo-switchyard", extras = ["routellm", "dev", "benchmark"], marker = "extra == 'all'" },
+    { name = "openai", specifier = ">=1.0.0" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=7.4.0" },
+    { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.21.0" },
+    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=4.1.0" },
+    { name = "pytest-mock", marker = "extra == 'dev'", specifier = ">=3.12.0" },
+    { name = "pytest-timeout", marker = "extra == 'dev'", specifier = ">=2.2.0" },
+    { name = "respx", marker = "extra == 'dev'", specifier = ">=0.20.0" },
+    { name = "routellm", extras = ["serve"], marker = "extra == 'routellm'", specifier = ">=0.1.0" },
+    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.1.0" },
+    { name = "sse-starlette", specifier = ">=2.0.0" },
+    { name = "swebench", marker = "extra == 'benchmark'", specifier = ">=2.0.0" },
+    { name = "tenacity", specifier = ">=8.0.0" },
+    { name = "uvicorn", extras = ["standard"], specifier = ">=0.27.0" },
+]
+provides-extras = ["routellm", "dev", "benchmark", "all"]
 
 [[package]]
 name = "nest-asyncio2"

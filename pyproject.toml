@@ -3,16 +3,16 @@ requires = ["setuptools>=61.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "adaptive-inference-proxy"
+name = "nemo-switchyard"
 version = "0.1.0"
-description = "A chainable LLM proxy service with strategy pattern for intelligent model routing"
+description = "A chainable LLM routing service with strategy pattern for intelligent model switching"
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.10"
 authors = [
     {name = "Your Name", email = "your.email@example.com"}
 ]
-keywords = ["llm", "proxy", "routing", "litellm", "routellm", "openai"]
+keywords = ["llm", "switchyard", "routing", "litellm", "routellm", "openai", "nemo"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
@@ -57,25 +57,25 @@ benchmark = [
     "swebench>=2.0.0",
 ]
 all = [
-    "adaptive-inference-proxy[routellm,dev,benchmark]",
+    "nemo-switchyard[routellm,dev,benchmark]",
 ]
 
 [project.scripts]
-adaptive-llm-proxy-openai = "adaptive_llm_proxy.server.run_openai_server:main"
-adaptive-llm-proxy-anthropic = "adaptive_llm_proxy.server.run_anthropic_server:main"
-adaptive-llm-proxy-opencode = "adaptive_llm_proxy.server.run_opencode_server:main"
-adaptive-llm-proxy-benchmark = "benchmark.run_benchmarks:main"
+nemo-switchyard-openai = "nemo_switchyard.server.run_openai_server:main"
+nemo-switchyard-anthropic = "nemo_switchyard.server.run_anthropic_server:main"
+nemo-switchyard-opencode = "nemo_switchyard.server.run_opencode_server:main"
+nemo-switchyard-benchmark = "benchmark.run_benchmarks:main"
 
 [project.urls]
-Homepage = "https://gitlab-master.nvidia.com/aire/agents/adaptive-inference-proxy"
-Repository = "https://gitlab-master.nvidia.com/aire/agents/adaptive-inference-proxy"
-Issues = "https://gitlab-master.nvidia.com/aire/agents/adaptive-inference-proxy/-/issues"
+Homepage = "https://gitlab-master.nvidia.com/aire/agents/nemo-switchyard"
+Repository = "https://gitlab-master.nvidia.com/aire/agents/nemo-switchyard"
+Issues = "https://gitlab-master.nvidia.com/aire/agents/nemo-switchyard/-/issues"
 
 [tool.setuptools.packages.find]
 where = ["."]
 
 [tool.setuptools.package-data]
-adaptive_llm_proxy = ["py.typed"]
+nemo_switchyard = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
