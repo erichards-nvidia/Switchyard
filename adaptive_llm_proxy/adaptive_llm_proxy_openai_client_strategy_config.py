@@ -15,9 +15,13 @@ class AdaptiveLLMProxyOpenAIClientStrategyConfig:
         base_url: Base URL for API requests.
         model: Model name to use. If set, overrides the model in incoming requests.
         timeout: Request timeout in seconds. None uses the client default.
+        include_stream_usage: If True, adds stream_options.include_usage=True to
+            streaming requests to get token usage in the final chunk. Some backends
+            may not support this option. Default: True.
     """
 
     api_key: str | None = None
     base_url: str | None = None
     model: str | None = None
     timeout: float | None = None
+    include_stream_usage: bool = True

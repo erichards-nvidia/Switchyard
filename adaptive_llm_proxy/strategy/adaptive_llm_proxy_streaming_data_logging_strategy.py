@@ -33,7 +33,7 @@ class StreamingResponseWrapper:
         self,
         stream: AsyncIterator[Any],
         ctx: "ProxyContext",
-        log_callback: Callable[["ProxyContext", str, list[dict[str, Any]]], None],
+        log_callback: Callable[["ProxyContext", str, list[dict[str, Any]], dict[str, int]], None],
         max_content_length: int | None = None,
     ) -> None:
         """
@@ -54,6 +54,11 @@ class StreamingResponseWrapper:
         self._accumulated_content = ""
         self._tool_calls: list[dict[str, Any]] = []
         self._finish_reason: str | None = None
+        self._usage: dict[str, int] = {
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+        }
 
         # Track if we've already logged (to avoid double logging)
         self._logged = False
@@ -61,6 +66,14 @@ class StreamingResponseWrapper:
     def _accumulate_chunk(self, chunk: Any) -> None:
         """Extract and accumulate content from a streaming chunk."""
         try:
+            # Capture usage from the final chunk (when stream_options.include_usage=True)
+            # Usage appears at the top level of the chunk, not in choices
+            usage = getattr(chunk, "usage", None)
+            if usage:
+                self._usage["prompt_tokens"] = getattr(usage, "prompt_tokens", 0) or 0
+                self._usage["completion_tokens"] = getattr(usage, "completion_tokens", 0) or 0
+                self._usage["total_tokens"] = getattr(usage, "total_tokens", 0) or 0
+
             if not hasattr(chunk, "choices") or not chunk.choices:
                 return
 
@@ -125,7 +138,7 @@ class StreamingResponseWrapper:
             content = content[: self._max_content_length] + "...[truncated]"
 
         try:
-            self._log_callback(self._ctx, content, self._tool_calls)
+            self._log_callback(self._ctx, content, self._tool_calls, self._usage)
         except Exception as e:
             logger.error(f"Error in streaming log callback: {e}")
 
@@ -153,6 +166,9 @@ class AdaptiveLLMProxyStreamingDataLoggingStrategy(AdaptiveLLMProxyStrategy):
     1. Pass through chunks unchanged (transparent to the endpoint)
     2. Accumulate content as chunks flow through
     3. Log the complete conversation when the stream ends
+
+    Session-based logging: Each session (sequence of tool calls ending with
+    a non-tool-call response) is written to a dedicated JSON file.
 
     For non-streaming responses, it passes through unchanged (use
     AdaptiveLLMProxyRLDataLoggingStrategy for non-streaming logging).
@@ -185,14 +201,16 @@ class AdaptiveLLMProxyStreamingDataLoggingStrategy(AdaptiveLLMProxyStrategy):
 
         self.config = config
         self.log_dir = Path(config.log_dir)
-
-        # Buffer for batching writes
-        self._buffer: list[dict[str, Any]] = []
         self._lock = threading.Lock()
+
+        # Session buffer: accumulates all turns until response has no tool_calls
+        self._session_buffer: list[dict[str, Any]] = []
+        self._session_id: str | None = None
 
         # Stats
         self._entries_logged = 0
         self._entries_flushed = 0
+        self._sessions_flushed = 0
 
         # Ensure log directory exists
         self.log_dir.mkdir(parents=True, exist_ok=True)
@@ -200,12 +218,19 @@ class AdaptiveLLMProxyStreamingDataLoggingStrategy(AdaptiveLLMProxyStrategy):
             f"Streaming Data Logging initialized. Output: {self.log_dir}"
         )
 
-    def _get_log_file(self) -> Path:
-        """Get the current log file path."""
-        if self.config.daily_rotation:
-            date_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-            return self.log_dir / f"streaming_data_{date_str}.jsonl"
-        return self.log_dir / "streaming_data.jsonl"
+    def _get_session_log_file(self, session_id: str) -> Path:
+        """
+        Get the log file path for a specific session.
+
+        Naming convention: {timestamp}_ses_{session_id}_trace_{trace_id}_{suffix}.json
+        Example: 2026-01-23T19-51-22-407Z_ses_abc123def456_trace_mkraqggc_07ls1a01.json
+        """
+        # ISO timestamp with dashes instead of colons (file-safe)
+        timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H-%M-%S-%f")[:-3] + "Z"
+        # Generate trace and suffix IDs
+        trace_id = str(uuid_lib.uuid4())[:8]
+        suffix_id = str(uuid_lib.uuid4())[:8]
+        return self.log_dir / f"{timestamp}_ses_{session_id}_trace_{trace_id}_{suffix_id}.json"
 
     def _truncate_content(self, content: str) -> str:
         """Truncate content if it exceeds the configured limit."""
@@ -276,11 +301,18 @@ class AdaptiveLLMProxyStreamingDataLoggingStrategy(AdaptiveLLMProxyStrategy):
         ctx: "ProxyContext",
         accumulated_content: str,
         tool_calls: list[dict[str, Any]],
+        usage: dict[str, int],
     ) -> None:
         """
         Log the streaming response after accumulation.
 
         This is called by StreamingResponseWrapper when the stream ends.
+
+        Args:
+            ctx: The proxy context with request metadata.
+            accumulated_content: The accumulated assistant response content.
+            tool_calls: List of tool calls made by the assistant.
+            usage: Token usage dict with prompt_tokens, completion_tokens, total_tokens.
         """
         # Get original request from context
         request = ctx.metadata.get("original_request") or {}
@@ -304,53 +336,86 @@ class AdaptiveLLMProxyStreamingDataLoggingStrategy(AdaptiveLLMProxyStrategy):
         if isinstance(tool_choice, dict):
             tool_choice = tool_choice.get("type", "auto")
 
-        # Build entry
+        # Build entry with token usage from streaming response
         entry = {
             "uuid": str(uuid_lib.uuid4()),
             "messages": messages,
             "tools": tools,
             "tool_choice": tool_choice if isinstance(tool_choice, str) else "auto",
             "token_count": {
-                "prompt_tokens": 0,
-                "completion_tokens": 0,
-                "total_tokens": 0,
+                "prompt_tokens": usage.get("prompt_tokens", 0),
+                "completion_tokens": usage.get("completion_tokens", 0),
+                "total_tokens": usage.get("total_tokens", 0),
             },
             "is_valid": True,
         }
 
-        self._write_entry(entry)
+        self._write_entry_session_based(entry, has_tool_calls=bool(tool_calls))
 
-    def _write_entry(self, entry: dict[str, Any]) -> None:
-        """Write an entry to the buffer and flush if needed."""
-        should_flush = False
+    def _write_entry_session_based(self, entry: dict[str, Any], has_tool_calls: bool) -> None:
+        """
+        Write an entry using session-based logging.
+
+        Heuristic: If response has no tool_calls, the session is complete.
+        Flush all buffered entries for this session to a dedicated file.
+
+        In sync_mode, each entry is flushed immediately regardless of tool_calls.
+
+        Args:
+            entry: The entry to write.
+            has_tool_calls: Whether the response contained tool calls.
+        """
         with self._lock:
-            self._buffer.append(entry)
+            # Start new session if needed
+            if self._session_id is None:
+                # Generate session ID similar to OpenCode format (longer ID)
+                self._session_id = str(uuid_lib.uuid4()).replace("-", "")[:24]
+                logger.info(f"Starting new session: {self._session_id}")
+
+            self._session_buffer.append(entry)
             self._entries_logged += 1
-            should_flush = len(self._buffer) >= self.config.buffer_size
 
-        if should_flush:
-            self._flush()
+            # In sync_mode, flush every entry immediately for testing reliability
+            # Otherwise, wait until session ends (no tool_calls) for better performance
+            should_flush = self.config.sync_mode or not has_tool_calls
 
-    def _flush(self) -> None:
-        """Flush buffered entries to disk."""
-        with self._lock:
-            if not self._buffer:
-                return
-            entries_to_write = self._buffer.copy()
-            self._buffer.clear()
+            if should_flush:
+                if self.config.sync_mode:
+                    logger.debug(
+                        f"Sync mode: flushing entry immediately "
+                        f"(session {self._session_id}, {len(self._session_buffer)} entries)"
+                    )
+                else:
+                    logger.info(
+                        f"Session {self._session_id} ended (no tool_calls). "
+                        f"Flushing {len(self._session_buffer)} entries."
+                    )
+                self._flush_session()
 
-        log_file = self._get_log_file()
+    def _flush_session(self) -> None:
+        """Flush the current session buffer to a dedicated JSON file."""
+        # Must be called with lock held
+        if not self._session_buffer:
+            return
+
+        session_id = self._session_id or str(uuid_lib.uuid4())[:8]
+        entries_to_write = self._session_buffer.copy()
+        self._session_buffer.clear()
+        self._session_id = None  # Reset for next session
+
+        log_file = self._get_session_log_file(session_id)
         try:
-            with open(log_file, "a", encoding="utf-8") as f:
-                for entry in entries_to_write:
-                    f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-                    self._entries_flushed += 1
-            logger.debug(f"Flushed {len(entries_to_write)} streaming entries to {log_file}")
+            # Write as a JSON array (proper .json format)
+            with open(log_file, "w", encoding="utf-8") as f:
+                json.dump(entries_to_write, f, ensure_ascii=False, indent=2)
+            self._entries_flushed += len(entries_to_write)
+            self._sessions_flushed += 1
+            logger.info(f"Flushed session {session_id} ({len(entries_to_write)} entries) to {log_file}")
         except Exception as e:
-            logger.error(f"Failed to flush streaming data: {e}")
+            logger.error(f"Failed to flush session data: {e}")
             # Put entries back in buffer
-            with self._lock:
-                self._buffer = entries_to_write + self._buffer
+            self._session_buffer = entries_to_write + self._session_buffer
+            self._session_id = session_id
 
     def _is_async_stream(self, data: Any) -> bool:
         """Check if data is an async stream/iterator."""
@@ -390,15 +455,19 @@ class AdaptiveLLMProxyStreamingDataLoggingStrategy(AdaptiveLLMProxyStrategy):
         return data
 
     def flush(self) -> None:
-        """Manually flush any buffered entries."""
-        self._flush()
+        """Manually flush any pending session data."""
+        with self._lock:
+            if self._session_buffer:
+                logger.info(f"Force-flushing incomplete session {self._session_id}")
+                self._flush_session()
 
     def get_stats(self) -> dict[str, Any]:
         """Get logging statistics."""
         return {
             "entries_logged": self._entries_logged,
             "entries_flushed": self._entries_flushed,
-            "buffer_size": len(self._buffer),
+            "sessions_flushed": self._sessions_flushed,
+            "current_session_id": self._session_id,
+            "session_buffer_size": len(self._session_buffer),
             "log_dir": str(self.log_dir),
-            "log_file": str(self._get_log_file()),
         }

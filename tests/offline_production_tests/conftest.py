@@ -2,9 +2,12 @@
 
 import json
 import os
+import shutil
 import socket
 import subprocess
 import time
+import uuid as uuid_lib
+from datetime import datetime
 from pathlib import Path
 from typing import Generator
 
@@ -16,6 +19,9 @@ SECRETS_FILE = REPO_ROOT / "secrets" / "secrets.json"
 
 # Path to tmp directory for test data (persisted for inspection)
 TMP_DIR = REPO_ROOT / "tmp"
+
+# Path to mock MCP server
+MOCK_MCP_SERVER_PATH = Path(__file__).parent / "mock_mcp_server.py"
 
 
 def load_secrets() -> dict:
@@ -87,29 +93,61 @@ DEFAULT_PROXY_PORT = 4000
 
 
 @pytest.fixture(scope="module")
-def proxy_server() -> Generator[dict, None, None]:
+def module_test_root(request) -> Generator[Path, None, None]:
     """
-    Start the proxy server as a subprocess for integration testing.
+    Create a module-level root directory for all test traces.
+
+    Structure: tmp/rl_data_YYYYMMDD_HHMMSS/
+    Each test will create its own subfolder within this root.
+
+    This fixture is module-scoped so all tests in a module share the same root,
+    making it easy to find all traces from a test run.
+    """
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    root_dir = TMP_DIR / f"rl_data_{timestamp}"
+    root_dir.mkdir(parents=True, exist_ok=True)
+
+    module_name = request.module.__name__.split(".")[-1]
+    print(f"\n[TestRoot] Created root directory: {root_dir}")
+    print(f"[TestRoot] Module: {module_name}")
+
+    yield root_dir
+
+    # Cleanup: optionally delete generated trace files
+    # By default, traces are KEPT for inspection
+    # Set CLEANUP_TRACES=1 to delete them after tests
+    if os.environ.get("CLEANUP_TRACES") == "1" and root_dir.exists():
+        shutil.rmtree(root_dir)
+        print(f"[TestRoot] Cleaned up: {root_dir}")
+
+
+@pytest.fixture(scope="function")
+def proxy_server(request, module_test_root: Path) -> Generator[dict, None, None]:
+    """
+    Start a proxy server for each individual test.
 
     This fixture:
-    1. Creates a directory for RL data logs in tmp/rl_data/
-    2. Starts the proxy server on port 4000 (matches OpenCode's config)
+    1. Creates a test-specific subdirectory for RL data logs
+    2. Starts a fresh proxy server on port 4000
     3. Waits for the server to be ready
-    4. Yields server info to tests
-    5. Shuts down the server after tests complete
+    4. Yields server info to the test
+    5. Shuts down the server after the test completes
+
+    Each test gets complete isolation:
+    - Its own proxy server instance
+    - Its own trace directory (no correlation needed)
+
+    Directory structure:
+        tmp/rl_data_YYYYMMDD_HHMMSS/           (module root)
+            └── TestClassName__test_name/      (per-test folder)
+                └── trace_xxx.json
 
     Configuration sources (in priority order):
     1. Environment variables: NVIDIA_API_KEY, NVIDIA_BASE_URL, NVIDIA_MODEL
     2. Secrets file: secrets/secrets.json
 
-    To set up secrets file, copy secrets/secrets.template.json to secrets/secrets.json
-    and fill in your API key.
-
-    Note: The proxy runs on port 4000 to match the OpenCode configuration in
-    ~/.config/opencode/opencode.json. Make sure no other process is using this port.
-
-    Note: Test data is written to tmp/rl_data/ and persisted for inspection.
-    This directory is git-ignored. Clear it manually if needed.
+    Note: The proxy runs on port 4000 to match the OpenCode configuration.
+    Tests run sequentially so port conflicts don't occur.
     """
     # Get NVIDIA config from env vars or secrets file
     config = get_nvidia_config()
@@ -123,12 +161,24 @@ def proxy_server() -> Generator[dict, None, None]:
             "or create secrets/secrets.json (copy from secrets/secrets.template.json)"
         )
 
-    # Create directory for RL data logs (persisted in tmp/ for inspection)
-    rl_dir = TMP_DIR / "rl_data"
+    # Create test-specific subdirectory
+    # Format: ClassName__test_method_name (safe for filesystem)
+    test_name = request.node.name
+    if request.node.cls:
+        test_name = f"{request.node.cls.__name__}__{test_name}"
+    # Sanitize test name for filesystem (replace special chars)
+    test_name = test_name.replace("[", "_").replace("]", "_").replace("/", "_")
+
+    rl_dir = module_test_root / test_name
     rl_dir.mkdir(parents=True, exist_ok=True)
     port = DEFAULT_PROXY_PORT
 
     # Start the proxy server
+    print(f"\n[Proxy] === Test: {test_name} ===")
+    print(f"[Proxy] Starting proxy server on port {port}...")
+    print(f"[Proxy] RL data will be logged to: {rl_dir}")
+    print(f"[Proxy] Using model: {model}")
+
     proc = subprocess.Popen(
         [
             "adaptive-llm-proxy-opencode",
@@ -138,22 +188,29 @@ def proxy_server() -> Generator[dict, None, None]:
             "--base-url", base_url,
             "--model", model,
             "--rl-log-dir", str(rl_dir),
+            # sync_mode is default (True) - traces are written immediately
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
 
     # Wait for server to be ready
+    print("[Proxy] Waiting for server to be ready...")
     server_ready = wait_for_server(port, timeout=30.0)
     if not server_ready:
         proc.terminate()
         proc.wait()
         stdout, stderr = proc.communicate()
+        # Clean up the empty directory on failure
+        if rl_dir.exists():
+            shutil.rmtree(rl_dir)
         pytest.fail(
             f"Server failed to start within timeout.\n"
             f"stdout: {stdout.decode()}\n"
             f"stderr: {stderr.decode()}"
         )
+
+    print(f"[Proxy] Server ready at http://127.0.0.1:{port}")
 
     yield {
         "process": proc,
@@ -161,21 +218,28 @@ def proxy_server() -> Generator[dict, None, None]:
         "rl_dir": rl_dir,
         "base_url": f"http://127.0.0.1:{port}",
         "model": model,
+        "test_name": test_name,
     }
 
     # Cleanup: terminate the server
+    print(f"\n[Proxy] Shutting down server for {test_name}...")
     proc.terminate()
     try:
         proc.wait(timeout=5.0)
     except subprocess.TimeoutExpired:
         proc.kill()
         proc.wait()
+    print("[Proxy] Server stopped")
 
 
 def run_opencode_cli(
     prompt: str,
     port: int = DEFAULT_PROXY_PORT,
     timeout: float = 120.0,
+    session_id: str | None = None,
+    continue_last: bool = False,
+    output_format: str = "json",
+    config_file: Path | None = None,
 ) -> subprocess.CompletedProcess:
     """
     Run OpenCode CLI command against the proxy.
@@ -186,22 +250,146 @@ def run_opencode_cli(
     Args:
         prompt: The prompt to send
         port: The proxy server port (for documentation, OpenCode uses its config)
-        timeout: Command timeout in seconds
+        timeout: Command timeout in seconds (default 60s, reduced since mock MCP tools are instant)
+        session_id: Optional session ID to continue a specific session (from previous response)
+        continue_last: If True, continue the last session (uses --continue flag)
+        output_format: Output format (default: "json")
+        config_file: Optional path to OpenCode config file (sets OPENCODE_CONFIG env var)
 
     Returns:
         CompletedProcess with stdout, stderr, and return code
     """
-    return subprocess.run(
-        ["opencode", "run", prompt, "--format", "json"],
+    cmd = ["opencode", "run", prompt, "--format", output_format]
+    
+    if session_id:
+        cmd.extend(["--session", session_id])
+    elif continue_last:
+        cmd.append("--continue")
+    
+    # Set up environment with optional custom config
+    env = os.environ.copy()
+    if config_file:
+        env["OPENCODE_CONFIG"] = str(config_file)
+    
+    # Print progress for visibility during test runs
+    prompt_preview = prompt[:50] + "..." if len(prompt) > 50 else prompt
+    print(f"\n  [OpenCode] Running: {prompt_preview}")
+    print(f"  [OpenCode] Command: {' '.join(cmd[:4])}...")
+    
+    start_time = time.time()
+    result = subprocess.run(
+        cmd,
         capture_output=True,
         text=True,
         timeout=timeout,
+        env=env,
     )
+    elapsed = time.time() - start_time
+    
+    status = "OK" if result.returncode == 0 else f"FAILED (code={result.returncode})"
+    print(f"  [OpenCode] {status} in {elapsed:.1f}s")
+    
+    return result
+
+
+def extract_session_id(result: subprocess.CompletedProcess) -> str | None:
+    """
+    Extract session ID from OpenCode CLI JSON output.
+
+    When using --format json, OpenCode returns newline-delimited JSON events.
+    The session ID appears in events like step_start:
+    {"type": "step_start", "sessionID": "ses_XXX", ...}
+
+    Args:
+        result: CompletedProcess from run_opencode_cli
+
+    Returns:
+        Session ID string if found, None otherwise
+    """
+    if result.returncode != 0 or not result.stdout:
+        return None
+
+    # Parse newline-delimited JSON events
+    for line in result.stdout.strip().split("\n"):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+            # Session ID can appear in various event types
+            if "sessionID" in event:
+                return event["sessionID"]
+            # Also check for nested session info
+            if isinstance(event.get("session"), dict):
+                return event["session"].get("id")
+        except json.JSONDecodeError:
+            continue
+
+    return None
+
+
+def get_recent_traces(rl_dir: Path, count: int = 1) -> list[dict]:
+    """
+    Get the most recent N traces from the RL data directory.
+
+    Args:
+        rl_dir: Path to the RL data directory
+        count: Number of recent traces to retrieve
+
+    Returns:
+        List of the most recent parsed JSON traces
+    """
+    all_traces = get_all_traces(rl_dir)
+    return all_traces[-count:] if len(all_traces) >= count else all_traces
+
+
+def count_traces_with_tool_calls(traces: list[dict]) -> int:
+    """
+    Count traces that contain tool calls in assistant messages.
+
+    Args:
+        traces: List of trace dictionaries
+
+    Returns:
+        Number of traces with tool calls
+    """
+    count = 0
+    for trace in traces:
+        messages = trace.get("messages", [])
+        for msg in messages:
+            if msg.get("role") == "assistant" and msg.get("tool_calls"):
+                count += 1
+                break
+    return count
+
+
+def wait_for_traces(rl_dir: Path, expected_count: int, timeout: float = 10.0) -> list[dict]:
+    """
+    Wait for a specific number of traces to be written.
+
+    Args:
+        rl_dir: Path to the RL data directory
+        expected_count: Minimum number of traces expected
+        timeout: Maximum time to wait in seconds
+
+    Returns:
+        List of all traces once expected count is reached
+    """
+    start_time = time.time()
+    while time.time() - start_time < timeout:
+        traces = get_all_traces(rl_dir)
+        if len(traces) >= expected_count:
+            return traces
+        time.sleep(0.5)
+    return get_all_traces(rl_dir)
 
 
 def get_latest_trace(rl_dir: Path) -> dict | None:
     """
     Get the most recent trace from the RL data directory.
+
+    Session-based logging writes .json files (one per session).
+    Returns the last trace from the most recent session file.
 
     Args:
         rl_dir: Path to the RL data directory
@@ -209,21 +397,25 @@ def get_latest_trace(rl_dir: Path) -> dict | None:
     Returns:
         The parsed JSON trace, or None if no traces found
     """
-    files = sorted(rl_dir.glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
+    files = sorted(rl_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
     if not files:
         return None
 
-    # Read the last line of the most recent file
+    # Read the most recent session file (JSON array)
     with open(files[0]) as f:
-        lines = f.readlines()
-        if not lines:
-            return None
-        return json.loads(lines[-1])
+        data = json.load(f)
+        if isinstance(data, list) and data:
+            return data[-1]  # Last trace in the session
+        elif isinstance(data, dict):
+            return data
+        return None
 
 
 def get_all_traces(rl_dir: Path) -> list[dict]:
     """
     Get all traces from the RL data directory.
+
+    Session-based logging writes .json files (JSON array, one file per session).
 
     Args:
         rl_dir: Path to the RL data directory
@@ -232,9 +424,197 @@ def get_all_traces(rl_dir: Path) -> list[dict]:
         List of all parsed JSON traces
     """
     traces = []
-    for file in sorted(rl_dir.glob("*.jsonl")):
+    # Handle .json files (session-based logging, JSON array)
+    for file in sorted(rl_dir.glob("*.json")):
         with open(file) as f:
-            for line in f:
-                if line.strip():
-                    traces.append(json.loads(line))
+            data = json.load(f)
+            if isinstance(data, list):
+                traces.extend(data)
+            else:
+                traces.append(data)
     return traces
+
+
+def get_messages_by_role(trace: dict, role: str) -> list[dict]:
+    """
+    Get all messages with a specific role from a trace.
+
+    Args:
+        trace: The trace dictionary
+        role: The role to filter by ("user", "assistant", "system", "tool")
+
+    Returns:
+        List of messages with the specified role
+    """
+    return [m for m in trace.get("messages", []) if m.get("role") == role]
+
+
+def get_tool_calls_from_trace(trace: dict) -> list[dict]:
+    """
+    Extract all tool calls from assistant messages in a trace.
+
+    Args:
+        trace: The trace dictionary
+
+    Returns:
+        List of tool call dictionaries
+    """
+    tool_calls = []
+    for msg in trace.get("messages", []):
+        if msg.get("role") == "assistant" and msg.get("tool_calls"):
+            tool_calls.extend(msg.get("tool_calls", []))
+    return tool_calls
+
+
+def get_tool_results_from_trace(trace: dict) -> list[dict]:
+    """
+    Extract all tool result messages from a trace.
+
+    Args:
+        trace: The trace dictionary
+
+    Returns:
+        List of tool result message dictionaries
+    """
+    return [m for m in trace.get("messages", []) if m.get("role") == "tool"]
+
+
+def trace_has_tool_calls(trace: dict) -> bool:
+    """
+    Check if a trace contains any tool calls.
+
+    Args:
+        trace: The trace dictionary
+
+    Returns:
+        True if the trace has tool calls, False otherwise
+    """
+    return len(get_tool_calls_from_trace(trace)) > 0
+
+
+def verify_tool_call_structure(tool_call: dict) -> None:
+    """
+    Verify that a tool call has the expected structure.
+
+    Args:
+        tool_call: The tool call dictionary
+
+    Raises:
+        AssertionError if structure is invalid
+    """
+    assert "id" in tool_call, "Tool call should have an id"
+    assert "type" in tool_call, "Tool call should have a type"
+    assert "function" in tool_call, "Tool call should have function info"
+
+    func = tool_call.get("function", {})
+    assert "name" in func, "Function should have a name"
+    assert "arguments" in func, "Function should have arguments"
+
+
+def parse_tool_arguments(tool_call: dict) -> dict:
+    """
+    Parse tool call arguments from string or dict format.
+
+    Args:
+        tool_call: The tool call dictionary
+
+    Returns:
+        Parsed arguments as a dictionary
+    """
+    args = tool_call.get("function", {}).get("arguments", "{}")
+    if isinstance(args, str):
+        return json.loads(args)
+    return args
+
+
+@pytest.fixture(scope="function")
+def test_workspace(tmp_path) -> Path:
+    """
+    Create a temporary workspace directory for tool calling tests.
+
+    This workspace contains sample files that can be used to test
+    OpenCode's built-in tools (file read, grep, etc.).
+
+    Returns:
+        Path to the temporary workspace directory
+    """
+    workspace = tmp_path / "test_workspace"
+    workspace.mkdir()
+
+    # Create a sample text file
+    sample_txt = workspace / "sample.txt"
+    sample_txt.write_text(
+        "This is a test file for OpenCode integration tests.\n"
+        "It contains multiple lines of text.\n"
+        "Line 3: Hello World!\n"
+        "Line 4: Testing tool calls.\n"
+    )
+
+    # Create a sample Python file
+    sample_py = workspace / "sample.py"
+    sample_py.write_text(
+        '"""Sample Python file for testing."""\n\n'
+        "def hello_world():\n"
+        '    """Print hello world."""\n'
+        '    print("Hello, World!")\n\n'
+        "def add_numbers(a: int, b: int) -> int:\n"
+        '    """Add two numbers."""\n'
+        "    return a + b\n"
+    )
+
+    # Create a subdirectory with more files
+    subdir = workspace / "subdir"
+    subdir.mkdir()
+    (subdir / "nested.txt").write_text("This is a nested file.\n")
+
+    return workspace
+
+
+# Path to integration test OpenCode config template (in project/data_collection/)
+OPENCODE_CONFIG_TEMPLATE = REPO_ROOT / "project" / "data_collection" / "opencode_integration_tests.json"
+
+
+@pytest.fixture(scope="function")
+def mcp_config_file(tmp_path, proxy_server) -> Path:
+    """
+    Create an OpenCode configuration file with:
+    1. The proxy server as the provider (port 4000)
+    2. The mock MCP server registered with absolute path
+    3. API key loaded from secrets/secrets.json
+
+    This config is based on opencode_integration_tests.json but updates:
+    - MCP server command to use an absolute path to mock_mcp_server.py
+    - API key from secrets file (or environment variable)
+
+    The config is used via OPENCODE_CONFIG environment variable to override
+    OpenCode's default configuration, ensuring:
+    - Requests go through our test proxy
+    - Mock MCP tools are available instead of real external services
+
+    Returns:
+        Path to the configuration file
+    """
+    # Load the base config template
+    with open(OPENCODE_CONFIG_TEMPLATE) as f:
+        config = json.load(f)
+
+    # Update MCP command to use absolute path to mock server
+    # (needed because OpenCode may run from a different working directory)
+    config["mcp"]["mock-tools"]["command"] = ["python", str(MOCK_MCP_SERVER_PATH)]
+
+    # Load API key from secrets or environment variable
+    nvidia_config = get_nvidia_config()
+    if nvidia_config.get("api_key"):
+        # Find the provider config and update apiKey
+        # The provider name is dynamic (nvidia_internal), so we iterate
+        for provider_name, provider_config in config.get("provider", {}).items():
+            if isinstance(provider_config, dict) and "options" in provider_config:
+                provider_config["options"]["apiKey"] = nvidia_config["api_key"]
+
+    # Write to a temp file (we can't modify the template in-place)
+    config_dir = tmp_path / "opencode_config"
+    config_dir.mkdir()
+    config_file = config_dir / "opencode.json"
+    config_file.write_text(json.dumps(config, indent=2))
+
+    return config_file

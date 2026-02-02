@@ -100,7 +100,9 @@ pytest -m integration -v
 pytest -m "not integration" -v
 ```
 
-## Test Cases
+## Test Classes
+
+### TestOpenCodeProxy (Basic Single-Turn Tests)
 
 | Test | Description |
 |------|-------------|
@@ -110,6 +112,90 @@ pytest -m "not integration" -v
 | `test_trace_contains_assistant_response` | Verifies the assistant response is captured (streaming) |
 | `test_trace_has_required_fields` | Verifies trace has uuid, messages, tools, etc. |
 | `test_multiple_requests_create_multiple_traces` | Verifies multiple requests create multiple traces |
+
+### TestMultiTurnConversation (Multi-Turn Session Tests)
+
+| Test | Description |
+|------|-------------|
+| `test_two_turn_conversation` | Two prompts in same session with context retention |
+| `test_continue_last_session` | Use `--continue` flag to resume last session |
+| `test_conversation_context_preserved` | Verify context is preserved across turns |
+| `test_multi_turn_traces_logged` | Each turn creates a trace entry |
+
+### TestBuiltinToolCalling (OpenCode Built-in Tools)
+
+| Test | Description |
+|------|-------------|
+| `test_file_read_tool` | Ask to read a file, verify tool is triggered |
+| `test_shell_command_tool` | Ask to run a shell command |
+| `test_grep_search_tool` | Ask to search for a pattern |
+| `test_multi_tool_sequence` | Task requiring multiple tool calls |
+| `test_tool_calls_logged_in_trace` | Verify tool_calls array is populated |
+
+### TestMCPToolCalling (Mock MCP Tools)
+
+Tests use `opencode_integration_tests.json` (via `OPENCODE_CONFIG` env var) that
+registers a mock MCP server with fake tools, isolating tests from real external services.
+
+| Test | Description |
+|------|-------------|
+| `test_weather_tool` | Ask for weather, verify MCP tool integration |
+| `test_location_tool` | Ask for location |
+| `test_search_tool` | Ask to search the web |
+| `test_stock_price_tool` | Ask for stock price |
+| `test_multi_mcp_tools` | Task requiring multiple MCP tools |
+| `test_mcp_tool_calls_in_trace` | Verify MCP tool calls logged in trace |
+| `test_mcp_tool_with_parameters` | Verify tool parameters are captured |
+
+### TestLongConversations (Extended Session Tests)
+
+| Test | Description |
+|------|-------------|
+| `test_five_turn_conversation` | Five sequential prompts in same session |
+| `test_ten_turn_conversation` | Ten prompts to test extended context |
+| `test_large_context_window` | Build up significant context |
+| `test_mixed_tool_long_conversation` | Long conversation with tool usage |
+
+### TestTraceValidation (Comprehensive Trace Field Validation)
+
+| Test | Description |
+|------|-------------|
+| `test_trace_uuid_unique` | Each trace has unique UUID |
+| `test_trace_messages_structure` | Messages array has correct structure |
+| `test_trace_tool_definitions` | Tools array is present |
+| `test_trace_assistant_tool_calls` | Assistant tool_calls are captured |
+| `test_trace_is_valid_flag` | is_valid flag is set correctly |
+| `test_trace_tool_choice_field` | tool_choice field is present |
+| `test_trace_has_user_and_assistant` | Both user and assistant messages present |
+| `test_multiple_traces_all_valid_structure` | All traces have valid structure |
+
+### TestEdgeCases (Edge Cases and Unusual Inputs)
+
+| Test | Description |
+|------|-------------|
+| `test_empty_prompt` | Handling of empty prompt |
+| `test_whitespace_only_prompt` | Handling of whitespace-only prompt |
+| `test_very_long_prompt` | Handling of very long prompt (~10KB) |
+| `test_special_characters_prompt` | Handling of special characters (!@#$%^&*) |
+| `test_unicode_prompt` | Handling of Unicode (Chinese, Japanese, Korean, Arabic, Hebrew) |
+| `test_emoji_prompt` | Handling of emoji characters |
+| `test_newlines_in_prompt` | Handling of multi-line prompts |
+| `test_json_like_prompt` | Handling of JSON-like content |
+| `test_code_in_prompt` | Handling of code snippets |
+
+### TestToolContentValidation (Deep Tool Call Validation)
+
+| Test | Description |
+|------|-------------|
+| `test_file_read_tool_arguments` | Validates file read tool captures correct path argument |
+| `test_shell_command_tool_arguments` | Validates shell command tool captures command argument |
+| `test_tool_result_captured` | Validates tool results are captured in trace |
+| `test_tool_call_id_consistency` | Validates tool_call_id in results matches call ids |
+| `test_multiple_tool_calls_captured` | Validates multiple tool calls in single response |
+| `test_tool_definitions_structure` | Validates tool definitions have correct structure |
+| `test_tool_choice_values` | Validates tool_choice has valid values |
+| `test_mcp_tool_arguments_captured` | Validates MCP tool arguments are captured |
+| `test_tool_error_handling` | Validates tool errors are captured in trace |
 
 ## Troubleshooting
 
@@ -133,9 +219,10 @@ Install OpenCode CLI:
 
 ### Timeout Errors
 
-Tests have a default 120-second timeout. If your network is slow, you can increase it:
+Tests have a default 60-second timeout (reduced since mock MCP tools respond instantly).
+If your network is slow, you can increase it:
 ```bash
-pytest tests/offline_production_tests/ -v --timeout=300
+pytest tests/offline_production_tests/ -v --timeout=120
 ```
 
 ## Configuration
@@ -150,24 +237,110 @@ Tests use the following defaults (can be overridden via environment variables):
 
 ## Test Data Location
 
-RL data logs from integration tests are written to:
+RL data logs from integration tests are written to timestamped directories:
 
 ```
-tmp/rl_data/
+tmp/rl_data_YYYYMMDD_HHMMSS/
+```
+
+For example, running tests 3 times creates:
+```
+tmp/
+├── rl_data_20240130_153045/
+├── rl_data_20240130_160122/
+└── rl_data_20240130_162315/
 ```
 
 This directory is:
 - **Git-ignored** - won't be committed
-- **Persisted** - data remains after tests for inspection
-- **Manual cleanup** - clear with `rm -rf tmp/rl_data/*` if needed
+- **Timestamped** - each test run gets a unique folder
+- **Persisted by default** - traces are kept for inspection after tests
 
 To inspect test traces:
 ```bash
-# View latest trace
-tail -1 tmp/rl_data/*.jsonl | python -m json.tool
+# List all test run directories
+ls -la tmp/
 
-# List all trace files
-ls -la tmp/rl_data/
+# View traces from most recent run
+ls -la tmp/rl_data_*/
+
+# View latest trace (pretty-printed, from most recent session file)
+cat tmp/rl_data_*/*.json | python -m json.tool | head -100
+```
+
+To automatically clean up traces after tests:
+```bash
+CLEANUP_TRACES=1 pytest tests/offline_production_tests/ -v
+```
+
+To manually clean up old test data:
+```bash
+rm -rf tmp/rl_data_*
+```
+
+## Files Structure
+
+```
+tests/offline_production_tests/
+├── conftest.py             # Pytest fixtures and helper functions
+├── mock_mcp_server.py      # Mock MCP server with dummy tools
+├── test_opencode_proxy.py  # All test classes
+└── README.md               # This file
+
+project/data_collection/
+└── opencode_integration_tests.json  # OpenCode config template for tests
+```
+
+### OpenCode Config for Tests
+
+The `project/data_collection/opencode_integration_tests.json` is a template OpenCode configuration that:
+
+1. **Points to the test proxy** at `http://127.0.0.1:4000/v1`
+2. **Adds mock MCP tools** for isolated testing
+
+**IMPORTANT:** The mock MCP tools are **additive** - OpenCode's built-in tools
+(file read, shell, grep, etc.) remain fully available. The config only adds
+our mock MCP server as an additional tool provider, it does NOT disable any
+of OpenCode's native capabilities.
+
+During tests, the `mcp_config_file` fixture:
+1. Loads this template from `project/data_collection/opencode_integration_tests.json`
+2. **Loads `apiKey`** from `secrets/secrets.json` (or `NVIDIA_API_KEY` env var)
+3. Updates the MCP command path to absolute (for portability)
+4. Writes to a temp file
+5. Sets `OPENCODE_CONFIG` env var when running OpenCode CLI
+
+This ensures MCP tool tests use our mock server instead of real external services,
+while still allowing OpenCode to use its built-in tools.
+
+### Mock MCP Server
+
+The `mock_mcp_server.py` provides a simple MCP server with dummy tools for testing:
+
+| Tool | Description |
+|------|-------------|
+| `get_weather` | Returns mock weather data for a location |
+| `get_location` | Returns mock current location |
+| `search_web` | Returns mock search results |
+| `get_stock_price` | Returns mock stock price |
+| `send_email` | Returns mock email success |
+| `get_current_time` | Returns current time |
+| `calculate` | Evaluates basic math expressions |
+
+### Session Management
+
+Tests use OpenCode CLI's session flags for multi-turn conversations:
+
+- `--session <ID>`: Continue a specific session by ID
+- `--continue` / `-c`: Continue the last session
+
+Example:
+```bash
+# First turn - creates new session
+opencode run "My name is Alice" --session test-session-001
+
+# Second turn - continues same session
+opencode run "What is my name?" --session test-session-001
 ```
 
 ## Notes
@@ -175,3 +348,5 @@ ls -la tmp/rl_data/
 - Tests use `--format json` with OpenCode to disable streaming output format
 - The streaming data logging strategy captures assistant responses even with streaming enabled
 - The proxy server is started once per test module (not per test) for efficiency
+- Multi-turn tests use session IDs to maintain conversation context
+- Mock MCP tools return predictable dummy data for testing purposes
