@@ -1,13 +1,13 @@
-# Adaptive Inference Proxy
+# Nemo Switchyard
 
-A chainable LLM proxy service with strategy pattern for intelligent model routing and RL data collection.
+A chainable LLM routing service with strategy pattern for intelligent model switching and RL data collection.
 
 ## Features
 
 - **Strategy Pattern** — Chain multiple strategies together (routing, caching, logging, etc.)
 - **LiteLLM Integration** — Access 100+ LLM providers with a unified interface
 - **RouteLLM Integration** — Intelligent model routing to reduce costs while maintaining quality
-- **OpenAI & Anthropic Compatible Server** — Run as a standalone proxy server
+- **OpenAI & Anthropic Compatible Server** — Run as a standalone server
 - **RL Data Logging** — Capture conversation traces for reinforcement learning training
 - **Streaming Support** — Full streaming support with response capture for RL logging
 
@@ -23,8 +23,8 @@ A chainable LLM proxy service with strategy pattern for intelligent model routin
 
 ```bash
 # Clone the repository
-git clone https://gitlab-master.nvidia.com/aire/agents/adaptive-inference-proxy.git
-cd adaptive-inference-proxy
+git clone https://gitlab-master.nvidia.com/aire/agents/nemo-switchyard.git
+cd nemo-switchyard
 
 # Run setup
 ./setup.sh
@@ -36,12 +36,6 @@ source .venv/bin/activate
 #### Setup Options
 
 ```bash
-<<<<<<< HEAD
-./setup.sh --dev       # Development dependencies (pytest, ruff, mypy)
-./setup.sh --routellm  # RouteLLM support
-./setup.sh --all       # All optional dependencies
-./setup.sh --help      # Show all options
-=======
 # Development installation (includes pytest, ruff, mypy)
 ./setup.sh --dev
 
@@ -83,7 +77,7 @@ uv sync --all-extras
 
 # Run commands in the virtual environment
 uv run pytest
-uv run adaptive-llm-proxy-openai --help
+uv run nemo-switchyard-openai --help
 ```
 
 ### Installation with pip
@@ -111,29 +105,29 @@ uv pip install ".[all]"
 #### Basic Example with LiteLLM Strategy
 
 ```python
-from adaptive_llm_proxy import (
-    AdaptiveLLMProxy,
-    AdaptiveLLMProxyConfig,
-    AdaptiveLLMProxyStrategyEnum,
-    AdaptiveLLMProxyLiteLLMStrategyConfig,
+from nemo_switchyard import (
+    NemoSwitchyard,
+    NemoSwitchyardConfig,
+    NemoSwitchyardStrategyEnum,
+    NemoSwitchyardLiteLLMStrategyConfig,
 )
 
 # Create configuration
-config = AdaptiveLLMProxyConfig(
-    strategies=[AdaptiveLLMProxyStrategyEnum.LITELLM],
+config = NemoSwitchyardConfig(
+    strategies=[NemoSwitchyardStrategyEnum.LITELLM],
     strategy_configs={
-        AdaptiveLLMProxyStrategyEnum.LITELLM: AdaptiveLLMProxyLiteLLMStrategyConfig(
+        NemoSwitchyardStrategyEnum.LITELLM: NemoSwitchyardLiteLLMStrategyConfig(
             model="openai/gpt-4",
             api_base="https://api.openai.com/v1",
         )
     }
 )
 
-# Create proxy
-proxy = AdaptiveLLMProxy(config)
+# Create switchyard
+switchyard = NemoSwitchyard(config)
 
 # Synchronous completion
-response = proxy.completion(
+response = switchyard.completion(
     messages=[{"role": "user", "content": "Hello!"}],
     temperature=0.7,
     max_tokens=256,
@@ -141,7 +135,7 @@ response = proxy.completion(
 print(response.choices[0].message.content)
 
 # Asynchronous completion
-response = await proxy.acompletion(
+response = await switchyard.acompletion(
     messages=[{"role": "user", "content": "Hello!"}],
 )
 ```
@@ -165,12 +159,12 @@ strategy_configs:
 Load and use:
 
 ```python
-from adaptive_llm_proxy import AdaptiveLLMProxy, AdaptiveLLMProxyConfig
+from nemo_switchyard import NemoSwitchyard, NemoSwitchyardConfig
 
-config = AdaptiveLLMProxyConfig.from_yaml("config.yaml")
-proxy = AdaptiveLLMProxy(config)
+config = NemoSwitchyardConfig.from_yaml("config.yaml")
+switchyard = NemoSwitchyard(config)
 
-response = proxy.completion(
+response = switchyard.completion(
     messages=[{"role": "user", "content": "Hello!"}]
 )
 ```
@@ -183,17 +177,17 @@ response = proxy.completion(
 import os
 os.environ["OPENAI_API_KEY"] = "your-api-key"
 
-from adaptive_llm_proxy import (
-    AdaptiveLLMProxy,
-    AdaptiveLLMProxyConfig,
-    AdaptiveLLMProxyStrategyEnum,
-    AdaptiveLLMProxyRouteLLMStrategyConfig,
+from nemo_switchyard import (
+    NemoSwitchyard,
+    NemoSwitchyardConfig,
+    NemoSwitchyardStrategyEnum,
+    NemoSwitchyardRouteLLMStrategyConfig,
 )
 
-config = AdaptiveLLMProxyConfig(
-    strategies=[AdaptiveLLMProxyStrategyEnum.ROUTELLM],
+config = NemoSwitchyardConfig(
+    strategies=[NemoSwitchyardStrategyEnum.ROUTELLM],
     strategy_configs={
-        AdaptiveLLMProxyStrategyEnum.ROUTELLM: AdaptiveLLMProxyRouteLLMStrategyConfig(
+        NemoSwitchyardStrategyEnum.ROUTELLM: NemoSwitchyardRouteLLMStrategyConfig(
             router_type="mf",
             strong_model="gpt-4",
             weak_model="gpt-3.5-turbo",
@@ -202,55 +196,54 @@ config = AdaptiveLLMProxyConfig(
     }
 )
 
-proxy = AdaptiveLLMProxy(config)
-response = proxy.completion(
+switchyard = NemoSwitchyard(config)
+response = switchyard.completion(
     messages=[{"role": "user", "content": "What is 2+2?"}]
 )
->>>>>>> main
 ```
 
-### As a Proxy Server
+### As a Server
 
 Two server modes are available depending on your client's API format:
 
 | Server | Endpoint | Use With |
 |--------|----------|----------|
-| `adaptive-llm-proxy-openai` | `/v1/chat/completions` | OpenCode, OpenAI clients |
-| `adaptive-llm-proxy-anthropic` | `/v1/messages` | Claude Code, Anthropic clients |
+| `nemo-switchyard-openai` | `/v1/chat/completions` | OpenCode, OpenAI clients |
+| `nemo-switchyard-anthropic` | `/v1/messages` | Claude Code, Anthropic clients |
 
 **Quick start:**
 
 ```bash
 # OpenAI-compatible server (for OpenCode)
 export OPENAI_API_KEY="your-api-key"
-./run_proxy_open_code.sh
+./run_switchyard_opencode.sh
 
 # Anthropic-compatible server (for Claude Code)
 export ANTHROPIC_API_KEY="your-api-key"
-./run_proxy_anthropic.sh
+./run_switchyard_anthropic.sh
 ```
 
 **Detailed documentation:**
-- [OpenCode Proxy Manual](run_proxy_open_code_manual.md) — Full setup for OpenCode CLI
-- [Anthropic Proxy Manual](run_proxy_anthropic_manual.md) — Full setup for Claude Code CLI
+- [OpenCode Server Manual](run_switchyard_opencode_manual.md) — Full setup for OpenCode CLI
+- [Anthropic Server Manual](run_switchyard_anthropic_manual.md) — Full setup for Claude Code CLI
 
-### As a Python Library
+### As a Python Library (Simple)
 
 ```python
-from adaptive_llm_proxy import AdaptiveLLMProxy
-from adaptive_llm_proxy.strategy import AdaptiveLLMProxyLiteLLMStrategy
+from nemo_switchyard import NemoSwitchyard
+from nemo_switchyard.strategy import NemoSwitchyardLiteLLMStrategy
 
-strategies = [AdaptiveLLMProxyLiteLLMStrategy()]
-proxy = AdaptiveLLMProxy(strategies)
+strategies = [NemoSwitchyardLiteLLMStrategy()]
+switchyard = NemoSwitchyard(strategies)
 
 # Synchronous
-response = proxy.completion(
+response = switchyard.completion(
     model="openai/gpt-4",
     messages=[{"role": "user", "content": "Hello!"}],
 )
 
 # Asynchronous
-response = await proxy.acompletion(
+response = await switchyard.acompletion(
     model="openai/gpt-4",
     messages=[{"role": "user", "content": "Hello!"}],
 )
@@ -274,34 +267,34 @@ See `examples/` directory for more complete examples.
 ## Project Structure
 
 ```
-adaptive-inference-proxy/
-├── adaptive_llm_proxy/
+nemo-switchyard/
+├── nemo_switchyard/
 │   ├── __init__.py
-│   ├── adaptive_llm_proxy.py              # Main proxy class
-│   ├── proxy_context.py                   # Request context
+│   ├── nemo_switchyard.py              # Main switchyard class
+│   ├── proxy_context.py                # Request context
 │   ├── server/
-│   │   ├── adaptive_llm_proxy_server.py   # FastAPI server
-│   │   ├── run_opencode_server.py         # OpenCode entry point
-│   │   ├── run_anthropic_server.py        # Anthropic entry point
+│   │   ├── nemo_switchyard_server.py   # FastAPI server
+│   │   ├── run_opencode_server.py      # OpenCode entry point
+│   │   ├── run_anthropic_server.py     # Anthropic entry point
 │   │   └── endpoints/
-│   │       ├── openai_endpoint.py         # /v1/chat/completions
-│   │       └── anthropic_endpoint.py      # /v1/messages
+│   │       ├── openai_endpoint.py      # /v1/chat/completions
+│   │       └── anthropic_endpoint.py   # /v1/messages
 │   └── strategy/
-│       ├── adaptive_llm_proxy_strategy.py           # Base class
-│       ├── adaptive_llm_proxy_litellm_strategy.py
-│       ├── adaptive_llm_proxy_openai_client_strategy.py
-│       ├── adaptive_llm_proxy_streaming_data_logging_strategy.py
-│       ├── adaptive_llm_proxy_rl_data_logging_strategy.py
+│       ├── nemo_switchyard_strategy.py           # Base class
+│       ├── nemo_switchyard_litellm_strategy.py
+│       ├── nemo_switchyard_openai_client_strategy.py
+│       ├── nemo_switchyard_streaming_data_logging_strategy.py
+│       ├── nemo_switchyard_rl_data_logging_strategy.py
 │       └── ...
 ├── tests/
-│   └── integration/                       # End-to-end tests
+│   └── integration/                    # End-to-end tests
 ├── examples/
-├── secrets/                               # API keys (git-ignored)
-├── tmp/                                   # Test data (git-ignored)
-├── run_proxy_open_code.sh                 # OpenCode launcher
-├── run_proxy_open_code_manual.md          # OpenCode documentation
-├── run_proxy_anthropic.sh                 # Anthropic launcher
-├── run_proxy_anthropic_manual.md          # Anthropic documentation
+├── secrets/                            # API keys (git-ignored)
+├── tmp/                                # Test data (git-ignored)
+├── run_switchyard_opencode.sh          # OpenCode launcher
+├── run_switchyard_opencode_manual.md   # OpenCode documentation
+├── run_switchyard_anthropic.sh         # Anthropic launcher
+├── run_switchyard_anthropic_manual.md  # Anthropic documentation
 └── setup.sh
 ```
 
@@ -320,12 +313,12 @@ pytest tests/offline_production_tests/ -v
 
 # Lint and type check
 ruff check .
-mypy adaptive_llm_proxy
+mypy nemo_switchyard
 ```
 
 ### Integration Tests
 
-Integration tests verify the full proxy flow with real API calls.
+Integration tests verify the full server flow with real API calls.
 
 **Setup:**
 ```bash
@@ -355,8 +348,8 @@ See [tests/offline_production_tests/README.md](tests/offline_production_tests/RE
 
 ## Documentation
 
-- [OpenCode Proxy Manual](run_proxy_open_code_manual.md)
-- [Anthropic Proxy Manual](run_proxy_anthropic_manual.md)
+- [OpenCode Server Manual](run_switchyard_opencode_manual.md)
+- [Anthropic Server Manual](run_switchyard_anthropic_manual.md)
 - [Offline Production Tests](tests/offline_production_tests/README.md)
 - [Secrets Setup](secrets/README.md)
 

@@ -1,0 +1,60 @@
+"""
+NemoSwitchyard - A chainable LLM proxy service with strategy pattern.
+
+This library provides a drop-in replacement for LiteLLM with support for
+intelligent model routing via RouteLLM and extensible strategy chains.
+"""
+
+from nemo_switchyard.nemo_switchyard import NemoSwitchyard
+from nemo_switchyard.nemo_switchyard_strategy_enum import NemoSwitchyardStrategyEnum
+from nemo_switchyard.nemo_switchyard_routellm_strategy_config import NemoSwitchyardRouteLLMStrategyConfig
+from nemo_switchyard.nemo_switchyard_stats_strategy_config import NemoSwitchyardStatsStrategyConfig
+from nemo_switchyard.nemo_switchyard_translator_strategy_config import NemoSwitchyardTranslatorStrategyConfig
+from nemo_switchyard.nemo_switchyard_rl_data_logging_strategy_config import (
+    NemoSwitchyardRLDataLoggingStrategyConfig,
+    RLDataFormat,
+)
+from nemo_switchyard.nemo_switchyard_exceptions import (
+    NemoSwitchyardError,
+    NemoSwitchyardConfigError,
+    NemoSwitchyardStrategyError,
+    NemoSwitchyardStrategyNotFoundError,
+)
+from nemo_switchyard.strategy import (
+    NemoSwitchyardStrategy,
+    NemoSwitchyardRouteLLMStrategy,
+    NemoSwitchyardLiteLLMStrategy,
+    NemoSwitchyardStatsStrategy,
+    NemoSwitchyardAnthropicToOpenAIStrategy,
+    NemoSwitchyardOpenAIToAnthropicStrategy,
+    NemoSwitchyardRLDataLoggingStrategy,
+    NemoSwitchyardNoOpStrategy,
+)
+
+__all__ = [
+    # Main classes
+    "NemoSwitchyard",
+    "NemoSwitchyardStrategyEnum",
+    # Strategy classes
+    "NemoSwitchyardStrategy",
+    "NemoSwitchyardRouteLLMStrategy",
+    "NemoSwitchyardLiteLLMStrategy",
+    "NemoSwitchyardStatsStrategy",
+    "NemoSwitchyardAnthropicToOpenAIStrategy",
+    "NemoSwitchyardOpenAIToAnthropicStrategy",
+    "NemoSwitchyardRLDataLoggingStrategy",
+    "NemoSwitchyardNoOpStrategy",
+    # Strategy configs
+    "NemoSwitchyardRouteLLMStrategyConfig",
+    "NemoSwitchyardStatsStrategyConfig",
+    "NemoSwitchyardTranslatorStrategyConfig",
+    "NemoSwitchyardRLDataLoggingStrategyConfig",
+    "RLDataFormat",
+    # Exceptions
+    "NemoSwitchyardError",
+    "NemoSwitchyardConfigError",
+    "NemoSwitchyardStrategyError",
+    "NemoSwitchyardStrategyNotFoundError",
+]
+
+__version__ = "0.1.0"

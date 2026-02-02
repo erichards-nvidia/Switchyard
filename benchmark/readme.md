@@ -1,6 +1,6 @@
 # Benchmark Suite
 
-This module provides tools to run various LLM benchmarks through the adaptive-inference-proxy and compare results against direct API baselines.
+This module provides tools to run various LLM benchmarks through the nemo-switchyard and compare results against direct API baselines.
 
 ## Supported Benchmarks
 

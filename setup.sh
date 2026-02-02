@@ -15,7 +15,7 @@ if [ "$(id -u)" = "0" ]; then
     exit 1
 fi
 
-echo -e "${GREEN}=== Adaptive Inference Proxy Setup ===${NC}"
+echo -e "${GREEN}=== Nemo Switchyard Setup ===${NC}"
 
 # Detect operating system
 detect_os() {
@@ -191,9 +191,9 @@ else
 fi
 echo ""
 echo "To run the server:"
-echo -e "  ${YELLOW}adaptive-llm-proxy-openai --port 4000${NC}"
-echo -e "  ${YELLOW}adaptive-llm-proxy-anthropic --port 4000${NC}"
-echo -e "  ${YELLOW}adaptive-llm-proxy-opencode --port 4000${NC}  (with RL logging)"
+echo -e "  ${YELLOW}nemo-switchyard-openai --port 4000${NC}"
+echo -e "  ${YELLOW}nemo-switchyard-anthropic --port 4000${NC}"
+echo -e "  ${YELLOW}nemo-switchyard-opencode --port 4000${NC}  (with RL logging)"
 echo ""
 echo "To run tests (if dev dependencies installed):"
 echo -e "  ${YELLOW}pytest${NC}"
