@@ -1,7 +1,4 @@
-"""OpenAI-compatible endpoint for /v1/chat/completions.
-
-Handles both OpenAI and LiteLLM format requests (they use the same format).
-"""
+"""OpenAI-compatible endpoint for /v1/chat/completions."""
 
 import json
 import logging
@@ -211,7 +208,7 @@ async def chat_completions(
         if hasattr(response, "model_dump"):
             return JSONResponse(content=response.model_dump())
         elif hasattr(response, "__dict__"):
-            # Handle LiteLLM ModelResponse objects
+            # Handle response objects with to_dict method
             return JSONResponse(content=response.to_dict() if hasattr(response, "to_dict") else dict(response))
         else:
             # Assume it's already serializable

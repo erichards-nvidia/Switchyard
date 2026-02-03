@@ -1,7 +1,7 @@
 """Server mode for NemoSwitchyard - host as HTTP server.
 
 The run_openai_main and run_anthropic_main entry points use lazy imports
-to avoid loading optional dependencies (litellm) until actually needed.
+to avoid loading dependencies until actually needed.
 """
 
 from nemo_switchyard.server.nemo_switchyard_server import create_app, run_server

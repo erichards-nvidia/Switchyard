@@ -88,29 +88,23 @@ fi
 
 echo "Starting Nemo Switchyard server (Anthropic format) on ${HOST}:${PORT}..."
 
-# Set environment variables for LiteLLM backend configuration
-# These are used by NemoSwitchyardLiteLLMStrategy
+# Build command with optional arguments
+CMD="nemo-switchyard-anthropic --host $HOST --port $PORT"
 if [ -n "$API_KEY" ]; then
-    export OPENAI_API_KEY="$API_KEY"
+    CMD="$CMD --api-key $API_KEY"
     echo "Backend API key: [configured]"
 fi
 if [ -n "$BASE_URL" ]; then
-    export OPENAI_API_BASE="$BASE_URL"
+    CMD="$CMD --base-url $BASE_URL"
     echo "Backend URL: ${BASE_URL}"
 fi
 if [ -n "$MODEL" ]; then
-    export TARGET_MODEL="$MODEL"
-    echo "Target model: ${MODEL}"
+    CMD="$CMD --model $MODEL"
+    echo "Model: ${MODEL}"
 fi
-
-if [ -n "$ENABLE_RL_LOGGING" ]; then
-    echo "RL logging enabled, traces will be saved to: ${RL_LOG_DIR}"
-fi
-
-# Build command with optional arguments
-CMD="nemo-switchyard-anthropic --host $HOST --port $PORT"
 if [ -n "$ENABLE_RL_LOGGING" ]; then
     CMD="$CMD --enable-rl-logging --rl-log-dir $RL_LOG_DIR"
+    echo "RL logging enabled, traces will be saved to: ${RL_LOG_DIR}"
 fi
 
 $CMD
