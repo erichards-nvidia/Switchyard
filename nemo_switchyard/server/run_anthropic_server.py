@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""CLI entry point for running the NemoSwitchyard server with Anthropic format."""
+"""CLI entry point for running the NemoSwitchyard server with Anthropic format.
+
+This server requires litellm. Install with: pip install nemo-switchyard[litellm]
+"""
 
 import argparse
 import logging
@@ -7,7 +10,6 @@ import logging
 from nemo_switchyard.nemo_switchyard import NemoSwitchyard
 from nemo_switchyard.nemo_switchyard_rl_data_logging_strategy_config import NemoSwitchyardRLDataLoggingStrategyConfig
 from nemo_switchyard.strategy import (
-    NemoSwitchyardLiteLLMStrategy,
     NemoSwitchyardRLDataLoggingStrategy,
     NemoSwitchyardRequestBufferStrategy,
 )
@@ -47,6 +49,8 @@ def main() -> None:
     if args.enable_rl_logging:
         strategies.append(NemoSwitchyardRequestBufferStrategy())
     
+    # Import LiteLLM strategy lazily - requires litellm optional dependency
+    from nemo_switchyard.strategy import NemoSwitchyardLiteLLMStrategy
     strategies.append(NemoSwitchyardLiteLLMStrategy())
 
     # Add RL logging if enabled (must be after LiteLLM to capture responses)

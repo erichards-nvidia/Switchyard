@@ -21,6 +21,7 @@ Test Categories:
     - TestEdgeCases: Edge cases (empty/long prompts, Unicode, special chars)
     - TestToolContentValidation: Deep validation of tool call arguments/results
     - TestTraceDataIntegrity: Verify trace data matches actual requests/responses
+    - TestPythonScriptWrapper: Tests for the Python script wrapper (run_switchyard_opencode.py)
 
 Note: Sync mode is enabled by default, so traces are written immediately
 after each request. No time.sleep() calls are needed.
@@ -2030,3 +2031,48 @@ class TestTraceFormatCompliance:
         assert len(orphan_results) == 0, (
             f"Tool results without matching calls: {orphan_results}"
         )
+
+
+class TestPythonScriptWrapper:
+    """Tests to verify the Python script wrapper (run_switchyard_opencode.py) works correctly.
+
+    These tests use the proxy_server_python_script fixture which launches the server
+    via `python run_switchyard_opencode.py` instead of the CLI entry point.
+    """
+
+    def test_script_starts_server_successfully(self, proxy_server_python_script: dict) -> None:
+        """Test that the Python script can start the server and accept requests."""
+        # The fixture already verifies the server started - if we get here, it worked
+        assert proxy_server_python_script["launch_method"] == "python_script"
+        assert proxy_server_python_script["port"] == 4000
+
+        # Run a simple request to verify the server is functional
+        result = run_opencode_cli("Say 'test' in one word", proxy_server_python_script["port"])
+
+        assert result.returncode == 0, (
+            f"OpenCode CLI failed with return code {result.returncode}.\n"
+            f"stdout: {result.stdout}\n"
+            f"stderr: {result.stderr}"
+        )
+
+    def test_script_logs_traces(self, proxy_server_python_script: dict) -> None:
+        """Test that traces are logged when using the Python script wrapper."""
+        # Run a command
+        result = run_opencode_cli("What is 1+1?", proxy_server_python_script["port"])
+        assert result.returncode == 0, f"Command failed: {result.stderr}"
+
+        # Verify trace was logged
+        trace = get_latest_trace(proxy_server_python_script["rl_dir"])
+        assert trace is not None, "No trace was logged"
+
+        # Verify trace has required fields
+        assert "uuid" in trace, "UUID not found in trace"
+        assert "messages" in trace, "Messages not found in trace"
+
+        # Verify user message is present
+        user_messages = get_messages_by_role(trace, "user")
+        assert len(user_messages) > 0, "No user messages in trace"
+
+        # Verify assistant response is present
+        assistant_messages = get_messages_by_role(trace, "assistant")
+        assert len(assistant_messages) > 0, "No assistant messages in trace"

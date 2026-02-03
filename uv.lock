@@ -2809,11 +2809,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
-    { name = "httpx" },
-    { name = "litellm" },
     { name = "openai" },
-    { name = "sse-starlette" },
-    { name = "tenacity" },
     { name = "uvicorn", extra = ["standard"] },
 ]
 
@@ -2823,6 +2819,7 @@ all = [
     { name = "datasets" },
     { name = "httpx" },
     { name = "inspect-ai" },
+    { name = "litellm" },
     { name = "mypy" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
@@ -2832,7 +2829,11 @@ all = [
     { name = "respx" },
     { name = "routellm", extra = ["serve"] },
     { name = "ruff" },
+    { name = "sse-starlette" },
     { name = "swebench" },
+]
+anthropic = [
+    { name = "sse-starlette" },
 ]
 benchmark = [
     { name = "bfcl-eval" },
@@ -2851,6 +2852,9 @@ dev = [
     { name = "respx" },
     { name = "ruff" },
 ]
+litellm = [
+    { name = "litellm" },
+]
 routellm = [
     { name = "routellm", extra = ["serve"] },
 ]
@@ -2860,12 +2864,11 @@ requires-dist = [
     { name = "bfcl-eval", marker = "extra == 'benchmark'", specifier = ">=2025.1.0" },
     { name = "datasets", marker = "extra == 'benchmark'", specifier = ">=2.14.0" },
     { name = "fastapi", specifier = ">=0.109.0" },
-    { name = "httpx", specifier = ">=0.28.0" },
     { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.28.0" },
     { name = "inspect-ai", marker = "extra == 'benchmark'", specifier = ">=0.3.0" },
-    { name = "litellm", specifier = ">=1.0.0" },
+    { name = "litellm", marker = "extra == 'litellm'", specifier = ">=1.0.0" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.0.0" },
-    { name = "nemo-switchyard", extras = ["routellm", "dev", "benchmark"], marker = "extra == 'all'" },
+    { name = "nemo-switchyard", extras = ["litellm", "routellm", "anthropic", "dev", "benchmark"], marker = "extra == 'all'" },
     { name = "openai", specifier = ">=1.0.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=7.4.0" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.21.0" },
@@ -2875,12 +2878,11 @@ requires-dist = [
     { name = "respx", marker = "extra == 'dev'", specifier = ">=0.20.0" },
     { name = "routellm", extras = ["serve"], marker = "extra == 'routellm'", specifier = ">=0.1.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.1.0" },
-    { name = "sse-starlette", specifier = ">=2.0.0" },
+    { name = "sse-starlette", marker = "extra == 'anthropic'", specifier = ">=2.0.0" },
     { name = "swebench", marker = "extra == 'benchmark'", specifier = ">=2.0.0" },
-    { name = "tenacity", specifier = ">=8.0.0" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.27.0" },
 ]
-provides-extras = ["routellm", "dev", "benchmark", "all"]
+provides-extras = ["litellm", "routellm", "anthropic", "dev", "benchmark", "all"]
 
 [[package]]
 name = "nest-asyncio2"

@@ -232,6 +232,101 @@ def proxy_server(request, module_test_root: Path) -> Generator[dict, None, None]
     print("[Proxy] Server stopped")
 
 
+# Path to the Python script wrapper
+PYTHON_SCRIPT_PATH = REPO_ROOT / "run_switchyard_opencode.py"
+
+
+@pytest.fixture(scope="function")
+def proxy_server_python_script(request, module_test_root: Path) -> Generator[dict, None, None]:
+    """
+    Start a proxy server using the Python script wrapper (run_switchyard_opencode.py).
+
+    This fixture is similar to proxy_server but uses the Python script instead of
+    the CLI entry point, to verify the script wrapper works correctly.
+    """
+    # Get NVIDIA config from env vars or secrets file
+    config = get_nvidia_config()
+    api_key = config["api_key"]
+    base_url = config["base_url"]
+    model = config["model"]
+
+    if not api_key:
+        pytest.skip(
+            "NVIDIA API key not found. Set NVIDIA_API_KEY environment variable "
+            "or create secrets/secrets.json (copy from secrets/secrets.template.json)"
+        )
+
+    # Create test-specific subdirectory
+    test_name = request.node.name
+    if request.node.cls:
+        test_name = f"{request.node.cls.__name__}__{test_name}"
+    test_name = test_name.replace("[", "_").replace("]", "_").replace("/", "_")
+
+    rl_dir = module_test_root / test_name
+    rl_dir.mkdir(parents=True, exist_ok=True)
+    port = DEFAULT_PROXY_PORT
+
+    # Start the proxy server using Python script
+    print(f"\n[Proxy-Script] === Test: {test_name} ===")
+    print(f"[Proxy-Script] Starting proxy server via Python script on port {port}...")
+    print(f"[Proxy-Script] Script path: {PYTHON_SCRIPT_PATH}")
+    print(f"[Proxy-Script] RL data will be logged to: {rl_dir}")
+    print(f"[Proxy-Script] Using model: {model}")
+
+    proc = subprocess.Popen(
+        [
+            "python",
+            str(PYTHON_SCRIPT_PATH),
+            "--host", "127.0.0.1",
+            "--port", str(port),
+            "--api-key", api_key,
+            "--base-url", base_url,
+            "--model", model,
+            "--rl-log-dir", str(rl_dir),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=str(REPO_ROOT),  # Run from repo root
+    )
+
+    # Wait for server to be ready
+    print("[Proxy-Script] Waiting for server to be ready...")
+    server_ready = wait_for_server(port, timeout=30.0)
+    if not server_ready:
+        proc.terminate()
+        proc.wait()
+        stdout, stderr = proc.communicate()
+        if rl_dir.exists():
+            shutil.rmtree(rl_dir)
+        pytest.fail(
+            f"Server (Python script) failed to start within timeout.\n"
+            f"stdout: {stdout.decode()}\n"
+            f"stderr: {stderr.decode()}"
+        )
+
+    print(f"[Proxy-Script] Server ready at http://127.0.0.1:{port}")
+
+    yield {
+        "process": proc,
+        "port": port,
+        "rl_dir": rl_dir,
+        "base_url": f"http://127.0.0.1:{port}",
+        "model": model,
+        "test_name": test_name,
+        "launch_method": "python_script",
+    }
+
+    # Cleanup: terminate the server
+    print(f"\n[Proxy-Script] Shutting down server for {test_name}...")
+    proc.terminate()
+    try:
+        proc.wait(timeout=5.0)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+    print("[Proxy-Script] Server stopped")
+
+
 def run_opencode_cli(
     prompt: str,
     port: int = DEFAULT_PROXY_PORT,
