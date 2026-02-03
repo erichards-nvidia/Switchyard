@@ -149,7 +149,6 @@ The script accepts the same options as the shell script:
 | `--rl-log-dir` | `./rl_data` | Directory for RL trace logs |
 | `--debug` | disabled | Print request/response to terminal |
 | `--debug-truncate` | none | Max characters in debug output |
-| `--async-mode` | disabled | Buffer writes instead of immediate flush |
 | `--reload` | disabled | Enable auto-reload for development |
 
 Show all options with:

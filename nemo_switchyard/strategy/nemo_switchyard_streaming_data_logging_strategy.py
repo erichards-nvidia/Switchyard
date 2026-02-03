@@ -167,8 +167,8 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
     2. Accumulate content as chunks flow through
     3. Log the complete conversation when the stream ends
 
-    Session-based logging: Each session (sequence of tool calls ending with
-    a non-tool-call response) is written to a dedicated JSON file.
+    Each request/response pair is immediately written to its own JSON file.
+    This ensures no data loss and simplifies trace collection.
 
     For non-streaming responses, it passes through unchanged (use
     NemoSwitchyardRLDataLoggingStrategy for non-streaming logging).
@@ -203,14 +203,8 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
         self.log_dir = Path(config.log_dir)
         self._lock = threading.Lock()
 
-        # Session buffer: accumulates all turns until response has no tool_calls
-        self._session_buffer: list[dict[str, Any]] = []
-        self._session_id: str | None = None
-
         # Stats
         self._entries_logged = 0
-        self._entries_flushed = 0
-        self._sessions_flushed = 0
 
         # Ensure log directory exists
         self.log_dir.mkdir(parents=True, exist_ok=True)
@@ -218,19 +212,19 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
             f"Streaming Data Logging initialized. Output: {self.log_dir}"
         )
 
-    def _get_session_log_file(self, session_id: str) -> Path:
+    def _get_log_file(self) -> Path:
         """
-        Get the log file path for a specific session.
+        Get the log file path for a trace.
 
-        Naming convention: {timestamp}_ses_{session_id}_trace_{trace_id}_{suffix}.json
-        Example: 2026-01-23T19-51-22-407Z_ses_abc123def456_trace_mkraqggc_07ls1a01.json
+        Naming convention: {timestamp}_trace_{trace_id}_{suffix}.json
+        Example: 2026-01-23T19-51-22-407Z_trace_mkraqggc_07ls1a01.json
         """
         # ISO timestamp with dashes instead of colons (file-safe)
         timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H-%M-%S-%f")[:-3] + "Z"
         # Generate trace and suffix IDs
         trace_id = str(uuid_lib.uuid4())[:8]
         suffix_id = str(uuid_lib.uuid4())[:8]
-        return self.log_dir / f"{timestamp}_ses_{session_id}_trace_{trace_id}_{suffix_id}.json"
+        return self.log_dir / f"{timestamp}_trace_{trace_id}_{suffix_id}.json"
 
     def _truncate_content(self, content: str) -> str:
         """Truncate content if it exceeds the configured limit."""
@@ -350,72 +344,28 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
             "is_valid": True,
         }
 
-        self._write_entry_session_based(entry, has_tool_calls=bool(tool_calls))
+        self._write_entry(entry)
 
-    def _write_entry_session_based(self, entry: dict[str, Any], has_tool_calls: bool) -> None:
+    def _write_entry(self, entry: dict[str, Any]) -> None:
         """
-        Write an entry using session-based logging.
+        Write an entry immediately to its own JSON file.
 
-        Heuristic: If response has no tool_calls, the session is complete.
-        Flush all buffered entries for this session to a dedicated file.
-
-        In sync_mode, each entry is flushed immediately regardless of tool_calls.
+        Each request/response pair is written to a separate file for simplicity
+        and to ensure no data loss.
 
         Args:
             entry: The entry to write.
-            has_tool_calls: Whether the response contained tool calls.
         """
         with self._lock:
-            # Start new session if needed
-            if self._session_id is None:
-                # Generate session ID similar to OpenCode format (longer ID)
-                self._session_id = str(uuid_lib.uuid4()).replace("-", "")[:24]
-                logger.info(f"Starting new session: {self._session_id}")
-
-            self._session_buffer.append(entry)
-            self._entries_logged += 1
-
-            # In sync_mode, flush every entry immediately for testing reliability
-            # Otherwise, wait until session ends (no tool_calls) for better performance
-            should_flush = self.config.sync_mode or not has_tool_calls
-
-            if should_flush:
-                if self.config.sync_mode:
-                    logger.debug(
-                        f"Sync mode: flushing entry immediately "
-                        f"(session {self._session_id}, {len(self._session_buffer)} entries)"
-                    )
-                else:
-                    logger.info(
-                        f"Session {self._session_id} ended (no tool_calls). "
-                        f"Flushing {len(self._session_buffer)} entries."
-                    )
-                self._flush_session()
-
-    def _flush_session(self) -> None:
-        """Flush the current session buffer to a dedicated JSON file."""
-        # Must be called with lock held
-        if not self._session_buffer:
-            return
-
-        session_id = self._session_id or str(uuid_lib.uuid4())[:8]
-        entries_to_write = self._session_buffer.copy()
-        self._session_buffer.clear()
-        self._session_id = None  # Reset for next session
-
-        log_file = self._get_session_log_file(session_id)
-        try:
-            # Write as a JSON array (proper .json format)
-            with open(log_file, "w", encoding="utf-8") as f:
-                json.dump(entries_to_write, f, ensure_ascii=False, indent=2)
-            self._entries_flushed += len(entries_to_write)
-            self._sessions_flushed += 1
-            logger.info(f"Flushed session {session_id} ({len(entries_to_write)} entries) to {log_file}")
-        except Exception as e:
-            logger.error(f"Failed to flush session data: {e}")
-            # Put entries back in buffer
-            self._session_buffer = entries_to_write + self._session_buffer
-            self._session_id = session_id
+            log_file = self._get_log_file()
+            try:
+                # Write as a single JSON object
+                with open(log_file, "w", encoding="utf-8") as f:
+                    json.dump(entry, f, ensure_ascii=False, indent=2)
+                self._entries_logged += 1
+                logger.info(f"Wrote trace to {log_file}")
+            except Exception as e:
+                logger.error(f"Failed to write trace data: {e}")
 
     def _is_async_stream(self, data: Any) -> bool:
         """Check if data is an async stream/iterator."""
@@ -455,19 +405,12 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
         return data
 
     def flush(self) -> None:
-        """Manually flush any pending session data."""
-        with self._lock:
-            if self._session_buffer:
-                logger.info(f"Force-flushing incomplete session {self._session_id}")
-                self._flush_session()
+        """No-op for compatibility. Each entry is written immediately."""
+        pass
 
     def get_stats(self) -> dict[str, Any]:
         """Get logging statistics."""
         return {
             "entries_logged": self._entries_logged,
-            "entries_flushed": self._entries_flushed,
-            "sessions_flushed": self._sessions_flushed,
-            "current_session_id": self._session_id,
-            "session_buffer_size": len(self._session_buffer),
             "log_dir": str(self.log_dir),
         }

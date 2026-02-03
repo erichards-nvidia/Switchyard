@@ -23,8 +23,8 @@ Test Categories:
     - TestTraceDataIntegrity: Verify trace data matches actual requests/responses
     - TestPythonScriptWrapper: Tests for the Python script wrapper (run_switchyard_opencode.py)
 
-Note: Sync mode is enabled by default, so traces are written immediately
-after each request. No time.sleep() calls are needed.
+Note: Each request/response pair is written immediately to its own JSON file.
+No time.sleep() calls are needed.
 """
 
 import json
@@ -79,7 +79,7 @@ class TestOpenCodeProxy:
         result = run_opencode_cli("What is 2+2?", proxy_server["port"], config_file=opencode_proxy_config)
         assert result.returncode == 0, f"Command failed: {result.stderr}"
 
-        # Check that a new trace was logged (sync mode - immediate write)
+        # Check that a new trace was logged
         traces = get_all_traces(proxy_server["rl_dir"])
         assert len(traces) > initial_count, "No new trace was logged"
 
@@ -155,7 +155,7 @@ class TestOpenCodeProxy:
             result = run_opencode_cli(prompt, proxy_server["port"], config_file=opencode_proxy_config)
             assert result.returncode == 0, f"Command '{prompt}' failed: {result.stderr}"
 
-        # Check trace count (sync mode - traces written immediately)
+        # Check trace count
         traces = get_all_traces(proxy_server["rl_dir"])
         new_traces = len(traces) - initial_count
 
@@ -211,7 +211,7 @@ class TestMultiTurnConversation:
         )
         assert result2.returncode == 0, f"Second turn failed: {result2.stderr}"
 
-        # Verify traces were created (sync mode - immediate write)
+        # Verify traces were created
         traces = get_all_traces(proxy_server["rl_dir"])
         new_trace_count = len(traces) - initial_count
         assert new_trace_count >= 2, f"Expected at least 2 new traces, got {new_trace_count}"
@@ -280,7 +280,7 @@ class TestMultiTurnConversation:
             if session_id is None:
                 session_id = extract_session_id(result)
 
-        # Verify traces (sync mode - immediate write)
+        # Verify traces
         traces = get_all_traces(proxy_server["rl_dir"])
         new_trace_count = len(traces) - initial_count
         assert new_trace_count >= len(prompts), (
@@ -1377,7 +1377,7 @@ class TestTraceDataIntegrity:
         request_complete_time = time.time()
         assert result.returncode == 0
 
-        # In sync mode, file should be written immediately
+        # File should be written immediately
         time.sleep(0.5)
 
         new_files = set(rl_dir.glob("*.json")) - initial_files
@@ -1390,13 +1390,13 @@ class TestTraceDataIntegrity:
                 f"Trace file created {time_since_request:.1f}s after request - too slow"
             )
 
-    def test_single_trace_file_for_multi_tool_session(
+    def test_single_trace_file_for_multi_tool_request(
         self, proxy_server: dict, test_workspace: Path
     ) -> None:
         """Test that a single request with multiple tool calls produces exactly one trace file.
 
         This is a critical test for trace data integrity. Regardless of how many tools
-        are called during a single session (from user prompt to complete answer),
+        are called during a single request (from user prompt to complete answer),
         the result should be exactly ONE trace file containing the entire conversation.
         """
         rl_dir = proxy_server["rl_dir"]
@@ -1426,26 +1426,19 @@ class TestTraceDataIntegrity:
         final_files = set(rl_dir.glob("*.json"))
         new_files = final_files - initial_files
 
-        # CRITICAL: Should have exactly ONE new trace file for this session
+        # CRITICAL: Should have exactly ONE new trace file for this request
         assert len(new_files) == 1, (
-            f"Expected exactly 1 new trace file for multi-tool session, "
+            f"Expected exactly 1 new trace file for multi-tool request, "
             f"but got {len(new_files)}. Files: {[f.name for f in new_files]}"
         )
 
         # Verify the single trace file contains multiple tool calls
         trace_file = list(new_files)[0]
         with open(trace_file) as f:
-            data = json.load(f)
+            trace = json.load(f)
 
-        # Handle both list (session format) and dict formats
-        if isinstance(data, list):
-            # Session format: array of traces
-            assert len(data) >= 1, "Trace file should have at least one entry"
-            trace = data[-1]  # Get the last/final trace
-        else:
-            trace = data
-
-        # Verify trace structure
+        # Verify trace structure (single JSON object)
+        assert isinstance(trace, dict), "Trace file should contain a single JSON object"
         assert "messages" in trace, "Trace should have messages"
         assert "uuid" in trace, "Trace should have uuid"
 
@@ -1487,9 +1480,8 @@ class TestTraceDataIntegrity:
         - Turn 3 (user prompt -> assistant response) = 1 trace file
         - Total: 3 turns = exactly 3 trace files
 
-        This is different from the single-session multi-tool test:
-        - Multi-tool single turn: 1 trace with multiple tool calls
-        - Multi-turn conversation: N traces, one per turn
+        Each request/response pair (turn) creates one trace file, regardless
+        of how many tool calls happen within that turn.
         """
         rl_dir = proxy_server["rl_dir"]
 

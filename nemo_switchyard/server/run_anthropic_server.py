@@ -105,7 +105,6 @@ def main() -> None:
     if args.enable_rl_logging:
         streaming_config = NemoSwitchyardStreamingDataLoggingStrategyConfig(
             log_dir=args.rl_log_dir,
-            sync_mode=True,
         )
         strategies.append(NemoSwitchyardStreamingDataLoggingStrategy(streaming_config))
 

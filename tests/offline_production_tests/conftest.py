@@ -143,7 +143,7 @@ def proxy_server(request, module_test_root: Path) -> Generator[dict, None, None]
     Directory structure:
         tmp/rl_data_YYYYMMDD_HHMMSS/           (module root)
             └── TestClassName__test_name/      (per-test folder)
-                └── trace_xxx.json
+                └── {timestamp}_trace_xxx.json (one per request/response)
 
     Configuration sources (in priority order):
     1. Environment variables: NVIDIA_API_KEY, NVIDIA_BASE_URL, NVIDIA_MODEL
@@ -151,6 +151,7 @@ def proxy_server(request, module_test_root: Path) -> Generator[dict, None, None]
 
     Note: The proxy runs on port 4000 to match the OpenCode configuration.
     Tests run sequentially so port conflicts don't occur.
+    Each request/response pair is written immediately to its own JSON file.
     """
     # Get NVIDIA config from env vars or secrets file
     config = get_nvidia_config()
@@ -194,7 +195,6 @@ def proxy_server(request, module_test_root: Path) -> Generator[dict, None, None]
             "--base-url", base_url,
             "--model", model,
             "--rl-log-dir", str(rl_dir),
-            # sync_mode is default (True) - traces are written immediately
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -518,7 +518,7 @@ def get_claude_traces(rl_dir: Path) -> list[dict]:
 
     Supports both:
     - JSONL format (one JSON object per line) from RLDataLoggingStrategy
-    - JSON format (JSON array) from StreamingDataLoggingStrategy
+    - JSON format (single JSON object per file) from StreamingDataLoggingStrategy
 
     Args:
         rl_dir: Path to the RL data directory
@@ -528,14 +528,10 @@ def get_claude_traces(rl_dir: Path) -> list[dict]:
     """
     traces = []
 
-    # Handle .json files (streaming strategy format - JSON array)
+    # Handle .json files (streaming strategy format - single object per file)
     for file in sorted(rl_dir.glob("*.json")):
         with open(file) as f:
-            data = json.load(f)
-            if isinstance(data, list):
-                traces.extend(data)
-            else:
-                traces.append(data)
+            traces.append(json.load(f))
 
     # Handle .jsonl files (RL logging strategy format)
     for file in sorted(rl_dir.glob("*.jsonl")):
@@ -735,8 +731,7 @@ def get_latest_trace(rl_dir: Path) -> dict | None:
     """
     Get the most recent trace from the RL data directory.
 
-    Session-based logging writes .json files (one per session).
-    Returns the last trace from the most recent session file.
+    Each request/response pair is written to its own JSON file.
 
     Args:
         rl_dir: Path to the RL data directory
@@ -748,21 +743,16 @@ def get_latest_trace(rl_dir: Path) -> dict | None:
     if not files:
         return None
 
-    # Read the most recent session file (JSON array)
+    # Read the most recent trace file (single JSON object)
     with open(files[0]) as f:
-        data = json.load(f)
-        if isinstance(data, list) and data:
-            return data[-1]  # Last trace in the session
-        elif isinstance(data, dict):
-            return data
-        return None
+        return json.load(f)
 
 
 def get_all_traces(rl_dir: Path) -> list[dict]:
     """
     Get all traces from the RL data directory.
 
-    Session-based logging writes .json files (JSON array, one file per session).
+    Each request/response pair is written to its own JSON file.
 
     Args:
         rl_dir: Path to the RL data directory
@@ -771,14 +761,9 @@ def get_all_traces(rl_dir: Path) -> list[dict]:
         List of all parsed JSON traces
     """
     traces = []
-    # Handle .json files (session-based logging, JSON array)
     for file in sorted(rl_dir.glob("*.json")):
         with open(file) as f:
-            data = json.load(f)
-            if isinstance(data, list):
-                traces.extend(data)
-            else:
-                traces.append(data)
+            traces.append(json.load(f))
     return traces
 
 
