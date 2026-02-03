@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""CLI entry point for running the NemoSwitchyard server with OpenAI format."""
+"""CLI entry point for running the NemoSwitchyard server with OpenAI format.
+
+This server requires litellm. Install with: pip install nemo-switchyard[litellm]
+"""
 
 import argparse
 import logging
 
 from nemo_switchyard.nemo_switchyard import NemoSwitchyard
-from nemo_switchyard.strategy import NemoSwitchyardLiteLLMStrategy
 from nemo_switchyard.server.nemo_switchyard_server import run_server
 from nemo_switchyard.server.nemo_switchyard_server_config import NemoSwitchyardServerConfig, ApiFormat
 
@@ -21,6 +23,9 @@ def main() -> None:
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+
+    # Import LiteLLM strategy lazily - requires litellm optional dependency
+    from nemo_switchyard.strategy import NemoSwitchyardLiteLLMStrategy
 
     config = NemoSwitchyardServerConfig(host=args.host, port=args.port, api_format=ApiFormat.OPENAI)
     strategies = [NemoSwitchyardLiteLLMStrategy()]

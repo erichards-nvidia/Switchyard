@@ -23,13 +23,20 @@ from nemo_switchyard.nemo_switchyard_exceptions import (
 from nemo_switchyard.strategy import (
     NemoSwitchyardStrategy,
     NemoSwitchyardRouteLLMStrategy,
-    NemoSwitchyardLiteLLMStrategy,
     NemoSwitchyardStatsStrategy,
     NemoSwitchyardAnthropicToOpenAIStrategy,
     NemoSwitchyardOpenAIToAnthropicStrategy,
     NemoSwitchyardRLDataLoggingStrategy,
     NemoSwitchyardNoOpStrategy,
 )
+
+
+def __getattr__(name: str):
+    """Lazy import for classes with optional dependencies."""
+    if name == "NemoSwitchyardLiteLLMStrategy":
+        from nemo_switchyard.strategy import NemoSwitchyardLiteLLMStrategy
+        return NemoSwitchyardLiteLLMStrategy
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 __all__ = [
     # Main classes
