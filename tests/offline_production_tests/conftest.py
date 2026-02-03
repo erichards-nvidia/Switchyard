@@ -91,6 +91,9 @@ def wait_for_server(port: int, timeout: float = 30.0) -> bool:
 # Default port that matches OpenCode's configuration
 DEFAULT_PROXY_PORT = 4000
 
+# Default port for Claude Code proxy (Anthropic format)
+DEFAULT_CLAUDE_PROXY_PORT = 8080
+
 
 @pytest.fixture(scope="module")
 def module_test_root(request) -> Generator[Path, None, None]:
@@ -179,9 +182,12 @@ def proxy_server(request, module_test_root: Path) -> Generator[dict, None, None]
     print(f"[Proxy] RL data will be logged to: {rl_dir}")
     print(f"[Proxy] Using model: {model}")
 
+    # Use full path to the command in the venv
+    opencode_cmd = REPO_ROOT / ".venv" / "bin" / "nemo-switchyard-opencode"
+
     proc = subprocess.Popen(
         [
-            "nemo-switchyard-opencode",
+            str(opencode_cmd),
             "--host", "127.0.0.1",
             "--port", str(port),
             "--api-key", api_key,
@@ -273,9 +279,12 @@ def proxy_server_python_script(request, module_test_root: Path) -> Generator[dic
     print(f"[Proxy-Script] RL data will be logged to: {rl_dir}")
     print(f"[Proxy-Script] Using model: {model}")
 
+    # Use full path to python in the venv
+    python_cmd = REPO_ROOT / ".venv" / "bin" / "python"
+
     proc = subprocess.Popen(
         [
-            "python",
+            str(python_cmd),
             str(PYTHON_SCRIPT_PATH),
             "--host", "127.0.0.1",
             "--port", str(port),
@@ -327,6 +336,246 @@ def proxy_server_python_script(request, module_test_root: Path) -> Generator[dic
     print("[Proxy-Script] Server stopped")
 
 
+@pytest.fixture(scope="function")
+def claude_proxy_server(request, module_test_root: Path) -> Generator[dict, None, None]:
+    """
+    Start a Claude Code proxy server (Anthropic format) for each individual test.
+
+    This fixture:
+    1. Creates a test-specific subdirectory for RL data logs
+    2. Starts a fresh Anthropic proxy server on port 8080
+    3. Waits for the server to be ready
+    4. Yields server info to the test
+    5. Shuts down the server after the test completes
+
+    Configuration sources (in priority order):
+    1. Environment variables: NVIDIA_API_KEY, NVIDIA_BASE_URL, NVIDIA_MODEL
+    2. Secrets file: secrets/secrets.json
+    """
+    # Get NVIDIA config from env vars or secrets file
+    config = get_nvidia_config()
+    api_key = config["api_key"]
+    base_url = config["base_url"]
+    model = config["model"]
+
+    if not api_key:
+        pytest.skip(
+            "NVIDIA API key not found. Set NVIDIA_API_KEY environment variable "
+            "or create secrets/secrets.json (copy from secrets/secrets.template.json)"
+        )
+
+    # Create test-specific subdirectory
+    test_name = request.node.name
+    if request.node.cls:
+        test_name = f"{request.node.cls.__name__}__{test_name}"
+    test_name = test_name.replace("[", "_").replace("]", "_").replace("/", "_")
+
+    rl_dir = module_test_root / test_name
+    rl_dir.mkdir(parents=True, exist_ok=True)
+    port = DEFAULT_CLAUDE_PROXY_PORT
+
+    # Start the Anthropic proxy server
+    print(f"\n[ClaudeProxy] === Test: {test_name} ===")
+    print(f"[ClaudeProxy] Starting Anthropic proxy server on port {port}...")
+    print(f"[ClaudeProxy] RL data will be logged to: {rl_dir}")
+    print(f"[ClaudeProxy] Using model: {model}")
+
+    # Set environment variables for the proxy
+    env = os.environ.copy()
+    env["OPENAI_API_KEY"] = api_key
+    env["OPENAI_API_BASE"] = base_url
+    env["TARGET_MODEL"] = model
+
+    # Use full path to the command in the venv
+    anthropic_cmd = REPO_ROOT / ".venv" / "bin" / "nemo-switchyard-anthropic"
+
+    proc = subprocess.Popen(
+        [
+            str(anthropic_cmd),
+            "--host", "127.0.0.1",
+            "--port", str(port),
+            "--enable-rl-logging",
+            "--rl-log-dir", str(rl_dir),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+    )
+
+    # Wait for server to be ready
+    print("[ClaudeProxy] Waiting for server to be ready...")
+    server_ready = wait_for_server(port, timeout=30.0)
+    if not server_ready:
+        proc.terminate()
+        proc.wait()
+        stdout, stderr = proc.communicate()
+        if rl_dir.exists():
+            shutil.rmtree(rl_dir)
+        pytest.fail(
+            f"Claude proxy server failed to start within timeout.\n"
+            f"stdout: {stdout.decode()}\n"
+            f"stderr: {stderr.decode()}"
+        )
+
+    print(f"[ClaudeProxy] Server ready at http://127.0.0.1:{port}")
+
+    yield {
+        "process": proc,
+        "port": port,
+        "rl_dir": rl_dir,
+        "base_url": f"http://127.0.0.1:{port}",
+        "model": model,
+        "test_name": test_name,
+    }
+
+    # Cleanup: terminate the server
+    print(f"\n[ClaudeProxy] Shutting down server for {test_name}...")
+    proc.terminate()
+    try:
+        proc.wait(timeout=5.0)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+    print("[ClaudeProxy] Server stopped")
+
+
+def is_claude_cli_available() -> bool:
+    """Check if Claude CLI is available in PATH."""
+    try:
+        result = subprocess.run(
+            ["claude", "--version"],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+        )
+        return result.returncode == 0
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return False
+
+
+def run_claude_cli(
+    prompt: str,
+    port: int = DEFAULT_CLAUDE_PROXY_PORT,
+    timeout: float = 120.0,
+    max_turns: int = 3,
+    output_format: str = "json",
+    working_dir: Path | None = None,
+) -> subprocess.CompletedProcess:
+    """
+    Run Claude Code CLI command against the Anthropic proxy.
+
+    Args:
+        prompt: The prompt to send
+        port: The proxy server port
+        timeout: Command timeout in seconds
+        max_turns: Maximum agentic turns (default: 3 for faster tests)
+        output_format: Output format (default: "json")
+        working_dir: Optional working directory for Claude
+
+    Returns:
+        CompletedProcess with stdout, stderr, and return code
+    """
+    if not is_claude_cli_available():
+        pytest.skip("Claude CLI not installed. Install with: npm install -g @anthropic-ai/claude-code")
+
+    cmd = [
+        "claude", "-p", prompt,
+        "--dangerously-skip-permissions",
+        "--output-format", output_format,
+        "--max-turns", str(max_turns),
+    ]
+
+    # Set up environment
+    env = os.environ.copy()
+    env["ANTHROPIC_BASE_URL"] = f"http://127.0.0.1:{port}"
+    env["ANTHROPIC_API_KEY"] = "test-key"  # Proxy doesn't validate this
+
+    # Print progress for visibility
+    prompt_preview = prompt[:50] + "..." if len(prompt) > 50 else prompt
+    print(f"\n  [Claude] Running: {prompt_preview}")
+    print(f"  [Claude] Command: claude -p '...' --max-turns {max_turns}")
+
+    start_time = time.time()
+    result = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        env=env,
+        cwd=working_dir,
+    )
+    elapsed = time.time() - start_time
+
+    status = "OK" if result.returncode == 0 else f"FAILED (code={result.returncode})"
+    print(f"  [Claude] {status} in {elapsed:.1f}s")
+
+    return result
+
+
+def get_claude_traces(rl_dir: Path) -> list[dict]:
+    """
+    Get all traces from the Claude proxy RL data directory.
+
+    Supports both:
+    - JSONL format (one JSON object per line) from RLDataLoggingStrategy
+    - JSON format (JSON array) from StreamingDataLoggingStrategy
+
+    Args:
+        rl_dir: Path to the RL data directory
+
+    Returns:
+        List of all parsed JSON traces
+    """
+    traces = []
+
+    # Handle .json files (streaming strategy format - JSON array)
+    for file in sorted(rl_dir.glob("*.json")):
+        with open(file) as f:
+            data = json.load(f)
+            if isinstance(data, list):
+                traces.extend(data)
+            else:
+                traces.append(data)
+
+    # Handle .jsonl files (RL logging strategy format)
+    for file in sorted(rl_dir.glob("*.jsonl")):
+        with open(file) as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    traces.append(json.loads(line))
+
+    return traces
+
+
+def get_latest_claude_trace(rl_dir: Path) -> dict | None:
+    """
+    Get the most recent trace from the Claude proxy RL data directory.
+
+    Args:
+        rl_dir: Path to the RL data directory
+
+    Returns:
+        The parsed JSON trace, or None if no traces found
+    """
+    traces = get_claude_traces(rl_dir)
+    return traces[-1] if traces else None
+
+
+def is_opencode_cli_available() -> bool:
+    """Check if OpenCode CLI is available in PATH."""
+    try:
+        result = subprocess.run(
+            ["opencode", "--version"],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+        )
+        return result.returncode == 0
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return False
+
+
 def run_opencode_cli(
     prompt: str,
     port: int = DEFAULT_PROXY_PORT,
@@ -354,23 +603,26 @@ def run_opencode_cli(
     Returns:
         CompletedProcess with stdout, stderr, and return code
     """
+    if not is_opencode_cli_available():
+        pytest.skip("OpenCode CLI not installed. See OpenCode documentation for installation.")
+
     cmd = ["opencode", "run", prompt, "--format", output_format]
-    
+
     if session_id:
         cmd.extend(["--session", session_id])
     elif continue_last:
         cmd.append("--continue")
-    
+
     # Set up environment with optional custom config
     env = os.environ.copy()
     if config_file:
         env["OPENCODE_CONFIG"] = str(config_file)
-    
+
     # Print progress for visibility during test runs
     prompt_preview = prompt[:50] + "..." if len(prompt) > 50 else prompt
     print(f"\n  [OpenCode] Running: {prompt_preview}")
     print(f"  [OpenCode] Command: {' '.join(cmd[:4])}...")
-    
+
     start_time = time.time()
     result = subprocess.run(
         cmd,
@@ -380,10 +632,10 @@ def run_opencode_cli(
         env=env,
     )
     elapsed = time.time() - start_time
-    
+
     status = "OK" if result.returncode == 0 else f"FAILED (code={result.returncode})"
     print(f"  [OpenCode] {status} in {elapsed:.1f}s")
-    
+
     return result
 
 
@@ -667,6 +919,48 @@ def test_workspace(tmp_path) -> Path:
 
 # Path to integration test OpenCode config template (in project/data_collection/)
 OPENCODE_CONFIG_TEMPLATE = REPO_ROOT / "project" / "data_collection" / "opencode_integration_tests.json"
+
+
+@pytest.fixture(scope="function")
+def opencode_proxy_config(tmp_path, proxy_server) -> Path:
+    """
+    Create a minimal OpenCode configuration file that points to our proxy.
+
+    This fixture creates a simple config without MCP tools, suitable for basic tests.
+    For tests that need MCP tools, use the mcp_config_file fixture instead.
+
+    Returns:
+        Path to the configuration file
+    """
+    nvidia_config = get_nvidia_config()
+
+    config = {
+        "$schema": "https://opencode.ai/config.json",
+        "model": "nvidia_internal/openai/gpt-oss-20b",
+        "provider": {
+            "nvidia_internal": {
+                "npm": "@ai-sdk/openai-compatible",
+                "options": {
+                    "baseURL": f"http://127.0.0.1:{proxy_server['port']}/v1",
+                    "apiKey": nvidia_config.get("api_key", "test-key"),
+                    "temperature": 0.7,
+                    "maxTokens": 1024
+                },
+                "models": {
+                    "openai/gpt-oss-20b": {
+                        "name": "NVIDIA GPT 20B"
+                    }
+                }
+            }
+        }
+    }
+
+    config_dir = tmp_path / "opencode_config"
+    config_dir.mkdir()
+    config_file = config_dir / "opencode.json"
+    config_file.write_text(json.dumps(config, indent=2))
+
+    return config_file
 
 
 @pytest.fixture(scope="function")

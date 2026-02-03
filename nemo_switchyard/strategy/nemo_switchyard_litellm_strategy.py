@@ -98,6 +98,8 @@ class NemoSwitchyardLiteLLMStrategy(NemoSwitchyardStrategy):
         """
         # Override model with TARGET_MODEL (defaults to nvidia/openai/gpt-oss-120b)
         target_model = os.environ.get("TARGET_MODEL", "nvidia/openai/gpt-oss-120b")
+        if target_model:
+            data["model"] = target_model
 
         # Add api_base from environment if not already set
         if "api_base" not in data:

@@ -236,6 +236,24 @@ export ANTHROPIC_API_KEY="your-api-key"
 ./run_switchyard_anthropic.sh
 ```
 
+**With NVIDIA backend and RL logging:**
+
+```bash
+# Start proxy with NVIDIA Inference API and trace collection
+export OPENAI_API_KEY="your-nvidia-api-key"
+export OPENAI_API_BASE="https://inference-api.nvidia.com/v1"
+export TARGET_MODEL="nvidia/openai/gpt-oss-120b"
+
+./run_switchyard_anthropic.sh \
+  --port 8080 \
+  --enable-rl-logging \
+  --rl-log-dir "./traces"
+
+# In another terminal, point Claude Code to the proxy
+export ANTHROPIC_BASE_URL="http://127.0.0.1:8080"
+claude "Your prompt here"
+```
+
 **Detailed documentation:**
 - [OpenCode Server Manual](run_switchyard_opencode_manual.md) — Full setup for OpenCode CLI
 - [Anthropic Server Manual](run_switchyard_anthropic_manual.md) — Full setup for Claude Code CLI

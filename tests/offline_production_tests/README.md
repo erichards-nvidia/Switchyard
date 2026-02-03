@@ -1,20 +1,61 @@
 # Integration Tests
 
-This directory contains end-to-end integration tests for the OpenCode proxy.
+This directory contains end-to-end integration tests for both OpenCode and Claude Code proxies.
 
 ## Overview
 
-These tests verify the full flow:
+These tests verify the full flow for both proxy types:
 
+**OpenCode (OpenAI format):**
 ```
-OpenCode CLI → Proxy Server → NVIDIA API → RL Data Logs
+OpenCode CLI → OpenAI Proxy Server → NVIDIA API → RL Data Logs
+```
+
+**Claude Code (Anthropic format):**
+```
+Claude Code CLI → Anthropic Proxy Server → NVIDIA API → RL Data Logs
 ```
 
 The tests:
 1. Start the proxy server as a subprocess
-2. Run OpenCode CLI commands against the proxy
+2. Run CLI commands (OpenCode or Claude Code) against the proxy
 3. Verify RL traces are logged correctly
 4. Shut down the proxy server
+
+## Quick Start
+
+### Option 1: Standalone Script (Claude Code)
+
+The fastest way to test Claude Code trace collection:
+
+```bash
+# Set your API key
+export NVIDIA_API_KEY="your-nvidia-api-key"
+
+# Run a simple test
+./tests/offline_production_tests/run_claude_trace.sh --prompt "Say hello"
+
+# Traces are saved to: tmp/claude_traces/rl_data_YYYY-MM-DD.jsonl
+```
+
+### Option 2: Pytest (Full Test Suite)
+
+```bash
+# Install dev dependencies
+./setup.sh --dev
+
+# Set API key
+export NVIDIA_API_KEY="your-nvidia-api-key"
+
+# Run all integration tests
+pytest tests/offline_production_tests/ -v
+
+# Run only Claude Code tests
+pytest tests/offline_production_tests/test_claude_switchyard.py -v
+
+# Run only OpenCode tests
+pytest tests/offline_production_tests/test_opencode_switchyard.py -v
+```
 
 ## Prerequisites
 
@@ -23,21 +64,31 @@ The tests:
    ./setup.sh --dev
    ```
 
-2. **OpenCode CLI** installed and configured:
+2. **OpenCode CLI** installed and configured (for OpenCode tests):
    ```bash
    which opencode  # Should return a path
    ```
 
-3. **OpenCode configured to use port 4000** - Your `~/.config/opencode/opencode.json` must have:
+3. **Claude Code CLI** installed (for Claude Code tests):
+   ```bash
+   # Check if installed
+   which claude  # Should return a path
+   claude --version  # Should show version
+
+   # Install if needed
+   npm install -g @anthropic-ai/claude-code
+   ```
+
+5. **OpenCode configured to use port 4000** - Your `~/.config/opencode/opencode.json` must have:
    ```json
    "baseURL": "http://127.0.0.1:4000/v1"
    ```
 
-4. **NVIDIA API credentials** (one of the following):
+6. **NVIDIA API credentials** (one of the following):
    - Environment variable: `NVIDIA_API_KEY`
    - Secrets file: `secrets/secrets.json`
 
-5. **Port 4000 available** - Make sure no other process is using port 4000:
+7. **Port 4000 available** - Make sure no other process is using port 4000:
    ```bash
    lsof -i :4000  # Should return nothing
    ```
@@ -76,10 +127,23 @@ Then edit `secrets/secrets.json`:
 pytest tests/offline_production_tests/ -v
 ```
 
+### Run Only OpenCode Tests
+
+```bash
+pytest tests/offline_production_tests/test_opencode_switchyard.py -v
+```
+
+### Run Only Claude Code Tests
+
+```bash
+pytest tests/offline_production_tests/test_claude_switchyard.py -v
+```
+
 ### Run a Specific Test
 
 ```bash
-pytest tests/offline_production_tests/test_opencode_proxy.py::TestOpenCodeProxy::test_simple_prompt_returns_success -v
+pytest tests/offline_production_tests/test_opencode_switchyard.py::TestOpenCodeProxy::test_simple_prompt_returns_success -v
+pytest tests/offline_production_tests/test_claude_switchyard.py::TestClaudeProxy::test_simple_prompt_returns_success -v
 ```
 
 ### Run with Verbose Output
@@ -101,6 +165,17 @@ pytest -m "not integration" -v
 ```
 
 ## Test Classes
+
+### Claude Code Tests (test_claude_switchyard.py)
+
+| Class | Description |
+|-------|-------------|
+| `TestClaudeProxy` | Basic single-turn tests (prompt success, trace logging, user/assistant messages) |
+| `TestClaudeTraceValidation` | UUID uniqueness, message structure validation |
+| `TestClaudeEdgeCases` | Unicode, special chars, JSON content, long prompts, code snippets |
+| `TestClaudeTraceDataIntegrity` | Exact prompt capture, valid JSONL format, no data mixing |
+
+### OpenCode Tests (test_opencode_switchyard.py)
 
 ### TestOpenCodeProxy (Basic Single-Turn Tests)
 
@@ -217,6 +292,20 @@ Install OpenCode CLI:
 # Check OpenCode documentation for installation instructions
 ```
 
+### Claude Command Not Found
+
+Install Claude Code CLI:
+```bash
+npm install -g @anthropic-ai/claude-code
+```
+
+Or if tests are skipped with "Claude CLI not installed":
+```bash
+# Verify installation
+which claude
+claude --version
+```
+
 ### Timeout Errors
 
 Tests have a default 60-second timeout (reduced since mock MCP tools respond instantly).
@@ -278,14 +367,69 @@ To manually clean up old test data:
 rm -rf tmp/rl_data_*
 ```
 
+## Standalone Claude Trace Collection Script
+
+The `run_claude_trace.sh` script provides a standalone way to collect traces without pytest:
+
+### Basic Usage
+
+```bash
+# Using environment variable for API key
+export NVIDIA_API_KEY="your-key"
+./tests/offline_production_tests/run_claude_trace.sh --prompt "Explain binary search"
+
+# Using command line API key
+./tests/offline_production_tests/run_claude_trace.sh \
+  --api-key "your-key" \
+  --prompt "Explain binary search"
+
+# Using secrets file
+cp secrets/secrets.template.json secrets/secrets.json
+# Edit secrets/secrets.json with your API key
+./tests/offline_production_tests/run_claude_trace.sh --prompt "Explain binary search"
+```
+
+### Script Options
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--api-key KEY` | (from env/secrets) | API key for NVIDIA |
+| `--base-url URL` | `https://inference-api.nvidia.com/v1` | Backend API URL |
+| `--model MODEL` | `nvidia/openai/gpt-oss-120b` | Target model |
+| `--port PORT` | `8080` | Proxy port |
+| `--prompt TEXT` | (required) | Prompt to send |
+| `--prompt-file FILE` | - | Read prompt from file |
+| `--stdin` | - | Read prompt from stdin |
+| `--max-turns N` | `10` | Max agentic turns |
+| `--timeout SECONDS` | `120` | Request timeout |
+| `--rl-log-dir DIR` | `./tmp/claude_traces` | Trace output directory |
+
+### Verifying Trace Generation
+
+```bash
+# Check trace file exists
+ls -la tmp/claude_traces/
+
+# Verify trace structure
+cat tmp/claude_traces/rl_data_*.jsonl | python3 -c "
+import json, sys
+for line in sys.stdin:
+    trace = json.loads(line)
+    print(f'UUID: {trace.get(\"uuid\")}')
+    print(f'Messages: {len(trace.get(\"messages\", []))}')
+"
+```
+
 ## Files Structure
 
 ```
 tests/offline_production_tests/
-├── conftest.py             # Pytest fixtures and helper functions
-├── mock_mcp_server.py      # Mock MCP server with dummy tools
-├── test_opencode_proxy.py  # All test classes
-└── README.md               # This file
+├── conftest.py                  # Pytest fixtures and helper functions
+├── mock_mcp_server.py           # Mock MCP server with dummy tools
+├── test_opencode_switchyard.py  # OpenCode proxy tests (OpenAI format)
+├── test_claude_switchyard.py    # Claude Code proxy tests (Anthropic format)
+├── run_claude_trace.sh          # Standalone Claude trace collection script
+└── README.md                    # This file
 
 project/data_collection/
 └── opencode_integration_tests.json  # OpenCode config template for tests
