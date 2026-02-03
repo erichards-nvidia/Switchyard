@@ -1,167 +1,216 @@
 #!/usr/bin/env python3
 """
-NemoSwitchyard Example Script
+NemoSwitchyard Strategy Chaining Example
 
-This script demonstrates how to use the NemoSwitchyard library
-with different strategy configurations.
+This example demonstrates how to chain multiple strategies together to build
+a complete LLM proxy pipeline with request buffering, API calls, and logging.
+
+Configuration (in priority order):
+    1. Environment variables: NVIDIA_API_KEY, NVIDIA_BASE_URL, NVIDIA_MODEL
+    2. Secrets file: secrets/secrets.json
+
+Usage:
+    export NVIDIA_API_KEY="your-api-key"
+    python examples/nemo_switchyard_example.py
 """
 
 import asyncio
+import json
 import sys
 from pathlib import Path
 
 # Add package to path for development (not needed when installed via pip)
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from examples.utils import get_config, print_config, check_api_key
 from nemo_switchyard import (
     NemoSwitchyard,
+    NemoSwitchyardOpenAIClientStrategyConfig,
+    NemoSwitchyardRLDataLoggingStrategyConfig,
+)
+from nemo_switchyard.strategy import (
+    NemoSwitchyardOpenAIClientStrategy,
+    NemoSwitchyardRequestBufferStrategy,
+    NemoSwitchyardRLDataLoggingStrategy,
+    NemoSwitchyardDebugStrategy,
     NemoSwitchyardNoOpStrategy,
-    NemoSwitchyardLiteLLMStrategy,
-    NemoSwitchyardRouteLLMStrategy,
-    NemoSwitchyardRouteLLMStrategyConfig,
+)
+from nemo_switchyard.nemo_switchyard_debug_strategy_config import (
+    NemoSwitchyardDebugStrategyConfig,
 )
 
 
-def example_noop_strategy():
-    """Example: NoOp strategy (pass-through, does nothing)."""
+async def run_examples():
+    """Run strategy chaining examples."""
+
+    # Load and validate configuration
+    config = get_config()
+    if not check_api_key(config):
+        return
+
+    print_config(config)
+
+    api_key = config["api_key"]
+    base_url = config["base_url"]
+    model = config["model"]
+
+    # ==========================================================================
+    # Example 1: Minimal Setup (Single Strategy)
+    # ==========================================================================
+
     print("=" * 60)
-    print("Example 1: NoOp strategy (pass-through)")
-    print("=" * 60)
-
-    # NoOp + LiteLLM - simplest setup, NoOp does nothing
-    strategies = [
-        NemoSwitchyardNoOpStrategy(),
-        NemoSwitchyardLiteLLMStrategy(),
-    ]
-
-    print(f"Created {len(strategies)} strategies:")
-    for s in strategies:
-        print(f"  - {s.__class__.__name__}")
-
-    # Create proxy with strategies
-    proxy = NemoSwitchyard(strategies)
-    print(f"Proxy initialized with {len(proxy.strategies)} strategies")
-
-    return proxy
-
-
-def example_routellm_strategy():
-    """Example: RouteLLM strategy for intelligent model routing."""
-    print("\n" + "=" * 60)
-    print("Example 2: RouteLLM strategy (intelligent routing)")
+    print("Example 1: Minimal Setup")
     print("=" * 60)
 
-    # Create strategy configs
-    routellm_config = NemoSwitchyardRouteLLMStrategyConfig(
-        router_type="mf",
-        strong_model="gpt-4",
-        weak_model="gpt-3.5-turbo",
-        threshold=0.5,
+    openai_config = NemoSwitchyardOpenAIClientStrategyConfig(
+        api_key=api_key,
+        base_url=base_url,
     )
 
-    # Create strategy instances
-    strategies = [
-        NemoSwitchyardRouteLLMStrategy(routellm_config),
-        NemoSwitchyardLiteLLMStrategy(),
-    ]
+    proxy_minimal = NemoSwitchyard([
+        NemoSwitchyardOpenAIClientStrategy(openai_config),
+    ])
 
-    print(f"Created {len(strategies)} strategies:")
-    for s in strategies:
-        print(f"  - {s.__class__.__name__}")
+    print(f"Created minimal proxy with {len(proxy_minimal.strategies)} strategy")
 
-    print(f"\nRouteLLM config:")
-    print(f"  Router type: {routellm_config.router_type}")
-    print(f"  Strong model: {routellm_config.strong_model}")
-    print(f"  Weak model: {routellm_config.weak_model}")
-    print(f"  Threshold: {routellm_config.threshold}")
+    response = proxy_minimal.completion(
+        model=model,
+        messages=[{"role": "user", "content": "Say hello!"}],
+        max_tokens=50,
+    )
 
-    # Create proxy with strategies
-    proxy = NemoSwitchyard(strategies)
-    print(f"Proxy initialized with {len(proxy.strategies)} strategies")
-
-    return proxy
-
-
-def example_litellm_only():
-    """Example: Use LiteLLM strategy only (simplest case)."""
-    print("\n" + "=" * 60)
-    print("Example 3: LiteLLM only (no routing)")
-    print("=" * 60)
-
-    # Just LiteLLM - no routing, direct pass-through
-    strategies = [NemoSwitchyardLiteLLMStrategy()]
-
-    proxy = NemoSwitchyard(strategies)
-    print(f"Proxy initialized with {len(proxy.strategies)} strategy (LiteLLM only)")
-
-    return proxy
-
-
-def example_sync_completion(proxy: NemoSwitchyard):
-    """Example: Make a synchronous completion call."""
-    print("\n" + "=" * 60)
-    print("Example 4: Sync completion call")
-    print("=" * 60)
-
-    # This would make an actual API call when properly configured
-    # For demonstration, we just show the API:
-    print("Sync call: proxy.completion(")
-    print('    model="openai/gpt-4o",')
-    print('    messages=[{"role": "user", "content": "Hello, how are you?"}]')
-    print(")")
-    print("\n# Uncomment below to make actual API call:")
-    print("# response = proxy.completion(")
-    print('#     model="openai/gpt-4o",')
-    print('#     messages=[{"role": "user", "content": "Hello, how are you?"}]')
-    print("# )")
-    print("# print(response)")
-
-
-async def example_async_completion(proxy: NemoSwitchyard):
-    """Example: Make an asynchronous completion call."""
-    print("\n" + "=" * 60)
-    print("Example 5: Async completion call")
-    print("=" * 60)
-
-    # This would make an actual API call when properly configured
-    # For demonstration, we just show the API:
-    print("Async call: await proxy.acompletion(")
-    print('    model="openai/gpt-4o",')
-    print('    messages=[{"role": "user", "content": "Hello, how are you?"}]')
-    print(")")
-    print("\n# Uncomment below to make actual API call:")
-    print("# response = await proxy.acompletion(")
-    print('#     model="openai/gpt-4o",')
-    print('#     messages=[{"role": "user", "content": "Hello, how are you?"}]')
-    print("# )")
-    print("# print(response)")
-
-
-async def main():
-    """Run all examples."""
-    print("NemoSwitchyard Examples")
-    print("=" * 60)
+    print(f"Response: {response.choices[0].message.content}")
     print()
 
-    # Example 1: NoOp strategy (pass-through)
-    proxy1 = example_noop_strategy()
+    # ==========================================================================
+    # Example 2: With Request Buffer and Debug
+    # ==========================================================================
 
-    # Example 2: RouteLLM strategy
-    proxy2 = example_routellm_strategy()
-
-    # Example 3: LiteLLM only
-    proxy3 = example_litellm_only()
-
-    # Example 4: Sync completion (demonstration)
-    example_sync_completion(proxy1)
-
-    # Example 5: Async completion (demonstration)
-    await example_async_completion(proxy1)
-
-    print("\n" + "=" * 60)
-    print("All examples completed!")
     print("=" * 60)
+    print("Example 2: With Debug Logging")
+    print("=" * 60)
+
+    debug_config = NemoSwitchyardDebugStrategyConfig(
+        enabled=True,
+        truncate_content=100,
+    )
+
+    # Strategy chain:
+    # 1. Debug - prints incoming request
+    # 2. RequestBuffer - stores original request in ctx.metadata
+    # 3. OpenAIClient - makes the API call
+    # 4. Debug - prints the response
+    proxy_debug = NemoSwitchyard([
+        NemoSwitchyardDebugStrategy(debug_config),
+        NemoSwitchyardRequestBufferStrategy(),
+        NemoSwitchyardOpenAIClientStrategy(openai_config),
+        NemoSwitchyardDebugStrategy(debug_config),
+    ])
+
+    print(f"Created debug proxy with {len(proxy_debug.strategies)} strategies")
+    print("Strategy chain: Debug -> RequestBuffer -> OpenAIClient -> Debug")
+    print("-" * 40)
+
+    response = await proxy_debug.acompletion(
+        model=model,
+        messages=[{"role": "user", "content": "What is 2+2?"}],
+        max_tokens=50,
+    )
+
+    print("-" * 40)
+    print(f"Final: {response.choices[0].message.content}")
+    print()
+
+    # ==========================================================================
+    # Example 3: With RL Data Logging
+    # ==========================================================================
+
+    print("=" * 60)
+    print("Example 3: With RL Data Logging")
+    print("=" * 60)
+
+    log_dir = "./logs/example_rl_data"
+
+    rl_config = NemoSwitchyardRLDataLoggingStrategyConfig(
+        log_dir=log_dir,
+        buffer_size=1,  # Flush immediately for demo
+    )
+
+    # Strategy chain for RL data collection:
+    # 1. RequestBuffer - stores original request (required for RL logging)
+    # 2. OpenAIClient - makes the API call
+    # 3. RLDataLogging - logs request/response for training
+    proxy_rl = NemoSwitchyard([
+        NemoSwitchyardRequestBufferStrategy(),
+        NemoSwitchyardOpenAIClientStrategy(openai_config),
+        NemoSwitchyardRLDataLoggingStrategy(rl_config),
+    ])
+
+    print(f"Created RL logging proxy with {len(proxy_rl.strategies)} strategies")
+    print("Strategy chain: RequestBuffer -> OpenAIClient -> RLDataLogging")
+    print(f"Logs will be written to: {log_dir}")
+
+    response = await proxy_rl.acompletion(
+        model=model,
+        messages=[
+            {"role": "system", "content": "You are a helpful assistant."},
+            {"role": "user", "content": "What is the capital of Japan?"},
+        ],
+        max_tokens=50,
+    )
+
+    print(f"Response: {response.choices[0].message.content}")
+
+    # Check the logged data
+    log_path = Path(log_dir)
+    if log_path.exists():
+        log_files = list(log_path.glob("*.jsonl"))
+        if log_files:
+            print(f"\nLogged to: {log_files[0]}")
+            with open(log_files[0]) as f:
+                for line in f:
+                    entry = json.loads(line)
+                    print(f"  UUID: {entry['uuid'][:8]}...")
+                    print(f"  Messages: {len(entry['messages'])} messages")
+    print()
+
+    # ==========================================================================
+    # Example 4: NoOp Strategy (Pass-through)
+    # ==========================================================================
+
+    print("=" * 60)
+    print("Example 4: NoOp Strategy")
+    print("=" * 60)
+
+    # NoOp strategy does nothing - useful for testing or conditional chains
+    proxy_noop = NemoSwitchyard([
+        NemoSwitchyardNoOpStrategy(),  # Does nothing, just passes data through
+        NemoSwitchyardOpenAIClientStrategy(openai_config),
+    ])
+
+    print(f"Created proxy with NoOp + OpenAIClient")
+    print("NoOp strategy is useful for testing or as a placeholder")
+
+    response = await proxy_noop.acompletion(
+        model=model,
+        messages=[{"role": "user", "content": "Name a color."}],
+        max_tokens=20,
+    )
+
+    print(f"Response: {response.choices[0].message.content}")
+    print()
+
+    print("=" * 60)
+    print("Examples completed!")
+    print("=" * 60)
+    print()
+    print("Key takeaways:")
+    print("  - Strategies are chained in order")
+    print("  - Each strategy processes data and passes to next")
+    print("  - RequestBuffer stores original request for logging strategies")
+    print("  - Debug strategy prints request/response for development")
+    print("  - RLDataLogging captures data for model training")
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(run_examples())
