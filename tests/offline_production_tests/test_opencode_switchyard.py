@@ -202,20 +202,24 @@ class TestMultiTurnConversation:
         initial_count = len(initial_traces)
 
         # First turn: start a conversation and get session ID
+        # Note: Avoid phrases about preferences or "remember" which trigger opencode's memory
+        # feature and cause an agentic tool-calling loop that won't terminate within test timeout.
+        # Use simple factual prompts that don't require tool use.
         result1 = run_opencode_cli(
-            "My favorite color is blue. Remember this.",
+            "What is 2+2? Reply with just the number.",
             proxy_server["port"],
             timeout=180.0,
             config_file=opencode_proxy_config,
         )
         assert result1.returncode == 0, f"First turn failed: {result1.stderr}"
-        
+
         # Extract session ID from response
         session_id = extract_session_id(result1)
+        assert session_id is not None, f"Failed to extract session ID from response: {result1.stdout[:500]}"
 
         # Second turn: continue using the same session ID
         result2 = run_opencode_cli(
-            "What is my favorite color that I just told you?",
+            "Add 3 to that result. Reply with just the number.",
             proxy_server["port"],
             timeout=180.0,
             session_id=session_id,
