@@ -824,7 +824,7 @@ def wait_for_traces(rl_dir: Path, expected_count: int, timeout: float = 10.0) ->
     start_time = time.time()
     last_log_time = start_time
     while time.time() - start_time < timeout:
-        traces = get_all_traces(rl_dir)
+        traces = get_all_traces(rl_dir, wait=0)  # No wait - we're polling
         if len(traces) >= expected_count:
             logger.info(f"  [Traces] Found {len(traces)}/{expected_count} traces")
             return traces
@@ -833,7 +833,7 @@ def wait_for_traces(rl_dir: Path, expected_count: int, timeout: float = 10.0) ->
             logger.info(f"  [Traces] Waiting for traces: {len(traces)}/{expected_count} ({elapsed:.1f}s elapsed)")
             last_log_time = time.time()
         time.sleep(0.5)
-    traces = get_all_traces(rl_dir)
+    traces = get_all_traces(rl_dir, wait=0)  # No wait - final check
     logger.warning(f"  [Traces] Timeout waiting for traces: got {len(traces)}/{expected_count}")
     return traces
 

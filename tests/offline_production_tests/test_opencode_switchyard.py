@@ -154,7 +154,7 @@ class TestOpenCodeProxy:
 
     def test_multiple_requests_create_multiple_traces(self, proxy_server: dict, opencode_proxy_config: Path) -> None:
         """Test that multiple requests create multiple traces."""
-        initial_traces = get_all_traces(proxy_server["rl_dir"])
+        initial_traces = get_all_traces(proxy_server["rl_dir"], wait=0)
         initial_count = len(initial_traces)
 
         # Run multiple commands
@@ -198,7 +198,7 @@ class TestMultiTurnConversation:
 
     def test_two_turn_conversation(self, proxy_server: dict, opencode_proxy_config: Path) -> None:
         """Test a two-turn conversation creates multiple traces."""
-        initial_traces = get_all_traces(proxy_server["rl_dir"])
+        initial_traces = get_all_traces(proxy_server["rl_dir"], wait=0)
         initial_count = len(initial_traces)
 
         # First turn: start a conversation and get session ID
@@ -280,7 +280,7 @@ class TestMultiTurnConversation:
 
     def test_multi_turn_traces_logged(self, proxy_server: dict, opencode_proxy_config: Path) -> None:
         """Test that each turn in a multi-turn conversation creates a trace."""
-        initial_traces = get_all_traces(proxy_server["rl_dir"])
+        initial_traces = get_all_traces(proxy_server["rl_dir"], wait=0)
         initial_count = len(initial_traces)
 
         prompts = [
@@ -427,7 +427,7 @@ class TestBuiltinToolCalling:
 
     def test_tool_calls_logged_in_trace(self, proxy_server: dict, opencode_proxy_config: Path) -> None:
         """Test that tool calls are properly logged in the trace."""
-        initial_traces = get_all_traces(proxy_server["rl_dir"])
+        initial_traces = get_all_traces(proxy_server["rl_dir"], wait=0)
         initial_count = len(initial_traces)
 
         # Request something that should trigger a tool call
@@ -557,7 +557,7 @@ class TestMCPToolCalling:
 
     def test_mcp_tool_calls_in_trace(self, proxy_server: dict, mcp_config_file: Path) -> None:
         """Test that MCP tool calls are logged in the trace."""
-        initial_traces = get_all_traces(proxy_server["rl_dir"])
+        initial_traces = get_all_traces(proxy_server["rl_dir"], wait=0)
         initial_count = len(initial_traces)
 
         result = run_opencode_cli(
@@ -606,7 +606,7 @@ class TestLongConversations:
 
     def test_five_turn_conversation(self, proxy_server: dict, opencode_proxy_config: Path) -> None:
         """Test a five-turn conversation maintains context."""
-        initial_traces = get_all_traces(proxy_server["rl_dir"])
+        initial_traces = get_all_traces(proxy_server["rl_dir"], wait=0)
         initial_count = len(initial_traces)
 
         prompts = [
@@ -635,7 +635,7 @@ class TestLongConversations:
 
     def test_ten_turn_conversation(self, proxy_server: dict, opencode_proxy_config: Path) -> None:
         """Test a ten-turn conversation for extended context handling."""
-        initial_traces = get_all_traces(proxy_server["rl_dir"])
+        initial_traces = get_all_traces(proxy_server["rl_dir"], wait=0)
         initial_count = len(initial_traces)
 
         # Generate 10 simple prompts
@@ -712,7 +712,7 @@ class TestTraceValidation:
 
     def test_trace_uuid_unique(self, proxy_server: dict, opencode_proxy_config: Path) -> None:
         """Test that each trace has a unique UUID."""
-        initial_traces = get_all_traces(proxy_server["rl_dir"])
+        initial_traces = get_all_traces(proxy_server["rl_dir"], wait=0)
         initial_count = len(initial_traces)
 
         # Create multiple traces with simple prompts
@@ -818,7 +818,7 @@ class TestTraceValidation:
 
     def test_multiple_traces_all_valid_structure(self, proxy_server: dict, opencode_proxy_config: Path) -> None:
         """Test that multiple traces all have valid structure."""
-        initial_traces = get_all_traces(proxy_server["rl_dir"])
+        initial_traces = get_all_traces(proxy_server["rl_dir"], wait=0)
         initial_count = len(initial_traces)
 
         # Create several traces with simple math prompts
