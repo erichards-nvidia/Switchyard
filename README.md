@@ -105,29 +105,15 @@ uv pip install ".[all]"
 #### Basic Example with LiteLLM Strategy
 
 ```python
-from nemo_switchyard import (
-    NemoSwitchyard,
-    NemoSwitchyardConfig,
-    NemoSwitchyardStrategyEnum,
-    NemoSwitchyardLiteLLMStrategyConfig,
-)
+from nemo_switchyard import NemoSwitchyard, NemoSwitchyardLiteLLMStrategy
 
-# Create configuration
-config = NemoSwitchyardConfig(
-    strategies=[NemoSwitchyardStrategyEnum.LITELLM],
-    strategy_configs={
-        NemoSwitchyardStrategyEnum.LITELLM: NemoSwitchyardLiteLLMStrategyConfig(
-            model="openai/gpt-4",
-            api_base="https://api.openai.com/v1",
-        )
-    }
-)
-
-# Create switchyard
-switchyard = NemoSwitchyard(config)
+# Create switchyard with LiteLLM strategy
+strategies = [NemoSwitchyardLiteLLMStrategy()]
+switchyard = NemoSwitchyard(strategies)
 
 # Synchronous completion
 response = switchyard.completion(
+    model="openai/gpt-4",
     messages=[{"role": "user", "content": "Hello!"}],
     temperature=0.7,
     max_tokens=256,
@@ -136,33 +122,30 @@ print(response.choices[0].message.content)
 
 # Asynchronous completion
 response = await switchyard.acompletion(
+    model="openai/gpt-4",
     messages=[{"role": "user", "content": "Hello!"}],
 )
 ```
 
-#### Using YAML Configuration
+#### Using OpenAI Client Strategy
 
-Create a config file `config.yaml`:
-
-```yaml
-strategies:
-  - litellm
-
-strategy_configs:
-  litellm:
-    model: openai/gpt-4
-    api_base: https://api.openai.com/v1
-    timeout: 30.0
-    max_retries: 2
-```
-
-Load and use:
+For direct OpenAI SDK usage with custom endpoints:
 
 ```python
-from nemo_switchyard import NemoSwitchyard, NemoSwitchyardConfig
+from nemo_switchyard import (
+    NemoSwitchyard,
+    NemoSwitchyardOpenAIClientStrategyConfig,
+)
+from nemo_switchyard.strategy import NemoSwitchyardOpenAIClientStrategy
 
-config = NemoSwitchyardConfig.from_yaml("config.yaml")
-switchyard = NemoSwitchyard(config)
+config = NemoSwitchyardOpenAIClientStrategyConfig(
+    api_key="your-api-key",
+    base_url="https://api.openai.com/v1",
+    model="gpt-4",
+)
+
+strategies = [NemoSwitchyardOpenAIClientStrategy(config)]
+switchyard = NemoSwitchyard(strategies)
 
 response = switchyard.completion(
     messages=[{"role": "user", "content": "Hello!"}]
@@ -179,27 +162,57 @@ os.environ["OPENAI_API_KEY"] = "your-api-key"
 
 from nemo_switchyard import (
     NemoSwitchyard,
-    NemoSwitchyardConfig,
-    NemoSwitchyardStrategyEnum,
+    NemoSwitchyardRouteLLMStrategy,
     NemoSwitchyardRouteLLMStrategyConfig,
 )
 
-config = NemoSwitchyardConfig(
-    strategies=[NemoSwitchyardStrategyEnum.ROUTELLM],
-    strategy_configs={
-        NemoSwitchyardStrategyEnum.ROUTELLM: NemoSwitchyardRouteLLMStrategyConfig(
-            router_type="mf",
-            strong_model="gpt-4",
-            weak_model="gpt-3.5-turbo",
-            threshold=0.5,
-        )
-    }
+config = NemoSwitchyardRouteLLMStrategyConfig(
+    router_type="mf",
+    strong_model="gpt-4",
+    weak_model="gpt-3.5-turbo",
+    threshold=0.5,
 )
 
-switchyard = NemoSwitchyard(config)
+strategies = [NemoSwitchyardRouteLLMStrategy(config)]
+switchyard = NemoSwitchyard(strategies)
+
 response = switchyard.completion(
     messages=[{"role": "user", "content": "What is 2+2?"}]
 )
+```
+
+#### Model Comparison Strategy (A/B Testing)
+
+Compare responses from two models for offline analysis:
+
+```python
+from nemo_switchyard import (
+    NemoSwitchyard,
+    NemoSwitchyardModelComparisonStrategy,
+    NemoSwitchyardModelComparisonStrategyConfig,
+    NemoSwitchyardOpenAIClientStrategyConfig,
+    NemoSwitchyardRequestBufferStrategy,
+)
+
+config = NemoSwitchyardModelComparisonStrategyConfig(
+    base_model_config=NemoSwitchyardOpenAIClientStrategyConfig(
+        api_key="...", model="gpt-4o"
+    ),
+    comparison_model_config=NemoSwitchyardOpenAIClientStrategyConfig(
+        api_key="...", model="gpt-4o-mini"
+    ),
+    sampling_rate=0.1,  # Compare 10% of traffic
+    log_dir="./logs/model_comparison",
+)
+
+strategies = [
+    NemoSwitchyardRequestBufferStrategy(),
+    NemoSwitchyardModelComparisonStrategy(config),
+]
+switchyard = NemoSwitchyard(strategies)
+
+# Requests may be sampled for comparison; logs written to log_dir
+response = switchyard.completion(messages=[...])
 ```
 
 ### As a Server
@@ -227,28 +240,6 @@ export ANTHROPIC_API_KEY="your-api-key"
 - [OpenCode Server Manual](run_switchyard_opencode_manual.md) — Full setup for OpenCode CLI
 - [Anthropic Server Manual](run_switchyard_anthropic_manual.md) — Full setup for Claude Code CLI
 
-### As a Python Library (Simple)
-
-```python
-from nemo_switchyard import NemoSwitchyard
-from nemo_switchyard.strategy import NemoSwitchyardLiteLLMStrategy
-
-strategies = [NemoSwitchyardLiteLLMStrategy()]
-switchyard = NemoSwitchyard(strategies)
-
-# Synchronous
-response = switchyard.completion(
-    model="openai/gpt-4",
-    messages=[{"role": "user", "content": "Hello!"}],
-)
-
-# Asynchronous
-response = await switchyard.acompletion(
-    model="openai/gpt-4",
-    messages=[{"role": "user", "content": "Hello!"}],
-)
-```
-
 See `examples/` directory for more complete examples.
 
 ## Available Strategies
@@ -258,6 +249,7 @@ See `examples/` directory for more complete examples.
 | `LiteLLM` | Unified LLM provider access (100+ providers) | Backend routing |
 | `OpenAIClient` | Direct OpenAI SDK client | OpenAI-compatible backends |
 | `RouteLLM` | Intelligent routing between strong/weak models | Cost optimization |
+| `ModelComparison` | A/B testing between two models with logging | Model evaluation |
 | `StreamingDataLogging` | Capture streaming responses for RL training | Data collection |
 | `RLDataLogging` | Capture non-streaming responses for RL training | Data collection |
 | `RequestBuffer` | Store original request in context | Logging support |

@@ -18,6 +18,7 @@ from nemo_switchyard.strategy.nemo_switchyard_streaming_data_logging_strategy im
 from nemo_switchyard.strategy.nemo_switchyard_noop_strategy import NemoSwitchyardNoOpStrategy
 from nemo_switchyard.strategy.nemo_switchyard_debug_strategy import NemoSwitchyardDebugStrategy
 from nemo_switchyard.strategy.nemo_switchyard_request_buffer_strategy import NemoSwitchyardRequestBufferStrategy
+from nemo_switchyard.strategy.nemo_switchyard_model_comparison_strategy import NemoSwitchyardModelComparisonStrategy
 
 
 def __getattr__(name: str):
@@ -49,4 +50,5 @@ __all__ = [
     "NemoSwitchyardNoOpStrategy",
     "NemoSwitchyardDebugStrategy",
     "NemoSwitchyardRequestBufferStrategy",
+    "NemoSwitchyardModelComparisonStrategy",
 ]
