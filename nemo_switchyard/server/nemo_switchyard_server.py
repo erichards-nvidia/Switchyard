@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from nemo_switchyard.nemo_switchyard import NemoSwitchyard
 from nemo_switchyard.server.nemo_switchyard_server_config import NemoSwitchyardServerConfig, ApiFormat
-from nemo_switchyard.server.endpoints import openai_router, anthropic_router
+from nemo_switchyard.server.endpoints import openai_router
 
 
 logger = logging.getLogger(__name__)
@@ -74,6 +74,14 @@ def create_app(
         app.include_router(openai_router, tags=["OpenAI Compatible"])
         endpoint_info = "/v1/chat/completions (OpenAI/LiteLLM)"
     else:
+        # Anthropic endpoint requires sse-starlette (optional dependency)
+        try:
+            from nemo_switchyard.server.endpoints import anthropic_router
+        except ImportError as e:
+            raise ImportError(
+                "Anthropic API format requires sse-starlette. "
+                "Install with: pip install nemo-switchyard[anthropic]"
+            ) from e
         app.include_router(anthropic_router, tags=["Anthropic Compatible"])
         endpoint_info = "/v1/messages (Anthropic)"
     

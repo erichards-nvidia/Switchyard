@@ -32,7 +32,7 @@ export OPENAI_BASE_URL="https://api.openai.com/v1"
 | `--port` | `4000` | Port to bind the server to |
 | `--api-key` | (env var) | API key for the backend LLM provider |
 | `--base-url` | (env var) | Base URL for the backend LLM API |
-| `--model` | (from request) | Model name to use (overrides model in incoming requests) |
+| `--model` | (from request) | Optional model name override (if not set, uses model from client request) |
 | `--rl-log-dir` | `./rl_data` | Directory to save RL training data traces |
 | `--debug` | disabled | Enable debug mode to print request/response to terminal |
 | `--debug-truncate` | `0` (none) | Max characters in debug output (0 = no truncation) |
@@ -116,6 +116,46 @@ The `--model` option overrides the model name from incoming requests, useful whe
   --model "nvidia/openai/gpt-oss-20b" \
   --rl-log-dir "./my_traces" \
   --debug
+```
+
+## Launch Programmatically
+
+Instead of using the shell script, you can start the server programmatically in Python. This offers more flexibility for custom configurations, dynamic settings, or embedding the server in larger applications.
+
+A ready-to-use script is provided at the repo root: `run_switchyard_opencode.py`
+
+```bash
+# Basic usage (model name comes from client request)
+python run_switchyard_opencode.py --host 127.0.0.1 --port 4000 --base-url "http://127.0.0.1:5000/v1" --api-key dummy
+
+# With model override (optional - use if client sends wrong model name)
+python run_switchyard_opencode.py --host 127.0.0.1 --port 4000 --base-url "http://127.0.0.1:5000/v1" --api-key dummy --model "your-model"
+
+# With debug enabled
+python run_switchyard_opencode.py --host 127.0.0.1 --port 4000 --base-url "http://127.0.0.1:5000/v1" --api-key dummy --debug
+```
+
+### Python Script Options
+
+The script accepts the same options as the shell script:
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--host` | `127.0.0.1` | Host address to bind the server to |
+| `--port`, `-p` | `4000` | Port to bind the server to |
+| `--api-key` | (env var) | API key for the backend LLM provider |
+| `--base-url` | (env var) | Base URL for the backend LLM API |
+| `--model` | (from request) | Optional model name override (uses client's model if not set) |
+| `--rl-log-dir` | `./rl_data` | Directory for RL trace logs |
+| `--debug` | disabled | Print request/response to terminal |
+| `--debug-truncate` | none | Max characters in debug output |
+| `--async-mode` | disabled | Buffer writes instead of immediate flush |
+| `--reload` | disabled | Enable auto-reload for development |
+
+Show all options with:
+
+```bash
+python run_switchyard_opencode.py --help
 ```
 
 ## OpenCode CLI Setup
@@ -215,5 +255,5 @@ The OpenCode proxy uses the following strategy chain:
 1. **Debug** (if enabled) - prints incoming request
 2. **RequestBuffer** - stores original request for logging
 3. **OpenAIClient** - forwards request to backend LLM
-4. **RLDataLogging** - saves trace data for RL training
+4. **StreamingDataLogging** - captures streaming responses and saves traces for RL training
 5. **Debug** (if enabled) - prints response

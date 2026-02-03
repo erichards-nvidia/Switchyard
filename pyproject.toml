@@ -26,18 +26,20 @@ classifiers = [
 ]
 
 dependencies = [
-    "litellm>=1.0.0",
     "openai>=1.0.0",
-    "tenacity>=8.0.0",
-    "httpx>=0.28.0",
     "fastapi>=0.109.0",
     "uvicorn[standard]>=0.27.0",
-    "sse-starlette>=2.0.0",
 ]
 
 [project.optional-dependencies]
+litellm = [
+    "litellm>=1.0.0",
+]
 routellm = [
     "routellm[serve]>=0.1.0",
+]
+anthropic = [
+    "sse-starlette>=2.0.0",
 ]
 dev = [
     "pytest>=7.4.0",
@@ -57,7 +59,7 @@ benchmark = [
     "swebench>=2.0.0",
 ]
 all = [
-    "nemo-switchyard[routellm,dev,benchmark]",
+    "nemo-switchyard[litellm,routellm,anthropic,dev,benchmark]",
 ]
 
 [project.scripts]
