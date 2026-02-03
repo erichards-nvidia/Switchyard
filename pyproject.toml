@@ -86,6 +86,9 @@ timeout = 120  # Default timeout for all tests (2 minutes)
 markers = [
     "integration: marks tests as integration tests (deselect with '-m \"not integration\"')",
 ]
+# For integration/production tests, recommend using -x to stop on first failure:
+#   pytest tests/offline_production_tests/ -v -x
+addopts = "-x"  # Stop on first failure by default (use --no-x to override)
 
 [tool.ruff]
 line-length = 100

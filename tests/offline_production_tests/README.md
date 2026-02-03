@@ -121,6 +121,14 @@ Then edit `secrets/secrets.json`:
 
 ## Running Tests
 
+**Note:** Tests are configured to stop on first failure (`-x` by default in `pyproject.toml`).
+This is intentional for production tests since each test involves API calls and can be slow.
+To run all tests even if some fail, use `--no-x`:
+
+```bash
+pytest tests/offline_production_tests/ -v --no-x
+```
+
 ### Run All Integration Tests
 
 ```bash

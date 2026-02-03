@@ -1,10 +1,12 @@
 """Pytest fixtures for OpenCode proxy integration tests."""
 
 import json
+import logging
 import os
 import shutil
 import socket
 import subprocess
+import sys
 import time
 import uuid as uuid_lib
 from datetime import datetime
@@ -12,6 +14,16 @@ from pathlib import Path
 from typing import Generator
 
 import pytest
+
+# Configure logging for test progress visibility
+# This helps users understand what's happening during slow test runs
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+    datefmt="%H:%M:%S",
+    stream=sys.stdout,
+)
+logger = logging.getLogger("offline_tests")
 
 # Path to secrets file (relative to repo root)
 REPO_ROOT = Path(__file__).parent.parent.parent
@@ -71,20 +83,30 @@ def find_free_port() -> int:
         return s.getsockname()[1]
 
 
-def wait_for_server(port: int, timeout: float = 30.0) -> bool:
+def wait_for_server(port: int, timeout: float = 30.0, server_name: str = "server") -> bool:
     """Wait for the server to be ready to accept connections."""
     start_time = time.time()
+    last_log_time = start_time
+    attempt = 0
 
     while time.time() - start_time < timeout:
+        attempt += 1
+        elapsed = time.time() - start_time
         try:
             # Just check if the port is accepting connections
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
                 s.settimeout(1.0)
                 s.connect(("127.0.0.1", port))
+                logger.info(f"  {server_name} ready after {elapsed:.1f}s (attempt {attempt})")
                 return True
         except (socket.timeout, ConnectionRefusedError, OSError):
+            # Log progress every 5 seconds to show we're still waiting
+            if time.time() - last_log_time >= 5.0:
+                logger.info(f"  Still waiting for {server_name}... ({elapsed:.1f}s elapsed, attempt {attempt})")
+                last_log_time = time.time()
             time.sleep(0.5)
 
+    logger.warning(f"  {server_name} failed to start after {timeout:.1f}s ({attempt} attempts)")
     return False
 
 
@@ -111,8 +133,11 @@ def module_test_root(request) -> Generator[Path, None, None]:
     root_dir.mkdir(parents=True, exist_ok=True)
 
     module_name = request.module.__name__.split(".")[-1]
-    print(f"\n[TestRoot] Created root directory: {root_dir}")
-    print(f"[TestRoot] Module: {module_name}")
+    logger.info(f"")
+    logger.info(f"[TestRoot] {'='*60}")
+    logger.info(f"[TestRoot] Module: {module_name}")
+    logger.info(f"[TestRoot] Root directory: {root_dir}")
+    logger.info(f"[TestRoot] {'='*60}")
 
     yield root_dir
 
@@ -121,7 +146,7 @@ def module_test_root(request) -> Generator[Path, None, None]:
     # Set CLEANUP_TRACES=1 to delete them after tests
     if os.environ.get("CLEANUP_TRACES") == "1" and root_dir.exists():
         shutil.rmtree(root_dir)
-        print(f"[TestRoot] Cleaned up: {root_dir}")
+        logger.info(f"[TestRoot] Cleaned up: {root_dir}")
 
 
 @pytest.fixture(scope="function")
@@ -178,10 +203,13 @@ def proxy_server(request, module_test_root: Path) -> Generator[dict, None, None]
     port = DEFAULT_PROXY_PORT
 
     # Start the proxy server
-    print(f"\n[Proxy] === Test: {test_name} ===")
-    print(f"[Proxy] Starting proxy server on port {port}...")
-    print(f"[Proxy] RL data will be logged to: {rl_dir}")
-    print(f"[Proxy] Using model: {model}")
+    logger.info(f"")
+    logger.info(f"[Proxy] {'='*60}")
+    logger.info(f"[Proxy] Test: {test_name}")
+    logger.info(f"[Proxy] {'='*60}")
+    logger.info(f"[Proxy] Starting proxy server on port {port}...")
+    logger.info(f"[Proxy] RL data will be logged to: {rl_dir}")
+    logger.info(f"[Proxy] Using model: {model}")
 
     # Use full path to the command in the venv
     opencode_cmd = REPO_ROOT / ".venv" / "bin" / "nemo-switchyard-opencode"
@@ -201,8 +229,8 @@ def proxy_server(request, module_test_root: Path) -> Generator[dict, None, None]
     )
 
     # Wait for server to be ready
-    print("[Proxy] Waiting for server to be ready...")
-    server_ready = wait_for_server(port, timeout=30.0)
+    logger.info("[Proxy] Waiting for server to be ready...")
+    server_ready = wait_for_server(port, timeout=30.0, server_name="Proxy")
     if not server_ready:
         proc.terminate()
         proc.wait()
@@ -216,7 +244,7 @@ def proxy_server(request, module_test_root: Path) -> Generator[dict, None, None]
             f"stderr: {stderr.decode()}"
         )
 
-    print(f"[Proxy] Server ready at http://127.0.0.1:{port}")
+    logger.info(f"[Proxy] Server ready at http://127.0.0.1:{port}")
 
     yield {
         "process": proc,
@@ -228,14 +256,15 @@ def proxy_server(request, module_test_root: Path) -> Generator[dict, None, None]
     }
 
     # Cleanup: terminate the server
-    print(f"\n[Proxy] Shutting down server for {test_name}...")
+    logger.info(f"[Proxy] Shutting down server for {test_name}...")
     proc.terminate()
     try:
         proc.wait(timeout=5.0)
     except subprocess.TimeoutExpired:
+        logger.warning("[Proxy] Server did not stop gracefully, killing...")
         proc.kill()
         proc.wait()
-    print("[Proxy] Server stopped")
+    logger.info("[Proxy] Server stopped")
 
 
 # Path to the Python script wrapper
@@ -273,11 +302,14 @@ def proxy_server_python_script(request, module_test_root: Path) -> Generator[dic
     port = DEFAULT_PROXY_PORT
 
     # Start the proxy server using Python script
-    print(f"\n[Proxy-Script] === Test: {test_name} ===")
-    print(f"[Proxy-Script] Starting proxy server via Python script on port {port}...")
-    print(f"[Proxy-Script] Script path: {PYTHON_SCRIPT_PATH}")
-    print(f"[Proxy-Script] RL data will be logged to: {rl_dir}")
-    print(f"[Proxy-Script] Using model: {model}")
+    logger.info(f"")
+    logger.info(f"[Proxy-Script] {'='*60}")
+    logger.info(f"[Proxy-Script] Test: {test_name}")
+    logger.info(f"[Proxy-Script] {'='*60}")
+    logger.info(f"[Proxy-Script] Starting proxy server via Python script on port {port}...")
+    logger.info(f"[Proxy-Script] Script path: {PYTHON_SCRIPT_PATH}")
+    logger.info(f"[Proxy-Script] RL data will be logged to: {rl_dir}")
+    logger.info(f"[Proxy-Script] Using model: {model}")
 
     # Use full path to python in the venv
     python_cmd = REPO_ROOT / ".venv" / "bin" / "python"
@@ -299,8 +331,8 @@ def proxy_server_python_script(request, module_test_root: Path) -> Generator[dic
     )
 
     # Wait for server to be ready
-    print("[Proxy-Script] Waiting for server to be ready...")
-    server_ready = wait_for_server(port, timeout=30.0)
+    logger.info("[Proxy-Script] Waiting for server to be ready...")
+    server_ready = wait_for_server(port, timeout=30.0, server_name="Proxy-Script")
     if not server_ready:
         proc.terminate()
         proc.wait()
@@ -313,7 +345,7 @@ def proxy_server_python_script(request, module_test_root: Path) -> Generator[dic
             f"stderr: {stderr.decode()}"
         )
 
-    print(f"[Proxy-Script] Server ready at http://127.0.0.1:{port}")
+    logger.info(f"[Proxy-Script] Server ready at http://127.0.0.1:{port}")
 
     yield {
         "process": proc,
@@ -326,14 +358,15 @@ def proxy_server_python_script(request, module_test_root: Path) -> Generator[dic
     }
 
     # Cleanup: terminate the server
-    print(f"\n[Proxy-Script] Shutting down server for {test_name}...")
+    logger.info(f"[Proxy-Script] Shutting down server for {test_name}...")
     proc.terminate()
     try:
         proc.wait(timeout=5.0)
     except subprocess.TimeoutExpired:
+        logger.warning("[Proxy-Script] Server did not stop gracefully, killing...")
         proc.kill()
         proc.wait()
-    print("[Proxy-Script] Server stopped")
+    logger.info("[Proxy-Script] Server stopped")
 
 
 @pytest.fixture(scope="function")
@@ -375,15 +408,19 @@ def claude_proxy_server(request, module_test_root: Path) -> Generator[dict, None
     port = DEFAULT_CLAUDE_PROXY_PORT
 
     # Start the Anthropic proxy server
-    print(f"\n[ClaudeProxy] === Test: {test_name} ===")
-    print(f"[ClaudeProxy] Starting Anthropic proxy server on port {port}...")
-    print(f"[ClaudeProxy] RL data will be logged to: {rl_dir}")
-    print(f"[ClaudeProxy] Using model: {model}")
+    logger.info(f"")
+    logger.info(f"[ClaudeProxy] {'='*60}")
+    logger.info(f"[ClaudeProxy] Test: {test_name}")
+    logger.info(f"[ClaudeProxy] {'='*60}")
+    logger.info(f"[ClaudeProxy] Starting Anthropic proxy server on port {port}...")
+    logger.info(f"[ClaudeProxy] RL data will be logged to: {rl_dir}")
+    logger.info(f"[ClaudeProxy] Using model: {model}")
 
     # Set environment variables for the proxy
+    # Note: run_anthropic_server.py uses OPENAI_BASE_URL (not OPENAI_API_BASE)
     env = os.environ.copy()
     env["OPENAI_API_KEY"] = api_key
-    env["OPENAI_API_BASE"] = base_url
+    env["OPENAI_BASE_URL"] = base_url
     env["TARGET_MODEL"] = model
 
     # Use full path to the command in the venv
@@ -403,8 +440,8 @@ def claude_proxy_server(request, module_test_root: Path) -> Generator[dict, None
     )
 
     # Wait for server to be ready
-    print("[ClaudeProxy] Waiting for server to be ready...")
-    server_ready = wait_for_server(port, timeout=30.0)
+    logger.info("[ClaudeProxy] Waiting for server to be ready...")
+    server_ready = wait_for_server(port, timeout=30.0, server_name="ClaudeProxy")
     if not server_ready:
         proc.terminate()
         proc.wait()
@@ -417,7 +454,7 @@ def claude_proxy_server(request, module_test_root: Path) -> Generator[dict, None
             f"stderr: {stderr.decode()}"
         )
 
-    print(f"[ClaudeProxy] Server ready at http://127.0.0.1:{port}")
+    logger.info(f"[ClaudeProxy] Server ready at http://127.0.0.1:{port}")
 
     yield {
         "process": proc,
@@ -429,14 +466,15 @@ def claude_proxy_server(request, module_test_root: Path) -> Generator[dict, None
     }
 
     # Cleanup: terminate the server
-    print(f"\n[ClaudeProxy] Shutting down server for {test_name}...")
+    logger.info(f"[ClaudeProxy] Shutting down server for {test_name}...")
     proc.terminate()
     try:
         proc.wait(timeout=5.0)
     except subprocess.TimeoutExpired:
+        logger.warning("[ClaudeProxy] Server did not stop gracefully, killing...")
         proc.kill()
         proc.wait()
-    print("[ClaudeProxy] Server stopped")
+    logger.info("[ClaudeProxy] Server stopped")
 
 
 def is_claude_cli_available() -> bool:
@@ -492,24 +530,47 @@ def run_claude_cli(
 
     # Print progress for visibility
     prompt_preview = prompt[:50] + "..." if len(prompt) > 50 else prompt
-    print(f"\n  [Claude] Running: {prompt_preview}")
-    print(f"  [Claude] Command: claude -p '...' --max-turns {max_turns}")
+    logger.info(f"  [Claude CLI] Running prompt: {prompt_preview}")
+    logger.info(f"  [Claude CLI] Command: claude -p '...' --max-turns {max_turns}")
+    logger.info(f"  [Claude CLI] Timeout: {timeout}s - waiting for API response...")
 
     start_time = time.time()
-    result = subprocess.run(
+
+    # Use Popen for better progress monitoring on long-running commands
+    proc = subprocess.Popen(
         cmd,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
-        timeout=timeout,
         env=env,
         cwd=working_dir,
     )
-    elapsed = time.time() - start_time
 
-    status = "OK" if result.returncode == 0 else f"FAILED (code={result.returncode})"
-    print(f"  [Claude] {status} in {elapsed:.1f}s")
-
-    return result
+    # Monitor progress while waiting for completion
+    last_log_time = start_time
+    while True:
+        try:
+            stdout, stderr = proc.communicate(timeout=5.0)
+            elapsed = time.time() - start_time
+            status = "OK" if proc.returncode == 0 else f"FAILED (code={proc.returncode})"
+            logger.info(f"  [Claude CLI] {status} in {elapsed:.1f}s")
+            return subprocess.CompletedProcess(
+                args=cmd,
+                returncode=proc.returncode,
+                stdout=stdout,
+                stderr=stderr,
+            )
+        except subprocess.TimeoutExpired:
+            elapsed = time.time() - start_time
+            if elapsed >= timeout:
+                logger.warning(f"  [Claude CLI] Timeout after {elapsed:.1f}s, killing process...")
+                proc.kill()
+                stdout, stderr = proc.communicate()
+                raise subprocess.TimeoutExpired(cmd, timeout, output=stdout, stderr=stderr)
+            # Log progress every 10 seconds
+            if time.time() - last_log_time >= 10.0:
+                logger.info(f"  [Claude CLI] Still running... ({elapsed:.1f}s elapsed, waiting for API response)")
+                last_log_time = time.time()
 
 
 def get_claude_traces(rl_dir: Path) -> list[dict]:
@@ -616,23 +677,46 @@ def run_opencode_cli(
 
     # Print progress for visibility during test runs
     prompt_preview = prompt[:50] + "..." if len(prompt) > 50 else prompt
-    print(f"\n  [OpenCode] Running: {prompt_preview}")
-    print(f"  [OpenCode] Command: {' '.join(cmd[:4])}...")
+    logger.info(f"  [OpenCode CLI] Running prompt: {prompt_preview}")
+    logger.info(f"  [OpenCode CLI] Command: {' '.join(cmd[:4])}...")
+    logger.info(f"  [OpenCode CLI] Timeout: {timeout}s - waiting for API response...")
 
     start_time = time.time()
-    result = subprocess.run(
+
+    # Use Popen for better progress monitoring on long-running commands
+    proc = subprocess.Popen(
         cmd,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
-        timeout=timeout,
         env=env,
     )
-    elapsed = time.time() - start_time
 
-    status = "OK" if result.returncode == 0 else f"FAILED (code={result.returncode})"
-    print(f"  [OpenCode] {status} in {elapsed:.1f}s")
-
-    return result
+    # Monitor progress while waiting for completion
+    last_log_time = start_time
+    while True:
+        try:
+            stdout, stderr = proc.communicate(timeout=5.0)
+            elapsed = time.time() - start_time
+            status = "OK" if proc.returncode == 0 else f"FAILED (code={proc.returncode})"
+            logger.info(f"  [OpenCode CLI] {status} in {elapsed:.1f}s")
+            return subprocess.CompletedProcess(
+                args=cmd,
+                returncode=proc.returncode,
+                stdout=stdout,
+                stderr=stderr,
+            )
+        except subprocess.TimeoutExpired:
+            elapsed = time.time() - start_time
+            if elapsed >= timeout:
+                logger.warning(f"  [OpenCode CLI] Timeout after {elapsed:.1f}s, killing process...")
+                proc.kill()
+                stdout, stderr = proc.communicate()
+                raise subprocess.TimeoutExpired(cmd, timeout, output=stdout, stderr=stderr)
+            # Log progress every 10 seconds
+            if time.time() - last_log_time >= 10.0:
+                logger.info(f"  [OpenCode CLI] Still running... ({elapsed:.1f}s elapsed, waiting for API response)")
+                last_log_time = time.time()
 
 
 def extract_session_id(result: subprocess.CompletedProcess) -> str | None:
@@ -719,12 +803,20 @@ def wait_for_traces(rl_dir: Path, expected_count: int, timeout: float = 10.0) ->
         List of all traces once expected count is reached
     """
     start_time = time.time()
+    last_log_time = start_time
     while time.time() - start_time < timeout:
         traces = get_all_traces(rl_dir)
         if len(traces) >= expected_count:
+            logger.info(f"  [Traces] Found {len(traces)}/{expected_count} traces")
             return traces
+        elapsed = time.time() - start_time
+        if time.time() - last_log_time >= 3.0:
+            logger.info(f"  [Traces] Waiting for traces: {len(traces)}/{expected_count} ({elapsed:.1f}s elapsed)")
+            last_log_time = time.time()
         time.sleep(0.5)
-    return get_all_traces(rl_dir)
+    traces = get_all_traces(rl_dir)
+    logger.warning(f"  [Traces] Timeout waiting for traces: got {len(traces)}/{expected_count}")
+    return traces
 
 
 def get_latest_trace(rl_dir: Path) -> dict | None:
