@@ -55,9 +55,13 @@ from tests.offline_production_tests.conftest import (
 class TestOpenCodeProxy:
     """Integration tests for the OpenCode proxy."""
 
-    def test_simple_prompt_returns_success(self, proxy_server: dict) -> None:
+    def test_simple_prompt_returns_success(self, proxy_server: dict, opencode_proxy_config: Path) -> None:
         """Test that a simple prompt returns successfully."""
-        result = run_opencode_cli("Say hello in one word", proxy_server["port"])
+        result = run_opencode_cli(
+            "Say hello in one word",
+            proxy_server["port"],
+            config_file=opencode_proxy_config,
+        )
 
         assert result.returncode == 0, (
             f"OpenCode CLI failed with return code {result.returncode}.\n"
@@ -65,25 +69,25 @@ class TestOpenCodeProxy:
             f"stderr: {result.stderr}"
         )
 
-    def test_trace_is_logged(self, proxy_server: dict) -> None:
+    def test_trace_is_logged(self, proxy_server: dict, opencode_proxy_config: Path) -> None:
         """Test that RL trace is logged after a request."""
         # Get initial trace count
         initial_traces = get_all_traces(proxy_server["rl_dir"])
         initial_count = len(initial_traces)
 
         # Run a command
-        result = run_opencode_cli("What is 2+2?", proxy_server["port"])
+        result = run_opencode_cli("What is 2+2?", proxy_server["port"], config_file=opencode_proxy_config)
         assert result.returncode == 0, f"Command failed: {result.stderr}"
 
         # Check that a new trace was logged (sync mode - immediate write)
         traces = get_all_traces(proxy_server["rl_dir"])
         assert len(traces) > initial_count, "No new trace was logged"
 
-    def test_trace_contains_user_message(self, proxy_server: dict) -> None:
+    def test_trace_contains_user_message(self, proxy_server: dict, opencode_proxy_config: Path) -> None:
         """Test that the logged trace contains the user's message."""
         test_prompt = "What is the capital of France?"
 
-        result = run_opencode_cli(test_prompt, proxy_server["port"])
+        result = run_opencode_cli(test_prompt, proxy_server["port"], config_file=opencode_proxy_config)
         assert result.returncode == 0, f"Command failed: {result.stderr}"
 
         trace = get_latest_trace(proxy_server["rl_dir"])
@@ -99,9 +103,9 @@ class TestOpenCodeProxy:
         )
         assert prompt_found, f"Prompt '{test_prompt}' not found in user messages"
 
-    def test_trace_contains_assistant_response(self, proxy_server: dict) -> None:
+    def test_trace_contains_assistant_response(self, proxy_server: dict, opencode_proxy_config: Path) -> None:
         """Test that the logged trace contains the assistant's response."""
-        result = run_opencode_cli("Say 'hello world'", proxy_server["port"])
+        result = run_opencode_cli("Say 'hello world'", proxy_server["port"], config_file=opencode_proxy_config)
         assert result.returncode == 0, f"Command failed: {result.stderr}"
 
         trace = get_latest_trace(proxy_server["rl_dir"])
@@ -120,9 +124,9 @@ class TestOpenCodeProxy:
             "The streaming data logging strategy should have accumulated the response."
         )
 
-    def test_trace_has_required_fields(self, proxy_server: dict) -> None:
+    def test_trace_has_required_fields(self, proxy_server: dict, opencode_proxy_config: Path) -> None:
         """Test that the logged trace contains required fields."""
-        result = run_opencode_cli("Hello", proxy_server["port"])
+        result = run_opencode_cli("Hello", proxy_server["port"], config_file=opencode_proxy_config)
         assert result.returncode == 0, f"Command failed: {result.stderr}"
 
         trace = get_latest_trace(proxy_server["rl_dir"])
@@ -140,7 +144,7 @@ class TestOpenCodeProxy:
             "UUID should be a non-empty string"
         )
 
-    def test_multiple_requests_create_multiple_traces(self, proxy_server: dict) -> None:
+    def test_multiple_requests_create_multiple_traces(self, proxy_server: dict, opencode_proxy_config: Path) -> None:
         """Test that multiple requests create multiple traces."""
         initial_traces = get_all_traces(proxy_server["rl_dir"])
         initial_count = len(initial_traces)
@@ -148,7 +152,7 @@ class TestOpenCodeProxy:
         # Run multiple commands
         prompts = ["Count to 3", "What color is the sky?", "Name a fruit"]
         for prompt in prompts:
-            result = run_opencode_cli(prompt, proxy_server["port"])
+            result = run_opencode_cli(prompt, proxy_server["port"], config_file=opencode_proxy_config)
             assert result.returncode == 0, f"Command '{prompt}' failed: {result.stderr}"
 
         # Check trace count (sync mode - traces written immediately)

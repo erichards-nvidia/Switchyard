@@ -81,6 +81,15 @@ export OPENAI_API_BASE="https://your-custom-endpoint/v1"
 ./run_switchyard_anthropic.sh
 ```
 
+### NVIDIA Inference API
+
+```bash
+export OPENAI_API_KEY="your-nvidia-api-key"
+export OPENAI_API_BASE="https://inference-api.nvidia.com/v1"
+export TARGET_MODEL="nvidia/openai/gpt-oss-120b"
+./run_switchyard_anthropic.sh
+```
+
 See [LiteLLM documentation](https://docs.litellm.ai/docs/providers) for all supported providers.
 
 ## Examples
@@ -112,6 +121,68 @@ See [LiteLLM documentation](https://docs.litellm.ai/docs/providers) for all supp
   --enable-rl-logging \
   --rl-log-dir "./rl_data"
 ```
+
+### NVIDIA Backend with RL Logging (Complete Example)
+
+This example shows how to run the proxy with NVIDIA Inference API as the backend and RL logging enabled for trace collection:
+
+```bash
+# Step 1: Set up credentials (choose one method)
+
+# Option A: Environment variables
+export OPENAI_API_KEY="your-nvidia-api-key"
+export OPENAI_API_BASE="https://inference-api.nvidia.com/v1"
+export TARGET_MODEL="nvidia/openai/gpt-oss-120b"
+
+# Option B: Use the shell script arguments
+# (credentials passed directly to the script)
+
+# Step 2: Start the proxy with RL logging enabled
+./run_switchyard_anthropic.sh \
+  --host 127.0.0.1 \
+  --port 8080 \
+  --api-key "your-nvidia-api-key" \
+  --base-url "https://inference-api.nvidia.com/v1" \
+  --model "nvidia/openai/gpt-oss-120b" \
+  --enable-rl-logging \
+  --rl-log-dir "./traces"
+
+# Step 3: In another terminal, configure Claude Code to use the proxy
+export ANTHROPIC_BASE_URL="http://127.0.0.1:8080"
+export ANTHROPIC_API_KEY="any-string"  # Proxy doesn't validate this
+
+# Step 4: Run Claude Code - requests will be routed through the proxy
+claude "Hello, what can you help me with?"
+
+# Traces are saved to: ./traces/rl_data_YYYY-MM-DD.jsonl
+```
+
+**Using the automated trace collection script:**
+
+For automated trace collection (e.g., on clusters), use the provided test script:
+
+```bash
+# Using environment variable for API key
+export NVIDIA_API_KEY="your-nvidia-api-key"
+./tests/offline_production_tests/run_claude_trace.sh \
+  --prompt "Explain binary search algorithm"
+
+# Or pass API key directly
+./tests/offline_production_tests/run_claude_trace.sh \
+  --api-key "your-nvidia-api-key" \
+  --base-url "https://inference-api.nvidia.com/v1" \
+  --model "nvidia/openai/gpt-oss-120b" \
+  --prompt "Explain binary search algorithm" \
+  --max-turns 5
+
+# Read prompt from file
+./tests/offline_production_tests/run_claude_trace.sh \
+  --prompt-file ./prompts/task1.txt
+
+# Traces are saved to: tmp/claude_traces/
+```
+
+See `./tests/offline_production_tests/run_claude_trace.sh --help` for all options.
 
 ## Claude Code CLI Setup
 

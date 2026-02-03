@@ -9,9 +9,11 @@ import logging
 
 from nemo_switchyard.nemo_switchyard import NemoSwitchyard
 from nemo_switchyard.nemo_switchyard_rl_data_logging_strategy_config import NemoSwitchyardRLDataLoggingStrategyConfig
+from nemo_switchyard.nemo_switchyard_streaming_data_logging_strategy_config import NemoSwitchyardStreamingDataLoggingStrategyConfig
 from nemo_switchyard.strategy import (
     NemoSwitchyardRLDataLoggingStrategy,
     NemoSwitchyardRequestBufferStrategy,
+    NemoSwitchyardStreamingDataLoggingStrategy,
 )
 from nemo_switchyard.server.nemo_switchyard_server import run_server
 from nemo_switchyard.server.nemo_switchyard_server_config import NemoSwitchyardServerConfig, ApiFormat
@@ -55,11 +57,13 @@ def main() -> None:
 
     # Add RL logging if enabled (must be after LiteLLM to capture responses)
     if args.enable_rl_logging:
-        rl_config = NemoSwitchyardRLDataLoggingStrategyConfig(
+        # Use streaming strategy to capture streaming responses (Claude Code uses streaming by default)
+        # Note: For non-streaming requests, a fallback could be added, but Claude Code always streams
+        streaming_config = NemoSwitchyardStreamingDataLoggingStrategyConfig(
             log_dir=args.rl_log_dir,
-            buffer_size=1,  # Flush immediately for testing
+            sync_mode=True,  # Flush immediately for testing
         )
-        strategies.append(NemoSwitchyardRLDataLoggingStrategy(rl_config))
+        strategies.append(NemoSwitchyardStreamingDataLoggingStrategy(streaming_config))
 
     proxy = NemoSwitchyard(strategies)
 
