@@ -105,8 +105,11 @@ print_usage() {
     echo ""
     echo "Automated Claude Code trace collection with Nemo Switchyard proxy."
     echo ""
-    echo "Required:"
-    echo "  --api-key KEY         API key for the backend LLM provider"
+    echo "API Key (one of the following, in order of priority):"
+    echo "  --api-key KEY         Provide API key via command line"
+    echo "  NVIDIA_API_KEY        Set as environment variable"
+    echo "  OPENAI_API_KEY        Set as environment variable (alternative)"
+    echo "  secrets/secrets.json  Configure in secrets file"
     echo ""
     echo "Prompt (one required):"
     echo "  --prompt TEXT         Prompt text to send to Claude"
@@ -118,16 +121,30 @@ print_usage() {
     echo "  --model MODEL         Target model (default: nvidia/openai/gpt-oss-120b)"
     echo "  --port PORT           Proxy port (default: 8080)"
     echo "  --host HOST           Proxy host (default: 127.0.0.1)"
-    echo "  --rl-log-dir DIR      Directory for RL traces (default: ./rl_data)"
+    echo "  --rl-log-dir DIR      Directory for RL traces (default: ./tmp/claude_traces)"
     echo "  --timeout SECONDS     Request timeout (default: 120)"
     echo "  --max-turns N         Max agentic turns (default: 10)"
     echo "  --working-dir DIR     Working directory for Claude (default: current directory)"
     echo "  --help                Show this help message"
     echo ""
     echo "Examples:"
+    echo "  # Using command line API key"
     echo "  $0 --api-key 'sk-xxx' --prompt 'Explain binary search'"
-    echo "  $0 --api-key 'sk-xxx' --prompt-file ./task.txt --max-turns 5"
-    echo "  echo 'Hello' | $0 --api-key 'sk-xxx' --stdin"
+    echo ""
+    echo "  # Using environment variable"
+    echo "  export NVIDIA_API_KEY='sk-xxx'"
+    echo "  $0 --prompt 'Explain binary search'"
+    echo ""
+    echo "  # Using secrets file"
+    echo "  cp secrets/secrets.template.json secrets/secrets.json"
+    echo "  # Edit secrets/secrets.json with your API key"
+    echo "  $0 --prompt 'Explain binary search'"
+    echo ""
+    echo "  # Reading prompt from file"
+    echo "  $0 --prompt-file ./task.txt --max-turns 5"
+    echo ""
+    echo "  # Reading prompt from stdin"
+    echo "  echo 'Hello' | $0 --stdin"
     echo ""
     echo "Traces are saved to: \${REPO_ROOT}/tmp/claude_traces/"
 }
@@ -242,11 +259,40 @@ while [[ $# -gt 0 ]]; do
 done
 
 # ==============================================================================
-# Validate arguments
+# Resolve API key (CLI > env var > secrets file)
 # ==============================================================================
+SECRETS_FILE="${REPO_ROOT}/secrets/secrets.json"
+
 if [ -z "$API_KEY" ]; then
-    echo -e "${RED}Error: --api-key is required${NC}"
-    print_usage
+    # Try environment variable
+    if [ -n "$NVIDIA_API_KEY" ]; then
+        echo -e "${BLUE}[Config] Using API key from NVIDIA_API_KEY environment variable${NC}"
+        API_KEY="$NVIDIA_API_KEY"
+    elif [ -n "$OPENAI_API_KEY" ]; then
+        echo -e "${BLUE}[Config] Using API key from OPENAI_API_KEY environment variable${NC}"
+        API_KEY="$OPENAI_API_KEY"
+    # Try secrets file
+    elif [ -f "$SECRETS_FILE" ]; then
+        echo -e "${BLUE}[Config] Reading API key from ${SECRETS_FILE}${NC}"
+        # Extract api_key using python (more reliable than jq which may not be installed)
+        API_KEY=$(python3 -c "import json; print(json.load(open('$SECRETS_FILE'))['nvidia']['api_key'])" 2>/dev/null)
+        if [ -z "$API_KEY" ] || [ "$API_KEY" = "your-nvidia-api-key-here" ]; then
+            echo -e "${RED}Error: API key in secrets file is not configured${NC}"
+            echo -e "${YELLOW}Please edit ${SECRETS_FILE} and set your API key${NC}"
+            API_KEY=""
+        fi
+    fi
+fi
+
+if [ -z "$API_KEY" ]; then
+    echo -e "${RED}Error: API key not found. Provide it via one of:${NC}"
+    echo -e "  1. ${YELLOW}--api-key KEY${NC} (command line argument)"
+    echo -e "  2. ${YELLOW}NVIDIA_API_KEY${NC} or ${YELLOW}OPENAI_API_KEY${NC} (environment variable)"
+    echo -e "  3. ${YELLOW}${SECRETS_FILE}${NC} (secrets file)"
+    echo ""
+    echo -e "To set up secrets file:"
+    echo -e "  ${YELLOW}cp secrets/secrets.template.json secrets/secrets.json${NC}"
+    echo -e "  Then edit secrets/secrets.json with your API key"
     exit 1
 fi
 
@@ -361,10 +407,27 @@ echo ""
 # --max-turns: Limit agentic turns to prevent runaway
 set +e  # Don't exit on error, we want to capture the result
 
-timeout "$TIMEOUT" claude -p "$PROMPT" \
-    --dangerously-skip-permissions \
-    --output-format json \
-    --max-turns "$MAX_TURNS"
+# Determine timeout command (timeout on Linux, gtimeout on macOS with coreutils)
+TIMEOUT_CMD=""
+if command -v timeout &> /dev/null; then
+    TIMEOUT_CMD="timeout"
+elif command -v gtimeout &> /dev/null; then
+    TIMEOUT_CMD="gtimeout"
+fi
+
+if [ -n "$TIMEOUT_CMD" ]; then
+    $TIMEOUT_CMD "$TIMEOUT" claude -p "$PROMPT" \
+        --dangerously-skip-permissions \
+        --output-format json \
+        --max-turns "$MAX_TURNS"
+else
+    echo -e "${YELLOW}[Warning] timeout command not found (install coreutils on macOS: brew install coreutils)${NC}"
+    echo -e "${YELLOW}[Warning] Running without timeout protection${NC}"
+    claude -p "$PROMPT" \
+        --dangerously-skip-permissions \
+        --output-format json \
+        --max-turns "$MAX_TURNS"
+fi
 
 CLAUDE_EXIT_CODE=$?
 set -e
