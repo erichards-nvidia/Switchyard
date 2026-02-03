@@ -182,9 +182,12 @@ def proxy_server(request, module_test_root: Path) -> Generator[dict, None, None]
     print(f"[Proxy] RL data will be logged to: {rl_dir}")
     print(f"[Proxy] Using model: {model}")
 
+    # Use full path to the command in the venv
+    opencode_cmd = REPO_ROOT / ".venv" / "bin" / "nemo-switchyard-opencode"
+
     proc = subprocess.Popen(
         [
-            "nemo-switchyard-opencode",
+            str(opencode_cmd),
             "--host", "127.0.0.1",
             "--port", str(port),
             "--api-key", api_key,
@@ -276,9 +279,12 @@ def proxy_server_python_script(request, module_test_root: Path) -> Generator[dic
     print(f"[Proxy-Script] RL data will be logged to: {rl_dir}")
     print(f"[Proxy-Script] Using model: {model}")
 
+    # Use full path to python in the venv
+    python_cmd = REPO_ROOT / ".venv" / "bin" / "python"
+
     proc = subprocess.Popen(
         [
-            "python",
+            str(python_cmd),
             str(PYTHON_SCRIPT_PATH),
             "--host", "127.0.0.1",
             "--port", str(port),
@@ -543,6 +549,20 @@ def get_latest_claude_trace(rl_dir: Path) -> dict | None:
     return traces[-1] if traces else None
 
 
+def is_opencode_cli_available() -> bool:
+    """Check if OpenCode CLI is available in PATH."""
+    try:
+        result = subprocess.run(
+            ["opencode", "--version"],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+        )
+        return result.returncode == 0
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return False
+
+
 def run_opencode_cli(
     prompt: str,
     port: int = DEFAULT_PROXY_PORT,
@@ -570,6 +590,9 @@ def run_opencode_cli(
     Returns:
         CompletedProcess with stdout, stderr, and return code
     """
+    if not is_opencode_cli_available():
+        pytest.skip("OpenCode CLI not installed. See OpenCode documentation for installation.")
+
     cmd = ["opencode", "run", prompt, "--format", output_format]
 
     if session_id:
