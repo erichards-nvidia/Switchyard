@@ -235,8 +235,9 @@ class TestMultiTurnConversation:
     def test_continue_last_session(self, proxy_server: dict, opencode_proxy_config: Path) -> None:
         """Test using --continue flag to resume the last session."""
         # First, create a new session
+        # Note: Use simple factual prompts that don't trigger tool calls
         result1 = run_opencode_cli(
-            "The secret word is 'elephant'. Please acknowledge.",
+            "What is 5+3? Reply with just the number.",
             proxy_server["port"],
             config_file=opencode_proxy_config,
         )
@@ -244,7 +245,7 @@ class TestMultiTurnConversation:
 
         # Continue the last session using --continue flag
         result2 = run_opencode_cli(
-            "What was the secret word I mentioned?",
+            "Double that number. Reply with just the number.",
             proxy_server["port"],
             continue_last=True,
             config_file=opencode_proxy_config,
@@ -254,25 +255,26 @@ class TestMultiTurnConversation:
     def test_conversation_context_preserved(self, proxy_server: dict, opencode_proxy_config: Path) -> None:
         """Test that conversation context is preserved across turns."""
         # Set up context in first turn and get session ID
+        # Note: Avoid "remember" phrases which trigger opencode's memory feature
         result1 = run_opencode_cli(
-            "I have 3 apples and 5 oranges. Remember these numbers.",
+            "What is 3+5? Reply with just the number.",
             proxy_server["port"],
             config_file=opencode_proxy_config,
         )
         assert result1.returncode == 0, f"Setup failed: {result1.stderr}"
-        
+
         session_id = extract_session_id(result1)
 
         # Reference context in second turn using session ID
         result2 = run_opencode_cli(
-            "How many total fruits do I have based on what I told you?",
+            "Add 2 to your previous answer. Reply with just the number.",
             proxy_server["port"],
             session_id=session_id,
             config_file=opencode_proxy_config,
         )
         assert result2.returncode == 0, f"Follow-up failed: {result2.stderr}"
 
-        # The response should reference the context (8 fruits)
+        # The response should reference the context (10)
         # We verify the command succeeded; actual content verification
         # depends on model behavior
 
