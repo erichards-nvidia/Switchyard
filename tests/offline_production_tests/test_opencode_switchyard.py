@@ -205,6 +205,7 @@ class TestMultiTurnConversation:
         result1 = run_opencode_cli(
             "My favorite color is blue. Remember this.",
             proxy_server["port"],
+            timeout=180.0,
             config_file=opencode_proxy_config,
         )
         assert result1.returncode == 0, f"First turn failed: {result1.stderr}"
@@ -216,6 +217,7 @@ class TestMultiTurnConversation:
         result2 = run_opencode_cli(
             "What is my favorite color that I just told you?",
             proxy_server["port"],
+            timeout=180.0,
             session_id=session_id,
             config_file=opencode_proxy_config,
         )

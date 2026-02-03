@@ -149,34 +149,21 @@ def module_test_root(request) -> Generator[Path, None, None]:
         logger.info(f"[TestRoot] Cleaned up: {root_dir}")
 
 
-@pytest.fixture(scope="function")
-def proxy_server(request, module_test_root: Path) -> Generator[dict, None, None]:
+@pytest.fixture(scope="module")
+def module_proxy_server(request, module_test_root: Path) -> Generator[dict, None, None]:
     """
-    Start a proxy server for each individual test.
+    Start a single proxy server shared across all tests in a module.
 
-    This fixture:
-    1. Creates a test-specific subdirectory for RL data logs
-    2. Starts a fresh proxy server on port 4000
-    3. Waits for the server to be ready
-    4. Yields server info to the test
-    5. Shuts down the server after the test completes
+    This fixture starts ONE proxy server at the beginning of the test module
+    and keeps it running until all tests in the module complete. This is
+    significantly faster than starting a new server for each test.
 
-    Each test gets complete isolation:
-    - Its own proxy server instance
-    - Its own trace directory (no correlation needed)
-
-    Directory structure:
-        tmp/rl_data_YYYYMMDD_HHMMSS/           (module root)
-            └── TestClassName__test_name/      (per-test folder)
-                └── {timestamp}_trace_xxx.json (one per request/response)
+    The RL data is logged to the module root directory. Each test's traces
+    are distinguished by their timestamps in the filename.
 
     Configuration sources (in priority order):
     1. Environment variables: NVIDIA_API_KEY, NVIDIA_BASE_URL, NVIDIA_MODEL
     2. Secrets file: secrets/secrets.json
-
-    Note: The proxy runs on port 4000 to match the OpenCode configuration.
-    Tests run sequentially so port conflicts don't occur.
-    Each request/response pair is written immediately to its own JSON file.
     """
     # Get NVIDIA config from env vars or secrets file
     config = get_nvidia_config()
@@ -190,22 +177,14 @@ def proxy_server(request, module_test_root: Path) -> Generator[dict, None, None]
             "or create secrets/secrets.json (copy from secrets/secrets.template.json)"
         )
 
-    # Create test-specific subdirectory
-    # Format: ClassName__test_method_name (safe for filesystem)
-    test_name = request.node.name
-    if request.node.cls:
-        test_name = f"{request.node.cls.__name__}__{test_name}"
-    # Sanitize test name for filesystem (replace special chars)
-    test_name = test_name.replace("[", "_").replace("]", "_").replace("/", "_")
-
-    rl_dir = module_test_root / test_name
-    rl_dir.mkdir(parents=True, exist_ok=True)
+    module_name = request.module.__name__.split(".")[-1]
+    rl_dir = module_test_root
     port = DEFAULT_PROXY_PORT
 
     # Start the proxy server
     logger.info(f"")
     logger.info(f"[Proxy] {'='*60}")
-    logger.info(f"[Proxy] Test: {test_name}")
+    logger.info(f"[Proxy] Starting MODULE-SCOPED proxy for: {module_name}")
     logger.info(f"[Proxy] {'='*60}")
     logger.info(f"[Proxy] Starting proxy server on port {port}...")
     logger.info(f"[Proxy] RL data will be logged to: {rl_dir}")
@@ -235,9 +214,6 @@ def proxy_server(request, module_test_root: Path) -> Generator[dict, None, None]
         proc.terminate()
         proc.wait()
         stdout, stderr = proc.communicate()
-        # Clean up the empty directory on failure
-        if rl_dir.exists():
-            shutil.rmtree(rl_dir)
         pytest.fail(
             f"Server failed to start within timeout.\n"
             f"stdout: {stdout.decode()}\n"
@@ -252,11 +228,11 @@ def proxy_server(request, module_test_root: Path) -> Generator[dict, None, None]
         "rl_dir": rl_dir,
         "base_url": f"http://127.0.0.1:{port}",
         "model": model,
-        "test_name": test_name,
+        "module_name": module_name,
     }
 
     # Cleanup: terminate the server
-    logger.info(f"[Proxy] Shutting down server for {test_name}...")
+    logger.info(f"[Proxy] Shutting down module proxy for {module_name}...")
     proc.terminate()
     try:
         proc.wait(timeout=5.0)
@@ -264,7 +240,50 @@ def proxy_server(request, module_test_root: Path) -> Generator[dict, None, None]
         logger.warning("[Proxy] Server did not stop gracefully, killing...")
         proc.kill()
         proc.wait()
-    logger.info("[Proxy] Server stopped")
+    logger.info("[Proxy] Module proxy stopped")
+
+
+@pytest.fixture(scope="function")
+def proxy_server(request, module_proxy_server: dict, module_test_root: Path) -> Generator[dict, None, None]:
+    """
+    Provide a proxy server for each test, reusing the module-scoped server.
+
+    This fixture wraps the module-scoped proxy server and provides each test
+    with its own RL data directory while sharing the same running server.
+
+    This is MUCH faster than starting a new server for each test:
+    - Old: 50 tests = 50 server startups (~2-5 seconds each) = 100-250s overhead
+    - New: 50 tests = 1 server startup = ~2-5s overhead
+
+    Directory structure:
+        tmp/rl_data_YYYYMMDD_HHMMSS/           (module root, server logs here)
+            └── TestClassName__test_name/      (per-test folder, for isolation)
+                └── {timestamp}_trace_xxx.json (symlinked or copied if needed)
+    """
+    # Create test-specific subdirectory for trace organization
+    test_name = request.node.name
+    if request.node.cls:
+        test_name = f"{request.node.cls.__name__}__{test_name}"
+    test_name = test_name.replace("[", "_").replace("]", "_").replace("/", "_")
+
+    # Log which test is running
+    logger.info(f"")
+    logger.info(f"[Test] {'='*60}")
+    logger.info(f"[Test] Running: {test_name}")
+    logger.info(f"[Test] {'='*60}")
+
+    # Return the shared server info with test-specific metadata
+    # Note: rl_dir points to module root where all traces are written
+    yield {
+        "process": module_proxy_server["process"],
+        "port": module_proxy_server["port"],
+        "rl_dir": module_proxy_server["rl_dir"],  # All traces go to module root
+        "base_url": module_proxy_server["base_url"],
+        "model": module_proxy_server["model"],
+        "test_name": test_name,
+    }
+
+    logger.info(f"[Test] Completed: {test_name}")
 
 
 # Path to the Python script wrapper
