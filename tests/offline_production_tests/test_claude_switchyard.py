@@ -272,7 +272,7 @@ class TestClaudeTraceDataIntegrity:
         )
 
     def test_trace_file_valid_json(self, claude_proxy_server: dict) -> None:
-        """Test that all trace files contain valid JSONL."""
+        """Test that all trace files contain valid JSON."""
         prompts = [
             "Simple hello",
             "JSON test: {\"key\": \"value\"}",
@@ -284,9 +284,30 @@ class TestClaudeTraceDataIntegrity:
             assert result.returncode == 0, f"Request failed for '{prompt}': {result.stderr}"
 
         rl_dir = claude_proxy_server["rl_dir"]
-        jsonl_files = list(rl_dir.glob("*.jsonl"))
-        assert len(jsonl_files) > 0, "No trace files found"
 
+        # Check for both .json (streaming strategy) and .jsonl (RL logging strategy) files
+        json_files = list(rl_dir.glob("*.json"))
+        jsonl_files = list(rl_dir.glob("*.jsonl"))
+        assert len(json_files) > 0 or len(jsonl_files) > 0, "No trace files found"
+
+        # Validate .json files (JSON arrays from streaming strategy)
+        for json_file in json_files:
+            try:
+                with open(json_file) as f:
+                    data = json.load(f)
+                    if isinstance(data, list):
+                        for i, entry in enumerate(data):
+                            assert isinstance(entry, dict), (
+                                f"Entry {i} in {json_file.name} should be a dict"
+                            )
+                    else:
+                        assert isinstance(data, dict), (
+                            f"Content in {json_file.name} should be a dict or list"
+                        )
+            except json.JSONDecodeError as e:
+                pytest.fail(f"Invalid JSON in {json_file.name}: {e}")
+
+        # Validate .jsonl files (JSONL from RL logging strategy)
         for jsonl_file in jsonl_files:
             with open(jsonl_file) as f:
                 for line_num, line in enumerate(f, 1):

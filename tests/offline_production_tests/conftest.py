@@ -516,7 +516,9 @@ def get_claude_traces(rl_dir: Path) -> list[dict]:
     """
     Get all traces from the Claude proxy RL data directory.
 
-    Claude proxy uses JSONL format (one JSON object per line).
+    Supports both:
+    - JSONL format (one JSON object per line) from RLDataLoggingStrategy
+    - JSON format (JSON array) from StreamingDataLoggingStrategy
 
     Args:
         rl_dir: Path to the RL data directory
@@ -525,13 +527,24 @@ def get_claude_traces(rl_dir: Path) -> list[dict]:
         List of all parsed JSON traces
     """
     traces = []
-    # Handle .jsonl files (Claude proxy format)
+
+    # Handle .json files (streaming strategy format - JSON array)
+    for file in sorted(rl_dir.glob("*.json")):
+        with open(file) as f:
+            data = json.load(f)
+            if isinstance(data, list):
+                traces.extend(data)
+            else:
+                traces.append(data)
+
+    # Handle .jsonl files (RL logging strategy format)
     for file in sorted(rl_dir.glob("*.jsonl")):
         with open(file) as f:
             for line in f:
                 line = line.strip()
                 if line:
                     traces.append(json.loads(line))
+
     return traces
 
 
