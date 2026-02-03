@@ -1,13 +1,19 @@
 # Integration Tests
 
-This directory contains end-to-end integration tests for the OpenCode proxy.
+This directory contains end-to-end integration tests for both OpenCode and Claude Code proxies.
 
 ## Overview
 
-These tests verify the full flow:
+These tests verify the full flow for both proxy types:
 
+**OpenCode (OpenAI format):**
 ```
-OpenCode CLI → Proxy Server → NVIDIA API → RL Data Logs
+OpenCode CLI → OpenAI Proxy Server → NVIDIA API → RL Data Logs
+```
+
+**Claude Code (Anthropic format):**
+```
+Claude Code CLI → Anthropic Proxy Server → NVIDIA API → RL Data Logs
 ```
 
 The tests:
@@ -76,10 +82,23 @@ Then edit `secrets/secrets.json`:
 pytest tests/offline_production_tests/ -v
 ```
 
+### Run Only OpenCode Tests
+
+```bash
+pytest tests/offline_production_tests/test_opencode_switchyard.py -v
+```
+
+### Run Only Claude Code Tests
+
+```bash
+pytest tests/offline_production_tests/test_claude_switchyard.py -v
+```
+
 ### Run a Specific Test
 
 ```bash
-pytest tests/offline_production_tests/test_opencode_proxy.py::TestOpenCodeProxy::test_simple_prompt_returns_success -v
+pytest tests/offline_production_tests/test_opencode_switchyard.py::TestOpenCodeProxy::test_simple_prompt_returns_success -v
+pytest tests/offline_production_tests/test_claude_switchyard.py::TestClaudeProxy::test_simple_prompt_returns_success -v
 ```
 
 ### Run with Verbose Output
@@ -101,6 +120,17 @@ pytest -m "not integration" -v
 ```
 
 ## Test Classes
+
+### Claude Code Tests (test_claude_switchyard.py)
+
+| Class | Description |
+|-------|-------------|
+| `TestClaudeProxy` | Basic single-turn tests for Claude Code proxy |
+| `TestClaudeTraceValidation` | Trace field validation tests |
+| `TestClaudeEdgeCases` | Edge cases (Unicode, special chars, etc.) |
+| `TestClaudeTraceDataIntegrity` | Trace data integrity tests |
+
+### OpenCode Tests (test_opencode_switchyard.py)
 
 ### TestOpenCodeProxy (Basic Single-Turn Tests)
 
@@ -282,10 +312,12 @@ rm -rf tmp/rl_data_*
 
 ```
 tests/offline_production_tests/
-├── conftest.py             # Pytest fixtures and helper functions
-├── mock_mcp_server.py      # Mock MCP server with dummy tools
-├── test_opencode_proxy.py  # All test classes
-└── README.md               # This file
+├── conftest.py                  # Pytest fixtures and helper functions
+├── mock_mcp_server.py           # Mock MCP server with dummy tools
+├── test_opencode_switchyard.py  # OpenCode proxy tests (OpenAI format)
+├── test_claude_switchyard.py    # Claude Code proxy tests (Anthropic format)
+├── run_claude_trace.sh          # Standalone Claude trace collection script
+└── README.md                    # This file
 
 project/data_collection/
 └── opencode_integration_tests.json  # OpenCode config template for tests
