@@ -1,8 +1,11 @@
 """Streaming Data Logging strategy for capturing streaming responses."""
 
+import atexit
 import json
 import logging
+import queue
 import threading
+import time
 import uuid as uuid_lib
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,6 +21,137 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
+
+
+class BackgroundFileWriter:
+    """
+    Background thread that writes entries to files in sequence.
+
+    Uses a queue to receive entries and writes them in FIFO order,
+    ensuring chronological ordering is preserved even when multiple
+    streams complete concurrently.
+    """
+
+    def __init__(self, log_dir: Path) -> None:
+        """
+        Initialize the background writer.
+
+        Args:
+            log_dir: Directory to write log files to.
+        """
+        self._log_dir = log_dir
+        self._queue: queue.Queue[dict[str, Any] | None] = queue.Queue()
+        self._entries_logged = 0
+        self._shutdown = False
+        self._lock = threading.Lock()
+
+        # Start the background writer thread
+        self._thread = threading.Thread(target=self._writer_loop, daemon=True)
+        self._thread.start()
+
+        # Register shutdown handler to flush remaining entries
+        atexit.register(self.shutdown)
+
+    def _get_log_file(self) -> Path:
+        """
+        Get the log file path for a trace.
+
+        Naming convention: {timestamp}_trace_{trace_id}_{suffix}.json
+        Example: 2026-01-23T19-51-22-407Z_trace_mkraqggc_07ls1a01.json
+        """
+        # ISO timestamp with dashes instead of colons (file-safe)
+        timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H-%M-%S-%f")[:-3] + "Z"
+        # Generate trace and suffix IDs
+        trace_id = str(uuid_lib.uuid4())[:8]
+        suffix_id = str(uuid_lib.uuid4())[:8]
+        return self._log_dir / f"{timestamp}_trace_{trace_id}_{suffix_id}.json"
+
+    def _writer_loop(self) -> None:
+        """Background thread loop that processes the write queue."""
+        while True:
+            try:
+                # Block waiting for next entry (with timeout to check shutdown)
+                entry = self._queue.get(timeout=0.5)
+
+                if entry is None:
+                    # Shutdown signal received
+                    logger.debug("Background writer received shutdown signal")
+                    break
+
+                # Write the entry to a file
+                self._write_entry_to_file(entry)
+                self._queue.task_done()
+
+            except queue.Empty:
+                # Check if we should shutdown
+                if self._shutdown:
+                    break
+                continue
+            except Exception as e:
+                logger.error(f"Error in background writer loop: {e}")
+
+    def _write_entry_to_file(self, entry: dict[str, Any]) -> None:
+        """Write a single entry to its own JSON file."""
+        log_file = self._get_log_file()
+        try:
+            with open(log_file, "w", encoding="utf-8") as f:
+                json.dump(entry, f, ensure_ascii=False, indent=2)
+            with self._lock:
+                self._entries_logged += 1
+            logger.info(f"Wrote trace to {log_file}")
+        except Exception as e:
+            logger.error(f"Failed to write trace data to {log_file}: {e}")
+
+    def enqueue(self, entry: dict[str, Any]) -> None:
+        """
+        Add an entry to the write queue.
+
+        Entries are written in the order they are enqueued (FIFO).
+
+        Args:
+            entry: The trace entry to write.
+        """
+        if self._shutdown:
+            logger.warning("Cannot enqueue entry - writer is shutting down")
+            return
+        self._queue.put(entry)
+        logger.debug(f"Enqueued trace entry (queue size: {self._queue.qsize()})")
+
+    def shutdown(self, timeout: float = 5.0) -> None:
+        """
+        Shutdown the background writer, flushing remaining entries.
+
+        Args:
+            timeout: Maximum time to wait for pending writes to complete.
+        """
+        if self._shutdown:
+            return
+
+        self._shutdown = True
+        logger.info("Shutting down background writer...")
+
+        # Send shutdown signal
+        self._queue.put(None)
+
+        # Wait for thread to finish (with timeout)
+        self._thread.join(timeout=timeout)
+
+        if self._thread.is_alive():
+            logger.warning(
+                f"Background writer thread did not finish within {timeout}s. "
+                f"Some traces may not have been written."
+            )
+        else:
+            logger.info(f"Background writer shutdown complete. Total entries logged: {self._entries_logged}")
+
+    def get_entries_logged(self) -> int:
+        """Get the number of entries successfully logged."""
+        with self._lock:
+            return self._entries_logged
+
+    def get_queue_size(self) -> int:
+        """Get the current number of entries waiting to be written."""
+        return self._queue.qsize()
 
 
 class StreamingResponseWrapper:
@@ -167,8 +301,8 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
     2. Accumulate content as chunks flow through
     3. Log the complete conversation when the stream ends
 
-    Each request/response pair is immediately written to its own JSON file.
-    This ensures no data loss and simplifies trace collection.
+    Trace files are written in a background thread to avoid blocking the
+    event loop. Files are written in FIFO order (sequence is preserved).
 
     For non-streaming responses, it passes through unchanged (use
     NemoSwitchyardRLDataLoggingStrategy for non-streaming logging).
@@ -201,30 +335,16 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
 
         self.config = config
         self.log_dir = Path(config.log_dir)
-        self._lock = threading.Lock()
-
-        # Stats
-        self._entries_logged = 0
 
         # Ensure log directory exists
         self.log_dir.mkdir(parents=True, exist_ok=True)
+
+        # Initialize background writer for non-blocking file I/O
+        self._writer = BackgroundFileWriter(self.log_dir)
+
         logger.info(
             f"Streaming Data Logging initialized. Output: {self.log_dir}"
         )
-
-    def _get_log_file(self) -> Path:
-        """
-        Get the log file path for a trace.
-
-        Naming convention: {timestamp}_trace_{trace_id}_{suffix}.json
-        Example: 2026-01-23T19-51-22-407Z_trace_mkraqggc_07ls1a01.json
-        """
-        # ISO timestamp with dashes instead of colons (file-safe)
-        timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H-%M-%S-%f")[:-3] + "Z"
-        # Generate trace and suffix IDs
-        trace_id = str(uuid_lib.uuid4())[:8]
-        suffix_id = str(uuid_lib.uuid4())[:8]
-        return self.log_dir / f"{timestamp}_trace_{trace_id}_{suffix_id}.json"
 
     def _truncate_content(self, content: str) -> str:
         """Truncate content if it exceeds the configured limit."""
@@ -348,24 +468,15 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
 
     def _write_entry(self, entry: dict[str, Any]) -> None:
         """
-        Write an entry immediately to its own JSON file.
+        Enqueue an entry to be written by the background writer.
 
-        Each request/response pair is written to a separate file for simplicity
-        and to ensure no data loss.
+        Each request/response pair is written to a separate file.
+        Files are written in FIFO order (sequence preserved).
 
         Args:
             entry: The entry to write.
         """
-        with self._lock:
-            log_file = self._get_log_file()
-            try:
-                # Write as a single JSON object
-                with open(log_file, "w", encoding="utf-8") as f:
-                    json.dump(entry, f, ensure_ascii=False, indent=2)
-                self._entries_logged += 1
-                logger.info(f"Wrote trace to {log_file}")
-            except Exception as e:
-                logger.error(f"Failed to write trace data: {e}")
+        self._writer.enqueue(entry)
 
     def _is_async_stream(self, data: Any) -> bool:
         """Check if data is an async stream/iterator."""
@@ -404,13 +515,41 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
         # Non-streaming response - pass through unchanged
         return data
 
-    def flush(self) -> None:
-        """No-op for compatibility. Each entry is written immediately."""
-        pass
+    def flush(self, timeout: float = 5.0) -> None:
+        """
+        Flush pending entries by waiting for the write queue to drain.
+
+        Args:
+            timeout: Maximum time to wait for pending writes to complete.
+        """
+        # Wait for the queue to be empty
+        start_time = datetime.now()
+        while self._writer.get_queue_size() > 0:
+            elapsed = (datetime.now() - start_time).total_seconds()
+            if elapsed >= timeout:
+                logger.warning(
+                    f"Flush timeout after {timeout}s. "
+                    f"Remaining entries in queue: {self._writer.get_queue_size()}"
+                )
+                break
+            # Brief sleep to avoid busy waiting
+            time.sleep(0.05)
+
+    def shutdown(self, timeout: float = 5.0) -> None:
+        """
+        Shutdown the background writer, flushing remaining entries.
+
+        Call this when shutting down the server to ensure all traces are written.
+
+        Args:
+            timeout: Maximum time to wait for pending writes to complete.
+        """
+        self._writer.shutdown(timeout=timeout)
 
     def get_stats(self) -> dict[str, Any]:
         """Get logging statistics."""
         return {
-            "entries_logged": self._entries_logged,
+            "entries_logged": self._writer.get_entries_logged(),
+            "queue_size": self._writer.get_queue_size(),
             "log_dir": str(self.log_dir),
         }

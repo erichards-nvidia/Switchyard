@@ -79,8 +79,8 @@ class TestOpenCodeProxy:
 
     def test_trace_is_logged(self, proxy_server: dict, opencode_proxy_config: Path) -> None:
         """Test that RL trace is logged after a request."""
-        # Get initial trace count
-        initial_traces = get_all_traces(proxy_server["rl_dir"])
+        # Get initial trace count (no wait needed - files already exist)
+        initial_traces = get_all_traces(proxy_server["rl_dir"], wait=0)
         initial_count = len(initial_traces)
 
         # Run a command
@@ -460,7 +460,6 @@ class TestBuiltinToolCalling:
         for result_id in tool_result_ids:
             assert result_id in tool_call_ids, f"Orphan tool result: {result_id}"
 
-
 class TestMCPToolCalling:
     """Tests for mock MCP tools (weather, location, stock, etc.).
 
@@ -598,10 +597,9 @@ class TestMCPToolCalling:
             args = parse_tool_arguments(tc)
             assert isinstance(args, dict), "Tool arguments should be a dict"
 
-
 class TestLongConversations:
     """Tests for extended multi-turn conversations.
-    
+
     Note: These tests extract the session ID from the first response
     and use it with --session flag for subsequent turns.
     """
@@ -717,9 +715,9 @@ class TestTraceValidation:
         initial_traces = get_all_traces(proxy_server["rl_dir"])
         initial_count = len(initial_traces)
 
-        # Create multiple traces
+        # Create multiple traces with simple prompts
         for i in range(3):
-            result = run_opencode_cli(f"Test message {i+1}", proxy_server["port"], config_file=opencode_proxy_config)
+            result = run_opencode_cli(f"What is {i+6}+{i+6}?", proxy_server["port"], config_file=opencode_proxy_config)
             assert result.returncode == 0
 
         traces = get_all_traces(proxy_server["rl_dir"])
@@ -731,7 +729,7 @@ class TestTraceValidation:
 
     def test_trace_messages_structure(self, proxy_server: dict, opencode_proxy_config: Path) -> None:
         """Test that trace messages array has correct structure."""
-        result = run_opencode_cli("Test message for structure validation", proxy_server["port"], config_file=opencode_proxy_config)
+        result = run_opencode_cli("What is 7+7?", proxy_server["port"], config_file=opencode_proxy_config)
         assert result.returncode == 0
 
         trace = get_latest_trace(proxy_server["rl_dir"])
@@ -749,7 +747,7 @@ class TestTraceValidation:
 
     def test_trace_tool_definitions(self, proxy_server: dict, opencode_proxy_config: Path) -> None:
         """Test that tools array is present in trace."""
-        result = run_opencode_cli("Hello, test tools array.", proxy_server["port"], config_file=opencode_proxy_config)
+        result = run_opencode_cli("What is 8+8?", proxy_server["port"], config_file=opencode_proxy_config)
         assert result.returncode == 0
 
         trace = get_latest_trace(proxy_server["rl_dir"])
@@ -781,7 +779,7 @@ class TestTraceValidation:
 
     def test_trace_is_valid_flag(self, proxy_server: dict, opencode_proxy_config: Path) -> None:
         """Test that is_valid flag is set correctly."""
-        result = run_opencode_cli("Simple test for is_valid flag", proxy_server["port"], config_file=opencode_proxy_config)
+        result = run_opencode_cli("What is 3+3?", proxy_server["port"], config_file=opencode_proxy_config)
         assert result.returncode == 0
 
         trace = get_latest_trace(proxy_server["rl_dir"])
@@ -792,7 +790,7 @@ class TestTraceValidation:
 
     def test_trace_tool_choice_field(self, proxy_server: dict, opencode_proxy_config: Path) -> None:
         """Test that tool_choice field is present in trace."""
-        result = run_opencode_cli("Test for tool_choice field", proxy_server["port"], config_file=opencode_proxy_config)
+        result = run_opencode_cli("What is 4+4?", proxy_server["port"], config_file=opencode_proxy_config)
         assert result.returncode == 0
 
         trace = get_latest_trace(proxy_server["rl_dir"])
@@ -803,7 +801,7 @@ class TestTraceValidation:
     def test_trace_has_user_and_assistant(self, proxy_server: dict, opencode_proxy_config: Path) -> None:
         """Test that trace has both user and assistant messages."""
         result = run_opencode_cli(
-            "This is a user message that expects a response.",
+            "What is 5+5?",
             proxy_server["port"],
             config_file=opencode_proxy_config,
         )
@@ -823,9 +821,9 @@ class TestTraceValidation:
         initial_traces = get_all_traces(proxy_server["rl_dir"])
         initial_count = len(initial_traces)
 
-        # Create several traces
+        # Create several traces with simple math prompts
         for i in range(5):
-            result = run_opencode_cli(f"Validation test {i+1}", proxy_server["port"], config_file=opencode_proxy_config)
+            result = run_opencode_cli(f"What is {i+1}+{i+1}?", proxy_server["port"], config_file=opencode_proxy_config)
             assert result.returncode == 0
 
         traces = get_all_traces(proxy_server["rl_dir"])

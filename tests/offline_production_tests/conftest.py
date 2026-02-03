@@ -838,7 +838,7 @@ def wait_for_traces(rl_dir: Path, expected_count: int, timeout: float = 10.0) ->
     return traces
 
 
-def get_latest_trace(rl_dir: Path) -> dict | None:
+def get_latest_trace(rl_dir: Path, wait: float = 1.0) -> dict | None:
     """
     Get the most recent trace from the RL data directory.
 
@@ -846,10 +846,15 @@ def get_latest_trace(rl_dir: Path) -> dict | None:
 
     Args:
         rl_dir: Path to the RL data directory
+        wait: Seconds to wait for background writer before checking (default: 1.0)
 
     Returns:
         The parsed JSON trace, or None if no traces found
     """
+    # Wait for background writer to flush traces to disk
+    if wait > 0:
+        time.sleep(wait)
+
     files = sorted(rl_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
     if not files:
         return None
@@ -859,7 +864,7 @@ def get_latest_trace(rl_dir: Path) -> dict | None:
         return json.load(f)
 
 
-def get_all_traces(rl_dir: Path) -> list[dict]:
+def get_all_traces(rl_dir: Path, wait: float = 1.0) -> list[dict]:
     """
     Get all traces from the RL data directory.
 
@@ -867,10 +872,15 @@ def get_all_traces(rl_dir: Path) -> list[dict]:
 
     Args:
         rl_dir: Path to the RL data directory
+        wait: Seconds to wait for background writer before checking (default: 1.0)
 
     Returns:
         List of all parsed JSON traces
     """
+    # Wait for background writer to flush traces to disk
+    if wait > 0:
+        time.sleep(wait)
+
     traces = []
     for file in sorted(rl_dir.glob("*.json")):
         with open(file) as f:
