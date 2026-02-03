@@ -1,2 +1,0 @@
-Rank,Model,Live Overall Acc,AST Summary,Python Simple AST,Python Multiple AST,Python Parallel AST,Python Parallel Multiple AST,Irrelevance Detection,Relevance Detection
-1,nvidia_nvidia_Nemotron-3-Nano-30B-A3B,39.18%,0.00%,0.00%,0.00%,0.00%,0.00%,100.00%,0.00%
