@@ -909,6 +909,48 @@ OPENCODE_CONFIG_TEMPLATE = REPO_ROOT / "project" / "data_collection" / "opencode
 
 
 @pytest.fixture(scope="function")
+def opencode_proxy_config(tmp_path, proxy_server) -> Path:
+    """
+    Create a minimal OpenCode configuration file that points to our proxy.
+
+    This fixture creates a simple config without MCP tools, suitable for basic tests.
+    For tests that need MCP tools, use the mcp_config_file fixture instead.
+
+    Returns:
+        Path to the configuration file
+    """
+    nvidia_config = get_nvidia_config()
+
+    config = {
+        "$schema": "https://opencode.ai/config.json",
+        "model": "nvidia_internal/openai/gpt-oss-20b",
+        "provider": {
+            "nvidia_internal": {
+                "npm": "@ai-sdk/openai-compatible",
+                "options": {
+                    "baseURL": f"http://127.0.0.1:{proxy_server['port']}/v1",
+                    "apiKey": nvidia_config.get("api_key", "test-key"),
+                    "temperature": 0.7,
+                    "maxTokens": 1024
+                },
+                "models": {
+                    "openai/gpt-oss-20b": {
+                        "name": "NVIDIA GPT 20B"
+                    }
+                }
+            }
+        }
+    }
+
+    config_dir = tmp_path / "opencode_config"
+    config_dir.mkdir()
+    config_file = config_dir / "opencode.json"
+    config_file.write_text(json.dumps(config, indent=2))
+
+    return config_file
+
+
+@pytest.fixture(scope="function")
 def mcp_config_file(tmp_path, proxy_server) -> Path:
     """
     Create an OpenCode configuration file with:

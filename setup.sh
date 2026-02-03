@@ -94,6 +94,41 @@ install_uv() {
 install_uv
 echo -e "${GREEN}uv version: $(uv --version)${NC}"
 
+# Install OpenCode CLI (for test mode)
+install_opencode_cli() {
+    echo -e "${GREEN}Installing OpenCode CLI...${NC}"
+
+    # Check if opencode is already installed
+    if which opencode >/dev/null 2>&1; then
+        echo -e "${BLUE}OpenCode CLI already installed: $(opencode --version 2>/dev/null || echo 'installed')${NC}"
+        return 0
+    fi
+
+    # Try different installation methods based on OS
+    if [ "$OS" = "macos" ]; then
+        # Prefer Homebrew on macOS
+        if which brew >/dev/null 2>&1; then
+            echo -e "${YELLOW}Installing OpenCode via Homebrew...${NC}"
+            brew install opencode
+        else
+            echo -e "${YELLOW}Installing OpenCode via install script...${NC}"
+            curl -fsSL https://opencode.ai/install | bash
+        fi
+    elif [ "$OS" = "linux" ]; then
+        echo -e "${YELLOW}Installing OpenCode via install script...${NC}"
+        curl -fsSL https://opencode.ai/install | bash
+    fi
+
+    # Verify installation
+    if which opencode >/dev/null 2>&1; then
+        echo -e "${GREEN}OpenCode CLI installed successfully!${NC}"
+        echo -e "${BLUE}OpenCode CLI version: $(opencode --version 2>/dev/null || echo 'installed')${NC}"
+    else
+        echo -e "${YELLOW}Warning: OpenCode CLI installation may require PATH update.${NC}"
+        echo -e "${YELLOW}Try running: source ~/.bashrc (or ~/.zshrc on macOS)${NC}"
+    fi
+}
+
 # Install Claude CLI (for test mode)
 install_claude_cli() {
     echo -e "${GREEN}Installing Claude CLI...${NC}"
@@ -181,7 +216,7 @@ print_usage() {
     echo "  --dev         Install with development dependencies"
     echo "  --benchmark   Install with benchmark dependencies"
     echo "  --routellm    Install with RouteLLM support"
-    echo "  --test        Install with test dependencies (includes Claude CLI)"
+    echo "  --test        Install with test dependencies (includes Claude CLI and OpenCode CLI)"
     echo "  --all         Install all optional dependencies"
     echo "  --python VER  Specify Python version (e.g., 3.11, 3.12)"
     echo "  --help        Show this help message"
@@ -257,6 +292,7 @@ case $INSTALL_MODE in
     test)
         $UV_SYNC_CMD --extra dev
         install_claude_cli
+        install_opencode_cli
         ;;
     all)
         $UV_SYNC_CMD --all-extras
