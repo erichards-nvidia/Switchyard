@@ -1,0 +1,183 @@
+command: 'OPENAI_API_KEY=$API_KEY bfcl generate --model nvidia/nvidia/Nemotron-3-Nano-30B-A3B
+  --test-category multi_turn,ast --model-mapping oai --result-dir /results --model-args
+  base_url=http://127.0.0.1:4000/v1/chat/completions,native_calling=True   --num-threads  10
+  && \
+
+  OPENAI_API_KEY=$API_KEY bfcl evaluate --model nvidia/nvidia/Nemotron-3-Nano-30B-A3B
+  --test-category multi_turn,ast --model-mapping oai --result-dir /results --score-dir
+  /results --model-args base_url=http://127.0.0.1:4000/v1/chat/completions,native_calling=True'
+config:
+  output_dir: /results
+  params:
+    extra: {}
+    limit_samples: null
+    max_new_tokens: null
+    max_retries: null
+    parallelism: null
+    request_timeout: null
+    task: null
+    temperature: null
+    top_p: null
+  supported_endpoint_types: null
+  type: bfclv3_ast
+git_hash: 1c7c8d973b2696c49382b89e5f56646c9c194f0a
+metadata:
+  __skipped_fields: see metadata.yaml for the rest of the fields
+  versioning:
+    git-hash: 1c7c8d973b2696c49382b89e5f56646c9c194f0a
+    nemo_evaluator: 0.1.39
+    nemo_evaluator_launcher: 0.1.74
+results:
+  groups:
+    bfcl:
+      metrics:
+        ast_summary:
+          scores:
+            ast_summary:
+              stats: {}
+              value: 0.0
+        base:
+          scores:
+            base:
+              stats: {}
+              value: 0.0
+        irrelevance_detection_live:
+          scores:
+            irrelevance_detection_live:
+              stats: {}
+              value: 100.0
+        irrelevance_detection_non_live:
+          scores:
+            irrelevance_detection_non_live:
+              stats: {}
+              value: 100.0
+        java_simple_ast_non_live:
+          scores:
+            java_simple_ast_non_live:
+              stats: {}
+              value: 0.0
+        javascript_simple_ast_non_live:
+          scores:
+            javascript_simple_ast_non_live:
+              stats: {}
+              value: 0.0
+        live_overall_acc:
+          scores:
+            live_overall_acc:
+              stats: {}
+              value: 39.18
+        long_context:
+          scores:
+            long_context:
+              stats: {}
+              value: 0.0
+        miss_func:
+          scores:
+            miss_func:
+              stats: {}
+              value: 0.0
+        miss_param:
+          scores:
+            miss_param:
+              stats: {}
+              value: 0.0
+        multi_turn_overall_acc:
+          scores:
+            multi_turn_overall_acc:
+              stats: {}
+              value: 0.0
+        multiple_ast_non_live:
+          scores:
+            multiple_ast_non_live:
+              stats: {}
+              value: 0.0
+        non_live_overall_acc:
+          scores:
+            non_live_overall_acc:
+              stats: {}
+              value: 11.11
+        parallel_ast_non_live:
+          scores:
+            parallel_ast_non_live:
+              stats: {}
+              value: 0.0
+        parallel_multiple_ast_non_live:
+          scores:
+            parallel_multiple_ast_non_live:
+              stats: {}
+              value: 0.0
+        python_multiple_ast_live:
+          scores:
+            python_multiple_ast_live:
+              stats: {}
+              value: 0.0
+        python_parallel_ast_live:
+          scores:
+            python_parallel_ast_live:
+              stats: {}
+              value: 0.0
+        python_parallel_multiple_ast_live:
+          scores:
+            python_parallel_multiple_ast_live:
+              stats: {}
+              value: 0.0
+        python_simple_ast_live:
+          scores:
+            python_simple_ast_live:
+              stats: {}
+              value: 0.0
+        python_simple_ast_non_live:
+          scores:
+            python_simple_ast_non_live:
+              stats: {}
+              value: 0.0
+        relevance_detection_live:
+          scores:
+            relevance_detection_live:
+              stats: {}
+              value: 0.0
+        simple_ast_non_live:
+          scores:
+            simple_ast_non_live:
+              stats: {}
+              value: 0.0
+  tasks: {}
+target:
+  api_endpoint:
+    adapter_config:
+      discovery:
+        dirs: []
+        modules: []
+      endpoint_type: chat
+      interceptors:
+      - config:
+          cache_dir: /results/cache
+          max_saved_requests: 5
+          max_saved_responses: 5
+          reuse_cached_responses: true
+          save_requests: true
+          save_responses: true
+        enabled: true
+        name: caching
+      - config: {}
+        enabled: true
+        name: endpoint
+      - config:
+          cache_dir: /results/response_stats_cache
+          logging_aggregated_stats_interval: 100
+        enabled: true
+        name: response_stats
+      log_failed_requests: false
+      post_eval_hooks:
+      - config:
+          html_report_size: 5
+          report_types:
+          - html
+          - json
+        enabled: true
+        name: post_eval_report
+    api_key: API_KEY
+    model_id: nvidia/nvidia/Nemotron-3-Nano-30B-A3B
+    stream: null
+    type: chat
+    url: http://127.0.0.1:4000/v1/chat/completions

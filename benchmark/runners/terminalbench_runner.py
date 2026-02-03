@@ -22,7 +22,7 @@ import shutil
 from typing import Optional
 
 from benchmark.config import BenchmarkConfig, BenchmarkResult, BenchmarkType
-from benchmark.utils import run_subprocess, timed_execution
+from benchmark.utils import run_subprocess, run_subprocess_with_progress, timed_execution
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +31,36 @@ DEFAULT_DATASET = "terminal-bench-core==head"
 DEFAULT_AGENT = "terminus"
 SMOKE_TEST_TASK_ID = "hello-world"
 TERMINALBENCH_TIMEOUT_MULTIPLIER = 30  # Dockerized tasks can take a while.
+
+
+def _parse_terminalbench_progress(line: str) -> Optional[tuple[Optional[int], Optional[int], str]]:
+    """Parse TerminalBench output for progress information.
+    
+    Args:
+        line: A line from tb run stdout
+        
+    Returns:
+        Tuple of (current, total, status) or None if no progress info found
+    """
+    # Look for task progress lines like "Task 3/10" or "Running task 3 of 10"
+    match = re.search(r"(?:task|running)\s*(\d+)\s*(?:/|of)\s*(\d+)", line, re.IGNORECASE)
+    if match:
+        current = int(match.group(1))
+        total = int(match.group(2))
+        return current, total, line.strip()[:60]
+    
+    # Look for pass/fail counts like "Passed: 5/10"
+    match = re.search(r"passed[:\s]*(\d+)\s*(?:/|of)\s*(\d+)", line, re.IGNORECASE)
+    if match:
+        current = int(match.group(1))
+        total = int(match.group(2))
+        return current, total, f"Passed: {current}/{total}"
+    
+    # Look for status updates
+    if any(kw in line.lower() for kw in ["starting", "running", "complete", "passed", "failed", "error"]):
+        return None, None, line.strip()[:60]
+    
+    return None
 
 
 def check_terminalbench_dependencies() -> tuple[bool, str]:
@@ -77,7 +107,7 @@ def run_terminalbench(
     task_id: Optional[str] = None,
     dataset: str = DEFAULT_DATASET,
     agent: str = DEFAULT_AGENT,
-    via_proxy: bool = True,
+    is_baseline: bool = False,
     smoke_test: bool = False,
 ) -> BenchmarkResult:
     """Run TerminalBench benchmark.
@@ -87,7 +117,7 @@ def run_terminalbench(
         task_id: Specific task to run (None = run all)
         dataset: TerminalBench dataset to use
         agent: Agent to use (default: terminus)
-        via_proxy: Whether to run through the proxy or direct
+        is_baseline: Whether to run against the baseline endpoint
         smoke_test: If True, run only hello-world task
         
     Returns:
@@ -98,22 +128,22 @@ def run_terminalbench(
         return BenchmarkResult(
             benchmark=BenchmarkType.TERMINALBENCH,
             model=config.model,
-            via_proxy=via_proxy,
+            is_baseline=is_baseline,
             error=error_msg,
         )
 
-    if not via_proxy:
-        api_key_error = config.direct_api_key_error()
+    if is_baseline:
+        api_key_error = config.baseline_api_key_error()
         if api_key_error:
             return BenchmarkResult(
                 benchmark=BenchmarkType.TERMINALBENCH,
                 model=config.model,
-                via_proxy=via_proxy,
+                is_baseline=is_baseline,
                 error=api_key_error,
             )
     
-    # Get environment for proxy or direct
-    env = config.get_env_for_proxy() if via_proxy else config.get_env_for_direct()
+    # Get environment for primary endpoint or baseline
+    env = config.get_env_for_baseline() if is_baseline else config.get_env_for_endpoint()
     
     # TerminalBench uses LiteLLM which respects OPENAI_BASE_URL
     
@@ -122,8 +152,9 @@ def run_terminalbench(
         task_id = SMOKE_TEST_TASK_ID
     
     tb_cmd = get_tb_command()
+    mode_str = "baseline" if is_baseline else "primary"
     logger.info(
-        f"Running TerminalBench (via_proxy={via_proxy}, "
+        f"Running TerminalBench (endpoint={mode_str}, "
         f"task={task_id or 'all'}, agent={agent})"
     )
     
@@ -140,10 +171,12 @@ def run_terminalbench(
             if task_id:
                 cmd.extend(["--task-id", task_id])
             
-            result = run_subprocess(
+            result = run_subprocess_with_progress(
                 cmd,
+                desc=f"TerminalBench ({mode_str})",
                 env=env,
                 timeout=config.timeout * TERMINALBENCH_TIMEOUT_MULTIPLIER,
+                parse_progress=_parse_terminalbench_progress,
             )
         
         # Parse results
@@ -154,7 +187,7 @@ def run_terminalbench(
             model=config.model,
             score=score,
             metrics=metrics,
-            via_proxy=via_proxy,
+            is_baseline=is_baseline,
             duration_seconds=timing["duration_seconds"],
         )
         
@@ -163,7 +196,7 @@ def run_terminalbench(
         return BenchmarkResult(
             benchmark=BenchmarkType.TERMINALBENCH,
             model=config.model,
-            via_proxy=via_proxy,
+            is_baseline=is_baseline,
             error=str(e),
         )
 
@@ -242,7 +275,7 @@ def run_terminalbench_comparison(
     task_id: Optional[str] = None,
     smoke_test: bool = False,
 ) -> tuple[BenchmarkResult, Optional[BenchmarkResult]]:
-    """Run TerminalBench through proxy and optionally compare with baseline.
+    """Run TerminalBench against primary endpoint and optionally compare with baseline.
     
     Args:
         config: Benchmark configuration
@@ -250,13 +283,13 @@ def run_terminalbench_comparison(
         smoke_test: If True, run minimal subset
         
     Returns:
-        Tuple of (proxy_result, baseline_result or None)
+        Tuple of (primary_result, baseline_result or None)
     """
-    # Run through proxy
-    proxy_result = run_terminalbench(
+    # Run against primary endpoint
+    primary_result = run_terminalbench(
         config,
         task_id=task_id,
-        via_proxy=True,
+        is_baseline=False,
         smoke_test=smoke_test,
     )
     
@@ -266,8 +299,8 @@ def run_terminalbench_comparison(
         baseline_result = run_terminalbench(
             config,
             task_id=task_id,
-            via_proxy=False,
+            is_baseline=True,
             smoke_test=smoke_test,
         )
     
-    return proxy_result, baseline_result
+    return primary_result, baseline_result

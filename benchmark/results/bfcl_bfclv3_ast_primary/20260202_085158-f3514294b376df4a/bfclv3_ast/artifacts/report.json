@@ -1,0 +1,437 @@
+[
+  {
+    "request_data": {
+      "model": "aws/anthropic/claude-opus-4-5",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Solve for the roots of the equation 3x^2 - 2x - 5."
+        }
+      ],
+      "temperature": 0.001,
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "distance_calculator_calculate",
+            "description": "Calculate the distance between two geographical coordinates. Note that the provided function is in Python 3 syntax.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "coordinate_1": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "description": "The first coordinate, a pair of latitude and longitude."
+                },
+                "coordinate_2": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "description": "The second coordinate, a pair of latitude and longitude."
+                }
+              },
+              "required": [
+                "coordinate_1",
+                "coordinate_2"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "display_request": {
+      "model": "aws/anthropic/claude-opus-4-5",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Solve for the roots of the equation 3x^2 - 2x - 5."
+        }
+      ],
+      "temperature": 0.001,
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "distance_calculator_calculate",
+            "description": "Calculate the distance between two geographical coordinates. Note that the provided function is in Python 3 syntax.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "coordinate_1": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "description": "The first coordinate, a pair of latitude and longitude."
+                },
+                "coordinate_2": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "description": "The second coordinate, a pair of latitude and longitude."
+                }
+              },
+              "required": [
+                "coordinate_1",
+                "coordinate_2"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "response": null,
+    "endpoint": "http://127.0.0.1:4000/v1/chat/completions",
+    "cache_key": "0552922c29f3c8d6bd7d64b57f6abe00f454005cb0cd79b745a3f0b4c72fe6bc"
+  },
+  {
+    "request_data": {
+      "model": "aws/anthropic/claude-opus-4-5",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Calculate the area of a triangle given the base is 10 meters and height is 5 meters."
+        }
+      ],
+      "temperature": 0.001,
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "determine_body_mass_index",
+            "description": "Calculate body mass index given weight and height. Note that the provided function is in Python 3 syntax.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "weight": {
+                  "type": "number",
+                  "description": "Weight of the individual in kilograms. This is a float type value.",
+                  "format": "float"
+                },
+                "height": {
+                  "type": "number",
+                  "description": "Height of the individual in meters. This is a float type value.",
+                  "format": "float"
+                }
+              },
+              "required": [
+                "weight",
+                "height"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "display_request": {
+      "model": "aws/anthropic/claude-opus-4-5",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Calculate the area of a triangle given the base is 10 meters and height is 5 meters."
+        }
+      ],
+      "temperature": 0.001,
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "determine_body_mass_index",
+            "description": "Calculate body mass index given weight and height. Note that the provided function is in Python 3 syntax.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "weight": {
+                  "type": "number",
+                  "description": "Weight of the individual in kilograms. This is a float type value.",
+                  "format": "float"
+                },
+                "height": {
+                  "type": "number",
+                  "description": "Height of the individual in meters. This is a float type value.",
+                  "format": "float"
+                }
+              },
+              "required": [
+                "weight",
+                "height"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "response": null,
+    "endpoint": "http://127.0.0.1:4000/v1/chat/completions",
+    "cache_key": "06a7be14b5464f1cfcd7336904b72cd8f0d1589f13c67109fafdc5a720eec8ab"
+  },
+  {
+    "request_data": {
+      "model": "aws/anthropic/claude-opus-4-5",
+      "messages": [
+        {
+          "role": "user",
+          "content": "What is the slope of the line which is perpendicular to the line with the equation y = 3x + 2?"
+        }
+      ],
+      "temperature": 0.001,
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "find_critical_points",
+            "description": "Finds the critical points of the function. Note that the provided function is in Python 3 syntax.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "function": {
+                  "type": "string",
+                  "description": "The function to find the critical points for."
+                },
+                "variable": {
+                  "type": "string",
+                  "description": "The variable in the function."
+                },
+                "range": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "description": "The range to consider for finding critical points. Optional. Default is [0.0, 3.4]."
+                }
+              },
+              "required": [
+                "function",
+                "variable"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "display_request": {
+      "model": "aws/anthropic/claude-opus-4-5",
+      "messages": [
+        {
+          "role": "user",
+          "content": "What is the slope of the line which is perpendicular to the line with the equation y = 3x + 2?"
+        }
+      ],
+      "temperature": 0.001,
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "find_critical_points",
+            "description": "Finds the critical points of the function. Note that the provided function is in Python 3 syntax.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "function": {
+                  "type": "string",
+                  "description": "The function to find the critical points for."
+                },
+                "variable": {
+                  "type": "string",
+                  "description": "The variable in the function."
+                },
+                "range": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "description": "The range to consider for finding critical points. Optional. Default is [0.0, 3.4]."
+                }
+              },
+              "required": [
+                "function",
+                "variable"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "response": null,
+    "endpoint": "http://127.0.0.1:4000/v1/chat/completions",
+    "cache_key": "1321a0cf976b3cf7fa65f610334aa478c19070e26f498324875711bcf30ee354"
+  },
+  {
+    "request_data": {
+      "model": "aws/anthropic/claude-opus-4-5",
+      "messages": [
+        {
+          "role": "user",
+          "content": "What is the roots of linear equation bx + c = 0?"
+        }
+      ],
+      "temperature": 0.001,
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "find_roots",
+            "description": "Find the roots of a quadratic equation ax^2 + bx + c = 0. Note that the provided function is in Python 3 syntax.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": "number",
+                  "description": "Coefficient of x^2. This is a float type value.",
+                  "format": "float"
+                },
+                "b": {
+                  "type": "number",
+                  "description": "Coefficient of x. This is a float type value.",
+                  "format": "float"
+                },
+                "c": {
+                  "type": "number",
+                  "description": "Constant term. This is a float type value.",
+                  "format": "float"
+                }
+              },
+              "required": [
+                "a",
+                "b",
+                "c"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "display_request": {
+      "model": "aws/anthropic/claude-opus-4-5",
+      "messages": [
+        {
+          "role": "user",
+          "content": "What is the roots of linear equation bx + c = 0?"
+        }
+      ],
+      "temperature": 0.001,
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "find_roots",
+            "description": "Find the roots of a quadratic equation ax^2 + bx + c = 0. Note that the provided function is in Python 3 syntax.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": "number",
+                  "description": "Coefficient of x^2. This is a float type value.",
+                  "format": "float"
+                },
+                "b": {
+                  "type": "number",
+                  "description": "Coefficient of x. This is a float type value.",
+                  "format": "float"
+                },
+                "c": {
+                  "type": "number",
+                  "description": "Constant term. This is a float type value.",
+                  "format": "float"
+                }
+              },
+              "required": [
+                "a",
+                "b",
+                "c"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "response": null,
+    "endpoint": "http://127.0.0.1:4000/v1/chat/completions",
+    "cache_key": "3a2155b10eefac169058ebb46bea2e45735738e0bf88cc455f78cb8282495819"
+  },
+  {
+    "request_data": {
+      "model": "aws/anthropic/claude-opus-4-5",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Solve the quadratic equation with coefficients a = 1, b = 2, and c = 3."
+        }
+      ],
+      "temperature": 0.001,
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "math_sum",
+            "description": "Compute the sum of all numbers in a list. Note that the provided function is in Python 3 syntax.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "numbers": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "description": "The list of numbers to be added up."
+                },
+                "decimal_places": {
+                  "type": "integer",
+                  "description": "The number of decimal places to round to. Default is 2."
+                }
+              },
+              "required": [
+                "numbers"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "display_request": {
+      "model": "aws/anthropic/claude-opus-4-5",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Solve the quadratic equation with coefficients a = 1, b = 2, and c = 3."
+        }
+      ],
+      "temperature": 0.001,
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "math_sum",
+            "description": "Compute the sum of all numbers in a list. Note that the provided function is in Python 3 syntax.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "numbers": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "description": "The list of numbers to be added up."
+                },
+                "decimal_places": {
+                  "type": "integer",
+                  "description": "The number of decimal places to round to. Default is 2."
+                }
+              },
+              "required": [
+                "numbers"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "response": null,
+    "endpoint": "http://127.0.0.1:4000/v1/chat/completions",
+    "cache_key": "b18b92e0cb015b4c3e33af3c79e65634db5875b68edd4152f6af03449106ec4e"
+  }
+]

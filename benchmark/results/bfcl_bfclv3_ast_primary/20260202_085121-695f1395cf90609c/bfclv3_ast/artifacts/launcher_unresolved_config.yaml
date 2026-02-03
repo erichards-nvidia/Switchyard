@@ -1,0 +1,15 @@
+defaults:
+- execution: local
+- deployment: none
+- _self_
+evaluation:
+  tasks:
+  - name: bfclv3_ast
+execution:
+  output_dir: ./benchmark/results/bfcl_bfclv3_ast_primary
+  type: local
+target:
+  api_endpoint:
+    api_key_name: OPENAI_API_KEY
+    model_id: nvidia/nvidia/Nemotron-3-Nano-30B-A3B
+    url: http://127.0.0.1:4000/v1/chat/completions

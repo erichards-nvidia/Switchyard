@@ -1,0 +1,91 @@
+command: 'OPENAI_API_KEY=$API_KEY bfcl generate --model test-model --test-category
+  multi_turn,ast --model-mapping oai --result-dir /results --model-args base_url=http://localhost:9999/v1/chat/completions,native_calling=True   --limit
+  5 --num-threads  10 && \
+
+  OPENAI_API_KEY=$API_KEY bfcl evaluate --model test-model --test-category multi_turn,ast
+  --model-mapping oai --result-dir /results --score-dir /results --model-args base_url=http://localhost:9999/v1/chat/completions,native_calling=True'
+config:
+  output_dir: /results
+  params:
+    extra: {}
+    limit_samples: 5
+    max_new_tokens: null
+    max_retries: null
+    parallelism: null
+    request_timeout: null
+    task: null
+    temperature: null
+    top_p: null
+  supported_endpoint_types: null
+  type: bfclv3_ast
+git_hash: 1c7c8d973b2696c49382b89e5f56646c9c194f0a
+metadata:
+  __skipped_fields: see metadata.yaml for the rest of the fields
+  versioning:
+    git-hash: 1c7c8d973b2696c49382b89e5f56646c9c194f0a
+    nemo_evaluator: 0.1.39
+    nemo_evaluator_launcher: 0.1.74
+results:
+  groups:
+    bfcl:
+      metrics:
+        irrelevance_detection_non_live:
+          scores:
+            irrelevance_detection_non_live:
+              stats: {}
+              value: 100.0
+        live_overall_acc:
+          scores:
+            live_overall_acc:
+              stats: {}
+              value: 0.0
+        multi_turn_overall_acc:
+          scores:
+            multi_turn_overall_acc:
+              stats: {}
+              value: 0.0
+        non_live_overall_acc:
+          scores:
+            non_live_overall_acc:
+              stats: {}
+              value: 11.11
+  tasks: {}
+target:
+  api_endpoint:
+    adapter_config:
+      discovery:
+        dirs: []
+        modules: []
+      endpoint_type: chat
+      interceptors:
+      - config:
+          cache_dir: /results/cache
+          max_saved_requests: 5
+          max_saved_responses: 5
+          reuse_cached_responses: true
+          save_requests: true
+          save_responses: true
+        enabled: true
+        name: caching
+      - config: {}
+        enabled: true
+        name: endpoint
+      - config:
+          cache_dir: /results/response_stats_cache
+          logging_aggregated_stats_interval: 100
+        enabled: true
+        name: response_stats
+      log_failed_requests: false
+      post_eval_hooks:
+      - config:
+          html_report_size: 5
+          report_types:
+          - html
+          - json
+        enabled: true
+        name: post_eval_report
+    api_key: API_KEY
+    model_id: test-model
+    stream: null
+    type: chat
+    url: http://localhost:9999/v1/chat/completions

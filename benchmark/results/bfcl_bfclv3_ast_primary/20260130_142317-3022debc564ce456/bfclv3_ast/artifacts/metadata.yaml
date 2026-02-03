@@ -1,0 +1,32 @@
+launcher_resolved_config:
+  deployment:
+    type: none
+  evaluation:
+    nemo_evaluator_config:
+      config:
+        params:
+          test_category:
+          - simple
+          - multiple
+          - parallel
+          - parallel_multiple
+          - java
+          - javascript
+          - rest
+    tasks:
+    - name: bfclv3_ast
+  execution:
+    extra_docker_args: ''
+    mode: sequential
+    output_dir: ./benchmark/results/bfcl_bfclv3_ast_primary
+    type: local
+  target:
+    api_endpoint:
+      api_key_name: OPENAI_API_KEY
+      model_id: nvidia/nvidia/Nemotron-3-Nano-30B-A3B
+      url: http://127.0.0.1:4000/v1/chat/completions
+  user_config_path: /tmp/bfcl_config_u24p31q0/bfcl_config.yaml
+versioning:
+  nemo_evaluator_launcher: 0.1.74
+  git-hash: 1c7c8d973b2696c49382b89e5f56646c9c194f0a
+  nemo_evaluator: 0.1.39

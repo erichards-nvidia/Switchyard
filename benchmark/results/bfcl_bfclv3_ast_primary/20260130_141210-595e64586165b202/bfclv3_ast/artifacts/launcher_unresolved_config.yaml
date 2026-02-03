@@ -1,0 +1,15 @@
+defaults:
+- execution: local
+- deployment: none
+- _self_
+evaluation:
+  tasks:
+  - name: bfclv3_ast
+execution:
+  output_dir: ./benchmark/results/bfcl_bfclv3_ast_primary
+  type: local
+target:
+  api_endpoint:
+    api_key_name: OPENAI_API_KEY
+    model_id: test-model
+    url: http://localhost:9999/v1/chat/completions

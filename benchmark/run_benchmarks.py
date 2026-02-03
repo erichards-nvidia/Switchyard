@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CLI entry point for running benchmarks against the proxy.
+"""CLI entry point for running benchmarks against an OpenAI-compatible endpoint.
 
 Usage:
     # Run all benchmarks
@@ -10,6 +10,9 @@ Usage:
     
     # Run with baseline comparison
     uv run python -m benchmark.run_benchmarks --benchmark hle --compare-baseline
+    
+    # Benchmark a specific endpoint
+    uv run python -m benchmark.run_benchmarks -b hle -u https://api.openai.com/v1
     
     # Quick smoke test (minimal samples)
     uv run python -m benchmark.run_benchmarks --smoke-test
@@ -28,7 +31,7 @@ from typing import Optional
 from benchmark.config import BenchmarkConfig, BenchmarkResult, BenchmarkType
 from benchmark.reporting import generate_json_report, generate_summary_report
 from benchmark.utils import (
-    check_proxy_health,
+    check_endpoint_health,
     compare_results,
     save_result,
 )
@@ -50,6 +53,7 @@ def run_benchmark(
     benchmark_type: BenchmarkType,
     config: BenchmarkConfig,
     smoke_test: bool = False,
+    bfcl_version: str = "bfclv3_ast",
 ) -> tuple[BenchmarkResult, Optional[BenchmarkResult]]:
     """Run a specific benchmark with optional baseline comparison.
     
@@ -57,13 +61,14 @@ def run_benchmark(
         benchmark_type: Which benchmark to run
         config: Benchmark configuration
         smoke_test: If True, run minimal samples
+        bfcl_version: BFCL version to use (bfclv2, bfclv2_ast, bfclv3, bfclv3_ast)
         
     Returns:
-        Tuple of (proxy_result, baseline_result or None)
+        Tuple of (primary_result, baseline_result or None)
     """
     if benchmark_type == BenchmarkType.BFCL:
         from benchmark.runners.bfcl_runner import run_bfcl_comparison
-        return run_bfcl_comparison(config, smoke_test=smoke_test)
+        return run_bfcl_comparison(config, smoke_test=smoke_test, bfcl_version=bfcl_version)
     
     elif benchmark_type == BenchmarkType.HLE:
         from benchmark.runners.hle_runner import run_hle_comparison
@@ -88,7 +93,7 @@ def run_benchmark(
 def main() -> int:
     """Main entry point for the benchmark CLI."""
     parser = argparse.ArgumentParser(
-        description="Run benchmarks against the adaptive-inference-proxy",
+        description="Run benchmarks against an OpenAI-compatible endpoint",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
@@ -119,16 +124,16 @@ def main() -> int:
         help="Model to use for benchmarks (default: gpt-4o)",
     )
     parser.add_argument(
-        "--proxy-url",
+        "--endpoint-url", "-u",
         type=str,
         default="http://localhost:4000/v1",
-        help="Proxy server URL (default: http://localhost:4000/v1)",
+        help="Primary endpoint URL to benchmark (default: http://localhost:4000/v1)",
     )
     parser.add_argument(
-        "--direct-url",
+        "--baseline-url",
         type=str,
         default="https://api.openai.com/v1",
-        help="Direct API URL for baseline (default: https://api.openai.com/v1)",
+        help="Baseline API URL for comparison (default: https://api.openai.com/v1)",
     )
     parser.add_argument(
         "--results-dir",
@@ -146,7 +151,7 @@ def main() -> int:
     parser.add_argument(
         "--compare-baseline",
         action="store_true",
-        help="Also run benchmark directly against API for comparison",
+        help="Also run benchmark against baseline URL for comparison",
     )
     parser.add_argument(
         "--no-baseline",
@@ -154,9 +159,18 @@ def main() -> int:
         help="Skip baseline comparison",
     )
     parser.add_argument(
-        "--skip-proxy-check",
+        "--skip-health-check",
         action="store_true",
-        help="Skip proxy health check before running",
+        help="Skip endpoint health check before running",
+    )
+    
+    # BFCL-specific options
+    parser.add_argument(
+        "--bfcl-version",
+        type=str,
+        choices=["bfclv2", "bfclv2_ast", "bfclv3", "bfclv3_ast"],
+        default="bfclv3_ast",
+        help="BFCL version to use (default: bfclv3_ast)",
     )
     
     # Output options
@@ -204,29 +218,29 @@ def main() -> int:
     
     # Create configuration
     config = BenchmarkConfig(
-        proxy_url=args.proxy_url,
-        direct_url=args.direct_url,
+        endpoint_url=args.endpoint_url,
+        baseline_url=args.baseline_url,
         model=args.model,
         results_dir=args.results_dir,
         run_baseline=args.compare_baseline and not args.no_baseline,
     )
 
     if config.run_baseline:
-        api_key_error = config.direct_api_key_error()
+        api_key_error = config.baseline_api_key_error()
         if api_key_error:
             logger.error(api_key_error)
             return 1
     
-    # Check proxy health
-    if not args.skip_proxy_check:
-        logger.info(f"Checking proxy health at {config.proxy_url}")
-        if not check_proxy_health(config):
+    # Check endpoint health
+    if not args.skip_health_check:
+        logger.info(f"Checking endpoint health at {config.endpoint_url}")
+        if not check_endpoint_health(config):
             logger.error(
-                f"Proxy not available at {config.proxy_url}. "
-                "Start the proxy with ./run_proxy_openai.sh or use --skip-proxy-check"
+                f"Endpoint not available at {config.endpoint_url}. "
+                "Ensure the endpoint is running or use --skip-health-check"
             )
             return 1
-        logger.info("Proxy is healthy")
+        logger.info("Endpoint is healthy")
     
     # Determine which benchmarks to run
     if args.all:
@@ -244,24 +258,25 @@ def main() -> int:
         logger.info(f"{'='*60}")
         
         try:
-            proxy_result, baseline_result = run_benchmark(
+            primary_result, baseline_result = run_benchmark(
                 benchmark_type,
                 config,
                 smoke_test=args.smoke_test,
+                bfcl_version=args.bfcl_version,
             )
             
-            all_results.append(proxy_result)
+            all_results.append(primary_result)
             
-            # Save proxy result
+            # Save primary result
             save_result(
-                proxy_result,
-                config.get_results_path(benchmark_type, "proxy"),
+                primary_result,
+                config.get_results_path(benchmark_type, "primary"),
             )
             
-            if proxy_result.success:
-                logger.info(f"{benchmark_type.value} (proxy): {proxy_result.score:.2%}")
+            if primary_result.success:
+                logger.info(f"{benchmark_type.value} (primary): {primary_result.score:.2%}")
             else:
-                logger.error(f"{benchmark_type.value} (proxy) failed: {proxy_result.error}")
+                logger.error(f"{benchmark_type.value} (primary) failed: {primary_result.error}")
             
             # Handle baseline
             if baseline_result:
@@ -277,8 +292,8 @@ def main() -> int:
                     logger.error(f"{benchmark_type.value} (baseline) failed: {baseline_result.error}")
                 
                 # Compare results
-                if proxy_result.success and baseline_result.success:
-                    comparison = compare_results(proxy_result, baseline_result)
+                if primary_result.success and baseline_result.success:
+                    comparison = compare_results(primary_result, baseline_result)
                     all_comparisons.append(comparison)
                     
                     delta = comparison.get("score_delta_percent")

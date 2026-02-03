@@ -1,0 +1,27 @@
+launcher_resolved_config:
+  deployment:
+    type: none
+  evaluation:
+    nemo_evaluator_config:
+      config:
+        params:
+          limit_samples: 5
+          test_category:
+          - simple
+    tasks:
+    - name: bfclv3_ast
+  execution:
+    extra_docker_args: ''
+    mode: sequential
+    output_dir: ./benchmark/results/bfcl_bfclv3_ast_primary
+    type: local
+  target:
+    api_endpoint:
+      api_key_name: OPENAI_API_KEY
+      model_id: test-model
+      url: http://localhost:9999/v1/chat/completions
+  user_config_path: /tmp/bfcl_config_hci1b5kc/bfcl_config.yaml
+versioning:
+  nemo_evaluator_launcher: 0.1.74
+  git-hash: 1c7c8d973b2696c49382b89e5f56646c9c194f0a
+  nemo_evaluator: 0.1.39

@@ -1,0 +1,474 @@
+#!/usr/bin/env python3
+"""Run benchmarks through the adaptive inference proxy.
+
+This script:
+1. Configures the proxy with a backend API endpoint and model
+2. Starts the proxy server
+3. Waits for it to be healthy
+4. Runs the selected benchmark(s)
+5. Cleans up on exit
+
+Usage:
+    # Run HLE benchmark
+    uv run python run_proxy_benchmark.py --benchmark hle --model gpt-4o
+
+    # Run BFCL benchmark with smoke test
+    uv run python run_proxy_benchmark.py --benchmark bfcl --smoke-test
+
+    # Run all benchmarks
+    uv run python run_proxy_benchmark.py --benchmark all --model gpt-4o
+
+    # With custom API endpoint
+    uv run python run_proxy_benchmark.py --benchmark gaia \
+        --api-base https://api.openai.com/v1 --model gpt-4o
+"""
+
+import argparse
+import atexit
+import os
+import signal
+import subprocess
+import sys
+import time
+from typing import Optional
+
+import requests
+
+# ANSI color codes for terminal output
+class Colors:
+    RED = "\033[0;31m"
+    GREEN = "\033[0;32m"
+    YELLOW = "\033[1;33m"
+    BLUE = "\033[0;34m"
+    NC = "\033[0m"  # No Color
+
+
+def colored(text: str, color: str) -> str:
+    """Wrap text in ANSI color codes."""
+    return f"{color}{text}{Colors.NC}"
+
+
+class ProxyManager:
+    """Manages the proxy server lifecycle."""
+
+    def __init__(self, host: str = "127.0.0.1", port: int = 4000):
+        self.host = host
+        self.port = port
+        self.process: Optional[subprocess.Popen] = None
+        self._registered_cleanup = False
+        self._log_file = None
+
+    @property
+    def url(self) -> str:
+        """Get the proxy base URL."""
+        return f"http://{self.host}:{self.port}/v1"
+
+    @property
+    def health_url(self) -> str:
+        """Get the proxy health check URL."""
+        return f"http://{self.host}:{self.port}/health"
+
+    def start(self, verbose: bool = False) -> bool:
+        """Start the proxy server.
+
+        Args:
+            verbose: If True, show proxy output directly in terminal.
+
+        Returns:
+            True if started successfully, False otherwise.
+        """
+        if self.process is not None:
+            print(colored("Proxy is already running.", Colors.YELLOW))
+            return True
+
+        print(colored(f"Starting proxy server on {self.host}:{self.port}...", Colors.GREEN))
+
+        try:
+            # In verbose mode, let proxy output go to terminal
+            # Otherwise, capture to a log file for debugging
+            if verbose:
+                self.process = subprocess.Popen(
+                    ["adaptive-llm-proxy-openai", "--host", self.host, "--port", str(self.port)],
+                )
+            else:
+                # Redirect to log file so we can show errors if health check fails
+                self._log_file = open(f"/tmp/proxy_{self.port}.log", "w")
+                self.process = subprocess.Popen(
+                    ["adaptive-llm-proxy-openai", "--host", self.host, "--port", str(self.port)],
+                    stdout=self._log_file,
+                    stderr=subprocess.STDOUT,
+                )
+        except FileNotFoundError:
+            print(colored("Error: adaptive-llm-proxy-openai not found.", Colors.RED))
+            print("Make sure it's installed and in your PATH.")
+            return False
+        except Exception as e:
+            print(colored(f"Error starting proxy: {e}", Colors.RED))
+            return False
+
+        # Give it a moment to start
+        time.sleep(1)
+
+        # Check if process is still running
+        if self.process.poll() is not None:
+            print(colored("Error: Proxy server failed to start.", Colors.RED))
+            self._show_proxy_log()
+            self.process = None
+            return False
+
+        # Register cleanup handler
+        if not self._registered_cleanup:
+            atexit.register(self.stop)
+            self._registered_cleanup = True
+
+        return True
+
+    def _show_proxy_log(self, lines: int = 50) -> None:
+        """Show recent proxy log output for debugging."""
+        log_path = f"/tmp/proxy_{self.port}.log"
+        try:
+            with open(log_path, "r") as f:
+                content = f.read()
+                if content:
+                    print(colored("Proxy output:", Colors.YELLOW))
+                    # Show last N lines
+                    log_lines = content.strip().split("\n")
+                    for line in log_lines[-lines:]:
+                        print(f"  {line}")
+        except FileNotFoundError:
+            pass
+
+    def wait_for_healthy(self, timeout: int = 30) -> bool:
+        """Wait for the proxy to become healthy.
+
+        Args:
+            timeout: Maximum time to wait in seconds.
+
+        Returns:
+            True if healthy, False if timeout.
+        """
+        print("Waiting for proxy to be ready", end="", flush=True)
+        start_time = time.time()
+
+        while time.time() - start_time < timeout:
+            # Check if proxy process died
+            if self.process and self.process.poll() is not None:
+                print()  # New line after dots
+                print(colored("Error: Proxy process exited unexpectedly.", Colors.RED))
+                self._show_proxy_log()
+                return False
+
+            try:
+                response = requests.get(self.health_url, timeout=2)
+                if response.status_code == 200:
+                    print()  # New line after dots
+                    return True
+            except requests.RequestException:
+                pass
+
+            print(".", end="", flush=True)
+            time.sleep(1)
+
+        print()  # New line after dots
+        print(colored("Timeout waiting for proxy to become healthy.", Colors.RED))
+        self._show_proxy_log()
+        return False
+
+    def stop(self) -> None:
+        """Stop the proxy server."""
+        if self.process is None:
+            return
+
+        print(colored(f"Stopping proxy server (PID: {self.process.pid})...", Colors.YELLOW))
+
+        # Try graceful shutdown first
+        self.process.terminate()
+        try:
+            self.process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            # Force kill if graceful shutdown fails
+            print(colored("Force killing proxy...", Colors.YELLOW))
+            self.process.kill()
+            self.process.wait()
+
+        self.process = None
+
+        # Close log file if open
+        if self._log_file:
+            self._log_file.close()
+            self._log_file = None
+
+        print(colored("Proxy stopped.", Colors.GREEN))
+
+
+def run_benchmark(
+    benchmark: str,
+    model: str,
+    endpoint_url: str,
+    smoke_test: bool = False,
+    compare_baseline: bool = False,
+    baseline_url: Optional[str] = None,
+    results_dir: Optional[str] = None,
+    verbose: bool = False,
+    output_file: Optional[str] = None,
+    json_output: bool = False,
+    bfcl_version: str = "bfclv3_ast",
+) -> int:
+    """Run a benchmark using the benchmark CLI.
+
+    Args:
+        benchmark: Benchmark name or 'all'.
+        model: Model to use.
+        endpoint_url: Primary endpoint URL.
+        smoke_test: Run minimal samples.
+        compare_baseline: Also run against baseline.
+        baseline_url: Baseline API URL.
+        results_dir: Directory for results.
+        verbose: Enable verbose logging.
+        output_file: Output file for report.
+        json_output: Output as JSON.
+        bfcl_version: BFCL version to use (bfclv2, bfclv2_ast, bfclv3, bfclv3_ast).
+
+    Returns:
+        Exit code from the benchmark.
+    """
+    cmd = [
+        sys.executable, "-m", "benchmark.run_benchmarks",
+        "--model", model,
+        "--endpoint-url", endpoint_url,
+        "--skip-health-check",  # We already checked
+    ]
+
+    if benchmark == "all":
+        cmd.append("--all")
+    else:
+        cmd.extend(["--benchmark", benchmark])
+
+    if smoke_test:
+        cmd.append("--smoke-test")
+
+    if compare_baseline:
+        cmd.append("--compare-baseline")
+
+    if baseline_url:
+        cmd.extend(["--baseline-url", baseline_url])
+
+    if results_dir:
+        cmd.extend(["--results-dir", results_dir])
+    
+    # BFCL-specific options
+    if benchmark == "bfcl" or benchmark == "all":
+        cmd.extend(["--bfcl-version", bfcl_version])
+
+    if verbose:
+        cmd.append("--verbose")
+
+    if output_file:
+        cmd.extend(["--output", output_file])
+
+    if json_output:
+        cmd.append("--json")
+
+    print(colored(f"Running benchmark: {benchmark}", Colors.BLUE))
+    print(f"Command: {' '.join(cmd)}")
+    print()
+
+    # Run benchmark
+    result = subprocess.run(cmd)
+    return result.returncode
+
+
+def main() -> int:
+    """Main entry point."""
+    parser = argparse.ArgumentParser(
+        description="Run benchmarks through the adaptive inference proxy",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=__doc__,
+    )
+
+    # Benchmark selection
+    parser.add_argument(
+        "--benchmark", "-b",
+        type=str,
+        required=True,
+        choices=["bfcl", "hle", "gaia", "terminalbench", "swebench", "all"],
+        help="Benchmark to run (or 'all' for all benchmarks)",
+    )
+
+    # API configuration
+    parser.add_argument(
+        "--api-base",
+        type=str,
+        default=os.environ.get("OPENAI_API_BASE", os.environ.get("OPENAI_BASE_URL", "")),
+        help="Backend API endpoint (default: from OPENAI_API_BASE env)",
+    )
+    parser.add_argument(
+        "--api-key",
+        type=str,
+        default=os.environ.get("OPENAI_API_KEY", ""),
+        help="API key for backend (default: from OPENAI_API_KEY env)",
+    )
+    parser.add_argument(
+        "--model", "-m",
+        type=str,
+        default="gpt-4o",
+        help="Model to use (default: gpt-4o)",
+    )
+
+    # Proxy configuration
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=4000,
+        help="Proxy port (default: 4000)",
+    )
+    parser.add_argument(
+        "--host",
+        type=str,
+        default="127.0.0.1",
+        help="Proxy host (default: 127.0.0.1)",
+    )
+
+    # Benchmark options
+    parser.add_argument(
+        "--smoke-test",
+        action="store_true",
+        help="Run minimal samples for quick validation",
+    )
+    parser.add_argument(
+        "--compare-baseline",
+        action="store_true",
+        help="Also run benchmark against baseline URL for comparison",
+    )
+    parser.add_argument(
+        "--baseline-url",
+        type=str,
+        default="https://api.openai.com/v1",
+        help="Baseline API URL for comparison (default: https://api.openai.com/v1)",
+    )
+    parser.add_argument(
+        "--results-dir",
+        type=str,
+        default="./benchmark/results",
+        help="Directory to store results (default: ./benchmark/results)",
+    )
+    
+    # BFCL-specific options
+    parser.add_argument(
+        "--bfcl-version",
+        type=str,
+        choices=["bfclv2", "bfclv2_ast", "bfclv3", "bfclv3_ast"],
+        default="bfclv3_ast",
+        help="BFCL version to use (default: bfclv3_ast)",
+    )
+
+    # Output options
+    parser.add_argument(
+        "--verbose", "-v",
+        action="store_true",
+        help="Enable verbose logging",
+    )
+    parser.add_argument(
+        "--output", "-o",
+        type=str,
+        help="Output file for report (default: print to stdout)",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Output results as JSON instead of markdown",
+    )
+
+    args = parser.parse_args()
+
+    # Validate API key
+    if not args.api_key:
+        print(colored("Error: API key is required.", Colors.RED))
+        print("Set OPENAI_API_KEY environment variable or use --api-key option.")
+        return 1
+
+    # Set default API base if not provided
+    if not args.api_base:
+        print(colored("Warning: No API base URL specified. Using OpenAI default.", Colors.YELLOW))
+        args.api_base = "https://api.openai.com/v1"
+
+    # Print configuration
+    print("=" * 50)
+    print(colored("Proxy Benchmark Runner", Colors.GREEN))
+    print("=" * 50)
+    print(f"Benchmark:   {args.benchmark}")
+    print(f"API Base:    {args.api_base}")
+    print(f"Model:       {args.model}")
+    print(f"Proxy Port:  {args.port}")
+    print(f"Smoke Test:  {'yes' if args.smoke_test else 'no'}")
+    print("=" * 50)
+    print()
+
+    # Set environment variables for the proxy
+    os.environ["OPENAI_API_BASE"] = args.api_base
+    os.environ["OPENAI_BASE_URL"] = args.api_base
+    os.environ["OPENAI_API_KEY"] = args.api_key
+    os.environ["TARGET_MODEL"] = args.model
+
+    # Create proxy manager
+    proxy = ProxyManager(host=args.host, port=args.port)
+
+    # Set up signal handlers for graceful shutdown
+    def signal_handler(signum, frame):
+        print()
+        print(colored("Received interrupt signal. Cleaning up...", Colors.YELLOW))
+        proxy.stop()
+        sys.exit(130)  # 128 + SIGINT
+
+    signal.signal(signal.SIGINT, signal_handler)
+    signal.signal(signal.SIGTERM, signal_handler)
+
+    # Start proxy
+    if not proxy.start(verbose=args.verbose):
+        return 1
+
+    # Wait for proxy to be healthy
+    if not proxy.wait_for_healthy():
+        proxy.stop()
+        return 1
+
+    print(colored("Proxy is ready!", Colors.GREEN))
+    print()
+
+    # Run benchmark
+    print("=" * 50)
+    print(f"Running {args.benchmark.upper()} Benchmark")
+    print("=" * 50)
+    print()
+
+    exit_code = run_benchmark(
+        benchmark=args.benchmark,
+        model=args.model,
+        endpoint_url=proxy.url,
+        smoke_test=args.smoke_test,
+        compare_baseline=args.compare_baseline,
+        baseline_url=args.baseline_url,
+        results_dir=args.results_dir,
+        verbose=args.verbose,
+        output_file=args.output,
+        json_output=args.json,
+        bfcl_version=args.bfcl_version,
+    )
+
+    # Stop proxy
+    proxy.stop()
+
+    # Print summary
+    print()
+    print("=" * 50)
+    if exit_code == 0:
+        print(colored("Benchmark completed successfully!", Colors.GREEN))
+    else:
+        print(colored(f"Benchmark failed with exit code: {exit_code}", Colors.RED))
+    print("=" * 50)
+
+    return exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

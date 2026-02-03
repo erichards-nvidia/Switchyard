@@ -1,0 +1,10 @@
+{
+  "evaluation": {
+    "runtime_seconds": 20.136568784713745,
+    "start_time": "2026-01-30T22:21:31.%fZ",
+    "end_time": "2026-01-30T22:21:51.%fZ",
+    "peak_memory_bytes": 56098816,
+    "peak_tree_memory_bytes": 436506624,
+    "total_runs": 1
+  }
+}
