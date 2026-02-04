@@ -12,10 +12,15 @@ The server communicates via stdio using the Model Context Protocol.
 """
 
 import json
+import os
 import sys
 from datetime import datetime
 from typing import Any
 
+# Ensure unbuffered stdin/stdout for proper subprocess communication
+# This is critical when running as an MCP server subprocess
+sys.stdin = os.fdopen(sys.stdin.fileno(), 'r', buffering=1)
+sys.stdout = os.fdopen(sys.stdout.fileno(), 'w', buffering=1)
 
 # Simple MCP protocol implementation for testing
 # This avoids requiring the mcp package as a dependency
@@ -284,7 +289,13 @@ def main() -> None:
     # Log startup to stderr (not stdout, which is for MCP protocol)
     print("Mock MCP server starting...", file=sys.stderr, flush=True)
 
-    for line in sys.stdin:
+    # Use readline() instead of iterating over stdin to avoid buffering issues
+    # when running as a subprocess. The iterator `for line in sys.stdin` uses
+    # block buffering which can cause delays in subprocess communication.
+    while True:
+        line = sys.stdin.readline()
+        if not line:
+            break  # EOF
         line = line.strip()
         if not line:
             continue

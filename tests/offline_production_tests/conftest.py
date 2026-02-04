@@ -71,7 +71,7 @@ def get_nvidia_config() -> dict:
             or "https://inference-api.nvidia.com/v1",
         "model": os.environ.get("NVIDIA_MODEL")
             or nvidia_secrets.get("model")
-            or "nvidia/openai/gpt-oss-20b",
+            or "openai/openai/gpt-5.2",
     }
 
 
@@ -1042,7 +1042,7 @@ def opencode_proxy_config(tmp_path, proxy_server) -> Path:
 
     config = {
         "$schema": "https://opencode.ai/config.json",
-        "model": "nvidia_internal/openai/gpt-oss-20b",
+        "model": "nvidia_internal/openai/gpt-5.2",
         "provider": {
             "nvidia_internal": {
                 "npm": "@ai-sdk/openai-compatible",
@@ -1053,8 +1053,8 @@ def opencode_proxy_config(tmp_path, proxy_server) -> Path:
                     "maxTokens": 1024
                 },
                 "models": {
-                    "openai/gpt-oss-20b": {
-                        "name": "NVIDIA GPT 20B"
+                    "openai/gpt-5.2": {
+                        "name": "OpenAI GPT 5.2"
                     }
                 }
             }
