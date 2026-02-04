@@ -10,6 +10,7 @@ Run with:
 
 The server communicates via stdio using the Model Context Protocol.
 """
+from __future__ import annotations
 
 import json
 import os
@@ -265,6 +266,21 @@ def handle_request(request: dict) -> None:
             send_error(request_id, -32601, f"Unknown tool: {tool_name}")
             return
 
+        # Some MCP clients send arguments as a JSON string.
+        if isinstance(tool_args, str):
+            try:
+                tool_args = json.loads(tool_args)
+            except json.JSONDecodeError:
+                send_error(request_id, -32602, "Invalid JSON for tool arguments")
+                return
+
+        if tool_args is None:
+            tool_args = {}
+
+        if not isinstance(tool_args, dict):
+            send_error(request_id, -32602, "Tool arguments must be an object")
+            return
+
         try:
             func = TOOL_FUNCTIONS[tool_name]
             result = func(**tool_args)
@@ -272,6 +288,7 @@ def handle_request(request: dict) -> None:
                 "content": [
                     {"type": "text", "text": result}
                 ],
+                "isError": False,
             })
         except Exception as e:
             send_error(request_id, -32603, f"Tool execution error: {str(e)}")
