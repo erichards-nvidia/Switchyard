@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run benchmarks through the adaptive inference proxy.
+"""Run benchmarks through the nemo-switchyard proxy.
 
 This script:
 1. Configures the proxy with a backend API endpoint and model
@@ -84,23 +84,28 @@ class ProxyManager:
         print(colored(f"Starting proxy server on {self.host}:{self.port}...", Colors.GREEN))
 
         try:
+            # Run the server module directly to use local code (not installed package)
+            # This ensures any local changes are picked up
+            cmd = [
+                sys.executable, "-m", "nemo_switchyard.server.run_openai_server",
+                "--host", self.host, "--port", str(self.port)
+            ]
+            
             # In verbose mode, let proxy output go to terminal
             # Otherwise, capture to a log file for debugging
             if verbose:
-                self.process = subprocess.Popen(
-                    ["adaptive-llm-proxy-openai", "--host", self.host, "--port", str(self.port)],
-                )
+                self.process = subprocess.Popen(cmd)
             else:
                 # Redirect to log file so we can show errors if health check fails
                 self._log_file = open(f"/tmp/proxy_{self.port}.log", "w")
                 self.process = subprocess.Popen(
-                    ["adaptive-llm-proxy-openai", "--host", self.host, "--port", str(self.port)],
+                    cmd,
                     stdout=self._log_file,
                     stderr=subprocess.STDOUT,
                 )
         except FileNotFoundError:
-            print(colored("Error: adaptive-llm-proxy-openai not found.", Colors.RED))
-            print("Make sure it's installed and in your PATH.")
+            print(colored("Error: Could not start proxy server.", Colors.RED))
+            print("Make sure the nemo_switchyard package is available.")
             return False
         except Exception as e:
             print(colored(f"Error starting proxy: {e}", Colors.RED))
@@ -281,7 +286,7 @@ def run_benchmark(
 def main() -> int:
     """Main entry point."""
     parser = argparse.ArgumentParser(
-        description="Run benchmarks through the adaptive inference proxy",
+        description="Run benchmarks through the nemo-switchyard proxy",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
