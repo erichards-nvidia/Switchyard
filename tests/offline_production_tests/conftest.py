@@ -1054,7 +1054,7 @@ def mcp_config_file(tmp_path, proxy_server) -> Path:
     # Update MCP command to use absolute path to mock server and venv Python
     # (needed because OpenCode may run from a different working directory,
     # and system Python may be too old - project requires Python 3.10+)
-    config["mcp"]["mock-tools"]["command"] = [sys.executable, str(MOCK_MCP_SERVER_PATH)]
+    config["mcp"]["mocktools"]["command"] = [sys.executable, str(MOCK_MCP_SERVER_PATH)]
 
     # Load API key from secrets or environment variable
     nvidia_config = get_nvidia_config()

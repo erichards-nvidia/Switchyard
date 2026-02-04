@@ -484,7 +484,7 @@ class TestMCPToolCalling:
         """Test asking for weather triggers the MCP weather tool."""
         # Use simple, direct command to avoid agentic loops
         result = run_opencode_cli(
-            "Call get_weather with location='San Francisco'. Just return the result.",
+            "Call mocktools_get_weather with location='San Francisco'. Just return the result.",
             proxy_server["port"],
             config_file=mcp_config_file,
         )
@@ -502,7 +502,7 @@ class TestMCPToolCalling:
         """Test asking for location triggers the MCP location tool."""
         # Use simple, direct command to avoid agentic loops
         result = run_opencode_cli(
-            "Call get_location. Just return the result.",
+            "Call mocktools_get_location. Just return the result.",
             proxy_server["port"],
             config_file=mcp_config_file,
         )
@@ -519,7 +519,7 @@ class TestMCPToolCalling:
         """Test asking to search triggers the MCP search tool."""
         # Use simple, direct command to avoid agentic loops
         result = run_opencode_cli(
-            "Call search_web with query='test query'. Just return the result.",
+            "Call mocktools_search_web with query='test query'. Just return the result.",
             proxy_server["port"],
             config_file=mcp_config_file,
         )
@@ -536,7 +536,7 @@ class TestMCPToolCalling:
         """Test asking for stock price triggers the MCP stock tool."""
         # Use simple, direct command to avoid agentic loops
         result = run_opencode_cli(
-            "Call get_stock_price with symbol='NVDA'. Just return the result.",
+            "Call mocktools_get_stock_price with symbol='NVDA'. Just return the result.",
             proxy_server["port"],
             config_file=mcp_config_file,
         )
@@ -553,7 +553,7 @@ class TestMCPToolCalling:
         """Test a task that could use multiple MCP tools."""
         # Use simple, direct command to avoid agentic loops
         result = run_opencode_cli(
-            "Call get_weather with location='New York', then call get_current_time. Return both results.",
+            "Call mocktools_get_weather with location='New York', then call mocktools_get_current_time. Return both results.",
             proxy_server["port"],
             config_file=mcp_config_file,
         )
@@ -573,7 +573,7 @@ class TestMCPToolCalling:
 
         # Use simple, direct command to avoid agentic loops
         result = run_opencode_cli(
-            "Call calculate with expression='15 * 7 + 23'. Just return the result.",
+            "Call mocktools_calculate with expression='15 * 7 + 23'. Just return the result.",
             proxy_server["port"],
             config_file=mcp_config_file,
         )
@@ -1115,7 +1115,7 @@ class TestToolContentValidation:
         """Test that MCP tool arguments are properly captured."""
         # FIX: Actually use the mcp_config_file fixture
         result = run_opencode_cli(
-            "Get the weather in Tokyo, Japan using celsius units.",
+            "Use the mocktools_get_weather tool to get the weather in Tokyo, Japan using celsius units.",
             proxy_server["port"],
             config_file=mcp_config_file,
         )

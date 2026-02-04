@@ -18,10 +18,11 @@
     }
   },
   "mcp": {
-    "mock-tools": {
+    "mocktools": {
       "type": "local",
       "command": ["python", "mock_mcp_server.py"],
-      "enabled": true
+      "enabled": true,
+      "timeout": 10000
     }
   }
 }

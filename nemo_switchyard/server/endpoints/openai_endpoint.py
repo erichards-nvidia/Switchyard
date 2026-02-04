@@ -83,6 +83,7 @@ def _create_stream_chunk(
     chunk_id: str,
     finish_reason: Optional[str] = None,
     is_first: bool = False,
+    tool_calls: Optional[list[Any]] = None,
 ) -> dict[str, Any]:
     """Create a streaming chunk in OpenAI format."""
     delta: dict[str, Any] = {}
@@ -91,6 +92,8 @@ def _create_stream_chunk(
         delta["role"] = "assistant"
     if content:
         delta["content"] = content
+    if tool_calls:
+        delta["tool_calls"] = tool_calls
     
     return {
         "id": chunk_id,
@@ -105,6 +108,41 @@ def _create_stream_chunk(
             }
         ],
     }
+
+
+def _serialize_tool_calls(tool_calls: Any) -> list[dict[str, Any]] | None:
+    """Serialize tool_calls from a streaming delta to JSON-serializable format."""
+    if not tool_calls:
+        return None
+    
+    result = []
+    for tc in tool_calls:
+        tc_dict: dict[str, Any] = {
+            "index": getattr(tc, "index", 0),
+        }
+        # Include id if present (usually only in first chunk for each tool call)
+        tc_id = getattr(tc, "id", None)
+        if tc_id:
+            tc_dict["id"] = tc_id
+        # Include type if present
+        tc_type = getattr(tc, "type", None)
+        if tc_type:
+            tc_dict["type"] = tc_type
+        # Include function details
+        func = getattr(tc, "function", None)
+        if func:
+            func_dict: dict[str, Any] = {}
+            func_name = getattr(func, "name", None)
+            if func_name:
+                func_dict["name"] = func_name
+            func_args = getattr(func, "arguments", None)
+            if func_args:
+                func_dict["arguments"] = func_args
+            if func_dict:
+                tc_dict["function"] = func_dict
+        result.append(tc_dict)
+    
+    return result if result else None
 
 
 async def _stream_response(
@@ -130,6 +168,8 @@ async def _stream_response(
                 if delta:
                     content = getattr(delta, "content", None) or ""
                     finish_reason = getattr(choice, "finish_reason", None)
+                    # Extract tool_calls from delta (important for MCP tool support)
+                    tool_calls = _serialize_tool_calls(getattr(delta, "tool_calls", None))
                     
                     stream_chunk = _create_stream_chunk(
                         content=content,
@@ -137,6 +177,7 @@ async def _stream_response(
                         chunk_id=chunk_id,
                         finish_reason=finish_reason,
                         is_first=is_first,
+                        tool_calls=tool_calls,
                     )
                     is_first = False
                     
