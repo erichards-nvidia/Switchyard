@@ -1,8 +1,11 @@
 """Streaming Data Logging strategy for capturing streaming responses."""
 
+import atexit
 import json
 import logging
+import queue
 import threading
+import time
 import uuid as uuid_lib
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,6 +21,158 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
+
+
+class BackgroundFileWriter:
+    """
+    Background thread that writes entries to files in sequence.
+
+    Uses a queue to receive entries and writes them in FIFO order,
+    ensuring chronological ordering is preserved even when multiple
+    streams complete concurrently.
+    """
+
+    # Max queue size to prevent unbounded memory growth
+    # If queue is full, new entries will block until space is available
+    MAX_QUEUE_SIZE = 1000
+
+    def __init__(self, log_dir: Path) -> None:
+        """
+        Initialize the background writer.
+
+        Args:
+            log_dir: Directory to write log files to.
+        """
+        self._log_dir = log_dir
+        # Use bounded queue to prevent memory exhaustion under heavy load
+        self._queue: queue.Queue[dict[str, Any] | None] = queue.Queue(maxsize=self.MAX_QUEUE_SIZE)
+        self._entries_logged = 0
+        self._entries_dropped = 0
+        self._shutdown = False
+        self._lock = threading.Lock()
+
+        # Start the background writer thread
+        self._thread = threading.Thread(target=self._writer_loop, daemon=True)
+        self._thread.start()
+
+        # Register shutdown handler to flush remaining entries
+        atexit.register(self.shutdown)
+
+    def _get_log_file(self) -> Path:
+        """
+        Get the log file path for a trace.
+
+        Naming convention: {timestamp}_trace_{trace_id}_{suffix}.json
+        Example: 2026-01-23T19-51-22-407Z_trace_mkraqggc_07ls1a01.json
+        """
+        # ISO timestamp with dashes instead of colons (file-safe)
+        timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H-%M-%S-%f")[:-3] + "Z"
+        # Generate trace and suffix IDs
+        trace_id = str(uuid_lib.uuid4())[:8]
+        suffix_id = str(uuid_lib.uuid4())[:8]
+        return self._log_dir / f"{timestamp}_trace_{trace_id}_{suffix_id}.json"
+
+    def _writer_loop(self) -> None:
+        """Background thread loop that processes the write queue."""
+        while True:
+            try:
+                # Block waiting for next entry (with timeout to check shutdown)
+                entry = self._queue.get(timeout=0.5)
+
+                if entry is None:
+                    # Shutdown signal received
+                    logger.debug("Background writer received shutdown signal")
+                    break
+
+                # Write the entry to a file
+                self._write_entry_to_file(entry)
+                self._queue.task_done()
+
+            except queue.Empty:
+                # Check if we should shutdown
+                if self._shutdown:
+                    break
+                continue
+            except Exception as e:
+                logger.error(f"Error in background writer loop: {e}")
+
+    def _write_entry_to_file(self, entry: dict[str, Any]) -> None:
+        """Write a single entry to its own JSON file."""
+        log_file = self._get_log_file()
+        try:
+            with open(log_file, "w", encoding="utf-8") as f:
+                json.dump(entry, f, ensure_ascii=False, indent=2)
+            with self._lock:
+                self._entries_logged += 1
+            logger.info(f"Wrote trace to {log_file}")
+        except Exception as e:
+            logger.error(f"Failed to write trace data to {log_file}: {e}")
+
+    def enqueue(self, entry: dict[str, Any]) -> None:
+        """
+        Add an entry to the write queue.
+
+        Entries are written in the order they are enqueued (FIFO).
+        If the queue is full, the entry is dropped with a warning.
+
+        Args:
+            entry: The trace entry to write.
+        """
+        if self._shutdown:
+            logger.warning("Cannot enqueue entry - writer is shutting down")
+            return
+        try:
+            # Non-blocking put with timeout to avoid deadlock
+            self._queue.put(entry, block=True, timeout=1.0)
+            logger.debug(f"Enqueued trace entry (queue size: {self._queue.qsize()})")
+        except queue.Full:
+            with self._lock:
+                self._entries_dropped += 1
+            logger.warning(
+                f"Write queue full (max={self.MAX_QUEUE_SIZE}), dropping trace entry. "
+                f"Total dropped: {self._entries_dropped}. Consider increasing disk I/O capacity."
+            )
+
+    def shutdown(self, timeout: float = 5.0) -> None:
+        """
+        Shutdown the background writer, flushing remaining entries.
+
+        Args:
+            timeout: Maximum time to wait for pending writes to complete.
+        """
+        if self._shutdown:
+            return
+
+        self._shutdown = True
+        logger.info("Shutting down background writer...")
+
+        # Send shutdown signal
+        self._queue.put(None)
+
+        # Wait for thread to finish (with timeout)
+        self._thread.join(timeout=timeout)
+
+        if self._thread.is_alive():
+            logger.warning(
+                f"Background writer thread did not finish within {timeout}s. "
+                f"Some traces may not have been written."
+            )
+        else:
+            logger.info(f"Background writer shutdown complete. Total entries logged: {self._entries_logged}")
+
+    def get_entries_logged(self) -> int:
+        """Get the number of entries successfully logged."""
+        with self._lock:
+            return self._entries_logged
+
+    def get_entries_dropped(self) -> int:
+        """Get the number of entries dropped due to queue overflow."""
+        with self._lock:
+            return self._entries_dropped
+
+    def get_queue_size(self) -> int:
+        """Get the current number of entries waiting to be written."""
+        return self._queue.qsize()
 
 
 class StreamingResponseWrapper:
@@ -167,8 +322,8 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
     2. Accumulate content as chunks flow through
     3. Log the complete conversation when the stream ends
 
-    Session-based logging: Each session (sequence of tool calls ending with
-    a non-tool-call response) is written to a dedicated JSON file.
+    Trace files are written in a background thread to avoid blocking the
+    event loop. Files are written in FIFO order (sequence is preserved).
 
     For non-streaming responses, it passes through unchanged (use
     NemoSwitchyardRLDataLoggingStrategy for non-streaming logging).
@@ -201,36 +356,16 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
 
         self.config = config
         self.log_dir = Path(config.log_dir)
-        self._lock = threading.Lock()
-
-        # Session buffer: accumulates all turns until response has no tool_calls
-        self._session_buffer: list[dict[str, Any]] = []
-        self._session_id: str | None = None
-
-        # Stats
-        self._entries_logged = 0
-        self._entries_flushed = 0
-        self._sessions_flushed = 0
 
         # Ensure log directory exists
         self.log_dir.mkdir(parents=True, exist_ok=True)
+
+        # Initialize background writer for non-blocking file I/O
+        self._writer = BackgroundFileWriter(self.log_dir)
+
         logger.info(
             f"Streaming Data Logging initialized. Output: {self.log_dir}"
         )
-
-    def _get_session_log_file(self, session_id: str) -> Path:
-        """
-        Get the log file path for a specific session.
-
-        Naming convention: {timestamp}_ses_{session_id}_trace_{trace_id}_{suffix}.json
-        Example: 2026-01-23T19-51-22-407Z_ses_abc123def456_trace_mkraqggc_07ls1a01.json
-        """
-        # ISO timestamp with dashes instead of colons (file-safe)
-        timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H-%M-%S-%f")[:-3] + "Z"
-        # Generate trace and suffix IDs
-        trace_id = str(uuid_lib.uuid4())[:8]
-        suffix_id = str(uuid_lib.uuid4())[:8]
-        return self.log_dir / f"{timestamp}_ses_{session_id}_trace_{trace_id}_{suffix_id}.json"
 
     def _truncate_content(self, content: str) -> str:
         """Truncate content if it exceeds the configured limit."""
@@ -350,72 +485,19 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
             "is_valid": True,
         }
 
-        self._write_entry_session_based(entry, has_tool_calls=bool(tool_calls))
+        self._write_entry(entry)
 
-    def _write_entry_session_based(self, entry: dict[str, Any], has_tool_calls: bool) -> None:
+    def _write_entry(self, entry: dict[str, Any]) -> None:
         """
-        Write an entry using session-based logging.
+        Enqueue an entry to be written by the background writer.
 
-        Heuristic: If response has no tool_calls, the session is complete.
-        Flush all buffered entries for this session to a dedicated file.
-
-        In sync_mode, each entry is flushed immediately regardless of tool_calls.
+        Each request/response pair is written to a separate file.
+        Files are written in FIFO order (sequence preserved).
 
         Args:
             entry: The entry to write.
-            has_tool_calls: Whether the response contained tool calls.
         """
-        with self._lock:
-            # Start new session if needed
-            if self._session_id is None:
-                # Generate session ID similar to OpenCode format (longer ID)
-                self._session_id = str(uuid_lib.uuid4()).replace("-", "")[:24]
-                logger.info(f"Starting new session: {self._session_id}")
-
-            self._session_buffer.append(entry)
-            self._entries_logged += 1
-
-            # In sync_mode, flush every entry immediately for testing reliability
-            # Otherwise, wait until session ends (no tool_calls) for better performance
-            should_flush = self.config.sync_mode or not has_tool_calls
-
-            if should_flush:
-                if self.config.sync_mode:
-                    logger.debug(
-                        f"Sync mode: flushing entry immediately "
-                        f"(session {self._session_id}, {len(self._session_buffer)} entries)"
-                    )
-                else:
-                    logger.info(
-                        f"Session {self._session_id} ended (no tool_calls). "
-                        f"Flushing {len(self._session_buffer)} entries."
-                    )
-                self._flush_session()
-
-    def _flush_session(self) -> None:
-        """Flush the current session buffer to a dedicated JSON file."""
-        # Must be called with lock held
-        if not self._session_buffer:
-            return
-
-        session_id = self._session_id or str(uuid_lib.uuid4())[:8]
-        entries_to_write = self._session_buffer.copy()
-        self._session_buffer.clear()
-        self._session_id = None  # Reset for next session
-
-        log_file = self._get_session_log_file(session_id)
-        try:
-            # Write as a JSON array (proper .json format)
-            with open(log_file, "w", encoding="utf-8") as f:
-                json.dump(entries_to_write, f, ensure_ascii=False, indent=2)
-            self._entries_flushed += len(entries_to_write)
-            self._sessions_flushed += 1
-            logger.info(f"Flushed session {session_id} ({len(entries_to_write)} entries) to {log_file}")
-        except Exception as e:
-            logger.error(f"Failed to flush session data: {e}")
-            # Put entries back in buffer
-            self._session_buffer = entries_to_write + self._session_buffer
-            self._session_id = session_id
+        self._writer.enqueue(entry)
 
     def _is_async_stream(self, data: Any) -> bool:
         """Check if data is an async stream/iterator."""
@@ -454,20 +536,43 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
         # Non-streaming response - pass through unchanged
         return data
 
-    def flush(self) -> None:
-        """Manually flush any pending session data."""
-        with self._lock:
-            if self._session_buffer:
-                logger.info(f"Force-flushing incomplete session {self._session_id}")
-                self._flush_session()
+    def flush(self, timeout: float = 5.0) -> None:
+        """
+        Flush pending entries by waiting for the write queue to drain.
+
+        Args:
+            timeout: Maximum time to wait for pending writes to complete.
+        """
+        # Wait for the queue to be empty
+        start_time = datetime.now()
+        while self._writer.get_queue_size() > 0:
+            elapsed = (datetime.now() - start_time).total_seconds()
+            if elapsed >= timeout:
+                logger.warning(
+                    f"Flush timeout after {timeout}s. "
+                    f"Remaining entries in queue: {self._writer.get_queue_size()}"
+                )
+                break
+            # Brief sleep to avoid busy waiting
+            time.sleep(0.05)
+
+    def shutdown(self, timeout: float = 5.0) -> None:
+        """
+        Shutdown the background writer, flushing remaining entries.
+
+        Call this when shutting down the server to ensure all traces are written.
+
+        Args:
+            timeout: Maximum time to wait for pending writes to complete.
+        """
+        self._writer.shutdown(timeout=timeout)
 
     def get_stats(self) -> dict[str, Any]:
         """Get logging statistics."""
         return {
-            "entries_logged": self._entries_logged,
-            "entries_flushed": self._entries_flushed,
-            "sessions_flushed": self._sessions_flushed,
-            "current_session_id": self._session_id,
-            "session_buffer_size": len(self._session_buffer),
+            "entries_logged": self._writer.get_entries_logged(),
+            "entries_dropped": self._writer.get_entries_dropped(),
+            "queue_size": self._writer.get_queue_size(),
+            "max_queue_size": BackgroundFileWriter.MAX_QUEUE_SIZE,
             "log_dir": str(self.log_dir),
         }

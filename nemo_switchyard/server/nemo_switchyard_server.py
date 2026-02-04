@@ -47,14 +47,21 @@ def create_app(
         
         yield
         
-        # Shutdown: Cleanup if needed
+        # Shutdown: Cleanup strategies that have shutdown methods
         logger.info("Shutting down NemoSwitchyard server...")
+        for strategy in proxy.strategies:
+            if hasattr(strategy, "shutdown") and callable(strategy.shutdown):
+                try:
+                    logger.info(f"Shutting down strategy: {type(strategy).__name__}")
+                    strategy.shutdown()
+                except Exception as e:
+                    logger.error(f"Error shutting down {type(strategy).__name__}: {e}")
     
     app = FastAPI(
         title="NemoSwitchyard Server",
         description=(
             "Intelligent LLM routing proxy server. "
-            "Supports OpenAI/LiteLLM and Anthropic API formats."
+            "Supports OpenAI and Anthropic API formats."
         ),
         version="0.1.0",
         lifespan=lifespan,
@@ -72,7 +79,7 @@ def create_app(
     # Include API router based on configured format
     if config.api_format == ApiFormat.OPENAI:
         app.include_router(openai_router, tags=["OpenAI Compatible"])
-        endpoint_info = "/v1/chat/completions (OpenAI/LiteLLM)"
+        endpoint_info = "/v1/chat/completions (OpenAI)"
     else:
         # Anthropic endpoint requires sse-starlette (optional dependency)
         try:

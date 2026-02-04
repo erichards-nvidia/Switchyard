@@ -1,17 +1,12 @@
-"""OpenAI-compatible endpoint for /v1/chat/completions.
-
-Handles both OpenAI and LiteLLM format requests (they use the same format).
-"""
+"""OpenAI-compatible endpoint for /v1/chat/completions."""
 
 import json
 import logging
-import time
-import uuid
 from typing import Any, AsyncGenerator, Optional
 
 from fastapi import APIRouter, Request, HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 
@@ -51,104 +46,38 @@ class ChatCompletionRequest(BaseModel):
         extra = "allow"  # Allow additional fields for forward compatibility
 
 
-def _create_chat_completion_response(
-    content: str,
-    model: str,
-    finish_reason: str = "stop",
-) -> dict[str, Any]:
-    """Create a standard OpenAI ChatCompletion response."""
-    return {
-        "id": f"chatcmpl-{uuid.uuid4().hex[:24]}",
-        "object": "chat.completion",
-        "created": int(time.time()),
-        "model": model,
-        "choices": [
-            {
-                "index": 0,
-                "message": {
-                    "role": "assistant",
-                    "content": content,
-                },
-                "finish_reason": finish_reason,
-            }
-        ],
-        "usage": {
-            "prompt_tokens": 0,  # Would need to count actual tokens
-            "completion_tokens": 0,
-            "total_tokens": 0,
-        },
-    }
-
-
-def _create_stream_chunk(
-    content: str,
-    model: str,
-    chunk_id: str,
-    finish_reason: Optional[str] = None,
-    is_first: bool = False,
-) -> dict[str, Any]:
-    """Create a streaming chunk in OpenAI format."""
-    delta: dict[str, Any] = {}
-    
-    if is_first:
-        delta["role"] = "assistant"
-    if content:
-        delta["content"] = content
-    
-    return {
-        "id": chunk_id,
-        "object": "chat.completion.chunk",
-        "created": int(time.time()),
-        "model": model,
-        "choices": [
-            {
-                "index": 0,
-                "delta": delta,
-                "finish_reason": finish_reason,
-            }
-        ],
-    }
-
-
 async def _stream_response(
     proxy: Any,
     request_dict: dict[str, Any],
     model: str,
 ) -> AsyncGenerator[str, None]:
-    """Stream the response using SSE format."""
-    chunk_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
+    """Stream the response using SSE format.
     
+    Simply forwards chunks from the backend LLM, serializing them directly.
+    This ensures all fields (content, tool_calls, etc.) are preserved.
+    """
     try:
         # Call the proxy with streaming enabled
         request_dict["stream"] = True
         response = await proxy.acompletion(**request_dict)
         
-        is_first = True
         async for chunk in response:
-            # Extract content from the chunk
-            if hasattr(chunk, "choices") and chunk.choices:
-                choice = chunk.choices[0]
-                delta = getattr(choice, "delta", None)
-                
-                if delta:
-                    content = getattr(delta, "content", None) or ""
-                    finish_reason = getattr(choice, "finish_reason", None)
-                    
-                    stream_chunk = _create_stream_chunk(
-                        content=content,
-                        model=model,
-                        chunk_id=chunk_id,
-                        finish_reason=finish_reason,
-                        is_first=is_first,
-                    )
-                    is_first = False
-                    
-                    yield f"data: {json.dumps(stream_chunk)}\n\n"
+            # Serialize the chunk directly - preserves all fields including tool_calls
+            if hasattr(chunk, "model_dump"):
+                chunk_dict = chunk.model_dump(exclude_none=True)
+            elif hasattr(chunk, "to_dict"):
+                chunk_dict = chunk.to_dict()
+            else:
+                # Fallback for dict-like objects
+                chunk_dict = dict(chunk) if hasattr(chunk, "__iter__") else {"data": str(chunk)}
+            
+            yield f"data: {json.dumps(chunk_dict)}\n\n"
         
         # Send the final [DONE] message
         yield "data: [DONE]\n\n"
         
     except Exception as e:
+        logger.error(f"Error during streaming: {type(e).__name__}: {e}")
         # Send error as a stream event
         error_data = {
             "error": {
@@ -211,7 +140,7 @@ async def chat_completions(
         if hasattr(response, "model_dump"):
             return JSONResponse(content=response.model_dump())
         elif hasattr(response, "__dict__"):
-            # Handle LiteLLM ModelResponse objects
+            # Handle response objects with to_dict method
             return JSONResponse(content=response.to_dict() if hasattr(response, "to_dict") else dict(response))
         else:
             # Assume it's already serializable

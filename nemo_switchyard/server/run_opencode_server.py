@@ -58,11 +58,6 @@ def main() -> None:
         default=0,
         help="Max characters to show in debug output before truncating (0 = no truncation, default: 0)"
     )
-    parser.add_argument(
-        "--async-mode",
-        action="store_true",
-        help="Enable async mode for RL logging (buffer until session ends, better for production)"
-    )
     args = parser.parse_args()
 
     # Set log level based on debug flag
@@ -84,12 +79,9 @@ def main() -> None:
 
     # Configure streaming data logging (enabled by default for OpenCode trace collection)
     # This strategy wraps streaming responses to capture the full assistant response
-    # Session-based logging writes one JSON file per session
-    # sync_mode (default True): flush each entry immediately for reliability
-    # Use --async-mode for production when buffered writes are preferred
+    # Each request/response pair is written to its own JSON file immediately
     streaming_config = NemoSwitchyardStreamingDataLoggingStrategyConfig(
         log_dir=args.rl_log_dir,
-        sync_mode=not args.async_mode,
     )
 
     # Configure debug strategy

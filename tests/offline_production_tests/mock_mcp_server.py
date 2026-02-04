@@ -10,12 +10,18 @@ Run with:
 
 The server communicates via stdio using the Model Context Protocol.
 """
+from __future__ import annotations
 
 import json
+import os
 import sys
 from datetime import datetime
 from typing import Any
 
+# Ensure unbuffered stdin/stdout for proper subprocess communication
+# This is critical when running as an MCP server subprocess
+sys.stdin = os.fdopen(sys.stdin.fileno(), 'r', buffering=1)
+sys.stdout = os.fdopen(sys.stdout.fileno(), 'w', buffering=1)
 
 # Simple MCP protocol implementation for testing
 # This avoids requiring the mcp package as a dependency
@@ -260,6 +266,21 @@ def handle_request(request: dict) -> None:
             send_error(request_id, -32601, f"Unknown tool: {tool_name}")
             return
 
+        # Some MCP clients send arguments as a JSON string.
+        if isinstance(tool_args, str):
+            try:
+                tool_args = json.loads(tool_args)
+            except json.JSONDecodeError:
+                send_error(request_id, -32602, "Invalid JSON for tool arguments")
+                return
+
+        if tool_args is None:
+            tool_args = {}
+
+        if not isinstance(tool_args, dict):
+            send_error(request_id, -32602, "Tool arguments must be an object")
+            return
+
         try:
             func = TOOL_FUNCTIONS[tool_name]
             result = func(**tool_args)
@@ -267,6 +288,7 @@ def handle_request(request: dict) -> None:
                 "content": [
                     {"type": "text", "text": result}
                 ],
+                "isError": False,
             })
         except Exception as e:
             send_error(request_id, -32603, f"Tool execution error: {str(e)}")
@@ -284,7 +306,13 @@ def main() -> None:
     # Log startup to stderr (not stdout, which is for MCP protocol)
     print("Mock MCP server starting...", file=sys.stderr, flush=True)
 
-    for line in sys.stdin:
+    # Use readline() instead of iterating over stdin to avoid buffering issues
+    # when running as a subprocess. The iterator `for line in sys.stdin` uses
+    # block buffering which can cause delays in subprocess communication.
+    while True:
+        line = sys.stdin.readline()
+        if not line:
+            break  # EOF
         line = line.strip()
         if not line:
             continue

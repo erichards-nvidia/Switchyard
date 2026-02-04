@@ -539,7 +539,7 @@ async def messages(
         filtered_system,
     )
     
-    # Build the request dict in OpenAI format (what LiteLLM expects)
+    # Build the request dict in OpenAI format (what the proxy expects)
     request_dict: dict[str, Any] = {
         "model": body.model,
         "messages": openai_messages,

@@ -121,6 +121,14 @@ Then edit `secrets/secrets.json`:
 
 ## Running Tests
 
+**Note:** Tests are configured to stop on first failure (`-x` by default in `pyproject.toml`).
+This is intentional for production tests since each test involves API calls and can be slow.
+To run all tests even if some fail, use `--no-x`:
+
+```bash
+pytest tests/offline_production_tests/ -v --no-x
+```
+
 ### Run All Integration Tests
 
 ```bash
@@ -163,6 +171,60 @@ pytest -m integration -v
 ```bash
 pytest -m "not integration" -v
 ```
+
+### Running Claude Proxy Integration Tests (Detailed)
+
+**Quick Command:**
+
+```bash
+# Kill any existing proxy on port 8080
+lsof -ti :8080 | xargs kill -9 2>/dev/null || true
+
+# Run all Claude proxy tests
+NVIDIA_API_KEY="your-nvidia-api-key" \
+NVIDIA_BASE_URL="https://inference-api.nvidia.com/v1" \
+NVIDIA_MODEL="nvidia/openai/gpt-oss-20b" \
+.venv/bin/pytest tests/offline_production_tests/test_claude_switchyard.py -v --timeout=180
+```
+
+**Alternative: Using Environment Variables:**
+
+```bash
+# Set environment variables
+export NVIDIA_API_KEY="your-nvidia-api-key"
+export NVIDIA_BASE_URL="https://inference-api.nvidia.com/v1"
+export NVIDIA_MODEL="nvidia/openai/gpt-oss-20b"
+
+# Kill any existing proxy
+lsof -ti :8080 | xargs kill -9 2>/dev/null || true
+
+# Run tests
+.venv/bin/pytest tests/offline_production_tests/test_claude_switchyard.py -v --timeout=180
+```
+
+**Run Specific Test Classes:**
+
+```bash
+# Basic proxy tests only (fastest)
+.venv/bin/pytest tests/offline_production_tests/test_claude_switchyard.py::TestClaudeProxy -v
+
+# Trace validation tests
+.venv/bin/pytest tests/offline_production_tests/test_claude_switchyard.py::TestClaudeTraceValidation -v
+
+# Edge cases (Unicode, special chars, etc.)
+.venv/bin/pytest tests/offline_production_tests/test_claude_switchyard.py::TestClaudeEdgeCases -v
+
+# Data integrity tests
+.venv/bin/pytest tests/offline_production_tests/test_claude_switchyard.py::TestClaudeTraceDataIntegrity -v
+```
+
+**What the Claude Tests Verify:**
+
+1. Claude CLI works with the proxy
+2. Traces are logged with user messages, assistant responses
+3. Streaming responses are captured correctly
+4. Model override (`TARGET_MODEL`) is applied
+5. Edge cases (Unicode, special chars, long prompts) work
 
 ## Test Classes
 

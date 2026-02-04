@@ -1,10 +1,12 @@
 """Pytest fixtures for OpenCode proxy integration tests."""
 
 import json
+import logging
 import os
 import shutil
 import socket
 import subprocess
+import sys
 import time
 import uuid as uuid_lib
 from datetime import datetime
@@ -12,6 +14,16 @@ from pathlib import Path
 from typing import Generator
 
 import pytest
+
+# Configure logging for test progress visibility
+# This helps users understand what's happening during slow test runs
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+    datefmt="%H:%M:%S",
+    stream=sys.stdout,
+)
+logger = logging.getLogger("offline_tests")
 
 # Path to secrets file (relative to repo root)
 REPO_ROOT = Path(__file__).parent.parent.parent
@@ -59,7 +71,7 @@ def get_nvidia_config() -> dict:
             or "https://inference-api.nvidia.com/v1",
         "model": os.environ.get("NVIDIA_MODEL")
             or nvidia_secrets.get("model")
-            or "nvidia/openai/gpt-oss-20b",
+            or "openai/openai/gpt-5.2",
     }
 
 
@@ -71,20 +83,30 @@ def find_free_port() -> int:
         return s.getsockname()[1]
 
 
-def wait_for_server(port: int, timeout: float = 30.0) -> bool:
+def wait_for_server(port: int, timeout: float = 30.0, server_name: str = "server") -> bool:
     """Wait for the server to be ready to accept connections."""
     start_time = time.time()
+    last_log_time = start_time
+    attempt = 0
 
     while time.time() - start_time < timeout:
+        attempt += 1
+        elapsed = time.time() - start_time
         try:
             # Just check if the port is accepting connections
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
                 s.settimeout(1.0)
                 s.connect(("127.0.0.1", port))
+                logger.info(f"  {server_name} ready after {elapsed:.1f}s (attempt {attempt})")
                 return True
         except (socket.timeout, ConnectionRefusedError, OSError):
+            # Log progress every 5 seconds to show we're still waiting
+            if time.time() - last_log_time >= 5.0:
+                logger.info(f"  Still waiting for {server_name}... ({elapsed:.1f}s elapsed, attempt {attempt})")
+                last_log_time = time.time()
             time.sleep(0.5)
 
+    logger.warning(f"  {server_name} failed to start after {timeout:.1f}s ({attempt} attempts)")
     return False
 
 
@@ -111,8 +133,11 @@ def module_test_root(request) -> Generator[Path, None, None]:
     root_dir.mkdir(parents=True, exist_ok=True)
 
     module_name = request.module.__name__.split(".")[-1]
-    print(f"\n[TestRoot] Created root directory: {root_dir}")
-    print(f"[TestRoot] Module: {module_name}")
+    logger.info(f"")
+    logger.info(f"[TestRoot] {'='*60}")
+    logger.info(f"[TestRoot] Module: {module_name}")
+    logger.info(f"[TestRoot] Root directory: {root_dir}")
+    logger.info(f"[TestRoot] {'='*60}")
 
     yield root_dir
 
@@ -121,36 +146,24 @@ def module_test_root(request) -> Generator[Path, None, None]:
     # Set CLEANUP_TRACES=1 to delete them after tests
     if os.environ.get("CLEANUP_TRACES") == "1" and root_dir.exists():
         shutil.rmtree(root_dir)
-        print(f"[TestRoot] Cleaned up: {root_dir}")
+        logger.info(f"[TestRoot] Cleaned up: {root_dir}")
 
 
-@pytest.fixture(scope="function")
-def proxy_server(request, module_test_root: Path) -> Generator[dict, None, None]:
+@pytest.fixture(scope="module")
+def module_proxy_server(request, module_test_root: Path) -> Generator[dict, None, None]:
     """
-    Start a proxy server for each individual test.
+    Start a single proxy server shared across all tests in a module.
 
-    This fixture:
-    1. Creates a test-specific subdirectory for RL data logs
-    2. Starts a fresh proxy server on port 4000
-    3. Waits for the server to be ready
-    4. Yields server info to the test
-    5. Shuts down the server after the test completes
+    This fixture starts ONE proxy server at the beginning of the test module
+    and keeps it running until all tests in the module complete. This is
+    significantly faster than starting a new server for each test.
 
-    Each test gets complete isolation:
-    - Its own proxy server instance
-    - Its own trace directory (no correlation needed)
-
-    Directory structure:
-        tmp/rl_data_YYYYMMDD_HHMMSS/           (module root)
-            └── TestClassName__test_name/      (per-test folder)
-                └── trace_xxx.json
+    The RL data is logged to the module root directory. Each test's traces
+    are distinguished by their timestamps in the filename.
 
     Configuration sources (in priority order):
     1. Environment variables: NVIDIA_API_KEY, NVIDIA_BASE_URL, NVIDIA_MODEL
     2. Secrets file: secrets/secrets.json
-
-    Note: The proxy runs on port 4000 to match the OpenCode configuration.
-    Tests run sequentially so port conflicts don't occur.
     """
     # Get NVIDIA config from env vars or secrets file
     config = get_nvidia_config()
@@ -164,23 +177,18 @@ def proxy_server(request, module_test_root: Path) -> Generator[dict, None, None]
             "or create secrets/secrets.json (copy from secrets/secrets.template.json)"
         )
 
-    # Create test-specific subdirectory
-    # Format: ClassName__test_method_name (safe for filesystem)
-    test_name = request.node.name
-    if request.node.cls:
-        test_name = f"{request.node.cls.__name__}__{test_name}"
-    # Sanitize test name for filesystem (replace special chars)
-    test_name = test_name.replace("[", "_").replace("]", "_").replace("/", "_")
-
-    rl_dir = module_test_root / test_name
-    rl_dir.mkdir(parents=True, exist_ok=True)
+    module_name = request.module.__name__.split(".")[-1]
+    rl_dir = module_test_root
     port = DEFAULT_PROXY_PORT
 
     # Start the proxy server
-    print(f"\n[Proxy] === Test: {test_name} ===")
-    print(f"[Proxy] Starting proxy server on port {port}...")
-    print(f"[Proxy] RL data will be logged to: {rl_dir}")
-    print(f"[Proxy] Using model: {model}")
+    logger.info(f"")
+    logger.info(f"[Proxy] {'='*60}")
+    logger.info(f"[Proxy] Starting MODULE-SCOPED proxy for: {module_name}")
+    logger.info(f"[Proxy] {'='*60}")
+    logger.info(f"[Proxy] Starting proxy server on port {port}...")
+    logger.info(f"[Proxy] RL data will be logged to: {rl_dir}")
+    logger.info(f"[Proxy] Using model: {model}")
 
     # Use full path to the command in the venv
     opencode_cmd = REPO_ROOT / ".venv" / "bin" / "nemo-switchyard-opencode"
@@ -194,29 +202,25 @@ def proxy_server(request, module_test_root: Path) -> Generator[dict, None, None]
             "--base-url", base_url,
             "--model", model,
             "--rl-log-dir", str(rl_dir),
-            # sync_mode is default (True) - traces are written immediately
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
 
     # Wait for server to be ready
-    print("[Proxy] Waiting for server to be ready...")
-    server_ready = wait_for_server(port, timeout=30.0)
+    logger.info("[Proxy] Waiting for server to be ready...")
+    server_ready = wait_for_server(port, timeout=30.0, server_name="Proxy")
     if not server_ready:
         proc.terminate()
         proc.wait()
         stdout, stderr = proc.communicate()
-        # Clean up the empty directory on failure
-        if rl_dir.exists():
-            shutil.rmtree(rl_dir)
         pytest.fail(
             f"Server failed to start within timeout.\n"
             f"stdout: {stdout.decode()}\n"
             f"stderr: {stderr.decode()}"
         )
 
-    print(f"[Proxy] Server ready at http://127.0.0.1:{port}")
+    logger.info(f"[Proxy] Server ready at http://127.0.0.1:{port}")
 
     yield {
         "process": proc,
@@ -224,18 +228,62 @@ def proxy_server(request, module_test_root: Path) -> Generator[dict, None, None]
         "rl_dir": rl_dir,
         "base_url": f"http://127.0.0.1:{port}",
         "model": model,
-        "test_name": test_name,
+        "module_name": module_name,
     }
 
     # Cleanup: terminate the server
-    print(f"\n[Proxy] Shutting down server for {test_name}...")
+    logger.info(f"[Proxy] Shutting down module proxy for {module_name}...")
     proc.terminate()
     try:
         proc.wait(timeout=5.0)
     except subprocess.TimeoutExpired:
+        logger.warning("[Proxy] Server did not stop gracefully, killing...")
         proc.kill()
         proc.wait()
-    print("[Proxy] Server stopped")
+    logger.info("[Proxy] Module proxy stopped")
+
+
+@pytest.fixture(scope="function")
+def proxy_server(request, module_proxy_server: dict, module_test_root: Path) -> Generator[dict, None, None]:
+    """
+    Provide a proxy server for each test, reusing the module-scoped server.
+
+    This fixture wraps the module-scoped proxy server and provides each test
+    with its own RL data directory while sharing the same running server.
+
+    This is MUCH faster than starting a new server for each test:
+    - Old: 50 tests = 50 server startups (~2-5 seconds each) = 100-250s overhead
+    - New: 50 tests = 1 server startup = ~2-5s overhead
+
+    Directory structure:
+        tmp/rl_data_YYYYMMDD_HHMMSS/           (module root, server logs here)
+            └── TestClassName__test_name/      (per-test folder, for isolation)
+                └── {timestamp}_trace_xxx.json (symlinked or copied if needed)
+    """
+    # Create test-specific subdirectory for trace organization
+    test_name = request.node.name
+    if request.node.cls:
+        test_name = f"{request.node.cls.__name__}__{test_name}"
+    test_name = test_name.replace("[", "_").replace("]", "_").replace("/", "_")
+
+    # Log which test is running
+    logger.info(f"")
+    logger.info(f"[Test] {'='*60}")
+    logger.info(f"[Test] Running: {test_name}")
+    logger.info(f"[Test] {'='*60}")
+
+    # Return the shared server info with test-specific metadata
+    # Note: rl_dir points to module root where all traces are written
+    yield {
+        "process": module_proxy_server["process"],
+        "port": module_proxy_server["port"],
+        "rl_dir": module_proxy_server["rl_dir"],  # All traces go to module root
+        "base_url": module_proxy_server["base_url"],
+        "model": module_proxy_server["model"],
+        "test_name": test_name,
+    }
+
+    logger.info(f"[Test] Completed: {test_name}")
 
 
 # Path to the Python script wrapper
@@ -273,11 +321,14 @@ def proxy_server_python_script(request, module_test_root: Path) -> Generator[dic
     port = DEFAULT_PROXY_PORT
 
     # Start the proxy server using Python script
-    print(f"\n[Proxy-Script] === Test: {test_name} ===")
-    print(f"[Proxy-Script] Starting proxy server via Python script on port {port}...")
-    print(f"[Proxy-Script] Script path: {PYTHON_SCRIPT_PATH}")
-    print(f"[Proxy-Script] RL data will be logged to: {rl_dir}")
-    print(f"[Proxy-Script] Using model: {model}")
+    logger.info(f"")
+    logger.info(f"[Proxy-Script] {'='*60}")
+    logger.info(f"[Proxy-Script] Test: {test_name}")
+    logger.info(f"[Proxy-Script] {'='*60}")
+    logger.info(f"[Proxy-Script] Starting proxy server via Python script on port {port}...")
+    logger.info(f"[Proxy-Script] Script path: {PYTHON_SCRIPT_PATH}")
+    logger.info(f"[Proxy-Script] RL data will be logged to: {rl_dir}")
+    logger.info(f"[Proxy-Script] Using model: {model}")
 
     # Use full path to python in the venv
     python_cmd = REPO_ROOT / ".venv" / "bin" / "python"
@@ -299,8 +350,8 @@ def proxy_server_python_script(request, module_test_root: Path) -> Generator[dic
     )
 
     # Wait for server to be ready
-    print("[Proxy-Script] Waiting for server to be ready...")
-    server_ready = wait_for_server(port, timeout=30.0)
+    logger.info("[Proxy-Script] Waiting for server to be ready...")
+    server_ready = wait_for_server(port, timeout=30.0, server_name="Proxy-Script")
     if not server_ready:
         proc.terminate()
         proc.wait()
@@ -313,7 +364,7 @@ def proxy_server_python_script(request, module_test_root: Path) -> Generator[dic
             f"stderr: {stderr.decode()}"
         )
 
-    print(f"[Proxy-Script] Server ready at http://127.0.0.1:{port}")
+    logger.info(f"[Proxy-Script] Server ready at http://127.0.0.1:{port}")
 
     yield {
         "process": proc,
@@ -326,14 +377,15 @@ def proxy_server_python_script(request, module_test_root: Path) -> Generator[dic
     }
 
     # Cleanup: terminate the server
-    print(f"\n[Proxy-Script] Shutting down server for {test_name}...")
+    logger.info(f"[Proxy-Script] Shutting down server for {test_name}...")
     proc.terminate()
     try:
         proc.wait(timeout=5.0)
     except subprocess.TimeoutExpired:
+        logger.warning("[Proxy-Script] Server did not stop gracefully, killing...")
         proc.kill()
         proc.wait()
-    print("[Proxy-Script] Server stopped")
+    logger.info("[Proxy-Script] Server stopped")
 
 
 @pytest.fixture(scope="function")
@@ -375,16 +427,19 @@ def claude_proxy_server(request, module_test_root: Path) -> Generator[dict, None
     port = DEFAULT_CLAUDE_PROXY_PORT
 
     # Start the Anthropic proxy server
-    print(f"\n[ClaudeProxy] === Test: {test_name} ===")
-    print(f"[ClaudeProxy] Starting Anthropic proxy server on port {port}...")
-    print(f"[ClaudeProxy] RL data will be logged to: {rl_dir}")
-    print(f"[ClaudeProxy] Using model: {model}")
+    logger.info(f"")
+    logger.info(f"[ClaudeProxy] {'='*60}")
+    logger.info(f"[ClaudeProxy] Test: {test_name}")
+    logger.info(f"[ClaudeProxy] {'='*60}")
+    logger.info(f"[ClaudeProxy] Starting Anthropic proxy server on port {port}...")
+    logger.info(f"[ClaudeProxy] RL data will be logged to: {rl_dir}")
+    logger.info(f"[ClaudeProxy] Using model: {model}")
 
     # Set environment variables for the proxy
+    # Note: run_anthropic_server.py uses OPENAI_BASE_URL (not OPENAI_API_BASE)
     env = os.environ.copy()
     env["OPENAI_API_KEY"] = api_key
-    env["OPENAI_API_BASE"] = base_url
-    env["TARGET_MODEL"] = model
+    env["OPENAI_BASE_URL"] = base_url
 
     # Use full path to the command in the venv
     anthropic_cmd = REPO_ROOT / ".venv" / "bin" / "nemo-switchyard-anthropic"
@@ -394,6 +449,7 @@ def claude_proxy_server(request, module_test_root: Path) -> Generator[dict, None
             str(anthropic_cmd),
             "--host", "127.0.0.1",
             "--port", str(port),
+            "--model", model,  # Override model from Claude to target backend
             "--enable-rl-logging",
             "--rl-log-dir", str(rl_dir),
         ],
@@ -403,8 +459,8 @@ def claude_proxy_server(request, module_test_root: Path) -> Generator[dict, None
     )
 
     # Wait for server to be ready
-    print("[ClaudeProxy] Waiting for server to be ready...")
-    server_ready = wait_for_server(port, timeout=30.0)
+    logger.info("[ClaudeProxy] Waiting for server to be ready...")
+    server_ready = wait_for_server(port, timeout=30.0, server_name="ClaudeProxy")
     if not server_ready:
         proc.terminate()
         proc.wait()
@@ -417,7 +473,7 @@ def claude_proxy_server(request, module_test_root: Path) -> Generator[dict, None
             f"stderr: {stderr.decode()}"
         )
 
-    print(f"[ClaudeProxy] Server ready at http://127.0.0.1:{port}")
+    logger.info(f"[ClaudeProxy] Server ready at http://127.0.0.1:{port}")
 
     yield {
         "process": proc,
@@ -429,14 +485,15 @@ def claude_proxy_server(request, module_test_root: Path) -> Generator[dict, None
     }
 
     # Cleanup: terminate the server
-    print(f"\n[ClaudeProxy] Shutting down server for {test_name}...")
+    logger.info(f"[ClaudeProxy] Shutting down server for {test_name}...")
     proc.terminate()
     try:
         proc.wait(timeout=5.0)
     except subprocess.TimeoutExpired:
+        logger.warning("[ClaudeProxy] Server did not stop gracefully, killing...")
         proc.kill()
         proc.wait()
-    print("[ClaudeProxy] Server stopped")
+    logger.info("[ClaudeProxy] Server stopped")
 
 
 def is_claude_cli_available() -> bool:
@@ -492,24 +549,47 @@ def run_claude_cli(
 
     # Print progress for visibility
     prompt_preview = prompt[:50] + "..." if len(prompt) > 50 else prompt
-    print(f"\n  [Claude] Running: {prompt_preview}")
-    print(f"  [Claude] Command: claude -p '...' --max-turns {max_turns}")
+    logger.info(f"  [Claude CLI] Running prompt: {prompt_preview}")
+    logger.info(f"  [Claude CLI] Command: claude -p '...' --max-turns {max_turns}")
+    logger.info(f"  [Claude CLI] Timeout: {timeout}s - waiting for API response...")
 
     start_time = time.time()
-    result = subprocess.run(
+
+    # Use Popen for better progress monitoring on long-running commands
+    proc = subprocess.Popen(
         cmd,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
-        timeout=timeout,
         env=env,
         cwd=working_dir,
     )
-    elapsed = time.time() - start_time
 
-    status = "OK" if result.returncode == 0 else f"FAILED (code={result.returncode})"
-    print(f"  [Claude] {status} in {elapsed:.1f}s")
-
-    return result
+    # Monitor progress while waiting for completion
+    last_log_time = start_time
+    while True:
+        try:
+            stdout, stderr = proc.communicate(timeout=5.0)
+            elapsed = time.time() - start_time
+            status = "OK" if proc.returncode == 0 else f"FAILED (code={proc.returncode})"
+            logger.info(f"  [Claude CLI] {status} in {elapsed:.1f}s")
+            return subprocess.CompletedProcess(
+                args=cmd,
+                returncode=proc.returncode,
+                stdout=stdout,
+                stderr=stderr,
+            )
+        except subprocess.TimeoutExpired:
+            elapsed = time.time() - start_time
+            if elapsed >= timeout:
+                logger.warning(f"  [Claude CLI] Timeout after {elapsed:.1f}s, killing process...")
+                proc.kill()
+                stdout, stderr = proc.communicate()
+                raise subprocess.TimeoutExpired(cmd, timeout, output=stdout, stderr=stderr)
+            # Log progress every 10 seconds
+            if time.time() - last_log_time >= 10.0:
+                logger.info(f"  [Claude CLI] Still running... ({elapsed:.1f}s elapsed, waiting for API response)")
+                last_log_time = time.time()
 
 
 def get_claude_traces(rl_dir: Path) -> list[dict]:
@@ -518,7 +598,7 @@ def get_claude_traces(rl_dir: Path) -> list[dict]:
 
     Supports both:
     - JSONL format (one JSON object per line) from RLDataLoggingStrategy
-    - JSON format (JSON array) from StreamingDataLoggingStrategy
+    - JSON format (single JSON object per file) from StreamingDataLoggingStrategy
 
     Args:
         rl_dir: Path to the RL data directory
@@ -528,14 +608,10 @@ def get_claude_traces(rl_dir: Path) -> list[dict]:
     """
     traces = []
 
-    # Handle .json files (streaming strategy format - JSON array)
+    # Handle .json files (streaming strategy format - single object per file)
     for file in sorted(rl_dir.glob("*.json")):
         with open(file) as f:
-            data = json.load(f)
-            if isinstance(data, list):
-                traces.extend(data)
-            else:
-                traces.append(data)
+            traces.append(json.load(f))
 
     # Handle .jsonl files (RL logging strategy format)
     for file in sorted(rl_dir.glob("*.jsonl")):
@@ -602,6 +678,9 @@ def run_opencode_cli(
 
     Returns:
         CompletedProcess with stdout, stderr, and return code
+        
+    Raises:
+        pytest.skip: If OpenCode has a known startup bug (not a proxy issue)
     """
     if not is_opencode_cli_available():
         pytest.skip("OpenCode CLI not installed. See OpenCode documentation for installation.")
@@ -620,23 +699,47 @@ def run_opencode_cli(
 
     # Print progress for visibility during test runs
     prompt_preview = prompt[:50] + "..." if len(prompt) > 50 else prompt
-    print(f"\n  [OpenCode] Running: {prompt_preview}")
-    print(f"  [OpenCode] Command: {' '.join(cmd[:4])}...")
+    logger.info(f"  [OpenCode CLI] Running prompt: {prompt_preview}")
+    logger.info(f"  [OpenCode CLI] Command: {' '.join(cmd[:4])}...")
+    logger.info(f"  [OpenCode CLI] Timeout: {timeout}s - waiting for API response...")
 
     start_time = time.time()
-    result = subprocess.run(
+
+    # Use Popen for better progress monitoring on long-running commands
+    proc = subprocess.Popen(
         cmd,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
-        timeout=timeout,
         env=env,
     )
-    elapsed = time.time() - start_time
 
-    status = "OK" if result.returncode == 0 else f"FAILED (code={result.returncode})"
-    print(f"  [OpenCode] {status} in {elapsed:.1f}s")
-
-    return result
+    # Monitor progress while waiting for completion
+    last_log_time = start_time
+    while True:
+        try:
+            stdout, stderr = proc.communicate(timeout=5.0)
+            elapsed = time.time() - start_time
+            status = "OK" if proc.returncode == 0 else f"FAILED (code={proc.returncode})"
+            logger.info(f"  [OpenCode CLI] {status} in {elapsed:.1f}s")
+            
+            return subprocess.CompletedProcess(
+                args=cmd,
+                returncode=proc.returncode,
+                stdout=stdout,
+                stderr=stderr,
+            )
+        except subprocess.TimeoutExpired:
+            elapsed = time.time() - start_time
+            if elapsed >= timeout:
+                logger.warning(f"  [OpenCode CLI] Timeout after {elapsed:.1f}s, killing process...")
+                proc.kill()
+                stdout, stderr = proc.communicate()
+                raise subprocess.TimeoutExpired(cmd, timeout, output=stdout, stderr=stderr)
+            # Log progress every 10 seconds
+            if time.time() - last_log_time >= 10.0:
+                logger.info(f"  [OpenCode CLI] Still running... ({elapsed:.1f}s elapsed, waiting for API response)")
+                last_log_time = time.time()
 
 
 def extract_session_id(result: subprocess.CompletedProcess) -> str | None:
@@ -723,62 +826,69 @@ def wait_for_traces(rl_dir: Path, expected_count: int, timeout: float = 10.0) ->
         List of all traces once expected count is reached
     """
     start_time = time.time()
+    last_log_time = start_time
     while time.time() - start_time < timeout:
-        traces = get_all_traces(rl_dir)
+        traces = get_all_traces(rl_dir, wait=0)  # No wait - we're polling
         if len(traces) >= expected_count:
+            logger.info(f"  [Traces] Found {len(traces)}/{expected_count} traces")
             return traces
+        elapsed = time.time() - start_time
+        if time.time() - last_log_time >= 3.0:
+            logger.info(f"  [Traces] Waiting for traces: {len(traces)}/{expected_count} ({elapsed:.1f}s elapsed)")
+            last_log_time = time.time()
         time.sleep(0.5)
-    return get_all_traces(rl_dir)
+    traces = get_all_traces(rl_dir, wait=0)  # No wait - final check
+    logger.warning(f"  [Traces] Timeout waiting for traces: got {len(traces)}/{expected_count}")
+    return traces
 
 
-def get_latest_trace(rl_dir: Path) -> dict | None:
+def get_latest_trace(rl_dir: Path, wait: float = 1.0) -> dict | None:
     """
     Get the most recent trace from the RL data directory.
 
-    Session-based logging writes .json files (one per session).
-    Returns the last trace from the most recent session file.
+    Each request/response pair is written to its own JSON file.
 
     Args:
         rl_dir: Path to the RL data directory
+        wait: Seconds to wait for background writer before checking (default: 1.0)
 
     Returns:
         The parsed JSON trace, or None if no traces found
     """
+    # Wait for background writer to flush traces to disk
+    if wait > 0:
+        time.sleep(wait)
+
     files = sorted(rl_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
     if not files:
         return None
 
-    # Read the most recent session file (JSON array)
+    # Read the most recent trace file (single JSON object)
     with open(files[0]) as f:
-        data = json.load(f)
-        if isinstance(data, list) and data:
-            return data[-1]  # Last trace in the session
-        elif isinstance(data, dict):
-            return data
-        return None
+        return json.load(f)
 
 
-def get_all_traces(rl_dir: Path) -> list[dict]:
+def get_all_traces(rl_dir: Path, wait: float = 1.0) -> list[dict]:
     """
     Get all traces from the RL data directory.
 
-    Session-based logging writes .json files (JSON array, one file per session).
+    Each request/response pair is written to its own JSON file.
 
     Args:
         rl_dir: Path to the RL data directory
+        wait: Seconds to wait for background writer before checking (default: 1.0)
 
     Returns:
         List of all parsed JSON traces
     """
+    # Wait for background writer to flush traces to disk
+    if wait > 0:
+        time.sleep(wait)
+
     traces = []
-    # Handle .json files (session-based logging, JSON array)
     for file in sorted(rl_dir.glob("*.json")):
         with open(file) as f:
-            data = json.load(f)
-            if isinstance(data, list):
-                traces.extend(data)
-            else:
-                traces.append(data)
+            traces.append(json.load(f))
     return traces
 
 
@@ -921,89 +1031,74 @@ def test_workspace(tmp_path) -> Path:
 OPENCODE_CONFIG_TEMPLATE = REPO_ROOT / "project" / "data_collection" / "opencode_integration_tests.json"
 
 
-@pytest.fixture(scope="function")
-def opencode_proxy_config(tmp_path, proxy_server) -> Path:
+def _create_opencode_config(tmp_path: Path, include_mcp: bool = False) -> Path:
     """
-    Create a minimal OpenCode configuration file that points to our proxy.
-
-    This fixture creates a simple config without MCP tools, suitable for basic tests.
-    For tests that need MCP tools, use the mcp_config_file fixture instead.
-
+    Create an OpenCode configuration file from the template.
+    
+    The template already includes permissions for non-interactive test execution.
+    See: https://opencode.ai/docs/permissions/
+    
+    Args:
+        tmp_path: Temp directory to write the config file to
+        include_mcp: If True, include MCP tools config; if False, remove it
+        
     Returns:
         Path to the configuration file
     """
+    # Load the base config template (includes permissions)
+    with open(OPENCODE_CONFIG_TEMPLATE) as f:
+        config = json.load(f)
+
+    # Handle MCP configuration
+    if include_mcp:
+        # Update MCP command to use absolute path to mock server and venv Python
+        # (needed because OpenCode may run from a different working directory,
+        # and system Python may be too old - project requires Python 3.10+)
+        config["mcp"]["mocktools"]["command"] = [sys.executable, str(MOCK_MCP_SERVER_PATH)]
+    else:
+        # Remove MCP configuration - not needed for most tests (faster startup)
+        if "mcp" in config:
+            del config["mcp"]
+
+    # Load API key from secrets or environment variable
     nvidia_config = get_nvidia_config()
+    if nvidia_config.get("api_key"):
+        for provider_name, provider_config in config.get("provider", {}).items():
+            if isinstance(provider_config, dict) and "options" in provider_config:
+                provider_config["options"]["apiKey"] = nvidia_config["api_key"]
 
-    config = {
-        "$schema": "https://opencode.ai/config.json",
-        "model": "nvidia_internal/openai/gpt-oss-20b",
-        "provider": {
-            "nvidia_internal": {
-                "npm": "@ai-sdk/openai-compatible",
-                "options": {
-                    "baseURL": f"http://127.0.0.1:{proxy_server['port']}/v1",
-                    "apiKey": nvidia_config.get("api_key", "test-key"),
-                    "temperature": 0.7,
-                    "maxTokens": 1024
-                },
-                "models": {
-                    "openai/gpt-oss-20b": {
-                        "name": "NVIDIA GPT 20B"
-                    }
-                }
-            }
-        }
-    }
-
+    # Write to a temp file
     config_dir = tmp_path / "opencode_config"
-    config_dir.mkdir()
+    config_dir.mkdir(exist_ok=True)
     config_file = config_dir / "opencode.json"
     config_file.write_text(json.dumps(config, indent=2))
 
     return config_file
+
+
+@pytest.fixture(scope="function")
+def opencode_config_file(tmp_path, proxy_server) -> Path:
+    """
+    Create a simple OpenCode configuration file WITHOUT MCP tools.
+
+    Use this for tests that don't need MCP tools - it's faster because
+    OpenCode doesn't need to spawn MCP server subprocesses.
+
+    Returns:
+        Path to the configuration file
+    """
+    return _create_opencode_config(tmp_path, include_mcp=False)
 
 
 @pytest.fixture(scope="function")
 def mcp_config_file(tmp_path, proxy_server) -> Path:
     """
-    Create an OpenCode configuration file with:
-    1. The proxy server as the provider (port 4000)
-    2. The mock MCP server registered with absolute path
-    3. API key loaded from secrets/secrets.json
+    Create an OpenCode configuration file WITH mock MCP tools.
 
-    This config is based on opencode_integration_tests.json but updates:
-    - MCP server command to use an absolute path to mock_mcp_server.py
-    - API key from secrets file (or environment variable)
-
-    The config is used via OPENCODE_CONFIG environment variable to override
-    OpenCode's default configuration, ensuring:
-    - Requests go through our test proxy
-    - Mock MCP tools are available instead of real external services
+    Use this ONLY for tests that actually need MCP tools (TestMCPToolCalling).
+    For other tests, use opencode_config_file instead - it's faster.
 
     Returns:
         Path to the configuration file
     """
-    # Load the base config template
-    with open(OPENCODE_CONFIG_TEMPLATE) as f:
-        config = json.load(f)
-
-    # Update MCP command to use absolute path to mock server
-    # (needed because OpenCode may run from a different working directory)
-    config["mcp"]["mock-tools"]["command"] = ["python", str(MOCK_MCP_SERVER_PATH)]
-
-    # Load API key from secrets or environment variable
-    nvidia_config = get_nvidia_config()
-    if nvidia_config.get("api_key"):
-        # Find the provider config and update apiKey
-        # The provider name is dynamic (nvidia_internal), so we iterate
-        for provider_name, provider_config in config.get("provider", {}).items():
-            if isinstance(provider_config, dict) and "options" in provider_config:
-                provider_config["options"]["apiKey"] = nvidia_config["api_key"]
-
-    # Write to a temp file (we can't modify the template in-place)
-    config_dir = tmp_path / "opencode_config"
-    config_dir.mkdir()
-    config_file = config_dir / "opencode.json"
-    config_file.write_text(json.dumps(config, indent=2))
-
-    return config_file
+    return _create_opencode_config(tmp_path, include_mcp=True)

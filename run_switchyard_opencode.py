@@ -28,7 +28,6 @@ def create_proxy(
     base_url: str | None = None,
     model: str | None = None,
     rl_log_dir: str = "./rl_data",
-    sync_mode: bool = True,
     debug: bool = False,
     debug_truncate: int | None = None,
 ):
@@ -40,7 +39,6 @@ def create_proxy(
         base_url: Base URL for the backend LLM API (include /v1).
         model: Model name to use (overrides model from incoming requests).
         rl_log_dir: Directory for RL data logs.
-        sync_mode: If True, flush traces immediately. If False, buffer writes.
         debug: Enable debug printing of request/response.
         debug_truncate: Max characters in debug output (None = no truncation).
 
@@ -71,10 +69,9 @@ def create_proxy(
         model=model,
     )
 
-    # Configure streaming data logging
+    # Configure streaming data logging (each request/response written immediately)
     streaming_config = NemoSwitchyardStreamingDataLoggingStrategyConfig(
         log_dir=rl_log_dir,
-        sync_mode=sync_mode,
     )
 
     # Configure debug strategy
@@ -107,7 +104,6 @@ def run(
     base_url: str | None = None,
     model: str | None = None,
     rl_log_dir: str = "./rl_data",
-    sync_mode: bool = True,
     debug: bool = False,
     debug_truncate: int | None = None,
     reload: bool = False,
@@ -122,7 +118,6 @@ def run(
         base_url: Base URL for the backend LLM API (include /v1).
         model: Model name to use (overrides model from incoming requests).
         rl_log_dir: Directory for RL data logs.
-        sync_mode: If True, flush traces immediately. If False, buffer writes.
         debug: Enable debug printing of request/response.
         debug_truncate: Max characters in debug output (None = no truncation).
         reload: Enable auto-reload for development.
@@ -155,7 +150,6 @@ def run(
         base_url=resolved_base_url,
         model=model,
         rl_log_dir=rl_log_dir,
-        sync_mode=sync_mode,
         debug=debug,
         debug_truncate=debug_truncate,
     )
@@ -168,7 +162,7 @@ def run(
     )
 
     logger.info(f"OpenCode proxy starting on {host}:{port}")
-    logger.info(f"Session-based logging to: {rl_log_dir}")
+    logger.info(f"Trace logging to: {rl_log_dir}")
     if resolved_base_url:
         logger.info(f"Backend URL: {resolved_base_url}")
     if model:
@@ -254,11 +248,6 @@ Examples:
         help="Max characters in debug output (default: no truncation)",
     )
     parser.add_argument(
-        "--async-mode",
-        action="store_true",
-        help="Enable async mode for RL logging (buffer until session ends)",
-    )
-    parser.add_argument(
         "--reload",
         action="store_true",
         help="Enable auto-reload for development",
@@ -273,7 +262,6 @@ Examples:
         base_url=args.base_url,
         model=args.model,
         rl_log_dir=args.rl_log_dir,
-        sync_mode=not args.async_mode,
         debug=args.debug,
         debug_truncate=args.debug_truncate,
         reload=args.reload,

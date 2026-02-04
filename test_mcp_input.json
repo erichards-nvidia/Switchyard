@@ -1,0 +1,2 @@
+{"jsonrpc": "2.0", "method": "initialize", "params": {}, "id": 1}
+{"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "get_weather", "arguments": "{\"location\": \"San Francisco\", \"unit\": \"celsius\"}"}, "id": 2}
