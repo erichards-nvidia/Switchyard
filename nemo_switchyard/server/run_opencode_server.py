@@ -66,12 +66,6 @@ def main() -> None:
         help="Log processor type: pair (default, OpenCode trace format) or message_history",
     )
     parser.add_argument(
-        "--session-id",
-        type=str,
-        default=None,
-        help="Session ID for pair processor (generates UUID if not provided)",
-    )
-    parser.add_argument(
         "--provider-id",
         type=str,
         default="openai",
@@ -105,10 +99,10 @@ def main() -> None:
     # Configure streaming data logging (enabled by default for OpenCode trace collection)
     # This strategy wraps streaming responses to capture the full assistant response
     # Each request/response pair is written to its own JSON file immediately
+    # Note: session_id is now extracted per-request from the proxy_x_session_id header
     streaming_config = NemoSwitchyardStreamingDataLoggingStrategyConfig(
         log_dir=args.rl_log_dir,
         processor_type=args.processor_type,
-        session_id=args.session_id,
         provider_id=args.provider_id,
         agent=args.agent,
     )

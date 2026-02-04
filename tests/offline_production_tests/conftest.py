@@ -194,8 +194,8 @@ def module_proxy_server(request, module_test_root: Path) -> Generator[dict, None
     opencode_cmd = REPO_ROOT / ".venv" / "bin" / "nemo-switchyard-opencode"
 
     # Get processor type from environment (default to pair for OpenCode trace format)
+    # Note: session_id is now passed per-request via the proxy_x_session_id header
     processor_type = os.environ.get("PROCESSOR_TYPE", "pair")
-    session_id = os.environ.get("SESSION_ID")
     provider_id = os.environ.get("PROVIDER_ID", "openai")
     agent = os.environ.get("AGENT", "assistant")
 
@@ -211,8 +211,6 @@ def module_proxy_server(request, module_test_root: Path) -> Generator[dict, None
         "--provider-id", provider_id,
         "--agent", agent,
     ]
-    if session_id:
-        cmd.extend(["--session-id", session_id])
 
     proc = subprocess.Popen(
         cmd,
@@ -458,8 +456,8 @@ def claude_proxy_server(request, module_test_root: Path) -> Generator[dict, None
     anthropic_cmd = REPO_ROOT / ".venv" / "bin" / "nemo-switchyard-anthropic"
 
     # Get processor type from environment (default to pair for OpenCode trace format)
+    # Note: session_id is now passed per-request via the proxy_x_session_id header
     processor_type = os.environ.get("PROCESSOR_TYPE", "pair")
-    session_id = os.environ.get("SESSION_ID")
     provider_id = os.environ.get("PROVIDER_ID", "openai")
     agent = os.environ.get("AGENT", "assistant")
 
@@ -474,8 +472,6 @@ def claude_proxy_server(request, module_test_root: Path) -> Generator[dict, None
         "--provider-id", provider_id,
         "--agent", agent,
     ]
-    if session_id:
-        cmd.extend(["--session-id", session_id])
 
     proc = subprocess.Popen(
         cmd,

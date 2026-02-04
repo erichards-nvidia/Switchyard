@@ -121,6 +121,13 @@ async def chat_completions(
         msg.model_dump(exclude_none=True) for msg in body.messages
     ]
     
+    # Extract proxy_x_session_id from headers if present
+    # This allows clients to specify session ID via custom header
+    proxy_session_id = request.headers.get("proxy_x_session_id") or request.headers.get("proxy-x-session-id")
+    if proxy_session_id:
+        request_dict["_proxy_session_id"] = proxy_session_id
+        logger.info(f"Using session ID from header: {proxy_session_id}")
+    
     stream = body.stream or False
     model = body.model
     

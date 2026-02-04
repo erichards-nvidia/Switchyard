@@ -393,9 +393,13 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
             f"Processor: {config.processor_type}"
         )
 
-    def _create_processor(self) -> LogEntryProcessor:
+    def _create_processor(self, session_id_override: str | None = None) -> LogEntryProcessor:
         """
         Create the appropriate processor based on config.
+
+        Args:
+            session_id_override: Optional session ID to use instead of config value.
+                This allows per-request session IDs from headers.
 
         Returns:
             A LogEntryProcessor instance.
@@ -403,8 +407,10 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
         processor_type = self.config.get_processor_type_enum()
 
         if processor_type == LogEntryProcessorType.PAIR:
+            # Use override session_id if provided (from request header), else fall back to config
+            effective_session_id = session_id_override or self.config.session_id
             return PairProcessor(
-                session_id=self.config.session_id,
+                session_id=effective_session_id,
                 provider_id=self.config.provider_id,
                 agent=self.config.agent,
                 include_system_info=self.config.include_system_info,
@@ -438,6 +444,17 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
         # Get original request from context
         request = ctx.metadata.get("original_request") or {}
 
+        # Extract session_id from request header if present
+        # This is set by the endpoint from the proxy_x_session_id header
+        session_id_from_header = request.get("_proxy_session_id")
+
+        # Create processor with per-request session_id if available
+        if session_id_from_header:
+            processor = self._create_processor(session_id_override=session_id_from_header)
+            logger.debug(f"Using session ID from request header: {session_id_from_header}")
+        else:
+            processor = self._processor
+
         # Create processor input
         input_data = ProcessorInput(
             ctx=ctx,
@@ -448,7 +465,7 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
         )
 
         # Process and write entry
-        entry = self._processor.process(input_data)
+        entry = processor.process(input_data)
         self._write_entry(entry)
 
     def _write_entry(self, entry: dict[str, Any]) -> None:
