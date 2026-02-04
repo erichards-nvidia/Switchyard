@@ -393,13 +393,9 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
             f"Processor: {config.processor_type}"
         )
 
-    def _create_processor(self, session_id_override: str | None = None) -> LogEntryProcessor:
+    def _create_processor(self) -> LogEntryProcessor:
         """
         Create the appropriate processor based on config.
-
-        Args:
-            session_id_override: Optional session ID to use instead of config value.
-                This allows per-request session IDs from headers.
 
         Returns:
             A LogEntryProcessor instance.
@@ -407,10 +403,9 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
         processor_type = self.config.get_processor_type_enum()
 
         if processor_type == LogEntryProcessorType.PAIR:
-            # Use override session_id if provided (from request header), else fall back to config
-            effective_session_id = session_id_override or self.config.session_id
+            # PairProcessor gets session_id dynamically from each request
+            # via the _proxy_session_id field (set from proxy_x_session_id header)
             return PairProcessor(
-                session_id=effective_session_id,
                 provider_id=self.config.provider_id,
                 agent=self.config.agent,
                 include_system_info=self.config.include_system_info,
@@ -444,18 +439,9 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
         # Get original request from context
         request = ctx.metadata.get("original_request") or {}
 
-        # Extract session_id from request header if present
-        # This is set by the endpoint from the proxy_x_session_id header
-        session_id_from_header = request.get("_proxy_session_id")
-
-        # Create processor with per-request session_id if available
-        if session_id_from_header:
-            processor = self._create_processor(session_id_override=session_id_from_header)
-            logger.debug(f"Using session ID from request header: {session_id_from_header}")
-        else:
-            processor = self._processor
-
         # Create processor input
+        # Note: session_id is extracted by PairProcessor from request["_proxy_session_id"]
+        # which is set by the endpoint from the proxy_x_session_id header
         input_data = ProcessorInput(
             ctx=ctx,
             accumulated_content=accumulated_content,
@@ -465,7 +451,7 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
         )
 
         # Process and write entry
-        entry = processor.process(input_data)
+        entry = self._processor.process(input_data)
         self._write_entry(entry)
 
     def _write_entry(self, entry: dict[str, Any]) -> None:

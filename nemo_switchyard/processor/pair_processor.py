@@ -34,7 +34,6 @@ class PairProcessor(LogEntryProcessor):
 
     def __init__(
         self,
-        session_id: str | None = None,
         provider_id: str = "openai",
         agent: str = "assistant",
         include_system_info: bool = True,
@@ -44,13 +43,16 @@ class PairProcessor(LogEntryProcessor):
         Initialize the pair processor.
 
         Args:
-            session_id: Session identifier. If None, generates a new UUID per request.
             provider_id: Provider identifier (e.g., "openai", "anthropic").
             agent: Agent name for the trace entry.
             include_system_info: Whether to include system information in traces.
             max_content_length: Max content length before truncation (None = unlimited).
+        
+        Note:
+            Session ID is extracted dynamically from each request via the
+            `_proxy_session_id` field (set from the proxy_x_session_id header).
+            If not provided in the request, a new UUID is generated per request.
         """
-        self.session_id = session_id
         self.provider_id = provider_id
         self.agent = agent
         self.include_system_info = include_system_info
@@ -139,6 +141,7 @@ class PairProcessor(LogEntryProcessor):
 
         Args:
             original_request: The original request dictionary.
+                May contain `_proxy_session_id` field set from the proxy_x_session_id header.
 
         Returns:
             Trace entry dict with request data populated, response fields as None.
@@ -146,10 +149,13 @@ class PairProcessor(LogEntryProcessor):
         model = original_request.get("model", "")
         messages = original_request.get("messages", [])
         tools = original_request.get("tools")
+        
+        # Get session_id from request header, or generate a new UUID
+        session_id = original_request.get("_proxy_session_id") or str(uuid.uuid4())
 
         return {
             "timestamp": datetime.now(timezone.utc).isoformat(),
-            "sessionID": self.session_id or str(uuid.uuid4()),
+            "sessionID": session_id,
             "requestID": self._generate_request_id(),
             "providerID": self.provider_id,
             "modelID": model,

@@ -29,10 +29,14 @@ class NemoSwitchyardStreamingDataLoggingStrategyConfig:
         include_system_prompt: Whether to include system prompts in logs.
         max_content_length: Max content length before truncation (None = unlimited).
         processor_type: Type of processor to use ("message_history" or "pair").
-        session_id: Session ID for pair processor (None = generate per request).
         provider_id: Provider ID for pair processor.
         agent: Agent name for pair processor.
         include_system_info: Whether to include system info in pair processor logs.
+    
+    Note:
+        Session ID for PairProcessor is extracted dynamically from each request
+        via the `proxy_x_session_id` header. If not provided, a new UUID is
+        generated per request.
     """
 
     log_dir: str = "./logs/streaming_data"
@@ -44,7 +48,6 @@ class NemoSwitchyardStreamingDataLoggingStrategyConfig:
     processor_type: str = "message_history"
 
     # Pair processor options
-    session_id: str | None = None
     provider_id: str = "openai"
     agent: str = "assistant"
     include_system_info: bool = True

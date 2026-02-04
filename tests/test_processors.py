@@ -224,7 +224,7 @@ class TestPairProcessor:
 
     def test_create_trace_entry_structure(self):
         """Should create trace entry with correct structure."""
-        processor = PairProcessor(session_id="test-session", provider_id="openai", agent="default")
+        processor = PairProcessor(provider_id="openai", agent="default")
         entry = processor.create_trace_entry({
             "model": "gpt-4",
             "messages": [
@@ -235,6 +235,7 @@ class TestPairProcessor:
             "temperature": 0.7,
             "top_p": 0.9,
             "max_tokens": 32000,
+            "_proxy_session_id": "test-session",  # Session ID from header
         })
 
         assert entry["sessionID"] == "test-session"
@@ -340,7 +341,7 @@ class TestPairProcessor:
 
     def test_process_combines_create_and_update(self):
         """Should combine create and update in single process call."""
-        processor = PairProcessor(session_id="test-session", provider_id="test-provider")
+        processor = PairProcessor(provider_id="test-provider")
         ctx = MagicMock()
 
         input_data = ProcessorInput(
@@ -351,6 +352,7 @@ class TestPairProcessor:
             original_request={
                 "model": "gpt-4",
                 "messages": [{"role": "user", "content": "Hi"}],
+                "_proxy_session_id": "test-session",  # Session ID from header
             },
         )
 
@@ -457,8 +459,9 @@ class TestPairProcessor:
         assert usage["cache_write_tokens"] == 30
 
     def test_generate_session_id_when_not_provided(self):
-        """Should generate session ID when not provided."""
-        processor = PairProcessor(session_id=None)
+        """Should generate session ID when not provided in request."""
+        processor = PairProcessor()
+        # No _proxy_session_id in request - should generate UUID
         entry = processor.create_trace_entry({"model": "gpt-4", "messages": []})
 
         assert entry["sessionID"] is not None
