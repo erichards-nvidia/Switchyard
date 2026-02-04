@@ -77,6 +77,7 @@ async def _stream_response(
         yield "data: [DONE]\n\n"
         
     except Exception as e:
+        logger.error(f"Error during streaming: {type(e).__name__}: {e}")
         # Send error as a stream event
         error_data = {
             "error": {

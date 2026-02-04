@@ -678,6 +678,9 @@ def run_opencode_cli(
 
     Returns:
         CompletedProcess with stdout, stderr, and return code
+        
+    Raises:
+        pytest.skip: If OpenCode has a known startup bug (not a proxy issue)
     """
     if not is_opencode_cli_available():
         pytest.skip("OpenCode CLI not installed. See OpenCode documentation for installation.")
@@ -719,6 +722,7 @@ def run_opencode_cli(
             elapsed = time.time() - start_time
             status = "OK" if proc.returncode == 0 else f"FAILED (code={proc.returncode})"
             logger.info(f"  [OpenCode CLI] {status} in {elapsed:.1f}s")
+            
             return subprocess.CompletedProcess(
                 args=cmd,
                 returncode=proc.returncode,
