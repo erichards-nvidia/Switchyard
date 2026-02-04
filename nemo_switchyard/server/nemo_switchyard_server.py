@@ -47,8 +47,15 @@ def create_app(
         
         yield
         
-        # Shutdown: Cleanup if needed
+        # Shutdown: Cleanup strategies that have shutdown methods
         logger.info("Shutting down NemoSwitchyard server...")
+        for strategy in proxy.strategies:
+            if hasattr(strategy, "shutdown") and callable(strategy.shutdown):
+                try:
+                    logger.info(f"Shutting down strategy: {type(strategy).__name__}")
+                    strategy.shutdown()
+                except Exception as e:
+                    logger.error(f"Error shutting down {type(strategy).__name__}: {e}")
     
     app = FastAPI(
         title="NemoSwitchyard Server",

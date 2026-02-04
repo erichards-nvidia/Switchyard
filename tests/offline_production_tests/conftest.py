@@ -1028,21 +1028,58 @@ OPENCODE_CONFIG_TEMPLATE = REPO_ROOT / "project" / "data_collection" / "opencode
 
 
 @pytest.fixture(scope="function")
+def opencode_config_file(tmp_path, proxy_server) -> Path:
+    """
+    Create a simple OpenCode configuration file WITHOUT MCP tools.
+
+    Use this for tests that don't need MCP tools - it's faster because
+    OpenCode doesn't need to spawn MCP server subprocesses.
+
+    This config includes:
+    1. The proxy server as the provider (port 4000)
+    2. API key loaded from secrets/secrets.json
+    3. NO MCP servers (faster startup, no subprocess overhead)
+
+    Returns:
+        Path to the configuration file
+    """
+    # Load the base config template
+    with open(OPENCODE_CONFIG_TEMPLATE) as f:
+        config = json.load(f)
+
+    # Remove MCP configuration - not needed for most tests
+    if "mcp" in config:
+        del config["mcp"]
+
+    # Load API key from secrets or environment variable
+    nvidia_config = get_nvidia_config()
+    if nvidia_config.get("api_key"):
+        # Find the provider config and update apiKey
+        for provider_name, provider_config in config.get("provider", {}).items():
+            if isinstance(provider_config, dict) and "options" in provider_config:
+                provider_config["options"]["apiKey"] = nvidia_config["api_key"]
+
+    # Write to a temp file
+    config_dir = tmp_path / "opencode_config"
+    config_dir.mkdir()
+    config_file = config_dir / "opencode.json"
+    config_file.write_text(json.dumps(config, indent=2))
+
+    return config_file
+
+
+@pytest.fixture(scope="function")
 def mcp_config_file(tmp_path, proxy_server) -> Path:
     """
-    Create an OpenCode configuration file with:
+    Create an OpenCode configuration file WITH mock MCP tools.
+
+    Use this ONLY for tests that actually need MCP tools (TestMCPToolCalling).
+    For other tests, use opencode_config_file instead - it's faster.
+
+    This config includes:
     1. The proxy server as the provider (port 4000)
     2. The mock MCP server registered with absolute path
     3. API key loaded from secrets/secrets.json
-
-    This config is based on opencode_integration_tests.json but updates:
-    - MCP server command to use an absolute path to mock_mcp_server.py
-    - API key from secrets file (or environment variable)
-
-    The config is used via OPENCODE_CONFIG environment variable to override
-    OpenCode's default configuration, ensuring:
-    - Requests go through our test proxy
-    - Mock MCP tools are available instead of real external services
 
     Returns:
         Path to the configuration file
@@ -1060,7 +1097,6 @@ def mcp_config_file(tmp_path, proxy_server) -> Path:
     nvidia_config = get_nvidia_config()
     if nvidia_config.get("api_key"):
         # Find the provider config and update apiKey
-        # The provider name is dynamic (nvidia_internal), so we iterate
         for provider_name, provider_config in config.get("provider", {}).items():
             if isinstance(provider_config, dict) and "options" in provider_config:
                 provider_config["options"]["apiKey"] = nvidia_config["api_key"]

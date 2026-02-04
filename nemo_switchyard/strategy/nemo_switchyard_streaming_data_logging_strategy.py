@@ -32,6 +32,10 @@ class BackgroundFileWriter:
     streams complete concurrently.
     """
 
+    # Max queue size to prevent unbounded memory growth
+    # If queue is full, new entries will block until space is available
+    MAX_QUEUE_SIZE = 1000
+
     def __init__(self, log_dir: Path) -> None:
         """
         Initialize the background writer.
@@ -40,8 +44,10 @@ class BackgroundFileWriter:
             log_dir: Directory to write log files to.
         """
         self._log_dir = log_dir
-        self._queue: queue.Queue[dict[str, Any] | None] = queue.Queue()
+        # Use bounded queue to prevent memory exhaustion under heavy load
+        self._queue: queue.Queue[dict[str, Any] | None] = queue.Queue(maxsize=self.MAX_QUEUE_SIZE)
         self._entries_logged = 0
+        self._entries_dropped = 0
         self._shutdown = False
         self._lock = threading.Lock()
 
@@ -107,6 +113,7 @@ class BackgroundFileWriter:
         Add an entry to the write queue.
 
         Entries are written in the order they are enqueued (FIFO).
+        If the queue is full, the entry is dropped with a warning.
 
         Args:
             entry: The trace entry to write.
@@ -114,8 +121,17 @@ class BackgroundFileWriter:
         if self._shutdown:
             logger.warning("Cannot enqueue entry - writer is shutting down")
             return
-        self._queue.put(entry)
-        logger.debug(f"Enqueued trace entry (queue size: {self._queue.qsize()})")
+        try:
+            # Non-blocking put with timeout to avoid deadlock
+            self._queue.put(entry, block=True, timeout=1.0)
+            logger.debug(f"Enqueued trace entry (queue size: {self._queue.qsize()})")
+        except queue.Full:
+            with self._lock:
+                self._entries_dropped += 1
+            logger.warning(
+                f"Write queue full (max={self.MAX_QUEUE_SIZE}), dropping trace entry. "
+                f"Total dropped: {self._entries_dropped}. Consider increasing disk I/O capacity."
+            )
 
     def shutdown(self, timeout: float = 5.0) -> None:
         """
@@ -148,6 +164,11 @@ class BackgroundFileWriter:
         """Get the number of entries successfully logged."""
         with self._lock:
             return self._entries_logged
+
+    def get_entries_dropped(self) -> int:
+        """Get the number of entries dropped due to queue overflow."""
+        with self._lock:
+            return self._entries_dropped
 
     def get_queue_size(self) -> int:
         """Get the current number of entries waiting to be written."""
@@ -550,6 +571,8 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
         """Get logging statistics."""
         return {
             "entries_logged": self._writer.get_entries_logged(),
+            "entries_dropped": self._writer.get_entries_dropped(),
             "queue_size": self._writer.get_queue_size(),
+            "max_queue_size": BackgroundFileWriter.MAX_QUEUE_SIZE,
             "log_dir": str(self.log_dir),
         }
