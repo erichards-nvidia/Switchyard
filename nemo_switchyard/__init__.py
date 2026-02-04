@@ -13,6 +13,16 @@ from nemo_switchyard.nemo_switchyard_rl_data_logging_strategy_config import (
     NemoSwitchyardRLDataLoggingStrategyConfig,
     RLDataFormat,
 )
+from nemo_switchyard.nemo_switchyard_streaming_data_logging_strategy_config import (
+    NemoSwitchyardStreamingDataLoggingStrategyConfig,
+    LogEntryProcessorType,
+)
+from nemo_switchyard.processor import (
+    LogEntryProcessor,
+    ProcessorInput,
+    MessageHistoryProcessor,
+    PairProcessor,
+)
 from nemo_switchyard.nemo_switchyard_model_comparison_strategy_config import (
     NemoSwitchyardModelComparisonStrategyConfig,
 )
@@ -32,6 +42,7 @@ from nemo_switchyard.strategy import (
     NemoSwitchyardAnthropicToOpenAIStrategy,
     NemoSwitchyardOpenAIToAnthropicStrategy,
     NemoSwitchyardRLDataLoggingStrategy,
+    NemoSwitchyardStreamingDataLoggingStrategy,
     NemoSwitchyardNoOpStrategy,
     NemoSwitchyardModelComparisonStrategy,
     NemoSwitchyardRequestBufferStrategy,
@@ -56,15 +67,23 @@ __all__ = [
     "NemoSwitchyardAnthropicToOpenAIStrategy",
     "NemoSwitchyardOpenAIToAnthropicStrategy",
     "NemoSwitchyardRLDataLoggingStrategy",
+    "NemoSwitchyardStreamingDataLoggingStrategy",
     "NemoSwitchyardNoOpStrategy",
     "NemoSwitchyardModelComparisonStrategy",
     "NemoSwitchyardRequestBufferStrategy",
+    # Processor classes
+    "LogEntryProcessor",
+    "ProcessorInput",
+    "MessageHistoryProcessor",
+    "PairProcessor",
     # Strategy configs
     "NemoSwitchyardRouteLLMStrategyConfig",
     "NemoSwitchyardStatsStrategyConfig",
     "NemoSwitchyardTranslatorStrategyConfig",
     "NemoSwitchyardRLDataLoggingStrategyConfig",
     "RLDataFormat",
+    "NemoSwitchyardStreamingDataLoggingStrategyConfig",
+    "LogEntryProcessorType",
     "NemoSwitchyardModelComparisonStrategyConfig",
     "NemoSwitchyardOpenAIClientStrategyConfig",
     # Exceptions

@@ -193,16 +193,29 @@ def module_proxy_server(request, module_test_root: Path) -> Generator[dict, None
     # Use full path to the command in the venv
     opencode_cmd = REPO_ROOT / ".venv" / "bin" / "nemo-switchyard-opencode"
 
+    # Get processor type from environment (default to pair for OpenCode trace format)
+    processor_type = os.environ.get("PROCESSOR_TYPE", "pair")
+    session_id = os.environ.get("SESSION_ID")
+    provider_id = os.environ.get("PROVIDER_ID", "openai")
+    agent = os.environ.get("AGENT", "assistant")
+
+    cmd = [
+        str(opencode_cmd),
+        "--host", "127.0.0.1",
+        "--port", str(port),
+        "--api-key", api_key,
+        "--base-url", base_url,
+        "--model", model,
+        "--rl-log-dir", str(rl_dir),
+        "--processor-type", processor_type,
+        "--provider-id", provider_id,
+        "--agent", agent,
+    ]
+    if session_id:
+        cmd.extend(["--session-id", session_id])
+
     proc = subprocess.Popen(
-        [
-            str(opencode_cmd),
-            "--host", "127.0.0.1",
-            "--port", str(port),
-            "--api-key", api_key,
-            "--base-url", base_url,
-            "--model", model,
-            "--rl-log-dir", str(rl_dir),
-        ],
+        cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
@@ -444,15 +457,28 @@ def claude_proxy_server(request, module_test_root: Path) -> Generator[dict, None
     # Use full path to the command in the venv
     anthropic_cmd = REPO_ROOT / ".venv" / "bin" / "nemo-switchyard-anthropic"
 
+    # Get processor type from environment (default to pair for OpenCode trace format)
+    processor_type = os.environ.get("PROCESSOR_TYPE", "pair")
+    session_id = os.environ.get("SESSION_ID")
+    provider_id = os.environ.get("PROVIDER_ID", "openai")
+    agent = os.environ.get("AGENT", "assistant")
+
+    cmd = [
+        str(anthropic_cmd),
+        "--host", "127.0.0.1",
+        "--port", str(port),
+        "--model", model,  # Override model from Claude to target backend
+        "--enable-rl-logging",
+        "--rl-log-dir", str(rl_dir),
+        "--processor-type", processor_type,
+        "--provider-id", provider_id,
+        "--agent", agent,
+    ]
+    if session_id:
+        cmd.extend(["--session-id", session_id])
+
     proc = subprocess.Popen(
-        [
-            str(anthropic_cmd),
-            "--host", "127.0.0.1",
-            "--port", str(port),
-            "--model", model,  # Override model from Claude to target backend
-            "--enable-rl-logging",
-            "--rl-log-dir", str(rl_dir),
-        ],
+        cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         env=env,
@@ -592,6 +618,72 @@ def run_claude_cli(
                 last_log_time = time.time()
 
 
+def normalize_trace(trace: dict) -> dict:
+    """
+    Normalize a trace to a common format for test assertions.
+
+    Handles both formats:
+    - message_history format: {uuid, messages, tools, ...}
+    - pair format: {requestID, request: {messages, tools}, response: {...}, ...}
+
+    Returns a dict with normalized fields:
+    - uuid: unique identifier
+    - messages: list of all messages (request + response)
+    - tools: tool definitions
+    - token_count: usage statistics
+
+    Args:
+        trace: Raw trace dictionary
+
+    Returns:
+        Normalized trace dictionary
+    """
+    # Check if this is pair format (has requestID and request object)
+    if "requestID" in trace and "request" in trace:
+        # Pair format - normalize to common structure
+        messages = list(trace.get("request", {}).get("messages", []))
+
+        # Add assistant response message if present
+        response = trace.get("response")
+        if response and "choices" in response:
+            for choice in response.get("choices", []):
+                msg = choice.get("message", {})
+                if msg:
+                    assistant_msg = {"role": msg.get("role", "assistant")}
+                    if msg.get("content"):
+                        assistant_msg["content"] = msg["content"]
+                    if msg.get("tool_calls"):
+                        assistant_msg["tool_calls"] = msg["tool_calls"]
+                    messages.append(assistant_msg)
+
+        # Extract tools from request
+        tools = trace.get("request", {}).get("tools", [])
+
+        # Extract token count from response usage
+        usage = trace.get("response", {}).get("usage", {}) if trace.get("response") else {}
+        token_count = {
+            "prompt_tokens": usage.get("prompt_tokens", 0),
+            "completion_tokens": usage.get("completion_tokens", 0),
+            "total_tokens": usage.get("total_tokens", 0),
+        }
+
+        return {
+            "uuid": trace.get("requestID", ""),
+            "messages": messages,
+            "tools": tools if tools else [],
+            "tool_choice": "auto",
+            "token_count": token_count,
+            "is_valid": True,
+            # Preserve original pair format fields for tests that need them
+            "_original": trace,
+            "_format": "pair",
+        }
+    else:
+        # Already in message_history format
+        trace["_format"] = "message_history"
+        return trace
+
+
 def get_claude_traces(rl_dir: Path) -> list[dict]:
     """
     Get all traces from the Claude proxy RL data directory.
@@ -600,18 +692,20 @@ def get_claude_traces(rl_dir: Path) -> list[dict]:
     - JSONL format (one JSON object per line) from RLDataLoggingStrategy
     - JSON format (single JSON object per file) from StreamingDataLoggingStrategy
 
+    Traces are normalized to a common format for test compatibility.
+
     Args:
         rl_dir: Path to the RL data directory
 
     Returns:
-        List of all parsed JSON traces
+        List of all parsed and normalized JSON traces
     """
     traces = []
 
     # Handle .json files (streaming strategy format - single object per file)
     for file in sorted(rl_dir.glob("*.json")):
         with open(file) as f:
-            traces.append(json.load(f))
+            traces.append(normalize_trace(json.load(f)))
 
     # Handle .jsonl files (RL logging strategy format)
     for file in sorted(rl_dir.glob("*.jsonl")):
@@ -619,7 +713,7 @@ def get_claude_traces(rl_dir: Path) -> list[dict]:
             for line in f:
                 line = line.strip()
                 if line:
-                    traces.append(json.loads(line))
+                    traces.append(normalize_trace(json.loads(line)))
 
     return traces
 
@@ -847,13 +941,14 @@ def get_latest_trace(rl_dir: Path, wait: float = 1.0) -> dict | None:
     Get the most recent trace from the RL data directory.
 
     Each request/response pair is written to its own JSON file.
+    Traces are normalized to a common format for test compatibility.
 
     Args:
         rl_dir: Path to the RL data directory
         wait: Seconds to wait for background writer before checking (default: 1.0)
 
     Returns:
-        The parsed JSON trace, or None if no traces found
+        The parsed and normalized JSON trace, or None if no traces found
     """
     # Wait for background writer to flush traces to disk
     if wait > 0:
@@ -865,7 +960,7 @@ def get_latest_trace(rl_dir: Path, wait: float = 1.0) -> dict | None:
 
     # Read the most recent trace file (single JSON object)
     with open(files[0]) as f:
-        return json.load(f)
+        return normalize_trace(json.load(f))
 
 
 def get_all_traces(rl_dir: Path, wait: float = 1.0) -> list[dict]:
@@ -873,13 +968,14 @@ def get_all_traces(rl_dir: Path, wait: float = 1.0) -> list[dict]:
     Get all traces from the RL data directory.
 
     Each request/response pair is written to its own JSON file.
+    Traces are normalized to a common format for test compatibility.
 
     Args:
         rl_dir: Path to the RL data directory
         wait: Seconds to wait for background writer before checking (default: 1.0)
 
     Returns:
-        List of all parsed JSON traces
+        List of all parsed and normalized JSON traces
     """
     # Wait for background writer to flush traces to disk
     if wait > 0:
@@ -888,7 +984,7 @@ def get_all_traces(rl_dir: Path, wait: float = 1.0) -> list[dict]:
     traces = []
     for file in sorted(rl_dir.glob("*.json")):
         with open(file) as f:
-            traces.append(json.load(f))
+            traces.append(normalize_trace(json.load(f)))
     return traces
 
 

@@ -58,6 +58,31 @@ def main() -> None:
         default=0,
         help="Max characters to show in debug output before truncating (0 = no truncation, default: 0)"
     )
+    parser.add_argument(
+        "--processor-type",
+        type=str,
+        default="pair",
+        choices=["message_history", "pair"],
+        help="Log processor type: pair (default, OpenCode trace format) or message_history",
+    )
+    parser.add_argument(
+        "--session-id",
+        type=str,
+        default=None,
+        help="Session ID for pair processor (generates UUID if not provided)",
+    )
+    parser.add_argument(
+        "--provider-id",
+        type=str,
+        default="openai",
+        help="Provider ID for pair processor (default: openai)",
+    )
+    parser.add_argument(
+        "--agent",
+        type=str,
+        default="assistant",
+        help="Agent name for pair processor (default: assistant)",
+    )
     args = parser.parse_args()
 
     # Set log level based on debug flag
@@ -82,6 +107,10 @@ def main() -> None:
     # Each request/response pair is written to its own JSON file immediately
     streaming_config = NemoSwitchyardStreamingDataLoggingStrategyConfig(
         log_dir=args.rl_log_dir,
+        processor_type=args.processor_type,
+        session_id=args.session_id,
+        provider_id=args.provider_id,
+        agent=args.agent,
     )
 
     # Configure debug strategy

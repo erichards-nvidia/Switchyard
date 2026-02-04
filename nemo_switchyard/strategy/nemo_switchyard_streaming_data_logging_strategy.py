@@ -14,6 +14,13 @@ from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Optional
 from nemo_switchyard.strategy.nemo_switchyard_strategy import NemoSwitchyardStrategy
 from nemo_switchyard.nemo_switchyard_streaming_data_logging_strategy_config import (
     NemoSwitchyardStreamingDataLoggingStrategyConfig,
+    LogEntryProcessorType,
+)
+from nemo_switchyard.processor import (
+    LogEntryProcessor,
+    ProcessorInput,
+    MessageHistoryProcessor,
+    PairProcessor,
 )
 
 if TYPE_CHECKING:
@@ -328,12 +335,27 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
     For non-streaming responses, it passes through unchanged (use
     NemoSwitchyardRLDataLoggingStrategy for non-streaming logging).
 
+    Supports two processor types:
+    - MESSAGE_HISTORY: Logs full conversation history in current format (default)
+    - PAIR: Logs request-response pairs in OpenCode trace format
+
     Example:
 
     ```python
+    # Default (message history format)
     config = NemoSwitchyardStreamingDataLoggingStrategyConfig(
         log_dir="./streaming_logs",
     )
+
+    # Pair format (OpenCode trace format)
+    config = NemoSwitchyardStreamingDataLoggingStrategyConfig(
+        log_dir="./streaming_logs",
+        processor_type="pair",
+        session_id="my-session-123",
+        provider_id="openai",
+        agent="code-assistant",
+    )
+
     strategies = [
         NemoSwitchyardOpenAIClientStrategy(openai_config),
         NemoSwitchyardStreamingDataLoggingStrategy(config),
@@ -363,73 +385,37 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
         # Initialize background writer for non-blocking file I/O
         self._writer = BackgroundFileWriter(self.log_dir)
 
+        # Create the processor based on config
+        self._processor = self._create_processor()
+
         logger.info(
-            f"Streaming Data Logging initialized. Output: {self.log_dir}"
+            f"Streaming Data Logging initialized. Output: {self.log_dir}, "
+            f"Processor: {config.processor_type}"
         )
 
-    def _truncate_content(self, content: str) -> str:
-        """Truncate content if it exceeds the configured limit."""
-        if self.config.max_content_length and len(content) > self.config.max_content_length:
-            return content[: self.config.max_content_length] + "...[truncated]"
-        return content
+    def _create_processor(self) -> LogEntryProcessor:
+        """
+        Create the appropriate processor based on config.
 
-    def _extract_messages_from_request(self, request: dict[str, Any]) -> list[dict[str, Any]]:
-        """Extract messages from the original request."""
-        messages = []
-        raw_messages = request.get("messages", [])
+        Returns:
+            A LogEntryProcessor instance.
+        """
+        processor_type = self.config.get_processor_type_enum()
 
-        for msg in raw_messages:
-            role = msg.get("role", "")
-
-            if role == "system" and not self.config.include_system_prompt:
-                continue
-
-            msg_dict: dict[str, Any] = {"role": role}
-
-            content = msg.get("content", "")
-            if isinstance(content, str):
-                msg_dict["content"] = self._truncate_content(content)
-            else:
-                msg_dict["content"] = content
-
-            # Preserve tool-related fields
-            if "tool_calls" in msg:
-                msg_dict["tool_calls"] = msg["tool_calls"]
-            if "tool_call_id" in msg:
-                msg_dict["tool_call_id"] = msg["tool_call_id"]
-            if "name" in msg:
-                msg_dict["name"] = msg["name"]
-
-            messages.append(msg_dict)
-
-        return messages
-
-    def _extract_tools_from_request(self, request: dict[str, Any]) -> list[dict[str, Any]]:
-        """Extract tool definitions from the original request."""
-        tools = []
-        raw_tools = request.get("tools", [])
-
-        for tool in raw_tools:
-            if isinstance(tool, dict):
-                tool_entry: dict[str, Any] = {}
-
-                if "function" in tool:
-                    func = tool["function"]
-                    tool_entry["id"] = func.get("name", "")
-                    tool_entry["description"] = func.get("description", "")
-                    if "parameters" in func:
-                        tool_entry["inputSchema"] = {"jsonSchema": func["parameters"]}
-                else:
-                    tool_entry["id"] = tool.get("name", tool.get("id", ""))
-                    tool_entry["description"] = tool.get("description", "")
-                    if "input_schema" in tool:
-                        tool_entry["inputSchema"] = {"jsonSchema": tool["input_schema"]}
-                    elif "parameters" in tool:
-                        tool_entry["inputSchema"] = {"jsonSchema": tool["parameters"]}
-
-                tools.append(tool_entry)
-
-        return tools
+        if processor_type == LogEntryProcessorType.PAIR:
+            return PairProcessor(
+                session_id=self.config.session_id,
+                provider_id=self.config.provider_id,
+                agent=self.config.agent,
+                include_system_info=self.config.include_system_info,
+                max_content_length=self.config.max_content_length,
+            )
+        else:
+            return MessageHistoryProcessor(
+                include_system_prompt=self.config.include_system_prompt,
+                include_tool_calls=self.config.include_tool_calls,
+                max_content_length=self.config.max_content_length,
+            )
 
     def _log_streaming_response(
         self,
@@ -452,39 +438,17 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
         # Get original request from context
         request = ctx.metadata.get("original_request") or {}
 
-        # Build messages list
-        messages = self._extract_messages_from_request(request)
+        # Create processor input
+        input_data = ProcessorInput(
+            ctx=ctx,
+            accumulated_content=accumulated_content,
+            tool_calls=tool_calls,
+            usage=usage,
+            original_request=request,
+        )
 
-        # Add assistant response
-        assistant_msg: dict[str, Any] = {"role": "assistant"}
-        if accumulated_content:
-            assistant_msg["content"] = self._truncate_content(accumulated_content)
-        if tool_calls and self.config.include_tool_calls:
-            assistant_msg["tool_calls"] = tool_calls
-        messages.append(assistant_msg)
-
-        # Extract tools
-        tools = self._extract_tools_from_request(request)
-
-        # Get tool choice
-        tool_choice = request.get("tool_choice", "auto")
-        if isinstance(tool_choice, dict):
-            tool_choice = tool_choice.get("type", "auto")
-
-        # Build entry with token usage from streaming response
-        entry = {
-            "uuid": str(uuid_lib.uuid4()),
-            "messages": messages,
-            "tools": tools,
-            "tool_choice": tool_choice if isinstance(tool_choice, str) else "auto",
-            "token_count": {
-                "prompt_tokens": usage.get("prompt_tokens", 0),
-                "completion_tokens": usage.get("completion_tokens", 0),
-                "total_tokens": usage.get("total_tokens", 0),
-            },
-            "is_valid": True,
-        }
-
+        # Process and write entry
+        entry = self._processor.process(input_data)
         self._write_entry(entry)
 
     def _write_entry(self, entry: dict[str, Any]) -> None:
@@ -575,4 +539,5 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
             "queue_size": self._writer.get_queue_size(),
             "max_queue_size": BackgroundFileWriter.MAX_QUEUE_SIZE,
             "log_dir": str(self.log_dir),
+            "processor_type": self.config.processor_type,
         }
