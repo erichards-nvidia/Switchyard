@@ -440,7 +440,6 @@ def claude_proxy_server(request, module_test_root: Path) -> Generator[dict, None
     env = os.environ.copy()
     env["OPENAI_API_KEY"] = api_key
     env["OPENAI_BASE_URL"] = base_url
-    env["TARGET_MODEL"] = model
 
     # Use full path to the command in the venv
     anthropic_cmd = REPO_ROOT / ".venv" / "bin" / "nemo-switchyard-anthropic"
@@ -450,6 +449,7 @@ def claude_proxy_server(request, module_test_root: Path) -> Generator[dict, None
             str(anthropic_cmd),
             "--host", "127.0.0.1",
             "--port", str(port),
+            "--model", model,  # Override model from Claude to target backend
             "--enable-rl-logging",
             "--rl-log-dir", str(rl_dir),
         ],
