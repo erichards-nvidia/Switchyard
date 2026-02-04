@@ -61,6 +61,31 @@ def main() -> None:
         default="./rl_data",
         help="Directory for RL data logs (default: ./rl_data)",
     )
+    parser.add_argument(
+        "--processor-type",
+        type=str,
+        default="pair",
+        choices=["message_history", "pair"],
+        help="Log processor type: pair (default, OpenCode trace format) or message_history",
+    )
+    parser.add_argument(
+        "--session-id",
+        type=str,
+        default=None,
+        help="Session ID for pair processor (generates UUID if not provided)",
+    )
+    parser.add_argument(
+        "--provider-id",
+        type=str,
+        default="openai",
+        help="Provider ID for pair processor (default: openai)",
+    )
+    parser.add_argument(
+        "--agent",
+        type=str,
+        default="assistant",
+        help="Agent name for pair processor (default: assistant)",
+    )
     parser.add_argument("--reload", action="store_true", help="Enable auto-reload")
     args = parser.parse_args()
 
@@ -105,6 +130,10 @@ def main() -> None:
     if args.enable_rl_logging:
         streaming_config = NemoSwitchyardStreamingDataLoggingStrategyConfig(
             log_dir=args.rl_log_dir,
+            processor_type=args.processor_type,
+            session_id=args.session_id,
+            provider_id=args.provider_id,
+            agent=args.agent,
         )
         strategies.append(NemoSwitchyardStreamingDataLoggingStrategy(streaming_config))
 
