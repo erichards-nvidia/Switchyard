@@ -2,13 +2,11 @@
 
 import json
 import logging
-import time
-import uuid
 from typing import Any, AsyncGenerator, Optional
 
 from fastapi import APIRouter, Request, HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 
@@ -48,140 +46,32 @@ class ChatCompletionRequest(BaseModel):
         extra = "allow"  # Allow additional fields for forward compatibility
 
 
-def _create_chat_completion_response(
-    content: str,
-    model: str,
-    finish_reason: str = "stop",
-) -> dict[str, Any]:
-    """Create a standard OpenAI ChatCompletion response."""
-    return {
-        "id": f"chatcmpl-{uuid.uuid4().hex[:24]}",
-        "object": "chat.completion",
-        "created": int(time.time()),
-        "model": model,
-        "choices": [
-            {
-                "index": 0,
-                "message": {
-                    "role": "assistant",
-                    "content": content,
-                },
-                "finish_reason": finish_reason,
-            }
-        ],
-        "usage": {
-            "prompt_tokens": 0,  # Would need to count actual tokens
-            "completion_tokens": 0,
-            "total_tokens": 0,
-        },
-    }
-
-
-def _create_stream_chunk(
-    content: str,
-    model: str,
-    chunk_id: str,
-    finish_reason: Optional[str] = None,
-    is_first: bool = False,
-    tool_calls: Optional[list[Any]] = None,
-) -> dict[str, Any]:
-    """Create a streaming chunk in OpenAI format."""
-    delta: dict[str, Any] = {}
-    
-    if is_first:
-        delta["role"] = "assistant"
-    if content:
-        delta["content"] = content
-    if tool_calls:
-        delta["tool_calls"] = tool_calls
-    
-    return {
-        "id": chunk_id,
-        "object": "chat.completion.chunk",
-        "created": int(time.time()),
-        "model": model,
-        "choices": [
-            {
-                "index": 0,
-                "delta": delta,
-                "finish_reason": finish_reason,
-            }
-        ],
-    }
-
-
-def _serialize_tool_calls(tool_calls: Any) -> list[dict[str, Any]] | None:
-    """Serialize tool_calls from a streaming delta to JSON-serializable format."""
-    if not tool_calls:
-        return None
-    
-    result = []
-    for tc in tool_calls:
-        tc_dict: dict[str, Any] = {
-            "index": getattr(tc, "index", 0),
-        }
-        # Include id if present (usually only in first chunk for each tool call)
-        tc_id = getattr(tc, "id", None)
-        if tc_id:
-            tc_dict["id"] = tc_id
-        # Include type if present
-        tc_type = getattr(tc, "type", None)
-        if tc_type:
-            tc_dict["type"] = tc_type
-        # Include function details
-        func = getattr(tc, "function", None)
-        if func:
-            func_dict: dict[str, Any] = {}
-            func_name = getattr(func, "name", None)
-            if func_name:
-                func_dict["name"] = func_name
-            func_args = getattr(func, "arguments", None)
-            if func_args:
-                func_dict["arguments"] = func_args
-            if func_dict:
-                tc_dict["function"] = func_dict
-        result.append(tc_dict)
-    
-    return result if result else None
-
-
 async def _stream_response(
     proxy: Any,
     request_dict: dict[str, Any],
     model: str,
 ) -> AsyncGenerator[str, None]:
-    """Stream the response using SSE format."""
-    chunk_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
+    """Stream the response using SSE format.
     
+    Simply forwards chunks from the backend LLM, serializing them directly.
+    This ensures all fields (content, tool_calls, etc.) are preserved.
+    """
     try:
         # Call the proxy with streaming enabled
         request_dict["stream"] = True
         response = await proxy.acompletion(**request_dict)
         
-        is_first = True
         async for chunk in response:
-            # Extract content from the chunk
-            if hasattr(chunk, "choices") and chunk.choices:
-                choice = chunk.choices[0]
-                delta = getattr(choice, "delta", None)
-                
-                if delta:
-                    content = getattr(delta, "content", None) or ""
-                    finish_reason = getattr(choice, "finish_reason", None)
-                    # Extract tool_calls from delta (important for MCP tool support)
-                    tool_calls = _serialize_tool_calls(getattr(delta, "tool_calls", None))
-                    
-                    stream_chunk = _create_stream_chunk(
-                        content=content,
-                        model=model,
-                        chunk_id=chunk_id,
-                        finish_reason=finish_reason,
-                        is_first=is_first,
-                        tool_calls=tool_calls,
-                    )
-                    is_first = False
-                    
-                    yield f"data: {json.dumps(stream_chunk)}\n\n"
+            # Serialize the chunk directly - preserves all fields including tool_calls
+            if hasattr(chunk, "model_dump"):
+                chunk_dict = chunk.model_dump(exclude_none=True)
+            elif hasattr(chunk, "to_dict"):
+                chunk_dict = chunk.to_dict()
+            else:
+                # Fallback for dict-like objects
+                chunk_dict = dict(chunk) if hasattr(chunk, "__iter__") else {"data": str(chunk)}
+            
+            yield f"data: {json.dumps(chunk_dict)}\n\n"
         
         # Send the final [DONE] message
         yield "data: [DONE]\n\n"
