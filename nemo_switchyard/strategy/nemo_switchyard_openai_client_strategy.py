@@ -94,6 +94,12 @@ class NemoSwitchyardOpenAIClientStrategy(NemoSwitchyardStrategy):
         # Make a copy to avoid mutating the original
         request_data = data.copy()
 
+        # Remove internal proxy fields that shouldn't be sent to the backend
+        # These are prefixed with "_proxy_" to indicate they are proxy-internal
+        keys_to_remove = [k for k in request_data.keys() if k.startswith("_proxy_")]
+        for key in keys_to_remove:
+            del request_data[key]
+
         # Override model if configured
         if self.config.model:
             original_model = request_data.get("model", "<unknown>")
