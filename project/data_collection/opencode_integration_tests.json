@@ -17,6 +17,23 @@
       }
     }
   },
+  "permission": {
+    "*": "allow",
+    "external_directory": {
+      "**": "allow",
+      "/tmp/**": "allow",
+      "/private/**": "allow",
+      "/var/**": "allow"
+    },
+    "bash": "allow",
+    "read": "allow",
+    "edit": "allow",
+    "glob": "allow",
+    "grep": "allow",
+    "list": "allow",
+    "task": "allow",
+    "doom_loop": "allow"
+  },
   "mcp": {
     "mocktools": {
       "type": "local",
