@@ -64,6 +64,27 @@ class PairProcessor(LogEntryProcessor):
         random_part = uuid.uuid4().hex[:8]
         return f"trace_{timestamp}_{random_part}"
 
+    def _parse_model_string(self, model: str) -> tuple[str | None, str]:
+        """
+        Parse a model string in format {provider/model_name} into provider and model.
+
+        Splits on the last '/' to extract provider and model name.
+        Example: "nvidia/openai/gpt-oss-20b" -> ("nvidia/openai", "gpt-oss-20b")
+
+        Args:
+            model: The model string to parse.
+
+        Returns:
+            Tuple of (provider, model_name). Provider is None if no '/' in string.
+        """
+        if not model or "/" not in model:
+            return None, model
+
+        last_slash_idx = model.rfind("/")
+        provider = model[:last_slash_idx]
+        model_name = model[last_slash_idx + 1:]
+        return provider, model_name
+
     def _format_tools(self, tools: list | dict | None) -> list | None:
         """
         Convert tools dict to array if needed.
@@ -261,6 +282,18 @@ class PairProcessor(LogEntryProcessor):
             Complete trace entry dict in OpenCode format.
         """
         entry = self.create_trace_entry(input_data.original_request)
+
+        # Use the actual model from context metadata if available (set by OpenAI client strategy)
+        # This captures the model after any proxy override, not the original request model
+        actual_model = input_data.ctx.metadata.get("_proxy_actual_model")
+        if actual_model:
+            # Parse model string format: {provider/model_name} -> providerID, modelID
+            # Example: "nvidia/openai/gpt-oss-20b" -> providerID="nvidia/openai", modelID="gpt-oss-20b"
+            parsed_provider, parsed_model = self._parse_model_string(actual_model)
+            entry["modelID"] = parsed_model
+            if parsed_provider:
+                entry["providerID"] = parsed_provider
+
         self.update_trace_with_response(
             entry,
             input_data.accumulated_content,
