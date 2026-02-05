@@ -403,8 +403,9 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
         processor_type = self.config.get_processor_type_enum()
 
         if processor_type == LogEntryProcessorType.PAIR:
+            # PairProcessor gets session_id dynamically from each request
+            # via the _proxy_session_id field (set from proxy_x_session_id header)
             return PairProcessor(
-                session_id=self.config.session_id,
                 provider_id=self.config.provider_id,
                 agent=self.config.agent,
                 include_system_info=self.config.include_system_info,
@@ -439,6 +440,8 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
         request = ctx.metadata.get("original_request") or {}
 
         # Create processor input
+        # Note: session_id is extracted by PairProcessor from request["_proxy_session_id"]
+        # which is set by the endpoint from the proxy_x_session_id header
         input_data = ProcessorInput(
             ctx=ctx,
             accumulated_content=accumulated_content,

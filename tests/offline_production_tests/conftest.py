@@ -194,8 +194,8 @@ def module_proxy_server(request, module_test_root: Path) -> Generator[dict, None
     opencode_cmd = REPO_ROOT / ".venv" / "bin" / "nemo-switchyard-opencode"
 
     # Get processor type from environment (default to pair for OpenCode trace format)
+    # Note: session_id is now passed per-request via the proxy_x_session_id header
     processor_type = os.environ.get("PROCESSOR_TYPE", "pair")
-    session_id = os.environ.get("SESSION_ID")
     provider_id = os.environ.get("PROVIDER_ID", "openai")
     agent = os.environ.get("AGENT", "assistant")
 
@@ -211,8 +211,6 @@ def module_proxy_server(request, module_test_root: Path) -> Generator[dict, None
         "--provider-id", provider_id,
         "--agent", agent,
     ]
-    if session_id:
-        cmd.extend(["--session-id", session_id])
 
     proc = subprocess.Popen(
         cmd,
@@ -458,8 +456,8 @@ def claude_proxy_server(request, module_test_root: Path) -> Generator[dict, None
     anthropic_cmd = REPO_ROOT / ".venv" / "bin" / "nemo-switchyard-anthropic"
 
     # Get processor type from environment (default to pair for OpenCode trace format)
+    # Note: session_id is now passed per-request via the proxy_x_session_id header
     processor_type = os.environ.get("PROCESSOR_TYPE", "pair")
-    session_id = os.environ.get("SESSION_ID")
     provider_id = os.environ.get("PROVIDER_ID", "openai")
     agent = os.environ.get("AGENT", "assistant")
 
@@ -474,8 +472,6 @@ def claude_proxy_server(request, module_test_root: Path) -> Generator[dict, None
         "--provider-id", provider_id,
         "--agent", agent,
     ]
-    if session_id:
-        cmd.extend(["--session-id", session_id])
 
     proc = subprocess.Popen(
         cmd,
@@ -667,7 +663,7 @@ def normalize_trace(trace: dict) -> dict:
             "total_tokens": usage.get("total_tokens", 0),
         }
 
-        return {
+        normalized = {
             "uuid": trace.get("requestID", ""),
             "messages": messages,
             "tools": tools if tools else [],
@@ -678,6 +674,12 @@ def normalize_trace(trace: dict) -> dict:
             "_original": trace,
             "_format": "pair",
         }
+
+        # Include sessionID at top level if present in the trace
+        if "sessionID" in trace:
+            normalized["sessionID"] = trace["sessionID"]
+
+        return normalized
     else:
         # Already in message_history format
         trace["_format"] = "message_history"
@@ -1127,7 +1129,11 @@ def test_workspace(tmp_path) -> Path:
 OPENCODE_CONFIG_TEMPLATE = REPO_ROOT / "project" / "data_collection" / "opencode_integration_tests.json"
 
 
-def _create_opencode_config(tmp_path: Path, include_mcp: bool = False) -> Path:
+def _create_opencode_config(
+    tmp_path: Path,
+    include_mcp: bool = False,
+    proxy_session_id: str | None = None,
+) -> Path:
     """
     Create an OpenCode configuration file from the template.
     
@@ -1137,6 +1143,8 @@ def _create_opencode_config(tmp_path: Path, include_mcp: bool = False) -> Path:
     Args:
         tmp_path: Temp directory to write the config file to
         include_mcp: If True, include MCP tools config; if False, remove it
+        proxy_session_id: If provided, set the proxy_x_session_id header in config.
+            If None, removes the header from config.
         
     Returns:
         Path to the configuration file
@@ -1163,13 +1171,47 @@ def _create_opencode_config(tmp_path: Path, include_mcp: bool = False) -> Path:
             if isinstance(provider_config, dict) and "options" in provider_config:
                 provider_config["options"]["apiKey"] = nvidia_config["api_key"]
 
+    # Handle proxy_x_session_id header
+    # Headers are specified in options.headers for @ai-sdk/openai-compatible
+    for provider_name, provider_config in config.get("provider", {}).items():
+        if isinstance(provider_config, dict) and "options" in provider_config:
+            options = provider_config["options"]
+            if proxy_session_id is not None:
+                # Set the session ID header
+                if "headers" not in options:
+                    options["headers"] = {}
+                options["headers"]["proxy_x_session_id"] = proxy_session_id
+            else:
+                # Remove the header if it exists
+                if "headers" in options:
+                    options["headers"].pop("proxy_x_session_id", None)
+                    # Clean up empty dict
+                    if not options["headers"]:
+                        del options["headers"]
+
     # Write to a temp file
     config_dir = tmp_path / "opencode_config"
-    config_dir.mkdir(exist_ok=True)
+    config_dir.mkdir(parents=True, exist_ok=True)
     config_file = config_dir / "opencode.json"
     config_file.write_text(json.dumps(config, indent=2))
 
     return config_file
+
+
+def create_opencode_config_with_session_id(tmp_path: Path, session_id: str) -> Path:
+    """
+    Create an OpenCode configuration file with a specific proxy_x_session_id.
+    
+    This is a convenience function for tests that need to verify session ID behavior.
+    
+    Args:
+        tmp_path: Temp directory to write the config file to
+        session_id: The session ID to set in the proxy_x_session_id header
+        
+    Returns:
+        Path to the configuration file
+    """
+    return _create_opencode_config(tmp_path, include_mcp=False, proxy_session_id=session_id)
 
 
 @pytest.fixture(scope="function")

@@ -69,12 +69,6 @@ def main() -> None:
         help="Log processor type: pair (default, OpenCode trace format) or message_history",
     )
     parser.add_argument(
-        "--session-id",
-        type=str,
-        default=None,
-        help="Session ID for pair processor (generates UUID if not provided)",
-    )
-    parser.add_argument(
         "--provider-id",
         type=str,
         default="openai",
@@ -127,11 +121,11 @@ def main() -> None:
     strategies.append(NemoSwitchyardOpenAIClientStrategy(openai_config))
 
     # Add RL logging if enabled
+    # Note: session_id is now extracted per-request from the proxy_x_session_id header
     if args.enable_rl_logging:
         streaming_config = NemoSwitchyardStreamingDataLoggingStrategyConfig(
             log_dir=args.rl_log_dir,
             processor_type=args.processor_type,
-            session_id=args.session_id,
             provider_id=args.provider_id,
             agent=args.agent,
         )
