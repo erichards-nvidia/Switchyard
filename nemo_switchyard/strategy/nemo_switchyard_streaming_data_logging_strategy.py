@@ -195,7 +195,7 @@ class StreamingResponseWrapper:
         self,
         stream: AsyncIterator[Any],
         ctx: "ProxyContext",
-        log_callback: Callable[["ProxyContext", str, list[dict[str, Any]], dict[str, int]], None],
+        log_callback: Callable[["ProxyContext", str, list[dict[str, Any]], dict[str, int], str | None], None],
         max_content_length: int | None = None,
     ) -> None:
         """
@@ -205,6 +205,7 @@ class StreamingResponseWrapper:
             stream: The original AsyncStream from the LLM client.
             ctx: The proxy context with request metadata.
             log_callback: Function to call with accumulated content when stream ends.
+                          Signature: (ctx, content, tool_calls, usage, reasoning_content)
             max_content_length: Max content length before truncation.
         """
         self._stream = stream
@@ -214,6 +215,7 @@ class StreamingResponseWrapper:
 
         # Accumulated data
         self._accumulated_content = ""
+        self._accumulated_reasoning_content = ""
         self._tool_calls: list[dict[str, Any]] = []
         self._finish_reason: str | None = None
         self._usage: dict[str, int] = {
@@ -247,6 +249,11 @@ class StreamingResponseWrapper:
                 content = getattr(delta, "content", None)
                 if content:
                     self._accumulated_content += content
+
+                # Accumulate reasoning content (for models that support it, e.g., o1)
+                reasoning_content = getattr(delta, "reasoning_content", None)
+                if reasoning_content:
+                    self._accumulated_reasoning_content += reasoning_content
 
                 # Accumulate tool calls
                 tool_calls = getattr(delta, "tool_calls", None)
@@ -299,8 +306,11 @@ class StreamingResponseWrapper:
         if self._max_content_length and len(content) > self._max_content_length:
             content = content[: self._max_content_length] + "...[truncated]"
 
+        # Get reasoning content (None if empty)
+        reasoning_content = self._accumulated_reasoning_content or None
+
         try:
-            self._log_callback(self._ctx, content, self._tool_calls, self._usage)
+            self._log_callback(self._ctx, content, self._tool_calls, self._usage, reasoning_content)
         except Exception as e:
             logger.error(f"Error in streaming log callback: {e}")
 
@@ -424,6 +434,7 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
         accumulated_content: str,
         tool_calls: list[dict[str, Any]],
         usage: dict[str, int],
+        reasoning_content: str | None = None,
     ) -> None:
         """
         Log the streaming response after accumulation.
@@ -435,6 +446,7 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
             accumulated_content: The accumulated assistant response content.
             tool_calls: List of tool calls made by the assistant.
             usage: Token usage dict with prompt_tokens, completion_tokens, total_tokens.
+            reasoning_content: The accumulated reasoning content (for models like o1).
         """
         # Get original request from context
         request = ctx.metadata.get("original_request") or {}
@@ -448,6 +460,7 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
             tool_calls=tool_calls,
             usage=usage,
             original_request=request,
+            reasoning_content=reasoning_content,
         )
 
         # Process and write entry

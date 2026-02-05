@@ -17,6 +17,7 @@ class ProcessorInput:
     tool_calls: list[dict[str, Any]]
     usage: dict[str, int]
     original_request: dict[str, Any]
+    reasoning_content: str | None = None
 
 
 class LogEntryProcessor(ABC):

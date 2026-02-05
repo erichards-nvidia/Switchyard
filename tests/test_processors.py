@@ -563,6 +563,59 @@ class TestPairProcessor:
         assert entry["providerID"] == "configured-provider"
         assert entry["modelID"] == "gpt-4"
 
+    def test_reasoning_content_in_response(self):
+        """Should include reasoning_content in response when provided."""
+        processor = PairProcessor()
+        entry = processor.create_trace_entry({"model": "o1", "messages": []})
+
+        processor.update_trace_with_response(
+            entry,
+            accumulated_content="The answer is 42.",
+            tool_calls=[],
+            usage={"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30},
+            reasoning_content="Let me think step by step...",
+        )
+
+        message = entry["response"]["choices"][0]["message"]
+        assert message["content"] == "The answer is 42."
+        assert message["reasoning_content"] == "Let me think step by step..."
+
+    def test_reasoning_content_via_process(self):
+        """Should pass reasoning_content through process() method."""
+        processor = PairProcessor()
+        ctx = MagicMock()
+        ctx.metadata = {}
+
+        input_data = ProcessorInput(
+            ctx=ctx,
+            accumulated_content="Final answer: 42",
+            tool_calls=[],
+            usage={"prompt_tokens": 50, "completion_tokens": 100, "total_tokens": 150},
+            original_request={"model": "o1", "messages": []},
+            reasoning_content="Step 1: Consider the question...",
+        )
+
+        entry = processor.process(input_data)
+
+        message = entry["response"]["choices"][0]["message"]
+        assert message["content"] == "Final answer: 42"
+        assert message["reasoning_content"] == "Step 1: Consider the question..."
+
+    def test_reasoning_content_none_when_not_provided(self):
+        """Should have reasoning_content as None when not provided."""
+        processor = PairProcessor()
+        entry = processor.create_trace_entry({"model": "gpt-4", "messages": []})
+
+        processor.update_trace_with_response(
+            entry,
+            accumulated_content="Hello!",
+            tool_calls=[],
+            usage={},
+        )
+
+        message = entry["response"]["choices"][0]["message"]
+        assert message["reasoning_content"] is None
+
 
 class TestLogEntryProcessorAbstract:
     """Tests for LogEntryProcessor abstract base class."""

@@ -205,6 +205,7 @@ class PairProcessor(LogEntryProcessor):
         usage: dict[str, int],
         duration: int | None = None,
         error: Exception | None = None,
+        reasoning_content: str | None = None,
     ) -> None:
         """
         Update trace entry with response data.
@@ -219,6 +220,7 @@ class PairProcessor(LogEntryProcessor):
             usage: Token usage statistics.
             duration: Request duration in milliseconds.
             error: Exception if the request failed.
+            reasoning_content: The reasoning content from models that support it (e.g., o1).
         """
         if duration is not None:
             entry["duration"] = duration
@@ -250,7 +252,7 @@ class PairProcessor(LogEntryProcessor):
                     "role": "assistant",
                     "content": message_content,
                     "tool_calls": formatted_tool_calls,
-                    "reasoning_content": None,
+                    "reasoning_content": reasoning_content,
                     "refusal": None,
                 },
                 "finish_reason": "tool_calls" if tool_calls else "stop",
@@ -299,5 +301,6 @@ class PairProcessor(LogEntryProcessor):
             input_data.accumulated_content,
             input_data.tool_calls,
             input_data.usage,
+            reasoning_content=input_data.reasoning_content,
         )
         return entry
