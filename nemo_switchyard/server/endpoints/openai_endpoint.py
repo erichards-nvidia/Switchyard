@@ -2,6 +2,9 @@
 
 import json
 import logging
+import os
+import time
+import uuid
 from typing import Any, AsyncGenerator, Optional
 
 from fastapi import APIRouter, Request, HTTPException
@@ -86,6 +89,158 @@ async def _stream_response(
             }
         }
         yield f"data: {json.dumps(error_data)}\n\n"
+
+
+@router.get("/v1/models")
+async def list_models():
+    """
+    OpenAI-compatible models list endpoint.
+    
+    Returns available models. The proxy routes all requests to TARGET_MODEL,
+    but we return a generic model list to satisfy client SDK checks.
+    """
+    target_model = os.environ.get("TARGET_MODEL", "proxy-model")
+    
+    return JSONResponse(content={
+        "object": "list",
+        "data": [
+            {
+                "id": target_model,
+                "object": "model",
+                "created": 1700000000,
+                "owned_by": "proxy",
+            },
+            {
+                # Also include a generic entry that matches common OSS model patterns
+                "id": "meta-llama/Llama-3.1-8B-Instruct",
+                "object": "model", 
+                "created": 1700000000,
+                "owned_by": "proxy",
+            },
+        ],
+    })
+
+
+class CompletionRequest(BaseModel):
+    """OpenAI legacy Completion request format."""
+    model: str
+    prompt: str | list[str]
+    max_tokens: Optional[int] = None
+    temperature: Optional[float] = None
+    top_p: Optional[float] = None
+    n: Optional[int] = None
+    stream: Optional[bool] = False
+    stop: Optional[str | list[str]] = None
+    presence_penalty: Optional[float] = None
+    frequency_penalty: Optional[float] = None
+    logit_bias: Optional[dict[str, float]] = None
+    user: Optional[str] = None
+    suffix: Optional[str] = None
+    echo: Optional[bool] = None
+    
+    class Config:
+        extra = "allow"
+
+
+def _create_completion_response(
+    text: str,
+    model: str,
+    finish_reason: str = "stop",
+) -> dict[str, Any]:
+    """Create a standard OpenAI Completion response."""
+    return {
+        "id": f"cmpl-{uuid.uuid4().hex[:24]}",
+        "object": "text_completion",
+        "created": int(time.time()),
+        "model": model,
+        "choices": [
+            {
+                "index": 0,
+                "text": text,
+                "logprobs": None,
+                "finish_reason": finish_reason,
+            }
+        ],
+        "usage": {
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+        },
+    }
+
+
+@router.post("/v1/completions", response_model=None)
+async def completions(
+    request: Request,
+    body: CompletionRequest,
+):
+    """
+    OpenAI-compatible legacy completions endpoint.
+    
+    Converts completion requests to chat format internally, then routes
+    through the NemoSwitchyard strategy chain.
+    """
+    proxy = request.app.state.proxy
+    
+    # Convert prompt to chat messages format
+    # Handle both string and list prompts
+    prompt = body.prompt
+    if isinstance(prompt, list):
+        prompt = prompt[0] if prompt else ""
+    
+    # Build chat completion request from completion request
+    request_dict = {
+        "model": body.model,
+        "messages": [{"role": "user", "content": prompt}],
+    }
+    
+    # Copy over compatible parameters
+    if body.max_tokens is not None:
+        request_dict["max_tokens"] = body.max_tokens
+    if body.temperature is not None:
+        request_dict["temperature"] = body.temperature
+    if body.top_p is not None:
+        request_dict["top_p"] = body.top_p
+    if body.stop is not None:
+        request_dict["stop"] = body.stop
+    if body.presence_penalty is not None:
+        request_dict["presence_penalty"] = body.presence_penalty
+    if body.frequency_penalty is not None:
+        request_dict["frequency_penalty"] = body.frequency_penalty
+    
+    try:
+        # Call proxy (which uses chat completions internally)
+        response = await proxy.acompletion(**request_dict)
+        
+        # Extract the generated text from chat response
+        if hasattr(response, "choices") and response.choices:
+            choice = response.choices[0]
+            if hasattr(choice, "message") and choice.message:
+                text = choice.message.content or ""
+            else:
+                text = ""
+            finish_reason = getattr(choice, "finish_reason", "stop") or "stop"
+        else:
+            text = ""
+            finish_reason = "stop"
+        
+        # Return in completion format
+        return JSONResponse(content=_create_completion_response(
+            text=text,
+            model=body.model,
+            finish_reason=finish_reason,
+        ))
+        
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail={
+                "error": {
+                    "message": str(e),
+                    "type": "server_error",
+                }
+            }
+        )
 
 
 @router.post("/v1/chat/completions", response_model=None)
