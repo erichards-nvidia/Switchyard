@@ -467,6 +467,102 @@ class TestPairProcessor:
         assert entry["sessionID"] is not None
         assert len(entry["sessionID"]) > 0
 
+    def test_actual_model_override_from_context(self):
+        """Should parse actual model from context and extract provider/model."""
+        processor = PairProcessor()
+        ctx = MagicMock()
+        # Simulate the OpenAI client strategy setting the actual model
+        ctx.metadata = {"_proxy_actual_model": "nvidia/openai/gpt-oss-20b"}
+
+        input_data = ProcessorInput(
+            ctx=ctx,
+            accumulated_content="Hello!",
+            tool_calls=[],
+            usage={},
+            original_request={
+                "model": "gpt-4",  # Original request has different model
+                "messages": [{"role": "user", "content": "Hi"}],
+            },
+        )
+
+        entry = processor.process(input_data)
+
+        # modelID should be parsed from actual model (split on last /)
+        assert entry["modelID"] == "gpt-oss-20b"
+        # providerID should be extracted from actual model
+        assert entry["providerID"] == "nvidia/openai"
+        # request.model should preserve the original request model
+        assert entry["request"]["model"] == "gpt-4"
+
+    def test_falls_back_to_request_model_when_no_override(self):
+        """Should use request model when no actual model in context."""
+        processor = PairProcessor(provider_id="default-provider")
+        ctx = MagicMock()
+        ctx.metadata = {}  # No _proxy_actual_model set
+
+        input_data = ProcessorInput(
+            ctx=ctx,
+            accumulated_content="Hello!",
+            tool_calls=[],
+            usage={},
+            original_request={
+                "model": "gpt-4",
+                "messages": [{"role": "user", "content": "Hi"}],
+            },
+        )
+
+        entry = processor.process(input_data)
+
+        # modelID should fall back to request model (not parsed, no override)
+        assert entry["modelID"] == "gpt-4"
+        # providerID should use the configured default
+        assert entry["providerID"] == "default-provider"
+        assert entry["request"]["model"] == "gpt-4"
+
+    def test_parse_model_string(self):
+        """Should parse model string into provider and model name."""
+        processor = PairProcessor()
+
+        # Test with multiple slashes - split on last /
+        provider, model = processor._parse_model_string("nvidia/openai/gpt-oss-20b")
+        assert provider == "nvidia/openai"
+        assert model == "gpt-oss-20b"
+
+        # Test with single slash
+        provider, model = processor._parse_model_string("openai/gpt-4")
+        assert provider == "openai"
+        assert model == "gpt-4"
+
+        # Test without slash - no provider
+        provider, model = processor._parse_model_string("gpt-4")
+        assert provider is None
+        assert model == "gpt-4"
+
+        # Test empty string
+        provider, model = processor._parse_model_string("")
+        assert provider is None
+        assert model == ""
+
+    def test_model_without_slash_keeps_configured_provider(self):
+        """Should keep configured providerID when model has no slash."""
+        processor = PairProcessor(provider_id="configured-provider")
+        ctx = MagicMock()
+        ctx.metadata = {"_proxy_actual_model": "gpt-4"}  # No slash in model
+
+        input_data = ProcessorInput(
+            ctx=ctx,
+            accumulated_content="Hello!",
+            tool_calls=[],
+            usage={},
+            original_request={"model": "gpt-4", "messages": []},
+        )
+
+        entry = processor.process(input_data)
+
+        # No provider parsed, so should keep the configured one
+        assert entry["providerID"] == "configured-provider"
+        assert entry["modelID"] == "gpt-4"
+
 
 class TestLogEntryProcessorAbstract:
     """Tests for LogEntryProcessor abstract base class."""

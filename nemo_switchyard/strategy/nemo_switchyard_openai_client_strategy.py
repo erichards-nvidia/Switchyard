@@ -141,6 +141,10 @@ class NemoSwitchyardOpenAIClientStrategy(NemoSwitchyardStrategy):
         stream = request_data.get("stream", False)
         logger.debug(f"OpenAI request: model={model}, stream={stream}")
 
+        # Store the actual model used (after any override) in context metadata
+        # This allows downstream strategies (e.g., logging) to capture the real model
+        ctx.metadata["_proxy_actual_model"] = model
+
         try:
             response = self._client.chat.completions.create(**request_data)
             logger.debug(f"OpenAI response received for model={model}")
@@ -164,6 +168,10 @@ class NemoSwitchyardOpenAIClientStrategy(NemoSwitchyardStrategy):
         model = request_data.get("model", "<unknown>")
         stream = request_data.get("stream", False)
         logger.debug(f"OpenAI async request: model={model}, stream={stream}")
+
+        # Store the actual model used (after any override) in context metadata
+        # This allows downstream strategies (e.g., logging) to capture the real model
+        ctx.metadata["_proxy_actual_model"] = model
 
         try:
             response = await self._async_client.chat.completions.create(**request_data)
