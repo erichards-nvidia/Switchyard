@@ -121,3 +121,8 @@ secrets/*
 # Temporary test data (keep README)
 tmp/*
 !tmp/README.md
+
+# Performance test results (keep example report and README)
+benchmark/perf/results/*
+!benchmark/perf/results/.gitkeep
+benchmark/perf/example_report.md

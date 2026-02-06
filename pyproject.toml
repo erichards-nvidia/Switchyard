@@ -67,6 +67,7 @@ nemo-switchyard-openai = "nemo_switchyard.server.run_openai_server:main"
 nemo-switchyard-anthropic = "nemo_switchyard.server.run_anthropic_server:main"
 nemo-switchyard-opencode = "nemo_switchyard.server.run_opencode_server:main"
 nemo-switchyard-benchmark = "benchmark.run_benchmarks:main"
+nemo-switchyard-perf = "benchmark.perf.perf_runner:main"
 
 [project.urls]
 Homepage = "https://gitlab-master.nvidia.com/aire/agents/nemo-switchyard"
@@ -85,6 +86,7 @@ asyncio_mode = "auto"
 timeout = 120  # Default timeout for all tests (2 minutes)
 markers = [
     "integration: marks tests as integration tests (deselect with '-m \"not integration\"')",
+    "perf: marks tests as performance benchmarks (deselect with '-m \"not perf\"')",
 ]
 # For integration/production tests, recommend using -x to stop on first failure:
 #   pytest tests/offline_production_tests/ -v -x
