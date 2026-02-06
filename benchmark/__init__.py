@@ -1,7 +1,7 @@
-"""Benchmark suite for adaptive-inference-proxy.
+"""Benchmark suite for OpenAI-compatible endpoints.
 
-This module provides tools to run various LLM benchmarks through the proxy
-and compare results against direct API baselines.
+This module provides tools to run various LLM benchmarks against any
+OpenAI-compatible API endpoint and compare results against a baseline.
 
 Supported benchmarks:
 - BFCL (Berkeley Function Calling Leaderboard): Tests function calling correctness

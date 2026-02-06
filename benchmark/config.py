@@ -29,17 +29,17 @@ class BenchmarkConfig:
     """Configuration for running benchmarks.
     
     Attributes:
-        proxy_url: URL of the proxy server (OpenAI-compatible endpoint)
-        direct_url: URL for direct API calls (baseline comparison)
+        endpoint_url: URL of the primary endpoint to benchmark (OpenAI-compatible)
+        baseline_url: URL for baseline comparison (optional)
         model: Model identifier to use for benchmarks
         results_dir: Directory to store benchmark results
-        run_baseline: Whether to run baseline comparison against direct API
+        run_baseline: Whether to run baseline comparison
         api_key: API key for authentication (uses OPENAI_API_KEY env var if not set)
         timeout: Request timeout in seconds
         max_retries: Maximum number of retries for failed requests
     """
-    proxy_url: str = "http://localhost:4000/v1"
-    direct_url: str = "https://api.openai.com/v1"
+    endpoint_url: str = "http://localhost:4000/v1"
+    baseline_url: str = "https://api.openai.com/v1"
     model: str = "gpt-4o"
     results_dir: str = "./benchmark/results"
     run_baseline: bool = True
@@ -56,36 +56,36 @@ class BenchmarkConfig:
         Path(self.results_dir).mkdir(parents=True, exist_ok=True)
     
     @property
-    def proxy_base_url(self) -> str:
-        """Get the base URL for proxy (without /v1 suffix if present)."""
-        return _normalize_base_url(self.proxy_url)
+    def endpoint_base_url(self) -> str:
+        """Get the base URL for endpoint (without /v1 suffix if present)."""
+        return _normalize_base_url(self.endpoint_url)
     
     @property
-    def direct_base_url(self) -> str:
-        """Get the base URL for direct API (without /v1 suffix if present)."""
-        return _normalize_base_url(self.direct_url)
+    def baseline_base_url(self) -> str:
+        """Get the base URL for baseline (without /v1 suffix if present)."""
+        return _normalize_base_url(self.baseline_url)
 
-    def direct_api_key_error(self) -> Optional[str]:
-        """Return an error message if direct calls are missing an API key."""
+    def baseline_api_key_error(self) -> Optional[str]:
+        """Return an error message if baseline calls are missing an API key."""
         if self.api_key:
             return None
         return (
             "OPENAI_API_KEY is not set. Provide api_key in BenchmarkConfig or "
-            "export OPENAI_API_KEY to run direct API calls."
+            "export OPENAI_API_KEY to run baseline API calls."
         )
     
-    def get_env_for_proxy(self) -> dict[str, str]:
-        """Get environment variables configured to use the proxy."""
+    def get_env_for_endpoint(self) -> dict[str, str]:
+        """Get environment variables configured to use the primary endpoint."""
         env = os.environ.copy()
-        env["OPENAI_BASE_URL"] = self.proxy_url
+        env["OPENAI_BASE_URL"] = self.endpoint_url
         if self.api_key:
             env["OPENAI_API_KEY"] = self.api_key
         return env
     
-    def get_env_for_direct(self) -> dict[str, str]:
-        """Get environment variables configured for direct API access."""
+    def get_env_for_baseline(self) -> dict[str, str]:
+        """Get environment variables configured for baseline API access."""
         env = os.environ.copy()
-        env["OPENAI_BASE_URL"] = self.direct_url
+        env["OPENAI_BASE_URL"] = self.baseline_url
         if self.api_key:
             env["OPENAI_API_KEY"] = self.api_key
         return env
@@ -95,7 +95,7 @@ class BenchmarkConfig:
         
         Args:
             benchmark: The benchmark type
-            suffix: Optional suffix (e.g., 'proxy' or 'baseline')
+            suffix: Optional suffix (e.g., 'primary' or 'baseline')
             
         Returns:
             Path to the results file
@@ -118,7 +118,7 @@ class BenchmarkResult:
         model: Model used for the benchmark
         score: Primary score/accuracy metric
         metrics: Additional benchmark-specific metrics
-        via_proxy: Whether this was run through the proxy
+        is_baseline: Whether this was run against the baseline endpoint
         duration_seconds: Total time taken for the benchmark
         error: Error message if the benchmark failed
     """
@@ -126,7 +126,7 @@ class BenchmarkResult:
     model: str
     score: Optional[float] = None
     metrics: dict = field(default_factory=dict)
-    via_proxy: bool = True
+    is_baseline: bool = False
     duration_seconds: Optional[float] = None
     error: Optional[str] = None
     
@@ -142,7 +142,7 @@ class BenchmarkResult:
             "model": self.model,
             "score": self.score,
             "metrics": self.metrics,
-            "via_proxy": self.via_proxy,
+            "is_baseline": self.is_baseline,
             "duration_seconds": self.duration_seconds,
             "error": self.error,
             "success": self.success,

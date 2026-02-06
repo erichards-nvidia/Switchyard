@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Optional
 
 from benchmark.config import BenchmarkConfig, BenchmarkResult, BenchmarkType
-from benchmark.utils import run_subprocess, timed_execution
+from benchmark.utils import run_subprocess, run_subprocess_with_progress, timed_execution
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +33,35 @@ GAIA_LEVELS = [1, 2, 3]
 GAIA_SMOKE_TEST_LEVELS = [1]
 GAIA_SMOKE_TEST_MAX_SAMPLES = 5
 GAIA_TIMEOUT_MULTIPLIER = 60  # Inspect evals can take a long time.
+
+
+def _parse_inspect_progress(line: str) -> Optional[tuple[Optional[int], Optional[int], str]]:
+    """Parse inspect eval output for progress information.
+    
+    Args:
+        line: A line from inspect eval stdout
+        
+    Returns:
+        Tuple of (current, total, status) or None if no progress info found
+    """
+    # Look for progress lines like "Sample 3/10" or "Evaluating 3 of 10"
+    match = re.search(r"(?:sample|evaluating|task)\s*(\d+)\s*(?:/|of)\s*(\d+)", line, re.IGNORECASE)
+    if match:
+        current = int(match.group(1))
+        total = int(match.group(2))
+        return current, total, line.strip()[:60]
+    
+    # Look for percentage progress like "Progress: 30%"
+    match = re.search(r"progress[:\s]*(\d+)%", line, re.IGNORECASE)
+    if match:
+        pct = int(match.group(1))
+        return pct, 100, f"Progress: {pct}%"
+    
+    # Look for status updates
+    if any(kw in line.lower() for kw in ["starting", "finished", "complete", "error", "running"]):
+        return None, None, line.strip()[:60]
+    
+    return None
 
 
 def check_gaia_dependencies() -> tuple[bool, str]:
@@ -66,7 +95,7 @@ def check_gaia_dependencies() -> tuple[bool, str]:
 def run_gaia(
     config: BenchmarkConfig,
     level: Optional[int] = None,
-    via_proxy: bool = True,
+    is_baseline: bool = False,
     smoke_test: bool = False,
     max_samples: Optional[int] = None,
 ) -> BenchmarkResult:
@@ -75,7 +104,7 @@ def run_gaia(
     Args:
         config: Benchmark configuration
         level: GAIA difficulty level (1, 2, or 3). None runs all levels.
-        via_proxy: Whether to run through the proxy or direct
+        is_baseline: Whether to run against the baseline endpoint
         smoke_test: If True, run only level 1 with limited samples
         max_samples: Maximum number of samples per level
         
@@ -87,17 +116,17 @@ def run_gaia(
         return BenchmarkResult(
             benchmark=BenchmarkType.GAIA,
             model=config.model,
-            via_proxy=via_proxy,
+            is_baseline=is_baseline,
             error=error_msg,
         )
 
-    if not via_proxy:
-        api_key_error = config.direct_api_key_error()
+    if is_baseline:
+        api_key_error = config.baseline_api_key_error()
         if api_key_error:
             return BenchmarkResult(
                 benchmark=BenchmarkType.GAIA,
                 model=config.model,
-                via_proxy=via_proxy,
+                is_baseline=is_baseline,
                 error=api_key_error,
             )
     
@@ -110,13 +139,14 @@ def run_gaia(
     else:
         levels = GAIA_LEVELS
     
-    # Get environment for proxy or direct
-    env = config.get_env_for_proxy() if via_proxy else config.get_env_for_direct()
+    # Get environment for primary endpoint or baseline
+    env = config.get_env_for_baseline() if is_baseline else config.get_env_for_endpoint()
     
     # Add HuggingFace token
     env["HF_TOKEN"] = os.getenv("HF_TOKEN", "")
     
-    logger.info(f"Running GAIA benchmark (via_proxy={via_proxy}, levels={levels})")
+    mode_str = "baseline" if is_baseline else "primary"
+    logger.info(f"Running GAIA benchmark (endpoint={mode_str}, levels={levels})")
     
     try:
         all_metrics = {}
@@ -138,10 +168,12 @@ def run_gaia(
                     cmd.extend(["--limit", str(max_samples)])
                 
                 try:
-                    result = run_subprocess(
+                    result = run_subprocess_with_progress(
                         cmd,
+                        desc=f"GAIA L{lvl} ({mode_str})",
                         env=env,
                         timeout=config.timeout * GAIA_TIMEOUT_MULTIPLIER,
+                        parse_progress=_parse_inspect_progress,
                     )
                     
                     # Parse results from inspect output
@@ -168,7 +200,7 @@ def run_gaia(
                 "total_correct": total_correct,
                 "total_samples": total_samples,
             },
-            via_proxy=via_proxy,
+            is_baseline=is_baseline,
             duration_seconds=timing["duration_seconds"],
         )
         
@@ -177,7 +209,7 @@ def run_gaia(
         return BenchmarkResult(
             benchmark=BenchmarkType.GAIA,
             model=config.model,
-            via_proxy=via_proxy,
+            is_baseline=is_baseline,
             error=str(e),
         )
 
@@ -226,7 +258,7 @@ def run_gaia_comparison(
     level: Optional[int] = None,
     smoke_test: bool = False,
 ) -> tuple[BenchmarkResult, Optional[BenchmarkResult]]:
-    """Run GAIA through proxy and optionally compare with baseline.
+    """Run GAIA against primary endpoint and optionally compare with baseline.
     
     Args:
         config: Benchmark configuration
@@ -234,13 +266,13 @@ def run_gaia_comparison(
         smoke_test: If True, run minimal subset
         
     Returns:
-        Tuple of (proxy_result, baseline_result or None)
+        Tuple of (primary_result, baseline_result or None)
     """
-    # Run through proxy
-    proxy_result = run_gaia(
+    # Run against primary endpoint
+    primary_result = run_gaia(
         config,
         level=level,
-        via_proxy=True,
+        is_baseline=False,
         smoke_test=smoke_test,
     )
     
@@ -250,8 +282,8 @@ def run_gaia_comparison(
         baseline_result = run_gaia(
             config,
             level=level,
-            via_proxy=False,
+            is_baseline=True,
             smoke_test=smoke_test,
         )
     
-    return proxy_result, baseline_result
+    return primary_result, baseline_result

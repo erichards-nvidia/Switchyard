@@ -121,3 +121,8 @@ secrets/*
 # Temporary test data (keep README)
 tmp/*
 !tmp/README.md
+
+**/results/*
+**/result/*
+**/score/*
+**/.file_locks/*
