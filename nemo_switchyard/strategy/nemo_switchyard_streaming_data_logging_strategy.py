@@ -30,6 +30,15 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _get(obj: Any, key: str, default: Any = None) -> Any:
+    """Get attribute or key from an object or dict (chunks may be either)."""
+    if obj is None:
+        return default
+    if isinstance(obj, dict):
+        return obj.get(key, default)
+    return getattr(obj, key, default)
+
+
 class BackgroundFileWriter:
     """
     Background thread that writes entries to files in sequence.
@@ -228,52 +237,58 @@ class StreamingResponseWrapper:
         self._logged = False
 
     def _accumulate_chunk(self, chunk: Any) -> None:
-        """Extract and accumulate content from a streaming chunk."""
+        """Extract and accumulate content from a streaming chunk.
+
+        Chunks may be either objects (e.g. OpenAI SDK ChatCompletionChunk) or dicts
+        (e.g. from other backends or after JSON parse). Use _get() so both work.
+        """
         try:
             # Capture usage from the final chunk (when stream_options.include_usage=True)
-            # Usage appears at the top level of the chunk, not in choices
-            usage = getattr(chunk, "usage", None)
+            usage = _get(chunk, "usage")
             if usage:
-                self._usage["prompt_tokens"] = getattr(usage, "prompt_tokens", 0) or 0
-                self._usage["completion_tokens"] = getattr(usage, "completion_tokens", 0) or 0
-                self._usage["total_tokens"] = getattr(usage, "total_tokens", 0) or 0
+                self._usage["prompt_tokens"] = _get(usage, "prompt_tokens") or 0
+                self._usage["completion_tokens"] = _get(usage, "completion_tokens") or 0
+                self._usage["total_tokens"] = _get(usage, "total_tokens") or 0
 
-            if not hasattr(chunk, "choices") or not chunk.choices:
+            choices = _get(chunk, "choices")
+            if not choices or not isinstance(choices, (list, tuple)):
                 return
 
-            choice = chunk.choices[0]
-            delta = getattr(choice, "delta", None)
+            choice = choices[0] if choices else None
+            if choice is None:
+                return
+
+            delta = _get(choice, "delta")
 
             if delta:
                 # Accumulate text content
-                content = getattr(delta, "content", None)
+                content = _get(delta, "content")
                 if content:
-                    self._accumulated_content += content
+                    self._accumulated_content += str(content)
 
                 # Accumulate reasoning content (for models that support it, e.g., o1)
-                reasoning_content = getattr(delta, "reasoning_content", None)
+                reasoning_content = _get(delta, "reasoning_content")
                 if reasoning_content:
-                    self._accumulated_reasoning_content += reasoning_content
+                    self._accumulated_reasoning_content += str(reasoning_content)
 
                 # Accumulate tool calls
-                tool_calls = getattr(delta, "tool_calls", None)
+                tool_calls = _get(delta, "tool_calls")
                 if tool_calls:
                     for tc in tool_calls:
+                        func = _get(tc, "function")
                         tc_dict = {
-                            "id": getattr(tc, "id", None),
-                            "type": getattr(tc, "type", "function"),
-                            "function": {},
+                            "id": _get(tc, "id"),
+                            "type": _get(tc, "type") or "function",
+                            "function": {
+                                "name": _get(func, "name") if func else None,
+                                "arguments": _get(func, "arguments") or "",
+                            },
                         }
-                        func = getattr(tc, "function", None)
-                        if func:
-                            tc_dict["function"] = {
-                                "name": getattr(func, "name", None),
-                                "arguments": getattr(func, "arguments", ""),
-                            }
                         # Merge with existing tool call if same index
-                        index = getattr(tc, "index", len(self._tool_calls))
+                        index = _get(tc, "index")
+                        if index is None:
+                            index = len(self._tool_calls)
                         if index < len(self._tool_calls):
-                            # Append to existing arguments
                             existing = self._tool_calls[index]
                             if tc_dict["function"].get("arguments"):
                                 existing["function"]["arguments"] = (
@@ -288,7 +303,7 @@ class StreamingResponseWrapper:
                             self._tool_calls.append(tc_dict)
 
             # Capture finish reason
-            finish_reason = getattr(choice, "finish_reason", None)
+            finish_reason = _get(choice, "finish_reason")
             if finish_reason:
                 self._finish_reason = finish_reason
 
@@ -325,8 +340,15 @@ class StreamingResponseWrapper:
             self._accumulate_chunk(chunk)
             return chunk
         except StopAsyncIteration:
-            # Stream exhausted - log the accumulated content
+            # Log only when stream ends normally so we have full accumulated content/tool_calls.
+            # Do not log in finally: that would run after every chunk and log after the first
+            # (often empty), causing response.choices[0].message to be null in trace files.
             self._do_log()
+            raise
+        except Exception:
+            # Log partial content on client disconnect or other exception so we capture something
+            if not self._logged:
+                self._do_log()
             raise
 
 
@@ -488,6 +510,57 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
         # Check if it has async iterator protocol
         return hasattr(data, "__aiter__") and hasattr(data, "__anext__")
 
+    def _log_non_streaming_response(self, ctx: "ProxyContext", response: Any) -> None:
+        """
+        Log a non-streaming completion response (e.g. when client sends stream=False).
+
+        Extracts content, tool_calls, and usage from the response object and
+        calls the same processor as streaming responses.
+        """
+        try:
+            content = ""
+            tool_calls_list: list[dict[str, Any]] = []
+            usage_dict: dict[str, int] = {
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "total_tokens": 0,
+            }
+            reasoning_content: str | None = None
+
+            choices = getattr(response, "choices", None) if not isinstance(response, dict) else response.get("choices")
+            if choices:
+                first = choices[0] if isinstance(choices, (list, tuple)) else None
+                msg = getattr(first, "message", None) if first is not None and not isinstance(first, dict) else (first.get("message") if isinstance(first, dict) else None)
+                if msg:
+                    content = (getattr(msg, "content", None) or (msg.get("content") if isinstance(msg, dict) else None)) or ""
+                    reasoning_content = getattr(msg, "reasoning_content", None) if not isinstance(msg, dict) else msg.get("reasoning_content") or None
+                    tcs = getattr(msg, "tool_calls", None) if not isinstance(msg, dict) else msg.get("tool_calls")
+                    if tcs:
+                        for tc in tcs:
+                            fn = getattr(tc, "function", None) if not isinstance(tc, dict) else tc.get("function", {})
+                            tc_dict = {
+                                "id": getattr(tc, "id", None) if not isinstance(tc, dict) else tc.get("id"),
+                                "type": getattr(tc, "type", "function") if not isinstance(tc, dict) else tc.get("type", "function"),
+                                "function": {
+                                    "name": getattr(fn, "name", None) if fn and not isinstance(fn, dict) else (fn.get("name") if isinstance(fn, dict) else None),
+                                    "arguments": getattr(fn, "arguments", "") if fn and not isinstance(fn, dict) else (fn.get("arguments", "") if isinstance(fn, dict) else ""),
+                                },
+                            }
+                            tool_calls_list.append(tc_dict)
+
+            usage_attr = getattr(response, "usage", None) if not isinstance(response, dict) else response.get("usage")
+            if usage_attr:
+                u = usage_attr
+                usage_dict["prompt_tokens"] = (getattr(u, "prompt_tokens", 0) or 0) if not isinstance(u, dict) else u.get("prompt_tokens", 0)
+                usage_dict["completion_tokens"] = (getattr(u, "completion_tokens", 0) or 0) if not isinstance(u, dict) else u.get("completion_tokens", 0)
+                usage_dict["total_tokens"] = (getattr(u, "total_tokens", 0) or 0) if not isinstance(u, dict) else u.get("total_tokens", 0)
+
+            self._log_streaming_response(
+                ctx, content, tool_calls_list, usage_dict, reasoning_content
+            )
+        except Exception as e:
+            logger.warning(f"Failed to log non-streaming response: {e}")
+
     def process(self, ctx: "ProxyContext", data: Any) -> Any:
         """
         Process sync responses (pass through unchanged).
@@ -513,7 +586,10 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
                 max_content_length=self.config.max_content_length,
             )
 
-        # Non-streaming response - pass through unchanged
+        # Non-streaming response: log it then pass through unchanged
+        choices = getattr(data, "choices", None) if not isinstance(data, dict) else data.get("choices")
+        if choices:
+            self._log_non_streaming_response(ctx, data)
         return data
 
     def flush(self, timeout: float = 5.0) -> None:
