@@ -33,6 +33,9 @@ YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
 NC='\033[0m' # No Color
 
+# PID of the server process (used for cleanup)
+SERVER_PID=""
+
 # Default values
 PORT=4000
 HOST="0.0.0.0"
@@ -368,6 +371,49 @@ print_instructions() {
 }
 
 # =============================================================================
+# Cleanup & Signal Handling
+# =============================================================================
+
+cleanup() {
+    echo ""
+    log_info "Shutting down proxy server..."
+
+    if [ -n "$SERVER_PID" ] && kill -0 "$SERVER_PID" 2>/dev/null; then
+        # Send SIGTERM for graceful shutdown
+        kill -TERM "$SERVER_PID" 2>/dev/null
+
+        # Wait up to 5 seconds for graceful exit
+        local timeout=5
+        while [ $timeout -gt 0 ] && kill -0 "$SERVER_PID" 2>/dev/null; do
+            sleep 1
+            timeout=$((timeout - 1))
+        done
+
+        # Force kill if still running
+        if kill -0 "$SERVER_PID" 2>/dev/null; then
+            log_warn "Server did not stop gracefully, force killing (PID: $SERVER_PID)..."
+            kill -9 "$SERVER_PID" 2>/dev/null
+            wait "$SERVER_PID" 2>/dev/null
+        fi
+    fi
+
+    # Ensure the port is freed
+    if command -v fuser >/dev/null 2>&1; then
+        fuser -k "${PORT}/tcp" 2>/dev/null || true
+    elif command -v lsof >/dev/null 2>&1; then
+        local remaining_pid
+        remaining_pid=$(lsof -ti :"$PORT" 2>/dev/null || true)
+        if [ -n "$remaining_pid" ]; then
+            log_warn "Killing remaining process on port ${PORT} (PID: $remaining_pid)..."
+            kill -9 $remaining_pid 2>/dev/null || true
+        fi
+    fi
+
+    log_success "Server stopped and port ${PORT} released."
+    exit 0
+}
+
+# =============================================================================
 # Server Functions
 # =============================================================================
 
@@ -425,8 +471,23 @@ start_server() {
     echo -e "${YELLOW}Press Ctrl+C to stop the server${NC}"
     echo ""
 
-    # Execute the server command
-    $CMD
+    # Register signal handlers for clean shutdown
+    trap cleanup SIGINT SIGTERM
+
+    # Start the server in the background so we can manage its lifecycle
+    $CMD &
+    SERVER_PID=$!
+
+    # Wait for the server process (allows trap to fire on Ctrl+C)
+    wait "$SERVER_PID" 2>/dev/null
+    local exit_code=$?
+
+    # If we get here without the trap, server exited on its own
+    SERVER_PID=""
+    if [ $exit_code -ne 0 ]; then
+        log_error "Server exited with code $exit_code"
+        exit $exit_code
+    fi
 }
 
 # =============================================================================
