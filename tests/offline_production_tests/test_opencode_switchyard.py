@@ -55,7 +55,6 @@ from tests.offline_production_tests.conftest import (
     get_tool_results_from_trace,
     parse_tool_arguments,
     run_opencode_cli,
-    trace_has_tool_calls,
     verify_tool_call_structure,
 )
 
