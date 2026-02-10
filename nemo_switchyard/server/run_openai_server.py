@@ -21,7 +21,8 @@ from nemo_switchyard.strategy import (
     NemoSwitchyardStreamingDataLoggingStrategy,
 )
 from nemo_switchyard.server.nemo_switchyard_server import run_server
-from nemo_switchyard.server.nemo_switchyard_server_config import NemoSwitchyardServerConfig, ApiFormat
+from nemo_switchyard.server.nemo_switchyard_server_config import NemoSwitchyardServerConfig
+from nemo_switchyard.server.endpoints import HealthEndpoint, OpenAIChatEndpoint, ModelsEndpoint
 
 
 def main() -> None:
@@ -107,7 +108,7 @@ def main() -> None:
     server_config = NemoSwitchyardServerConfig(
         host=args.host,
         port=args.port,
-        api_format=ApiFormat.OPENAI,
+        endpoints=[HealthEndpoint(), ModelsEndpoint(), OpenAIChatEndpoint()],
     )
 
     logger.info(f"Starting server on {args.host}:{args.port}")

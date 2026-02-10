@@ -5,7 +5,7 @@ to avoid loading dependencies until actually needed.
 """
 
 from nemo_switchyard.server.nemo_switchyard_server import create_app, run_server
-from nemo_switchyard.server.nemo_switchyard_server_config import NemoSwitchyardServerConfig, ApiFormat
+from nemo_switchyard.server.nemo_switchyard_server_config import NemoSwitchyardServerConfig
 
 
 def __getattr__(name: str):
@@ -23,7 +23,6 @@ __all__ = [
     "create_app",
     "run_server",
     "NemoSwitchyardServerConfig",
-    "ApiFormat",
     "run_openai_main",
     "run_anthropic_main",
 ]

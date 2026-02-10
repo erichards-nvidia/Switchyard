@@ -123,10 +123,8 @@ def run(
         reload: Enable auto-reload for development.
     """
     from nemo_switchyard.server.nemo_switchyard_server import run_server
-    from nemo_switchyard.server.nemo_switchyard_server_config import (
-        NemoSwitchyardServerConfig,
-        ApiFormat,
-    )
+    from nemo_switchyard.server.nemo_switchyard_server_config import NemoSwitchyardServerConfig
+    from nemo_switchyard.server.endpoints import HealthEndpoint, OpenAIChatEndpoint, ModelsEndpoint
 
     # Set log level based on debug flag
     log_level = logging.DEBUG if debug else logging.INFO
@@ -158,7 +156,7 @@ def run(
     server_config = NemoSwitchyardServerConfig(
         host=host,
         port=port,
-        api_format=ApiFormat.OPENAI,
+        endpoints=[HealthEndpoint(), ModelsEndpoint(), OpenAIChatEndpoint()],
     )
 
     logger.info(f"OpenCode proxy starting on {host}:{port}")

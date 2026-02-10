@@ -9,8 +9,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from nemo_switchyard.nemo_switchyard import NemoSwitchyard
-from nemo_switchyard.server.nemo_switchyard_server_config import NemoSwitchyardServerConfig, ApiFormat
-from nemo_switchyard.server.endpoints import openai_router
+from nemo_switchyard.server.nemo_switchyard_server_config import NemoSwitchyardServerConfig
 
 
 logger = logging.getLogger(__name__)
@@ -25,7 +24,7 @@ def create_app(
     
     Args:
         proxy: The NemoSwitchyard instance to use for handling requests.
-        config: Server configuration including API format settings.
+        config: Server configuration including composable endpoint modules.
         
     Returns:
         Configured FastAPI application instance.
@@ -34,15 +33,16 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         """Application lifespan manager for startup/shutdown."""
-        # Store the proxy instance in app state
+        # Store the proxy instance and config in app state
         app.state.proxy = proxy
         app.state.config = config
         
         strategy_names = [type(s).__name__ for s in proxy.strategies]
+        endpoint_names = [ep.name for ep in config.endpoints]
         logger.info(
             f"NemoSwitchyard server ready with strategies: "
             f"{strategy_names}, "
-            f"api_format: {config.api_format.value}"
+            f"endpoints: {endpoint_names}"
         )
         
         yield
@@ -61,7 +61,7 @@ def create_app(
         title="NemoSwitchyard Server",
         description=(
             "Intelligent LLM routing proxy server. "
-            "Supports OpenAI and Anthropic API formats."
+            "Supports composable endpoint modules for OpenAI, Anthropic, and more."
         ),
         version="0.1.0",
         lifespan=lifespan,
@@ -76,39 +76,17 @@ def create_app(
         allow_headers=["*"],
     )
     
-    # Include API router based on configured format
-    if config.api_format == ApiFormat.OPENAI:
-        app.include_router(openai_router, tags=["OpenAI Compatible"])
-        endpoint_info = "/v1/chat/completions (OpenAI)"
-    else:
-        # Anthropic endpoint requires sse-starlette (optional dependency)
-        try:
-            from nemo_switchyard.server.endpoints import anthropic_router
-        except ImportError as e:
-            raise ImportError(
-                "Anthropic API format requires sse-starlette. "
-                "Install with: pip install nemo-switchyard[anthropic]"
-            ) from e
-        app.include_router(anthropic_router, tags=["Anthropic Compatible"])
-        endpoint_info = "/v1/messages (Anthropic)"
-    
-    # Health check endpoint
-    @app.get("/health")
-    async def health_check() -> dict[str, str]:
-        """Health check endpoint."""
-        return {"status": "healthy"}
-    
-    # Info endpoint
-    @app.get("/")
-    async def info() -> dict[str, str | list[str]]:
-        """Server information endpoint."""
-        return {
-            "name": "NemoSwitchyard Server",
-            "version": "0.1.0",
-            "api_format": config.api_format.value,
-            "strategies": [type(s).__name__ for s in proxy.strategies],
-            "endpoint": endpoint_info,
-        }
+    # Register all composable endpoint modules
+    for endpoint in config.endpoints:
+        endpoint.register(app)
+        logger.info(f"Registered endpoint: {endpoint.name}")
+
+    # Also register endpoints contributed by strategies
+    for strategy in proxy.strategies:
+        endpoint = strategy.get_endpoint()
+        if endpoint is not None:
+            endpoint.register(app)
+            logger.info(f"Registered strategy-contributed endpoint: {endpoint.name}")
     
     return app
 

@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from nemo_switchyard.proxy_context import ProxyContext
+    from nemo_switchyard.server.endpoints.nemo_switchyard_endpoint import NemoSwitchyardEndpoint
 
 
 class NemoSwitchyardStrategy(ABC):
@@ -21,6 +22,9 @@ class NemoSwitchyardStrategy(ABC):
     The ProxyContext provides shared state across the chain via ctx.metadata.
     
     All strategies must implement both sync and async versions.
+    
+    Strategies can optionally contribute an endpoint module to the server
+    by overriding get_endpoint().
     """
     
     @abstractmethod
@@ -50,3 +54,17 @@ class NemoSwitchyardStrategy(ABC):
             Any: Result to pass to the next strategy.
         """
         pass
+
+    def get_endpoint(self) -> "NemoSwitchyardEndpoint | None":
+        """
+        Optionally return an endpoint module contributed by this strategy.
+        
+        Override this method in a strategy subclass to automatically register
+        additional HTTP routes when this strategy is active. For example, a
+        stats strategy could expose a /stats endpoint.
+        
+        Returns:
+            An endpoint module instance, or None if this strategy does not
+            contribute any endpoints.
+        """
+        return None

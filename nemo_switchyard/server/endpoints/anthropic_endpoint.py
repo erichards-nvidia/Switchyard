@@ -1,6 +1,7 @@
 """Anthropic-compatible endpoint for /v1/messages.
 
 Handles Anthropic Messages API format requests.
+Provides the AnthropicMessagesEndpoint composable endpoint module.
 """
 
 import json
@@ -8,16 +9,21 @@ import os
 import re
 import time
 import uuid
-from typing import Any, AsyncGenerator, Optional
+from typing import Any, AsyncGenerator, Optional, TYPE_CHECKING
 
 from fastapi import APIRouter, Request, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse, ServerSentEvent
 
+from nemo_switchyard.server.endpoints.nemo_switchyard_endpoint import NemoSwitchyardEndpoint
 from nemo_switchyard.translation.anthropic_openai import convert_openai_response_to_anthropic
 
-router = APIRouter()
+if TYPE_CHECKING:
+    from fastapi import FastAPI
+
+# Internal APIRouter -- implementation detail, not part of public API.
+_api_routes = APIRouter()
 
 
 def _filter_system_prompt(system: Optional[str | list[dict[str, Any]]]) -> Optional[str | list[dict[str, Any]]]:
@@ -516,7 +522,7 @@ async def _stream_anthropic_response(
         yield ServerSentEvent(data=json.dumps(error_data), event="error")
 
 
-@router.post("/v1/messages", response_model=None)
+@_api_routes.post("/v1/messages", response_model=None)
 async def messages(
     request: Request,
     body: AnthropicMessagesRequest,
@@ -604,3 +610,19 @@ async def messages(
                 }
             }
         )
+
+
+class AnthropicMessagesEndpoint(NemoSwitchyardEndpoint):
+    """
+    Composable endpoint module for Anthropic-compatible API surface.
+
+    Registers the following route:
+    - POST /v1/messages
+
+    Requires the sse-starlette optional dependency.
+    Install with: pip install nemo-switchyard[anthropic]
+    """
+
+    def register(self, app: "FastAPI") -> None:
+        """Register Anthropic-compatible routes onto the FastAPI app."""
+        app.include_router(_api_routes, tags=["Anthropic Compatible"])

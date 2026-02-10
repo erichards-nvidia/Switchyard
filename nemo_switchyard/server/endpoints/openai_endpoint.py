@@ -1,19 +1,27 @@
-"""OpenAI-compatible endpoint for /v1/chat/completions."""
+"""OpenAI-compatible endpoint for /v1/chat/completions.
+
+Provides the OpenAIChatEndpoint composable endpoint module.
+"""
 
 import json
 import logging
-import os
 import time
 import uuid
-from typing import Any, AsyncGenerator, Optional
+from typing import Any, AsyncGenerator, Optional, TYPE_CHECKING
 
 from fastapi import APIRouter, Request, HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
+from nemo_switchyard.server.endpoints.nemo_switchyard_endpoint import NemoSwitchyardEndpoint
+
+if TYPE_CHECKING:
+    from fastapi import FastAPI
+
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
+# Internal APIRouter -- implementation detail, not part of public API.
+_api_routes = APIRouter()
 
 
 class ChatMessage(BaseModel):
@@ -91,36 +99,6 @@ async def _stream_response(
         yield f"data: {json.dumps(error_data)}\n\n"
 
 
-@router.get("/v1/models")
-async def list_models():
-    """
-    OpenAI-compatible models list endpoint.
-    
-    Returns available models. The proxy routes all requests to TARGET_MODEL,
-    but we return a generic model list to satisfy client SDK checks.
-    """
-    target_model = os.environ.get("TARGET_MODEL", "proxy-model")
-    
-    return JSONResponse(content={
-        "object": "list",
-        "data": [
-            {
-                "id": target_model,
-                "object": "model",
-                "created": 1700000000,
-                "owned_by": "proxy",
-            },
-            {
-                # Also include a generic entry that matches common OSS model patterns
-                "id": "meta-llama/Llama-3.1-8B-Instruct",
-                "object": "model", 
-                "created": 1700000000,
-                "owned_by": "proxy",
-            },
-        ],
-    })
-
-
 class CompletionRequest(BaseModel):
     """OpenAI legacy Completion request format."""
     model: str
@@ -169,7 +147,7 @@ def _create_completion_response(
     }
 
 
-@router.post("/v1/completions", response_model=None)
+@_api_routes.post("/v1/completions", response_model=None)
 async def completions(
     request: Request,
     body: CompletionRequest,
@@ -243,7 +221,7 @@ async def completions(
         )
 
 
-@router.post("/v1/chat/completions", response_model=None)
+@_api_routes.post("/v1/chat/completions", response_model=None)
 async def chat_completions(
     request: Request,
     body: ChatCompletionRequest,
@@ -322,3 +300,17 @@ async def chat_completions(
                 }
             }
         )
+
+
+class OpenAIChatEndpoint(NemoSwitchyardEndpoint):
+    """
+    Composable endpoint module for OpenAI-compatible chat API surface.
+
+    Registers the following routes:
+    - POST /v1/chat/completions
+    - POST /v1/completions (legacy)
+    """
+
+    def register(self, app: "FastAPI") -> None:
+        """Register OpenAI-compatible routes onto the FastAPI app."""
+        app.include_router(_api_routes, tags=["OpenAI Compatible"])

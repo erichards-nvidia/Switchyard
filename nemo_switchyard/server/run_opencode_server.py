@@ -16,7 +16,8 @@ from nemo_switchyard.strategy import (
     NemoSwitchyardDebugStrategy,
 )
 from nemo_switchyard.server.nemo_switchyard_server import run_server
-from nemo_switchyard.server.nemo_switchyard_server_config import NemoSwitchyardServerConfig, ApiFormat
+from nemo_switchyard.server.nemo_switchyard_server_config import NemoSwitchyardServerConfig
+from nemo_switchyard.server.endpoints import HealthEndpoint, OpenAIChatEndpoint, ModelsEndpoint
 
 
 def main() -> None:
@@ -83,7 +84,7 @@ def main() -> None:
     log_level = logging.DEBUG if args.debug else logging.INFO
     logging.basicConfig(level=log_level, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 
-    config = NemoSwitchyardServerConfig(host=args.host, port=args.port, api_format=ApiFormat.OPENAI)
+    config = NemoSwitchyardServerConfig(host=args.host, port=args.port, endpoints=[HealthEndpoint(), ModelsEndpoint(), OpenAIChatEndpoint()])
 
     # Resolve API key and base URL: CLI args take precedence, then env vars
     api_key = args.api_key or os.environ.get("OPENAI_API_KEY")

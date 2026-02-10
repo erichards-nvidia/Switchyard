@@ -1,26 +1,25 @@
 """Server configuration for NemoSwitchyard."""
 
-from dataclasses import dataclass
-from enum import Enum
+from __future__ import annotations
 
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
-class ApiFormat(Enum):
-    """API format for the server to serve."""
-    OPENAI = "openai"
-    ANTHROPIC = "anthropic"
+if TYPE_CHECKING:
+    from nemo_switchyard.server.endpoints.nemo_switchyard_endpoint import NemoSwitchyardEndpoint
 
 
 @dataclass
 class NemoSwitchyardServerConfig:
     """
     Server configuration for NemoSwitchyard.
-    
+
     Attributes:
         host: Host address to bind to (default: "0.0.0.0").
         port: Port number to bind to (default: 4000).
-        api_format: API format to serve - "openai" or "anthropic" (default: "openai").
+        endpoints: List of composable endpoint modules to register on the server.
     """
-    
+
     host: str = "0.0.0.0"
     port: int = 4000
-    api_format: ApiFormat = ApiFormat.OPENAI
+    endpoints: list[NemoSwitchyardEndpoint] = field(default_factory=list)
