@@ -276,7 +276,6 @@ See `examples/` for more complete examples.
 | Strategy | Description |
 |----------|-------------|
 | `StreamingDataLoggingStrategy` | Capture streaming responses as JSON traces (one file per request) |
-| `RLDataLoggingStrategy` | Capture non-streaming responses in JSONL format (SFT, preference, conversational) |
 | `StatsStrategy` | Track and accumulate token usage statistics |
 
 ### Utility Strategies

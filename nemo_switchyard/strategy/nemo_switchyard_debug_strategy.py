@@ -27,7 +27,7 @@ class NemoSwitchyardDebugStrategy(NemoSwitchyardStrategy):
     config = NemoSwitchyardDebugStrategyConfig(enabled=True)
     strategies = [
         NemoSwitchyardOpenAIClientStrategy(openai_config),
-        NemoSwitchyardRLDataLoggingStrategy(rl_config),
+        NemoSwitchyardStreamingDataLoggingStrategy(logging_config),
         NemoSwitchyardDebugStrategy(config),  # prints at the end
     ]
     ```
