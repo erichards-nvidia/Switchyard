@@ -26,12 +26,12 @@ from examples.utils import get_config, print_config, check_api_key
 from nemo_switchyard import (
     NemoSwitchyard,
     NemoSwitchyardOpenAIClientStrategyConfig,
-    NemoSwitchyardRLDataLoggingStrategyConfig,
+    NemoSwitchyardStreamingDataLoggingStrategyConfig,
 )
 from nemo_switchyard.strategy import (
     NemoSwitchyardOpenAIClientStrategy,
     NemoSwitchyardRequestBufferStrategy,
-    NemoSwitchyardRLDataLoggingStrategy,
+    NemoSwitchyardStreamingDataLoggingStrategy,
     NemoSwitchyardDebugStrategy,
     NemoSwitchyardNoOpStrategy,
 )
@@ -122,32 +122,31 @@ async def run_examples():
     print()
 
     # ==========================================================================
-    # Example 3: With RL Data Logging
+    # Example 3: With Streaming Data Logging
     # ==========================================================================
 
     print("=" * 60)
-    print("Example 3: With RL Data Logging")
+    print("Example 3: With Streaming Data Logging")
     print("=" * 60)
 
-    log_dir = "./logs/example_rl_data"
+    log_dir = "./logs/example_streaming_data"
 
-    rl_config = NemoSwitchyardRLDataLoggingStrategyConfig(
+    logging_config = NemoSwitchyardStreamingDataLoggingStrategyConfig(
         log_dir=log_dir,
-        buffer_size=1,  # Flush immediately for demo
     )
 
-    # Strategy chain for RL data collection:
-    # 1. RequestBuffer - stores original request (required for RL logging)
+    # Strategy chain for data collection:
+    # 1. RequestBuffer - stores original request (required for logging)
     # 2. OpenAIClient - makes the API call
-    # 3. RLDataLogging - logs request/response for training
+    # 3. StreamingDataLogging - logs request/response as JSON traces
     proxy_rl = NemoSwitchyard([
         NemoSwitchyardRequestBufferStrategy(),
         NemoSwitchyardOpenAIClientStrategy(openai_config),
-        NemoSwitchyardRLDataLoggingStrategy(rl_config),
+        NemoSwitchyardStreamingDataLoggingStrategy(logging_config),
     ])
 
-    print(f"Created RL logging proxy with {len(proxy_rl.strategies)} strategies")
-    print("Strategy chain: RequestBuffer -> OpenAIClient -> RLDataLogging")
+    print(f"Created logging proxy with {len(proxy_rl.strategies)} strategies")
+    print("Strategy chain: RequestBuffer -> OpenAIClient -> StreamingDataLogging")
     print(f"Logs will be written to: {log_dir}")
 
     response = await proxy_rl.acompletion(

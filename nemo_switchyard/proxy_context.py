@@ -13,7 +13,7 @@ class ProxyContext:
     The proxy creates it at the start of each request and passes it to all strategies.
 
     Common keys used by built-in strategies:
-        - "original_request": Stored by RequestBufferStrategy, used by RLDataLoggingStrategy
+        - "original_request": Stored by RequestBufferStrategy, used by StreamingDataLoggingStrategy
         - "response": Stored by proxy after LLM strategy returns non-dict result
 
     Example:

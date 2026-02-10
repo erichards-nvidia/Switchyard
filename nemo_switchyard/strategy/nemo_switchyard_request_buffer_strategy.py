@@ -14,7 +14,7 @@ class NemoSwitchyardRequestBufferStrategy(NemoSwitchyardStrategy):
     Strategy that buffers the original request into context metadata.
 
     This strategy should be placed FIRST in the chain when you need to
-    preserve the original request for later strategies (e.g., RLDataLoggingStrategy).
+    preserve the original request for later strategies (e.g., StreamingDataLoggingStrategy).
 
     It stores the incoming data in ctx.metadata["original_request"] and
     passes data through unchanged.

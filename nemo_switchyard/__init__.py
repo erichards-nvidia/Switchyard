@@ -9,10 +9,6 @@ from nemo_switchyard.nemo_switchyard import NemoSwitchyard
 from nemo_switchyard.nemo_switchyard_routellm_strategy_config import NemoSwitchyardRouteLLMStrategyConfig
 from nemo_switchyard.nemo_switchyard_stats_strategy_config import NemoSwitchyardStatsStrategyConfig
 from nemo_switchyard.nemo_switchyard_translator_strategy_config import NemoSwitchyardTranslatorStrategyConfig
-from nemo_switchyard.nemo_switchyard_rl_data_logging_strategy_config import (
-    NemoSwitchyardRLDataLoggingStrategyConfig,
-    RLDataFormat,
-)
 from nemo_switchyard.nemo_switchyard_streaming_data_logging_strategy_config import (
     NemoSwitchyardStreamingDataLoggingStrategyConfig,
     LogEntryProcessorType,
@@ -41,7 +37,6 @@ from nemo_switchyard.strategy import (
     NemoSwitchyardStatsStrategy,
     NemoSwitchyardAnthropicToOpenAIStrategy,
     NemoSwitchyardOpenAIToAnthropicStrategy,
-    NemoSwitchyardRLDataLoggingStrategy,
     NemoSwitchyardStreamingDataLoggingStrategy,
     NemoSwitchyardNoOpStrategy,
     NemoSwitchyardModelComparisonStrategy,
@@ -66,7 +61,6 @@ __all__ = [
     "NemoSwitchyardStatsStrategy",
     "NemoSwitchyardAnthropicToOpenAIStrategy",
     "NemoSwitchyardOpenAIToAnthropicStrategy",
-    "NemoSwitchyardRLDataLoggingStrategy",
     "NemoSwitchyardStreamingDataLoggingStrategy",
     "NemoSwitchyardNoOpStrategy",
     "NemoSwitchyardModelComparisonStrategy",
@@ -80,8 +74,6 @@ __all__ = [
     "NemoSwitchyardRouteLLMStrategyConfig",
     "NemoSwitchyardStatsStrategyConfig",
     "NemoSwitchyardTranslatorStrategyConfig",
-    "NemoSwitchyardRLDataLoggingStrategyConfig",
-    "RLDataFormat",
     "NemoSwitchyardStreamingDataLoggingStrategyConfig",
     "LogEntryProcessorType",
     "NemoSwitchyardModelComparisonStrategyConfig",

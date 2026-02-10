@@ -691,7 +691,7 @@ def get_claude_traces(rl_dir: Path) -> list[dict]:
     Get all traces from the Claude proxy RL data directory.
 
     Supports both:
-    - JSONL format (one JSON object per line) from RLDataLoggingStrategy
+    - JSONL format (one JSON object per line)
     - JSON format (single JSON object per file) from StreamingDataLoggingStrategy
 
     Traces are normalized to a common format for test compatibility.

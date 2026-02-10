@@ -13,7 +13,6 @@ from nemo_switchyard.strategy.nemo_switchyard_openai_client_strategy import Nemo
 from nemo_switchyard.strategy.nemo_switchyard_stats_strategy import NemoSwitchyardStatsStrategy
 from nemo_switchyard.strategy.nemo_switchyard_anthropic_to_openai_strategy import NemoSwitchyardAnthropicToOpenAIStrategy
 from nemo_switchyard.strategy.nemo_switchyard_openai_to_anthropic_strategy import NemoSwitchyardOpenAIToAnthropicStrategy
-from nemo_switchyard.strategy.nemo_switchyard_rl_data_logging_strategy import NemoSwitchyardRLDataLoggingStrategy
 from nemo_switchyard.strategy.nemo_switchyard_streaming_data_logging_strategy import NemoSwitchyardStreamingDataLoggingStrategy
 from nemo_switchyard.strategy.nemo_switchyard_noop_strategy import NemoSwitchyardNoOpStrategy
 from nemo_switchyard.strategy.nemo_switchyard_debug_strategy import NemoSwitchyardDebugStrategy
@@ -45,7 +44,6 @@ __all__ = [
     "NemoSwitchyardStatsStrategy",
     "NemoSwitchyardAnthropicToOpenAIStrategy",
     "NemoSwitchyardOpenAIToAnthropicStrategy",
-    "NemoSwitchyardRLDataLoggingStrategy",
     "NemoSwitchyardStreamingDataLoggingStrategy",
     "NemoSwitchyardNoOpStrategy",
     "NemoSwitchyardDebugStrategy",
