@@ -1493,102 +1493,476 @@ def direct_proxy_server(request, module_direct_proxy_server: dict, module_test_r
     logger.info(f"[Test] Completed (direct): {test_name}")
 
 
-def send_openai_request(
-    base_url: str,
-    model: str,
-    messages: list[dict],
-    stream: bool = False,
-    session_id: str | None = None,
-    timeout: float = 120.0,
-    **kwargs,
-) -> dict:
+@pytest.fixture(scope="function")
+def harness(direct_proxy_server: dict) -> "SwitchyardDummyHarness":
+    """Provide a SwitchyardDummyHarness connected to the module proxy server.
+
+    This is the recommended way to interact with the proxy in tests::
+
+        def test_something(self, harness):
+            result = harness.chat("Say hello")
+            assert result["content"]
     """
-    Send a chat completion request to the proxy via the OpenAI Python SDK.
-
-    This is the "direct requester" — no CLI intermediary.  The caller has
-    full control over every parameter (stream, messages, tools, etc.).
-
-    Args:
-        base_url: Proxy base URL, e.g. ``http://127.0.0.1:4001``
-        model: Model name recognised by the proxy
-        messages: Chat messages list
-        stream: Whether to request a streaming response
-        session_id: Optional session ID sent via ``proxy_x_session_id`` header
-        timeout: Request timeout in seconds
-        **kwargs: Additional keyword arguments forwarded to the SDK
-
-    Returns:
-        For non-streaming: dict with ``content`` (str), ``role`` (str),
-        ``tool_calls`` (list | None), ``usage`` (dict), and ``raw``
-        (the full ChatCompletion object).
-        For streaming: dict with ``content`` (str), ``chunks`` (list),
-        and ``usage`` (dict | None).
-    """
-    import openai
-
-    extra_headers = {}
-    if session_id:
-        extra_headers["proxy_x_session_id"] = session_id
-
-    client = openai.OpenAI(
-        base_url=f"{base_url}/v1",
-        api_key="not-used-proxy-handles-auth",
-        timeout=timeout,
-        default_headers=extra_headers,
+    return SwitchyardDummyHarness(
+        base_url=direct_proxy_server["base_url"],
+        model=direct_proxy_server["model"],
     )
 
-    prompt_preview = str(messages[-1].get("content", ""))[:60]
-    logger.info(f"  [DirectRequest] Sending {'streaming' if stream else 'non-streaming'} request: {prompt_preview}...")
 
-    start_time = time.time()
+class SwitchyardDummyHarness:
+    """A test harness that sends requests to the switchyard proxy and handles responses.
 
-    if stream:
-        response_stream = client.chat.completions.create(
-            model=model,
-            messages=messages,
+    This replaces CLI-based harnesses (OpenCode, Claude) with a direct
+    OpenAI SDK client.  It can:
+
+    - Send single-shot requests (``chat``)
+    - Run a full agentic tool-calling loop (``chat_with_tools``)
+    - Control streaming/non-streaming per request
+    - Track session IDs via the ``proxy_x_session_id`` header
+
+    Usage::
+
+        harness = SwitchyardDummyHarness(base_url="http://127.0.0.1:4001", model="gpt-4")
+
+        # Simple request
+        result = harness.chat("Say hello")
+
+        # With tools
+        harness.register_tool(
+            name="get_weather",
+            description="Get weather for a city.",
+            parameters={...},
+            handler=lambda args: json.dumps({"temp": "22C"}),
+        )
+        result = harness.chat_with_tools("What is the weather in Tokyo?")
+    """
+
+    def __init__(
+        self,
+        base_url: str,
+        model: str,
+        timeout: float = 120.0,
+        session_id: str | None = None,
+    ) -> None:
+        import openai
+
+        self.base_url = base_url
+        self.model = model
+        self.timeout = timeout
+        self.session_id = session_id
+
+        extra_headers = {}
+        if session_id:
+            extra_headers["proxy_x_session_id"] = session_id
+
+        self._client = openai.OpenAI(
+            base_url=f"{base_url}/v1",
+            api_key="not-used-proxy-handles-auth",
+            timeout=timeout,
+            max_retries=0,
+            default_headers=extra_headers,
+        )
+
+        # Tool registry: name -> {definition, handler}
+        self._tools: dict[str, dict] = {}
+
+    # ------------------------------------------------------------------
+    # Tool registration
+    # ------------------------------------------------------------------
+
+    def register_tool(
+        self,
+        name: str,
+        description: str,
+        parameters: dict,
+        handler: object,  # Callable[[dict], str]
+    ) -> "SwitchyardDummyHarness":
+        """Register a tool with its definition and handler.
+
+        Args:
+            name: Function name (e.g. "get_weather")
+            description: Human-readable description
+            parameters: JSON Schema for the function parameters
+            handler: Callable that receives parsed args dict and returns a string
+
+        Returns:
+            self (for chaining)
+        """
+        self._tools[name] = {
+            "definition": {
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "description": description,
+                    "parameters": parameters,
+                },
+            },
+            "handler": handler,
+        }
+        return self
+
+    def clear_tools(self) -> "SwitchyardDummyHarness":
+        """Remove all registered tools."""
+        self._tools.clear()
+        return self
+
+    @property
+    def tool_definitions(self) -> list[dict]:
+        """Return OpenAI-format tool definitions for all registered tools."""
+        return [t["definition"] for t in self._tools.values()]
+
+    # ------------------------------------------------------------------
+    # Simple chat (single request, no tool resolution)
+    # ------------------------------------------------------------------
+
+    def chat(
+        self,
+        messages: str | list[dict],
+        stream: bool = False,
+        **kwargs,
+    ) -> dict:
+        """Send a single chat completion request.  Does NOT resolve tool calls.
+
+        Args:
+            messages: Either a plain string (wrapped as a user message)
+                or a list of message dicts.
+            stream: Whether to request a streaming response.
+            **kwargs: Additional keyword arguments forwarded to the SDK
+                (e.g. ``tools``, ``tool_choice``, ``temperature``).
+
+        Returns:
+            For non-streaming: dict with ``content``, ``role``,
+            ``tool_calls``, ``usage``, ``raw``.
+            For streaming: dict with ``content``, ``chunks``, ``usage``.
+        """
+        if isinstance(messages, str):
+            messages = [{"role": "user", "content": messages}]
+
+        prompt_preview = str(messages[-1].get("content", ""))[:60]
+        logger.info(f"  [Harness] Sending {'streaming' if stream else 'non-streaming'} request: {prompt_preview}...")
+
+        start_time = time.time()
+
+        if stream:
+            response_stream = self._client.chat.completions.create(
+                model=self.model,
+                messages=messages,
+                stream=True,
+                **kwargs,
+            )
+            content_parts: list[str] = []
+            chunks: list = []
+            usage = None
+            for chunk in response_stream:
+                chunks.append(chunk)
+                if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
+                    content_parts.append(chunk.choices[0].delta.content)
+                if hasattr(chunk, "usage") and chunk.usage:
+                    usage = {
+                        "prompt_tokens": chunk.usage.prompt_tokens or 0,
+                        "completion_tokens": chunk.usage.completion_tokens or 0,
+                        "total_tokens": chunk.usage.total_tokens or 0,
+                    }
+
+            elapsed = time.time() - start_time
+            logger.info(f"  [Harness] Streaming done in {elapsed:.1f}s ({len(chunks)} chunks)")
+            return {
+                "content": "".join(content_parts),
+                "chunks": chunks,
+                "usage": usage,
+            }
+        else:
+            response = self._client.chat.completions.create(
+                model=self.model,
+                messages=messages,
+                stream=False,
+                **kwargs,
+            )
+            elapsed = time.time() - start_time
+            logger.info(f"  [Harness] Non-streaming done in {elapsed:.1f}s")
+
+            choice = response.choices[0]
+            return {
+                "content": choice.message.content or "",
+                "role": choice.message.role,
+                "tool_calls": [tc.model_dump() for tc in choice.message.tool_calls] if choice.message.tool_calls else None,
+                "usage": {
+                    "prompt_tokens": response.usage.prompt_tokens,
+                    "completion_tokens": response.usage.completion_tokens,
+                    "total_tokens": response.usage.total_tokens,
+                } if response.usage else None,
+                "raw": response,
+            }
+
+    # ------------------------------------------------------------------
+    # Agentic chat (tool-calling loop with automatic resolution)
+    # ------------------------------------------------------------------
+
+    def chat_with_tools(
+        self,
+        messages: str | list[dict],
+        stream: bool = False,
+        tools: list[dict] | None = None,
+        tool_handlers: dict[str, object] | None = None,
+        max_turns: int = 10,
+        **kwargs,
+    ) -> dict:
+        """Send a request and automatically resolve tool calls in a loop.
+
+        The agentic loop:
+        1. Send request with tool definitions
+        2. If the model returns tool_calls, execute each via the handler
+        3. Append assistant message + tool results to the conversation
+        4. Send again — repeat until the model responds with text or max_turns
+
+        Each iteration produces a separate trace file in the proxy.
+
+        Args:
+            messages: Plain string (wrapped as user message) or message list.
+            stream: Whether to use streaming for each turn.
+            tools: OpenAI-format tool definitions.  If None, uses tools
+                registered via ``register_tool``.
+            tool_handlers: Dict mapping function names to callables.
+                If None, uses handlers from ``register_tool``.
+            max_turns: Maximum number of LLM round-trips (safety limit).
+            **kwargs: Additional kwargs forwarded to the SDK
+                (e.g. ``tool_choice``).
+
+        Returns:
+            dict with:
+            - ``content`` (str): Final assistant text response
+            - ``turns`` (list[dict]): Per-turn results with ``role``,
+              ``content``, ``tool_calls``, ``tool_results``
+            - ``messages`` (list[dict]): Full conversation history
+            - ``total_usage`` (dict): Aggregated token usage
+
+        Raises:
+            ValueError: If a tool call has no matching handler
+            RuntimeError: If max_turns exceeded without a final response
+        """
+        if isinstance(messages, str):
+            messages = [{"role": "user", "content": messages}]
+
+        # Resolve tools and handlers
+        if tools is None:
+            tools = self.tool_definitions
+        if tool_handlers is None:
+            tool_handlers = {name: t["handler"] for name, t in self._tools.items()}
+
+        conversation = list(messages)
+        turns: list[dict] = []
+        total_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+
+        start_time = time.time()
+
+        for turn_num in range(1, max_turns + 1):
+            prompt_preview = str(conversation[-1].get("content", ""))[:60]
+            logger.info(
+                f"  [Harness] Turn {turn_num}/{max_turns} "
+                f"({'streaming' if stream else 'non-streaming'}): {prompt_preview}..."
+            )
+
+            turn_start = time.time()
+
+            if stream:
+                content, tool_calls_list, finish_reason = self._stream_turn(
+                    conversation, tools, total_usage, **kwargs
+                )
+            else:
+                content, tool_calls_list, finish_reason = self._non_stream_turn(
+                    conversation, tools, total_usage, **kwargs
+                )
+
+            turn_elapsed = time.time() - turn_start
+            logger.info(
+                f"  [Harness] Turn {turn_num} done in {turn_elapsed:.1f}s "
+                f"(finish_reason={finish_reason}, "
+                f"tool_calls={len(tool_calls_list) if tool_calls_list else 0})"
+            )
+
+            # --- If no tool calls, we're done ---
+            if not tool_calls_list:
+                turns.append({
+                    "role": "assistant",
+                    "content": content,
+                    "tool_calls": None,
+                    "tool_results": None,
+                })
+                conversation.append({"role": "assistant", "content": content})
+                break
+
+            # --- Resolve tool calls ---
+            conversation.append({
+                "role": "assistant",
+                "content": content or None,
+                "tool_calls": tool_calls_list,
+            })
+
+            tool_results = self._resolve_tool_calls(
+                tool_calls_list, tool_handlers, conversation
+            )
+
+            turns.append({
+                "role": "assistant",
+                "content": content,
+                "tool_calls": tool_calls_list,
+                "tool_results": tool_results,
+            })
+        else:
+            raise RuntimeError(
+                f"Agentic loop did not complete within {max_turns} turns. "
+                f"Last turn had {len(tool_calls_list) if tool_calls_list else 0} tool calls."
+            )
+
+        total_elapsed = time.time() - start_time
+        logger.info(
+            f"  [Harness] Completed in {total_elapsed:.1f}s "
+            f"({len(turns)} turns, {total_usage['total_tokens']} total tokens)"
+        )
+
+        return {
+            "content": turns[-1]["content"] if turns else "",
+            "turns": turns,
+            "messages": conversation,
+            "total_usage": total_usage,
+        }
+
+    # ------------------------------------------------------------------
+    # Internal helpers
+    # ------------------------------------------------------------------
+
+    def _stream_turn(self, conversation, tools, total_usage, **kwargs):
+        """Execute one streaming turn, returning (content, tool_calls, finish_reason)."""
+        response_stream = self._client.chat.completions.create(
+            model=self.model,
+            messages=conversation,
+            tools=tools,
             stream=True,
             **kwargs,
         )
-        content_parts: list[str] = []
-        chunks: list = []
-        usage = None
-        for chunk in response_stream:
-            chunks.append(chunk)
-            if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
-                content_parts.append(chunk.choices[0].delta.content)
-            if hasattr(chunk, "usage") and chunk.usage:
-                usage = {
-                    "prompt_tokens": chunk.usage.prompt_tokens or 0,
-                    "completion_tokens": chunk.usage.completion_tokens or 0,
-                    "total_tokens": chunk.usage.total_tokens or 0,
-                }
 
-        elapsed = time.time() - start_time
-        logger.info(f"  [DirectRequest] Streaming done in {elapsed:.1f}s ({len(chunks)} chunks)")
-        return {
-            "content": "".join(content_parts),
-            "chunks": chunks,
-            "usage": usage,
-        }
-    else:
-        response = client.chat.completions.create(
-            model=model,
-            messages=messages,
+        content_parts: list[str] = []
+        tool_calls_by_index: dict[int, dict] = {}
+        finish_reason = None
+
+        for chunk in response_stream:
+            if not chunk.choices:
+                continue
+            delta = chunk.choices[0].delta
+            if delta and delta.content:
+                content_parts.append(delta.content)
+            if delta and delta.tool_calls:
+                for tc_delta in delta.tool_calls:
+                    idx = tc_delta.index
+                    if idx not in tool_calls_by_index:
+                        tool_calls_by_index[idx] = {
+                            "id": tc_delta.id or "",
+                            "type": "function",
+                            "function": {"name": "", "arguments": ""},
+                        }
+                    tc_entry = tool_calls_by_index[idx]
+                    if tc_delta.id:
+                        tc_entry["id"] = tc_delta.id
+                    if tc_delta.function:
+                        if tc_delta.function.name:
+                            tc_entry["function"]["name"] += tc_delta.function.name
+                        if tc_delta.function.arguments:
+                            tc_entry["function"]["arguments"] += tc_delta.function.arguments
+            if chunk.choices[0].finish_reason:
+                finish_reason = chunk.choices[0].finish_reason
+            if hasattr(chunk, "usage") and chunk.usage:
+                total_usage["prompt_tokens"] += chunk.usage.prompt_tokens or 0
+                total_usage["completion_tokens"] += chunk.usage.completion_tokens or 0
+                total_usage["total_tokens"] += chunk.usage.total_tokens or 0
+
+        content = "".join(content_parts)
+        tool_calls_list = (
+            [tool_calls_by_index[i] for i in sorted(tool_calls_by_index)]
+            if tool_calls_by_index else None
+        )
+        return content, tool_calls_list, finish_reason
+
+    def _non_stream_turn(self, conversation, tools, total_usage, **kwargs):
+        """Execute one non-streaming turn, returning (content, tool_calls, finish_reason)."""
+        response = self._client.chat.completions.create(
+            model=self.model,
+            messages=conversation,
+            tools=tools,
             stream=False,
             **kwargs,
         )
-        elapsed = time.time() - start_time
-        logger.info(f"  [DirectRequest] Non-streaming done in {elapsed:.1f}s")
-
         choice = response.choices[0]
-        return {
-            "content": choice.message.content or "",
-            "role": choice.message.role,
-            "tool_calls": [tc.model_dump() for tc in choice.message.tool_calls] if choice.message.tool_calls else None,
-            "usage": {
-                "prompt_tokens": response.usage.prompt_tokens,
-                "completion_tokens": response.usage.completion_tokens,
-                "total_tokens": response.usage.total_tokens,
-            } if response.usage else None,
-            "raw": response,
-        }
+        content = choice.message.content or ""
+        tool_calls_list = (
+            [tc.model_dump() for tc in choice.message.tool_calls]
+            if choice.message.tool_calls
+            else None
+        )
+        finish_reason = choice.finish_reason
+
+        if response.usage:
+            total_usage["prompt_tokens"] += response.usage.prompt_tokens
+            total_usage["completion_tokens"] += response.usage.completion_tokens
+            total_usage["total_tokens"] += response.usage.total_tokens
+
+        return content, tool_calls_list, finish_reason
+
+    def _resolve_tool_calls(self, tool_calls_list, tool_handlers, conversation):
+        """Execute tool handlers and append results to conversation."""
+        tool_results = []
+        for tc in tool_calls_list:
+            func_name = tc["function"]["name"]
+            raw_args = tc["function"]["arguments"]
+
+            try:
+                args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+            except json.JSONDecodeError:
+                args = {"_raw": raw_args}
+
+            handler = tool_handlers.get(func_name)
+            if handler is None:
+                raise ValueError(
+                    f"Tool call '{func_name}' has no handler. "
+                    f"Available: {list(tool_handlers.keys())}"
+                )
+
+            logger.info(f"  [Harness] Executing tool '{func_name}' with args: {str(args)[:100]}")
+            try:
+                result_content = handler(args)
+            except Exception as e:
+                result_content = json.dumps({"error": str(e)})
+                logger.warning(f"  [Harness] Tool '{func_name}' raised: {e}")
+
+            if not isinstance(result_content, str):
+                result_content = json.dumps(result_content)
+
+            conversation.append({
+                "role": "tool",
+                "tool_call_id": tc["id"],
+                "content": result_content,
+            })
+            tool_results.append({
+                "tool_call_id": tc["id"],
+                "function_name": func_name,
+                "arguments": args,
+                "result": result_content,
+            })
+
+        return tool_results
+
+
+# Convenience aliases for backward compatibility
+def send_openai_request(base_url, model, messages, **kwargs):
+    """Shorthand: create a temporary harness and call ``chat``."""
+    session_id = kwargs.pop("session_id", None)
+    timeout = kwargs.pop("timeout", 120.0)
+    harness = SwitchyardDummyHarness(base_url=base_url, model=model, timeout=timeout, session_id=session_id)
+    return harness.chat(messages, **kwargs)
+
+
+def send_openai_agentic_request(base_url, model, messages, tools, tool_handlers, **kwargs):
+    """Shorthand: create a temporary harness and call ``chat_with_tools``."""
+    session_id = kwargs.pop("session_id", None)
+    timeout = kwargs.pop("timeout", 120.0)
+    harness = SwitchyardDummyHarness(base_url=base_url, model=model, timeout=timeout, session_id=session_id)
+    return harness.chat_with_tools(messages, tools=tools, tool_handlers=tool_handlers, **kwargs)
