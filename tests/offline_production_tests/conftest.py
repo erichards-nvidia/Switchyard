@@ -1082,6 +1082,117 @@ def parse_tool_arguments(tool_call: dict) -> dict:
     return args
 
 
+def parse_cli_events(result: subprocess.CompletedProcess) -> list[dict]:
+    """
+    Parse JSONL events from OpenCode CLI --format json output.
+
+    OpenCode CLI with --format json writes one JSON object per line (JSONL)
+    to stdout. Each line has a 'type' field indicating the event type:
+    step_start, tool_use, text, step_finish, error.
+
+    Args:
+        result: CompletedProcess from run_opencode_cli (must use --format json)
+
+    Returns:
+        List of parsed event dictionaries
+    """
+    events = []
+    if not result.stdout:
+        return events
+    for line in result.stdout.strip().split("\n"):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            events.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return events
+
+
+def cli_has_subagent_invocation(result: subprocess.CompletedProcess) -> bool:
+    """
+    Check if the CLI output contains a 'task' tool_use event (sub-agent spawn).
+
+    When a primary agent invokes a sub-agent (e.g., @explore, @general),
+    it uses the 'task' tool. This function checks for completed 'task'
+    tool_use events in the CLI JSON output.
+
+    Args:
+        result: CompletedProcess from run_opencode_cli (must use --format json)
+
+    Returns:
+        True if a 'task' tool invocation was found, False otherwise
+    """
+    for event in parse_cli_events(result):
+        if (event.get("type") == "tool_use"
+                and event.get("part", {}).get("tool") == "task"):
+            return True
+    return False
+
+
+def get_cli_task_tool_events(result: subprocess.CompletedProcess) -> list[dict]:
+    """
+    Extract all 'task' tool_use events from CLI output.
+
+    Each event contains the sub-agent invocation details including
+    the agent type, prompt, and output.
+
+    Args:
+        result: CompletedProcess from run_opencode_cli (must use --format json)
+
+    Returns:
+        List of task tool_use event dictionaries
+    """
+    return [
+        event for event in parse_cli_events(result)
+        if (event.get("type") == "tool_use"
+            and event.get("part", {}).get("tool") == "task")
+    ]
+
+
+def get_cli_session_ids(result: subprocess.CompletedProcess) -> set[str]:
+    """
+    Extract all unique session IDs from CLI JSON output.
+
+    When sub-agents are spawned, they create child sessions with different
+    session IDs. Multiple session IDs indicate sub-agent invocation.
+
+    Args:
+        result: CompletedProcess from run_opencode_cli (must use --format json)
+
+    Returns:
+        Set of unique session ID strings
+    """
+    session_ids = set()
+    for event in parse_cli_events(result):
+        sid = event.get("sessionID")
+        if sid:
+            session_ids.add(sid)
+    return session_ids
+
+
+def get_cli_text_content(result: subprocess.CompletedProcess) -> str:
+    """
+    Extract all text content from CLI JSON output.
+
+    Concatenates all 'text' events to reconstruct the full assistant response.
+
+    Args:
+        result: CompletedProcess from run_opencode_cli (must use --format json)
+
+    Returns:
+        Combined text content string
+    """
+    texts = []
+    for event in parse_cli_events(result):
+        if event.get("type") == "text":
+            text = event.get("part", {}).get("text", "")
+            if text:
+                texts.append(text)
+    return "\n".join(texts)
+
+
 @pytest.fixture(scope="function")
 def test_workspace(tmp_path) -> Path:
     """
@@ -1240,3 +1351,244 @@ def mcp_config_file(tmp_path, proxy_server) -> Path:
         Path to the configuration file
     """
     return _create_opencode_config(tmp_path, include_mcp=True)
+
+
+# ---------------------------------------------------------------------------
+# Direct-requester proxy fixtures (no CLI intermediary)
+# ---------------------------------------------------------------------------
+# These fixtures start a switchyard proxy using the OpenAI client strategy
+# and provide an OpenAI SDK client for sending requests directly.
+# This gives full control over request parameters (stream, messages, etc.)
+
+# Default port for the direct-requester proxy
+DEFAULT_DIRECT_PROXY_PORT = 4001
+
+
+@pytest.fixture(scope="module")
+def module_direct_proxy_server(request, module_test_root: Path) -> Generator[dict, None, None]:
+    """
+    Start a proxy server using the OpenAI client strategy (no LiteLLM).
+
+    This server is shared across all tests in the module.  Unlike the
+    opencode/claude proxy fixtures it is intended for *direct* HTTP
+    requests via the OpenAI Python SDK — no CLI intermediary.
+
+    The strategy chain is:
+        Debug -> RequestBuffer -> OpenAIClient -> StreamingDataLogging -> Debug
+
+    Configuration sources (in priority order):
+    1. Environment variables: NVIDIA_API_KEY, NVIDIA_BASE_URL, NVIDIA_MODEL
+    2. Secrets file: secrets/secrets.json
+    """
+    config = get_nvidia_config()
+    api_key = config["api_key"]
+    base_url = config["base_url"]
+    model = config["model"]
+
+    if not api_key:
+        pytest.skip(
+            "NVIDIA API key not found. Set NVIDIA_API_KEY environment variable "
+            "or create secrets/secrets.json (copy from secrets/secrets.template.json)"
+        )
+
+    module_name = request.module.__name__.split(".")[-1]
+    rl_dir = module_test_root
+    port = find_free_port()
+
+    logger.info("")
+    logger.info(f"[DirectProxy] {'='*60}")
+    logger.info(f"[DirectProxy] Starting MODULE-SCOPED direct proxy for: {module_name}")
+    logger.info(f"[DirectProxy] {'='*60}")
+    logger.info(f"[DirectProxy] Port: {port}")
+    logger.info(f"[DirectProxy] RL data dir: {rl_dir}")
+    logger.info(f"[DirectProxy] Model: {model}")
+
+    # Use nemo-switchyard-opencode entry point (OpenAI client strategy stack)
+    opencode_cmd = REPO_ROOT / ".venv" / "bin" / "nemo-switchyard-opencode"
+
+    processor_type = os.environ.get("PROCESSOR_TYPE", "pair")
+    provider_id = os.environ.get("PROVIDER_ID", "openai")
+    agent = os.environ.get("AGENT", "assistant")
+
+    cmd = [
+        str(opencode_cmd),
+        "--host", "127.0.0.1",
+        "--port", str(port),
+        "--api-key", api_key,
+        "--base-url", base_url,
+        "--model", model,
+        "--rl-log-dir", str(rl_dir),
+        "--processor-type", processor_type,
+        "--provider-id", provider_id,
+        "--agent", agent,
+    ]
+
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+
+    logger.info("[DirectProxy] Waiting for server to be ready...")
+    server_ready = wait_for_server(port, timeout=30.0, server_name="DirectProxy")
+    if not server_ready:
+        proc.terminate()
+        proc.wait()
+        stdout, stderr = proc.communicate()
+        pytest.fail(
+            f"Direct proxy server failed to start within timeout.\n"
+            f"stdout: {stdout.decode()}\n"
+            f"stderr: {stderr.decode()}"
+        )
+
+    logger.info(f"[DirectProxy] Server ready at http://127.0.0.1:{port}")
+
+    yield {
+        "process": proc,
+        "port": port,
+        "rl_dir": rl_dir,
+        "base_url": f"http://127.0.0.1:{port}",
+        "model": model,
+        "module_name": module_name,
+    }
+
+    logger.info(f"[DirectProxy] Shutting down module proxy for {module_name}...")
+    proc.terminate()
+    try:
+        proc.wait(timeout=5.0)
+    except subprocess.TimeoutExpired:
+        logger.warning("[DirectProxy] Server did not stop gracefully, killing...")
+        proc.kill()
+        proc.wait()
+    logger.info("[DirectProxy] Module proxy stopped")
+
+
+@pytest.fixture(scope="function")
+def direct_proxy_server(request, module_direct_proxy_server: dict, module_test_root: Path) -> Generator[dict, None, None]:
+    """
+    Provide a direct-requester proxy for each test, reusing the module server.
+
+    Similar to ``proxy_server`` but backed by ``module_direct_proxy_server``.
+    Each test gets its own metadata while sharing the same running server.
+    """
+    test_name = request.node.name
+    if request.node.cls:
+        test_name = f"{request.node.cls.__name__}__{test_name}"
+    test_name = test_name.replace("[", "_").replace("]", "_").replace("/", "_")
+
+    logger.info("")
+    logger.info(f"[Test] {'='*60}")
+    logger.info(f"[Test] Running (direct): {test_name}")
+    logger.info(f"[Test] {'='*60}")
+
+    yield {
+        "process": module_direct_proxy_server["process"],
+        "port": module_direct_proxy_server["port"],
+        "rl_dir": module_direct_proxy_server["rl_dir"],
+        "base_url": module_direct_proxy_server["base_url"],
+        "model": module_direct_proxy_server["model"],
+        "test_name": test_name,
+    }
+
+    logger.info(f"[Test] Completed (direct): {test_name}")
+
+
+def send_openai_request(
+    base_url: str,
+    model: str,
+    messages: list[dict],
+    stream: bool = False,
+    session_id: str | None = None,
+    timeout: float = 120.0,
+    **kwargs,
+) -> dict:
+    """
+    Send a chat completion request to the proxy via the OpenAI Python SDK.
+
+    This is the "direct requester" — no CLI intermediary.  The caller has
+    full control over every parameter (stream, messages, tools, etc.).
+
+    Args:
+        base_url: Proxy base URL, e.g. ``http://127.0.0.1:4001``
+        model: Model name recognised by the proxy
+        messages: Chat messages list
+        stream: Whether to request a streaming response
+        session_id: Optional session ID sent via ``proxy_x_session_id`` header
+        timeout: Request timeout in seconds
+        **kwargs: Additional keyword arguments forwarded to the SDK
+
+    Returns:
+        For non-streaming: dict with ``content`` (str), ``role`` (str),
+        ``tool_calls`` (list | None), ``usage`` (dict), and ``raw``
+        (the full ChatCompletion object).
+        For streaming: dict with ``content`` (str), ``chunks`` (list),
+        and ``usage`` (dict | None).
+    """
+    import openai
+
+    extra_headers = {}
+    if session_id:
+        extra_headers["proxy_x_session_id"] = session_id
+
+    client = openai.OpenAI(
+        base_url=f"{base_url}/v1",
+        api_key="not-used-proxy-handles-auth",
+        timeout=timeout,
+        default_headers=extra_headers,
+    )
+
+    prompt_preview = str(messages[-1].get("content", ""))[:60]
+    logger.info(f"  [DirectRequest] Sending {'streaming' if stream else 'non-streaming'} request: {prompt_preview}...")
+
+    start_time = time.time()
+
+    if stream:
+        response_stream = client.chat.completions.create(
+            model=model,
+            messages=messages,
+            stream=True,
+            **kwargs,
+        )
+        content_parts: list[str] = []
+        chunks: list = []
+        usage = None
+        for chunk in response_stream:
+            chunks.append(chunk)
+            if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
+                content_parts.append(chunk.choices[0].delta.content)
+            if hasattr(chunk, "usage") and chunk.usage:
+                usage = {
+                    "prompt_tokens": chunk.usage.prompt_tokens or 0,
+                    "completion_tokens": chunk.usage.completion_tokens or 0,
+                    "total_tokens": chunk.usage.total_tokens or 0,
+                }
+
+        elapsed = time.time() - start_time
+        logger.info(f"  [DirectRequest] Streaming done in {elapsed:.1f}s ({len(chunks)} chunks)")
+        return {
+            "content": "".join(content_parts),
+            "chunks": chunks,
+            "usage": usage,
+        }
+    else:
+        response = client.chat.completions.create(
+            model=model,
+            messages=messages,
+            stream=False,
+            **kwargs,
+        )
+        elapsed = time.time() - start_time
+        logger.info(f"  [DirectRequest] Non-streaming done in {elapsed:.1f}s")
+
+        choice = response.choices[0]
+        return {
+            "content": choice.message.content or "",
+            "role": choice.message.role,
+            "tool_calls": [tc.model_dump() for tc in choice.message.tool_calls] if choice.message.tool_calls else None,
+            "usage": {
+                "prompt_tokens": response.usage.prompt_tokens,
+                "completion_tokens": response.usage.completion_tokens,
+                "total_tokens": response.usage.total_tokens,
+            } if response.usage else None,
+            "raw": response,
+        }
