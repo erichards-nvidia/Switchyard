@@ -32,7 +32,7 @@ class NemoSwitchyardAnthropicToOpenAIStrategy(NemoSwitchyardStrategy):
     ```python
     strategies = [
         NemoSwitchyardAnthropicToOpenAIStrategy(),  # First: translate
-        NemoSwitchyardLiteLLMStrategy(),           # Then: call LLM
+        NemoSwitchyardOpenAIClientStrategy(cfg),    # Then: call LLM
         NemoSwitchyardOpenAIToAnthropicStrategy(), # Finally: translate back
     ]
     ```

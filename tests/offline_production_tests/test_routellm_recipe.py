@@ -19,15 +19,29 @@ Prerequisites:
     - routellm must be installed: pip install nemo-switchyard[routellm]
 
 Run with:
+    # Run ALL test classes:
     pytest tests/offline_production_tests/test_routellm_recipe.py -v
 
-    # Run a single class:
+    # Run a SINGLE class to stay within backend rate limits:
     pytest tests/offline_production_tests/test_routellm_recipe.py -v -k TestRouteLLMBasic
     pytest tests/offline_production_tests/test_routellm_recipe.py -v -k TestRouteLLMRouting
+    pytest tests/offline_production_tests/test_routellm_recipe.py -v -k TestRouteLLMMultiTurn
+    pytest tests/offline_production_tests/test_routellm_recipe.py -v -k TestRouteLLMRecipeConfig
+
+Test Class Groups (each can run independently):
+    - TestRouteLLMBasic: Basic sync/async completions (4 tests)
+    - TestRouteLLMRouting: Routing behavior with different thresholds (5 tests)
+    - TestRouteLLMMultiTurn: Multi-turn conversations (2 tests)
+    - TestRouteLLMRecipeConfig: Recipe configuration validation (2 tests)
+
+Note on backend rate limits:
+    The NVIDIA backend API may throttle after ~20 rapid-fire requests.
+    If tests time out, run one class at a time using ``-k ClassName``.
 """
 
 import asyncio
 import logging
+import time
 
 import pytest
 
@@ -37,6 +51,20 @@ pytestmark = pytest.mark.integration
 from tests.offline_production_tests.conftest import get_nvidia_config
 
 logger = logging.getLogger("offline_tests.routellm")
+
+# ---------------------------------------------------------------------------
+# Rate-limit guard: add a short delay between tests to avoid 429s from
+# the NVIDIA inference backend.
+# ---------------------------------------------------------------------------
+RATE_LIMIT_DELAY_SECONDS = 2.0
+
+
+@pytest.fixture(autouse=True)
+def _rate_limit_delay():
+    """Add a small delay after each test to avoid hitting backend rate limits."""
+    yield
+    logger.debug(f"  [RateLimit] Sleeping {RATE_LIMIT_DELAY_SECONDS}s between tests...")
+    time.sleep(RATE_LIMIT_DELAY_SECONDS)
 
 # ---------------------------------------------------------------------------
 # Model names on the NVIDIA inference backend.

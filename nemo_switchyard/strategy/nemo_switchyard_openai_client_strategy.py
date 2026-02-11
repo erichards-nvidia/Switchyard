@@ -30,9 +30,8 @@ class NemoSwitchyardOpenAIClientStrategy(NemoSwitchyardStrategy):
     """
     Strategy that uses the official OpenAI Python SDK to make LLM API calls.
 
-    This strategy is an alternative to LiteLLMStrategy for cases where you want
-    direct OpenAI SDK usage with custom base_url support (e.g., for NVIDIA NIM,
-    Azure OpenAI, or other OpenAI-compatible APIs).
+    This strategy uses the official OpenAI SDK with custom base_url support
+    (e.g., for NVIDIA NIM, Azure OpenAI, or other OpenAI-compatible APIs).
 
     Example:
 

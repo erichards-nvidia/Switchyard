@@ -12,7 +12,7 @@ requires-python = ">=3.10,<3.13"
 authors = [
     {name = "Your Name", email = "your.email@example.com"}
 ]
-keywords = ["llm", "switchyard", "routing", "litellm", "routellm", "openai", "nemo"]
+keywords = ["llm", "switchyard", "routing", "routellm", "openai", "nemo"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
@@ -32,9 +32,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-litellm = [
-    "litellm>=1.0.0",
-]
 routellm = [
     "routellm[serve]>=0.1.0",
 ]
@@ -59,7 +56,7 @@ benchmark = [
     "swebench>=2.0.0",
 ]
 all = [
-    "nemo-switchyard[litellm,routellm,anthropic,dev]",
+    "nemo-switchyard[routellm,anthropic,dev]",
 ]
 
 [project.scripts]

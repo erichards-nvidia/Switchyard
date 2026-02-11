@@ -19,12 +19,12 @@ class NemoSwitchyard:
     from nemo_switchyard import NemoSwitchyard
     from nemo_switchyard.strategy import (
         NemoSwitchyardRouteLLMStrategy,
-        NemoSwitchyardLiteLLMStrategy,
+        NemoSwitchyardOpenAIClientStrategy,
     )
     
     strategies = [
         NemoSwitchyardRouteLLMStrategy(routellm_config),
-        NemoSwitchyardLiteLLMStrategy(),
+        NemoSwitchyardOpenAIClientStrategy(openai_config),
     ]
     proxy = NemoSwitchyard(strategies)
     
@@ -49,8 +49,6 @@ class NemoSwitchyard:
         """
         Sync: Process a completion request through the strategy chain.
 
-        This is a drop-in replacement for litellm.completion().
-
         Args:
             **kwargs: Request parameters in OpenAI format (messages, model, etc.).
 
@@ -68,8 +66,6 @@ class NemoSwitchyard:
     async def acompletion(self, **kwargs: Any) -> Any:
         """
         Async: Process a completion request through the strategy chain.
-
-        This is a drop-in replacement for litellm.acompletion().
 
         Args:
             **kwargs: Request parameters in OpenAI format (messages, model, etc.).
