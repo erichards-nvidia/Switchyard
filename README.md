@@ -150,24 +150,6 @@ response = await switchyard.acompletion(
 )
 ```
 
-### LiteLLM Strategy (100+ Providers)
-
-Requires `uv sync --extra litellm`.
-
-```python
-from nemo_switchyard import NemoSwitchyard, NemoSwitchyardLiteLLMStrategy
-
-strategies = [NemoSwitchyardLiteLLMStrategy()]
-switchyard = NemoSwitchyard(strategies)
-
-response = switchyard.completion(
-    model="openai/gpt-4",
-    messages=[{"role": "user", "content": "Hello!"}],
-    temperature=0.7,
-    max_tokens=256,
-)
-```
-
 ### RouteLLM Strategy (Cost Optimization)
 
 Requires `uv sync --extra routellm` and `OPENAI_API_KEY` set.
@@ -261,7 +243,6 @@ See `examples/` for more complete examples.
 | Strategy | Description |
 |----------|-------------|
 | `OpenAIClientStrategy` | Direct OpenAI SDK client with custom `base_url` support (NVIDIA NIM, Azure, vLLM) |
-| `LiteLLMStrategy` | Unified access to 100+ LLM providers via LiteLLM (optional dependency) |
 | `RouteLLMStrategy` | Intelligent routing between strong/weak models based on query complexity |
 
 ### Translation Strategies
@@ -398,7 +379,7 @@ See [benchmark/readme.md](benchmark/readme.md) for details.
 | `OPENAI_API_BASE` / `OPENAI_BASE_URL` | Base URL for OpenAI-compatible API |
 | `ANTHROPIC_API_KEY` | API key for Anthropic Claude |
 | `NVIDIA_API_KEY` | API key for NVIDIA inference API |
-| `TARGET_MODEL` | Override the target model for LiteLLM strategy |
+| `TARGET_MODEL` | Override the target model |
 
 ## Documentation
 

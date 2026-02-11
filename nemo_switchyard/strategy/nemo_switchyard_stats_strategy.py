@@ -49,14 +49,14 @@ class NemoSwitchyardStatsStrategy(NemoSwitchyardStrategy):
     """
     Strategy that tracks and accumulates token usage statistics.
     
-    This strategy should be placed AFTER the LLM strategy (LiteLLM/RouteLLM)
+    This strategy should be placed AFTER the LLM strategy (OpenAIClient/RouteLLM)
     in the chain. It uses ctx.response to get the response and extract stats.
     
     Example:
     
     ```python
     strategies = [
-        NemoSwitchyardLiteLLMStrategy(),
+        NemoSwitchyardOpenAIClientStrategy(openai_config),
         NemoSwitchyardStatsStrategy(NemoSwitchyardStatsStrategyConfig(
             log_per_request=True,
         )),

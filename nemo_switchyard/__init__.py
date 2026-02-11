@@ -1,7 +1,7 @@
 """
 NemoSwitchyard - A chainable LLM proxy service with strategy pattern.
 
-This library provides a drop-in replacement for LiteLLM with support for
+This library provides an extensible LLM proxy with support for
 intelligent model routing via RouteLLM and extensible strategy chains.
 """
 
@@ -25,6 +25,7 @@ from nemo_switchyard.nemo_switchyard_model_comparison_strategy_config import (
 from nemo_switchyard.nemo_switchyard_openai_client_strategy_config import (
     NemoSwitchyardOpenAIClientStrategyConfig,
 )
+from nemo_switchyard.nemo_switchyard_recipes import NemoSwitchyardRecipes
 from nemo_switchyard.nemo_switchyard_exceptions import (
     NemoSwitchyardError,
     NemoSwitchyardConfigError,
@@ -44,20 +45,13 @@ from nemo_switchyard.strategy import (
 )
 
 
-def __getattr__(name: str):
-    """Lazy import for classes with optional dependencies."""
-    if name == "NemoSwitchyardLiteLLMStrategy":
-        from nemo_switchyard.strategy import NemoSwitchyardLiteLLMStrategy
-        return NemoSwitchyardLiteLLMStrategy
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
 __all__ = [
     # Main classes
     "NemoSwitchyard",
+    "NemoSwitchyardRecipes",
     # Strategy classes
     "NemoSwitchyardStrategy",
     "NemoSwitchyardRouteLLMStrategy",
-    "NemoSwitchyardLiteLLMStrategy",
     "NemoSwitchyardStatsStrategy",
     "NemoSwitchyardAnthropicToOpenAIStrategy",
     "NemoSwitchyardOpenAIToAnthropicStrategy",
