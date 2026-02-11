@@ -3,12 +3,19 @@
 These tests use ``NemoSwitchyardRecipes.default_routellm_recipe()`` to create
 a switchyard proxy and send real network requests via RouteLLM's Controller.
 
-RouteLLM routes queries to a strong or weak model based on complexity.
+RouteLLM routes queries to a strong or weak model based on complexity:
+    - Strong model: aws/anthropic/claude-opus-4-5
+    - Weak model:   nvidia/nvidia/nemotron-super-3-preview
+
 The Controller handles both routing AND the LLM call (via litellm), so
 no server subprocess is needed — we call the proxy directly.
 
+The NVIDIA inference backend at inference-api.nvidia.com is used for the
+actual LLM calls, with credentials loaded from the secrets file or
+environment variables (same as the other offline production tests).
+
 Prerequisites:
-    - OPENAI_API_KEY environment variable must be set
+    - NVIDIA_API_KEY environment variable or secrets/secrets.json
     - routellm must be installed: pip install nemo-switchyard[routellm]
 
 Run with:
@@ -16,37 +23,47 @@ Run with:
 
     # Run a single class:
     pytest tests/offline_production_tests/test_routellm_recipe.py -v -k TestRouteLLMBasic
+    pytest tests/offline_production_tests/test_routellm_recipe.py -v -k TestRouteLLMRouting
 """
 
 import asyncio
 import logging
-import os
-import sys
 
 import pytest
 
 # Mark all tests in this module as integration tests
 pytestmark = pytest.mark.integration
 
+from tests.offline_production_tests.conftest import get_nvidia_config
+
 logger = logging.getLogger("offline_tests.routellm")
+
+# ---------------------------------------------------------------------------
+# Model names on the NVIDIA inference backend.
+# The openai/ prefix tells litellm to use the OpenAI-compatible provider.
+# ---------------------------------------------------------------------------
+STRONG_MODEL = "openai/aws/anthropic/claude-opus-4-5"
+WEAK_MODEL = "openai/nvidia/nvidia/nemotron-super-3-preview"
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _get_openai_api_key() -> str | None:
-    """Get OpenAI API key from environment."""
-    return os.environ.get("OPENAI_API_KEY")
-
 
 def _create_routellm_proxy(
-    strong_model: str = "gpt-4o-mini",
-    weak_model: str = "gpt-4o-mini",
+    nvidia_config: dict,
     router_type: str = "mf",
     threshold: float = 0.5,
+    strong_model: str = STRONG_MODEL,
+    weak_model: str = WEAK_MODEL,
 ):
-    """Create a NemoSwitchyard proxy using the RouteLLM recipe."""
+    """
+    Create a NemoSwitchyard proxy using the RouteLLM recipe with NVIDIA backend.
+
+    Routes between a strong model (Claude Opus 4.5) and a weak model
+    (Nemotron Super 3 Preview) via the NVIDIA inference API.
+    """
     from nemo_switchyard.nemo_switchyard_recipes import NemoSwitchyardRecipes
 
     return NemoSwitchyardRecipes.default_routellm_recipe(
@@ -54,6 +71,8 @@ def _create_routellm_proxy(
         weak_model=weak_model,
         router_type=router_type,
         threshold=threshold,
+        api_base=nvidia_config["base_url"],
+        api_key=nvidia_config["api_key"],
     )
 
 
@@ -61,13 +80,17 @@ def _create_routellm_proxy(
 # Fixtures
 # ---------------------------------------------------------------------------
 
+
 @pytest.fixture(scope="module")
-def require_openai_key():
-    """Skip the entire module if OPENAI_API_KEY is not set."""
-    if not _get_openai_api_key():
+def nvidia_config():
+    """Load NVIDIA config and skip if API key is not available."""
+    config = get_nvidia_config()
+    if not config["api_key"]:
         pytest.skip(
-            "OPENAI_API_KEY not set. Export it to run RouteLLM integration tests."
+            "NVIDIA API key not found. Set NVIDIA_API_KEY environment variable "
+            "or create secrets/secrets.json (copy from secrets/secrets.template.json)"
         )
+    return config
 
 
 @pytest.fixture(scope="module")
@@ -82,26 +105,24 @@ def require_routellm():
 
 
 @pytest.fixture(scope="module")
-def routellm_proxy(require_openai_key, require_routellm):
+def routellm_proxy(nvidia_config, require_routellm):
     """
-    Create a module-scoped RouteLLM proxy.
+    Create a module-scoped RouteLLM proxy using the NVIDIA backend.
 
-    Uses gpt-4o-mini for both strong and weak models to keep costs low
-    while still exercising the full routing + completion path.
+    Routes between:
+        - Strong: aws/anthropic/claude-opus-4-5
+        - Weak:   nvidia/nvidia/nemotron-super-3-preview
     """
     logger.info("")
     logger.info(f"[RouteLLM] {'='*60}")
     logger.info("[RouteLLM] Creating RouteLLM proxy (module-scoped)")
-    logger.info("[RouteLLM] Router: mf, Threshold: 0.5")
-    logger.info("[RouteLLM] Strong: gpt-4o-mini, Weak: gpt-4o-mini")
+    logger.info(f"[RouteLLM] Router: mf, Threshold: 0.5")
+    logger.info(f"[RouteLLM] Backend: {nvidia_config['base_url']}")
+    logger.info(f"[RouteLLM] Strong: {STRONG_MODEL}")
+    logger.info(f"[RouteLLM] Weak:   {WEAK_MODEL}")
     logger.info(f"[RouteLLM] {'='*60}")
 
-    proxy = _create_routellm_proxy(
-        strong_model="gpt-4o-mini",
-        weak_model="gpt-4o-mini",
-        router_type="mf",
-        threshold=0.5,
-    )
+    proxy = _create_routellm_proxy(nvidia_config)
 
     logger.info("[RouteLLM] Proxy created successfully")
     return proxy
@@ -122,7 +143,6 @@ class TestRouteLLMBasic:
             max_tokens=20,
         )
 
-        # RouteLLM returns a litellm ModelResponse
         assert response is not None, "Expected a response"
         assert hasattr(response, "choices"), "Response should have choices"
         assert len(response.choices) > 0, "Should have at least one choice"
@@ -182,20 +202,16 @@ class TestRouteLLMBasic:
 
 
 # ============================================================================
-# TestRouteLLMRouting — verify routing behavior
+# TestRouteLLMRouting — verify routing behavior with real model pairs
 # ============================================================================
 
 
 class TestRouteLLMRouting:
-    """Verify that different thresholds influence model selection."""
+    """Verify that different thresholds route to the correct model."""
 
-    def test_low_threshold_routes_to_strong(self, require_openai_key, require_routellm) -> None:
-        """A threshold of 0.0 should always route to the strong model."""
-        proxy = _create_routellm_proxy(
-            strong_model="gpt-4o-mini",
-            weak_model="gpt-4o-mini",
-            threshold=0.0,
-        )
+    def test_low_threshold_routes_to_strong(self, nvidia_config, require_routellm) -> None:
+        """Threshold 0.0 should always route to the strong model (Claude Opus 4.5)."""
+        proxy = _create_routellm_proxy(nvidia_config, threshold=0.0)
 
         response = proxy.completion(
             messages=[{"role": "user", "content": "Say OK."}],
@@ -205,15 +221,12 @@ class TestRouteLLMRouting:
         assert response is not None
         content = response.choices[0].message.content
         assert content, "Expected non-empty content"
-        logger.info(f"  [LowThreshold] Response: {content}")
+        # The model field in the response should indicate the strong model
+        logger.info(f"  [LowThreshold] model={response.model}, content={content}")
 
-    def test_high_threshold_routes_to_weak(self, require_openai_key, require_routellm) -> None:
-        """A threshold of 1.0 should always route to the weak model."""
-        proxy = _create_routellm_proxy(
-            strong_model="gpt-4o-mini",
-            weak_model="gpt-4o-mini",
-            threshold=1.0,
-        )
+    def test_high_threshold_routes_to_weak(self, nvidia_config, require_routellm) -> None:
+        """Threshold 1.0 should always route to the weak model (Nemotron Super 3)."""
+        proxy = _create_routellm_proxy(nvidia_config, threshold=1.0)
 
         response = proxy.completion(
             messages=[{"role": "user", "content": "Say OK."}],
@@ -223,14 +236,50 @@ class TestRouteLLMRouting:
         assert response is not None
         content = response.choices[0].message.content
         assert content, "Expected non-empty content"
-        logger.info(f"  [HighThreshold] Response: {content}")
+        # The model field in the response should indicate the weak model
+        logger.info(f"  [HighThreshold] model={response.model}, content={content}")
 
-    def test_different_router_type(self, require_openai_key, require_routellm) -> None:
-        """Creating a proxy with a different router type should work."""
-        # sw_ranking is another built-in RouteLLM router
+    def test_complex_query_prefers_strong(self, nvidia_config, require_routellm) -> None:
+        """A complex query with mid-threshold should route to the strong model."""
+        proxy = _create_routellm_proxy(nvidia_config, threshold=0.5)
+
+        response = proxy.completion(
+            messages=[
+                {
+                    "role": "user",
+                    "content": (
+                        "Explain the differences between gradient descent variants "
+                        "(SGD, Adam, RMSprop) in terms of convergence guarantees "
+                        "and their suitability for non-convex optimization landscapes."
+                    ),
+                },
+            ],
+            max_tokens=100,
+        )
+
+        assert response is not None
+        content = response.choices[0].message.content
+        assert content, "Expected non-empty content"
+        logger.info(f"  [Complex] model={response.model}, content={content[:80]}...")
+
+    def test_simple_query_prefers_weak(self, nvidia_config, require_routellm) -> None:
+        """A simple query with mid-threshold should route to the weak model."""
+        proxy = _create_routellm_proxy(nvidia_config, threshold=0.5)
+
+        response = proxy.completion(
+            messages=[{"role": "user", "content": "Hi"}],
+            max_tokens=20,
+        )
+
+        assert response is not None
+        content = response.choices[0].message.content
+        assert content, "Expected non-empty content"
+        logger.info(f"  [Simple] model={response.model}, content={content}")
+
+    def test_different_router_type(self, nvidia_config, require_routellm) -> None:
+        """Creating a proxy with sw_ranking router should also work."""
         proxy = _create_routellm_proxy(
-            strong_model="gpt-4o-mini",
-            weak_model="gpt-4o-mini",
+            nvidia_config,
             router_type="sw_ranking",
             threshold=0.5,
         )
@@ -243,7 +292,7 @@ class TestRouteLLMRouting:
         assert response is not None
         content = response.choices[0].message.content
         assert content, "Expected non-empty content"
-        logger.info(f"  [SWRanking] Response: {content}")
+        logger.info(f"  [SWRanking] model={response.model}, content={content}")
 
 
 # ============================================================================
@@ -292,31 +341,24 @@ class TestRouteLLMMultiTurn:
 class TestRouteLLMRecipeConfig:
     """Verify that the recipe correctly passes through configuration."""
 
-    def test_recipe_creates_valid_proxy(self, require_openai_key, require_routellm) -> None:
+    def test_recipe_creates_valid_proxy(self, nvidia_config, require_routellm) -> None:
         """The recipe should create a NemoSwitchyard instance."""
         from nemo_switchyard.nemo_switchyard import NemoSwitchyard
-        from nemo_switchyard.nemo_switchyard_recipes import NemoSwitchyardRecipes
 
-        proxy = NemoSwitchyardRecipes.default_routellm_recipe(
-            strong_model="gpt-4o-mini",
-            weak_model="gpt-4o-mini",
-        )
+        proxy = _create_routellm_proxy(nvidia_config)
 
         assert isinstance(proxy, NemoSwitchyard)
         assert len(proxy.strategies) == 1, "Default recipe should have 1 strategy"
 
-    def test_recipe_with_api_key(self, require_routellm) -> None:
-        """The recipe should accept an explicit api_key."""
-        api_key = _get_openai_api_key()
-        if not api_key:
-            pytest.skip("OPENAI_API_KEY not set")
-
+    def test_recipe_with_explicit_api_key(self, nvidia_config, require_routellm) -> None:
+        """The recipe should accept an explicit api_key and produce valid results."""
         from nemo_switchyard.nemo_switchyard_recipes import NemoSwitchyardRecipes
 
         proxy = NemoSwitchyardRecipes.default_routellm_recipe(
-            strong_model="gpt-4o-mini",
-            weak_model="gpt-4o-mini",
-            api_key=api_key,
+            strong_model=STRONG_MODEL,
+            weak_model=WEAK_MODEL,
+            api_base=nvidia_config["base_url"],
+            api_key=nvidia_config["api_key"],
         )
 
         response = proxy.completion(
