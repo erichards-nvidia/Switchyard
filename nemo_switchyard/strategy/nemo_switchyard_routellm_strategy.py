@@ -1,131 +1,106 @@
 """RouteLLM strategy for intelligent model routing."""
 
-import os
-from typing import TYPE_CHECKING, Any, Optional
+import logging
+from typing import TYPE_CHECKING, Any
 
 from nemo_switchyard.strategy.nemo_switchyard_strategy import NemoSwitchyardStrategy
 from nemo_switchyard.nemo_switchyard_routellm_strategy_config import NemoSwitchyardRouteLLMStrategyConfig
-from nemo_switchyard.nemo_switchyard_exceptions import NemoSwitchyardStrategyError
 
 if TYPE_CHECKING:
     from nemo_switchyard.proxy_context import ProxyContext
 
+logger = logging.getLogger(__name__)
+
 
 class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
     """
-    Strategy that uses RouteLLM for intelligent model routing.
-    
-    This strategy analyzes incoming queries and routes them to either a
-    strong (expensive) model or a weak (cheap) model based on query complexity.
-    
-    RouteLLM's Controller handles both the routing decision AND the actual
-    LLM API call, so this strategy is typically used as the final strategy
-    in the chain.
-    
-    Example:
-    
-    ```python
-    config = NemoSwitchyardRouteLLMStrategyConfig(
-        router_type="mf",
-        strong_model="gpt-4",
-        weak_model="gpt-3.5-turbo",
-        threshold=0.5,
-    )
-    strategy = NemoSwitchyardRouteLLMStrategy(config)
-    
-    response = strategy.process(ctx, messages=[{"role": "user", "content": "Hello"}])
-    ```
+    Thin wrapper over RouteLLM's Controller for intelligent model routing.
+
+    The Controller analyses incoming queries and routes them to either a
+    strong (expensive) or weak (cheap) model.  It also handles the actual
+    LLM call via litellm, so this strategy is typically the **final**
+    strategy in the chain.
+
+    Example::
+
+        config = NemoSwitchyardRouteLLMStrategyConfig(
+            router_type="mf",
+            strong_model="gpt-4",
+            weak_model="gpt-3.5-turbo",
+            threshold=0.5,
+        )
+        strategy = NemoSwitchyardRouteLLMStrategy(config)
     """
-    
+
     def __init__(
         self,
-        config: Optional[NemoSwitchyardRouteLLMStrategyConfig] = None,
+        config: NemoSwitchyardRouteLLMStrategyConfig,
     ) -> None:
         """
         Initialize the RouteLLM strategy.
-        
+
         Args:
-            config: Strategy configuration. If None, uses default values.
-            
-        Raises:
-            NemoSwitchyardStrategyError: If API key is not available.
+            config: Strategy configuration.  Fields map directly to
+                RouteLLM's ``Controller`` constructor arguments.
         """
-        if config is None:
-            config = NemoSwitchyardRouteLLMStrategyConfig()
-        
-        # Get API key from config or environment
-        api_key = config.api_key or os.environ.get("OPENAI_API_KEY")
-        if not api_key:
-            raise NemoSwitchyardStrategyError(
-                "API key is required for RouteLLM strategy. "
-                "Set it via config.api_key or OPENAI_API_KEY environment variable."
-            )
-        
-        # Import RouteLLM lazily to avoid import-time side effects
+        # Lazy import to avoid import-time side effects
         from routellm.controller import Controller
-        
+
         self.config = config
-        self.router_type = config.router_type
-        self.threshold = config.threshold
-        
-        # Build Controller kwargs
-        controller_kwargs = {
+
+        # Build Controller kwargs — mirrors Controller.__init__ signature
+        controller_kwargs: dict[str, Any] = {
             "routers": [config.router_type],
             "strong_model": config.strong_model,
             "weak_model": config.weak_model,
-            "api_key": api_key,
         }
-        
-        # Add custom API base if specified
-        if config.api_base:
-            controller_kwargs["base_url"] = config.api_base
-        
-        # Initialize the RouteLLM Controller
+        if config.api_base is not None:
+            controller_kwargs["api_base"] = config.api_base
+        if config.api_key is not None:
+            controller_kwargs["api_key"] = config.api_key
+        if config.progress_bar:
+            controller_kwargs["progress_bar"] = config.progress_bar
+
         self.controller = Controller(**controller_kwargs)
-    
+
+        logger.info(
+            "RouteLLM strategy initialized: router=%s, strong=%s, weak=%s, threshold=%s",
+            config.router_type,
+            config.strong_model,
+            config.weak_model,
+            config.threshold,
+        )
+
     def process(self, ctx: "ProxyContext", data: Any) -> Any:
         """
-        Sync: Route and complete the request using RouteLLM.
+        Route and complete the request using RouteLLM (sync).
 
         Args:
             ctx: The shared proxy context.
-            data: Request parameters dict in OpenAI format.
+            data: Request parameters dict in OpenAI chat completion format.
 
         Returns:
             The completion response from the routed model.
         """
-        # Construct the model string for RouteLLM routing
-        model = f"router-{self.router_type}-{self.threshold}"
-
-        # Remove 'model' from data to avoid duplicate argument error
-        data.pop("model", None)
-
-        # RouteLLM Controller handles routing + completion
-        return self.controller.chat.completions.create(
-            model=model,
-            **data,
+        request_data = dict(data)
+        request_data["model"] = (
+            f"router-{self.config.router_type}-{self.config.threshold}"
         )
-    
+        return self.controller.chat.completions.create(**request_data)
+
     async def aprocess(self, ctx: "ProxyContext", data: Any) -> Any:
         """
-        Async: Route and complete the request using RouteLLM.
+        Route and complete the request using RouteLLM (async).
 
         Args:
             ctx: The shared proxy context.
-            data: Request parameters dict in OpenAI format.
+            data: Request parameters dict in OpenAI chat completion format.
 
         Returns:
             The completion response from the routed model.
         """
-        # Construct the model string for RouteLLM routing
-        model = f"router-{self.router_type}-{self.threshold}"
-
-        # Remove 'model' from data to avoid duplicate argument error
-        data.pop("model", None)
-
-        # RouteLLM Controller handles routing + completion
-        # Note: RouteLLM's async API
-        return await self.controller.chat.completions.acreate(
-            model=model,
-            **data,
+        request_data = dict(data)
+        request_data["model"] = (
+            f"router-{self.config.router_type}-{self.config.threshold}"
         )
+        return await self.controller.chat.completions.acreate(**request_data)
