@@ -18,16 +18,21 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
 
     The Controller analyses incoming queries and routes them to either a
     strong (expensive) or weak (cheap) model.  It also handles the actual
-    LLM call via litellm, so this strategy is typically the **final**
-    strategy in the chain.
+    LLM call, so this strategy is typically the **final** strategy in the
+    chain.
+
+    The default router is ``bert`` which runs entirely locally (no external
+    API calls for routing).  Other local options include ``causal_llm``.
+    The ``mf`` and ``sw_ranking`` routers require an ``OPENAI_API_KEY``
+    for embeddings.
 
     Example::
 
         config = NemoSwitchyardRouteLLMStrategyConfig(
-            router_type="mf",
+            router_type="bert",
             strong_model="gpt-4",
             weak_model="gpt-3.5-turbo",
-            threshold=0.5,
+            threshold=0.3,
         )
         strategy = NemoSwitchyardRouteLLMStrategy(config)
     """

@@ -14,21 +14,23 @@ class NemoSwitchyardRouteLLMStrategyConfig:
     time to build the ``router-<type>-<threshold>`` model string.
 
     Attributes:
-        router_type: Router name to load (e.g., "mf", "bert", "sw_ranking", "causal_llm").
+        router_type: Router name to load. Local routers: "bert", "causal_llm".
+            Remote (requires OPENAI_API_KEY for embeddings): "mf", "sw_ranking".
         strong_model: The strong/expensive model for complex queries.
         weak_model: The weak/cheap model for simple queries.
         threshold: Routing threshold (0.0–1.0). Higher values route more traffic
-            to the weak model.
-        api_base: Custom API base URL for the LLM backend (passed through to litellm).
-        api_key: API key for the backend (passed through to litellm).
-            If None, litellm resolves the key from environment variables.
+            to the weak model. For agentic/coding tasks, 0.3 is recommended
+            (routes ~70-80% to strong model for quality preservation).
+        api_base: Custom API base URL for the LLM backend.
+        api_key: API key for the backend.
+            If None, the key is resolved from environment variables.
         progress_bar: Show a progress bar while loading routers.
     """
 
-    router_type: str = "mf"
+    router_type: str = "bert"
     strong_model: str = "gpt-4"
     weak_model: str = "gpt-3.5-turbo"
-    threshold: float = 0.5
+    threshold: float = 0.3
     api_base: Optional[str] = None
     api_key: Optional[str] = None
     progress_bar: bool = False
