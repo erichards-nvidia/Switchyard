@@ -50,15 +50,15 @@ class NemoSwitchyardRecipes:
         *,
         strong_model: str = "gpt-4",
         weak_model: str = "gpt-3.5-turbo",
-        router_type: str = "mf",
-        threshold: float = 0.5,
+        router_type: str = "bert",
+        threshold: float = 0.3,
         api_base: Optional[str] = None,
         api_key: Optional[str] = None,
     ) -> NemoSwitchyard:
         """
         RouteLLM routing with default settings.
 
-        Chain: RouteLLM (routes + calls LLM via litellm)
+        Chain: RouteLLM (routes + calls LLM via RouteLLM Controller)
         """
         from nemo_switchyard.nemo_switchyard_routellm_strategy_config import (
             NemoSwitchyardRouteLLMStrategyConfig,

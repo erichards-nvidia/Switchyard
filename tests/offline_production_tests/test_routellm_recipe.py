@@ -7,8 +7,9 @@ RouteLLM routes queries to a strong or weak model based on complexity:
     - Strong model: aws/anthropic/claude-opus-4-5
     - Weak model:   nvidia/nvidia/nemotron-super-3-preview
 
-The Controller handles both routing AND the LLM call (via litellm), so
-no server subprocess is needed — we call the proxy directly.
+The Controller handles both routing AND the LLM call, so no server
+subprocess is needed — we call the proxy directly.  The default router
+is ``bert`` which runs locally (no OpenAI API key needed for routing).
 
 The NVIDIA inference backend at inference-api.nvidia.com is used for the
 actual LLM calls, with credentials loaded from the secrets file or
@@ -16,7 +17,7 @@ environment variables (same as the other offline production tests).
 
 Prerequisites:
     - NVIDIA_API_KEY environment variable or secrets/secrets.json
-    - routellm must be installed: pip install nemo-switchyard[routellm]
+    - routellm must be installed (included in base install)
 
 Run with:
     # Run ALL test classes:
@@ -68,7 +69,8 @@ def _rate_limit_delay():
 
 # ---------------------------------------------------------------------------
 # Model names on the NVIDIA inference backend.
-# The openai/ prefix tells litellm to use the OpenAI-compatible provider.
+# The openai/ prefix tells RouteLLM (via litellm) to use the
+# OpenAI-compatible provider.
 # ---------------------------------------------------------------------------
 STRONG_MODEL = "openai/aws/anthropic/claude-opus-4-5"
 WEAK_MODEL = "openai/nvidia/nvidia/nemotron-super-3-preview"
@@ -81,8 +83,8 @@ WEAK_MODEL = "openai/nvidia/nvidia/nemotron-super-3-preview"
 
 def _create_routellm_proxy(
     nvidia_config: dict,
-    router_type: str = "mf",
-    threshold: float = 0.5,
+    router_type: str = "bert",
+    threshold: float = 0.3,
     strong_model: str = STRONG_MODEL,
     weak_model: str = WEAK_MODEL,
 ):
@@ -128,7 +130,7 @@ def require_routellm():
         import routellm  # noqa: F401
     except ImportError:
         pytest.skip(
-            "routellm is not installed. Install with: pip install nemo-switchyard[routellm]"
+            "routellm is not installed. Install with: pip install nemo-switchyard"
         )
 
 
@@ -144,7 +146,7 @@ def routellm_proxy(nvidia_config, require_routellm):
     logger.info("")
     logger.info(f"[RouteLLM] {'='*60}")
     logger.info("[RouteLLM] Creating RouteLLM proxy (module-scoped)")
-    logger.info(f"[RouteLLM] Router: mf, Threshold: 0.5")
+    logger.info(f"[RouteLLM] Router: bert, Threshold: 0.3")
     logger.info(f"[RouteLLM] Backend: {nvidia_config['base_url']}")
     logger.info(f"[RouteLLM] Strong: {STRONG_MODEL}")
     logger.info(f"[RouteLLM] Weak:   {WEAK_MODEL}")
@@ -269,7 +271,7 @@ class TestRouteLLMRouting:
 
     def test_complex_query_prefers_strong(self, nvidia_config, require_routellm) -> None:
         """A complex query with mid-threshold should route to the strong model."""
-        proxy = _create_routellm_proxy(nvidia_config, threshold=0.5)
+        proxy = _create_routellm_proxy(nvidia_config, threshold=0.3)
 
         response = proxy.completion(
             messages=[
@@ -292,7 +294,7 @@ class TestRouteLLMRouting:
 
     def test_simple_query_prefers_weak(self, nvidia_config, require_routellm) -> None:
         """A simple query with mid-threshold should route to the weak model."""
-        proxy = _create_routellm_proxy(nvidia_config, threshold=0.5)
+        proxy = _create_routellm_proxy(nvidia_config, threshold=0.3)
 
         response = proxy.completion(
             messages=[{"role": "user", "content": "Hi"}],
@@ -305,11 +307,11 @@ class TestRouteLLMRouting:
         logger.info(f"  [Simple] model={response.model}, content={content}")
 
     def test_different_router_type(self, nvidia_config, require_routellm) -> None:
-        """Creating a proxy with sw_ranking router should also work."""
+        """Creating a proxy with causal_llm router should also work."""
         proxy = _create_routellm_proxy(
             nvidia_config,
-            router_type="sw_ranking",
-            threshold=0.5,
+            router_type="causal_llm",
+            threshold=0.3,
         )
 
         response = proxy.completion(
@@ -320,7 +322,7 @@ class TestRouteLLMRouting:
         assert response is not None
         content = response.choices[0].message.content
         assert content, "Expected non-empty content"
-        logger.info(f"  [SWRanking] model={response.model}, content={content}")
+        logger.info(f"  [CausalLLM] model={response.model}, content={content}")
 
 
 # ============================================================================
