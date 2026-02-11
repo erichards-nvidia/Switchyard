@@ -25,6 +25,7 @@ from nemo_switchyard.nemo_switchyard_model_comparison_strategy_config import (
 from nemo_switchyard.nemo_switchyard_openai_client_strategy_config import (
     NemoSwitchyardOpenAIClientStrategyConfig,
 )
+from nemo_switchyard.nemo_switchyard_recipes import NemoSwitchyardRecipes
 from nemo_switchyard.nemo_switchyard_exceptions import (
     NemoSwitchyardError,
     NemoSwitchyardConfigError,
@@ -54,6 +55,7 @@ def __getattr__(name: str):
 __all__ = [
     # Main classes
     "NemoSwitchyard",
+    "NemoSwitchyardRecipes",
     # Strategy classes
     "NemoSwitchyardStrategy",
     "NemoSwitchyardRouteLLMStrategy",

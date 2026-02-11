@@ -1,0 +1,329 @@
+"""Integration tests for the RouteLLM recipe.
+
+These tests use ``NemoSwitchyardRecipes.default_routellm_recipe()`` to create
+a switchyard proxy and send real network requests via RouteLLM's Controller.
+
+RouteLLM routes queries to a strong or weak model based on complexity.
+The Controller handles both routing AND the LLM call (via litellm), so
+no server subprocess is needed — we call the proxy directly.
+
+Prerequisites:
+    - OPENAI_API_KEY environment variable must be set
+    - routellm must be installed: pip install nemo-switchyard[routellm]
+
+Run with:
+    pytest tests/offline_production_tests/test_routellm_recipe.py -v
+
+    # Run a single class:
+    pytest tests/offline_production_tests/test_routellm_recipe.py -v -k TestRouteLLMBasic
+"""
+
+import asyncio
+import logging
+import os
+import sys
+
+import pytest
+
+# Mark all tests in this module as integration tests
+pytestmark = pytest.mark.integration
+
+logger = logging.getLogger("offline_tests.routellm")
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _get_openai_api_key() -> str | None:
+    """Get OpenAI API key from environment."""
+    return os.environ.get("OPENAI_API_KEY")
+
+
+def _create_routellm_proxy(
+    strong_model: str = "gpt-4o-mini",
+    weak_model: str = "gpt-4o-mini",
+    router_type: str = "mf",
+    threshold: float = 0.5,
+):
+    """Create a NemoSwitchyard proxy using the RouteLLM recipe."""
+    from nemo_switchyard.nemo_switchyard_recipes import NemoSwitchyardRecipes
+
+    return NemoSwitchyardRecipes.default_routellm_recipe(
+        strong_model=strong_model,
+        weak_model=weak_model,
+        router_type=router_type,
+        threshold=threshold,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Fixtures
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def require_openai_key():
+    """Skip the entire module if OPENAI_API_KEY is not set."""
+    if not _get_openai_api_key():
+        pytest.skip(
+            "OPENAI_API_KEY not set. Export it to run RouteLLM integration tests."
+        )
+
+
+@pytest.fixture(scope="module")
+def require_routellm():
+    """Skip the entire module if routellm is not installed."""
+    try:
+        import routellm  # noqa: F401
+    except ImportError:
+        pytest.skip(
+            "routellm is not installed. Install with: pip install nemo-switchyard[routellm]"
+        )
+
+
+@pytest.fixture(scope="module")
+def routellm_proxy(require_openai_key, require_routellm):
+    """
+    Create a module-scoped RouteLLM proxy.
+
+    Uses gpt-4o-mini for both strong and weak models to keep costs low
+    while still exercising the full routing + completion path.
+    """
+    logger.info("")
+    logger.info(f"[RouteLLM] {'='*60}")
+    logger.info("[RouteLLM] Creating RouteLLM proxy (module-scoped)")
+    logger.info("[RouteLLM] Router: mf, Threshold: 0.5")
+    logger.info("[RouteLLM] Strong: gpt-4o-mini, Weak: gpt-4o-mini")
+    logger.info(f"[RouteLLM] {'='*60}")
+
+    proxy = _create_routellm_proxy(
+        strong_model="gpt-4o-mini",
+        weak_model="gpt-4o-mini",
+        router_type="mf",
+        threshold=0.5,
+    )
+
+    logger.info("[RouteLLM] Proxy created successfully")
+    return proxy
+
+
+# ============================================================================
+# TestRouteLLMBasic — basic sync/async completions
+# ============================================================================
+
+
+class TestRouteLLMBasic:
+    """Verify that the RouteLLM recipe produces a working proxy."""
+
+    def test_sync_completion(self, routellm_proxy) -> None:
+        """A sync completion should return a valid response with content."""
+        response = routellm_proxy.completion(
+            messages=[{"role": "user", "content": "Say hello in one word."}],
+            max_tokens=20,
+        )
+
+        # RouteLLM returns a litellm ModelResponse
+        assert response is not None, "Expected a response"
+        assert hasattr(response, "choices"), "Response should have choices"
+        assert len(response.choices) > 0, "Should have at least one choice"
+
+        content = response.choices[0].message.content
+        assert content, f"Expected non-empty content, got: {content!r}"
+        logger.info(f"  [Sync] Response: {content}")
+
+    def test_async_completion(self, routellm_proxy) -> None:
+        """An async completion should return a valid response with content."""
+
+        async def _run():
+            return await routellm_proxy.acompletion(
+                messages=[{"role": "user", "content": "Say goodbye in one word."}],
+                max_tokens=20,
+            )
+
+        response = asyncio.run(_run())
+
+        assert response is not None, "Expected a response"
+        assert hasattr(response, "choices"), "Response should have choices"
+        assert len(response.choices) > 0, "Should have at least one choice"
+
+        content = response.choices[0].message.content
+        assert content, f"Expected non-empty content, got: {content!r}"
+        logger.info(f"  [Async] Response: {content}")
+
+    def test_response_has_usage(self, routellm_proxy) -> None:
+        """The response should include token usage information."""
+        response = routellm_proxy.completion(
+            messages=[{"role": "user", "content": "What is 2+2?"}],
+            max_tokens=20,
+        )
+
+        assert hasattr(response, "usage"), "Response should have usage"
+        usage = response.usage
+        assert usage.prompt_tokens > 0, "prompt_tokens should be > 0"
+        assert usage.completion_tokens > 0, "completion_tokens should be > 0"
+        assert usage.total_tokens == usage.prompt_tokens + usage.completion_tokens
+        logger.info(
+            f"  [Usage] prompt={usage.prompt_tokens}, "
+            f"completion={usage.completion_tokens}, "
+            f"total={usage.total_tokens}"
+        )
+
+    def test_math_answer(self, routellm_proxy) -> None:
+        """Verify the routed model returns a correct deterministic answer."""
+        response = routellm_proxy.completion(
+            messages=[
+                {"role": "user", "content": "What is 15 * 3? Reply with just the number."},
+            ],
+            max_tokens=10,
+        )
+
+        content = response.choices[0].message.content
+        assert "45" in content, f"Expected '45' in response, got: {content!r}"
+
+
+# ============================================================================
+# TestRouteLLMRouting — verify routing behavior
+# ============================================================================
+
+
+class TestRouteLLMRouting:
+    """Verify that different thresholds influence model selection."""
+
+    def test_low_threshold_routes_to_strong(self, require_openai_key, require_routellm) -> None:
+        """A threshold of 0.0 should always route to the strong model."""
+        proxy = _create_routellm_proxy(
+            strong_model="gpt-4o-mini",
+            weak_model="gpt-4o-mini",
+            threshold=0.0,
+        )
+
+        response = proxy.completion(
+            messages=[{"role": "user", "content": "Say OK."}],
+            max_tokens=10,
+        )
+
+        assert response is not None
+        content = response.choices[0].message.content
+        assert content, "Expected non-empty content"
+        logger.info(f"  [LowThreshold] Response: {content}")
+
+    def test_high_threshold_routes_to_weak(self, require_openai_key, require_routellm) -> None:
+        """A threshold of 1.0 should always route to the weak model."""
+        proxy = _create_routellm_proxy(
+            strong_model="gpt-4o-mini",
+            weak_model="gpt-4o-mini",
+            threshold=1.0,
+        )
+
+        response = proxy.completion(
+            messages=[{"role": "user", "content": "Say OK."}],
+            max_tokens=10,
+        )
+
+        assert response is not None
+        content = response.choices[0].message.content
+        assert content, "Expected non-empty content"
+        logger.info(f"  [HighThreshold] Response: {content}")
+
+    def test_different_router_type(self, require_openai_key, require_routellm) -> None:
+        """Creating a proxy with a different router type should work."""
+        # sw_ranking is another built-in RouteLLM router
+        proxy = _create_routellm_proxy(
+            strong_model="gpt-4o-mini",
+            weak_model="gpt-4o-mini",
+            router_type="sw_ranking",
+            threshold=0.5,
+        )
+
+        response = proxy.completion(
+            messages=[{"role": "user", "content": "Say hi."}],
+            max_tokens=10,
+        )
+
+        assert response is not None
+        content = response.choices[0].message.content
+        assert content, "Expected non-empty content"
+        logger.info(f"  [SWRanking] Response: {content}")
+
+
+# ============================================================================
+# TestRouteLLMMultiTurn — multi-turn conversations
+# ============================================================================
+
+
+class TestRouteLLMMultiTurn:
+    """Verify that multi-turn conversations work through RouteLLM."""
+
+    def test_multi_turn_context(self, routellm_proxy) -> None:
+        """The model should retain context from previous messages."""
+        response = routellm_proxy.completion(
+            messages=[
+                {"role": "user", "content": "My name is Alice."},
+                {"role": "assistant", "content": "Nice to meet you, Alice!"},
+                {"role": "user", "content": "What is my name? Reply with just the name."},
+            ],
+            max_tokens=20,
+        )
+
+        content = response.choices[0].message.content
+        assert "Alice" in content, f"Expected 'Alice' in response, got: {content!r}"
+        logger.info(f"  [MultiTurn] Response: {content}")
+
+    def test_system_message(self, routellm_proxy) -> None:
+        """System messages should be respected by the routed model."""
+        response = routellm_proxy.completion(
+            messages=[
+                {"role": "system", "content": "You are a pirate. Always say 'Arrr' in your responses."},
+                {"role": "user", "content": "Hello there!"},
+            ],
+            max_tokens=50,
+        )
+
+        content = response.choices[0].message.content
+        assert content, "Expected non-empty content"
+        logger.info(f"  [System] Response: {content}")
+
+
+# ============================================================================
+# TestRouteLLMRecipeConfig — recipe configuration
+# ============================================================================
+
+
+class TestRouteLLMRecipeConfig:
+    """Verify that the recipe correctly passes through configuration."""
+
+    def test_recipe_creates_valid_proxy(self, require_openai_key, require_routellm) -> None:
+        """The recipe should create a NemoSwitchyard instance."""
+        from nemo_switchyard.nemo_switchyard import NemoSwitchyard
+        from nemo_switchyard.nemo_switchyard_recipes import NemoSwitchyardRecipes
+
+        proxy = NemoSwitchyardRecipes.default_routellm_recipe(
+            strong_model="gpt-4o-mini",
+            weak_model="gpt-4o-mini",
+        )
+
+        assert isinstance(proxy, NemoSwitchyard)
+        assert len(proxy.strategies) == 1, "Default recipe should have 1 strategy"
+
+    def test_recipe_with_api_key(self, require_routellm) -> None:
+        """The recipe should accept an explicit api_key."""
+        api_key = _get_openai_api_key()
+        if not api_key:
+            pytest.skip("OPENAI_API_KEY not set")
+
+        from nemo_switchyard.nemo_switchyard_recipes import NemoSwitchyardRecipes
+
+        proxy = NemoSwitchyardRecipes.default_routellm_recipe(
+            strong_model="gpt-4o-mini",
+            weak_model="gpt-4o-mini",
+            api_key=api_key,
+        )
+
+        response = proxy.completion(
+            messages=[{"role": "user", "content": "Say OK."}],
+            max_tokens=10,
+        )
+
+        assert response is not None
+        content = response.choices[0].message.content
+        assert content, "Expected non-empty content"

@@ -1,0 +1,194 @@
+"""Pre-built NemoSwitchyard configurations for common use cases."""
+
+from typing import Optional
+
+from nemo_switchyard.nemo_switchyard import NemoSwitchyard
+from nemo_switchyard.nemo_switchyard_openai_client_strategy_config import (
+    NemoSwitchyardOpenAIClientStrategyConfig,
+)
+from nemo_switchyard.nemo_switchyard_streaming_data_logging_strategy_config import (
+    NemoSwitchyardStreamingDataLoggingStrategyConfig,
+)
+from nemo_switchyard.nemo_switchyard_debug_strategy_config import (
+    NemoSwitchyardDebugStrategyConfig,
+)
+from nemo_switchyard.strategy.nemo_switchyard_openai_client_strategy import (
+    NemoSwitchyardOpenAIClientStrategy,
+)
+from nemo_switchyard.strategy.nemo_switchyard_request_buffer_strategy import (
+    NemoSwitchyardRequestBufferStrategy,
+)
+from nemo_switchyard.strategy.nemo_switchyard_streaming_data_logging_strategy import (
+    NemoSwitchyardStreamingDataLoggingStrategy,
+)
+from nemo_switchyard.strategy.nemo_switchyard_debug_strategy import (
+    NemoSwitchyardDebugStrategy,
+)
+
+
+class NemoSwitchyardRecipes:
+    """
+    Factory methods that create pre-configured NemoSwitchyard instances.
+
+    Each static method returns a ready-to-use ``NemoSwitchyard`` with a
+    sensible strategy chain for a specific use case.
+
+    Example::
+
+        proxy = NemoSwitchyardRecipes.default_routellm_recipe()
+        response = await proxy.acompletion(
+            messages=[{"role": "user", "content": "Hello"}],
+        )
+    """
+
+    # ------------------------------------------------------------------
+    # RouteLLM
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def default_routellm_recipe(
+        *,
+        strong_model: str = "gpt-4",
+        weak_model: str = "gpt-3.5-turbo",
+        router_type: str = "mf",
+        threshold: float = 0.5,
+        api_base: Optional[str] = None,
+        api_key: Optional[str] = None,
+    ) -> NemoSwitchyard:
+        """
+        RouteLLM routing with default settings.
+
+        Chain: RouteLLM (routes + calls LLM via litellm)
+        """
+        from nemo_switchyard.nemo_switchyard_routellm_strategy_config import (
+            NemoSwitchyardRouteLLMStrategyConfig,
+        )
+        from nemo_switchyard.strategy.nemo_switchyard_routellm_strategy import (
+            NemoSwitchyardRouteLLMStrategy,
+        )
+
+        config = NemoSwitchyardRouteLLMStrategyConfig(
+            router_type=router_type,
+            strong_model=strong_model,
+            weak_model=weak_model,
+            threshold=threshold,
+            api_base=api_base,
+            api_key=api_key,
+        )
+        return NemoSwitchyard([NemoSwitchyardRouteLLMStrategy(config)])
+
+    # ------------------------------------------------------------------
+    # OpenAI Client with trace collection
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def openai_client_with_trace_collection_recipe(
+        *,
+        api_key: Optional[str] = None,
+        base_url: Optional[str] = None,
+        model: Optional[str] = None,
+        log_dir: str = "./rl_data",
+        debug: bool = False,
+        debug_truncate: Optional[int] = None,
+    ) -> NemoSwitchyard:
+        """
+        OpenAI SDK calls with streaming trace collection and optional debug.
+
+        Chain: Debug -> RequestBuffer -> OpenAIClient -> StreamingDataLogging -> Debug
+
+        This mirrors the strategy chain from ``run_switchyard_opencode.py``.
+        Debug strategies are included but disabled by default; pass
+        ``debug=True`` to enable request/response printing.
+
+        Args:
+            api_key: API key for the backend LLM provider.
+            base_url: Base URL for the backend LLM API (include /v1).
+            model: Model name override (replaces model from incoming requests).
+            log_dir: Directory for trace log files.
+            debug: Enable debug printing of request/response.
+            debug_truncate: Max characters in debug output (None = no truncation).
+        """
+        openai_config = NemoSwitchyardOpenAIClientStrategyConfig(
+            api_key=api_key,
+            base_url=base_url,
+            model=model,
+        )
+        streaming_config = NemoSwitchyardStreamingDataLoggingStrategyConfig(
+            log_dir=log_dir,
+        )
+        debug_config = NemoSwitchyardDebugStrategyConfig(
+            enabled=debug,
+            truncate_content=debug_truncate,
+        )
+
+        return NemoSwitchyard([
+            NemoSwitchyardDebugStrategy(debug_config),
+            NemoSwitchyardRequestBufferStrategy(),
+            NemoSwitchyardOpenAIClientStrategy(openai_config),
+            NemoSwitchyardStreamingDataLoggingStrategy(streaming_config),
+            NemoSwitchyardDebugStrategy(debug_config),
+        ])
+
+    # ------------------------------------------------------------------
+    # Anthropic Client with trace collection
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def anthropic_client_with_trace_collection_recipe(
+        *,
+        api_key: Optional[str] = None,
+        base_url: Optional[str] = None,
+        model: Optional[str] = None,
+        enable_trace_logging: bool = False,
+        log_dir: str = "./rl_data",
+        processor_type: str = "pair",
+        provider_id: str = "openai",
+        agent: str = "assistant",
+    ) -> NemoSwitchyard:
+        """
+        OpenAI SDK calls with optional streaming trace collection.
+
+        Chain (logging disabled): OpenAIClient
+        Chain (logging enabled):  RequestBuffer -> OpenAIClient -> StreamingDataLogging
+
+        This mirrors the strategy chain from ``run_anthropic_server.py``
+        and ``run_switchyard_anthropic.sh``.  Anthropic-to-OpenAI translation
+        is handled at the server endpoint level (``AnthropicMessagesEndpoint``),
+        so the strategy chain itself uses the OpenAI client.
+
+        When ``enable_trace_logging`` is True, the logging defaults to the
+        pair processor format used by OpenCode trace collection.
+
+        Args:
+            api_key: API key for the backend LLM provider.
+            base_url: Base URL for the backend LLM API.
+            model: Model name override (replaces model from incoming requests).
+            enable_trace_logging: Enable streaming trace collection.
+            log_dir: Directory for trace log files.
+            processor_type: Log processor type ("pair" or "message_history").
+            provider_id: Provider ID for the pair processor.
+            agent: Agent name for the pair processor.
+        """
+        openai_config = NemoSwitchyardOpenAIClientStrategyConfig(
+            api_key=api_key,
+            base_url=base_url,
+            model=model,
+        )
+
+        strategies = []
+
+        if enable_trace_logging:
+            strategies.append(NemoSwitchyardRequestBufferStrategy())
+
+        strategies.append(NemoSwitchyardOpenAIClientStrategy(openai_config))
+
+        if enable_trace_logging:
+            streaming_config = NemoSwitchyardStreamingDataLoggingStrategyConfig(
+                log_dir=log_dir,
+                processor_type=processor_type,
+                provider_id=provider_id,
+                agent=agent,
+            )
+            strategies.append(NemoSwitchyardStreamingDataLoggingStrategy(streaming_config))
+
+        return NemoSwitchyard(strategies)
