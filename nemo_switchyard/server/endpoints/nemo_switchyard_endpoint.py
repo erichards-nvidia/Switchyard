@@ -25,12 +25,18 @@ class NemoSwitchyardEndpoint(ABC):
     Endpoint modules are composed into a list, just like strategies:
 
     ```python
-    endpoints = [
-        HealthEndpoint(),
-        OpenAIChatEndpoint(),
-        AnthropicMessagesEndpoint(),
-    ]
-    server_config = NemoSwitchyardServerConfig(endpoints=endpoints)
+    from nemo_switchyard.server import NemoSwitchyardServer
+
+    switchyard = NemoSwitchyard(strategies=[...])
+    server = NemoSwitchyardServer(
+        switchyard=switchyard,
+        endpoints=[
+            HealthEndpoint(),
+            OpenAIChatEndpoint(),
+            AnthropicMessagesEndpoint(),
+        ],
+    )
+    server.serve(host="0.0.0.0", port=4000)
     ```
     """
 

@@ -21,7 +21,7 @@ from nemo_switchyard.strategy import (
     NemoSwitchyardRequestBufferStrategy,
     NemoSwitchyardStreamingDataLoggingStrategy,
 )
-from nemo_switchyard.server.nemo_switchyard_server import run_server
+from nemo_switchyard.server.nemo_switchyard_server import NemoSwitchyardServer
 from nemo_switchyard.server.nemo_switchyard_server_config import NemoSwitchyardServerConfig
 from nemo_switchyard.server.endpoints import HealthEndpoint, AnthropicMessagesEndpoint
 
@@ -132,12 +132,11 @@ def main() -> None:
         )
         strategies.append(NemoSwitchyardStreamingDataLoggingStrategy(streaming_config))
 
-    proxy = NemoSwitchyard(strategies)
-
-    server_config = NemoSwitchyardServerConfig(
-        host=args.host,
-        port=args.port,
+    switchyard = NemoSwitchyard(strategies)
+    server = NemoSwitchyardServer(
+        switchyard=switchyard,
         endpoints=[HealthEndpoint(), AnthropicMessagesEndpoint()],
+        config=NemoSwitchyardServerConfig(host=args.host, port=args.port),
     )
 
     logger.info(f"Starting Anthropic-format server on {args.host}:{args.port}")
@@ -146,7 +145,7 @@ def main() -> None:
     if args.model:
         logger.info(f"Model override: {args.model}")
 
-    run_server(proxy, server_config, reload=args.reload)
+    server.serve(reload=args.reload)
 
 
 if __name__ == "__main__":

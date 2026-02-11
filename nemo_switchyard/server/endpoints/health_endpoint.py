@@ -34,13 +34,12 @@ class HealthEndpoint(NemoSwitchyardEndpoint):
         @_api_routes.get("/")
         async def info(request: Request) -> dict[str, str | list[str]]:
             """Server information endpoint."""
-            proxy = request.app.state.proxy
-            config = request.app.state.config
+            server = request.app.state.server
             return {
                 "name": "NemoSwitchyard Server",
                 "version": "0.1.0",
-                "strategies": [type(s).__name__ for s in proxy.strategies],
-                "endpoints": [ep.name for ep in config.endpoints],
+                "strategies": [type(s).__name__ for s in server.switchyard.strategies],
+                "endpoints": [ep.name for ep in server.endpoints],
             }
 
         app.include_router(_api_routes, tags=["Health"])
