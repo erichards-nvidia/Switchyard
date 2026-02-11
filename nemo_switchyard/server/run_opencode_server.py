@@ -15,8 +15,9 @@ from nemo_switchyard.strategy import (
     NemoSwitchyardStreamingDataLoggingStrategy,
     NemoSwitchyardDebugStrategy,
 )
-from nemo_switchyard.server.nemo_switchyard_server import run_server
-from nemo_switchyard.server.nemo_switchyard_server_config import NemoSwitchyardServerConfig, ApiFormat
+from nemo_switchyard.server.nemo_switchyard_server import NemoSwitchyardServer
+from nemo_switchyard.server.nemo_switchyard_server_config import NemoSwitchyardServerConfig
+from nemo_switchyard.server.endpoints import HealthEndpoint, OpenAIChatEndpoint
 
 
 def main() -> None:
@@ -83,7 +84,7 @@ def main() -> None:
     log_level = logging.DEBUG if args.debug else logging.INFO
     logging.basicConfig(level=log_level, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 
-    config = NemoSwitchyardServerConfig(host=args.host, port=args.port, api_format=ApiFormat.OPENAI)
+    endpoints = [HealthEndpoint(), OpenAIChatEndpoint()]
 
     # Resolve API key and base URL: CLI args take precedence, then env vars
     api_key = args.api_key or os.environ.get("OPENAI_API_KEY")
@@ -129,12 +130,17 @@ def main() -> None:
         NemoSwitchyardDebugStrategy(debug_config),  # print response at end
     ]
 
-    proxy = NemoSwitchyard(strategies)
+    switchyard = NemoSwitchyard(strategies)
+    server = NemoSwitchyardServer(
+        switchyard=switchyard,
+        endpoints=endpoints,
+        config=NemoSwitchyardServerConfig(host=args.host, port=args.port),
+    )
 
     logging.getLogger(__name__).info(f"OpenCode proxy starting with session-based logging to: {args.rl_log_dir}")
     if args.debug:
         logging.getLogger(__name__).info("Debug mode enabled - request/response will be printed to terminal")
-    run_server(proxy, config, reload=args.reload)
+    server.serve(reload=args.reload)
 
 
 if __name__ == "__main__":

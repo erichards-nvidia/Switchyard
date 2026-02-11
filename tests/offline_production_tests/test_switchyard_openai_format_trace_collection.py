@@ -342,14 +342,20 @@ class TestSessionId:
                 sids.add(s)
         assert sid_a in sids and sid_b in sids
 
-    def test_no_session_id_when_not_set(self, harness: SwitchyardDummyHarness, direct_proxy_server: dict) -> None:
-        """When no session ID is set, the trace should not have a sessionID field (or it is empty)."""
+    def test_auto_generated_session_id_when_not_set(self, harness: SwitchyardDummyHarness, direct_proxy_server: dict) -> None:
+        """When no session ID header is sent, the proxy auto-generates a UUID sessionID."""
+        import uuid as uuid_lib
         initial_count = len(get_all_traces(direct_proxy_server["rl_dir"], wait=0))
         harness.chat("Hello.")
         latest = get_all_traces(direct_proxy_server["rl_dir"])[initial_count:][-1]
-        # Session ID should be absent or empty when not explicitly set
         trace_sid = latest.get("sessionID") or latest.get("_original", {}).get("sessionID")
-        assert not trace_sid, f"Expected no sessionID, got '{trace_sid}'"
+        # PairProcessor generates a UUID when no proxy_x_session_id header is provided
+        assert trace_sid, "Expected an auto-generated sessionID"
+        # Verify it's a valid UUID
+        try:
+            uuid_lib.UUID(trace_sid)
+        except ValueError:
+            pytest.fail(f"Auto-generated sessionID is not a valid UUID: '{trace_sid}'")
 
 
 # ============================================================================

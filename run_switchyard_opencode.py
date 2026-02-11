@@ -122,11 +122,9 @@ def run(
         debug_truncate: Max characters in debug output (None = no truncation).
         reload: Enable auto-reload for development.
     """
-    from nemo_switchyard.server.nemo_switchyard_server import run_server
-    from nemo_switchyard.server.nemo_switchyard_server_config import (
-        NemoSwitchyardServerConfig,
-        ApiFormat,
-    )
+    from nemo_switchyard.server.nemo_switchyard_server import NemoSwitchyardServer
+    from nemo_switchyard.server.nemo_switchyard_server_config import NemoSwitchyardServerConfig
+    from nemo_switchyard.server.endpoints import HealthEndpoint, OpenAIChatEndpoint
 
     # Set log level based on debug flag
     log_level = logging.DEBUG if debug else logging.INFO
@@ -145,7 +143,7 @@ def run(
     )
 
     # Create proxy
-    proxy = create_proxy(
+    switchyard = create_proxy(
         api_key=resolved_api_key,
         base_url=resolved_base_url,
         model=model,
@@ -154,11 +152,11 @@ def run(
         debug_truncate=debug_truncate,
     )
 
-    # Create server config
-    server_config = NemoSwitchyardServerConfig(
-        host=host,
-        port=port,
-        api_format=ApiFormat.OPENAI,
+    # Create server
+    server = NemoSwitchyardServer(
+        switchyard=switchyard,
+        endpoints=[HealthEndpoint(), OpenAIChatEndpoint()],
+        config=NemoSwitchyardServerConfig(host=host, port=port),
     )
 
     logger.info(f"OpenCode proxy starting on {host}:{port}")
@@ -170,7 +168,7 @@ def run(
     if debug:
         logger.info("Debug mode enabled - request/response will be printed to terminal")
 
-    run_server(proxy, server_config, reload=reload)
+    server.serve(reload=reload)
 
 
 def main():
