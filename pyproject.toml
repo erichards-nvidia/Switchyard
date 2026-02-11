@@ -29,15 +29,11 @@ dependencies = [
     "openai>=1.0.0",
     "fastapi>=0.109.0",
     "uvicorn[standard]>=0.27.0",
+    "sse-starlette>=2.0.0",
+    "routellm[serve]>=0.1.0",
 ]
 
 [project.optional-dependencies]
-routellm = [
-    "routellm[serve]>=0.1.0",
-]
-anthropic = [
-    "sse-starlette>=2.0.0",
-]
 dev = [
     "pytest>=7.4.0",
     "pytest-asyncio>=0.21.0",
@@ -48,15 +44,10 @@ dev = [
     "ruff>=0.1.0",
     "mypy>=1.0.0",
     "httpx>=0.28.0",
-]
-benchmark = [
     "bfcl-eval==2026.1.3",
     "inspect_ai>=0.3.0",
     "datasets>=2.14.0",
     "swebench>=2.0.0",
-]
-all = [
-    "nemo-switchyard[routellm,anthropic,dev]",
 ]
 
 [project.scripts]
