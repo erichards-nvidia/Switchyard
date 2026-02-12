@@ -20,13 +20,28 @@ Usage:
 """
 
 import argparse
+import json
 import logging
 import os
+from pathlib import Path
 
 from nemo_switchyard.nemo_switchyard_recipes import NemoSwitchyardRecipes
 from nemo_switchyard.server.nemo_switchyard_server import NemoSwitchyardServer
 from nemo_switchyard.server.nemo_switchyard_server_config import NemoSwitchyardServerConfig
 from nemo_switchyard.server.endpoints import HealthEndpoint, OpenAIChatEndpoint
+
+# Default secrets file location (relative to repo root)
+_REPO_ROOT = Path(__file__).parent.parent.parent
+_DEFAULT_SECRETS_FILE = _REPO_ROOT / "secrets" / "secrets.json"
+
+
+def _load_secrets(secrets_file: Path | None = None) -> dict:
+    """Load secrets from secrets.json, returning an empty dict if not found."""
+    path = secrets_file or _DEFAULT_SECRETS_FILE
+    if path.exists():
+        with open(path) as f:
+            return json.load(f)
+    return {}
 
 
 def main() -> None:
@@ -70,13 +85,13 @@ def main() -> None:
         "--api-key",
         type=str,
         default=None,
-        help="API key for the backend LLM (falls back to OPENAI_API_KEY env var)",
+        help="API key for the backend LLM (falls back to secrets.json, then OPENAI_API_KEY env var)",
     )
     parser.add_argument(
         "--api-base",
         type=str,
         default=None,
-        help="Custom API base URL for the LLM backend",
+        help="Custom API base URL for the LLM backend (falls back to secrets.json)",
     )
     parser.add_argument("--reload", action="store_true", help="Enable auto-reload")
     args = parser.parse_args()
@@ -87,12 +102,28 @@ def main() -> None:
     )
     logger = logging.getLogger(__name__)
 
-    # Resolve API key from args or environment
-    api_key = args.api_key or os.environ.get("OPENAI_API_KEY")
+    # Resolve API key and base URL with priority:
+    #   1. CLI args (--api-key, --api-base)
+    #   2. secrets/secrets.json (first provider found)
+    #   3. Environment variables (OPENAI_API_KEY)
+    secrets_api_key = None
+    secrets_base_url = None
+    secrets = _load_secrets()
+    if secrets:
+        # Use the first provider in the secrets file
+        first_provider = next(iter(secrets.values()), {})
+        if isinstance(first_provider, dict):
+            secrets_api_key = first_provider.get("api_key")
+            secrets_base_url = first_provider.get("base_url")
+            logger.info(f"Loaded secrets from {_DEFAULT_SECRETS_FILE}")
+
+    api_key = args.api_key or secrets_api_key or os.environ.get("OPENAI_API_KEY")
+    api_base = args.api_base or secrets_base_url
 
     if not api_key:
         logger.warning(
-            "No API key provided. Set --api-key or OPENAI_API_KEY environment variable."
+            "No API key provided. Set --api-key, add secrets/secrets.json, "
+            "or set OPENAI_API_KEY environment variable."
         )
 
     # Create switchyard with RouteLLM recipe
@@ -101,7 +132,7 @@ def main() -> None:
         weak_model=args.weak_model,
         router_type=args.router_type,
         threshold=args.threshold,
-        api_base=args.api_base,
+        api_base=api_base,
         api_key=api_key,
     )
 
@@ -116,6 +147,8 @@ def main() -> None:
         f"Router config: type={args.router_type}, threshold={args.threshold}, "
         f"strong={args.strong_model}, weak={args.weak_model}"
     )
+    if api_base:
+        logger.info(f"API base: {api_base}")
 
     server.serve(reload=args.reload)
 

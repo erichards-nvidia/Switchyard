@@ -80,7 +80,7 @@ A single command that handles everything: starts the router server, runs Termina
 
 ```bash
 python run_proxy_benchmark.py \
-  --benchmark terminalbench \
+  --benchmark terminalbench2 \
   --router \
   --strong-model gpt-4o \
   --weak-model gpt-4o-mini \
@@ -92,7 +92,7 @@ python run_proxy_benchmark.py \
 
 ```bash
 python run_proxy_benchmark.py \
-  --benchmark terminalbench \
+  --benchmark terminalbench2 \
   --router \
   --strong-model gpt-4o \
   --weak-model gpt-4o-mini \
@@ -103,7 +103,7 @@ python run_proxy_benchmark.py \
 
 ```bash
 python run_proxy_benchmark.py \
-  --benchmark terminalbench \
+  --benchmark terminalbench2 \
   --router \
   --strong-model gpt-4o \
   --weak-model gpt-4o-mini \
@@ -128,7 +128,7 @@ To understand the quality/cost tradeoff, run at multiple thresholds:
 for threshold in 0.0 0.3 0.5 0.7 1.0; do
   echo "=== Threshold: $threshold ==="
   python run_proxy_benchmark.py \
-    --benchmark terminalbench \
+    --benchmark terminalbench2 \
     --router \
     --strong-model gpt-4o \
     --weak-model gpt-4o-mini \

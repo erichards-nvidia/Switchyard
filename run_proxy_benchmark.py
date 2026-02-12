@@ -68,6 +68,7 @@ class ProxyManager:
         weak_model: str = "gpt-4o-mini",
         router_type: str = "bert",
         threshold: float = 0.3,
+        router_api_base: Optional[str] = None,
     ):
         self.host = host
         self.port = port
@@ -76,6 +77,7 @@ class ProxyManager:
         self.weak_model = weak_model
         self.router_type = router_type
         self.threshold = threshold
+        self.router_api_base = router_api_base
         self.process: Optional[subprocess.Popen] = None
         self._registered_cleanup = False
         self._log_file = None
@@ -120,6 +122,8 @@ class ProxyManager:
                     "--router-type", self.router_type,
                     "--threshold", str(self.threshold),
                 ]
+                if self.router_api_base:
+                    cmd.extend(["--api-base", self.router_api_base])
             else:
                 cmd = [
                     sys.executable, "-m", "nemo_switchyard.server.run_openai_server",
@@ -331,7 +335,7 @@ def main() -> int:
         "--benchmark", "-b",
         type=str,
         required=True,
-        choices=["bfcl", "hle", "gaia", "terminalbench", "swebench", "all"],
+        choices=["bfcl", "hle", "gaia", "terminalbench", "terminalbench2", "swebench", "all"],
         help="Benchmark to run (or 'all' for all benchmarks)",
     )
 
@@ -482,6 +486,8 @@ def main() -> int:
         print(f"Weak Model:    {args.weak_model}")
         print(f"Router Type:   {args.router_type}")
         print(f"Threshold:     {args.threshold}")
+        if router_api_base:
+            print(f"API Base:      {router_api_base}")
         print(f"Server Port:   {args.port}")
         print(f"Smoke Test:    {'yes' if args.smoke_test else 'no'}")
     else:
@@ -503,6 +509,8 @@ def main() -> int:
     os.environ["TARGET_MODEL"] = args.model
 
     # Create proxy manager
+    # In router mode, --api-base is passed to the router server (not used for env vars)
+    router_api_base = args.api_base if args.router else None
     proxy = ProxyManager(
         host=args.host,
         port=args.port,
@@ -511,6 +519,7 @@ def main() -> int:
         weak_model=args.weak_model,
         router_type=args.router_type,
         threshold=args.threshold,
+        router_api_base=router_api_base,
     )
 
     # Set up signal handlers for graceful shutdown

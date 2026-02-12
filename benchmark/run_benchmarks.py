@@ -82,6 +82,10 @@ def run_benchmark(
         from benchmark.runners.terminalbench_runner import run_terminalbench_comparison
         return run_terminalbench_comparison(config, smoke_test=smoke_test)
     
+    elif benchmark_type == BenchmarkType.TERMINALBENCH2:
+        from benchmark.runners.terminalbench_runner import run_terminalbench2_comparison
+        return run_terminalbench2_comparison(config, smoke_test=smoke_test)
+    
     elif benchmark_type == BenchmarkType.SWEBENCH:
         from benchmark.runners.swebench_runner import run_swebench_comparison
         return run_swebench_comparison(config, smoke_test=smoke_test)
@@ -203,7 +207,8 @@ def main() -> int:
             ("bfcl", "Berkeley Function Calling Leaderboard", "Tests function calling correctness"),
             ("hle", "Humanity's Last Exam", "Tests raw model capability with expert questions"),
             ("gaia", "GAIA", "Tests multi-step agent reasoning (requires Docker)"),
-            ("terminalbench", "TerminalBench", "Tests terminal/CLI capabilities (requires Docker)"),
+            ("terminalbench", "TerminalBench", "Tests terminal/CLI capabilities with terminus agent (requires Docker)"),
+            ("terminalbench2", "TerminalBench 2.0", "Tests terminal/CLI capabilities with terminus-2 agent (requires Docker)"),
             ("swebench", "SWE-bench", "Tests software engineering capabilities"),
         ]
         for name, full_name, desc in benchmarks_info:

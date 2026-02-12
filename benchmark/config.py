@@ -13,6 +13,7 @@ class BenchmarkType(Enum):
     GAIA = "gaia"
     SWEBENCH = "swebench"
     TERMINALBENCH = "terminalbench"
+    TERMINALBENCH2 = "terminalbench2"
     HLE = "hle"
 
 

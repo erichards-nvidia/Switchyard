@@ -28,7 +28,8 @@ logger = logging.getLogger(__name__)
 
 # Default dataset and agent
 DEFAULT_DATASET = "terminal-bench-core==head"
-DEFAULT_AGENT = "terminus-2"  # Terminus-2 for TerminalBench 2.0
+DEFAULT_AGENT = "terminus"
+DEFAULT_AGENT_V2 = "terminus-2"
 SMOKE_TEST_TASK_ID = "hello-world"
 TERMINALBENCH_TIMEOUT_MULTIPLIER = 30  # Dockerized tasks can take a while.
 
@@ -109,6 +110,7 @@ def run_terminalbench(
     agent: str = DEFAULT_AGENT,
     is_baseline: bool = False,
     smoke_test: bool = False,
+    benchmark_type: BenchmarkType = BenchmarkType.TERMINALBENCH,
 ) -> BenchmarkResult:
     """Run TerminalBench benchmark.
     
@@ -119,6 +121,7 @@ def run_terminalbench(
         agent: Agent to use (default: terminus)
         is_baseline: Whether to run against the baseline endpoint
         smoke_test: If True, run only hello-world task
+        benchmark_type: BenchmarkType to use in results (TERMINALBENCH or TERMINALBENCH2)
         
     Returns:
         BenchmarkResult with score and metrics
@@ -126,7 +129,7 @@ def run_terminalbench(
     deps_ok, error_msg = check_terminalbench_dependencies()
     if not deps_ok:
         return BenchmarkResult(
-            benchmark=BenchmarkType.TERMINALBENCH,
+            benchmark=benchmark_type,
             model=config.model,
             is_baseline=is_baseline,
             error=error_msg,
@@ -136,7 +139,7 @@ def run_terminalbench(
         api_key_error = config.baseline_api_key_error()
         if api_key_error:
             return BenchmarkResult(
-                benchmark=BenchmarkType.TERMINALBENCH,
+                benchmark=benchmark_type,
                 model=config.model,
                 is_baseline=is_baseline,
                 error=api_key_error,
@@ -183,7 +186,7 @@ def run_terminalbench(
         score, metrics = _parse_terminalbench_output(result.stdout)
         
         return BenchmarkResult(
-            benchmark=BenchmarkType.TERMINALBENCH,
+            benchmark=benchmark_type,
             model=config.model,
             score=score,
             metrics=metrics,
@@ -194,7 +197,7 @@ def run_terminalbench(
     except Exception as e:
         logger.exception("TerminalBench failed")
         return BenchmarkResult(
-            benchmark=BenchmarkType.TERMINALBENCH,
+            benchmark=benchmark_type,
             model=config.model,
             is_baseline=is_baseline,
             error=str(e),
@@ -275,8 +278,10 @@ def run_terminalbench_comparison(
     task_id: Optional[str] = None,
     smoke_test: bool = False,
 ) -> tuple[BenchmarkResult, Optional[BenchmarkResult]]:
-    """Run TerminalBench against primary endpoint and optionally compare with baseline.
+    """Run TerminalBench (v1) against primary endpoint and optionally compare with baseline.
     
+    Uses the ``terminus`` agent.
+
     Args:
         config: Benchmark configuration
         task_id: Specific task to run
@@ -289,8 +294,10 @@ def run_terminalbench_comparison(
     primary_result = run_terminalbench(
         config,
         task_id=task_id,
+        agent=DEFAULT_AGENT,
         is_baseline=False,
         smoke_test=smoke_test,
+        benchmark_type=BenchmarkType.TERMINALBENCH,
     )
     
     # Run baseline if configured
@@ -299,8 +306,52 @@ def run_terminalbench_comparison(
         baseline_result = run_terminalbench(
             config,
             task_id=task_id,
+            agent=DEFAULT_AGENT,
             is_baseline=True,
             smoke_test=smoke_test,
+            benchmark_type=BenchmarkType.TERMINALBENCH,
+        )
+    
+    return primary_result, baseline_result
+
+
+def run_terminalbench2_comparison(
+    config: BenchmarkConfig,
+    task_id: Optional[str] = None,
+    smoke_test: bool = False,
+) -> tuple[BenchmarkResult, Optional[BenchmarkResult]]:
+    """Run TerminalBench 2.0 against primary endpoint and optionally compare with baseline.
+    
+    Uses the ``terminus-2`` agent.
+
+    Args:
+        config: Benchmark configuration
+        task_id: Specific task to run
+        smoke_test: If True, run minimal subset
+        
+    Returns:
+        Tuple of (primary_result, baseline_result or None)
+    """
+    # Run against primary endpoint
+    primary_result = run_terminalbench(
+        config,
+        task_id=task_id,
+        agent=DEFAULT_AGENT_V2,
+        is_baseline=False,
+        smoke_test=smoke_test,
+        benchmark_type=BenchmarkType.TERMINALBENCH2,
+    )
+    
+    # Run baseline if configured
+    baseline_result = None
+    if config.run_baseline:
+        baseline_result = run_terminalbench(
+            config,
+            task_id=task_id,
+            agent=DEFAULT_AGENT_V2,
+            is_baseline=True,
+            smoke_test=smoke_test,
+            benchmark_type=BenchmarkType.TERMINALBENCH2,
         )
     
     return primary_result, baseline_result
