@@ -23,11 +23,11 @@ Usage:
         --api-base https://api.openai.com/v1 --model gpt-4o
 
     # Run TerminalBench through the RouteLLM router
-    uv run python run_proxy_benchmark.py --benchmark terminalbench --router \
+    uv run python run_proxy_benchmark.py --benchmark terminalbench2 --recipe routellm \
         --strong-model gpt-4o --weak-model gpt-4o-mini --threshold 0.3
 
     # Router smoke test
-    uv run python run_proxy_benchmark.py --benchmark terminalbench --router \
+    uv run python run_proxy_benchmark.py --benchmark terminalbench2 --recipe routellm \
         --strong-model gpt-4o --weak-model gpt-4o-mini --smoke-test
 """
 
@@ -373,12 +373,15 @@ def main() -> int:
         help="Proxy host (default: 127.0.0.1)",
     )
 
-    # Router mode (RouteLLM)
+    # Recipe selection
     parser.add_argument(
-        "--router",
-        action="store_true",
-        help="Use RouteLLM router instead of plain proxy. Routes requests between "
-        "a strong and weak model based on query complexity.",
+        "--recipe",
+        type=str,
+        default="openai",
+        choices=["openai", "routellm", "anthropic"],
+        help="Switchyard recipe to use (default: openai). "
+        "'routellm' routes requests between strong and weak models. "
+        "'openai' is a plain OpenAI proxy. 'anthropic' is an Anthropic proxy.",
     )
     parser.add_argument(
         "--strong-model",
@@ -467,9 +470,11 @@ def main() -> int:
         print("Set OPENAI_API_KEY environment variable or use --api-key option.")
         return 1
 
+    is_router = args.recipe == "routellm"
+
     # In router mode, api-base is not required (RouteLLM Controller talks to
     # model APIs directly). In plain proxy mode, we need it.
-    if not args.router:
+    if not is_router:
         if not args.api_base:
             print(colored(
                 "Warning: No API base URL specified. Using OpenAI default.", Colors.YELLOW
@@ -478,10 +483,11 @@ def main() -> int:
 
     # Print configuration
     print("=" * 50)
-    if args.router:
+    if is_router:
         print(colored("Router Benchmark Runner", Colors.GREEN))
         print("=" * 50)
         print(f"Benchmark:     {args.benchmark}")
+        print(f"Recipe:        {args.recipe}")
         print(f"Strong Model:  {args.strong_model}")
         print(f"Weak Model:    {args.weak_model}")
         print(f"Router Type:   {args.router_type}")
@@ -503,18 +509,18 @@ def main() -> int:
 
     # Set environment variables for the proxy/router subprocess
     os.environ["OPENAI_API_KEY"] = args.api_key
-    if not args.router:
+    if not is_router:
         os.environ["OPENAI_API_BASE"] = args.api_base
         os.environ["OPENAI_BASE_URL"] = args.api_base
     os.environ["TARGET_MODEL"] = args.model
 
     # Create proxy manager
     # In router mode, --api-base is passed to the router server (not used for env vars)
-    router_api_base = args.api_base if args.router else None
+    router_api_base = args.api_base if is_router else None
     proxy = ProxyManager(
         host=args.host,
         port=args.port,
-        router_mode=args.router,
+        router_mode=is_router,
         strong_model=args.strong_model,
         weak_model=args.weak_model,
         router_type=args.router_type,
@@ -538,12 +544,12 @@ def main() -> int:
 
     # Wait for proxy to be healthy
     # Router mode needs more time on first run (RouteLLM downloads BERT model ~100MB)
-    health_timeout = 120 if args.router else 30
+    health_timeout = 120 if is_router else 30
     if not proxy.wait_for_healthy(timeout=health_timeout):
         proxy.stop()
         return 1
 
-    mode_label = "Router" if args.router else "Proxy"
+    mode_label = "Router" if is_router else "Proxy"
     print(colored(f"{mode_label} is ready!", Colors.GREEN))
     print()
 
@@ -555,7 +561,7 @@ def main() -> int:
 
     # In router mode, use the strong model name as the model parameter
     # (the router server overrides it, but tb/benchmarks need a valid model name)
-    benchmark_model = args.strong_model if args.router else args.model
+    benchmark_model = args.strong_model if is_router else args.model
 
     exit_code = run_benchmark(
         benchmark=args.benchmark,
