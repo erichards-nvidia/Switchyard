@@ -9,7 +9,7 @@ This script:
 5. Cleans up on exit
 
 Usage:
-    # Run HLE benchmark
+    # Run HLE benchmark through the plain OpenAI proxy
     uv run python run_proxy_benchmark.py --benchmark hle --model gpt-4o
 
     # Run BFCL benchmark with smoke test
@@ -21,6 +21,14 @@ Usage:
     # With custom API endpoint
     uv run python run_proxy_benchmark.py --benchmark gaia \
         --api-base https://api.openai.com/v1 --model gpt-4o
+
+    # Run TerminalBench through the RouteLLM router
+    uv run python run_proxy_benchmark.py --benchmark terminalbench2 --recipe routellm \
+        --strong-model gpt-4o --weak-model gpt-4o-mini --threshold 0.3
+
+    # Router smoke test
+    uv run python run_proxy_benchmark.py --benchmark terminalbench2 --recipe routellm \
+        --strong-model gpt-4o --weak-model gpt-4o-mini --smoke-test
 """
 
 import argparse
@@ -51,9 +59,25 @@ def colored(text: str, color: str) -> str:
 class ProxyManager:
     """Manages the proxy server lifecycle."""
 
-    def __init__(self, host: str = "127.0.0.1", port: int = 4000):
+    def __init__(
+        self,
+        host: str = "127.0.0.1",
+        port: int = 4000,
+        router_mode: bool = False,
+        strong_model: str = "gpt-4o",
+        weak_model: str = "gpt-4o-mini",
+        router_type: str = "bert",
+        threshold: float = 0.3,
+        router_api_base: Optional[str] = None,
+    ):
         self.host = host
         self.port = port
+        self.router_mode = router_mode
+        self.strong_model = strong_model
+        self.weak_model = weak_model
+        self.router_type = router_type
+        self.threshold = threshold
+        self.router_api_base = router_api_base
         self.process: Optional[subprocess.Popen] = None
         self._registered_cleanup = False
         self._log_file = None
@@ -81,15 +105,30 @@ class ProxyManager:
             print(colored("Proxy is already running.", Colors.YELLOW))
             return True
 
-        print(colored(f"Starting proxy server on {self.host}:{self.port}...", Colors.GREEN))
+        mode_label = "router" if self.router_mode else "proxy"
+        print(colored(
+            f"Starting {mode_label} server on {self.host}:{self.port}...", Colors.GREEN
+        ))
 
         try:
             # Run the server module directly to use local code (not installed package)
             # This ensures any local changes are picked up
-            cmd = [
-                sys.executable, "-m", "nemo_switchyard.server.run_openai_server",
-                "--host", self.host, "--port", str(self.port)
-            ]
+            if self.router_mode:
+                cmd = [
+                    sys.executable, "-m", "nemo_switchyard.server.run_router_server",
+                    "--host", self.host, "--port", str(self.port),
+                    "--strong-model", self.strong_model,
+                    "--weak-model", self.weak_model,
+                    "--router-type", self.router_type,
+                    "--threshold", str(self.threshold),
+                ]
+                if self.router_api_base:
+                    cmd.extend(["--api-base", self.router_api_base])
+            else:
+                cmd = [
+                    sys.executable, "-m", "nemo_switchyard.server.run_openai_server",
+                    "--host", self.host, "--port", str(self.port),
+                ]
             
             # In verbose mode, let proxy output go to terminal
             # Otherwise, capture to a log file for debugging
@@ -296,7 +335,7 @@ def main() -> int:
         "--benchmark", "-b",
         type=str,
         required=True,
-        choices=["bfcl", "hle", "gaia", "terminalbench", "swebench", "all"],
+        choices=["bfcl", "hle", "gaia", "terminalbench", "terminalbench2", "swebench", "all"],
         help="Benchmark to run (or 'all' for all benchmarks)",
     )
 
@@ -332,6 +371,45 @@ def main() -> int:
         type=str,
         default="127.0.0.1",
         help="Proxy host (default: 127.0.0.1)",
+    )
+
+    # Recipe selection
+    parser.add_argument(
+        "--recipe",
+        type=str,
+        default="openai",
+        choices=["openai", "routellm", "anthropic"],
+        help="Switchyard recipe to use (default: openai). "
+        "'routellm' routes requests between strong and weak models. "
+        "'openai' is a plain OpenAI proxy. 'anthropic' is an Anthropic proxy.",
+    )
+    parser.add_argument(
+        "--strong-model",
+        type=str,
+        default="gpt-4o",
+        help="Strong (expensive) model for complex queries (default: gpt-4o). "
+        "Only used with --router.",
+    )
+    parser.add_argument(
+        "--weak-model",
+        type=str,
+        default="gpt-4o-mini",
+        help="Weak (cheap) model for simple queries (default: gpt-4o-mini). "
+        "Only used with --router.",
+    )
+    parser.add_argument(
+        "--router-type",
+        type=str,
+        default="bert",
+        choices=["bert", "causal_llm", "mf", "sw_ranking"],
+        help="Router algorithm (default: bert). Only used with --router.",
+    )
+    parser.add_argument(
+        "--threshold",
+        type=float,
+        default=0.3,
+        help="Routing threshold 0.0-1.0 (default: 0.3). "
+        "Lower = more traffic to strong model. Only used with --router.",
     )
 
     # Benchmark options
@@ -392,31 +470,63 @@ def main() -> int:
         print("Set OPENAI_API_KEY environment variable or use --api-key option.")
         return 1
 
-    # Set default API base if not provided
-    if not args.api_base:
-        print(colored("Warning: No API base URL specified. Using OpenAI default.", Colors.YELLOW))
-        args.api_base = "https://api.openai.com/v1"
+    is_router = args.recipe == "routellm"
+
+    # In router mode, api-base is not required (RouteLLM Controller talks to
+    # model APIs directly). In plain proxy mode, we need it.
+    if not is_router:
+        if not args.api_base:
+            print(colored(
+                "Warning: No API base URL specified. Using OpenAI default.", Colors.YELLOW
+            ))
+            args.api_base = "https://api.openai.com/v1"
 
     # Print configuration
     print("=" * 50)
-    print(colored("Proxy Benchmark Runner", Colors.GREEN))
-    print("=" * 50)
-    print(f"Benchmark:   {args.benchmark}")
-    print(f"API Base:    {args.api_base}")
-    print(f"Model:       {args.model}")
-    print(f"Proxy Port:  {args.port}")
-    print(f"Smoke Test:  {'yes' if args.smoke_test else 'no'}")
+    if is_router:
+        print(colored("Router Benchmark Runner", Colors.GREEN))
+        print("=" * 50)
+        print(f"Benchmark:     {args.benchmark}")
+        print(f"Recipe:        {args.recipe}")
+        print(f"Strong Model:  {args.strong_model}")
+        print(f"Weak Model:    {args.weak_model}")
+        print(f"Router Type:   {args.router_type}")
+        print(f"Threshold:     {args.threshold}")
+        if router_api_base:
+            print(f"API Base:      {router_api_base}")
+        print(f"Server Port:   {args.port}")
+        print(f"Smoke Test:    {'yes' if args.smoke_test else 'no'}")
+    else:
+        print(colored("Proxy Benchmark Runner", Colors.GREEN))
+        print("=" * 50)
+        print(f"Benchmark:   {args.benchmark}")
+        print(f"API Base:    {args.api_base}")
+        print(f"Model:       {args.model}")
+        print(f"Proxy Port:  {args.port}")
+        print(f"Smoke Test:  {'yes' if args.smoke_test else 'no'}")
     print("=" * 50)
     print()
 
-    # Set environment variables for the proxy
-    os.environ["OPENAI_API_BASE"] = args.api_base
-    os.environ["OPENAI_BASE_URL"] = args.api_base
+    # Set environment variables for the proxy/router subprocess
     os.environ["OPENAI_API_KEY"] = args.api_key
+    if not is_router:
+        os.environ["OPENAI_API_BASE"] = args.api_base
+        os.environ["OPENAI_BASE_URL"] = args.api_base
     os.environ["TARGET_MODEL"] = args.model
 
     # Create proxy manager
-    proxy = ProxyManager(host=args.host, port=args.port)
+    # In router mode, --api-base is passed to the router server (not used for env vars)
+    router_api_base = args.api_base if is_router else None
+    proxy = ProxyManager(
+        host=args.host,
+        port=args.port,
+        router_mode=is_router,
+        strong_model=args.strong_model,
+        weak_model=args.weak_model,
+        router_type=args.router_type,
+        threshold=args.threshold,
+        router_api_base=router_api_base,
+    )
 
     # Set up signal handlers for graceful shutdown
     def signal_handler(signum, frame):
@@ -433,11 +543,14 @@ def main() -> int:
         return 1
 
     # Wait for proxy to be healthy
-    if not proxy.wait_for_healthy():
+    # Router mode needs more time on first run (RouteLLM downloads BERT model ~100MB)
+    health_timeout = 120 if is_router else 30
+    if not proxy.wait_for_healthy(timeout=health_timeout):
         proxy.stop()
         return 1
 
-    print(colored("Proxy is ready!", Colors.GREEN))
+    mode_label = "Router" if is_router else "Proxy"
+    print(colored(f"{mode_label} is ready!", Colors.GREEN))
     print()
 
     # Run benchmark
@@ -446,9 +559,13 @@ def main() -> int:
     print("=" * 50)
     print()
 
+    # In router mode, use the strong model name as the model parameter
+    # (the router server overrides it, but tb/benchmarks need a valid model name)
+    benchmark_model = args.strong_model if is_router else args.model
+
     exit_code = run_benchmark(
         benchmark=args.benchmark,
-        model=args.model,
+        model=benchmark_model,
         endpoint_url=proxy.url,
         smoke_test=args.smoke_test,
         compare_baseline=args.compare_baseline,

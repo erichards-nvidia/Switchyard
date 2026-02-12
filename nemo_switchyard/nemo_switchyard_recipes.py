@@ -1,8 +1,16 @@
 """Pre-built NemoSwitchyard configurations for common use cases."""
 
+from enum import Enum
 from typing import Optional
 
 from nemo_switchyard.nemo_switchyard import NemoSwitchyard
+
+
+class RecipeName(Enum):
+    """Available recipe names for NemoSwitchyard configurations."""
+    ROUTELLM = "routellm"
+    OPENAI = "openai"
+    ANTHROPIC = "anthropic"
 from nemo_switchyard.nemo_switchyard_openai_client_strategy_config import (
     NemoSwitchyardOpenAIClientStrategyConfig,
 )
