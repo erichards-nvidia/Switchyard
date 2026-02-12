@@ -60,21 +60,37 @@ git --version
 
 ### 5. API Keys
 
-Set the API key for the model provider your strong/weak models use:
+The router server resolves API credentials in this order:
+
+1. CLI args (`--api-key`, `--api-base`)
+2. `secrets/secrets.json` (auto-loaded if present)
+3. Environment variables (`OPENAI_API_KEY`)
+
+**Option A: secrets.json (recommended)**
+
+If `secrets/secrets.json` exists, the router server loads `api_key` and `base_url` from it automatically. No env vars needed.
+
+```json
+{
+  "nvidia": {
+    "api_key": "sk-...",
+    "base_url": "https://inference-api.nvidia.com/v1",
+    "model": "nvidia/openai/gpt-oss-120b"
+  }
+}
+```
+
+**Option B: environment variables**
 
 ```bash
-# For OpenAI models (gpt-4o, gpt-4o-mini, etc.)
 export OPENAI_API_KEY="sk-..."
-
-# For Anthropic models (if using as strong/weak)
-export ANTHROPIC_API_KEY="sk-ant-..."
 ```
 
 ---
 
 ## Workflow 1: Single-Command Automated (Recommended)
 
-A single command that handles everything: starts the router server, runs TerminalBench, prints results, saves results, and stops the server.
+A single command that handles everything: starts the router server, runs TerminalBench 2.0, prints results, saves results, and stops the server.
 
 ### Smoke test (~2 min)
 
@@ -111,14 +127,27 @@ python run_proxy_benchmark.py \
   --compare-baseline
 ```
 
+### With a custom API base (e.g. NVIDIA NIM endpoint)
+
+```bash
+python run_proxy_benchmark.py \
+  --benchmark terminalbench2 \
+  --recipe routellm \
+  --strong-model gpt-4o \
+  --weak-model gpt-4o-mini \
+  --api-base https://inference-api.nvidia.com/v1 \
+  --threshold 0.3
+```
+
 ### What happens under the hood
 
 1. Starts the router server as a subprocess on port 4000
-2. Polls `/health` until the server is ready
-3. Runs `tb run` with `OPENAI_BASE_URL=http://127.0.0.1:4000/v1`
-4. Parses and prints results to stdout
-5. Saves results to `benchmark/results/`
-6. Stops the server and cleans up
+2. The router server loads API credentials from `secrets/secrets.json` (or env vars)
+3. Polls `/health` until the server is ready
+4. Runs `tb run --agent terminus-2` with `OPENAI_BASE_URL=http://127.0.0.1:4000/v1`
+5. Parses and prints results to stdout
+6. Saves results to `benchmark/results/`
+7. Stops the server and cleans up
 
 ### Sweep across thresholds
 
@@ -149,10 +178,13 @@ For debugging, development, or when you want full control over each component.
 
 ### Terminal 1: Start the router server
 
+The router server auto-loads `secrets/secrets.json` for API credentials.
+
 ```bash
 cd nemo-switchyard
 
 # Default: bert router, gpt-4o (strong), gpt-4o-mini (weak), threshold 0.3
+# API key and base_url loaded from secrets/secrets.json automatically
 python -m nemo_switchyard.server.run_router_server
 
 # Or with custom configuration
@@ -162,6 +194,11 @@ python -m nemo_switchyard.server.run_router_server \
   --router-type bert \
   --threshold 0.3 \
   --port 4000
+
+# Or with explicit API base (overrides secrets.json)
+python -m nemo_switchyard.server.run_router_server \
+  --api-base https://api.openai.com/v1 \
+  --api-key sk-...
 ```
 
 Wait for the log line:
@@ -184,7 +221,7 @@ curl http://localhost:4000/health
 cd nemo-switchyard
 
 export OPENAI_BASE_URL="http://127.0.0.1:4000/v1"
-export OPENAI_API_KEY="your-key"   # tb needs this even though the server handles auth
+export OPENAI_API_KEY="dummy"   # tb needs this set, but the server handles actual auth
 ```
 
 Smoke test (single task, ~2 min):
@@ -231,12 +268,32 @@ kill $(lsof -t -i:4000)
 
 ## Configuration Reference
 
+### `run_proxy_benchmark.py` arguments
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `--benchmark` | (required) | Benchmark to run: `terminalbench`, `terminalbench2`, `swebench`, `bfcl`, `hle`, `gaia`, `all` |
+| `--recipe` | `openai` | Switchyard recipe: `routellm`, `openai`, `anthropic` |
+| `--strong-model` | `gpt-4o` | Strong model for complex queries (routellm recipe only) |
+| `--weak-model` | `gpt-4o-mini` | Weak model for simple queries (routellm recipe only) |
+| `--router-type` | `bert` | Router algorithm (routellm recipe only) |
+| `--threshold` | `0.3` | Routing threshold 0.0-1.0 (routellm recipe only) |
+| `--api-base` | (none) | Custom API base URL, passed to the router server |
+| `--api-key` | `OPENAI_API_KEY` | API key (falls back to env var) |
+| `--port` | `4000` | Server port |
+| `--smoke-test` | off | Run minimal samples for quick validation |
+| `--compare-baseline` | off | Also run against direct OpenAI API for comparison |
+
+### `run_router_server.py` arguments
+
 | Parameter | Default | Description |
 |-----------|---------|-------------|
 | `--strong-model` | `gpt-4o` | Model for complex queries |
 | `--weak-model` | `gpt-4o-mini` | Model for simple queries |
 | `--router-type` | `bert` | Router algorithm (`bert`, `causal_llm`, `mf`, `sw_ranking`) |
 | `--threshold` | `0.3` | Routing threshold (0.0 = always strong, 1.0 = always weak) |
+| `--api-key` | auto | Falls back to `secrets/secrets.json`, then `OPENAI_API_KEY` env var |
+| `--api-base` | auto | Falls back to `secrets/secrets.json` |
 | `--port` | `4000` | Server port |
 
 ### Router types
@@ -295,4 +352,4 @@ On first run, the `bert` router downloads a small classifier model (~100MB). Thi
 Ensure the model names are valid LiteLLM identifiers:
 - OpenAI: `gpt-4o`, `gpt-4o-mini`, `gpt-4-turbo`
 - Anthropic: `anthropic/claude-sonnet-4-20250514`
-- Custom: prefix with `openai/` and set `api_base`
+- Custom: prefix with `openai/` and set `--api-base`
