@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 
 # Default dataset and agent
 DEFAULT_DATASET = "terminal-bench-core==head"
-DEFAULT_AGENT = "terminus"
+DEFAULT_AGENT = "terminus-2"  # Terminus-2 for TerminalBench 2.0
 SMOKE_TEST_TASK_ID = "hello-world"
 TERMINALBENCH_TIMEOUT_MULTIPLIER = 30  # Dockerized tasks can take a while.
 
