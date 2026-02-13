@@ -56,8 +56,8 @@ class NemoSwitchyardRecipes:
     @staticmethod
     def default_routellm_recipe(
         *,
-        strong_model: str = "gpt-4",
-        weak_model: str = "gpt-3.5-turbo",
+        strong_model: str = "openai/aws/anthropic/claude-opus-4-5",
+        weak_model: str = "openai/nvidia/nvidia/nemotron-super-3-preview",
         router_type: str = "bert",
         threshold: float = 0.3,
         api_base: Optional[str] = None,
