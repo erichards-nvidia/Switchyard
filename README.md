@@ -1,7 +1,3 @@
-<p align="center">
-  <img src="assets/logo.png" alt="Nemo Switchyard" width="400">
-</p>
-
 # Nemo Switchyard: The Extensible Control Plane for LLM Traffic
 
 Switchyard is a specialized library designed to decouple enterprise applications from specific LLM providers. Rather than being a monolithic tool, Switchyard acts as a high-performance orchestration layer that intercepts traffic and provides the infrastructure to transition from costly, closed-source models to a diversified, open-source ecosystem.
@@ -52,10 +48,7 @@ source .venv/bin/activate
 ```bash
 ./setup.sh              # Basic installation
 ./setup.sh --dev        # Development (pytest, ruff, mypy)
-./setup.sh --benchmark  # Benchmark dependencies
-./setup.sh --routellm   # RouteLLM support
 ./setup.sh --test       # Dev + Claude CLI + OpenCode CLI
-./setup.sh --all        # All optional dependencies
 ./setup.sh --python 3.12 --dev  # Specify Python version
 ```
 
@@ -64,9 +57,6 @@ source .venv/bin/activate
 ```bash
 uv sync                 # Basic install (creates .venv)
 uv sync --extra dev     # Development dependencies
-uv sync --extra routellm
-uv sync --extra benchmark
-uv sync --all-extras    # Everything
 ```
 
 ### Run the Server
