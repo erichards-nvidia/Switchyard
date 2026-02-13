@@ -122,7 +122,9 @@ Example output:
     "total_tokens": {
         "prompt": 385200,
         "completion": 94800,
-        "total": 480000
+        "total": 480000,
+        "reasoning": 31200,
+        "cached": 54000
     },
     "strong": {
         "model": "openai/aws/anthropic/claude-opus-4-5",
@@ -131,7 +133,9 @@ Example output:
         "prompt_tokens": 290000,
         "completion_tokens": 72000,
         "total_tokens": 362000,
-        "token_pct": 75.42
+        "token_pct": 75.42,
+        "reasoning_tokens": 31200,
+        "cached_tokens": 42000
     },
     "weak": {
         "model": "openai/nvidia/nvidia/nemotron-super-3-preview",
@@ -140,7 +144,9 @@ Example output:
         "prompt_tokens": 95200,
         "completion_tokens": 22800,
         "total_tokens": 118000,
-        "token_pct": 24.58
+        "token_pct": 24.58,
+        "reasoning_tokens": 0,
+        "cached_tokens": 12000
     }
 }
 ```
@@ -148,7 +154,10 @@ Example output:
 Key fields:
 - `request_pct` -- percentage of requests routed to each model
 - `token_pct` -- percentage of total tokens consumed by each model
-- `prompt_tokens` / `completion_tokens` -- include all token types (thinking, tool calls, etc.)
+- `prompt_tokens` -- all input tokens (user/system messages, tool definitions, tool results, cached tokens)
+- `completion_tokens` -- all output tokens (text content, tool-call arguments, reasoning/thinking tokens)
+- `reasoning_tokens` -- subset of `completion_tokens` used for thinking/reasoning (0 if provider doesn't report it)
+- `cached_tokens` -- subset of `prompt_tokens` served from prompt cache (0 if provider doesn't report it)
 
 To reset counters mid-run (e.g., between threshold sweeps):
 

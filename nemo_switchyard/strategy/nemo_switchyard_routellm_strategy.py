@@ -22,12 +22,34 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class ModelTierStats:
-    """Accumulated stats for a single model tier (strong or weak)."""
+    """Accumulated stats for a single model tier (strong or weak).
+
+    Token accounting follows the OpenAI/LiteLLM convention:
+
+    * ``prompt_tokens`` -- **all** input tokens (user/system messages,
+      tool definitions, tool results, cached tokens).
+    * ``completion_tokens`` -- **all** output tokens (text content,
+      tool-call arguments, reasoning/thinking tokens).
+    * ``total_tokens`` -- ``prompt_tokens + completion_tokens``.
+
+    The detail fields below are **subsets** of the totals above (not
+    additive).  They are populated only when the upstream provider
+    returns them; otherwise they stay at 0.
+
+    * ``reasoning_tokens`` -- subset of ``completion_tokens`` spent on
+      chain-of-thought / thinking (e.g. Claude extended thinking,
+      OpenAI o-series reasoning).
+    * ``cached_tokens`` -- subset of ``prompt_tokens`` served from the
+      provider's prompt cache.
+    """
 
     request_count: int = 0
     prompt_tokens: int = 0
     completion_tokens: int = 0
     total_tokens: int = 0
+    # Detail breakdowns (subsets, not additive)
+    reasoning_tokens: int = 0
+    cached_tokens: int = 0
 
 
 @dataclass
@@ -60,6 +82,14 @@ class RoutingStats:
     def total_tokens(self) -> int:
         return self.strong.total_tokens + self.weak.total_tokens
 
+    @property
+    def total_reasoning_tokens(self) -> int:
+        return self.strong.reasoning_tokens + self.weak.reasoning_tokens
+
+    @property
+    def total_cached_tokens(self) -> int:
+        return self.strong.cached_tokens + self.weak.cached_tokens
+
     # -- Percentage helpers ------------------------------------------------
 
     def _pct(self, part: int | float, whole: int | float) -> float:
@@ -83,6 +113,22 @@ class RoutingStats:
 
     # -- Serialization -----------------------------------------------------
 
+    @staticmethod
+    def _tier_dict(tier: ModelTierStats, request_pct: float, token_pct: float) -> dict[str, Any]:
+        """Serialize a single tier's stats."""
+        return {
+            "request_count": tier.request_count,
+            "request_pct": round(request_pct, 2),
+            "prompt_tokens": tier.prompt_tokens,
+            "completion_tokens": tier.completion_tokens,
+            "total_tokens": tier.total_tokens,
+            "token_pct": round(token_pct, 2),
+            # Detail breakdowns (subsets of the totals above, 0 when
+            # the provider does not report them).
+            "reasoning_tokens": tier.reasoning_tokens,
+            "cached_tokens": tier.cached_tokens,
+        }
+
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-serializable snapshot of all stats."""
         return {
@@ -91,23 +137,15 @@ class RoutingStats:
                 "prompt": self.total_prompt_tokens,
                 "completion": self.total_completion_tokens,
                 "total": self.total_tokens,
+                "reasoning": self.total_reasoning_tokens,
+                "cached": self.total_cached_tokens,
             },
-            "strong": {
-                "request_count": self.strong.request_count,
-                "request_pct": round(self.strong_request_pct(), 2),
-                "prompt_tokens": self.strong.prompt_tokens,
-                "completion_tokens": self.strong.completion_tokens,
-                "total_tokens": self.strong.total_tokens,
-                "token_pct": round(self.strong_token_pct(), 2),
-            },
-            "weak": {
-                "request_count": self.weak.request_count,
-                "request_pct": round(self.weak_request_pct(), 2),
-                "prompt_tokens": self.weak.prompt_tokens,
-                "completion_tokens": self.weak.completion_tokens,
-                "total_tokens": self.weak.total_tokens,
-                "token_pct": round(self.weak_token_pct(), 2),
-            },
+            "strong": self._tier_dict(
+                self.strong, self.strong_request_pct(), self.strong_token_pct(),
+            ),
+            "weak": self._tier_dict(
+                self.weak, self.weak_request_pct(), self.weak_token_pct(),
+            ),
         }
 
 
@@ -241,11 +279,19 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
     def _record_routing(self, routed_model: str, response: Any) -> None:
         """Record the routing decision and token usage from *response*.
 
-        Extracts ``usage.prompt_tokens``, ``usage.completion_tokens``,
-        and ``usage.total_tokens`` from the LiteLLM response object.
-        These fields cover all token types returned by the provider
-        (thinking, tool-call arguments, tool results, etc.) because
-        providers roll them into prompt/completion counts.
+        Extracts token counts from the LiteLLM ``usage`` object:
+
+        * ``prompt_tokens`` / ``completion_tokens`` / ``total_tokens`` --
+          the **grand totals**.  ``prompt_tokens`` already includes tool
+          definitions, tool results, and cached tokens.
+          ``completion_tokens`` already includes tool-call arguments and
+          reasoning/thinking tokens.
+        * ``completion_tokens_details.reasoning_tokens`` -- the subset
+          of ``completion_tokens`` used for thinking (Claude extended
+          thinking, OpenAI o-series reasoning, etc.).  Reported only
+          when the provider returns it; 0 otherwise.
+        * ``prompt_tokens_details.cached_tokens`` -- the subset of
+          ``prompt_tokens`` served from the provider's prompt cache.
         """
         tier = (
             self._routing_stats.strong
@@ -257,6 +303,8 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         prompt_tok = 0
         completion_tok = 0
         total_tok = 0
+        reasoning_tok = 0
+        cached_tok = 0
 
         usage = getattr(response, "usage", None)
         if usage is not None:
@@ -264,24 +312,45 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
             completion_tok = getattr(usage, "completion_tokens", 0) or 0
             total_tok = getattr(usage, "total_tokens", 0) or 0
 
+            # Detail breakdown: reasoning tokens (subset of completion_tokens)
+            completion_details = getattr(usage, "completion_tokens_details", None)
+            if completion_details is not None:
+                reasoning_tok = getattr(completion_details, "reasoning_tokens", 0) or 0
+
+            # Detail breakdown: cached tokens (subset of prompt_tokens)
+            prompt_details = getattr(usage, "prompt_tokens_details", None)
+            if prompt_details is not None:
+                cached_tok = getattr(prompt_details, "cached_tokens", 0) or 0
+
         with self._stats_lock:
             tier.request_count += 1
             tier.prompt_tokens += prompt_tok
             tier.completion_tokens += completion_tok
             tier.total_tokens += total_tok
+            tier.reasoning_tokens += reasoning_tok
+            tier.cached_tokens += cached_tok
 
             total_reqs = self._routing_stats.total_requests
             strong_pct = self._routing_stats.strong_request_pct()
             weak_pct = self._routing_stats.weak_request_pct()
 
+        # Build detail suffix only when there are non-zero detail tokens
+        detail_parts = []
+        if reasoning_tok:
+            detail_parts.append(f"reasoning={reasoning_tok}")
+        if cached_tok:
+            detail_parts.append(f"cached={cached_tok}")
+        detail_suffix = f" ({', '.join(detail_parts)})" if detail_parts else ""
+
         logger.info(
-            "Routed to %s (%s) | tokens: prompt=%d, completion=%d, total=%d | "
+            "Routed to %s (%s) | tokens: prompt=%d, completion=%d, total=%d%s | "
             "cumulative: %d reqs (strong %.1f%% / weak %.1f%%)",
             tier_label,
             routed_model,
             prompt_tok,
             completion_tok,
             total_tok,
+            detail_suffix,
             total_reqs,
             strong_pct,
             weak_pct,
@@ -366,7 +435,11 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
 
             {
                 "total_requests": int,
-                "total_tokens": {"prompt": int, "completion": int, "total": int},
+                "total_tokens": {
+                    "prompt": int, "completion": int, "total": int,
+                    "reasoning": int,   # subset of completion
+                    "cached": int,      # subset of prompt
+                },
                 "strong": {
                     "request_count": int,
                     "request_pct": float,   # e.g. 62.5
@@ -374,9 +447,22 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
                     "completion_tokens": int,
                     "total_tokens": int,
                     "token_pct": float,
+                    "reasoning_tokens": int,
+                    "cached_tokens": int,
                 },
                 "weak": { … same shape … },
             }
+
+        Token accounting:
+
+        * ``prompt_tokens`` includes user/system messages, tool
+          definitions, tool results, and cached tokens.
+        * ``completion_tokens`` includes text output, tool-call
+          arguments, and reasoning/thinking tokens.
+        * ``reasoning_tokens`` and ``cached_tokens`` are **subsets**
+          (not additive) — they break down what's already in the
+          totals.  They will be 0 when the provider does not report
+          them.
         """
         with self._stats_lock:
             return self._routing_stats.to_dict()
