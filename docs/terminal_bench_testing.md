@@ -106,7 +106,57 @@ Passed: 45/89
 Score: 50.6%
 ```
 
-### Step 4: Stop the server
+### Step 4: Check routing stats (optional)
+
+While the test is running (or after it finishes, before stopping the server), you can check how traffic is being split between the strong and weak models:
+
+```bash
+curl -s http://127.0.0.1:4000/v1/routing/stats | python -m json.tool
+```
+
+Example output:
+
+```json
+{
+    "total_requests": 142,
+    "total_tokens": {
+        "prompt": 385200,
+        "completion": 94800,
+        "total": 480000
+    },
+    "strong": {
+        "model": "openai/aws/anthropic/claude-opus-4-5",
+        "request_count": 98,
+        "request_pct": 69.01,
+        "prompt_tokens": 290000,
+        "completion_tokens": 72000,
+        "total_tokens": 362000,
+        "token_pct": 75.42
+    },
+    "weak": {
+        "model": "openai/nvidia/nvidia/nemotron-super-3-preview",
+        "request_count": 44,
+        "request_pct": 30.99,
+        "prompt_tokens": 95200,
+        "completion_tokens": 22800,
+        "total_tokens": 118000,
+        "token_pct": 24.58
+    }
+}
+```
+
+Key fields:
+- `request_pct` -- percentage of requests routed to each model
+- `token_pct` -- percentage of total tokens consumed by each model
+- `prompt_tokens` / `completion_tokens` -- include all token types (thinking, tool calls, etc.)
+
+To reset counters mid-run (e.g., between threshold sweeps):
+
+```bash
+curl -s -X POST http://127.0.0.1:4000/v1/routing/stats/reset
+```
+
+### Step 5: Stop the server
 
 Press `Ctrl+C` in Terminal 1.
 
