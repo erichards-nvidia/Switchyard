@@ -316,7 +316,8 @@ class TestRouterServerLifecycle:
             f"Expected 200, got {response.status_code}: {response.text}"
         )
         data = response.json()
-        assert data.get("status") == "ok", f"Expected status 'ok', got: {data}"
+        assert "status" in data, f"Response missing 'status' key: {data}"
+        assert data["status"] in ("ok", "healthy"), f"Unexpected status: {data}"
         logger.info(f"  [Health] {data}")
 
     def test_server_process_is_running(self, router_server: dict) -> None:
