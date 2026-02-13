@@ -25,6 +25,7 @@ Run with:
     pytest tests/offline_production_tests/test_switchyard_openai_format_trace_collection.py -v -k TestMultiToolResolution
 
 Test Class Groups (each can run independently):
+    - TestModelsEndpoint: /v1/models pass-through via strategy (3 tests)
     - TestBasicNonStreaming: Basic non-streaming request/response (4 tests)
     - TestTraceValidation: Trace structure, fields, JSON validity (7 tests)
     - TestTraceDataIntegrity: Trace content matches request/response (4 tests)
@@ -62,6 +63,60 @@ from tests.offline_production_tests.conftest import (
     parse_tool_arguments,
     verify_tool_call_structure,
 )
+
+import requests
+
+
+# ============================================================================
+# TestModelsEndpoint — /v1/models pass-through via strategy
+# ============================================================================
+
+
+class TestModelsEndpoint:
+    """Verify that the /v1/models endpoint passes through to the backend."""
+
+    def test_models_endpoint_returns_200(self, direct_proxy_server: dict) -> None:
+        """GET /v1/models should return 200 on a proxy with OpenAI client strategy."""
+        models_url = f"{direct_proxy_server['base_url']}/v1/models"
+        response = requests.get(models_url, timeout=10)
+
+        assert response.status_code == 200, (
+            f"Expected 200, got {response.status_code}: {response.text}"
+        )
+
+    def test_models_response_has_openai_format(self, direct_proxy_server: dict) -> None:
+        """The response should follow the OpenAI /v1/models schema."""
+        models_url = f"{direct_proxy_server['base_url']}/v1/models"
+        response = requests.get(models_url, timeout=10)
+
+        assert response.status_code == 200
+        data = response.json()
+
+        # OpenAI models list format: {"object": "list", "data": [...]}
+        assert data.get("object") == "list", (
+            f"Expected 'object': 'list', got: {data.get('object')}"
+        )
+        assert "data" in data, f"Response missing 'data' key: {data}"
+        assert isinstance(data["data"], list), "data should be a list"
+
+    def test_models_response_has_model_entries(self, direct_proxy_server: dict) -> None:
+        """The response should contain at least one model entry."""
+        models_url = f"{direct_proxy_server['base_url']}/v1/models"
+        response = requests.get(models_url, timeout=10)
+
+        assert response.status_code == 200
+        data = response.json()
+        models = data.get("data", [])
+
+        assert len(models) > 0, "Expected at least one model in the list"
+
+        # Each model entry should have required OpenAI fields
+        for model in models:
+            assert "id" in model, f"Model entry missing 'id': {model}"
+            assert "object" in model, f"Model entry missing 'object': {model}"
+            assert model["object"] == "model", (
+                f"Expected 'object': 'model', got: {model['object']}"
+            )
 
 
 # ============================================================================

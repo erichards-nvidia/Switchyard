@@ -124,7 +124,7 @@ def run(
     """
     from nemo_switchyard.server.nemo_switchyard_server import NemoSwitchyardServer
     from nemo_switchyard.server.nemo_switchyard_server_config import NemoSwitchyardServerConfig
-    from nemo_switchyard.server.endpoints import HealthEndpoint, OpenAIChatEndpoint
+    from nemo_switchyard.server.endpoints import HealthEndpoint, ModelsEndpoint, OpenAIChatEndpoint
 
     # Set log level based on debug flag
     log_level = logging.DEBUG if debug else logging.INFO
@@ -155,7 +155,7 @@ def run(
     # Create server
     server = NemoSwitchyardServer(
         switchyard=switchyard,
-        endpoints=[HealthEndpoint(), OpenAIChatEndpoint()],
+        endpoints=[HealthEndpoint(), ModelsEndpoint(), OpenAIChatEndpoint()],
         config=NemoSwitchyardServerConfig(host=host, port=port),
     )
 

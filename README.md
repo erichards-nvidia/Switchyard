@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.png" alt="Nemo Switchyard" width="400">
+</p>
+
 # Nemo Switchyard: The Extensible Control Plane for LLM Traffic
 
 Switchyard is a specialized library designed to decouple enterprise applications from specific LLM providers. Rather than being a monolithic tool, Switchyard acts as a high-performance orchestration layer that intercepts traffic and provides the infrastructure to transition from costly, closed-source models to a diversified, open-source ecosystem.

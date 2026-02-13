@@ -55,6 +55,32 @@ class NemoSwitchyardStrategy(ABC):
         """
         pass
 
+    def list_models(self) -> Any:
+        """
+        Return model information from this strategy's backend.
+
+        Override in strategies that have access to a model backend (e.g., OpenAI
+        client). The default returns None, meaning this strategy cannot provide
+        model information.
+
+        Returns:
+            Model listing response, or None if not supported.
+        """
+        return None
+
+    async def alist_models(self) -> Any:
+        """
+        Async: Return model information from this strategy's backend.
+
+        Override in strategies that have access to a model backend (e.g., OpenAI
+        client). The default returns None, meaning this strategy cannot provide
+        model information.
+
+        Returns:
+            Model listing response, or None if not supported.
+        """
+        return None
+
     def get_endpoint(self) -> "NemoSwitchyardEndpoint | None":
         """
         Optionally return an endpoint module contributed by this strategy.
