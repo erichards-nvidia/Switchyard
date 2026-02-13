@@ -19,12 +19,12 @@ Prerequisites:
 
 Run with:
     # Run ALL test classes:
-    pytest tests/offline_production_tests/test_terminalbench_router.py -v
+    pytest tests/offline_production_tests/test_routellm_router.py -v
 
     # Run a SINGLE class:
-    pytest tests/offline_production_tests/test_terminalbench_router.py -v -k TestRouterServerLifecycle
-    pytest tests/offline_production_tests/test_terminalbench_router.py -v -k TestRouterServerChatCompletion
-    pytest tests/offline_production_tests/test_terminalbench_router.py -v -k TestRouterThresholdSweep
+    pytest tests/offline_production_tests/test_routellm_router.py -v -k TestRouterServerLifecycle
+    pytest tests/offline_production_tests/test_routellm_router.py -v -k TestRouterServerChatCompletion
+    pytest tests/offline_production_tests/test_routellm_router.py -v -k TestRouterThresholdSweep
 
 Test Class Groups (each can run independently):
     - TestRouterServerLifecycle: Server start, health check, teardown (2 tests)

@@ -2,7 +2,7 @@
 
 These tests launch the ``tb`` CLI against a RouteLLM router server to verify
 end-to-end TerminalBench execution.  They run in a **separate module** from
-the router-only tests (``test_terminalbench_router.py``) so that the two
+the router-only tests (``test_routellm_router.py``) so that the two
 groups use independent NVIDIA API sessions and avoid rate-limiting each other.
 
 The router server routes queries to a strong or weak model based on complexity:
@@ -217,7 +217,7 @@ def router_server(nvidia_config, require_routellm) -> Generator[dict, None, None
     """
     Start a module-scoped RouteLLM router server for TerminalBench smoke tests.
 
-    This is a separate server instance from test_terminalbench_router.py,
+    This is a separate server instance from test_routellm_router.py,
     running in its own module session to avoid NVIDIA API rate limits.
 
     Yields a dict with server metadata:
