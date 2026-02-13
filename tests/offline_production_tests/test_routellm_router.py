@@ -27,7 +27,7 @@ Run with:
     pytest tests/offline_production_tests/test_routellm_router.py -v -k TestRouterThresholdSweep
 
 Test Class Groups (each can run independently):
-    - TestRouterServerLifecycle: Server start, health check, teardown (2 tests)
+    - TestRouterServerLifecycle: Server start, health check, models endpoint absence, teardown (3 tests)
     - TestRouterServerChatCompletion: Chat completions through the running server (3 tests)
     - TestRouterThresholdSweep: Router at different thresholds (2 tests)
 """
@@ -304,6 +304,21 @@ class TestRouterServerLifecycle:
             f"Server process exited unexpectedly with code {proc.returncode}"
         )
         logger.info(f"  [Process] PID={proc.pid}, running=True")
+
+    def test_models_endpoint_not_available(self, router_server: dict) -> None:
+        """The /v1/models endpoint should NOT be registered on the router server.
+
+        The router has two backend models (strong + weak) and routing is an
+        internal detail.  ModelsEndpoint is intentionally omitted from the
+        router's endpoint list, so GET /v1/models should return 404.
+        """
+        models_url = f"{router_server['base_url']}/v1/models"
+        response = requests.get(models_url, timeout=5)
+
+        assert response.status_code == 404, (
+            f"Expected 404 (not registered), got {response.status_code}: {response.text}"
+        )
+        logger.info(f"  [Models] Correctly returned 404 (not registered)")
 
 
 # ============================================================================

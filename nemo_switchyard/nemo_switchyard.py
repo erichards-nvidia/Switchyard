@@ -80,3 +80,37 @@ class NemoSwitchyard:
             data = await strategy.aprocess(ctx, data)
 
         return data
+
+    def list_models(self) -> Any:
+        """
+        Query strategies for available models.
+
+        Iterates through strategies and returns the first non-None response.
+        Unlike completion (which chains all strategies), model listing uses a
+        first-responder pattern -- only one strategy needs to answer.
+
+        Returns:
+            Model listing response from the first capable strategy, or None.
+        """
+        for strategy in self.strategies:
+            result = strategy.list_models()
+            if result is not None:
+                return result
+        return None
+
+    async def alist_models(self) -> Any:
+        """
+        Async: Query strategies for available models.
+
+        Iterates through strategies and returns the first non-None response.
+        Unlike completion (which chains all strategies), model listing uses a
+        first-responder pattern -- only one strategy needs to answer.
+
+        Returns:
+            Model listing response from the first capable strategy, or None.
+        """
+        for strategy in self.strategies:
+            result = await strategy.alist_models()
+            if result is not None:
+                return result
+        return None

@@ -84,6 +84,22 @@ class NemoSwitchyardOpenAIClientStrategy(NemoSwitchyardStrategy):
         self._client = OpenAI(**client_kwargs)
         self._async_client = AsyncOpenAI(**client_kwargs)
 
+    def list_models(self) -> Any:
+        """List models available from the OpenAI-compatible backend."""
+        try:
+            return self._client.models.list()
+        except Exception as e:
+            logger.error(f"Failed to list models: {type(e).__name__}: {e}")
+            raise
+
+    async def alist_models(self) -> Any:
+        """Async: List models available from the OpenAI-compatible backend."""
+        try:
+            return await self._async_client.models.list()
+        except Exception as e:
+            logger.error(f"Failed to list models (async): {type(e).__name__}: {e}")
+            raise
+
     def _prepare_request(self, data: dict[str, Any]) -> dict[str, Any]:
         """Prepare request data, applying model override if configured.
         

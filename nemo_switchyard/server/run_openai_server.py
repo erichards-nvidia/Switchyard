@@ -22,7 +22,7 @@ from nemo_switchyard.strategy import (
 )
 from nemo_switchyard.server.nemo_switchyard_server import NemoSwitchyardServer
 from nemo_switchyard.server.nemo_switchyard_server_config import NemoSwitchyardServerConfig
-from nemo_switchyard.server.endpoints import HealthEndpoint, OpenAIChatEndpoint
+from nemo_switchyard.server.endpoints import HealthEndpoint, ModelsEndpoint, OpenAIChatEndpoint
 
 
 def main() -> None:
@@ -106,7 +106,7 @@ def main() -> None:
     switchyard = NemoSwitchyard(strategies)
     server = NemoSwitchyardServer(
         switchyard=switchyard,
-        endpoints=[HealthEndpoint(), OpenAIChatEndpoint()],
+        endpoints=[HealthEndpoint(), ModelsEndpoint(), OpenAIChatEndpoint()],
         config=NemoSwitchyardServerConfig(host=args.host, port=args.port),
     )
 

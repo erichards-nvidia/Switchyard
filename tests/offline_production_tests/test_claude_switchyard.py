@@ -15,6 +15,7 @@ Or run all integration tests:
     pytest tests/offline_production_tests/ -v
 
 Test Categories:
+    - TestClaudeModelsEndpoint: /v1/models endpoint on Anthropic proxy (2 tests)
     - TestClaudeProxy: Basic single-turn tests
     - TestClaudeTraceValidation: Trace field validation
     - TestClaudeEdgeCases: Edge cases (special chars, Unicode, etc.)
@@ -28,11 +29,53 @@ import pytest
 # Mark all tests in this module as integration tests
 pytestmark = pytest.mark.integration
 
+import requests
+
 from tests.offline_production_tests.conftest import (
     get_claude_traces,
     get_latest_claude_trace,
     run_claude_cli,
 )
+
+
+class TestClaudeModelsEndpoint:
+    """Verify that the /v1/models endpoint works on the Anthropic proxy server."""
+
+    def test_models_endpoint_returns_200(self, claude_proxy_server: dict) -> None:
+        """GET /v1/models should return 200 on the Anthropic proxy server.
+
+        Even though the Anthropic server's primary endpoint is /v1/messages,
+        it also exposes /v1/models via the ModelsEndpoint lego block, which
+        passes through to the backend via the OpenAI client strategy.
+        """
+        models_url = f"{claude_proxy_server['base_url']}/v1/models"
+        response = requests.get(models_url, timeout=10)
+
+        assert response.status_code == 200, (
+            f"Expected 200, got {response.status_code}: {response.text}"
+        )
+
+    def test_models_response_has_openai_format(self, claude_proxy_server: dict) -> None:
+        """The response should follow the OpenAI /v1/models schema."""
+        models_url = f"{claude_proxy_server['base_url']}/v1/models"
+        response = requests.get(models_url, timeout=10)
+
+        assert response.status_code == 200
+        data = response.json()
+
+        assert data.get("object") == "list", (
+            f"Expected 'object': 'list', got: {data.get('object')}"
+        )
+        assert "data" in data, f"Response missing 'data' key: {data}"
+        assert isinstance(data["data"], list), "data should be a list"
+        assert len(data["data"]) > 0, "Expected at least one model in the list"
+
+        # Each model entry should have required fields
+        for model in data["data"]:
+            assert "id" in model, f"Model entry missing 'id': {model}"
+            assert model.get("object") == "model", (
+                f"Expected 'object': 'model', got: {model.get('object')}"
+            )
 
 
 class TestClaudeProxy:

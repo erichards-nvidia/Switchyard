@@ -52,10 +52,7 @@ source .venv/bin/activate
 ```bash
 ./setup.sh              # Basic installation
 ./setup.sh --dev        # Development (pytest, ruff, mypy)
-./setup.sh --benchmark  # Benchmark dependencies
-./setup.sh --routellm   # RouteLLM support
 ./setup.sh --test       # Dev + Claude CLI + OpenCode CLI
-./setup.sh --all        # All optional dependencies
 ./setup.sh --python 3.12 --dev  # Specify Python version
 ```
 
@@ -64,9 +61,6 @@ source .venv/bin/activate
 ```bash
 uv sync                 # Basic install (creates .venv)
 uv sync --extra dev     # Development dependencies
-uv sync --extra routellm
-uv sync --extra benchmark
-uv sync --all-extras    # Everything
 ```
 
 ### Run the Server
