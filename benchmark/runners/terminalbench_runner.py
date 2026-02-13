@@ -27,7 +27,7 @@ from benchmark.utils import run_subprocess, run_subprocess_with_progress, timed_
 logger = logging.getLogger(__name__)
 
 # Default dataset and agent
-DEFAULT_DATASET = "terminal-bench-core==head"
+DEFAULT_DATASET = "terminal-bench-core==0.1.1"
 DEFAULT_AGENT = "terminus"
 DEFAULT_AGENT_V2 = "terminus-2"
 SMOKE_TEST_TASK_ID = "hello-world"

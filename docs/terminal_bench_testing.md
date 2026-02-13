@@ -1,0 +1,230 @@
+# TerminalBench Testing Guide
+
+How to run TerminalBench against the RouteLLM router to measure task completion quality under cost-saving routing.
+
+## Architecture
+
+```
+Terminal 2: tb run (Terminus-2 agent)
+  |
+  | OPENAI_BASE_URL=http://127.0.0.1:4000/v1
+  v
+Terminal 1: RouteLLM Router Server (:4000)
+  |
+  | BERT classifier scores query complexity
+  |
+  +--> Strong Model API  (complex queries)
+  +--> Weak Model API    (simple queries)
+```
+
+TerminalBench runs tasks inside Docker containers. The Terminus-2 agent makes LLM calls via `OPENAI_BASE_URL`. The RouteLLM router server sits at that URL and routes each request to either the strong or weak model based on query complexity.
+
+You run the server in one terminal and `tb` in another. This way you get full real-time progress output from `tb` and can restart either side independently.
+
+## Prerequisites
+
+### 1. Python environment
+
+```bash
+cd nemo-switchyard
+uv pip install -e ".[dev]"
+```
+
+### 2. Terminal-Bench CLI
+
+```bash
+uv tool install terminal-bench
+```
+
+### 3. Docker
+
+Docker must be installed and running (TerminalBench tasks run in containers).
+
+```bash
+docker info
+```
+
+### 4. API keys
+
+The router server resolves credentials in this order:
+
+1. CLI flags (`--api-key`, `--api-base`)
+2. `secrets/secrets.json` (auto-loaded if present)
+3. Environment variables (`NVIDIA_API_KEY`, `OPENAI_API_KEY`)
+
+**Recommended:** copy the template and fill in your key:
+
+```bash
+cp secrets/secrets.template.json secrets/secrets.json
+# edit secrets/secrets.json
+```
+
+## Quick Start
+
+### Step 1: Start the server
+
+```bash
+python run_routellm_server.py
+```
+
+Wait for the banner that says **"Server is ready!"**. The script prints the exact `tb run` commands to copy-paste.
+
+### Step 2: Run TerminalBench (in a separate terminal)
+
+**Smoke test** (single task, ~2 min):
+
+```bash
+OPENAI_BASE_URL=http://127.0.0.1:4000/v1 \
+OPENAI_API_KEY=dummy \
+tb run \
+  --dataset terminal-bench-core==0.1.1 \
+  --agent terminus-2 \
+  --model openai/gpt-4o \
+  --task-id hello-world
+```
+
+**Full run** (~2-6 hours):
+
+```bash
+OPENAI_BASE_URL=http://127.0.0.1:4000/v1 \
+OPENAI_API_KEY=dummy \
+tb run \
+  --dataset terminal-bench-core==0.1.1 \
+  --agent terminus-2 \
+  --model openai/gpt-4o
+```
+
+- `OPENAI_API_KEY=dummy` -- required by `tb` but the router server handles actual authentication.
+- `--model openai/gpt-4o` -- cosmetic; the RouteLLM router overrides this and routes to the strong/weak model based on query complexity.
+
+### Step 3: Read the results
+
+`tb` prints per-task pass/fail as it runs and a final summary when done:
+
+```
+Passed: 45/89
+Score: 50.6%
+```
+
+### Step 4: Stop the server
+
+Press `Ctrl+C` in Terminal 1.
+
+## Server Options
+
+`run_routellm_server.py` accepts the following flags:
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--strong-model` | `openai/aws/anthropic/claude-opus-4-5` | Model for complex queries |
+| `--weak-model` | `openai/nvidia/nvidia/nemotron-super-3-preview` | Model for simple queries |
+| `--router-type` | `bert` | Router algorithm: `bert`, `causal_llm`, `mf`, `sw_ranking` |
+| `--threshold` | `0.3` | Routing threshold (0.0 = always strong, 1.0 = always weak) |
+| `--port` | `4000` | Server port |
+| `--host` | `127.0.0.1` | Server bind address |
+| `--api-key` | auto | Override API key (otherwise from secrets/env) |
+| `--api-base` | auto | Override API base URL |
+| `--agent` | `terminus-2` | Agent name shown in the copy-paste command |
+| `--dataset` | `terminal-bench-core==0.1.1` | Dataset shown in the copy-paste command |
+
+## Threshold Tuning
+
+The threshold controls how aggressively the router sends requests to the weak (cheap) model:
+
+| Threshold | Behavior | Use case |
+|-----------|----------|----------|
+| `0.0` | All requests go to strong model | Baseline score (highest quality, highest cost) |
+| `0.3` | ~70-80% to strong model | Recommended for coding/agentic tasks |
+| `0.5` | Balanced routing | General exploration |
+| `0.7` | ~25% to strong model | Aggressive cost saving |
+| `1.0` | All requests go to weak model | Lower bound score |
+
+To sweep across thresholds:
+
+```bash
+for threshold in 0.0 0.3 0.5 0.7 1.0; do
+  echo "=== Threshold: $threshold ==="
+  python run_routellm_server.py --threshold $threshold --port 4000 &
+  SERVER_PID=$!
+  sleep 30  # wait for server startup
+
+  OPENAI_BASE_URL=http://127.0.0.1:4000/v1 \
+  OPENAI_API_KEY=dummy \
+  tb run \
+    --dataset terminal-bench-core==0.1.1 \
+    --agent terminus-2 \
+    --model openai/gpt-4o \
+    --task-id hello-world
+
+  kill $SERVER_PID
+  wait $SERVER_PID 2>/dev/null
+done
+```
+
+## Router Types
+
+| Type | Description | Extra requirements |
+|------|-------------|--------------------|
+| `bert` (recommended) | Local BERT classifier. No extra API calls. Fast. | None (model auto-downloaded on first run) |
+| `causal_llm` | Local causal LM for routing | None |
+| `mf` | Matrix factorization | `OPENAI_API_KEY` for embeddings |
+| `sw_ranking` | SW ranking | `OPENAI_API_KEY` for embeddings |
+
+## Troubleshooting
+
+### "terminal-bench not installed"
+
+```bash
+uv tool install terminal-bench
+```
+
+### "Docker daemon not running"
+
+```bash
+# macOS
+open -a Docker
+
+# Linux
+sudo systemctl start docker
+```
+
+### Server fails to start / port in use
+
+```bash
+lsof -i :4000
+# Kill the existing process, or use a different port:
+python run_routellm_server.py --port 4001
+```
+
+Update `OPENAI_BASE_URL` in the `tb run` command accordingly.
+
+### BERT model download on first run
+
+The `bert` router downloads a ~100MB classifier model on first start. This is cached in the HuggingFace cache directory (`~/.cache/huggingface/`) and reused on subsequent runs.
+
+If the model re-downloads unexpectedly, ensure you are using the project venv Python (the script handles this automatically).
+
+### No API key found
+
+Check that one of these exists:
+- `secrets/secrets.json` with an `api_key` field
+- `NVIDIA_API_KEY` or `OPENAI_API_KEY` environment variable
+- `--api-key` flag
+
+### Docker restarts break a running bench
+
+If Docker restarts mid-run, `tb` will fail on the current task. Stop `tb` with `Ctrl+C`, restart Docker, and re-run `tb`. The server does not need to be restarted -- it stays healthy independently of Docker.
+
+### Server log
+
+The server writes its log to `/tmp/routellm_server_<port>.log`. Check it for errors:
+
+```bash
+tail -f /tmp/routellm_server_4000.log
+```
+
+## See Also
+
+- [benchmark/run_router_benchmark.md](../benchmark/run_router_benchmark.md) -- automated benchmark workflow via `run_proxy_benchmark.py`
+- [tests/offline_production_tests/README.md](../tests/offline_production_tests/README.md) -- offline production integration tests
+- [secrets/README.md](../secrets/README.md) -- secrets setup and format

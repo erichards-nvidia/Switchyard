@@ -126,3 +126,4 @@ tmp/*
 **/result/*
 **/score/*
 **/.file_locks/*
+runs/**/*.*
