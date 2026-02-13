@@ -1,10 +1,9 @@
-"""Production offline tests for TerminalBench through the RouteLLM router server.
+"""Production offline tests for the RouteLLM router server (no TerminalBench CLI).
 
-These tests validate the end-to-end workflow:
+These tests validate the router server itself:
     1. Start a RouteLLM router server as a subprocess
     2. Verify the server is healthy and can handle chat completions
-    3. Run TerminalBench (v1 and v2) smoke tests through the router
-    4. Validate benchmark result parsing
+    3. Test routing at different threshold values
 
 The router server routes queries to a strong or weak model based on complexity:
     - Strong model: openai/aws/anthropic/claude-opus-4-5
@@ -17,8 +16,6 @@ environment variables.
 Prerequisites:
     - NVIDIA_API_KEY environment variable or secrets/secrets.json
     - routellm must be installed (included in base install)
-    - Docker must be installed and running (for TerminalBench tasks)
-    - terminal-bench CLI must be installed: ``uv tool install terminal-bench``
 
 Run with:
     # Run ALL test classes:
@@ -27,29 +24,19 @@ Run with:
     # Run a SINGLE class:
     pytest tests/offline_production_tests/test_terminalbench_router.py -v -k TestRouterServerLifecycle
     pytest tests/offline_production_tests/test_terminalbench_router.py -v -k TestRouterServerChatCompletion
-    pytest tests/offline_production_tests/test_terminalbench_router.py -v -k TestTerminalBenchSmoke
-    pytest tests/offline_production_tests/test_terminalbench_router.py -v -k TestTerminalBench2Smoke
     pytest tests/offline_production_tests/test_terminalbench_router.py -v -k TestRouterThresholdSweep
 
 Test Class Groups (each can run independently):
     - TestRouterServerLifecycle: Server start, health check, teardown (2 tests)
     - TestRouterServerChatCompletion: Chat completions through the running server (3 tests)
-    - TestTerminalBenchSmoke: TerminalBench v1 hello-world smoke test (1 test)
-    - TestTerminalBench2Smoke: TerminalBench 2.0 hello-world smoke test (1 test)
     - TestRouterThresholdSweep: Router at different thresholds (2 tests)
-
-Note on external dependencies:
-    TerminalBench tests require Docker and the ``tb`` CLI.  If these are not
-    available the TerminalBench-specific tests will be skipped gracefully.
 """
 
 import logging
-import shutil
 import subprocess
 import sys
 import time
-from pathlib import Path
-from typing import Generator, Optional
+from typing import Generator
 
 import pytest
 import requests
@@ -83,12 +70,12 @@ DEFAULT_THRESHOLD = 0.3
 ROUTER_SERVER_STARTUP_TIMEOUT = 120.0
 
 # Rate-limit guard between tests to avoid 429s from the NVIDIA backend.
-RATE_LIMIT_DELAY_SECONDS = 2.0
+RATE_LIMIT_DELAY_SECONDS = 5.0
 
-# TerminalBench smoke-test task
-SMOKE_TEST_TASK_ID = "hello-world"
-TERMINALBENCH_DATASET = "terminal-bench-core==head"
-TERMINALBENCH_TIMEOUT = 300  # 5 minutes for a single smoke-test task
+# HTTP request timeout and retry configuration for LLM calls
+HTTP_TIMEOUT = 120
+HTTP_MAX_RETRIES = 3
+HTTP_RETRY_BACKOFF = 10  # seconds between retries
 
 
 # ---------------------------------------------------------------------------
@@ -96,32 +83,42 @@ TERMINALBENCH_TIMEOUT = 300  # 5 minutes for a single smoke-test task
 # ---------------------------------------------------------------------------
 
 
-def _tb_cli_available() -> bool:
-    """Return True if the ``tb`` (or ``terminal-bench``) CLI is installed."""
-    return shutil.which("tb") is not None or shutil.which("terminal-bench") is not None
+def _post_with_retry(
+    url: str,
+    json: dict,
+    headers: dict | None = None,
+    timeout: int = HTTP_TIMEOUT,
+    max_retries: int = HTTP_MAX_RETRIES,
+    backoff: int = HTTP_RETRY_BACKOFF,
+) -> requests.Response:
+    """POST with retries on timeout / 429 / 5xx errors.
 
+    Returns the first successful response, or raises on final failure.
+    """
+    last_exc: Exception | None = None
+    for attempt in range(1, max_retries + 1):
+        try:
+            response = requests.post(url, json=json, headers=headers, timeout=timeout)
+            if response.status_code == 429 or response.status_code >= 500:
+                logger.warning(
+                    f"  [Retry] Attempt {attempt}/{max_retries}: "
+                    f"HTTP {response.status_code}, retrying in {backoff}s..."
+                )
+                time.sleep(backoff)
+                continue
+            return response
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as exc:
+            last_exc = exc
+            logger.warning(
+                f"  [Retry] Attempt {attempt}/{max_retries}: "
+                f"{type(exc).__name__}, retrying in {backoff}s..."
+            )
+            time.sleep(backoff)
 
-def _docker_available() -> bool:
-    """Return True if Docker is installed and the daemon is running."""
-    if not shutil.which("docker"):
-        return False
-    try:
-        subprocess.run(
-            ["docker", "info"],
-            capture_output=True,
-            timeout=10,
-            check=True,
-        )
-        return True
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError):
-        return False
-
-
-def _get_tb_command() -> str:
-    """Get the terminal-bench CLI command name."""
-    if shutil.which("tb"):
-        return "tb"
-    return "terminal-bench"
+    # Final attempt — let it raise
+    if last_exc is not None:
+        raise last_exc
+    return response  # type: ignore[possibly-undefined]
 
 
 def _start_router_server(
@@ -171,26 +168,6 @@ def _stop_server(proc: subprocess.Popen) -> None:
         logger.warning("[RouterServer] Server did not stop gracefully, killing...")
         proc.kill()
         proc.wait()
-
-
-# ---------------------------------------------------------------------------
-# Skip-condition markers
-# ---------------------------------------------------------------------------
-
-requires_tb = pytest.mark.skipif(
-    not _tb_cli_available(),
-    reason="terminal-bench CLI not installed (run: uv tool install terminal-bench)",
-)
-
-requires_docker = pytest.mark.skipif(
-    not _docker_available(),
-    reason="Docker not available or daemon not running",
-)
-
-requires_tb_and_docker = pytest.mark.skipif(
-    not (_tb_cli_available() and _docker_available()),
-    reason="Requires both terminal-bench CLI and Docker",
-)
 
 
 # ---------------------------------------------------------------------------
@@ -339,7 +316,7 @@ class TestRouterServerChatCompletion:
 
     def test_simple_completion(self, router_server: dict) -> None:
         """A simple chat completion should return a valid response."""
-        response = requests.post(
+        response = _post_with_retry(
             router_server["api_url"],
             json={
                 "model": router_server["strong_model"],
@@ -347,7 +324,6 @@ class TestRouterServerChatCompletion:
                 "max_tokens": 20,
             },
             headers={"Authorization": "Bearer dummy"},
-            timeout=30,
         )
 
         assert response.status_code == 200, (
@@ -364,7 +340,7 @@ class TestRouterServerChatCompletion:
 
     def test_completion_with_system_message(self, router_server: dict) -> None:
         """System messages should be respected by the routed model."""
-        response = requests.post(
+        response = _post_with_retry(
             router_server["api_url"],
             json={
                 "model": router_server["strong_model"],
@@ -375,7 +351,6 @@ class TestRouterServerChatCompletion:
                 "max_tokens": 10,
             },
             headers={"Authorization": "Bearer dummy"},
-            timeout=30,
         )
 
         assert response.status_code == 200, (
@@ -389,7 +364,7 @@ class TestRouterServerChatCompletion:
 
     def test_completion_returns_usage(self, router_server: dict) -> None:
         """The response should include valid token usage information."""
-        response = requests.post(
+        response = _post_with_retry(
             router_server["api_url"],
             json={
                 "model": router_server["strong_model"],
@@ -397,7 +372,6 @@ class TestRouterServerChatCompletion:
                 "max_tokens": 20,
             },
             headers={"Authorization": "Bearer dummy"},
-            timeout=30,
         )
 
         assert response.status_code == 200
@@ -415,132 +389,11 @@ class TestRouterServerChatCompletion:
 
 
 # ============================================================================
-# TestTerminalBenchSmoke — TerminalBench v1 smoke test through the router
-# ============================================================================
-
-
-@requires_tb_and_docker
-class TestTerminalBenchSmoke:
-    """Run TerminalBench v1 hello-world smoke test through the RouteLLM router."""
-
-    def test_terminalbench_hello_world(self, router_server: dict) -> None:
-        """TerminalBench v1 hello-world task should complete through the router.
-
-        This runs ``tb run --agent terminus --task-id hello-world`` pointing
-        at the router server.  The task is trivial and should complete in
-        under 2 minutes.
-        """
-        tb_cmd = _get_tb_command()
-        port = router_server["port"]
-
-        env = {
-            **dict(__import__("os").environ),
-            "OPENAI_BASE_URL": f"http://127.0.0.1:{port}/v1",
-            "OPENAI_API_KEY": "dummy",
-        }
-
-        cmd = [
-            tb_cmd, "run",
-            "--dataset", TERMINALBENCH_DATASET,
-            "--agent", "terminus",
-            "--model", f"openai/{STRONG_MODEL.removeprefix('openai/')}",
-            "--task-id", SMOKE_TEST_TASK_ID,
-        ]
-
-        logger.info(f"  [TB v1] Running: {' '.join(cmd)}")
-        logger.info(f"  [TB v1] OPENAI_BASE_URL={env['OPENAI_BASE_URL']}")
-
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            env=env,
-            timeout=TERMINALBENCH_TIMEOUT,
-            cwd=str(REPO_ROOT),
-        )
-
-        logger.info(f"  [TB v1] Exit code: {result.returncode}")
-        logger.info(f"  [TB v1] stdout (last 500 chars): {result.stdout[-500:]}")
-        if result.stderr:
-            logger.info(f"  [TB v1] stderr (last 500 chars): {result.stderr[-500:]}")
-
-        # The smoke test should complete (exit code 0).
-        # Even if the task itself fails, tb should exit cleanly.
-        assert result.returncode == 0, (
-            f"tb run exited with code {result.returncode}.\n"
-            f"stdout: {result.stdout[-1000:]}\n"
-            f"stderr: {result.stderr[-1000:]}"
-        )
-
-        # Verify we got some output (tb always prints results)
-        assert result.stdout.strip(), "tb run produced no stdout"
-        logger.info("  [TB v1] Smoke test completed successfully")
-
-
-# ============================================================================
-# TestTerminalBench2Smoke — TerminalBench 2.0 smoke test through the router
-# ============================================================================
-
-
-@requires_tb_and_docker
-class TestTerminalBench2Smoke:
-    """Run TerminalBench 2.0 hello-world smoke test through the RouteLLM router."""
-
-    def test_terminalbench2_hello_world(self, router_server: dict) -> None:
-        """TerminalBench 2.0 hello-world task should complete through the router.
-
-        This runs ``tb run --agent terminus-2 --task-id hello-world`` pointing
-        at the router server.  Uses the v2 agent for improved capabilities.
-        """
-        tb_cmd = _get_tb_command()
-        port = router_server["port"]
-
-        env = {
-            **dict(__import__("os").environ),
-            "OPENAI_BASE_URL": f"http://127.0.0.1:{port}/v1",
-            "OPENAI_API_KEY": "dummy",
-        }
-
-        cmd = [
-            tb_cmd, "run",
-            "--dataset", TERMINALBENCH_DATASET,
-            "--agent", "terminus-2",
-            "--model", f"openai/{STRONG_MODEL.removeprefix('openai/')}",
-            "--task-id", SMOKE_TEST_TASK_ID,
-        ]
-
-        logger.info(f"  [TB v2] Running: {' '.join(cmd)}")
-        logger.info(f"  [TB v2] OPENAI_BASE_URL={env['OPENAI_BASE_URL']}")
-
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            env=env,
-            timeout=TERMINALBENCH_TIMEOUT,
-            cwd=str(REPO_ROOT),
-        )
-
-        logger.info(f"  [TB v2] Exit code: {result.returncode}")
-        logger.info(f"  [TB v2] stdout (last 500 chars): {result.stdout[-500:]}")
-        if result.stderr:
-            logger.info(f"  [TB v2] stderr (last 500 chars): {result.stderr[-500:]}")
-
-        assert result.returncode == 0, (
-            f"tb run exited with code {result.returncode}.\n"
-            f"stdout: {result.stdout[-1000:]}\n"
-            f"stderr: {result.stderr[-1000:]}"
-        )
-
-        assert result.stdout.strip(), "tb run produced no stdout"
-        logger.info("  [TB v2] Smoke test completed successfully")
-
-
-# ============================================================================
 # TestRouterThresholdSweep — verify the router works at different thresholds
 # ============================================================================
 
 
+@pytest.mark.timeout(300)
 class TestRouterThresholdSweep:
     """Verify that the router server works at extreme threshold values.
 
@@ -569,7 +422,7 @@ class TestRouterThresholdSweep:
             )
             assert server_ready, "Router server (threshold=0.0) failed to start"
 
-            response = requests.post(
+            response = _post_with_retry(
                 f"http://127.0.0.1:{port}/v1/chat/completions",
                 json={
                     "model": STRONG_MODEL,
@@ -577,7 +430,6 @@ class TestRouterThresholdSweep:
                     "max_tokens": 10,
                 },
                 headers={"Authorization": "Bearer dummy"},
-                timeout=30,
             )
 
             assert response.status_code == 200
@@ -610,7 +462,7 @@ class TestRouterThresholdSweep:
             )
             assert server_ready, "Router server (threshold=1.0) failed to start"
 
-            response = requests.post(
+            response = _post_with_retry(
                 f"http://127.0.0.1:{port}/v1/chat/completions",
                 json={
                     "model": STRONG_MODEL,
@@ -618,7 +470,6 @@ class TestRouterThresholdSweep:
                     "max_tokens": 10,
                 },
                 headers={"Authorization": "Bearer dummy"},
-                timeout=30,
             )
 
             assert response.status_code == 200

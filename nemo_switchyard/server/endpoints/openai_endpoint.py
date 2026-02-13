@@ -279,7 +279,7 @@ async def chat_completions(
     try:
         # Non-streaming: call proxy and return response
         response = await proxy.acompletion(**request_dict)
-        
+
         # If the response is already a dict-like object, convert it
         if hasattr(response, "model_dump"):
             return JSONResponse(content=response.model_dump())
@@ -289,8 +289,9 @@ async def chat_completions(
         else:
             # Assume it's already serializable
             return JSONResponse(content=response)
-            
+
     except Exception as e:
+        logger.error(f"Error in chat_completions: {type(e).__name__}: {e}")
         raise HTTPException(
             status_code=500,
             detail={
