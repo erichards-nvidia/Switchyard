@@ -2,18 +2,30 @@
 
 Handles Anthropic Messages API format requests.
 Provides the AnthropicMessagesEndpoint composable endpoint module.
+
+Error handling strategy:
+    * Non-streaming requests let exceptions propagate to the global
+      exception handler registered in NemoSwitchyardServer, which maps
+      upstream errors (auth, rate-limit, timeout, etc.) to correct HTTP
+      status codes.
+    * For streaming requests the ``proxy.acompletion()`` call is made
+      *before* the EventSourceResponse is created.  If it fails, the
+      exception propagates normally (HTTP error with correct status).
+      Only errors that occur *during* chunk iteration are sent as SSE
+      error events (mid-stream errors cannot change the HTTP status).
 """
 
 import json
+import logging
 import os
 import re
 import time
 import uuid
 from typing import Any, AsyncGenerator, Optional, TYPE_CHECKING
 
-from fastapi import APIRouter, Request, HTTPException
+from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse, ServerSentEvent
 
 from nemo_switchyard.server.endpoints.nemo_switchyard_endpoint import NemoSwitchyardEndpoint
@@ -21,6 +33,8 @@ from nemo_switchyard.translation.anthropic_openai import convert_openai_response
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
+
+logger = logging.getLogger(__name__)
 
 # Internal APIRouter -- implementation detail, not part of public API.
 _api_routes = APIRouter()
@@ -333,12 +347,21 @@ def _convert_openai_response_to_anthropic(
     )
 
 
-async def _stream_anthropic_response(
-    proxy: Any,
-    request_dict: dict[str, Any],
+async def _stream_anthropic_chunks(
+    response: Any,
     model: str,
 ) -> AsyncGenerator[ServerSentEvent, None]:
-    """Stream the response using Anthropic SSE format."""
+    """Iterate chunks from an already-established stream and yield Anthropic SSE events.
+
+    The ``proxy.acompletion()`` call that creates *response* is made by the
+    endpoint handler **before** the EventSourceResponse is created.  This means
+    initial failures (auth, connection, etc.) are raised as normal exceptions
+    and handled by the global exception handler with correct HTTP status codes.
+
+    Only errors that occur **during** chunk iteration land here.  Because the
+    HTTP 200 status has already been sent at that point, the best we can do is
+    emit an SSE error event so the client can react.
+    """
     msg_id = f"msg_{uuid.uuid4().hex[:24]}"
 
     try:
@@ -357,10 +380,6 @@ async def _stream_anthropic_response(
             }
         }
         yield ServerSentEvent(data=json.dumps(message_start), event="message_start")
-
-        # Call the proxy with streaming enabled
-        request_dict["stream"] = True
-        response = await proxy.acompletion(**request_dict)
 
         output_tokens = 0
         content_block_index = 0
@@ -511,11 +530,12 @@ async def _stream_anthropic_response(
         yield ServerSentEvent(data=json.dumps(message_stop), event="message_stop")
 
     except Exception as e:
-        # Send error event
+        logger.error(f"Error during Anthropic streaming: {type(e).__name__}: {e}")
+        # Mid-stream error: HTTP 200 is already sent, so emit an SSE error event.
         error_data = {
             "type": "error",
             "error": {
-                "type": "server_error",
+                "type": type(e).__name__,
                 "message": str(e),
             }
         }
@@ -586,30 +606,23 @@ async def messages(
     model = body.model
     
     if stream:
-        # Return streaming response in Anthropic format
+        # Call the proxy BEFORE creating EventSourceResponse so that initial
+        # failures (auth, connection, rate-limit, etc.) raise exceptions that
+        # the global handler converts to proper HTTP errors.  Only mid-stream
+        # errors are sent as SSE events (HTTP 200 is already committed).
+        request_dict["stream"] = True
+        response = await proxy.acompletion(**request_dict)
         return EventSourceResponse(
-            _stream_anthropic_response(proxy, request_dict, model),
+            _stream_anthropic_chunks(response, model),
             media_type="text/event-stream",
         )
-    
-    try:
-        # Non-streaming: call proxy and convert response to Anthropic format
-        response = await proxy.acompletion(**request_dict)
 
-        # Use the translation module's function which properly handles tool_calls
-        anthropic_response = convert_openai_response_to_anthropic(response, model)
-        return JSONResponse(content=anthropic_response)
-            
-    except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail={
-                "error": {
-                    "type": "server_error",
-                    "message": str(e),
-                }
-            }
-        )
+    # Non-streaming: exceptions propagate to the global exception handler.
+    response = await proxy.acompletion(**request_dict)
+
+    # Use the translation module's function which properly handles tool_calls
+    anthropic_response = convert_openai_response_to_anthropic(response, model)
+    return JSONResponse(content=anthropic_response)
 
 
 class AnthropicMessagesEndpoint(NemoSwitchyardEndpoint):

@@ -1,15 +1,26 @@
 """OpenAI-compatible endpoint for /v1/chat/completions.
 
 Provides the OpenAIChatEndpoint composable endpoint module.
+
+Error handling strategy:
+    * Non-streaming requests let exceptions propagate to the global
+      exception handler registered in NemoSwitchyardServer, which maps
+      upstream errors (auth, rate-limit, timeout, etc.) to correct HTTP
+      status codes.
+    * For streaming requests the ``proxy.acompletion()`` call is made
+      *before* the StreamingResponse is created.  If it fails, the
+      exception propagates normally (HTTP error with correct status).
+      Only errors that occur *during* chunk iteration are sent as SSE
+      error events (mid-stream errors cannot change the HTTP status).
 """
 
 import json
 import logging
 import time
 import uuid
-from typing import Any, AsyncGenerator, Optional, TYPE_CHECKING
+from typing import Any, AsyncGenerator, AsyncIterator, Optional, TYPE_CHECKING
 
-from fastapi import APIRouter, Request, HTTPException
+from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
@@ -57,21 +68,21 @@ class ChatCompletionRequest(BaseModel):
         extra = "allow"  # Allow additional fields for forward compatibility
 
 
-async def _stream_response(
-    proxy: Any,
-    request_dict: dict[str, Any],
-    model: str,
+async def _stream_chunks(
+    response: AsyncIterator[Any],
 ) -> AsyncGenerator[str, None]:
-    """Stream the response using SSE format.
-    
-    Simply forwards chunks from the backend LLM, serializing them directly.
-    This ensures all fields (content, tool_calls, etc.) are preserved.
+    """Iterate chunks from an already-established stream and yield SSE events.
+
+    The ``proxy.acompletion()`` call that creates *response* is made by the
+    endpoint handler **before** the StreamingResponse is created.  This means
+    initial failures (auth, connection, etc.) are raised as normal exceptions
+    and handled by the global exception handler with correct HTTP status codes.
+
+    Only errors that occur **during** chunk iteration land here.  Because the
+    HTTP 200 status has already been sent at that point, the best we can do is
+    emit an SSE error event so the client can react.
     """
     try:
-        # Call the proxy with streaming enabled
-        request_dict["stream"] = True
-        response = await proxy.acompletion(**request_dict)
-        
         async for chunk in response:
             # Serialize the chunk directly - preserves all fields including tool_calls
             if hasattr(chunk, "model_dump"):
@@ -81,19 +92,19 @@ async def _stream_response(
             else:
                 # Fallback for dict-like objects
                 chunk_dict = dict(chunk) if hasattr(chunk, "__iter__") else {"data": str(chunk)}
-            
+
             yield f"data: {json.dumps(chunk_dict)}\n\n"
-        
+
         # Send the final [DONE] message
         yield "data: [DONE]\n\n"
-        
+
     except Exception as e:
         logger.error(f"Error during streaming: {type(e).__name__}: {e}")
-        # Send error as a stream event
+        # Mid-stream error: HTTP 200 is already sent, so emit an SSE error event.
         error_data = {
             "error": {
                 "message": str(e),
-                "type": "server_error",
+                "type": type(e).__name__,
             }
         }
         yield f"data: {json.dumps(error_data)}\n\n"
@@ -186,39 +197,28 @@ async def completions(
     if body.frequency_penalty is not None:
         request_dict["frequency_penalty"] = body.frequency_penalty
     
-    try:
-        # Call proxy (which uses chat completions internally)
-        response = await proxy.acompletion(**request_dict)
-        
-        # Extract the generated text from chat response
-        if hasattr(response, "choices") and response.choices:
-            choice = response.choices[0]
-            if hasattr(choice, "message") and choice.message:
-                text = choice.message.content or ""
-            else:
-                text = ""
-            finish_reason = getattr(choice, "finish_reason", "stop") or "stop"
+    # Exceptions (auth, rate-limit, timeout, etc.) propagate to the global
+    # exception handler which maps them to correct HTTP status codes.
+    response = await proxy.acompletion(**request_dict)
+
+    # Extract the generated text from chat response
+    if hasattr(response, "choices") and response.choices:
+        choice = response.choices[0]
+        if hasattr(choice, "message") and choice.message:
+            text = choice.message.content or ""
         else:
             text = ""
-            finish_reason = "stop"
-        
-        # Return in completion format
-        return JSONResponse(content=_create_completion_response(
-            text=text,
-            model=body.model,
-            finish_reason=finish_reason,
-        ))
-        
-    except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail={
-                "error": {
-                    "message": str(e),
-                    "type": "server_error",
-                }
-            }
-        )
+        finish_reason = getattr(choice, "finish_reason", "stop") or "stop"
+    else:
+        text = ""
+        finish_reason = "stop"
+
+    # Return in completion format
+    return JSONResponse(content=_create_completion_response(
+        text=text,
+        model=body.model,
+        finish_reason=finish_reason,
+    ))
 
 
 @_api_routes.post("/v1/chat/completions", response_model=None)
@@ -269,38 +269,29 @@ async def chat_completions(
     model = body.model
     
     if stream:
-        # Return streaming response using StreamingResponse
-        # We format SSE manually in _stream_response
+        # Call the proxy BEFORE creating StreamingResponse so that initial
+        # failures (auth, connection, rate-limit, etc.) raise exceptions that
+        # the global handler converts to proper HTTP errors.  Only mid-stream
+        # errors are sent as SSE events (HTTP 200 is already committed).
+        request_dict["stream"] = True
+        response = await proxy.acompletion(**request_dict)
         return StreamingResponse(
-            _stream_response(proxy, request_dict, model),
+            _stream_chunks(response),
             media_type="text/event-stream",
         )
-    
-    try:
-        # Non-streaming: call proxy and return response
-        response = await proxy.acompletion(**request_dict)
 
-        # If the response is already a dict-like object, convert it
-        if hasattr(response, "model_dump"):
-            return JSONResponse(content=response.model_dump())
-        elif hasattr(response, "__dict__"):
-            # Handle response objects with to_dict method
-            return JSONResponse(content=response.to_dict() if hasattr(response, "to_dict") else dict(response))
-        else:
-            # Assume it's already serializable
-            return JSONResponse(content=response)
+    # Non-streaming: exceptions propagate to the global exception handler.
+    response = await proxy.acompletion(**request_dict)
 
-    except Exception as e:
-        logger.error(f"Error in chat_completions: {type(e).__name__}: {e}")
-        raise HTTPException(
-            status_code=500,
-            detail={
-                "error": {
-                    "message": str(e),
-                    "type": "server_error",
-                }
-            }
-        )
+    # If the response is already a dict-like object, convert it
+    if hasattr(response, "model_dump"):
+        return JSONResponse(content=response.model_dump())
+    elif hasattr(response, "__dict__"):
+        # Handle response objects with to_dict method
+        return JSONResponse(content=response.to_dict() if hasattr(response, "to_dict") else dict(response))
+    else:
+        # Assume it's already serializable
+        return JSONResponse(content=response)
 
 
 class OpenAIChatEndpoint(NemoSwitchyardEndpoint):
