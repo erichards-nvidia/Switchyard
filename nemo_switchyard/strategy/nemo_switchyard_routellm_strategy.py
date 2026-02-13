@@ -218,9 +218,11 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
 
         self.controller = Controller(**controller_kwargs)
 
-        # Routing statistics (thread-safe)
-        self._routing_stats = RoutingStats()
-        self._stats_lock = threading.Lock()
+        # Routing statistics (thread-safe, optional)
+        self._stats_enabled = config.enable_stats
+        if self._stats_enabled:
+            self._routing_stats = RoutingStats()
+            self._stats_lock = threading.Lock()
 
         logger.info(
             "RouteLLM strategy initialized: router=%s, strong=%s, weak=%s, threshold=%s",
@@ -382,7 +384,8 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
             api_key=self.controller.api_key,
             **request_data,
         )
-        self._record_routing(routed_model, response)
+        if self._stats_enabled:
+            self._record_routing(routed_model, response)
         return response
 
     async def aprocess(self, ctx: "ProxyContext", data: Any) -> Any:
@@ -407,7 +410,8 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
             api_key=self.controller.api_key,
             **request_data,
         )
-        self._record_routing(routed_model, response)
+        if self._stats_enabled:
+            self._record_routing(routed_model, response)
         return response
 
     # ------------------------------------------------------------------
@@ -419,7 +423,12 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
 
         The server calls this automatically during startup, registering
         ``GET /v1/routing/stats`` and ``POST /v1/routing/stats/reset``.
+
+        Returns ``None`` when ``config.enable_stats`` is ``False``.
         """
+        if not self._stats_enabled:
+            return None
+
         from nemo_switchyard.server.endpoints.routing_stats_endpoint import RoutingStatsEndpoint
 
         return RoutingStatsEndpoint(self)
@@ -463,12 +472,22 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
           (not additive) — they break down what's already in the
           totals.  They will be 0 when the provider does not report
           them.
+
+        Returns an empty ``RoutingStats`` snapshot when
+        ``config.enable_stats`` is ``False``.
         """
+        if not self._stats_enabled:
+            return RoutingStats().to_dict()
         with self._stats_lock:
             return self._routing_stats.to_dict()
 
     def reset_routing_stats(self) -> None:
-        """Reset all accumulated routing statistics to zero."""
+        """Reset all accumulated routing statistics to zero.
+
+        No-op when ``config.enable_stats`` is ``False``.
+        """
+        if not self._stats_enabled:
+            return
         with self._stats_lock:
             self._routing_stats = RoutingStats()
         logger.info("Routing statistics reset")

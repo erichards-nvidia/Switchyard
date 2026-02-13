@@ -25,6 +25,10 @@ class NemoSwitchyardRouteLLMStrategyConfig:
         api_key: API key for the backend.
             If None, the key is resolved from environment variables.
         progress_bar: Show a progress bar while loading routers.
+        enable_stats: When True (default), track routing statistics
+            (request counts, token usage, strong/weak percentages) and
+            expose a ``/v1/routing/stats`` HTTP endpoint.  Set to False
+            to disable stats tracking and the endpoint entirely.
     """
 
     router_type: str = "bert"
@@ -34,3 +38,4 @@ class NemoSwitchyardRouteLLMStrategyConfig:
     api_base: Optional[str] = None
     api_key: Optional[str] = None
     progress_bar: bool = False
+    enable_stats: bool = True
