@@ -4,20 +4,139 @@ NemoSwitchyardServer owns all server concerns: endpoints, FastAPI app creation,
 and uvicorn execution. NemoSwitchyard (the core) stays pure as a library object.
 """
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
-from typing import AsyncGenerator
+from typing import Any, AsyncGenerator
 
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from nemo_switchyard.nemo_switchyard import NemoSwitchyard
 from nemo_switchyard.server.endpoints.nemo_switchyard_endpoint import NemoSwitchyardEndpoint
 from nemo_switchyard.server.nemo_switchyard_server_config import NemoSwitchyardServerConfig
 
+# Import OpenAI exceptions for error mapping.
+# These are always available since openai is a required dependency.
+import openai
+
 
 logger = logging.getLogger(__name__)
+
+
+def _build_error_response(
+    status_code: int,
+    message: str,
+    error_type: str,
+    code: str,
+    upstream_body: Any = None,
+) -> JSONResponse:
+    """Build a JSON error response in OpenAI-compatible format.
+
+    If the upstream API returned a structured error body, forward it directly
+    so clients get the richest possible detail (e.g. retry-after headers,
+    specific validation errors, etc.).
+    """
+    # If the upstream body already contains an "error" dict, forward it as-is
+    # but ensure our status code is set correctly on the HTTP response.
+    if isinstance(upstream_body, dict) and "error" in upstream_body:
+        return JSONResponse(status_code=status_code, content=upstream_body)
+
+    return JSONResponse(
+        status_code=status_code,
+        content={
+            "error": {
+                "message": message,
+                "type": error_type,
+                "code": code,
+            }
+        },
+    )
+
+
+def _register_exception_handlers(app: FastAPI) -> None:
+    """Register global exception handlers that map upstream exceptions to HTTP status codes.
+
+    This ensures that exceptions thrown anywhere in the strategy chain are
+    propagated to clients with correct HTTP semantics rather than being
+    flattened to a generic 500.
+
+    Mapping:
+        openai.APITimeoutError        -> 504 Gateway Timeout
+        openai.APIConnectionError     -> 502 Bad Gateway
+        openai.APIStatusError         -> forward upstream status code (401, 403, 404, 429, ...)
+        openai.APIError               -> 500 (base class fallback)
+        asyncio.TimeoutError          -> 504 Gateway Timeout
+        ValueError                    -> 400 Bad Request
+        Exception (anything else)     -> 500 Internal Server Error
+    """
+
+    @app.exception_handler(Exception)
+    async def global_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+        status_code = 500
+        error_type = "server_error"
+        error_message = str(exc)
+        exc_class = type(exc).__name__
+        upstream_body: Any = None
+
+        # --- OpenAI SDK exceptions (most specific first) ---
+        if isinstance(exc, openai.APITimeoutError):
+            status_code = 504
+            error_type = "timeout_error"
+
+        elif isinstance(exc, openai.APIConnectionError):
+            status_code = 502
+            error_type = "connection_error"
+
+        elif isinstance(exc, openai.APIStatusError):
+            # Covers AuthenticationError (401), RateLimitError (429),
+            # NotFoundError (404), PermissionDeniedError (403),
+            # BadRequestError (400), UnprocessableEntityError (422),
+            # InternalServerError (>=500), etc.
+            status_code = exc.status_code
+            error_type = type(exc).__name__
+            # Forward the upstream error body when available
+            if hasattr(exc, "body") and exc.body:
+                upstream_body = exc.body
+
+        elif isinstance(exc, openai.APIError):
+            # Base OpenAI API error (shouldn't normally reach here)
+            status_code = 500
+            error_type = type(exc).__name__
+
+        # --- Generic Python exceptions ---
+        elif isinstance(exc, asyncio.TimeoutError):
+            status_code = 504
+            error_type = "timeout_error"
+            error_message = error_message or "Request timed out"
+
+        elif isinstance(exc, ValueError):
+            status_code = 400
+            error_type = "invalid_request_error"
+
+        # --- Fallback: check for status_code attribute (litellm, etc.) ---
+        elif hasattr(exc, "status_code"):
+            code = getattr(exc, "status_code", None)
+            if isinstance(code, int) and 400 <= code < 600:
+                status_code = code
+                error_type = type(exc).__name__
+
+        logger.error(
+            "Request failed: %s: %s (mapped to HTTP %d)",
+            exc_class,
+            exc,
+            status_code,
+        )
+
+        return _build_error_response(
+            status_code=status_code,
+            message=error_message,
+            error_type=error_type,
+            code=exc_class,
+            upstream_body=upstream_body,
+        )
 
 
 class NemoSwitchyardServer:
@@ -122,6 +241,10 @@ class NemoSwitchyardServer:
             allow_methods=["*"],
             allow_headers=["*"],
         )
+
+        # Register global exception handlers so upstream errors (auth, rate-limit,
+        # timeout, connection, etc.) are propagated with correct HTTP status codes.
+        _register_exception_handlers(app)
 
         # Register all composable endpoint modules
         for endpoint in self.endpoints:
