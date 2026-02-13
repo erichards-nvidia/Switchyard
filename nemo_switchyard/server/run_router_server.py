@@ -104,8 +104,8 @@ def main() -> None:
 
     # Resolve API key and base URL with priority:
     #   1. CLI args (--api-key, --api-base)
-    #   2. secrets/secrets.json (first provider found)
-    #   3. Environment variables (OPENAI_API_KEY)
+    #   2. Environment variables (OPENAI_API_KEY)
+    #   3. secrets/secrets.json (first provider found)
     secrets_api_key = None
     secrets_base_url = None
     secrets = _load_secrets()
@@ -117,7 +117,7 @@ def main() -> None:
             secrets_base_url = first_provider.get("base_url")
             logger.info(f"Loaded secrets from {_DEFAULT_SECRETS_FILE}")
 
-    api_key = args.api_key or secrets_api_key or os.environ.get("OPENAI_API_KEY")
+    api_key = args.api_key or os.environ.get("OPENAI_API_KEY") or secrets_api_key
     api_base = args.api_base or secrets_base_url
 
     if not api_key:
