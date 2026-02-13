@@ -72,7 +72,7 @@ RATE_LIMIT_DELAY_SECONDS = 5.0
 
 # TerminalBench smoke-test task
 SMOKE_TEST_TASK_ID = "hello-world"
-TERMINALBENCH_DATASET = "terminal-bench-core==0.1.1"
+TERMINALBENCH_DATASET = "terminal-bench-core==head"
 TERMINALBENCH_TIMEOUT = 540  # 9 minutes (buffer for @pytest.mark.timeout(600))
 
 

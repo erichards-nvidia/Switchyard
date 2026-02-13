@@ -194,19 +194,7 @@ echo ""
 # -----------------------------------------------------------------------
 
 install_terminal_bench() {
-    echo -e "${GREEN}[3/3] Checking terminal-bench CLI...${NC}"
-
-    if which tb >/dev/null 2>&1; then
-        echo -e "${BLUE}terminal-bench already installed: $(tb --version 2>/dev/null || echo 'installed')${NC}"
-        return 0
-    fi
-
-    if which terminal-bench >/dev/null 2>&1; then
-        echo -e "${BLUE}terminal-bench already installed: $(terminal-bench --version 2>/dev/null || echo 'installed')${NC}"
-        return 0
-    fi
-
-    echo -e "${YELLOW}Installing terminal-bench via uv...${NC}"
+    echo -e "${GREEN}[3/3] Installing/upgrading terminal-bench CLI...${NC}"
 
     # Ensure uv is available (setup.sh should have installed it)
     if ! which uv >/dev/null 2>&1; then
@@ -219,7 +207,17 @@ install_terminal_bench() {
         return 1
     fi
 
-    uv tool install terminal-bench
+    # Always install/upgrade to the latest stable version.
+    # --upgrade ensures an existing install is brought up to date.
+    if which tb >/dev/null 2>&1 || which terminal-bench >/dev/null 2>&1; then
+        CURRENT_VERSION=$(tb --version 2>/dev/null || terminal-bench --version 2>/dev/null || echo 'unknown')
+        echo -e "${BLUE}terminal-bench currently installed: ${CURRENT_VERSION}${NC}"
+        echo -e "${YELLOW}Upgrading to latest version...${NC}"
+    else
+        echo -e "${YELLOW}Installing terminal-bench via uv...${NC}"
+    fi
+
+    uv tool install --upgrade terminal-bench
 
     # Verify
     if which tb >/dev/null 2>&1; then

@@ -172,33 +172,41 @@ done
 
 ---
 
-## Workflow 2: Two-Terminal Manual Approach
+## Workflow 2: Two-Terminal Manual Approach (Recommended)
 
-For debugging, development, or when you want full control over each component.
+For full real-time progress visibility and the ability to restart either side independently.
+
+> **See also:** [docs/terminal_bench_testing.md](../docs/terminal_bench_testing.md) for a detailed step-by-step guide and troubleshooting.
 
 ### Terminal 1: Start the router server
 
-The router server auto-loads `secrets/secrets.json` for API credentials.
+Use the helper script, which handles dependency checks, credential resolution, health waiting, and prints the exact `tb run` command to copy-paste:
 
 ```bash
 cd nemo-switchyard
 
-# Default: bert router, gpt-4o (strong), gpt-4o-mini (weak), threshold 0.3
-# API key and base_url loaded from secrets/secrets.json automatically
-python -m nemo_switchyard.server.run_router_server
+# Default configuration (reads secrets/secrets.json automatically)
+python run_routellm_server.py
 
-# Or with custom configuration
+# Custom models and threshold
+python run_routellm_server.py \
+  --strong-model gpt-4o \
+  --weak-model gpt-4o-mini \
+  --threshold 0.5
+
+# Explicit port
+python run_routellm_server.py --port 4001
+```
+
+Or start the server module directly (no dependency checks or ready banner):
+
+```bash
 python -m nemo_switchyard.server.run_router_server \
   --strong-model gpt-4o \
   --weak-model gpt-4o-mini \
   --router-type bert \
   --threshold 0.3 \
   --port 4000
-
-# Or with explicit API base (overrides secrets.json)
-python -m nemo_switchyard.server.run_router_server \
-  --api-base https://api.openai.com/v1 \
-  --api-key sk-...
 ```
 
 Wait for the log line:
