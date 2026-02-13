@@ -76,6 +76,44 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
             config.threshold,
         )
 
+    @staticmethod
+    def _extract_user_prompt(messages: list[dict]) -> str | None:
+        """Extract the last user message content for routing classification.
+
+        RouteLLM routers are trained on **user query complexity** to
+        decide strong-vs-weak model.  In multi-turn conversations with
+        tool calls, the last message may be an assistant tool-call or a
+        tool result — neither is meaningful for routing.
+
+        We look for the last ``role: "user"`` message with string
+        content, which represents the actual user query the router was
+        designed to classify.  Returns ``None`` when no suitable user
+        message is found (e.g. a conversation consisting entirely of
+        tool-call rounds).
+        """
+        for msg in reversed(messages):
+            if msg.get("role") != "user":
+                continue
+            content = msg.get("content")
+            if isinstance(content, str) and content.strip():
+                return content
+        return None
+
+    def _route_model(self, messages: list[dict]) -> str:
+        """Determine the routed model for the given messages.
+
+        If a user prompt is available, the RouteLLM classifier decides
+        between strong and weak models.  Otherwise (e.g. tool-result
+        follow-ups with no user message) we default to the strong model
+        because tool-calling conversations are typically complex.
+        """
+        prompt = self._extract_user_prompt(messages)
+        if prompt is None:
+            return self.config.strong_model
+        return self.controller.route(
+            prompt, self.config.router_type, self.config.threshold
+        )
+
     def process(self, ctx: "ProxyContext", data: Any) -> Any:
         """
         Route and complete the request using RouteLLM (sync).
@@ -87,11 +125,17 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         Returns:
             The completion response from the routed model.
         """
+        from litellm import completion
+
         request_data = dict(data)
-        request_data["model"] = (
-            f"router-{self.config.router_type}-{self.config.threshold}"
+        request_data["model"] = self._route_model(
+            request_data.get("messages", [])
         )
-        return self.controller.chat.completions.create(**request_data)
+        return completion(
+            api_base=self.controller.api_base,
+            api_key=self.controller.api_key,
+            **request_data,
+        )
 
     async def aprocess(self, ctx: "ProxyContext", data: Any) -> Any:
         """
@@ -104,8 +148,14 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         Returns:
             The completion response from the routed model.
         """
+        from litellm import acompletion
+
         request_data = dict(data)
-        request_data["model"] = (
-            f"router-{self.config.router_type}-{self.config.threshold}"
+        request_data["model"] = self._route_model(
+            request_data.get("messages", [])
         )
-        return await self.controller.chat.completions.acreate(**request_data)
+        return await acompletion(
+            api_base=self.controller.api_base,
+            api_key=self.controller.api_key,
+            **request_data,
+        )
