@@ -14,6 +14,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# text-embedding-3-small has an 8 192-token context window.
+# 1 token ≈ 4 chars on average; use 7 000 tokens (~28 000 chars) to
+# leave headroom for tokenizer variance.
+_ROUTING_MAX_CHARS = 28_000
+
 
 # ---------------------------------------------------------------------------
 # Routing statistics dataclasses
@@ -159,9 +164,10 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
     Thin wrapper over RouteLLM's Controller for intelligent model routing.
 
     The Controller analyses incoming queries and routes them to either a
-    strong (expensive) or weak (cheap) model.  It also handles the actual
-    LLM call, so this strategy is typically the **final** strategy in the
-    chain.
+    strong (expensive) or weak (cheap) model.  This strategy uses the
+    Controller only for routing decisions; the actual LLM call goes
+    through LiteLLM directly so that per-provider env-var resolution
+    works (e.g. different api_base for strong vs weak model).
 
     The default router is ``bert`` which runs entirely locally (no external
     API calls for routing).  Other local options include ``causal_llm``.
@@ -262,6 +268,31 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         )
 
     # ------------------------------------------------------------------
+    # Request data helpers
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _strip_proxy_keys(data: dict) -> dict:
+        """Return a copy of data without keys starting with '_proxy_'.
+
+        The OpenAI endpoint may inject keys like ``_proxy_session_id`` that
+        LiteLLM would reject as unknown kwargs.
+        """
+        return {k: v for k, v in data.items() if not k.startswith("_proxy_")}
+
+    @staticmethod
+    def _sanitize_params(data: dict) -> dict:
+        """Remove conflicting params that certain providers reject.
+
+        AWS Bedrock does not allow ``temperature`` and ``top_p`` in the
+        same request.  When both are present, keep ``temperature`` and
+        drop ``top_p``.
+        """
+        if "temperature" in data and "top_p" in data:
+            data.pop("top_p")
+        return data
+
+    # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
 
@@ -296,6 +327,10 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
             return "\n".join(parts) if parts else None
 
         return None
+
+    # ------------------------------------------------------------------
+    # Routing helpers
+    # ------------------------------------------------------------------
 
     @classmethod
     def _extract_user_prompt(cls, messages: list[dict]) -> str | None:
@@ -555,6 +590,30 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
             request_data["max_tokens"] = default
             logger.info("Applied default max_tokens=%d (client did not specify)", default)
 
+    # ------------------------------------------------------------------
+    # LiteLLM call helpers
+    # ------------------------------------------------------------------
+
+    def _build_litellm_extra(self) -> dict[str, Any]:
+        """Build extra kwargs for litellm calls.
+
+        Only include api_base/api_key when explicitly set on the
+        Controller.  When they are None, omitting them lets LiteLLM
+        resolve per-provider env vars (e.g. OPENAI_API_BASE,
+        HOSTED_VLLM_API_BASE) which is required for dual-endpoint
+        routing scenarios.
+        """
+        extra: dict[str, Any] = {}
+        if self.controller.api_base is not None:
+            extra["api_base"] = self.controller.api_base
+        if self.controller.api_key is not None:
+            extra["api_key"] = self.controller.api_key
+        return extra
+
+    # ------------------------------------------------------------------
+    # Strategy interface (process methods)
+    # ------------------------------------------------------------------
+
     def process(self, ctx: "ProxyContext", data: Any) -> Any:
         """
         Route and complete the request using RouteLLM (sync).
@@ -568,19 +627,19 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         """
         from litellm import completion
 
-        request_data = dict(data)
+        request_data = self._strip_proxy_keys(dict(data))
         threshold_override = self._pop_threshold_override(request_data)
         routed_model = self._route_model(
             request_data.get("messages", []), threshold_override,
         )
         request_data["model"] = routed_model
+        self._sanitize_params(request_data)
         self._ensure_max_tokens(request_data)
         if self.config.no_cache_for_benchmark:
             self._inject_no_cache(request_data)
 
         response = completion(
-            api_base=self.controller.api_base,
-            api_key=self.controller.api_key,
+            **self._build_litellm_extra(),
             **request_data,
         )
         if self._stats_enabled:
@@ -600,19 +659,19 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         """
         from litellm import acompletion
 
-        request_data = dict(data)
+        request_data = self._strip_proxy_keys(dict(data))
         threshold_override = self._pop_threshold_override(request_data)
         routed_model = self._route_model(
             request_data.get("messages", []), threshold_override,
         )
         request_data["model"] = routed_model
+        self._sanitize_params(request_data)
         self._ensure_max_tokens(request_data)
         if self.config.no_cache_for_benchmark:
             self._inject_no_cache(request_data)
 
         response = await acompletion(
-            api_base=self.controller.api_base,
-            api_key=self.controller.api_key,
+            **self._build_litellm_extra(),
             **request_data,
         )
         if self._stats_enabled:
@@ -628,13 +687,14 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         """
         from litellm import aresponses
 
-        request_data = dict(data)
+        request_data = self._strip_proxy_keys(dict(data))
         threshold_override = self._pop_threshold_override(request_data)
         input_data = request_data.get("input", "")
         routed_model = self._route_model_for_responses(
             input_data, threshold_override,
         )
         request_data["model"] = routed_model
+        self._sanitize_params(request_data)
         if self.config.no_cache_for_benchmark:
             self._inject_no_cache(request_data)
 
@@ -648,8 +708,7 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
                 )
 
         response = await aresponses(
-            api_base=self.controller.api_base,
-            api_key=self.controller.api_key,
+            **self._build_litellm_extra(),
             **request_data,
         )
         # Stats recording for non-streaming responses.

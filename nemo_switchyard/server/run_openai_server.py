@@ -29,10 +29,15 @@ from nemo_switchyard.server.endpoints import HealthEndpoint, ModelsEndpoint, Ope
 def _build_routellm_strategy(args, logger):
     """Build a RouteLLM strategy from CLI args.
 
-    Handles:
-    - Monkey-patching the embedding client for mf/sw_ranking routers
-    - Creating the strategy without api_base/api_key (LiteLLM resolves per provider)
-    - Patching the embedding_model on the mf/sw_ranking router
+    The strategy itself handles routing, per-provider env-var resolution,
+    request sanitization, and prompt normalization.  This function only
+    handles environment-level setup that must happen *before* the strategy
+    is constructed:
+
+    - Patching the RouteLLM embedding client for mf/sw_ranking routers
+      (these routers use a module-level OpenAI client that must point at
+      the correct embeddings endpoint).
+    - Patching the embedding_model name on the router after construction.
     """
     from nemo_switchyard.strategy import NemoSwitchyardRouteLLMStrategy
     from nemo_switchyard.nemo_switchyard_routellm_strategy_config import (
@@ -68,7 +73,9 @@ def _build_routellm_strategy(args, logger):
             embeddings_api_base or "api.openai.com",
         )
 
-    # Create config — do NOT pass api_base/api_key so LiteLLM resolves per provider
+    # Create config — do NOT pass api_base/api_key so the strategy lets
+    # LiteLLM resolve each provider's base URL from its own env var
+    # (e.g. OPENAI_API_BASE for openai/, HOSTED_VLLM_API_BASE for hosted_vllm/).
     config = NemoSwitchyardRouteLLMStrategyConfig(
         router_type=args.router_type,
         strong_model=args.strong_model,
@@ -77,113 +84,6 @@ def _build_routellm_strategy(args, logger):
         progress_bar=True,
     )
     strategy = NemoSwitchyardRouteLLMStrategy(config)
-
-    # Monkey-patch the Controller's completion methods to omit api_base/api_key
-    # when they are None.  The RouteLLM Controller always passes
-    # ``api_base=self.api_base, api_key=self.api_key`` to litellm.completion,
-    # but when these are None LiteLLM treats the explicit None differently than
-    # "not provided" and skips the per-provider env-var lookup (e.g.
-    # OPENAI_API_BASE for the openai/ prefix, HOSTED_VLLM_API_BASE for
-    # hosted_vllm/).  By omitting them we let LiteLLM resolve each provider's
-    # base URL from its own env var.
-    from routellm.controller import completion as _llm_completion
-    from routellm.controller import acompletion as _llm_acompletion
-
-    ctrl = strategy.controller
-
-    # text-embedding-3-small has an 8 192-token context window.
-    # 1 token ≈ 4 chars on average; use 7 000 tokens (~28 000 chars) to
-    # leave headroom for tokenizer variance.
-    _ROUTING_MAX_CHARS = 28_000
-
-    def _normalize_messages_for_routing(messages):
-        """Prepare the last message for the embedding-based router.
-
-        Two transformations:
-        1. Flatten multipart content lists into a plain string (the mf
-           router requires a string for its embedding call).
-        2. Truncate to ``_ROUTING_MAX_CHARS`` so the text fits within the
-           embedding model's context window.  Only the routing copy is
-           truncated — the actual LLM call uses the original messages.
-        """
-        if not messages:
-            return messages
-        last = messages[-1]
-        content = last.get("content")
-        if isinstance(content, list):
-            text_parts = []
-            for part in content:
-                if isinstance(part, dict) and part.get("type") == "text":
-                    text_parts.append(part.get("text", ""))
-                elif isinstance(part, str):
-                    text_parts.append(part)
-            content = " ".join(text_parts)
-        if isinstance(content, str) and len(content) > _ROUTING_MAX_CHARS:
-            content = content[:_ROUTING_MAX_CHARS]
-        normalized = list(messages)
-        normalized[-1] = {**last, "content": content}
-        return normalized
-
-    def _sanitize_params(kwargs):
-        """Remove conflicting params that Bedrock/Anthropic models reject.
-
-        AWS Bedrock does not allow ``temperature`` and ``top_p`` in the
-        same request.  When both are present, keep ``temperature`` and
-        drop ``top_p``.
-        """
-        if "temperature" in kwargs and "top_p" in kwargs:
-            kwargs.pop("top_p")
-        return kwargs
-
-    def _patched_completion(*, router=None, threshold=None, **kwargs):
-        if "model" in kwargs:
-            router, threshold = ctrl._parse_model_name(kwargs["model"])
-        ctrl._validate_router_threshold(router, threshold)
-        # Skip the embedding-based routing call when the threshold makes
-        # the outcome deterministic: 0.0 → always strong, 1.0 → always weak.
-        if threshold <= 0.0:
-            kwargs["model"] = ctrl.model_pair.strong
-        elif threshold >= 1.0:
-            kwargs["model"] = ctrl.model_pair.weak
-        else:
-            routing_messages = _normalize_messages_for_routing(kwargs["messages"])
-            kwargs["model"] = ctrl._get_routed_model_for_completion(
-                routing_messages, router, threshold
-            )
-        _sanitize_params(kwargs)
-        extra = {}
-        if ctrl.api_base is not None:
-            extra["api_base"] = ctrl.api_base
-        if ctrl.api_key is not None:
-            extra["api_key"] = ctrl.api_key
-        return _llm_completion(**extra, **kwargs)
-
-    async def _patched_acompletion(*, router=None, threshold=None, **kwargs):
-        if "model" in kwargs:
-            router, threshold = ctrl._parse_model_name(kwargs["model"])
-        ctrl._validate_router_threshold(router, threshold)
-        if threshold <= 0.0:
-            kwargs["model"] = ctrl.model_pair.strong
-        elif threshold >= 1.0:
-            kwargs["model"] = ctrl.model_pair.weak
-        else:
-            routing_messages = _normalize_messages_for_routing(kwargs["messages"])
-            kwargs["model"] = ctrl._get_routed_model_for_completion(
-                routing_messages, router, threshold
-            )
-        _sanitize_params(kwargs)
-        extra = {}
-        if ctrl.api_base is not None:
-            extra["api_base"] = ctrl.api_base
-        if ctrl.api_key is not None:
-            extra["api_key"] = ctrl.api_key
-        return await _llm_acompletion(**extra, **kwargs)
-
-    ctrl.completion = _patched_completion
-    ctrl.acompletion = _patched_acompletion
-    ctrl.chat.completions.create = _patched_completion
-    ctrl.chat.completions.acreate = _patched_acompletion
-    logger.info("Patched Controller to omit api_base/api_key when None")
 
     # Patch embedding model on the router if specified
     embeddings_model = args.embeddings_model or os.environ.get("EMBEDDINGS_MODEL")
