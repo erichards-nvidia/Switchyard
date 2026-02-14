@@ -5,11 +5,12 @@ How to run TerminalBench against the RouteLLM router to measure task completion 
 ## Architecture
 
 ```
-Terminal 2: tb run (Terminus-2 agent)
+Terminal 2: ./run_terminal_bench.sh
   |
-  | OPENAI_BASE_URL=http://127.0.0.1:4000/v1
+  | runs tb with OPENAI_BASE_URL=http://127.0.0.1:4000/v1
+  | prints routing stats when done
   v
-Terminal 1: RouteLLM Router Server (:4000)
+Terminal 1: python run_routellm_server.py (:4000)
   |
   | BERT classifier scores query complexity
   |
@@ -19,7 +20,7 @@ Terminal 1: RouteLLM Router Server (:4000)
 
 TerminalBench runs tasks inside Docker containers. The Terminus-2 agent makes LLM calls via `OPENAI_BASE_URL`. The RouteLLM router server sits at that URL and routes each request to either the strong or weak model based on query complexity.
 
-You run the server in one terminal and `tb` in another. This way you get full real-time progress output from `tb` and can restart either side independently.
+You run the server in one terminal and `run_terminal_bench.sh` in another. This way you get full real-time progress output from `tb` and can restart either side independently.
 
 ## Prerequisites
 
@@ -71,7 +72,30 @@ Wait for the banner that says **"Server is ready!"**. The script prints the exac
 
 ### Step 2: Run TerminalBench (in a separate terminal)
 
+Use the helper script `run_terminal_bench.sh` which handles environment setup, pre-flight checks, and prints routing stats after the run.
+
 **Smoke test** (single task, ~2 min):
+
+```bash
+./run_terminal_bench.sh --smoke
+```
+
+**Full run** (~2-6 hours):
+
+```bash
+./run_terminal_bench.sh
+```
+
+**Specific task:**
+
+```bash
+./run_terminal_bench.sh --task-id my-task
+```
+
+The script automatically sets `OPENAI_BASE_URL` and `OPENAI_API_KEY`, resets routing stats before the run, and prints a stats summary when done.
+
+<details>
+<summary>Manual tb commands (without the helper script)</summary>
 
 ```bash
 OPENAI_BASE_URL=http://127.0.0.1:4000/v1 \
@@ -83,7 +107,7 @@ tb run \
   --task-id hello-world
 ```
 
-**Full run** (~2-6 hours):
+Full run:
 
 ```bash
 OPENAI_BASE_URL=http://127.0.0.1:4000/v1 \
@@ -97,6 +121,8 @@ tb run \
 - `OPENAI_API_KEY=dummy` -- required by `tb` but the router server handles actual authentication.
 - `--model openai/gpt-4o` -- cosmetic; the RouteLLM router overrides this and routes to the strong/weak model based on query complexity.
 
+</details>
+
 ### Step 3: Read the results
 
 `tb` prints per-task pass/fail as it runs and a final summary when done:
@@ -106,9 +132,11 @@ Passed: 45/89
 Score: 50.6%
 ```
 
+When using `run_terminal_bench.sh`, routing statistics are printed automatically after the run finishes (the script resets stats before the run so the numbers reflect only this run).
+
 ### Step 4: Check routing stats (optional)
 
-While the test is running (or after it finishes, before stopping the server), you can check how traffic is being split between the strong and weak models:
+If you need to check stats mid-run, or are running `tb` manually without the helper script, you can query the stats endpoint at any time:
 
 ```bash
 curl -s http://127.0.0.1:4000/v1/routing/stats | python -m json.tool
@@ -186,6 +214,21 @@ Press `Ctrl+C` in Terminal 1.
 | `--agent` | `terminus-2` | Agent name shown in the copy-paste command |
 | `--dataset` | `terminal-bench-core==0.1.1` | Dataset shown in the copy-paste command |
 
+## Script Options
+
+`run_terminal_bench.sh` accepts the following flags:
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--smoke` | | Run smoke test only (hello-world task, ~2 min) |
+| `--task-id ID` | | Run a specific task instead of the full suite |
+| `--port PORT` | `4000` | Router server port (must match the server) |
+| `--agent AGENT` | `terminus-2` | Agent: `terminus` or `terminus-2` |
+| `--dataset DATASET` | `terminal-bench-core==0.1.1` | Dataset identifier |
+| `--model MODEL` | `openai/aws/anthropic/claude-opus-4-5` | Model name (cosmetic, router overrides) |
+
+The script performs pre-flight checks (tb CLI, Docker, server health), resets routing stats, runs `tb`, and prints a routing stats summary when done.
+
 ## Threshold Tuning
 
 The threshold controls how aggressively the router sends requests to the weak (cheap) model:
@@ -207,18 +250,14 @@ for threshold in 0.0 0.3 0.5 0.7 1.0; do
   SERVER_PID=$!
   sleep 30  # wait for server startup
 
-  OPENAI_BASE_URL=http://127.0.0.1:4000/v1 \
-  OPENAI_API_KEY=dummy \
-  tb run \
-    --dataset terminal-bench-core==0.1.1 \
-    --agent terminus-2 \
-    --model openai/gpt-4o \
-    --task-id hello-world
+  ./run_terminal_bench.sh --smoke
 
   kill $SERVER_PID
   wait $SERVER_PID 2>/dev/null
 done
 ```
+
+The script resets stats and prints a summary for each threshold, so you can compare the strong/weak split across thresholds.
 
 ## Router Types
 
@@ -255,7 +294,7 @@ lsof -i :4000
 python run_routellm_server.py --port 4001
 ```
 
-Update `OPENAI_BASE_URL` in the `tb run` command accordingly.
+Update the script to match: `./run_terminal_bench.sh --port 4001`.
 
 ### BERT model download on first run
 
