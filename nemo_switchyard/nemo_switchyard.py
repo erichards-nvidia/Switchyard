@@ -81,6 +81,27 @@ class NemoSwitchyard:
 
         return data
 
+    async def aresponses(self, **kwargs: Any) -> Any:
+        """Async: Process a Responses API request through the strategy chain.
+
+        Strategies that support the Responses API should implement
+        ``aprocess_responses``.  This method mirrors ``acompletion``
+        but calls ``aprocess_responses`` on each strategy.
+
+        Args:
+            **kwargs: Request parameters in OpenAI Responses API format.
+
+        Returns:
+            The Responses API response (or streaming iterator).
+        """
+        ctx = ProxyContext()
+        data: Any = kwargs
+
+        for strategy in self.strategies:
+            data = await strategy.aprocess_responses(ctx, data)
+
+        return data
+
     def list_models(self) -> Any:
         """
         Query strategies for available models.

@@ -29,7 +29,7 @@ set -euo pipefail
 PORT=4000
 AGENT="terminus-2"
 DATASET="terminal-bench-core==0.1.1"
-MODEL="openai/aws/anthropic/claude-opus-4-5"
+MODEL="openai/openai/gpt-5.2-codex"
 TASK_ID=""
 SMOKE=false
 

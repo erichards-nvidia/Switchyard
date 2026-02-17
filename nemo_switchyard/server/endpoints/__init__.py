@@ -15,6 +15,7 @@ Install with: pip install nemo-switchyard[anthropic]
 
 from nemo_switchyard.server.endpoints.nemo_switchyard_endpoint import NemoSwitchyardEndpoint
 from nemo_switchyard.server.endpoints.openai_endpoint import OpenAIChatEndpoint
+from nemo_switchyard.server.endpoints.openai_responses_endpoint import OpenAIResponsesEndpoint
 from nemo_switchyard.server.endpoints.health_endpoint import HealthEndpoint
 from nemo_switchyard.server.endpoints.models_endpoint import ModelsEndpoint
 from nemo_switchyard.server.endpoints.routing_stats_endpoint import RoutingStatsEndpoint
@@ -39,6 +40,7 @@ def __getattr__(name: str):
 __all__ = [
     "NemoSwitchyardEndpoint",
     "OpenAIChatEndpoint",
+    "OpenAIResponsesEndpoint",
     "AnthropicMessagesEndpoint",
     "HealthEndpoint",
     "ModelsEndpoint",

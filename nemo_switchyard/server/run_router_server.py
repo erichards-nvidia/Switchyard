@@ -28,7 +28,7 @@ from pathlib import Path
 from nemo_switchyard.nemo_switchyard_recipes import NemoSwitchyardRecipes
 from nemo_switchyard.server.nemo_switchyard_server import NemoSwitchyardServer
 from nemo_switchyard.server.nemo_switchyard_server_config import NemoSwitchyardServerConfig
-from nemo_switchyard.server.endpoints import HealthEndpoint, OpenAIChatEndpoint
+from nemo_switchyard.server.endpoints import HealthEndpoint, OpenAIChatEndpoint, OpenAIResponsesEndpoint
 
 # Default secrets file location (relative to repo root)
 _REPO_ROOT = Path(__file__).parent.parent.parent
@@ -49,7 +49,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description=(
             "NemoSwitchyard Router Server - routes requests between a strong and weak "
-            "model based on query complexity. Serves /v1/chat/completions."
+            "model based on query complexity. Serves /v1/chat/completions and /v1/responses."
         ),
     )
     parser.add_argument("--host", type=str, default="0.0.0.0", help="Host to bind to")
@@ -57,8 +57,8 @@ def main() -> None:
     parser.add_argument(
         "--strong-model",
         type=str,
-        default="gpt-4o",
-        help="Strong (expensive) model for complex queries (default: gpt-4o)",
+        default="openai/openai/gpt-5.2-codex",
+        help="Strong (expensive) model for complex queries (default: openai/openai/gpt-5.2-codex)",
     )
     parser.add_argument(
         "--weak-model",
@@ -77,8 +77,8 @@ def main() -> None:
     parser.add_argument(
         "--threshold",
         type=float,
-        default=0.5,
-        help="Routing threshold 0.0-1.0 (default: 0.5). "
+        default=0.7,
+        help="Routing threshold 0.0-1.0 (default: 0.7). "
         "Lower = more traffic to strong model, higher = more to weak model.",
     )
     parser.add_argument(
@@ -99,6 +99,13 @@ def main() -> None:
         type=str,
         default=None,
         help="Custom API base URL for the LLM backend (falls back to secrets.json)",
+    )
+    parser.add_argument(
+        "--no-cache-for-benchmark",
+        action="store_true",
+        default=False,
+        help="Inject cache={no-cache: true} into every request to disable "
+        "provider-side caching (useful for benchmarking).",
     )
     parser.add_argument("--reload", action="store_true", help="Enable auto-reload")
     args = parser.parse_args()
@@ -142,11 +149,12 @@ def main() -> None:
         api_base=api_base,
         api_key=api_key,
         max_routing_tokens=args.max_routing_tokens,
+        no_cache_for_benchmark=args.no_cache_for_benchmark,
     )
 
     server = NemoSwitchyardServer(
         switchyard=switchyard,
-        endpoints=[HealthEndpoint(), OpenAIChatEndpoint()],
+        endpoints=[HealthEndpoint(), OpenAIChatEndpoint(), OpenAIResponsesEndpoint()],
         config=NemoSwitchyardServerConfig(host=args.host, port=args.port),
     )
 

@@ -21,8 +21,9 @@ class NemoSwitchyardRouteLLMStrategyConfig:
         threshold: Routing threshold (0.0–1.0). Higher values route more traffic
             to the weak model.  Recommended starting points:
             * 0.3 – conservative, routes most traffic to strong.
-            * 0.5 – balanced (default), good for agentic/coding workloads.
-            * 0.7 – aggressive, routes most traffic to weak.
+            * 0.5 – balanced, good for general workloads.
+            * 0.7 – aggressive (default), routes simple tasks to weak.
+              Good for agentic/coding workloads with BERT router.
         api_base: Custom API base URL for the LLM backend.
         api_key: API key for the backend.
             If None, the key is resolved from environment variables.
@@ -44,14 +45,26 @@ class NemoSwitchyardRouteLLMStrategyConfig:
             (request counts, token usage, strong/weak percentages) and
             expose a ``/v1/routing/stats`` HTTP endpoint.  Set to False
             to disable stats tracking and the endpoint entirely.
+        no_cache_for_benchmark: When True, inject
+            ``extra_body={"cache": {"no-cache": True}}`` into every
+            request so that the provider does not serve cached responses.
+            Useful during benchmarking to get accurate, uncached latency
+            and token-usage numbers.  Default False.
+        default_max_tokens: Default ``max_tokens`` applied when the
+            client request does not include one.  Some providers (e.g.
+            NVIDIA NIM) default to very small values (32) which truncate
+            agent/coding responses.  Set to 0 to disable the default and
+            rely entirely on the provider's behaviour.  Default 16384.
     """
 
     router_type: str = "bert"
-    strong_model: str = "gpt-4"
+    strong_model: str = "openai/openai/gpt-5.2-codex"
     weak_model: str = "gpt-3.5-turbo"
-    threshold: float = 0.5
+    threshold: float = 0.7
     api_base: Optional[str] = None
     api_key: Optional[str] = None
     progress_bar: bool = False
     max_routing_tokens: int = 96
     enable_stats: bool = True
+    no_cache_for_benchmark: bool = False
+    default_max_tokens: int = 16384

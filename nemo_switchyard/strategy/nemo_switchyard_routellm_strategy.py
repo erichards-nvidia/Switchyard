@@ -265,17 +265,21 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
     # Internal helpers
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _content_to_text(content: Any) -> str | None:
+    _TEXT_BLOCK_TYPES = {"text", "input_text", "output_text"}
+
+    @classmethod
+    def _content_to_text(cls, content: Any) -> str | None:
         """Collapse a ``content`` field to plain text.
 
-        Handles the two formats used across OpenAI-compatible APIs:
+        Handles the formats used across OpenAI-compatible APIs:
 
         * **String** -- returned as-is.
-        * **List of content blocks** (multi-modal / cache_control) --
-          the ``text`` fields from all blocks with ``type: "text"`` are
-          concatenated.  This covers the format used by TerminalBench
-          (Terminus-2), Anthropic prompt caching, and vision messages.
+        * **List of content blocks** -- the ``text`` fields from blocks
+          whose ``type`` is ``"text"``, ``"input_text"``, or
+          ``"output_text"`` are concatenated.  This covers Chat
+          Completions (``text``), the Responses API
+          (``input_text`` / ``output_text``), Anthropic prompt caching,
+          and vision messages.
 
         Returns ``None`` when no text can be extracted.
         """
@@ -285,7 +289,7 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         if isinstance(content, list):
             parts = []
             for block in content:
-                if isinstance(block, dict) and block.get("type") == "text":
+                if isinstance(block, dict) and block.get("type") in cls._TEXT_BLOCK_TYPES:
                     text = block.get("text", "")
                     if text:
                         parts.append(text)
@@ -317,38 +321,46 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
                 return text
         return None
 
-    def _route_model(self, messages: list[dict]) -> str:
-        """Determine the routed model for the given messages.
+    @classmethod
+    def _extract_user_prompt_from_input(
+        cls, input_data: str | list[dict],
+    ) -> str | None:
+        """Extract user text from a Responses API ``input`` field.
 
-        If a user prompt is available, the RouteLLM classifier decides
-        between strong and weak models.  Otherwise (e.g. tool-result
-        follow-ups with no user message) we default to the strong model
-        because tool-calling conversations are typically complex.
-
-        When ``config.max_routing_tokens`` is set, only the **tail** of
-        the prompt (in token-space) is sent to the classifier.  Agent
-        frameworks often prepend large instruction preambles; the actual
-        task/query lives at the end.  Tail-truncation lets the
-        classifier focus on task complexity instead of boilerplate.
+        Works like ``_extract_user_prompt`` but for the Responses API
+        input format (string or array of input items).
         """
-        prompt = self._extract_user_prompt(messages)
+        if isinstance(input_data, str):
+            return input_data if input_data.strip() else None
+
+        if isinstance(input_data, list):
+            for item in reversed(input_data):
+                if not isinstance(item, dict):
+                    continue
+                if item.get("type") == "message" and item.get("role") == "user":
+                    text = cls._content_to_text(item.get("content"))
+                    if text is not None:
+                        return text
+        return None
+
+    def _classify_and_route(self, prompt: str | None) -> str:
+        """Run the routing classifier on *prompt* and return the model.
+
+        Shared core for both Chat Completions and Responses API paths.
+        Handles tail-truncation, logging, and the classifier call.
+        Returns the strong model when *prompt* is ``None``.
+        """
         if prompt is None:
-            logger.info(
-                "No user prompt extracted – defaulting to strong model"
-            )
+            logger.info("No user prompt extracted – defaulting to strong model")
             return self.config.strong_model
 
         max_tokens = self.config.max_routing_tokens
         if max_tokens and self._tokenizer is not None:
-            token_ids = self._tokenizer.encode(
-                prompt, add_special_tokens=False
-            )
+            token_ids = self._tokenizer.encode(prompt, add_special_tokens=False)
             if len(token_ids) > max_tokens:
                 original_count = len(token_ids)
                 token_ids = token_ids[-max_tokens:]
-                prompt = self._tokenizer.decode(
-                    token_ids, skip_special_tokens=True
-                )
+                prompt = self._tokenizer.decode(token_ids, skip_special_tokens=True)
                 logger.info(
                     "Truncated prompt for classification: %d -> %d tokens (tail)",
                     original_count,
@@ -361,11 +373,28 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
             "..." if len(prompt) > 80 else "",
             self.config.threshold,
         )
-        routed = self.controller.route(
-            prompt, self.config.router_type, self.config.threshold
-        )
+        routed = self.controller.route(prompt, self.config.router_type, self.config.threshold)
         logger.info("Classifier decision: %s", routed)
         return routed
+
+    def _route_model(self, messages: list[dict]) -> str:
+        """Determine the routed model for Chat Completions ``messages``."""
+        return self._classify_and_route(self._extract_user_prompt(messages))
+
+    def _route_model_for_responses(self, input_data: str | list[dict]) -> str:
+        """Determine the routed model for Responses API ``input``."""
+        return self._classify_and_route(self._extract_user_prompt_from_input(input_data))
+
+    @staticmethod
+    def _inject_no_cache(request_data: dict[str, Any]) -> None:
+        """Add ``{"cache": {"no-cache": True}}`` to the request's extra_body.
+
+        Merges with any existing ``extra_body`` the client may have sent
+        so we don't overwrite their fields.
+        """
+        extra = request_data.get("extra_body") or {}
+        extra["cache"] = {"no-cache": True}
+        request_data["extra_body"] = extra
 
     def _is_strong(self, model: str) -> bool:
         """Return True if *model* is the configured strong model."""
@@ -403,9 +432,19 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
 
         usage = getattr(response, "usage", None)
         if usage is not None:
-            prompt_tok = getattr(usage, "prompt_tokens", 0) or 0
-            completion_tok = getattr(usage, "completion_tokens", 0) or 0
-            total_tok = getattr(usage, "total_tokens", 0) or 0
+            # Chat Completions uses prompt_tokens/completion_tokens;
+            # Responses API uses input_tokens/output_tokens.
+            prompt_tok = (
+                getattr(usage, "prompt_tokens", 0)
+                or getattr(usage, "input_tokens", 0)
+                or 0
+            )
+            completion_tok = (
+                getattr(usage, "completion_tokens", 0)
+                or getattr(usage, "output_tokens", 0)
+                or 0
+            )
+            total_tok = getattr(usage, "total_tokens", 0) or (prompt_tok + completion_tok)
 
             # Detail breakdown: reasoning tokens (subset of completion_tokens)
             completion_details = getattr(usage, "completion_tokens_details", None)
@@ -455,6 +494,22 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
     # Strategy interface
     # ------------------------------------------------------------------
 
+    def _ensure_max_tokens(self, request_data: dict[str, Any]) -> None:
+        """Set a default ``max_tokens`` when the client omits it.
+
+        Some providers (e.g. NVIDIA NIM) default to very small values
+        (as low as 32 tokens), which silently truncates agent and coding
+        responses.  This injects ``config.default_max_tokens`` only when
+        neither ``max_tokens`` nor ``max_completion_tokens`` is present
+        in the request, so explicit client values are always respected.
+        """
+        default = self.config.default_max_tokens
+        if not default:
+            return
+        if "max_tokens" not in request_data and "max_completion_tokens" not in request_data:
+            request_data["max_tokens"] = default
+            logger.info("Applied default max_tokens=%d (client did not specify)", default)
+
     def process(self, ctx: "ProxyContext", data: Any) -> Any:
         """
         Route and complete the request using RouteLLM (sync).
@@ -471,6 +526,9 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         request_data = dict(data)
         routed_model = self._route_model(request_data.get("messages", []))
         request_data["model"] = routed_model
+        self._ensure_max_tokens(request_data)
+        if self.config.no_cache_for_benchmark:
+            self._inject_no_cache(request_data)
 
         response = completion(
             api_base=self.controller.api_base,
@@ -497,6 +555,9 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         request_data = dict(data)
         routed_model = self._route_model(request_data.get("messages", []))
         request_data["model"] = routed_model
+        self._ensure_max_tokens(request_data)
+        if self.config.no_cache_for_benchmark:
+            self._inject_no_cache(request_data)
 
         response = await acompletion(
             api_base=self.controller.api_base,
@@ -504,6 +565,39 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
             **request_data,
         )
         if self._stats_enabled:
+            self._record_routing(routed_model, response)
+        return response
+
+    async def aprocess_responses(self, ctx: "ProxyContext", data: Any) -> Any:
+        """Route and complete a Responses API request using RouteLLM (async).
+
+        Mirrors ``aprocess`` but uses ``litellm.aresponses()`` for
+        native Responses API handling.  LiteLLM takes care of all
+        format translation, streaming events, and provider bridging.
+        """
+        from litellm import aresponses
+
+        request_data = dict(data)
+        input_data = request_data.get("input", "")
+        routed_model = self._route_model_for_responses(input_data)
+        request_data["model"] = routed_model
+
+        if "max_output_tokens" not in request_data:
+            default = self.config.default_max_tokens
+            if default:
+                request_data["max_output_tokens"] = default
+                logger.info(
+                    "Applied default max_output_tokens=%d (client did not specify)",
+                    default,
+                )
+
+        response = await aresponses(
+            api_base=self.controller.api_base,
+            api_key=self.controller.api_key,
+            **request_data,
+        )
+        # Stats recording for non-streaming responses.
+        if self._stats_enabled and hasattr(response, "usage"):
             self._record_routing(routed_model, response)
         return response
 

@@ -56,13 +56,14 @@ class NemoSwitchyardRecipes:
     @staticmethod
     def default_routellm_recipe(
         *,
-        strong_model: str = "openai/aws/anthropic/claude-opus-4-5",
+        strong_model: str = "openai/openai/gpt-5.2-codex",
         weak_model: str = "openai/nvidia/nvidia/nemotron-super-3-preview",
         router_type: str = "bert",
-        threshold: float = 0.5,
+        threshold: float = 0.7,
         api_base: Optional[str] = None,
         api_key: Optional[str] = None,
         max_routing_tokens: int = 96,
+        no_cache_for_benchmark: bool = False,
     ) -> NemoSwitchyard:
         """
         RouteLLM routing with default settings.
@@ -84,6 +85,7 @@ class NemoSwitchyardRecipes:
             api_base=api_base,
             api_key=api_key,
             max_routing_tokens=max_routing_tokens,
+            no_cache_for_benchmark=no_cache_for_benchmark,
         )
         return NemoSwitchyard([NemoSwitchyardRouteLLMStrategy(config)])
 
