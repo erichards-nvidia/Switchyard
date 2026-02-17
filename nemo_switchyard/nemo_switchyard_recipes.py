@@ -59,9 +59,10 @@ class NemoSwitchyardRecipes:
         strong_model: str = "openai/aws/anthropic/claude-opus-4-5",
         weak_model: str = "openai/nvidia/nvidia/nemotron-super-3-preview",
         router_type: str = "bert",
-        threshold: float = 0.3,
+        threshold: float = 0.5,
         api_base: Optional[str] = None,
         api_key: Optional[str] = None,
+        max_routing_tokens: int = 96,
     ) -> NemoSwitchyard:
         """
         RouteLLM routing with default settings.
@@ -82,6 +83,7 @@ class NemoSwitchyardRecipes:
             threshold=threshold,
             api_base=api_base,
             api_key=api_key,
+            max_routing_tokens=max_routing_tokens,
         )
         return NemoSwitchyard([NemoSwitchyardRouteLLMStrategy(config)])
 

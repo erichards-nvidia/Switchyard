@@ -53,7 +53,7 @@ REPO_ROOT = Path(__file__).parent
 DEFAULT_STRONG_MODEL = "openai/aws/anthropic/claude-opus-4-5"
 DEFAULT_WEAK_MODEL = "openai/nvidia/nvidia/nemotron-super-3-preview"
 DEFAULT_ROUTER_TYPE = "bert"
-DEFAULT_THRESHOLD = 0.3
+DEFAULT_THRESHOLD = 0.5
 DEFAULT_DATASET = "terminal-bench-core==0.1.1"
 
 ROUTER_SERVER_STARTUP_TIMEOUT = 120
@@ -207,6 +207,7 @@ class RouterServer:
         threshold: float = DEFAULT_THRESHOLD,
         api_key: Optional[str] = None,
         api_base: Optional[str] = None,
+        max_routing_tokens: int = 96,
     ):
         self.host = host
         self.port = port or find_free_port()
@@ -216,6 +217,7 @@ class RouterServer:
         self.threshold = threshold
         self.api_key = api_key
         self.api_base = api_base
+        self.max_routing_tokens = max_routing_tokens
         self.process: Optional[subprocess.Popen] = None
         self._log_file = None
         self._registered_cleanup = False
@@ -259,6 +261,7 @@ class RouterServer:
             "--weak-model", self.weak_model,
             "--router-type", self.router_type,
             "--threshold", str(self.threshold),
+            "--max-routing-tokens", str(self.max_routing_tokens),
         ]
 
         if self.api_key:
@@ -410,6 +413,10 @@ def main() -> int:
         help=f"Routing threshold 0.0-1.0 (default: {DEFAULT_THRESHOLD})",
     )
     parser.add_argument(
+        "--max-routing-tokens", type=int, default=96,
+        help="Max tokens from tail of user prompt for routing classifier (default: 96, 0=off)",
+    )
+    parser.add_argument(
         "--port", type=int, default=4000,
         help="Server port (default: 4000)",
     )
@@ -483,6 +490,7 @@ def main() -> int:
         threshold=args.threshold,
         api_key=api_key,
         api_base=api_base,
+        max_routing_tokens=args.max_routing_tokens,
     )
 
     def signal_handler(signum, frame):

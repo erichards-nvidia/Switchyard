@@ -127,3 +127,4 @@ tmp/*
 **/score/*
 **/.file_locks/*
 runs/**/*.*
+third party/**/*.*

@@ -77,9 +77,16 @@ def main() -> None:
     parser.add_argument(
         "--threshold",
         type=float,
-        default=0.3,
-        help="Routing threshold 0.0-1.0 (default: 0.3). "
+        default=0.5,
+        help="Routing threshold 0.0-1.0 (default: 0.5). "
         "Lower = more traffic to strong model, higher = more to weak model.",
+    )
+    parser.add_argument(
+        "--max-routing-tokens",
+        type=int,
+        default=96,
+        help="Max tokens from the tail of the user prompt sent to the "
+        "routing classifier (default: 128, 0=disable truncation).",
     )
     parser.add_argument(
         "--api-key",
@@ -134,6 +141,7 @@ def main() -> None:
         threshold=args.threshold,
         api_base=api_base,
         api_key=api_key,
+        max_routing_tokens=args.max_routing_tokens,
     )
 
     server = NemoSwitchyardServer(

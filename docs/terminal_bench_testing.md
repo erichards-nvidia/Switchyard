@@ -206,7 +206,7 @@ Press `Ctrl+C` in Terminal 1.
 | `--strong-model` | `openai/aws/anthropic/claude-opus-4-5` | Model for complex queries |
 | `--weak-model` | `openai/nvidia/nvidia/nemotron-super-3-preview` | Model for simple queries |
 | `--router-type` | `bert` | Router algorithm: `bert`, `causal_llm`, `mf`, `sw_ranking` |
-| `--threshold` | `0.3` | Routing threshold (0.0 = always strong, 1.0 = always weak) |
+| `--threshold` | `0.5` | Routing threshold (0.0 = always strong, 1.0 = always weak) |
 | `--port` | `4000` | Server port |
 | `--host` | `127.0.0.1` | Server bind address |
 | `--api-key` | auto | Override API key (otherwise from secrets/env) |
@@ -236,10 +236,20 @@ The threshold controls how aggressively the router sends requests to the weak (c
 | Threshold | Behavior | Use case |
 |-----------|----------|----------|
 | `0.0` | All requests go to strong model | Baseline score (highest quality, highest cost) |
-| `0.3` | ~70-80% to strong model | Recommended for coding/agentic tasks |
-| `0.5` | Balanced routing | General exploration |
-| `0.7` | ~25% to strong model | Aggressive cost saving |
+| `0.3` | Conservative – most traffic to strong | Quality-first when cost is secondary |
+| `0.5` | Balanced routing (default) | Good starting point for agentic/coding workloads |
+| `0.7` | Aggressive – most traffic to weak | Cost-saving exploration |
 | `1.0` | All requests go to weak model | Lower bound score |
+
+> **Note on the BERT router and long prompts:** The BERT classifier has a
+> ~512-token input window.  If your agent framework wraps every request in a
+> large system-style preamble inside the `user` message, the classifier may
+> only see the instructions and never reach the actual task.  The
+> `--max-routing-tokens` flag (default 128) mitigates this by sending only
+> the **tail** of the prompt to the classifier — where the task description
+> typically lives.  Truncation is done in token-space using the router's own
+> tokenizer so it never cuts words and handles all languages correctly.
+> If routing still skews toward strong, try a higher threshold (0.7+).
 
 To sweep across thresholds:
 

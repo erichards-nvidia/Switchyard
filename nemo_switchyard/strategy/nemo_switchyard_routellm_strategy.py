@@ -218,6 +218,35 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
 
         self.controller = Controller(**controller_kwargs)
 
+        # Load the router's tokenizer for tail-truncation when configured.
+        # The tokenizer lets us truncate in token-space (no partial words,
+        # correct for all languages).  It reuses the HuggingFace cache
+        # already populated by the Controller above.
+        self._tokenizer = None
+        if config.max_routing_tokens:
+            try:
+                from routellm.controller import GPT_4_AUGMENTED_CONFIG
+                from transformers import AutoTokenizer
+
+                router_cfg = GPT_4_AUGMENTED_CONFIG.get(
+                    config.router_type, {}
+                )
+                checkpoint = router_cfg.get("checkpoint_path")
+                if checkpoint:
+                    self._tokenizer = AutoTokenizer.from_pretrained(
+                        checkpoint
+                    )
+                    logger.info(
+                        "Loaded tokenizer for tail-truncation: %s",
+                        checkpoint,
+                    )
+            except Exception:
+                logger.warning(
+                    "Could not load tokenizer for tail-truncation; "
+                    "truncation disabled for this session.",
+                    exc_info=True,
+                )
+
         # Routing statistics (thread-safe, optional)
         self._stats_enabled = config.enable_stats
         if self._stats_enabled:
@@ -237,7 +266,35 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _extract_user_prompt(messages: list[dict]) -> str | None:
+    def _content_to_text(content: Any) -> str | None:
+        """Collapse a ``content`` field to plain text.
+
+        Handles the two formats used across OpenAI-compatible APIs:
+
+        * **String** -- returned as-is.
+        * **List of content blocks** (multi-modal / cache_control) --
+          the ``text`` fields from all blocks with ``type: "text"`` are
+          concatenated.  This covers the format used by TerminalBench
+          (Terminus-2), Anthropic prompt caching, and vision messages.
+
+        Returns ``None`` when no text can be extracted.
+        """
+        if isinstance(content, str):
+            return content if content.strip() else None
+
+        if isinstance(content, list):
+            parts = []
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "text":
+                    text = block.get("text", "")
+                    if text:
+                        parts.append(text)
+            return "\n".join(parts) if parts else None
+
+        return None
+
+    @classmethod
+    def _extract_user_prompt(cls, messages: list[dict]) -> str | None:
         """Extract the last user message content for routing classification.
 
         RouteLLM routers are trained on **user query complexity** to
@@ -245,18 +302,19 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         tool calls, the last message may be an assistant tool-call or a
         tool result — neither is meaningful for routing.
 
-        We look for the last ``role: "user"`` message with string
-        content, which represents the actual user query the router was
-        designed to classify.  Returns ``None`` when no suitable user
-        message is found (e.g. a conversation consisting entirely of
-        tool-call rounds).
+        We look for the last ``role: "user"`` message with extractable
+        text content (plain string or list-of-content-blocks), which
+        represents the actual user query the router was designed to
+        classify.  Returns ``None`` when no suitable user message is
+        found (e.g. a conversation consisting entirely of tool-call
+        rounds).
         """
         for msg in reversed(messages):
             if msg.get("role") != "user":
                 continue
-            content = msg.get("content")
-            if isinstance(content, str) and content.strip():
-                return content
+            text = cls._content_to_text(msg.get("content"))
+            if text is not None:
+                return text
         return None
 
     def _route_model(self, messages: list[dict]) -> str:
@@ -266,13 +324,48 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         between strong and weak models.  Otherwise (e.g. tool-result
         follow-ups with no user message) we default to the strong model
         because tool-calling conversations are typically complex.
+
+        When ``config.max_routing_tokens`` is set, only the **tail** of
+        the prompt (in token-space) is sent to the classifier.  Agent
+        frameworks often prepend large instruction preambles; the actual
+        task/query lives at the end.  Tail-truncation lets the
+        classifier focus on task complexity instead of boilerplate.
         """
         prompt = self._extract_user_prompt(messages)
         if prompt is None:
+            logger.info(
+                "No user prompt extracted – defaulting to strong model"
+            )
             return self.config.strong_model
-        return self.controller.route(
+
+        max_tokens = self.config.max_routing_tokens
+        if max_tokens and self._tokenizer is not None:
+            token_ids = self._tokenizer.encode(
+                prompt, add_special_tokens=False
+            )
+            if len(token_ids) > max_tokens:
+                original_count = len(token_ids)
+                token_ids = token_ids[-max_tokens:]
+                prompt = self._tokenizer.decode(
+                    token_ids, skip_special_tokens=True
+                )
+                logger.info(
+                    "Truncated prompt for classification: %d -> %d tokens (tail)",
+                    original_count,
+                    max_tokens,
+                )
+
+        logger.info(
+            "Routing query (%.80s%s) with threshold=%.2f",
+            prompt,
+            "..." if len(prompt) > 80 else "",
+            self.config.threshold,
+        )
+        routed = self.controller.route(
             prompt, self.config.router_type, self.config.threshold
         )
+        logger.info("Classifier decision: %s", routed)
+        return routed
 
     def _is_strong(self, model: str) -> bool:
         """Return True if *model* is the configured strong model."""
