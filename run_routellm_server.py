@@ -53,7 +53,7 @@ REPO_ROOT = Path(__file__).parent
 DEFAULT_STRONG_MODEL = "openai/openai/openai/gpt-5.2"
 DEFAULT_WEAK_MODEL = "openai/nvidia/nvidia/nemotron-super-3-preview"
 DEFAULT_ROUTER_TYPE = "bert"
-DEFAULT_THRESHOLD = 0.2
+DEFAULT_THRESHOLD = 0.5
 DEFAULT_DATASET = "terminal-bench-core==0.1.1"
 
 ROUTER_SERVER_STARTUP_TIMEOUT = 120

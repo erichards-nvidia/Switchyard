@@ -32,6 +32,7 @@ DATASET="terminal-bench-core==0.1.1"
 MODEL="openai/gpt-4o"
 TASK_ID=""
 SMOKE=false
+THRESHOLD=0.5
 
 # ---- Colors ---------------------------------------------------------------
 
@@ -65,6 +66,8 @@ while [[ $# -gt 0 ]]; do
             MODEL="$2"; shift 2 ;;
         --task-id)
             TASK_ID="$2"; shift 2 ;;
+        --threshold)
+            THRESHOLD="$2"; shift 2 ;;
         -h|--help)
             cat <<'HELP'
 Usage: ./run_terminal_bench.sh [OPTIONS]
@@ -78,6 +81,7 @@ Options:
   --agent AGENT      Agent name: terminus, terminus-2 (default: terminus-2)
   --dataset DATASET  Dataset identifier (default: terminal-bench-core==0.1.1)
   --model MODEL      Model name for tb (cosmetic, router overrides it)
+  --threshold FLOAT  Routing threshold for the server (default: 0.5)
   -h, --help         Show this help message
 
 Examples:
@@ -157,6 +161,7 @@ printf "  %-16s %s\n" "Server" "${BASE_URL}"
 printf "  %-16s %s\n" "Agent" "${AGENT}"
 printf "  %-16s %s\n" "Dataset" "${DATASET}"
 printf "  %-16s %s\n" "Model" "${MODEL}"
+printf "  %-16s %s\n" "Threshold" "${THRESHOLD}"
 if [[ -n "$TASK_ID" ]]; then
     printf "  %-16s %s\n" "Task ID" "${TASK_ID}"
 fi
