@@ -14,6 +14,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# text-embedding-3-small has an 8 192-token context window.
+# 1 token ≈ 4 chars on average; use 7 000 tokens (~28 000 chars) to
+# leave headroom for tokenizer variance.
+_ROUTING_MAX_CHARS = 28_000
+
 
 # ---------------------------------------------------------------------------
 # Routing statistics dataclasses
@@ -159,9 +164,10 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
     Thin wrapper over RouteLLM's Controller for intelligent model routing.
 
     The Controller analyses incoming queries and routes them to either a
-    strong (expensive) or weak (cheap) model.  It also handles the actual
-    LLM call, so this strategy is typically the **final** strategy in the
-    chain.
+    strong (expensive) or weak (cheap) model.  This strategy uses the
+    Controller only for routing decisions; the actual LLM call goes
+    through LiteLLM directly so that per-provider env-var resolution
+    works (e.g. different api_base for strong vs weak model).
 
     The default router is ``bert`` which runs entirely locally (no external
     API calls for routing).  Other local options include ``causal_llm``.
@@ -262,6 +268,31 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         )
 
     # ------------------------------------------------------------------
+    # Request data helpers
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _strip_proxy_keys(data: dict) -> dict:
+        """Return a copy of data without keys starting with '_proxy_'.
+
+        The OpenAI endpoint may inject keys like ``_proxy_session_id`` that
+        LiteLLM would reject as unknown kwargs.
+        """
+        return {k: v for k, v in data.items() if not k.startswith("_proxy_")}
+
+    @staticmethod
+    def _sanitize_params(data: dict) -> dict:
+        """Remove conflicting params that certain providers reject.
+
+        AWS Bedrock does not allow ``temperature`` and ``top_p`` in the
+        same request.  When both are present, keep ``temperature`` and
+        drop ``top_p``.
+        """
+        if "temperature" in data and "top_p" in data:
+            data.pop("top_p")
+        return data
+
+    # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
 
@@ -296,6 +327,10 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
             return "\n".join(parts) if parts else None
 
         return None
+
+    # ------------------------------------------------------------------
+    # Routing helpers
+    # ------------------------------------------------------------------
 
     @classmethod
     def _extract_user_prompt(cls, messages: list[dict]) -> str | None:
@@ -555,6 +590,140 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
             request_data["max_tokens"] = default
             logger.info("Applied default max_tokens=%d (client did not specify)", default)
 
+    # ------------------------------------------------------------------
+    # LiteLLM call helpers
+    # ------------------------------------------------------------------
+
+    def _build_litellm_extra(self) -> dict[str, Any]:
+        """Build extra kwargs for litellm calls.
+
+        Only include api_base/api_key when explicitly set on the
+        Controller.  When they are None, omitting them lets LiteLLM
+        resolve per-provider env vars (e.g. OPENAI_API_BASE,
+        HOSTED_VLLM_API_BASE) which is required for dual-endpoint
+        routing scenarios.
+        """
+        extra: dict[str, Any] = {}
+        if self.controller.api_base is not None:
+            extra["api_base"] = self.controller.api_base
+        if self.controller.api_key is not None:
+            extra["api_key"] = self.controller.api_key
+        return extra
+
+    @staticmethod
+    def _resolve_model_info(model: str) -> tuple[str, int | None]:
+        """Resolve a possibly-custom model string to a litellm-known name.
+
+        Returns ``(resolved_name, max_input_tokens)`` where
+        *resolved_name* is the shortest suffix of *model* that litellm
+        recognises, and *max_input_tokens* comes from litellm's registry.
+        If nothing is recognised, returns ``(model, None)``.
+        """
+        from litellm import get_model_info
+
+        # Try the full name first, then progressively shorter suffixes.
+        parts = model.split("/")
+        for i in range(len(parts)):
+            candidate = "/".join(parts[i:])
+            try:
+                info = get_model_info(candidate)
+                return candidate, info.get("max_input_tokens")
+            except Exception:
+                pass
+        return model, None
+
+    def _prepare_request(self, data: Any) -> dict:
+        """Prepare request data: strip proxy keys, route model, sanitize, trim."""
+        from litellm.utils import trim_messages
+        from litellm import token_counter
+
+        request_data = self._strip_proxy_keys(dict(data))
+        request_data["model"] = self._route_model(
+            request_data.get("messages", [])
+        )
+        self._sanitize_params(request_data)
+
+        # ----- context-window trimming --------------------------------
+        # Custom model strings (e.g. "aws/anthropic/claude-opus-4-5")
+        # are often not in litellm's registry.  We resolve to a known
+        # name so that both token counting and trim_messages work, and
+        # we apply a 5 % safety margin to absorb tokeniser differences
+        # between litellm and the upstream provider.
+        try:
+            model = request_data["model"]
+            resolved, max_input = self._resolve_model_info(model)
+            if max_input is None:
+                max_input = 200_000  # conservative default
+            # 5 % headroom for tokeniser drift
+            safe_limit = int(max_input * 0.95)
+
+            # 1) Let litellm drop whole messages that exceed the budget.
+            request_data["messages"] = trim_messages(
+                messages=request_data["messages"],
+                model=resolved,
+                max_tokens=safe_limit,
+                trim_ratio=1.0,  # trim as close to the limit as possible
+            )
+
+            # 2) If still over (e.g. a single huge message that can't be
+            #    dropped), truncate the *content* of the longest message.
+            tok_count = token_counter(
+                model=resolved, messages=request_data["messages"],
+            )
+            if tok_count > safe_limit:
+                logger.warning(
+                    "After trim_messages still %d tokens (limit %d); "
+                    "truncating longest message content",
+                    tok_count, safe_limit,
+                )
+                self._truncate_longest_message(
+                    request_data["messages"], resolved, safe_limit,
+                )
+        except Exception:
+            logger.warning(
+                "Message trimming failed for model=%s, proceeding untrimmed",
+                request_data.get("model"),
+                exc_info=True,
+            )
+
+        return request_data
+
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _truncate_longest_message(
+        messages: list[dict], resolved_model: str, safe_limit: int,
+    ) -> None:
+        """Truncate the content of the longest message in-place until the
+        total token count is within *safe_limit*."""
+        from litellm import token_counter
+
+        # Find the message with the longest content (skip the last user
+        # message if possible; prefer trimming earlier assistant turns).
+        longest_idx = max(
+            range(len(messages)),
+            key=lambda i: len(messages[i].get("content", "") or ""),
+        )
+        msg = messages[longest_idx]
+        content = msg.get("content", "") or ""
+        if not content:
+            return
+
+        # Binary-search for a content length that brings us under budget.
+        lo, hi = 0, len(content)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            msg["content"] = content[:mid]
+            if token_counter(model=resolved_model, messages=messages) <= safe_limit:
+                lo = mid
+            else:
+                hi = mid - 1
+        msg["content"] = content[:lo]
+
+    # ------------------------------------------------------------------
+    # Strategy interface (process methods)
+    # ------------------------------------------------------------------
+
     def process(self, ctx: "ProxyContext", data: Any) -> Any:
         """
         Route and complete the request using RouteLLM (sync).
@@ -568,19 +737,19 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         """
         from litellm import completion
 
-        request_data = dict(data)
+        request_data = self._strip_proxy_keys(dict(data))
         threshold_override = self._pop_threshold_override(request_data)
         routed_model = self._route_model(
             request_data.get("messages", []), threshold_override,
         )
         request_data["model"] = routed_model
+        self._sanitize_params(request_data)
         self._ensure_max_tokens(request_data)
         if self.config.no_cache_for_benchmark:
             self._inject_no_cache(request_data)
 
         response = completion(
-            api_base=self.controller.api_base,
-            api_key=self.controller.api_key,
+            **self._build_litellm_extra(),
             **request_data,
         )
         if self._stats_enabled:
@@ -600,19 +769,19 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         """
         from litellm import acompletion
 
-        request_data = dict(data)
+        request_data = self._strip_proxy_keys(dict(data))
         threshold_override = self._pop_threshold_override(request_data)
         routed_model = self._route_model(
             request_data.get("messages", []), threshold_override,
         )
         request_data["model"] = routed_model
+        self._sanitize_params(request_data)
         self._ensure_max_tokens(request_data)
         if self.config.no_cache_for_benchmark:
             self._inject_no_cache(request_data)
 
         response = await acompletion(
-            api_base=self.controller.api_base,
-            api_key=self.controller.api_key,
+            **self._build_litellm_extra(),
             **request_data,
         )
         if self._stats_enabled:
@@ -628,13 +797,14 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         """
         from litellm import aresponses
 
-        request_data = dict(data)
+        request_data = self._strip_proxy_keys(dict(data))
         threshold_override = self._pop_threshold_override(request_data)
         input_data = request_data.get("input", "")
         routed_model = self._route_model_for_responses(
             input_data, threshold_override,
         )
         request_data["model"] = routed_model
+        self._sanitize_params(request_data)
         if self.config.no_cache_for_benchmark:
             self._inject_no_cache(request_data)
 
@@ -648,8 +818,7 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
                 )
 
         response = await aresponses(
-            api_base=self.controller.api_base,
-            api_key=self.controller.api_key,
+            **self._build_litellm_extra(),
             **request_data,
         )
         # Stats recording for non-streaming responses.

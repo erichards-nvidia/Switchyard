@@ -122,6 +122,7 @@ secrets/*
 tmp/*
 !tmp/README.md
 
+swebench_runs*.json
 **/results/*
 **/result/*
 **/score/*

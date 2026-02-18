@@ -151,11 +151,18 @@ def _start_router_server(
 
     logger.info(f"[RouterServer] Starting: {' '.join(cmd)}")
 
+    # routellm requires OPENAI_API_KEY at import time (its internal OpenAI client).
+    # Ensure the subprocess inherits it from the NVIDIA API key.
+    import os
+    env = os.environ.copy()
+    env.setdefault("OPENAI_API_KEY", api_key)
+
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         cwd=str(REPO_ROOT),
+        env=env,
     )
     return proc
 
@@ -490,7 +497,9 @@ class TestRouterThresholdSweep:
                 headers={"Authorization": "Bearer dummy"},
             )
 
-            assert response.status_code == 200
+            assert response.status_code == 200, (
+                f"Expected 200, got {response.status_code}: {response.text[:500]}"
+            )
             data = response.json()
             content = data["choices"][0]["message"]["content"]
             # Weak model may return sparse content — just validate structure
