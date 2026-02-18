@@ -230,6 +230,9 @@ class RouterServer:
         api_base: Optional[str] = None,
         max_routing_tokens: int = 96,
         no_cache_for_benchmark: bool = False,
+        embeddings_api_base: Optional[str] = None,
+        embeddings_api_key: Optional[str] = None,
+        embeddings_model: Optional[str] = None,
     ):
         self.host = host
         self.port = port or find_free_port()
@@ -241,6 +244,9 @@ class RouterServer:
         self.api_base = api_base
         self.max_routing_tokens = max_routing_tokens
         self.no_cache_for_benchmark = no_cache_for_benchmark
+        self.embeddings_api_base = embeddings_api_base
+        self.embeddings_api_key = embeddings_api_key
+        self.embeddings_model = embeddings_model
         self.process: Optional[subprocess.Popen] = None
         self._log_file = None
         self._registered_cleanup = False
@@ -296,6 +302,12 @@ class RouterServer:
             cmd.extend(["--api-key", self.api_key])
         if self.api_base:
             cmd.extend(["--api-base", self.api_base])
+        if self.embeddings_api_base:
+            cmd.extend(["--embeddings-api-base", self.embeddings_api_base])
+        if self.embeddings_api_key:
+            cmd.extend(["--embeddings-api-key", self.embeddings_api_key])
+        if self.embeddings_model:
+            cmd.extend(["--embeddings-model", self.embeddings_model])
 
         try:
             log_path = f"/tmp/routellm_server_{self.port}.log"
@@ -468,6 +480,24 @@ def main() -> int:
         "provider-side caching (useful for benchmarking).",
     )
     parser.add_argument(
+        "--embeddings-api-base",
+        type=str,
+        default=None,
+        help="Base URL for embeddings API (mf/sw_ranking routers)",
+    )
+    parser.add_argument(
+        "--embeddings-api-key",
+        type=str,
+        default=None,
+        help="API key for embeddings API (mf/sw_ranking routers)",
+    )
+    parser.add_argument(
+        "--embeddings-model",
+        type=str,
+        default=None,
+        help="Embedding model name for mf/sw_ranking routers",
+    )
+    parser.add_argument(
         "--agent", type=str, default="terminus-2",
         choices=["terminus", "terminus-2"],
         help="Agent name shown in the copy-paste tb command (default: terminus-2)",
@@ -527,6 +557,9 @@ def main() -> int:
         api_base=api_base,
         max_routing_tokens=args.max_routing_tokens,
         no_cache_for_benchmark=args.no_cache_for_benchmark,
+        embeddings_api_base=args.embeddings_api_base,
+        embeddings_api_key=args.embeddings_api_key,
+        embeddings_model=args.embeddings_model,
     )
 
     def signal_handler(signum, frame):

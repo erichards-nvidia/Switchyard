@@ -107,6 +107,27 @@ def main() -> None:
         help="Inject cache={no-cache: true} into every request to disable "
         "provider-side caching (useful for benchmarking).",
     )
+    parser.add_argument(
+        "--embeddings-api-base",
+        type=str,
+        default=None,
+        help="Base URL for embeddings API (mf/sw_ranking routers). "
+        "Falls back to EMBEDDINGS_API_BASE, then OPENAI_API_BASE env var.",
+    )
+    parser.add_argument(
+        "--embeddings-api-key",
+        type=str,
+        default=None,
+        help="API key for embeddings API (mf/sw_ranking routers). "
+        "Falls back to EMBEDDINGS_API_KEY, then OPENAI_API_KEY env var.",
+    )
+    parser.add_argument(
+        "--embeddings-model",
+        type=str,
+        default=None,
+        help="Embedding model name for mf/sw_ranking routers "
+        "(e.g. azure/openai/text-embedding-3-small). Falls back to EMBEDDINGS_MODEL env var.",
+    )
     parser.add_argument("--reload", action="store_true", help="Enable auto-reload")
     args = parser.parse_args()
 
@@ -140,6 +161,35 @@ def main() -> None:
             "or set OPENAI_API_KEY environment variable."
         )
 
+    # Monkey-patch the RouteLLM embedding client for mf/sw_ranking routers.
+    # These routers use a module-level OpenAI client that must point at the
+    # correct embeddings endpoint.  We patch BOTH the utils module AND the
+    # model module because model.py does `from ...utils import OPENAI_CLIENT`
+    # which creates a local binding not updated by rebinding sw_utils.OPENAI_CLIENT.
+    embedding_routers = {"mf", "sw_ranking"}
+    if args.router_type in embedding_routers:
+        from openai import OpenAI
+        import routellm.routers.similarity_weighted.utils as sw_utils
+        import routellm.routers.matrix_factorization.model as mf_model
+
+        embeddings_api_base = args.embeddings_api_base or os.environ.get(
+            "EMBEDDINGS_API_BASE", os.environ.get("OPENAI_API_BASE")
+        )
+        embeddings_api_key = args.embeddings_api_key or os.environ.get(
+            "EMBEDDINGS_API_KEY", os.environ.get("OPENAI_API_KEY")
+        )
+
+        client_kwargs = {"api_key": embeddings_api_key}
+        if embeddings_api_base:
+            client_kwargs["base_url"] = embeddings_api_base
+        patched_client = OpenAI(**client_kwargs)
+        sw_utils.OPENAI_CLIENT = patched_client
+        mf_model.OPENAI_CLIENT = patched_client
+        logger.info(
+            "Patched RouteLLM embedding client -> %s",
+            embeddings_api_base or "api.openai.com",
+        )
+
     # Create switchyard with RouteLLM recipe
     switchyard = NemoSwitchyardRecipes.default_routellm_recipe(
         strong_model=args.strong_model,
@@ -151,6 +201,15 @@ def main() -> None:
         max_routing_tokens=args.max_routing_tokens,
         no_cache_for_benchmark=args.no_cache_for_benchmark,
     )
+
+    # Patch embedding model name on the router after construction if specified.
+    embeddings_model = args.embeddings_model or os.environ.get("EMBEDDINGS_MODEL")
+    if embeddings_model and args.router_type in embedding_routers:
+        strategy = switchyard.strategies[0]  # RouteLLM strategy is the only one
+        router_obj = strategy.controller.routers[args.router_type]
+        if hasattr(router_obj, "model") and hasattr(router_obj.model, "embedding_model"):
+            router_obj.model.embedding_model = embeddings_model
+            logger.info("Patched embedding model -> %s", embeddings_model)
 
     server = NemoSwitchyardServer(
         switchyard=switchyard,
