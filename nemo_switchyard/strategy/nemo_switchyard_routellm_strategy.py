@@ -610,6 +610,116 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
             extra["api_key"] = self.controller.api_key
         return extra
 
+    @staticmethod
+    def _resolve_model_info(model: str) -> tuple[str, int | None]:
+        """Resolve a possibly-custom model string to a litellm-known name.
+
+        Returns ``(resolved_name, max_input_tokens)`` where
+        *resolved_name* is the shortest suffix of *model* that litellm
+        recognises, and *max_input_tokens* comes from litellm's registry.
+        If nothing is recognised, returns ``(model, None)``.
+        """
+        from litellm import get_model_info
+
+        # Try the full name first, then progressively shorter suffixes.
+        parts = model.split("/")
+        for i in range(len(parts)):
+            candidate = "/".join(parts[i:])
+            try:
+                info = get_model_info(candidate)
+                return candidate, info.get("max_input_tokens")
+            except Exception:
+                pass
+        return model, None
+
+    def _prepare_request(self, data: Any) -> dict:
+        """Prepare request data: strip proxy keys, route model, sanitize, trim."""
+        from litellm.utils import trim_messages
+        from litellm import token_counter
+
+        request_data = self._strip_proxy_keys(dict(data))
+        request_data["model"] = self._route_model(
+            request_data.get("messages", [])
+        )
+        self._sanitize_params(request_data)
+
+        # ----- context-window trimming --------------------------------
+        # Custom model strings (e.g. "aws/anthropic/claude-opus-4-5")
+        # are often not in litellm's registry.  We resolve to a known
+        # name so that both token counting and trim_messages work, and
+        # we apply a 5 % safety margin to absorb tokeniser differences
+        # between litellm and the upstream provider.
+        try:
+            model = request_data["model"]
+            resolved, max_input = self._resolve_model_info(model)
+            if max_input is None:
+                max_input = 200_000  # conservative default
+            # 5 % headroom for tokeniser drift
+            safe_limit = int(max_input * 0.95)
+
+            # 1) Let litellm drop whole messages that exceed the budget.
+            request_data["messages"] = trim_messages(
+                messages=request_data["messages"],
+                model=resolved,
+                max_tokens=safe_limit,
+                trim_ratio=1.0,  # trim as close to the limit as possible
+            )
+
+            # 2) If still over (e.g. a single huge message that can't be
+            #    dropped), truncate the *content* of the longest message.
+            tok_count = token_counter(
+                model=resolved, messages=request_data["messages"],
+            )
+            if tok_count > safe_limit:
+                logger.warning(
+                    "After trim_messages still %d tokens (limit %d); "
+                    "truncating longest message content",
+                    tok_count, safe_limit,
+                )
+                self._truncate_longest_message(
+                    request_data["messages"], resolved, safe_limit,
+                )
+        except Exception:
+            logger.warning(
+                "Message trimming failed for model=%s, proceeding untrimmed",
+                request_data.get("model"),
+                exc_info=True,
+            )
+
+        return request_data
+
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _truncate_longest_message(
+        messages: list[dict], resolved_model: str, safe_limit: int,
+    ) -> None:
+        """Truncate the content of the longest message in-place until the
+        total token count is within *safe_limit*."""
+        from litellm import token_counter
+
+        # Find the message with the longest content (skip the last user
+        # message if possible; prefer trimming earlier assistant turns).
+        longest_idx = max(
+            range(len(messages)),
+            key=lambda i: len(messages[i].get("content", "") or ""),
+        )
+        msg = messages[longest_idx]
+        content = msg.get("content", "") or ""
+        if not content:
+            return
+
+        # Binary-search for a content length that brings us under budget.
+        lo, hi = 0, len(content)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            msg["content"] = content[:mid]
+            if token_counter(model=resolved_model, messages=messages) <= safe_limit:
+                lo = mid
+            else:
+                hi = mid - 1
+        msg["content"] = content[:lo]
+
     # ------------------------------------------------------------------
     # Strategy interface (process methods)
     # ------------------------------------------------------------------

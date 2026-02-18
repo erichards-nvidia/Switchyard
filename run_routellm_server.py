@@ -502,18 +502,18 @@ def main() -> int:
     api_base = args.api_base or api_config["api_base"]
 
     if not api_key:
-        error(
-            "No API key found. Provide one via:\n"
-            "    --api-key FLAG, or\n"
-            "    NVIDIA_API_KEY / OPENAI_API_KEY env var, or\n"
-            "    secrets/secrets.json"
+        warn(
+            "No global API key found. Running in dual-endpoint mode — "
+            "LiteLLM will resolve per-provider env vars "
+            "(OPENAI_API_KEY, HOSTED_VLLM_API_KEY, etc.)"
         )
-        return 1
-
-    key_display = f"{'*' * 8}...{api_key[-4:]}" if len(api_key) > 4 else "****"
-    info(f"API key:  {key_display}")
+    else:
+        key_display = f"{'*' * 8}...{api_key[-4:]}" if len(api_key) > 4 else "****"
+        info(f"API key:  {key_display}")
     if api_base:
         info(f"API base: {api_base}")
+    elif not api_key:
+        info("API base: per-provider (from environment variables)")
 
     # --- Start server ---
     server = RouterServer(
