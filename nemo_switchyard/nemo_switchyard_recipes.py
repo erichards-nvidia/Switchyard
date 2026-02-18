@@ -64,6 +64,7 @@ class NemoSwitchyardRecipes:
         api_key: Optional[str] = None,
         max_routing_tokens: int = 96,
         no_cache_for_benchmark: bool = False,
+        max_context_tokens: int = 0,
     ) -> NemoSwitchyard:
         """
         RouteLLM routing with default settings.
@@ -86,6 +87,7 @@ class NemoSwitchyardRecipes:
             api_key=api_key,
             max_routing_tokens=max_routing_tokens,
             no_cache_for_benchmark=no_cache_for_benchmark,
+            max_context_tokens=max_context_tokens,
         )
         return NemoSwitchyard([NemoSwitchyardRouteLLMStrategy(config)])
 

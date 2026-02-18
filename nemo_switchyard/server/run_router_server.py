@@ -128,6 +128,14 @@ def main() -> None:
         help="Embedding model name for mf/sw_ranking routers "
         "(e.g. azure/openai/text-embedding-3-small). Falls back to EMBEDDINGS_MODEL env var.",
     )
+    parser.add_argument(
+        "--max-context-tokens",
+        type=int,
+        default=0,
+        help="Maximum input token budget for context-window trimming. "
+        "Messages are trimmed to fit within this limit. "
+        "Falls back to MAX_CONTEXT_TOKENS env var. 0 = disabled (default).",
+    )
     parser.add_argument("--reload", action="store_true", help="Enable auto-reload")
     args = parser.parse_args()
 
@@ -190,6 +198,11 @@ def main() -> None:
             embeddings_api_base or "api.openai.com",
         )
 
+    # Resolve max_context_tokens with env var fallback
+    max_context_tokens = args.max_context_tokens or int(
+        os.environ.get("MAX_CONTEXT_TOKENS", "0")
+    )
+
     # Create switchyard with RouteLLM recipe
     switchyard = NemoSwitchyardRecipes.default_routellm_recipe(
         strong_model=args.strong_model,
@@ -200,6 +213,7 @@ def main() -> None:
         api_key=api_key,
         max_routing_tokens=args.max_routing_tokens,
         no_cache_for_benchmark=args.no_cache_for_benchmark,
+        max_context_tokens=max_context_tokens,
     )
 
     # Patch embedding model name on the router after construction if specified.

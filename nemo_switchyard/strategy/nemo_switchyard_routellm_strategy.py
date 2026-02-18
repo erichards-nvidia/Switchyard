@@ -695,11 +695,14 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         messages: list[dict], resolved_model: str, safe_limit: int,
     ) -> None:
         """Truncate the content of the longest message in-place until the
-        total token count is within *safe_limit*."""
+        total token count is within *safe_limit*.
+
+        Keeps the **tail** (most recent part) of the content, which is
+        more relevant for agentic workloads.
+        """
         from litellm import token_counter
 
-        # Find the message with the longest content (skip the last user
-        # message if possible; prefer trimming earlier assistant turns).
+        # Find the message with the longest content.
         longest_idx = max(
             range(len(messages)),
             key=lambda i: len(messages[i].get("content", "") or ""),
@@ -709,16 +712,70 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         if not content:
             return
 
-        # Binary-search for a content length that brings us under budget.
+        # Binary-search for a content length (from the tail) that brings
+        # us under budget.
         lo, hi = 0, len(content)
         while lo < hi:
             mid = (lo + hi + 1) // 2
-            msg["content"] = content[:mid]
+            msg["content"] = content[-mid:]
             if token_counter(model=resolved_model, messages=messages) <= safe_limit:
                 lo = mid
             else:
                 hi = mid - 1
-        msg["content"] = content[:lo]
+        msg["content"] = content[-lo:] if lo > 0 else ""
+
+    def _trim_context(self, request_data: dict) -> None:
+        """Trim messages to fit within ``config.max_context_tokens``.
+
+        No-op when ``max_context_tokens`` is 0 (disabled).  When enabled,
+        applies a two-stage approach:
+
+        1. ``litellm.trim_messages`` drops earlier messages to fit the
+           budget (keeps the most recent conversation turns).
+        2. If a single message is still too large, truncate the longest
+           message's content from the front, keeping the tail.
+        """
+        max_tokens = self.config.max_context_tokens
+        if max_tokens <= 0:
+            return
+
+        from litellm import token_counter
+        from litellm.utils import trim_messages
+
+        try:
+            model = request_data.get("model", "")
+            resolved, _ = self._resolve_model_info(model)
+
+            # 5% headroom for tokeniser drift
+            safe_limit = int(max_tokens * 0.95)
+
+            # Stage 1: drop earlier whole messages.
+            request_data["messages"] = trim_messages(
+                messages=request_data["messages"],
+                model=resolved,
+                max_tokens=safe_limit,
+                trim_ratio=1.0,
+            )
+
+            # Stage 2: truncate longest message content if still over.
+            tok_count = token_counter(
+                model=resolved, messages=request_data["messages"],
+            )
+            if tok_count > safe_limit:
+                logger.warning(
+                    "After trim_messages still %d tokens (limit %d); "
+                    "truncating longest message content",
+                    tok_count, safe_limit,
+                )
+                self._truncate_longest_message(
+                    request_data["messages"], resolved, safe_limit,
+                )
+        except Exception:
+            logger.warning(
+                "Context trimming failed for model=%s, proceeding untrimmed",
+                request_data.get("model"),
+                exc_info=True,
+            )
 
     # ------------------------------------------------------------------
     # Strategy interface (process methods)
@@ -744,6 +801,7 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         )
         request_data["model"] = routed_model
         self._sanitize_params(request_data)
+        self._trim_context(request_data)
         self._ensure_max_tokens(request_data)
         if self.config.no_cache_for_benchmark:
             self._inject_no_cache(request_data)
@@ -776,6 +834,7 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         )
         request_data["model"] = routed_model
         self._sanitize_params(request_data)
+        self._trim_context(request_data)
         self._ensure_max_tokens(request_data)
         if self.config.no_cache_for_benchmark:
             self._inject_no_cache(request_data)
@@ -805,6 +864,7 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         )
         request_data["model"] = routed_model
         self._sanitize_params(request_data)
+        self._trim_context(request_data)
         if self.config.no_cache_for_benchmark:
             self._inject_no_cache(request_data)
 
