@@ -635,6 +635,8 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
             input_data, threshold_override,
         )
         request_data["model"] = routed_model
+        if self.config.no_cache_for_benchmark:
+            self._inject_no_cache(request_data)
 
         if "max_output_tokens" not in request_data:
             default = self.config.default_max_tokens

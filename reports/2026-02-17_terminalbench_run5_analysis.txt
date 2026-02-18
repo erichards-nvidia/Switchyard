@@ -1,0 +1,368 @@
+================================================================================
+  TerminalBench Run #5 Analysis Report
+  Date: 2026-02-17
+  Branch: linj_terminal_bench_5
+  Job ID: 7299ae5a-1b3b-424b-9763-505ae32a4524
+================================================================================
+
+1. RUN CONFIGURATION
+================================================================================
+
+  Server:          http://127.0.0.1:4000
+  Agent:           terminus-2
+  Dataset:         terminal-bench@2.0
+  Model:           openai/gpt-4o (routed through switchyard)
+  Strong model:    openai/openai/openai/gpt-5.2
+  Weak model:      openai/nvidia/nvidia/nemotron-super-3-preview
+  Router:          BERT classifier (routellm)
+  Threshold:       0.5
+  Concurrency:     4
+  Run duration:    ~4 hours (17:24 - 21:27)
+
+
+2. OVERALL RESULTS
+================================================================================
+
+  Total trials:    89
+  Completed:       84 (5 skipped due to setup errors)
+  Errors:          22
+  Mean score:      0.315
+
+  Reward distribution:
+    reward = 1.0:  28 tasks passed
+    reward = 0.0:  56 tasks failed
+
+  Exception distribution:
+    AgentTimeoutError:  17
+    RuntimeError:        3
+    AttributeError:      2
+
+
+3. ROUTING STATISTICS
+================================================================================
+
+  Total requests:     3,746
+  Total tokens:       174,128,870 (prompt: 172,826,605, completion: 1,302,265)
+  Cached tokens:      137,810,944 (subset of prompt)
+
+  Strong model (gpt-5.2):
+    Requests:   3,149 (84.06%)
+    Tokens:     151,558,815 (87.04%)
+
+  Weak model (nemotron-super-3-preview):
+    Requests:   597 (15.94%)
+    Tokens:     22,570,055 (12.96%)
+
+
+4. ERROR ANALYSIS
+================================================================================
+
+4.1 AgentTimeoutError (17 tasks)
+--------------------------------
+Tasks that exceeded their per-task timeout while the agent was still actively
+working (sending commands, waiting for LLM responses):
+
+  - gpt2-codegolf (900s timeout)
+  - break-filter-js-from-html (1200s timeout)
+  - write-compressor (900s timeout)
+  - winning-avg-corewars (3600s timeout)
+  - path-tracing-reverse (1800s timeout)
+  - feal-linear-cryptanalysis (1800s timeout)
+  - caffe-cifar-10 (1200s timeout)
+  - crack-7z-hash (900s timeout)
+  - polyglot-rust-c (900s timeout)
+  - compile-compcert (2400s timeout)
+  - qemu-startup (900s timeout)
+  - make-doom-for-mips (900s timeout)
+  - extract-moves-from-video (1800s timeout)
+  - make-mips-interpreter (1800s timeout)
+  - circuit-fibsqrt (3600s timeout)
+  - fix-ocaml-gc (3600s timeout)
+  - rstan-to-pystan (1800s timeout)
+
+4.2 RuntimeError (3 tasks)
+--------------------------
+Docker image pull failures due to TLS handshake timeouts to Docker Hub:
+
+  - mcmc-sampling-stan
+  - regex-log
+  - dna-assembly
+
+All three failed with: "failed to resolve reference docker.io/...: context
+deadline exceeded" during environment setup. The agent never ran.
+
+4.3 AttributeError (2 tasks)
+----------------------------
+Harbor bug in tmux_session.py: `.strip()` called on None `stderr`.
+
+  - hf-model-inference
+  - train-fasttext
+
+This is a bug in the Harbor agent framework, not in the LLM or routing stack.
+
+
+5. API LATENCY ANALYSIS: IMPACT ON TIMEOUTS
+================================================================================
+
+Across all 17 timed-out tasks, 58% of the aggregate timeout budget was
+consumed solely by waiting for API responses. For 8 tasks (47%), over 75%
+of the timeout was spent on API calls alone.
+
+Task                        Timeout  #Calls  API Wait  % Waiting  Max Call
+---------------------------------------------------------------------------
+write-compressor              900s      75     847s      94.1%      89s
+circuit-fibsqrt              3600s     767    3321s      92.3%     138s
+make-mips-interpreter        1800s      45    1640s      91.1%     133s
+qemu-startup                  900s     281     773s      85.8%      12s
+polyglot-rust-c               900s     188     764s      84.9%      83s
+winning-avg-corewars         3600s     732    3031s      84.2%      96s
+gpt2-codegolf                 900s     182     746s      82.9%      60s
+path-tracing-reverse         1800s     268    1353s      75.1%      79s
+feal-linear-cryptanalysis    1800s     105     981s      54.5%      91s
+break-filter-js-from-html    1200s      81     608s      50.6%      40s
+fix-ocaml-gc                 3600s     126    1629s      45.2%      65s
+crack-7z-hash                 900s      39     359s      39.9%      38s
+rstan-to-pystan              1800s      31     421s      23.4%      83s
+extract-moves-from-video     1800s      26     383s      21.3%      59s
+make-doom-for-mips            900s      12     156s      17.3%      39s
+compile-compcert             2400s      43     356s      14.8%      21s
+caffe-cifar-10               1200s       4      61s       5.1%      18s
+
+Two distinct failure patterns:
+
+  a) High-throughput tasks (many fast calls eating the clock):
+     circuit-fibsqrt (767 calls), winning-avg-corewars (732 calls),
+     qemu-startup (281 calls). Individually reasonable latency but
+     sheer volume consumed the budget.
+
+  b) Low-throughput tasks with extreme latency spikes:
+     make-mips-interpreter (45 calls, mean 36.4s), write-compressor
+     (75 calls, mean 11.3s). Fewer calls but individual responses
+     were extremely slow.
+
+Tasks where API latency was NOT the dominant factor (actual task execution
+consumed the time): caffe-cifar-10 (5.1%), compile-compcert (14.8%),
+make-doom-for-mips (17.3%), extract-moves-from-video (21.3%).
+
+
+6. STRONG vs WEAK MODEL LATENCY COMPARISON
+================================================================================
+
+6.1 Raw aggregate latency (misleading due to confounders)
+----------------------------------------------------------
+                  Strong (gpt-5.2)    Weak (nemotron)
+  Median:         4.23s               64.53s
+  Mean:           6.54s               94.67s
+  p90:            12.33s              236.21s
+  p99:            41.80s              407.45s
+
+The weak model appears 15.2x slower, but this is misleading.
+
+6.2 Confounding factors
+------------------------
+  a) Higher concurrency on weak model: max 11 concurrent in-flight
+     requests (vs max 4 for strong), causing head-of-line blocking.
+
+  b) Nemotron backend degradation around 18:20-18:30:
+       Before 18:30: weak median = 9.7s, strong median = 3.9s (2.5x ratio)
+       After 18:30:  weak median = 81.6s, strong median = 4.7s (17.4x ratio)
+     The nemotron latency jumped 8.4x while gpt-5.2 barely changed.
+
+  c) Weak model generates far more tokens per request:
+     Strong median completion tokens: 40
+     Weak median completion tokens: 593
+
+6.3 Fair comparison: serial requests, matched token counts
+-----------------------------------------------------------
+                          Strong (gpt-5.2)     Weak (nemotron)
+  100-499 tokens:         5.63s (49.7 tok/s)   3.45s (87.2 tok/s)
+  500-1999 tokens:        14.15s (60.1 tok/s)  9.35s (116.1 tok/s)
+  2000-9999 tokens:       32.26s (67.9 tok/s)  32.75s (111.7 tok/s)
+
+When comparing apples-to-apples, nemotron is actually 1.8-1.9x FASTER
+per-token than gpt-5.2.
+
+
+7. PROMPT CACHING ANALYSIS
+================================================================================
+
+  Strong model (gpt-5.2):   85.8% of requests had cached prompt tokens
+  Weak model (nemotron):    0% cache hit rate
+
+7.1 Why nemotron has zero caching
+----------------------------------
+This is NOT caused by --no-cache-for-benchmark (that flag was not set).
+
+Evidence: the server log shows "cached=NNNN" only for strong model responses:
+  Strong: "tokens: prompt=34596, completion=125, total=34721 (cached=34432)"
+  Weak:   "tokens: prompt=6433, completion=1018, total=7451"
+
+The cached_tokens field comes from the upstream provider's response
+(usage.prompt_tokens_details.cached_tokens). NVIDIA's nemotron endpoint
+simply does not support or report prompt caching. The field is absent/zero
+in every nemotron response.
+
+Even if nemotron supported caching, model switching would break it: since
+84% of turns go to gpt-5.2, nemotron gets isolated, sporadic turns with
+completely different conversation prefixes each time -- no shared prefix
+to cache.
+
+7.2 Impact on latency
+-----------------------
+For a task with 50K+ prompt tokens, the difference between a cache hit
+(skip ~45K tokens) and processing from scratch is enormous. This is a
+major contributor to nemotron's higher end-to-end latency despite having
+faster per-token generation.
+
+
+8. ROUTING PATTERN ANALYSIS
+================================================================================
+
+8.1 Per-turn routing behavior
+------------------------------
+The BERT classifier makes independent, stateless decisions each turn based
+on the tail ~96 tokens of the last user message. There is NO session
+stickiness.
+
+In TerminalBench, "user messages" are terminal output (build logs, error
+messages, code snippets, grep results). These vary wildly in "complexity
+signal" to the classifier:
+
+  Turn 1: task description (natural language)       -> often routed weak
+  Turn 2: source code listing                       -> often routed strong
+  Turn 3: compiler error with stack trace           -> often routed strong
+  Turn 4: short grep output                         -> often routed weak
+  Turn 5: test failure output                       -> often routed strong
+
+Example: fix-ocaml-gc had 33 OCaml-related routing decisions:
+  24 strong (72.7%), 9 weak (27.3%) -- oscillating within a single task.
+
+8.2 Time-bucketed routing patterns
+-----------------------------------
+  Time Window     % Weak    Explanation
+  17:20-17:30     ~54%      Initial task prompts (natural language -> "easy")
+  17:40-18:30     ~2-5%     Deep debugging loops (complex terminal output)
+  20:30-21:20     ~50-67%   Shorter remaining tasks, more initial prompts
+
+8.3 Problems with per-turn independent routing
+------------------------------------------------
+  a) No context continuity: weak model gets a mid-task turn with no memory
+     that this is a hard OCaml GC debugging problem.
+
+  b) Prompt cache thrashing: switching models invalidates the cache on
+     the previous model's backend.
+
+  c) Classifier wasn't trained for terminal output: the BERT router was
+     trained on human questions, not compiler errors and ls output.
+
+
+9. HTTP 500 ERRORS FROM PROXY
+================================================================================
+
+7 total HTTP 500 errors returned to clients during the run:
+
+  - 6 SSL certificate verification failures connecting to nemotron endpoint
+    (nvidia-nemotron-super-rl-agg-dynamo.prd.astra.nvidia.com:443),
+    clustered in a 2-minute window (19:31-19:33).
+
+  - 1 "client has been closed" error from stale httpx connection pool
+    (known litellm issue).
+
+No retry logic exists in the proxy for transient upstream errors.
+
+
+10. TASKS THAT PASSED (28)
+================================================================================
+
+  llm-inference-batching-scheduler    reshard-c4-data
+  merge-diff-arc-agi-task             password-recovery
+  portfolio-optimization              modernize-scientific-stack
+  prove-plus-comm                     distribution-search
+  pypi-server                         custom-memory-heap-crash
+  multi-source-data-merger            configure-git-webserver
+  cobol-modernization                 headless-terminal
+  build-pov-ray                       git-multibranch
+  tune-mjcf                           count-dataset-tokens
+  extract-elf                         code-from-image
+  fix-code-vulnerability              git-leak-recovery
+  pytorch-model-recovery              nginx-request-logging
+  sqlite-with-gcov                    openssl-selfsigned-cert
+  constraints-scheduling              vulnerable-secret
+
+
+11. TASKS THAT FAILED CLEANLY (39, reward=0, no exception)
+================================================================================
+
+  log-summary-date-ranges             pytorch-model-cli
+  largest-eigenval                     regex-chess
+  torch-tensor-parallelism            path-tracing
+  mteb-retrieve                        adaptive-rejection-sampler
+  chess-best-move                      overfull-hbox
+  db-wal-recovery                      fix-git
+  schemelike-metacircular-eval         video-processing
+  qemu-alpine-ssh                      kv-store-grpc
+  install-windows-3.11                 torch-pipeline-parallelism
+  gcode-to-text                        mteb-leaderboard
+  mailman                              raman-fitting
+  query-optimize                       protein-assembly
+  financial-document-processor         filter-js-from-html
+  feal-differential-cryptanalysis      polyglot-c-py
+  cancel-async-tasks                   bn-fit-modify
+  build-cython-ext                     sam-cell-seg
+  model-extraction-relu-logits         sparql-university
+  large-scale-text-editing             sqlite-db-truncate
+  sanitize-git-repo                    build-pmars
+  dna-insert
+
+
+12. KEY FINDINGS AND RECOMMENDATIONS
+================================================================================
+
+12.1 Findings
+--------------
+  a) API latency is the dominant factor in timeouts, not task difficulty.
+     8/17 timed-out tasks spent >75% of their timeout budget waiting for
+     API responses, leaving little time for actual command execution.
+
+  b) Nemotron backend degradation mid-run caused an 8.4x latency spike
+     (median 9.7s -> 81.6s) while gpt-5.2 was unaffected. This is an
+     infrastructure issue, not a model speed issue.
+
+  c) Nemotron is actually faster per-token (87-116 tok/s vs 50-60 tok/s
+     for gpt-5.2) but has zero prompt caching support, which makes it
+     slower end-to-end for multi-turn conversations.
+
+  d) The BERT router makes poor decisions for agent workloads because it
+     classifies terminal output (not human questions) and has no session
+     stickiness, causing model-switching that thrashes prompt caches.
+
+  e) No retry logic in the proxy means transient SSL/connection errors
+     (7 total) are passed through as failures.
+
+  f) 3 tasks failed entirely due to Docker Hub TLS timeouts during
+     environment setup (infrastructure, not model issue).
+
+  g) 2 tasks failed due to a Harbor bug (.strip() on None stderr).
+
+12.2 Recommendations
+---------------------
+  a) Session-sticky routing: route the first turn, then stick with that
+     model for all subsequent turns in the same conversation. This
+     preserves prompt cache and avoids context discontinuity.
+
+  b) Add retry logic in the proxy for transient upstream errors (SSL,
+     connection reset, 5xx responses) with exponential backoff.
+
+  c) Use the new switchyard_router_threshold override to force strong
+     model (threshold=0.0) for known-hard tasks from Harbor.
+
+  d) Investigate nemotron backend stability -- the mid-run latency spike
+     suggests infrastructure issues that should be reported to NVIDIA.
+
+  e) Consider prompt caching as a routing signal: if the strong model has
+     a warm cache for a conversation, prefer routing there even if the
+     classifier says "weak".
+
+================================================================================
+  End of Report
+================================================================================

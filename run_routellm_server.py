@@ -125,6 +125,27 @@ def find_free_port() -> int:
         return s.getsockname()[1]
 
 
+def kill_port_holder(port: int) -> None:
+    """Kill any process listening on *port* (best-effort, macOS/Linux)."""
+    try:
+        result = subprocess.run(
+            ["lsof", "-ti", f"tcp:{port}"],
+            capture_output=True, text=True, timeout=5,
+        )
+        pids = result.stdout.strip().split()
+        if not pids:
+            return
+        for pid in pids:
+            pid = pid.strip()
+            if not pid:
+                continue
+            warn(f"Port {port} in use by PID {pid} — killing it")
+            os.kill(int(pid), signal.SIGKILL)
+        time.sleep(0.5)
+    except Exception as exc:
+        warn(f"Could not clear port {port}: {exc}")
+
+
 def load_secrets() -> dict:
     """Load secrets from secrets/secrets.json."""
     if SECRETS_FILE.exists():
@@ -237,6 +258,8 @@ class RouterServer:
         if self.process is not None:
             warn("Server is already running")
             return True
+
+        kill_port_holder(self.port)
 
         step("Starting RouteLLM router server")
         info(f"Port:         {self.port}")
