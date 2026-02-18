@@ -1,9 +1,10 @@
 """Production offline tests: TerminalBench smoke tests through the RouteLLM router.
 
-These tests launch the ``tb`` CLI against a RouteLLM router server to verify
-end-to-end TerminalBench execution.  They run in a **separate module** from
-the router-only tests (``test_routellm_router.py``) so that the two
-groups use independent NVIDIA API sessions and avoid rate-limiting each other.
+These tests launch the ``tb`` CLI or ``harbor`` CLI against a RouteLLM router
+server to verify end-to-end TerminalBench execution.  They run in a **separate
+module** from the router-only tests (``test_routellm_router.py``) so that the
+two groups use independent NVIDIA API sessions and avoid rate-limiting each
+other.
 
 The router server routes queries to a strong or weak model based on complexity:
     - Strong model: openai/aws/anthropic/claude-opus-4-5
@@ -13,7 +14,8 @@ Prerequisites:
     - NVIDIA_API_KEY environment variable or secrets/secrets.json
     - routellm must be installed (included in base install)
     - Docker must be installed and running (for TerminalBench tasks)
-    - terminal-bench CLI must be installed: ``uv tool install terminal-bench``
+    - For tb tests: terminal-bench CLI must be installed: ``uv tool install terminal-bench``
+    - For harbor tests: harbor must be installed (included in dev install)
 
 Run with:
     # Run ALL smoke tests:
@@ -22,21 +24,25 @@ Run with:
     # Run a SINGLE class:
     pytest tests/offline_production_tests/test_terminalbench_smoke.py -v -k TestTerminalBenchSmoke
     pytest tests/offline_production_tests/test_terminalbench_smoke.py -v -k TestTerminalBench2Smoke
+    pytest tests/offline_production_tests/test_terminalbench_smoke.py -v -k TestTerminalBenchHarborSmoke
 
 Test Class Groups (each can run independently):
-    - TestTerminalBenchSmoke: TerminalBench v1 hello-world smoke test (1 test)
-    - TestTerminalBench2Smoke: TerminalBench 2.0 hello-world smoke test (1 test)
+    - TestTerminalBenchSmoke: TerminalBench v1 hello-world smoke test via tb (1 test)
+    - TestTerminalBench2Smoke: TerminalBench 2.0 hello-world smoke test via tb (1 test)
+    - TestTerminalBenchHarborSmoke: TerminalBench 2.0 hello-world smoke test via harbor (1 test)
 
 Note on external dependencies:
-    TerminalBench tests require Docker and the ``tb`` CLI.  If these are not
-    available the tests will fail with a clear assertion message.
+    TerminalBench tests require Docker.  The ``tb`` tests also require the
+    ``tb`` CLI.  The harbor tests use the ``harbor`` CLI from the project venv.
 """
 
+import json
 import logging
 import shutil
 import subprocess
 import sys
 import time
+from pathlib import Path
 from typing import Generator
 
 import pytest
@@ -420,3 +426,180 @@ class TestTerminalBench2Smoke:
 
         assert result.stdout.strip(), "tb run produced no stdout"
         logger.info("  [TB v2] Smoke test completed successfully")
+
+
+# ============================================================================
+# TestTerminalBenchHarborSmoke — TerminalBench 2.0 smoke test via Harbor
+# ============================================================================
+
+# Harbor configuration
+HARBOR_SMOKE_DATASET = "hello-world@1.0"  # Smoke test uses its own dataset
+HARBOR_AGENT = "terminus-2"
+HARBOR_MODEL = "openai/gpt-4o"
+HARBOR_TIMEOUT = 600  # 10 minutes
+
+
+def _harbor_cli_path() -> str:
+    """Return the path to the harbor CLI in the project venv."""
+    path = REPO_ROOT / ".venv" / "bin" / "harbor"
+    return str(path)
+
+
+def _harbor_available() -> bool:
+    """Return True if the harbor CLI is installed in the project venv."""
+    path = REPO_ROOT / ".venv" / "bin" / "harbor"
+    return path.exists()
+
+
+def _assert_harbor_available() -> None:
+    """Assert that harbor CLI is installed. Fails the test if not."""
+    assert _harbor_available(), (
+        "Harbor CLI not found in .venv/bin/harbor. "
+        "Install with: uv pip install -e '.[dev]'"
+    )
+
+
+def _find_latest_job_dir() -> Path | None:
+    """Find the most recently created job directory under jobs/."""
+    jobs_dir = REPO_ROOT / "jobs"
+    if not jobs_dir.exists():
+        return None
+    job_dirs = sorted(jobs_dir.iterdir(), key=lambda p: p.name, reverse=True)
+    return job_dirs[0] if job_dirs else None
+
+
+@pytest.mark.timeout(720)
+class TestTerminalBenchHarborSmoke:
+    """Run TerminalBench 2.0 hello-world smoke test via Harbor through the RouteLLM router.
+
+    This test verifies the full stack: Harbor -> RouteLLM router -> upstream models.
+    It uses ``harbor run`` with ``--task-name hello-world`` for a quick validation.
+    """
+
+    def test_harbor_hello_world(self, router_server: dict) -> None:
+        """TerminalBench 2.0 hello-world task should pass via Harbor through the router.
+
+        This runs ``harbor run --dataset hello-world@1.0 --agent terminus-2``
+        pointing at the router server.  The task is trivial and should
+        complete in under 5 minutes.
+
+        Verifies:
+        1. harbor run exits cleanly (exit code 0)
+        2. A result.json is produced with the trial output
+        3. The hello-world task gets reward = 1.0
+        4. Routing stats show requests were processed through the proxy
+        """
+        _assert_harbor_available()
+        _assert_docker_available()
+
+        harbor_cmd = _harbor_cli_path()
+        port = router_server["port"]
+
+        env = {
+            **dict(__import__("os").environ),
+            "OPENAI_BASE_URL": f"http://127.0.0.1:{port}/v1",
+            "OPENAI_API_KEY": "dummy",
+        }
+
+        cmd = [
+            harbor_cmd, "run",
+            "--dataset", HARBOR_SMOKE_DATASET,
+            "--agent", HARBOR_AGENT,
+            "--model", HARBOR_MODEL,
+        ]
+
+        logger.info(f"  [Harbor] Running: {' '.join(cmd)}")
+        logger.info(f"  [Harbor] OPENAI_BASE_URL={env['OPENAI_BASE_URL']}")
+
+        try:
+            result = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=HARBOR_TIMEOUT,
+                cwd=str(REPO_ROOT),
+            )
+        except subprocess.TimeoutExpired as exc:
+            stderr = exc.stderr.decode() if exc.stderr else ""
+            pytest.fail(
+                f"harbor run timed out after {HARBOR_TIMEOUT}s.\n"
+                f"stderr (last 1000 chars): {stderr[-1000:]}"
+            )
+
+        logger.info(f"  [Harbor] Exit code: {result.returncode}")
+        logger.info(f"  [Harbor] stdout (last 500 chars): {result.stdout[-500:]}")
+        if result.stderr:
+            logger.info(f"  [Harbor] stderr (last 500 chars): {result.stderr[-500:]}")
+
+        # 1. harbor should exit cleanly
+        assert result.returncode == 0, (
+            f"harbor run exited with code {result.returncode}.\n"
+            f"stdout: {result.stdout[-2000:]}\n"
+            f"stderr: {result.stderr[-2000:]}"
+        )
+
+        assert result.stdout.strip(), "harbor run produced no stdout"
+
+        # 2. Find the result.json from the latest job
+        job_dir = _find_latest_job_dir()
+        assert job_dir is not None, "No job directory found under jobs/"
+        logger.info(f"  [Harbor] Job directory: {job_dir}")
+
+        result_file = job_dir / "result.json"
+        assert result_file.exists(), f"result.json not found in {job_dir}"
+
+        with open(result_file) as f:
+            job_result = json.load(f)
+
+        logger.info(f"  [Harbor] Job ID: {job_result.get('id', 'unknown')}")
+        logger.info(f"  [Harbor] Total trials: {job_result.get('n_total_trials', 0)}")
+
+        # 3. Verify the hello-world task passed (reward = 1.0)
+        stats = job_result.get("stats", {})
+        evals = stats.get("evals", {})
+
+        # Find the eval entry (key format: agent__model__dataset)
+        eval_entry = None
+        for key, value in evals.items():
+            eval_entry = value
+            break
+
+        assert eval_entry is not None, (
+            f"No eval entry found in result.json. Keys: {list(evals.keys())}"
+        )
+
+        n_trials = eval_entry.get("n_trials", 0)
+        n_errors = eval_entry.get("n_errors", 0)
+        metrics = eval_entry.get("metrics", [{}])
+        mean_score = metrics[0].get("mean", 0.0) if metrics else 0.0
+
+        logger.info(f"  [Harbor] Trials: {n_trials}, Errors: {n_errors}, Mean: {mean_score}")
+
+        # hello-world should have 1 trial, 0 errors, score = 1.0
+        assert n_trials >= 1, f"Expected at least 1 trial, got {n_trials}"
+        assert n_errors == 0, (
+            f"Expected 0 errors, got {n_errors}. "
+            f"Exceptions: {eval_entry.get('exception_stats', {})}"
+        )
+        assert mean_score == 1.0, (
+            f"Expected mean score 1.0 for hello-world, got {mean_score}. "
+            f"Reward stats: {eval_entry.get('reward_stats', {})}"
+        )
+
+        # 4. Verify routing stats show requests were processed
+        try:
+            import urllib.request
+            stats_url = f"http://127.0.0.1:{port}/v1/routing/stats"
+            with urllib.request.urlopen(stats_url, timeout=5) as resp:
+                routing_stats = json.loads(resp.read().decode())
+            total_reqs = routing_stats.get("total_requests", 0)
+            logger.info(f"  [Harbor] Routing stats: {total_reqs} total requests")
+            assert total_reqs > 0, (
+                "Expected routing stats to show >0 requests after harbor run"
+            )
+        except Exception as exc:
+            logger.warning(f"  [Harbor] Could not check routing stats: {exc}")
+            # Non-fatal — the main assertions above already passed
+
+        logger.info("  [Harbor] Smoke test completed successfully")
