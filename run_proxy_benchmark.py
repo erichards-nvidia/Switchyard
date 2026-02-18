@@ -250,28 +250,30 @@ def run_benchmark(
     model: str,
     endpoint_url: str,
     smoke_test: bool = False,
-    compare_baseline: bool = False,
-    baseline_url: Optional[str] = None,
     results_dir: Optional[str] = None,
+    n_concurrent: Optional[int] = None,
+    registry_path: Optional[str] = None,
+    agent_import_path: Optional[str] = None,
+    jobs_dir: Optional[str] = None,
     verbose: bool = False,
     output_file: Optional[str] = None,
     json_output: bool = False,
-    bfcl_version: str = "bfclv3_ast",
 ) -> int:
     """Run a benchmark using the benchmark CLI.
 
     Args:
         benchmark: Benchmark name or 'all'.
         model: Model to use.
-        endpoint_url: Primary endpoint URL.
+        endpoint_url: Endpoint URL (proxy URL).
         smoke_test: Run minimal samples.
-        compare_baseline: Also run against baseline.
-        baseline_url: Baseline API URL.
         results_dir: Directory for results.
+        n_concurrent: Number of concurrent Harbor trials.
+        registry_path: Path to Harbor dataset registry.
+        agent_import_path: Python import path for custom Harbor agent.
+        jobs_dir: Directory for Harbor job output.
         verbose: Enable verbose logging.
         output_file: Output file for report.
         json_output: Output as JSON.
-        bfcl_version: BFCL version to use (bfclv2, bfclv2_ast, bfclv3, bfclv3_ast).
 
     Returns:
         Exit code from the benchmark.
@@ -280,7 +282,7 @@ def run_benchmark(
         sys.executable, "-m", "benchmark.run_benchmarks",
         "--model", model,
         "--endpoint-url", endpoint_url,
-        "--skip-health-check",  # We already checked
+        "--skip-health-check",
     ]
 
     if benchmark == "all":
@@ -291,18 +293,20 @@ def run_benchmark(
     if smoke_test:
         cmd.append("--smoke-test")
 
-    if compare_baseline:
-        cmd.append("--compare-baseline")
-
-    if baseline_url:
-        cmd.extend(["--baseline-url", baseline_url])
-
     if results_dir:
         cmd.extend(["--results-dir", results_dir])
-    
-    # BFCL-specific options
-    if benchmark == "bfcl" or benchmark == "all":
-        cmd.extend(["--bfcl-version", bfcl_version])
+
+    if n_concurrent is not None:
+        cmd.extend(["--n-concurrent", str(n_concurrent)])
+
+    if registry_path:
+        cmd.extend(["--registry-path", registry_path])
+
+    if agent_import_path:
+        cmd.extend(["--agent-import-path", agent_import_path])
+
+    if jobs_dir:
+        cmd.extend(["--jobs-dir", jobs_dir])
 
     if verbose:
         cmd.append("--verbose")
@@ -317,7 +321,6 @@ def run_benchmark(
     print(f"Command: {' '.join(cmd)}")
     print()
 
-    # Run benchmark
     result = subprocess.run(cmd)
     return result.returncode
 
@@ -419,30 +422,36 @@ def main() -> int:
         help="Run minimal samples for quick validation",
     )
     parser.add_argument(
-        "--compare-baseline",
-        action="store_true",
-        help="Also run benchmark against baseline URL for comparison",
-    )
-    parser.add_argument(
-        "--baseline-url",
-        type=str,
-        default="https://api.openai.com/v1",
-        help="Baseline API URL for comparison (default: https://api.openai.com/v1)",
-    )
-    parser.add_argument(
         "--results-dir",
         type=str,
         default="./benchmark/results",
         help="Directory to store results (default: ./benchmark/results)",
     )
-    
-    # BFCL-specific options
+
+    # Harbor options
     parser.add_argument(
-        "--bfcl-version",
+        "--n-concurrent",
+        type=int,
+        default=None,
+        help="Number of concurrent Harbor trials (default: per-benchmark)",
+    )
+    parser.add_argument(
+        "--registry-path",
         type=str,
-        choices=["bfclv2", "bfclv2_ast", "bfclv3", "bfclv3_ast"],
-        default="bfclv3_ast",
-        help="BFCL version to use (default: bfclv3_ast)",
+        default=None,
+        help="Path to Harbor dataset registry (default: benchmark/registry.json)",
+    )
+    parser.add_argument(
+        "--agent-import-path",
+        type=str,
+        default=None,
+        help="Python import path for the custom Harbor agent",
+    )
+    parser.add_argument(
+        "--jobs-dir",
+        type=str,
+        default=None,
+        help="Directory for Harbor job output (default: ./jobs)",
     )
 
     # Output options
@@ -492,8 +501,8 @@ def main() -> int:
         print(f"Weak Model:    {args.weak_model}")
         print(f"Router Type:   {args.router_type}")
         print(f"Threshold:     {args.threshold}")
-        if router_api_base:
-            print(f"API Base:      {router_api_base}")
+        if args.api_base:
+            print(f"API Base:      {args.api_base}")
         print(f"Server Port:   {args.port}")
         print(f"Smoke Test:    {'yes' if args.smoke_test else 'no'}")
     else:
@@ -515,7 +524,6 @@ def main() -> int:
     os.environ["TARGET_MODEL"] = args.model
 
     # Create proxy manager
-    # In router mode, --api-base is passed to the router server (not used for env vars)
     router_api_base = args.api_base if is_router else None
     proxy = ProxyManager(
         host=args.host,
@@ -568,13 +576,14 @@ def main() -> int:
         model=benchmark_model,
         endpoint_url=proxy.url,
         smoke_test=args.smoke_test,
-        compare_baseline=args.compare_baseline,
-        baseline_url=args.baseline_url,
         results_dir=args.results_dir,
+        n_concurrent=args.n_concurrent,
+        registry_path=args.registry_path,
+        agent_import_path=args.agent_import_path,
+        jobs_dir=args.jobs_dir,
         verbose=args.verbose,
         output_file=args.output,
         json_output=args.json,
-        bfcl_version=args.bfcl_version,
     )
 
     # Stop proxy

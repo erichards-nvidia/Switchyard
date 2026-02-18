@@ -154,7 +154,7 @@ def generate_summary_report(
             "",
             f"- **Endpoint URL:** {config.endpoint_url}",
             f"- **Model:** {config.model}",
-            f"- **Baseline Comparison:** {'Enabled' if config.run_baseline else 'Disabled'}",
+            f"- **Registry:** {config.registry_path}",
             "",
         ])
     
@@ -372,7 +372,7 @@ def generate_json_report(
         "config": {
             "endpoint_url": config.endpoint_url if config else None,
             "model": config.model if config else None,
-            "run_baseline": config.run_baseline if config else None,
+            "registry_path": config.registry_path if config else None,
         },
         "results": [r.to_dict() for r in results],
         "comparisons": comparisons or [],
