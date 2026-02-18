@@ -4,6 +4,7 @@ These tests validate the router server itself:
     1. Start a RouteLLM router server as a subprocess
     2. Verify the server is healthy and can handle chat completions
     3. Test routing at different threshold values
+    4. Test routing statistics endpoint
 
 The router server routes queries to a strong or weak model based on complexity:
     - Strong model: openai/aws/anthropic/claude-opus-4-5
@@ -25,11 +26,13 @@ Run with:
     pytest tests/offline_production_tests/test_routellm_router.py -v -k TestRouterServerLifecycle
     pytest tests/offline_production_tests/test_routellm_router.py -v -k TestRouterServerChatCompletion
     pytest tests/offline_production_tests/test_routellm_router.py -v -k TestRouterThresholdSweep
+    pytest tests/offline_production_tests/test_routellm_router.py -v -k TestRoutingStatsEndpoint
 
 Test Class Groups (each can run independently):
     - TestRouterServerLifecycle: Server start, health check, models endpoint absence, teardown (3 tests)
     - TestRouterServerChatCompletion: Chat completions through the running server (3 tests)
     - TestRouterThresholdSweep: Router at different thresholds (2 tests)
+    - TestRoutingStatsEndpoint: Routing stats endpoint (GET/POST /v1/routing/stats) (4 tests)
 """
 
 import logging
@@ -495,3 +498,191 @@ class TestRouterThresholdSweep:
 
         finally:
             _stop_server(proc)
+
+
+# ============================================================================
+# TestRoutingStatsEndpoint — routing statistics HTTP endpoint
+# ============================================================================
+
+
+class TestRoutingStatsEndpoint:
+    """Verify the /v1/routing/stats endpoint works correctly.
+
+    The RouteLLM strategy auto-registers this endpoint via ``get_endpoint()``.
+    It exposes routing statistics (request counts, token usage, strong/weak
+    percentages) that can be queried at any time during a test run.
+    """
+
+    def test_stats_endpoint_returns_200_with_correct_shape(
+        self, router_server: dict
+    ) -> None:
+        """GET /v1/routing/stats should return 200 with the expected JSON shape."""
+        stats_url = f"{router_server['base_url']}/v1/routing/stats"
+        response = requests.get(stats_url, timeout=5)
+
+        assert response.status_code == 200, (
+            f"Expected 200, got {response.status_code}: {response.text}"
+        )
+
+        data = response.json()
+
+        # Top-level keys
+        assert "total_requests" in data, f"Missing 'total_requests': {data}"
+        assert "total_tokens" in data, f"Missing 'total_tokens': {data}"
+        assert "strong" in data, f"Missing 'strong': {data}"
+        assert "weak" in data, f"Missing 'weak': {data}"
+
+        # total_tokens sub-keys
+        assert "prompt" in data["total_tokens"]
+        assert "completion" in data["total_tokens"]
+        assert "total" in data["total_tokens"]
+
+        # total_tokens detail breakdown keys
+        assert "reasoning" in data["total_tokens"], "Missing 'reasoning' in total_tokens"
+        assert "cached" in data["total_tokens"], "Missing 'cached' in total_tokens"
+
+        # Per-tier keys
+        for tier in ("strong", "weak"):
+            tier_data = data[tier]
+            assert "model" in tier_data, f"Missing 'model' in {tier}: {tier_data}"
+            assert "request_count" in tier_data, f"Missing 'request_count' in {tier}"
+            assert "request_pct" in tier_data, f"Missing 'request_pct' in {tier}"
+            assert "prompt_tokens" in tier_data, f"Missing 'prompt_tokens' in {tier}"
+            assert "completion_tokens" in tier_data, f"Missing 'completion_tokens' in {tier}"
+            assert "total_tokens" in tier_data, f"Missing 'total_tokens' in {tier}"
+            assert "token_pct" in tier_data, f"Missing 'token_pct' in {tier}"
+            # Detail breakdown fields (subsets, may be 0)
+            assert "reasoning_tokens" in tier_data, f"Missing 'reasoning_tokens' in {tier}"
+            assert "cached_tokens" in tier_data, f"Missing 'cached_tokens' in {tier}"
+
+        # Model names should match configuration
+        assert data["strong"]["model"] == STRONG_MODEL
+        assert data["weak"]["model"] == WEAK_MODEL
+
+        logger.info(f"  [Stats] Shape OK: {data}")
+
+    def test_stats_reset_endpoint(self, router_server: dict) -> None:
+        """POST /v1/routing/stats/reset should reset all counters to zero."""
+        base_url = router_server["base_url"]
+
+        # Reset
+        reset_response = requests.post(
+            f"{base_url}/v1/routing/stats/reset", timeout=5
+        )
+        assert reset_response.status_code == 200, (
+            f"Expected 200, got {reset_response.status_code}: {reset_response.text}"
+        )
+        assert reset_response.json() == {"status": "reset"}
+
+        # Verify counters are zeroed
+        stats_response = requests.get(
+            f"{base_url}/v1/routing/stats", timeout=5
+        )
+        data = stats_response.json()
+
+        assert data["total_requests"] == 0
+        assert data["total_tokens"]["total"] == 0
+        assert data["strong"]["request_count"] == 0
+        assert data["weak"]["request_count"] == 0
+
+        logger.info("  [Stats] Reset verified: all counters at zero")
+
+    def test_stats_increment_after_completion(self, router_server: dict) -> None:
+        """Stats should increment after a chat completion request."""
+        base_url = router_server["base_url"]
+
+        # Reset to get a clean baseline
+        requests.post(f"{base_url}/v1/routing/stats/reset", timeout=5)
+
+        # Send a completion request
+        _post_with_retry(
+            router_server["api_url"],
+            json={
+                "model": router_server["strong_model"],
+                "messages": [{"role": "user", "content": "Say hi."}],
+                "max_tokens": 10,
+            },
+            headers={"Authorization": "Bearer dummy"},
+        )
+
+        # Check stats
+        stats_response = requests.get(
+            f"{base_url}/v1/routing/stats", timeout=5
+        )
+        data = stats_response.json()
+
+        assert data["total_requests"] == 1, (
+            f"Expected 1 total request, got {data['total_requests']}"
+        )
+        assert data["total_tokens"]["total"] > 0, (
+            "Expected non-zero total tokens after a completion"
+        )
+
+        # Exactly one of strong or weak should have count=1
+        strong_count = data["strong"]["request_count"]
+        weak_count = data["weak"]["request_count"]
+        assert strong_count + weak_count == 1, (
+            f"Expected strong+weak=1, got strong={strong_count}, weak={weak_count}"
+        )
+
+        # Percentages should be 100/0
+        routed_tier = "strong" if strong_count == 1 else "weak"
+        assert data[routed_tier]["request_pct"] == 100.0
+        assert data[routed_tier]["total_tokens"] > 0
+
+        logger.info(
+            f"  [Stats] After 1 request: routed to {routed_tier}, "
+            f"tokens={data[routed_tier]['total_tokens']}"
+        )
+
+    def test_stats_accumulate_across_requests(self, router_server: dict) -> None:
+        """Stats should accumulate correctly across multiple requests."""
+        base_url = router_server["base_url"]
+
+        # Reset to get a clean baseline
+        requests.post(f"{base_url}/v1/routing/stats/reset", timeout=5)
+
+        # Send two completion requests
+        for prompt in ("What is 2+2?", "Hello!"):
+            _post_with_retry(
+                router_server["api_url"],
+                json={
+                    "model": router_server["strong_model"],
+                    "messages": [{"role": "user", "content": prompt}],
+                    "max_tokens": 20,
+                },
+                headers={"Authorization": "Bearer dummy"},
+            )
+
+        # Check stats
+        stats_response = requests.get(
+            f"{base_url}/v1/routing/stats", timeout=5
+        )
+        data = stats_response.json()
+
+        assert data["total_requests"] == 2, (
+            f"Expected 2 total requests, got {data['total_requests']}"
+        )
+
+        strong_count = data["strong"]["request_count"]
+        weak_count = data["weak"]["request_count"]
+        assert strong_count + weak_count == 2, (
+            f"Expected strong+weak=2, got strong={strong_count}, weak={weak_count}"
+        )
+
+        # Percentages should sum to 100
+        pct_sum = data["strong"]["request_pct"] + data["weak"]["request_pct"]
+        assert abs(pct_sum - 100.0) < 0.1, (
+            f"Expected percentages to sum to 100, got {pct_sum}"
+        )
+
+        # Token totals should match sum of tiers
+        assert data["total_tokens"]["total"] == (
+            data["strong"]["total_tokens"] + data["weak"]["total_tokens"]
+        )
+
+        logger.info(
+            f"  [Stats] After 2 requests: strong={strong_count} ({data['strong']['request_pct']}%), "
+            f"weak={weak_count} ({data['weak']['request_pct']}%), "
+            f"total_tokens={data['total_tokens']['total']}"
+        )

@@ -55,6 +55,16 @@ class NemoSwitchyardStrategy(ABC):
         """
         pass
 
+    async def aprocess_responses(self, ctx: "ProxyContext", data: Any) -> Any:
+        """Async: Process a Responses API request.
+
+        The default implementation delegates to ``aprocess`` so that
+        strategies which don't care about the Responses API work
+        transparently.  Override this in strategies that need to call
+        ``litellm.aresponses()`` instead of ``litellm.acompletion()``.
+        """
+        return await self.aprocess(ctx, data)
+
     def list_models(self) -> Any:
         """
         Return model information from this strategy's backend.

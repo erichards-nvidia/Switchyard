@@ -19,18 +19,52 @@ class NemoSwitchyardRouteLLMStrategyConfig:
         strong_model: The strong/expensive model for complex queries.
         weak_model: The weak/cheap model for simple queries.
         threshold: Routing threshold (0.0–1.0). Higher values route more traffic
-            to the weak model. For agentic/coding tasks, 0.3 is recommended
-            (routes ~70-80% to strong model for quality preservation).
+            to the weak model.  Recommended starting points:
+            * 0.3 – conservative, routes most traffic to strong.
+            * 0.5 – balanced, good for general workloads.
+            * 0.7 – aggressive (default), routes simple tasks to weak.
+              Good for agentic/coding workloads with BERT router.
         api_base: Custom API base URL for the LLM backend.
         api_key: API key for the backend.
             If None, the key is resolved from environment variables.
         progress_bar: Show a progress bar while loading routers.
+        max_routing_tokens: Maximum number of **tokens** from the *end*
+            of the user prompt to send to the routing classifier.
+            Many agent frameworks prepend large system-style instructions
+            to the user message; the actual task/query usually appears at
+            the tail.  By keeping only the tail we let the classifier
+            focus on the task complexity rather than boilerplate.
+            Truncation is done in token-space using the router's own
+            tokenizer, so it never cuts words mid-way and handles all
+            languages correctly.
+            Set to 0 or None to disable truncation (send the full prompt).
+            Default 96 — captures a typical task description while
+            excluding scaffolding instructions.  Fits easily within
+            BERT's 512-token window.
+        enable_stats: When True (default), track routing statistics
+            (request counts, token usage, strong/weak percentages) and
+            expose a ``/v1/routing/stats`` HTTP endpoint.  Set to False
+            to disable stats tracking and the endpoint entirely.
+        no_cache_for_benchmark: When True, inject
+            ``extra_body={"cache": {"no-cache": True}}`` into every
+            request so that the provider does not serve cached responses.
+            Useful during benchmarking to get accurate, uncached latency
+            and token-usage numbers.  Default False.
+        default_max_tokens: Default ``max_tokens`` applied when the
+            client request does not include one.  Some providers (e.g.
+            NVIDIA NIM) default to very small values (32) which truncate
+            agent/coding responses.  Set to 0 to disable the default and
+            rely entirely on the provider's behaviour.  Default 16384.
     """
 
     router_type: str = "bert"
-    strong_model: str = "gpt-4"
+    strong_model: str = "openai/openai/openai/gpt-5.2-codex"
     weak_model: str = "gpt-3.5-turbo"
-    threshold: float = 0.3
+    threshold: float = 0.7
     api_base: Optional[str] = None
     api_key: Optional[str] = None
     progress_bar: bool = False
+    max_routing_tokens: int = 96
+    enable_stats: bool = True
+    no_cache_for_benchmark: bool = False
+    default_max_tokens: int = 16384

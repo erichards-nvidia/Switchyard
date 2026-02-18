@@ -48,6 +48,7 @@ dev = [
     "inspect_ai>=0.3.0",
     "datasets>=2.14.0",
     "swebench>=2.0.0",
+    "harbor",
 ]
 
 [project.scripts]

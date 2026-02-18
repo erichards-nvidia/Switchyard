@@ -50,10 +50,10 @@ except (AttributeError, TypeError):
 
 REPO_ROOT = Path(__file__).parent
 
-DEFAULT_STRONG_MODEL = "openai/aws/anthropic/claude-opus-4-5"
+DEFAULT_STRONG_MODEL = "openai/openai/openai/gpt-5.2-codex"
 DEFAULT_WEAK_MODEL = "openai/nvidia/nvidia/nemotron-super-3-preview"
 DEFAULT_ROUTER_TYPE = "bert"
-DEFAULT_THRESHOLD = 0.3
+DEFAULT_THRESHOLD = 0.2
 DEFAULT_DATASET = "terminal-bench-core==0.1.1"
 
 ROUTER_SERVER_STARTUP_TIMEOUT = 120
@@ -207,6 +207,8 @@ class RouterServer:
         threshold: float = DEFAULT_THRESHOLD,
         api_key: Optional[str] = None,
         api_base: Optional[str] = None,
+        max_routing_tokens: int = 96,
+        no_cache_for_benchmark: bool = False,
     ):
         self.host = host
         self.port = port or find_free_port()
@@ -216,6 +218,8 @@ class RouterServer:
         self.threshold = threshold
         self.api_key = api_key
         self.api_base = api_base
+        self.max_routing_tokens = max_routing_tokens
+        self.no_cache_for_benchmark = no_cache_for_benchmark
         self.process: Optional[subprocess.Popen] = None
         self._log_file = None
         self._registered_cleanup = False
@@ -259,7 +263,11 @@ class RouterServer:
             "--weak-model", self.weak_model,
             "--router-type", self.router_type,
             "--threshold", str(self.threshold),
+            "--max-routing-tokens", str(self.max_routing_tokens),
         ]
+
+        if self.no_cache_for_benchmark:
+            cmd.append("--no-cache-for-benchmark")
 
         if self.api_key:
             cmd.extend(["--api-key", self.api_key])
@@ -410,6 +418,10 @@ def main() -> int:
         help=f"Routing threshold 0.0-1.0 (default: {DEFAULT_THRESHOLD})",
     )
     parser.add_argument(
+        "--max-routing-tokens", type=int, default=96,
+        help="Max tokens from tail of user prompt for routing classifier (default: 96, 0=off)",
+    )
+    parser.add_argument(
         "--port", type=int, default=4000,
         help="Server port (default: 4000)",
     )
@@ -424,6 +436,13 @@ def main() -> int:
     parser.add_argument(
         "--api-base", type=str, default=None,
         help="API base URL (default: from NVIDIA_BASE_URL or secrets.json)",
+    )
+    parser.add_argument(
+        "--no-cache-for-benchmark",
+        action="store_true",
+        default=False,
+        help="Inject cache={no-cache: true} into every request to disable "
+        "provider-side caching (useful for benchmarking).",
     )
     parser.add_argument(
         "--agent", type=str, default="terminus-2",
@@ -483,6 +502,8 @@ def main() -> int:
         threshold=args.threshold,
         api_key=api_key,
         api_base=api_base,
+        max_routing_tokens=args.max_routing_tokens,
+        no_cache_for_benchmark=args.no_cache_for_benchmark,
     )
 
     def signal_handler(signum, frame):
