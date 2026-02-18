@@ -39,7 +39,7 @@ MODEL="openai/gpt-4o"
 TASK_ID=""
 SMOKE=false
 N_CONCURRENT=4
-THRESHOLD=0.7
+THRESHOLD=0.6
 
 # ---- Colors ---------------------------------------------------------------
 

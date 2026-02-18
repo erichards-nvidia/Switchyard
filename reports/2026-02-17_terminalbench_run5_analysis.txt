@@ -1,8 +1,9 @@
 ================================================================================
-  TerminalBench Run #5 Analysis Report
-  Date: 2026-02-17
+  TerminalBench Run #5 & #6 Analysis Report
+  Date: 2026-02-17 / 2026-02-18
   Branch: linj_terminal_bench_5
-  Job ID: 7299ae5a-1b3b-424b-9763-505ae32a4524
+  Run #5 Job ID: 7299ae5a-1b3b-424b-9763-505ae32a4524 (threshold=0.5)
+  Run #6 Job ID: 58ab3eba-bc22-423b-af63-2b94e3daaa25 (threshold=0.7)
 ================================================================================
 
 1. RUN CONFIGURATION
@@ -362,6 +363,271 @@ No retry logic exists in the proxy for transient upstream errors.
   e) Consider prompt caching as a routing signal: if the strong model has
      a warm cache for a conversation, prefer routing there even if the
      classifier says "weak".
+
+13. RUN #6: THRESHOLD 0.7 (MOSTLY WEAK MODEL)
+================================================================================
+
+13.1 Configuration
+-------------------
+  Server:          http://127.0.0.1:4000
+  Agent:           terminus-2
+  Dataset:         terminal-bench@2.0
+  Model:           openai/gpt-4o (routed through switchyard)
+  Strong model:    openai/openai/openai/gpt-5.2
+  Weak model:      openai/nvidia/nvidia/nemotron-super-3-preview
+  Router:          BERT classifier (routellm)
+  Threshold:       0.7
+  Concurrency:     4
+  Run duration:    ~4.5 hours (23:02 - 03:32)
+
+13.2 Overall Results
+---------------------
+  Total trials:    89
+  Completed:       83 (6 skipped due to setup errors)
+  Errors:          24
+  Mean score:      0.360
+
+  Reward distribution:
+    reward = 1.0:  32 tasks passed
+    reward = 0.0:  51 tasks failed
+
+  Exception distribution:
+    AgentTimeoutError:       18
+    RuntimeError:             4
+    AttributeError:           1
+    AgentSetupTimeoutError:   1
+
+13.3 Routing Statistics
+------------------------
+  Total requests:     3,021
+  Total tokens:       117,360,589 (prompt: 114,404,806, completion: 2,955,783)
+  Cached tokens:      410,112 (subset of prompt)
+
+  Strong model (gpt-5.2):
+    Requests:   90 (2.98%)
+    Tokens:     2,413,215 (2.06%)
+
+  Weak model (nemotron-super-3-preview):
+    Requests:   2,931 (97.02%)
+    Tokens:     114,947,374 (97.94%)
+
+13.4 Error Breakdown
+---------------------
+  AgentTimeoutError (18 tasks):
+    break-filter-js-from-html, write-compressor, largest-eigenval,
+    password-recovery, path-tracing-reverse, caffe-cifar-10,
+    adaptive-rejection-sampler, crack-7z-hash, polyglot-rust-c,
+    compile-compcert, headless-terminal, train-fasttext,
+    qemu-alpine-ssh, make-doom-for-mips, make-mips-interpreter,
+    polyglot-c-py, fix-ocaml-gc, rstan-to-pystan
+
+  RuntimeError (4 tasks):
+    fix-git, schemelike-metacircular-eval, count-dataset-tokens,
+    circuit-fibsqrt
+
+  AttributeError (1 task):
+    video-processing
+
+  AgentSetupTimeoutError (1 task):
+    cancel-async-tasks
+
+13.5 Tasks That Passed (32)
+----------------------------
+  merge-diff-arc-agi-task         winning-avg-corewars
+  pytorch-model-cli               portfolio-optimization
+  modernize-scientific-stack      prove-plus-comm
+  feal-linear-cryptanalysis       distribution-search
+  multi-source-data-merger        configure-git-webserver
+  cobol-modernization             hf-model-inference
+  db-wal-recovery                 qemu-startup
+  build-pov-ray                   git-multibranch
+  tune-mjcf                       query-optimize
+  extract-elf                     code-from-image
+  fix-code-vulnerability          regex-log
+  bn-fit-modify                   git-leak-recovery
+  build-cython-ext                pytorch-model-recovery
+  sparql-university               large-scale-text-editing
+  build-pmars                     openssl-selfsigned-cert
+  constraints-scheduling          vulnerable-secret
+
+
+14. RUN #5 vs #6 COMPARISON
+================================================================================
+
+14.1 Head-to-head summary
+--------------------------
+                          Run #5 (t=0.5)    Run #6 (t=0.7)    Delta
+  Mean score:             0.315             0.360             +0.045
+  Passed:                 28                32                +4
+  Failed:                 56                51                -5
+  Errors:                 22                24                +2
+  Strong %:               84.1%             3.0%              -81.1pp
+  Weak %:                 15.9%             97.0%             +81.1pp
+  Total requests:         3,746             3,021             -725
+  Total tokens:           174,128,870       117,360,589       -56,768,281
+  Cached tokens:          137,810,944       410,112           -137,400,832
+
+14.2 Improvements: Failed in Run #5, Passed in Run #6 (13 tasks)
+-----------------------------------------------------------------
+  Task                          Run #5 failure type
+  -------------------------------------------------------
+  winning-avg-corewars          AgentTimeoutError
+  qemu-startup                  AgentTimeoutError
+  feal-linear-cryptanalysis     AgentTimeoutError
+  bn-fit-modify                 clean failure
+  build-cython-ext              clean failure
+  build-pmars                   clean failure
+  db-wal-recovery               clean failure
+  large-scale-text-editing      clean failure
+  pytorch-model-cli             clean failure
+  query-optimize                clean failure
+  sparql-university             clean failure
+  regex-log                     RuntimeError
+  hf-model-inference            AttributeError
+
+  Breakdown: 3 former timeouts, 8 former clean failures, 1 RuntimeError,
+  1 AttributeError now all pass.
+
+14.3 Regressions: Passed in Run #5, Failed in Run #6 (9 tasks)
+----------------------------------------------------------------
+  Task                              Run #6 failure type
+  -------------------------------------------------------
+  custom-memory-heap-crash          clean failure
+  llm-inference-batching-scheduler  clean failure
+  nginx-request-logging             clean failure
+  pypi-server                       clean failure
+  reshard-c4-data                   clean failure
+  sqlite-with-gcov                  clean failure
+  headless-terminal                 AgentTimeoutError
+  password-recovery                 AgentTimeoutError
+  count-dataset-tokens              RuntimeError
+
+  Breakdown: 6 became clean failures, 2 became timeouts, 1 RuntimeError.
+
+14.4 Stable passes (19 tasks, passed in both runs)
+----------------------------------------------------
+  build-pov-ray                 cobol-modernization
+  code-from-image               configure-git-webserver
+  constraints-scheduling        distribution-search
+  extract-elf                   fix-code-vulnerability
+  git-leak-recovery             git-multibranch
+  merge-diff-arc-agi-task       modernize-scientific-stack
+  multi-source-data-merger      openssl-selfsigned-cert
+  portfolio-optimization        prove-plus-comm
+  pytorch-model-recovery        tune-mjcf
+  vulnerable-secret
+
+14.5 Stable failures (48 tasks, failed in both runs)
+------------------------------------------------------
+  Some notable failure type shifts between runs:
+
+  Timeout in both:    break-filter-js-from-html, caffe-cifar-10,
+                      compile-compcert, crack-7z-hash, fix-ocaml-gc,
+                      make-doom-for-mips, make-mips-interpreter,
+                      path-tracing-reverse, polyglot-rust-c,
+                      rstan-to-pystan, write-compressor
+
+  Timeout -> clean:   gpt2-codegolf, extract-moves-from-video
+
+  Clean -> timeout:   adaptive-rejection-sampler, largest-eigenval,
+                      polyglot-c-py, qemu-alpine-ssh, train-fasttext
+
+  Clean in both:      chess-best-move, dna-insert, feal-differential-
+                      cryptanalysis, filter-js-from-html, financial-
+                      document-processor, gcode-to-text, install-
+                      windows-3.11, kv-store-grpc, log-summary-date-
+                      ranges, mailman, model-extraction-relu-logits,
+                      mteb-leaderboard, mteb-retrieve, overfull-hbox,
+                      path-tracing, protein-assembly, raman-fitting,
+                      regex-chess, sam-cell-seg, sanitize-git-repo,
+                      sqlite-db-truncate, torch-pipeline-parallelism,
+                      torch-tensor-parallelism
+
+
+15. CROSS-RUN ANALYSIS AND CONCLUSIONS
+================================================================================
+
+15.1 The "weak" model is actually competent
+---------------------------------------------
+Run #6 routed 97% of traffic to nemotron and scored HIGHER (0.360 vs 0.315).
+This is the most important finding: the weak model is not meaningfully weaker
+than the strong model for TerminalBench agent tasks. It solved 13 tasks that
+the strong-model-dominant run could not, while losing only 9.
+
+15.2 Model switching was hurting more than helping
+----------------------------------------------------
+Run #5's 84/16 strong/weak split with per-turn oscillation caused:
+  - Prompt cache thrashing (switching models invalidates the other's cache)
+  - Context discontinuity (weak model gets mid-task turns with no history)
+  - Wasted timeout budget on slow uncached nemotron requests
+
+Run #6's consistent routing to one model (97% nemotron) avoided all three
+problems. Even though nemotron has zero prompt caching support, the
+consistency itself was more valuable than gpt-5.2's caching advantage.
+
+15.3 Timeout tasks that flipped confirm latency was the bottleneck
+--------------------------------------------------------------------
+Three tasks that timed out in Run #5 now pass in Run #6:
+  - winning-avg-corewars (3600s timeout, 732 API calls, 84% API wait in Run #5)
+  - qemu-startup (900s timeout, 281 API calls, 86% API wait in Run #5)
+  - feal-linear-cryptanalysis (1800s timeout, 105 API calls, 55% API wait)
+
+These were previously identified as spending >50% of their timeout budget
+waiting for API responses. With consistent nemotron routing (faster per-token,
+no model-switching overhead), they completed within the time limit.
+
+15.4 Six tasks genuinely need the strong model
+-------------------------------------------------
+These passed in Run #5 (strong-dominant) but failed cleanly in Run #6
+(weak-dominant), indicating the weak model produces wrong answers:
+  - custom-memory-heap-crash
+  - llm-inference-batching-scheduler
+  - nginx-request-logging
+  - pypi-server
+  - reshard-c4-data
+  - sqlite-with-gcov
+
+These are the best candidates for targeted routing via the new
+switchyard_router_threshold override (set threshold=0.0 to force strong).
+
+15.5 Token efficiency
+----------------------
+Run #6 used 33% fewer total tokens (117M vs 174M) and 19% fewer requests
+(3,021 vs 3,746) while scoring higher. The reduction comes from:
+  - Nemotron generating more complete responses (median 593 completion
+    tokens vs 40 for gpt-5.2), requiring fewer round-trips
+  - No wasted tokens from model-switching (each model seeing the full
+    conversation prefix independently)
+
+15.6 Remaining infrastructure issues
+--------------------------------------
+Both runs suffered from:
+  - Docker Hub TLS timeouts (3 tasks in Run #5, 4 RuntimeErrors in Run #6)
+  - Harbor bug (.strip() on None stderr): 2 tasks in Run #5, 1 in Run #6
+  - No retry logic in the proxy for transient upstream errors
+
+15.7 Updated recommendations
+------------------------------
+  a) For TerminalBench: use threshold=0.7 or higher as the default.
+     The weak model (nemotron) is competent and consistent routing avoids
+     the cache-thrashing penalty of model switching.
+
+  b) For the 6 strong-model tasks: use per-request switchyard_router_threshold
+     override (threshold=0.0) from Harbor to force strong model routing.
+
+  c) Session-sticky routing remains valuable: even at threshold=0.7, the
+     3% of requests going to strong model could cause cache misses. True
+     session stickiness would eliminate this entirely.
+
+  d) Add retry logic in the proxy for transient upstream errors.
+
+  e) Investigate nemotron backend stability with NVIDIA -- the mid-run
+     latency spike in Run #5 and the SSL errors suggest infrastructure
+     fragility.
+
+  f) Consider that nemotron's longer responses (593 vs 40 median tokens)
+     may be a feature, not a bug -- more complete responses mean fewer
+     round-trips and faster task completion despite higher per-request cost.
 
 ================================================================================
   End of Report
