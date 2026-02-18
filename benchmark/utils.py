@@ -28,8 +28,11 @@ def check_endpoint_health(config: BenchmarkConfig, timeout: float = 5.0) -> bool
     Returns:
         True if endpoint is healthy, False otherwise
     """
-    # Try the models endpoint as a health check
-    health_url = f"{config.endpoint_base_url}/v1/models"
+    url = config.endpoint_url.rstrip("/")
+    if not url.endswith("/v1"):
+        health_url = f"{url}/v1/models"
+    else:
+        health_url = f"{url}/models"
     parsed = urlparse(health_url)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         logger.error(

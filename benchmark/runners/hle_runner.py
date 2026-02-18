@@ -60,20 +60,11 @@ def check_hle_dependencies() -> tuple[bool, str]:
     return True, ""
 
 
-def _get_cache_path(config: BenchmarkConfig, is_baseline: bool) -> Path:
-    """Get the path for caching predictions.
-    
-    Args:
-        config: Benchmark configuration
-        is_baseline: Whether this is a baseline run
-        
-    Returns:
-        Path to the cache file
-    """
-    mode = "baseline" if is_baseline else "primary"
+def _get_cache_path(config: BenchmarkConfig) -> Path:
+    """Get the path for caching predictions."""
     cache_dir = Path(config.results_dir) / "hle_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
-    return cache_dir / f"hle_{config.model.replace('/', '_')}_{mode}.json"
+    return cache_dir / f"hle_{config.model.replace('/', '_')}.json"
 
 
 def _load_cached_predictions(cache_path: Path) -> dict[str, dict]:
@@ -111,7 +102,6 @@ def _save_cached_predictions(cache_path: Path, predictions: dict[str, dict]) -> 
 def run_hle(
     config: BenchmarkConfig,
     max_samples: Optional[int] = None,
-    is_baseline: bool = False,
     smoke_test: bool = False,
     num_workers: int = DEFAULT_NUM_WORKERS,
     max_completion_tokens: int = DEFAULT_MAX_COMPLETION_TOKENS,
@@ -125,7 +115,6 @@ def run_hle(
     Args:
         config: Benchmark configuration
         max_samples: Maximum number of samples to evaluate (None = all)
-        is_baseline: Whether to run against the baseline endpoint
         smoke_test: If True, run only 5 samples for quick validation
         num_workers: Number of parallel async workers (default: 50)
         max_completion_tokens: Maximum tokens for model responses (default: 32000)
@@ -134,11 +123,9 @@ def run_hle(
     Returns:
         BenchmarkResult with score and metrics
     """
-    # Run the async implementation
     return asyncio.run(_run_hle_async(
         config=config,
         max_samples=max_samples,
-        is_baseline=is_baseline,
         smoke_test=smoke_test,
         num_workers=num_workers,
         max_completion_tokens=max_completion_tokens,
@@ -149,64 +136,35 @@ def run_hle(
 async def _run_hle_async(
     config: BenchmarkConfig,
     max_samples: Optional[int] = None,
-    is_baseline: bool = False,
     smoke_test: bool = False,
     num_workers: int = DEFAULT_NUM_WORKERS,
     max_completion_tokens: int = DEFAULT_MAX_COMPLETION_TOKENS,
     use_cache: bool = True,
 ) -> BenchmarkResult:
-    """Async implementation of HLE benchmark runner.
-    
-    Args:
-        config: Benchmark configuration
-        max_samples: Maximum number of samples to evaluate (None = all)
-        is_baseline: Whether to run against the baseline endpoint
-        smoke_test: If True, run only 5 samples for quick validation
-        num_workers: Number of parallel async workers
-        max_completion_tokens: Maximum tokens for model responses
-        use_cache: Whether to use caching for resume on failure
-        
-    Returns:
-        BenchmarkResult with score and metrics
-    """
+    """Async implementation of HLE benchmark runner."""
     deps_ok, error_msg = check_hle_dependencies()
     if not deps_ok:
         return BenchmarkResult(
             benchmark=BenchmarkType.HLE,
             model=config.model,
-            is_baseline=is_baseline,
             error=error_msg,
         )
 
-    if is_baseline:
-        api_key_error = config.baseline_api_key_error()
-        if api_key_error:
-            return BenchmarkResult(
-                benchmark=BenchmarkType.HLE,
-                model=config.model,
-                is_baseline=is_baseline,
-                error=api_key_error,
-            )
-    
     from datasets import load_dataset
     from openai import AsyncOpenAI
     from tqdm.asyncio import tqdm_asyncio
     
-    # Determine sample count
     if smoke_test:
         max_samples = HLE_SMOKE_TEST_MAX_SAMPLES
     
-    # Set up async OpenAI client
-    base_url = config.baseline_url if is_baseline else config.endpoint_url
     client = AsyncOpenAI(
-        base_url=base_url,
+        base_url=config.endpoint_url,
         api_key=config.api_key,
         timeout=DEFAULT_TIMEOUT,
         max_retries=1,
     )
     
-    mode_str = "baseline" if is_baseline else "primary"
-    logger.info(f"Running HLE benchmark (endpoint={mode_str}, max_samples={max_samples}, workers={num_workers})")
+    logger.info(f"Running HLE benchmark (max_samples={max_samples}, workers={num_workers})")
     
     try:
         # Load dataset
@@ -219,8 +177,7 @@ async def _run_hle_async(
         # Convert to list for easier handling
         questions = [dict(zip(dataset.column_names, values)) for values in zip(*[dataset[col] for col in dataset.column_names])]
         
-        # Load cached predictions if enabled
-        cache_path = _get_cache_path(config, is_baseline)
+        cache_path = _get_cache_path(config)
         predictions: dict[str, dict] = {}
         if use_cache:
             predictions = _load_cached_predictions(cache_path)
@@ -263,15 +220,13 @@ async def _run_hle_async(
                     for q in questions_to_process
                 ]
                 
-                # Track accuracy incrementally (starting from cached results)
                 correct_so_far = sum(1 for r in predictions.values() if r.get("correct", False))
                 total_so_far = len(predictions)
                 
-                # Process with progress bar that shows accuracy
                 from tqdm import tqdm
                 pbar = tqdm(
                     total=len(tasks),
-                    desc=f"HLE ({mode_str})",
+                    desc="HLE",
                     unit="sample",
                 )
                 
@@ -332,7 +287,6 @@ async def _run_hle_async(
             model=config.model,
             score=accuracy,
             metrics=metrics,
-            is_baseline=is_baseline,
             duration_seconds=timing["duration_seconds"],
         )
         
@@ -341,7 +295,6 @@ async def _run_hle_async(
         return BenchmarkResult(
             benchmark=BenchmarkType.HLE,
             model=config.model,
-            is_baseline=is_baseline,
             error=str(e),
         )
 
@@ -545,62 +498,9 @@ def _calculate_calibration_error(results: list[dict]) -> Optional[float]:
     return ece
 
 
-def run_hle_comparison(
-    config: BenchmarkConfig,
-    max_samples: Optional[int] = None,
-    smoke_test: bool = False,
-    num_workers: int = DEFAULT_NUM_WORKERS,
-    max_completion_tokens: int = DEFAULT_MAX_COMPLETION_TOKENS,
-) -> tuple[BenchmarkResult, Optional[BenchmarkResult]]:
-    """Run HLE against primary endpoint and optionally compare with baseline.
-    
-    Args:
-        config: Benchmark configuration
-        max_samples: Maximum number of samples
-        smoke_test: If True, run minimal subset
-        num_workers: Number of parallel async workers
-        max_completion_tokens: Maximum tokens for model responses
-        
-    Returns:
-        Tuple of (primary_result, baseline_result or None)
-    """
-    # Run against primary endpoint
-    primary_result = run_hle(
-        config,
-        max_samples=max_samples,
-        is_baseline=False,
-        smoke_test=smoke_test,
-        num_workers=num_workers,
-        max_completion_tokens=max_completion_tokens,
-    )
-    
-    # Run baseline if configured
-    baseline_result = None
-    if config.run_baseline:
-        baseline_result = run_hle(
-            config,
-            max_samples=max_samples,
-            is_baseline=True,
-            smoke_test=smoke_test,
-            num_workers=num_workers,
-            max_completion_tokens=max_completion_tokens,
-        )
-    
-    return primary_result, baseline_result
-
-
-def clear_hle_cache(config: BenchmarkConfig, is_baseline: Optional[bool] = None) -> None:
-    """Clear cached HLE predictions.
-    
-    Args:
-        config: Benchmark configuration
-        is_baseline: If specified, only clear cache for that mode.
-                    If None, clear both primary and baseline caches.
-    """
-    modes = [is_baseline] if is_baseline is not None else [False, True]
-    for mode in modes:
-        cache_path = _get_cache_path(config, mode)
-        if cache_path.exists():
-            cache_path.unlink()
-            mode_str = "baseline" if mode else "primary"
-            logger.info(f"Cleared HLE cache for {mode_str}: {cache_path}")
+def clear_hle_cache(config: BenchmarkConfig) -> None:
+    """Clear cached HLE predictions."""
+    cache_path = _get_cache_path(config)
+    if cache_path.exists():
+        cache_path.unlink()
+        logger.info(f"Cleared HLE cache: {cache_path}")
