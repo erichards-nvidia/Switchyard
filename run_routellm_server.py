@@ -233,6 +233,7 @@ class RouterServer:
         embeddings_api_base: Optional[str] = None,
         embeddings_api_key: Optional[str] = None,
         embeddings_model: Optional[str] = None,
+        max_context_tokens: int = 0,
     ):
         self.host = host
         self.port = port or find_free_port()
@@ -247,6 +248,7 @@ class RouterServer:
         self.embeddings_api_base = embeddings_api_base
         self.embeddings_api_key = embeddings_api_key
         self.embeddings_model = embeddings_model
+        self.max_context_tokens = max_context_tokens
         self.process: Optional[subprocess.Popen] = None
         self._log_file = None
         self._registered_cleanup = False
@@ -297,6 +299,8 @@ class RouterServer:
 
         if self.no_cache_for_benchmark:
             cmd.append("--no-cache-for-benchmark")
+        if self.max_context_tokens > 0:
+            cmd.extend(["--max-context-tokens", str(self.max_context_tokens)])
 
         if self.api_key:
             cmd.extend(["--api-key", self.api_key])
@@ -498,6 +502,11 @@ def main() -> int:
         help="Embedding model name for mf/sw_ranking routers",
     )
     parser.add_argument(
+        "--max-context-tokens", type=int, default=0,
+        help="Maximum input token budget for context-window trimming. "
+        "Falls back to MAX_CONTEXT_TOKENS env var. 0 = disabled (default).",
+    )
+    parser.add_argument(
         "--agent", type=str, default="terminus-2",
         choices=["terminus", "terminus-2"],
         help="Agent name shown in the copy-paste tb command (default: terminus-2)",
@@ -546,6 +555,10 @@ def main() -> int:
         info("API base: per-provider (from environment variables)")
 
     # --- Start server ---
+    max_context_tokens = args.max_context_tokens or int(
+        os.environ.get("MAX_CONTEXT_TOKENS", "0")
+    )
+
     server = RouterServer(
         host=args.host,
         port=args.port,
@@ -560,6 +573,7 @@ def main() -> int:
         embeddings_api_base=args.embeddings_api_base,
         embeddings_api_key=args.embeddings_api_key,
         embeddings_model=args.embeddings_model,
+        max_context_tokens=max_context_tokens,
     )
 
     def signal_handler(signum, frame):
