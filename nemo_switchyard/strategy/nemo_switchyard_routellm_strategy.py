@@ -343,12 +343,19 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
                         return text
         return None
 
-    def _classify_and_route(self, prompt: str | None) -> str:
+    def _classify_and_route(
+        self, prompt: str | None, threshold_override: float | None = None,
+    ) -> str:
         """Run the routing classifier on *prompt* and return the model.
 
         Shared core for both Chat Completions and Responses API paths.
         Handles tail-truncation, logging, and the classifier call.
         Returns the strong model when *prompt* is ``None``.
+
+        Args:
+            prompt: The user query text to classify.
+            threshold_override: Optional per-request threshold that
+                supersedes ``self.config.threshold`` for this call.
         """
         if prompt is None:
             logger.info("No user prompt extracted – defaulting to strong model")
@@ -367,23 +374,61 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
                     max_tokens,
                 )
 
+        threshold = threshold_override if threshold_override is not None else self.config.threshold
         logger.info(
             "Routing query (%.80s%s) with threshold=%.2f",
             prompt,
             "..." if len(prompt) > 80 else "",
-            self.config.threshold,
+            threshold,
         )
-        routed = self.controller.route(prompt, self.config.router_type, self.config.threshold)
+        routed = self.controller.route(prompt, self.config.router_type, threshold)
         logger.info("Classifier decision: %s", routed)
         return routed
 
-    def _route_model(self, messages: list[dict]) -> str:
+    def _route_model(
+        self, messages: list[dict], threshold_override: float | None = None,
+    ) -> str:
         """Determine the routed model for Chat Completions ``messages``."""
-        return self._classify_and_route(self._extract_user_prompt(messages))
+        return self._classify_and_route(
+            self._extract_user_prompt(messages), threshold_override,
+        )
 
-    def _route_model_for_responses(self, input_data: str | list[dict]) -> str:
+    def _route_model_for_responses(
+        self, input_data: str | list[dict], threshold_override: float | None = None,
+    ) -> str:
         """Determine the routed model for Responses API ``input``."""
-        return self._classify_and_route(self._extract_user_prompt_from_input(input_data))
+        return self._classify_and_route(
+            self._extract_user_prompt_from_input(input_data), threshold_override,
+        )
+
+    @staticmethod
+    def _pop_threshold_override(request_data: dict[str, Any]) -> float | None:
+        """Extract and remove ``switchyard_router_threshold`` from ``extra_body``.
+
+        Returns the threshold as a float in [0, 1] or ``None`` when absent
+        or invalid.  Removes ``extra_body`` entirely if it becomes empty.
+        """
+        extra = request_data.get("extra_body")
+        if not isinstance(extra, dict):
+            return None
+        raw = extra.pop("switchyard_router_threshold", None)
+        if raw is None:
+            return None
+        # Clean up empty extra_body so it doesn't get forwarded
+        if not extra:
+            request_data.pop("extra_body", None)
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            logger.warning("Ignoring invalid switchyard_router_threshold: %r", raw)
+            return None
+        if not 0.0 <= value <= 1.0:
+            logger.warning(
+                "Ignoring out-of-range switchyard_router_threshold: %r", value,
+            )
+            return None
+        logger.info("Per-request routing threshold override: %.4f", value)
+        return value
 
     @staticmethod
     def _inject_no_cache(request_data: dict[str, Any]) -> None:
@@ -524,7 +569,10 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         from litellm import completion
 
         request_data = dict(data)
-        routed_model = self._route_model(request_data.get("messages", []))
+        threshold_override = self._pop_threshold_override(request_data)
+        routed_model = self._route_model(
+            request_data.get("messages", []), threshold_override,
+        )
         request_data["model"] = routed_model
         self._ensure_max_tokens(request_data)
         if self.config.no_cache_for_benchmark:
@@ -553,7 +601,10 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         from litellm import acompletion
 
         request_data = dict(data)
-        routed_model = self._route_model(request_data.get("messages", []))
+        threshold_override = self._pop_threshold_override(request_data)
+        routed_model = self._route_model(
+            request_data.get("messages", []), threshold_override,
+        )
         request_data["model"] = routed_model
         self._ensure_max_tokens(request_data)
         if self.config.no_cache_for_benchmark:
@@ -578,9 +629,14 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         from litellm import aresponses
 
         request_data = dict(data)
+        threshold_override = self._pop_threshold_override(request_data)
         input_data = request_data.get("input", "")
-        routed_model = self._route_model_for_responses(input_data)
+        routed_model = self._route_model_for_responses(
+            input_data, threshold_override,
+        )
         request_data["model"] = routed_model
+        if self.config.no_cache_for_benchmark:
+            self._inject_no_cache(request_data)
 
         if "max_output_tokens" not in request_data:
             default = self.config.default_max_tokens

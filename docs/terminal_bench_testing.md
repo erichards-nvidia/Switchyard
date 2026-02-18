@@ -5,9 +5,9 @@ How to run TerminalBench against the RouteLLM router to measure task completion 
 ## Architecture
 
 ```
-Terminal 2: ./run_terminal_bench.sh
+Terminal 2: ./run_terminal_bench_harbor.sh
   |
-  | runs tb with OPENAI_BASE_URL=http://127.0.0.1:4000/v1
+  | runs harbor with OPENAI_BASE_URL=http://127.0.0.1:4000/v1
   | prints routing stats when done
   v
 Terminal 1: python run_routellm_server.py (:4000)
@@ -20,7 +20,7 @@ Terminal 1: python run_routellm_server.py (:4000)
 
 TerminalBench runs tasks inside Docker containers. The Terminus-2 agent makes LLM calls via `OPENAI_BASE_URL`. The RouteLLM router server sits at that URL and routes each request to either the strong or weak model based on query complexity.
 
-You run the server in one terminal and `run_terminal_bench.sh` in another. This way you get full real-time progress output from `tb` and can restart either side independently.
+You run the server in one terminal and `run_terminal_bench_harbor.sh` in another. This way you get full real-time progress output from `harbor` and can restart either side independently.
 
 ## Prerequisites
 
@@ -31,10 +31,12 @@ cd nemo-switchyard
 uv pip install -e ".[dev]"
 ```
 
-### 2. Terminal-Bench CLI
+### 2. Harbor
+
+Harbor is installed as part of the project dependencies. Verify:
 
 ```bash
-uv tool install terminal-bench
+.venv/bin/harbor --help
 ```
 
 ### 3. Docker
@@ -68,75 +70,61 @@ cp secrets/secrets.template.json secrets/secrets.json
 python run_routellm_server.py
 ```
 
-Wait for the banner that says **"Server is ready!"**. The script prints the exact `tb run` commands to copy-paste.
+Wait for the banner that says **"Server is ready!"**. The script prints example commands to copy-paste.
 
 ### Step 2: Run TerminalBench (in a separate terminal)
 
-Use the helper script `run_terminal_bench.sh` which handles environment setup, pre-flight checks, and prints routing stats after the run.
+Use the helper script `run_terminal_bench_harbor.sh` which handles environment setup, pre-flight checks, and prints routing stats after the run.
 
 **Smoke test** (single task, ~2 min):
 
 ```bash
-./run_terminal_bench.sh --smoke
+./run_terminal_bench_harbor.sh --smoke
 ```
 
 **Full run** (~2-6 hours):
 
 ```bash
-./run_terminal_bench.sh
+./run_terminal_bench_harbor.sh
 ```
 
 **Specific task:**
 
 ```bash
-./run_terminal_bench.sh --task-id my-task
+./run_terminal_bench_harbor.sh --task-id my-task
+```
+
+**Subset of tasks** (using harbor flags directly):
+
+```bash
+# Run 10 random tasks
+harbor run --dataset terminal-bench@2.0 --agent terminus-2 --model openai/gpt-4o --n-tasks 10
+
+# Run specific tasks by name (supports glob patterns)
+harbor run --dataset terminal-bench@2.0 --agent terminus-2 --model openai/gpt-4o \
+  -t "build-pov-ray" -t "qemu-startup" -t "build-*"
+
+# Exclude specific tasks
+harbor run --dataset terminal-bench@2.0 --agent terminus-2 --model openai/gpt-4o \
+  -x "compile-compcert" -x "make-doom-*"
 ```
 
 The script automatically sets `OPENAI_BASE_URL` and `OPENAI_API_KEY`, resets routing stats before the run, and prints a stats summary when done.
 
-<details>
-<summary>Manual tb commands (without the helper script)</summary>
-
-```bash
-OPENAI_BASE_URL=http://127.0.0.1:4000/v1 \
-OPENAI_API_KEY=dummy \
-tb run \
-  --dataset terminal-bench-core==0.1.1 \
-  --agent terminus-2 \
-  --model openai/gpt-4o \
-  --task-id hello-world
-```
-
-Full run:
-
-```bash
-OPENAI_BASE_URL=http://127.0.0.1:4000/v1 \
-OPENAI_API_KEY=dummy \
-tb run \
-  --dataset terminal-bench-core==0.1.1 \
-  --agent terminus-2 \
-  --model openai/gpt-4o
-```
-
-- `OPENAI_API_KEY=dummy` -- required by `tb` but the router server handles actual authentication.
-- `--model openai/gpt-4o` -- cosmetic; the RouteLLM router overrides this and routes to the strong/weak model based on query complexity.
-
-</details>
-
 ### Step 3: Read the results
 
-`tb` prints per-task pass/fail as it runs and a final summary when done:
+Harbor prints per-task pass/fail as it runs and a final summary when done:
 
 ```
 Passed: 45/89
 Score: 50.6%
 ```
 
-When using `run_terminal_bench.sh`, routing statistics are printed automatically after the run finishes (the script resets stats before the run so the numbers reflect only this run).
+When using `run_terminal_bench_harbor.sh`, routing statistics are printed automatically after the run finishes (the script resets stats before the run so the numbers reflect only this run).
 
 ### Step 4: Check routing stats (optional)
 
-If you need to check stats mid-run, or are running `tb` manually without the helper script, you can query the stats endpoint at any time:
+If you need to check stats mid-run, you can query the stats endpoint at any time:
 
 ```bash
 curl -s http://127.0.0.1:4000/v1/routing/stats | python -m json.tool
@@ -211,23 +199,23 @@ Press `Ctrl+C` in Terminal 1.
 | `--host` | `127.0.0.1` | Server bind address |
 | `--api-key` | auto | Override API key (otherwise from secrets/env) |
 | `--api-base` | auto | Override API base URL |
-| `--agent` | `terminus-2` | Agent name shown in the copy-paste command |
-| `--dataset` | `terminal-bench-core==0.1.1` | Dataset shown in the copy-paste command |
 
 ## Script Options
 
-`run_terminal_bench.sh` accepts the following flags:
+`run_terminal_bench_harbor.sh` accepts the following flags:
 
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--smoke` | | Run smoke test only (hello-world task, ~2 min) |
 | `--task-id ID` | | Run a specific task instead of the full suite |
 | `--port PORT` | `4000` | Router server port (must match the server) |
-| `--agent AGENT` | `terminus-2` | Agent: `terminus` or `terminus-2` |
-| `--dataset DATASET` | `terminal-bench-core==0.1.1` | Dataset identifier |
-| `--model MODEL` | `openai/openai/openai/gpt-5.2` | Model name (cosmetic, router overrides) |
+| `--agent AGENT` | `terminus-2` | Agent name |
+| `--dataset DATASET` | `terminal-bench@2.0` | Dataset identifier |
+| `--model MODEL` | `openai/gpt-4o` | Model name (cosmetic, router overrides) |
+| `--threshold THRESHOLD` | `0.6` | Routing threshold (displayed in banner) |
+| `--concurrency N` | `4` | Number of concurrent trials |
 
-The script performs pre-flight checks (tb CLI, Docker, server health), resets routing stats, runs `tb`, and prints a routing stats summary when done.
+The script performs pre-flight checks (harbor CLI, Docker, server health), resets routing stats, runs `harbor`, and prints a routing stats summary when done.
 
 ## Threshold Tuning
 
@@ -236,9 +224,9 @@ The threshold controls how aggressively the router sends requests to the weak (c
 | Threshold | Behavior | Use case |
 |-----------|----------|----------|
 | `0.0` | All requests go to strong model | Baseline score (highest quality, highest cost) |
-| `0.3` | Conservative – most traffic to strong | Quality-first when cost is secondary |
-| `0.5` | Balanced routing (default) | Good starting point for agentic/coding workloads |
-| `0.7` | Aggressive – most traffic to weak | Cost-saving exploration |
+| `0.3` | Conservative -- most traffic to strong | Quality-first when cost is secondary |
+| `0.5` | Balanced routing | Good starting point for agentic/coding workloads |
+| `0.7` | Aggressive -- most traffic to weak | Cost-saving exploration |
 | `1.0` | All requests go to weak model | Lower bound score |
 
 > **Note on the BERT router and long prompts:** The BERT classifier has a
@@ -246,7 +234,7 @@ The threshold controls how aggressively the router sends requests to the weak (c
 > large system-style preamble inside the `user` message, the classifier may
 > only see the instructions and never reach the actual task.  The
 > `--max-routing-tokens` flag (default 128) mitigates this by sending only
-> the **tail** of the prompt to the classifier — where the task description
+> the **tail** of the prompt to the classifier -- where the task description
 > typically lives.  Truncation is done in token-space using the router's own
 > tokenizer so it never cuts words and handles all languages correctly.
 > If routing still skews toward strong, try a higher threshold (0.7+).
@@ -260,7 +248,7 @@ for threshold in 0.0 0.3 0.5 0.7 1.0; do
   SERVER_PID=$!
   sleep 30  # wait for server startup
 
-  ./run_terminal_bench.sh --smoke
+  ./run_terminal_bench_harbor.sh --smoke --threshold $threshold
 
   kill $SERVER_PID
   wait $SERVER_PID 2>/dev/null
@@ -280,12 +268,6 @@ The script resets stats and prints a summary for each threshold, so you can comp
 
 ## Troubleshooting
 
-### "terminal-bench not installed"
-
-```bash
-uv tool install terminal-bench
-```
-
 ### "Docker daemon not running"
 
 ```bash
@@ -304,7 +286,7 @@ lsof -i :4000
 python run_routellm_server.py --port 4001
 ```
 
-Update the script to match: `./run_terminal_bench.sh --port 4001`.
+Update the script to match: `./run_terminal_bench_harbor.sh --port 4001`.
 
 ### BERT model download on first run
 
@@ -321,7 +303,7 @@ Check that one of these exists:
 
 ### Docker restarts break a running bench
 
-If Docker restarts mid-run, `tb` will fail on the current task. Stop `tb` with `Ctrl+C`, restart Docker, and re-run `tb`. The server does not need to be restarted -- it stays healthy independently of Docker.
+If Docker restarts mid-run, `harbor` will fail on the current task. Stop `harbor` with `Ctrl+C`, restart Docker, and re-run. The server does not need to be restarted -- it stays healthy independently of Docker.
 
 ### Server log
 

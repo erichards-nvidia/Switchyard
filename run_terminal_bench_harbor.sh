@@ -39,6 +39,7 @@ MODEL="openai/gpt-4o"
 TASK_ID=""
 SMOKE=false
 N_CONCURRENT=4
+THRESHOLD=0.6
 
 # ---- Colors ---------------------------------------------------------------
 
@@ -74,6 +75,8 @@ while [[ $# -gt 0 ]]; do
             TASK_ID="$2"; shift 2 ;;
         -n|--n-concurrent)
             N_CONCURRENT="$2"; shift 2 ;;
+        --threshold)
+            THRESHOLD="$2"; shift 2 ;;
         -h|--help)
             cat <<'HELP'
 Usage: ./run_terminal_bench_harbor.sh [OPTIONS]
@@ -88,6 +91,7 @@ Options:
   --dataset DATASET  Dataset identifier (default: terminal-bench@2.0)
   --model MODEL      Model name for Harbor/LiteLLM (default: openai/gpt-4o)
   -n, --n-concurrent Concurrent trials (default: 4)
+  --threshold FLOAT  Routing threshold for the server (default: 0.5)
   -h, --help         Show this help message
 
 Examples:
@@ -168,6 +172,7 @@ printf "  %-16s %s\n" "Server" "${BASE_URL}"
 printf "  %-16s %s\n" "Agent" "${AGENT}"
 printf "  %-16s %s\n" "Dataset" "${DATASET}"
 printf "  %-16s %s\n" "Model" "${MODEL}"
+printf "  %-16s %s\n" "Threshold" "${THRESHOLD}"
 printf "  %-16s %s\n" "Concurrency" "${N_CONCURRENT}"
 if [[ -n "$TASK_ID" ]]; then
     printf "  %-16s %s\n" "Task" "${TASK_ID}"
