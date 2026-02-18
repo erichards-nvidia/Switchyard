@@ -55,6 +55,16 @@ class NemoSwitchyardRouteLLMStrategyConfig:
             NVIDIA NIM) default to very small values (32) which truncate
             agent/coding responses.  Set to 0 to disable the default and
             rely entirely on the provider's behaviour.  Default 16384.
+        max_context_tokens: Maximum input token budget for context-window
+            trimming.  When set to a positive value, messages are trimmed
+            to fit within this limit (with a 5 % safety margin).  Uses
+            litellm's ``trim_messages`` to drop earlier messages first,
+            then truncates the tail of the longest remaining message if
+            still over budget.  Useful as a workaround for production
+            endpoints with strict token limits.  Set to 0 (default) to
+            disable trimming entirely.  Can also be set via the
+            ``MAX_CONTEXT_TOKENS`` environment variable or the
+            ``--max-context-tokens`` CLI flag.
     """
 
     router_type: str = "bert"
@@ -68,3 +78,4 @@ class NemoSwitchyardRouteLLMStrategyConfig:
     enable_stats: bool = True
     no_cache_for_benchmark: bool = False
     default_max_tokens: int = 16384
+    max_context_tokens: int = 0

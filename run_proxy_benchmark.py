@@ -69,6 +69,7 @@ class ProxyManager:
         router_type: str = "bert",
         threshold: float = 0.3,
         router_api_base: Optional[str] = None,
+        max_context_tokens: int = 0,
     ):
         self.host = host
         self.port = port
@@ -78,6 +79,7 @@ class ProxyManager:
         self.router_type = router_type
         self.threshold = threshold
         self.router_api_base = router_api_base
+        self.max_context_tokens = max_context_tokens
         self.process: Optional[subprocess.Popen] = None
         self._registered_cleanup = False
         self._log_file = None
@@ -124,6 +126,8 @@ class ProxyManager:
                 ]
                 if self.router_api_base:
                     cmd.extend(["--api-base", self.router_api_base])
+                if self.max_context_tokens > 0:
+                    cmd.extend(["--max-context-tokens", str(self.max_context_tokens)])
             else:
                 cmd = [
                     sys.executable, "-m", "nemo_switchyard.server.run_openai_server",
@@ -415,6 +419,15 @@ def main() -> int:
         "Lower = more traffic to strong model. Only used with --router.",
     )
 
+    parser.add_argument(
+        "--max-context-tokens",
+        type=int,
+        default=0,
+        help="Maximum input token budget for context-window trimming. "
+        "Falls back to MAX_CONTEXT_TOKENS env var. 0 = disabled (default). "
+        "Only used with --router.",
+    )
+
     # Benchmark options
     parser.add_argument(
         "--smoke-test",
@@ -525,6 +538,10 @@ def main() -> int:
 
     # Create proxy manager
     router_api_base = args.api_base if is_router else None
+    max_context_tokens = args.max_context_tokens or int(
+        os.environ.get("MAX_CONTEXT_TOKENS", "0")
+    )
+
     proxy = ProxyManager(
         host=args.host,
         port=args.port,
@@ -534,6 +551,7 @@ def main() -> int:
         router_type=args.router_type,
         threshold=args.threshold,
         router_api_base=router_api_base,
+        max_context_tokens=max_context_tokens,
     )
 
     # Set up signal handlers for graceful shutdown
