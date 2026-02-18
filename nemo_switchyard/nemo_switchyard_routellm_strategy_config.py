@@ -58,7 +58,7 @@ class NemoSwitchyardRouteLLMStrategyConfig:
     """
 
     router_type: str = "bert"
-    strong_model: str = "openai/openai/openai/gpt-5.2-codex"
+    strong_model: str = "openai/openai/openai/gpt-5.2"
     weak_model: str = "gpt-3.5-turbo"
     threshold: float = 0.7
     api_base: Optional[str] = None
