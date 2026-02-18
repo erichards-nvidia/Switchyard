@@ -253,6 +253,29 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
                     exc_info=True,
                 )
 
+        # Resolve max_output_tokens for both models once at init time.
+        # Used by _ensure_max_tokens to set a sensible default per model
+        # without querying litellm on every request.
+        self._max_output_tokens: dict[str, int] = {}
+        for model in (config.strong_model, config.weak_model):
+            resolved, _ = self._resolve_model_info(model)
+            try:
+                from litellm import get_model_info
+                info = get_model_info(resolved)
+                max_out = info.get("max_output_tokens") or info.get("max_tokens")
+                if max_out:
+                    self._max_output_tokens[model] = max_out
+                    logger.info(
+                        "Resolved max_output_tokens=%d for %s (as %s)",
+                        max_out, model, resolved,
+                    )
+            except Exception:
+                logger.info(
+                    "Could not resolve max_output_tokens for %s; "
+                    "will use fallback default_max_tokens=%d",
+                    model, config.default_max_tokens,
+                )
+
         # Routing statistics (thread-safe, optional)
         self._stats_enabled = config.enable_stats
         if self._stats_enabled:
@@ -577,18 +600,29 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
     def _ensure_max_tokens(self, request_data: dict[str, Any]) -> None:
         """Set a default ``max_tokens`` when the client omits it.
 
-        Some providers (e.g. NVIDIA NIM) default to very small values
-        (as low as 32 tokens), which silently truncates agent and coding
-        responses.  This injects ``config.default_max_tokens`` only when
-        neither ``max_tokens`` nor ``max_completion_tokens`` is present
-        in the request, so explicit client values are always respected.
+        Uses ``max_output_tokens`` resolved at init time from litellm's
+        model registry, so reasoning models (e.g. GPT-5.2 with 128K
+        output) get their full budget while smaller models stay bounded.
+        Falls back to ``config.default_max_tokens`` for models not in
+        the registry (e.g. NVIDIA NIM which defaults to 32 tokens).
         """
-        default = self.config.default_max_tokens
-        if not default:
+        if "max_tokens" in request_data or "max_completion_tokens" in request_data:
             return
-        if "max_tokens" not in request_data and "max_completion_tokens" not in request_data:
+
+        model = request_data.get("model", "")
+        model_max = self._max_output_tokens.get(model)
+        if model_max:
+            request_data["max_tokens"] = model_max
+            logger.info("Applied max_tokens=%d for %s", model_max, model)
+            return
+
+        # Fallback for models not resolved at init time.
+        default = self.config.default_max_tokens
+        if default:
             request_data["max_tokens"] = default
-            logger.info("Applied default max_tokens=%d (client did not specify)", default)
+            logger.info(
+                "Applied fallback max_tokens=%d for %s", default, model,
+            )
 
     # ------------------------------------------------------------------
     # LiteLLM call helpers

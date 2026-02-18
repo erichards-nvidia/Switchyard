@@ -50,11 +50,13 @@ class NemoSwitchyardRouteLLMStrategyConfig:
             request so that the provider does not serve cached responses.
             Useful during benchmarking to get accurate, uncached latency
             and token-usage numbers.  Default False.
-        default_max_tokens: Default ``max_tokens`` applied when the
-            client request does not include one.  Some providers (e.g.
-            NVIDIA NIM) default to very small values (32) which truncate
-            agent/coding responses.  Set to 0 to disable the default and
-            rely entirely on the provider's behaviour.  Default 16384.
+        default_max_tokens: Fallback ``max_tokens`` for models **not**
+            in litellm's registry.  For registered models (GPT-5.2,
+            gpt-4o, etc.) the strategy automatically uses the model's
+            ``max_output_tokens`` from the registry.  This fallback
+            exists for providers like NVIDIA NIM that default to very
+            small values (32 tokens) when ``max_tokens`` is omitted.
+            Set to 0 to disable the fallback entirely.  Default 100000.
         max_context_tokens: Maximum input token budget for context-window
             trimming.  When set to a positive value, messages are trimmed
             to fit within this limit (with a 5 % safety margin).  Uses
@@ -77,5 +79,5 @@ class NemoSwitchyardRouteLLMStrategyConfig:
     max_routing_tokens: int = 96
     enable_stats: bool = True
     no_cache_for_benchmark: bool = False
-    default_max_tokens: int = 16384
+    default_max_tokens: int = 100_000
     max_context_tokens: int = 0

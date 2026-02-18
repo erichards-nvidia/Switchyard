@@ -435,7 +435,7 @@ class TestTerminalBench2Smoke:
 # Harbor configuration
 HARBOR_SMOKE_DATASET = "hello-world@1.0"  # Smoke test uses its own dataset
 HARBOR_AGENT = "terminus-2"
-HARBOR_MODEL = "openai/gpt-4o"
+HARBOR_MODEL = "openai/gpt-5.2"
 HARBOR_TIMEOUT = 600  # 10 minutes
 
 
