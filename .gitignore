@@ -128,3 +128,4 @@ tmp/*
 **/.file_locks/*
 runs/**/*.*
 third party/**/*.*
+jobs/**/*.*

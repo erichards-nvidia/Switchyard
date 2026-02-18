@@ -141,9 +141,9 @@ success "Router server healthy at ${BASE_URL}"
 
 # ---- Build Harbor command -------------------------------------------------
 
-# Apply smoke test shortcut
+# Apply smoke test shortcut: hello-world is its own dataset in Harbor
 if [[ "$SMOKE" == "true" && -z "$TASK_ID" ]]; then
-    TASK_ID="hello-world"
+    DATASET="hello-world@1.0"
 fi
 
 HARBOR_CMD=(

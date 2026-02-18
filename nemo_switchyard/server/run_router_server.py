@@ -57,8 +57,8 @@ def main() -> None:
     parser.add_argument(
         "--strong-model",
         type=str,
-        default="openai/openai/openai/gpt-5.2-codex",
-        help="Strong (expensive) model for complex queries (default: openai/openai/openai/gpt-5.2-codex)",
+        default="openai/openai/openai/gpt-5.2",
+        help="Strong (expensive) model for complex queries (default: openai/openai/openai/gpt-5.2)",
     )
     parser.add_argument(
         "--weak-model",
