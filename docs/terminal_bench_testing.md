@@ -155,7 +155,7 @@ Example output:
         "cached": 54000
     },
     "strong": {
-        "model": "openai/openai/gpt-5.2-codex",
+        "model": "openai/openai/openai/gpt-5.2-codex",
         "request_count": 98,
         "request_pct": 69.01,
         "prompt_tokens": 290000,
@@ -203,7 +203,7 @@ Press `Ctrl+C` in Terminal 1.
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--strong-model` | `openai/openai/gpt-5.2-codex` | Model for complex queries |
+| `--strong-model` | `openai/openai/openai/gpt-5.2-codex` | Model for complex queries |
 | `--weak-model` | `openai/nvidia/nvidia/nemotron-super-3-preview` | Model for simple queries |
 | `--router-type` | `bert` | Router algorithm: `bert`, `causal_llm`, `mf`, `sw_ranking` |
 | `--threshold` | `0.5` | Routing threshold (0.0 = always strong, 1.0 = always weak) |
@@ -225,7 +225,7 @@ Press `Ctrl+C` in Terminal 1.
 | `--port PORT` | `4000` | Router server port (must match the server) |
 | `--agent AGENT` | `terminus-2` | Agent: `terminus` or `terminus-2` |
 | `--dataset DATASET` | `terminal-bench-core==0.1.1` | Dataset identifier |
-| `--model MODEL` | `openai/openai/gpt-5.2-codex` | Model name (cosmetic, router overrides) |
+| `--model MODEL` | `openai/openai/openai/gpt-5.2-codex` | Model name (cosmetic, router overrides) |
 
 The script performs pre-flight checks (tb CLI, Docker, server health), resets routing stats, runs `tb`, and prints a routing stats summary when done.
 
