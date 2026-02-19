@@ -112,7 +112,7 @@ class NemoSwitchyardRouteLLMStrategyConfig:
     max_routing_tokens: int = 96
     enable_stats: bool = True
     no_cache_for_benchmark: bool = False
-    default_max_tokens: int = 100_000
+    default_max_tokens: int = 128_000
     max_context_tokens: int = 0
     strong_model_config: ModelConfig = field(default_factory=ModelConfig)
     weak_model_config: ModelConfig = field(default_factory=ModelConfig)
