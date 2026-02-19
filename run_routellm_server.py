@@ -234,6 +234,8 @@ class RouterServer:
         embeddings_api_key: Optional[str] = None,
         embeddings_model: Optional[str] = None,
         max_context_tokens: int = 0,
+        strong_supports_reasoning: bool = False,
+        weak_supports_reasoning: bool = False,
     ):
         self.host = host
         self.port = port or find_free_port()
@@ -249,6 +251,8 @@ class RouterServer:
         self.embeddings_api_key = embeddings_api_key
         self.embeddings_model = embeddings_model
         self.max_context_tokens = max_context_tokens
+        self.strong_supports_reasoning = strong_supports_reasoning
+        self.weak_supports_reasoning = weak_supports_reasoning
         self.process: Optional[subprocess.Popen] = None
         self._log_file = None
         self._registered_cleanup = False
@@ -301,6 +305,10 @@ class RouterServer:
             cmd.append("--no-cache-for-benchmark")
         if self.max_context_tokens > 0:
             cmd.extend(["--max-context-tokens", str(self.max_context_tokens)])
+        if self.strong_supports_reasoning:
+            cmd.append("--strong-supports-reasoning")
+        if self.weak_supports_reasoning:
+            cmd.append("--weak-supports-reasoning")
 
         if self.api_key:
             cmd.extend(["--api-key", self.api_key])
@@ -507,6 +515,18 @@ def main() -> int:
         "Falls back to MAX_CONTEXT_TOKENS env var. 0 = disabled (default).",
     )
     parser.add_argument(
+        "--strong-supports-reasoning",
+        action="store_true",
+        default=False,
+        help="Strong model supports reasoning_effort parameter.",
+    )
+    parser.add_argument(
+        "--weak-supports-reasoning",
+        action="store_true",
+        default=False,
+        help="Weak model supports reasoning_effort parameter.",
+    )
+    parser.add_argument(
         "--agent", type=str, default="terminus-2",
         choices=["terminus", "terminus-2"],
         help="Agent name shown in the copy-paste tb command (default: terminus-2)",
@@ -574,6 +594,8 @@ def main() -> int:
         embeddings_api_key=args.embeddings_api_key,
         embeddings_model=args.embeddings_model,
         max_context_tokens=max_context_tokens,
+        strong_supports_reasoning=args.strong_supports_reasoning,
+        weak_supports_reasoning=args.weak_supports_reasoning,
     )
 
     def signal_handler(signum, frame):

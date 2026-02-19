@@ -136,6 +136,18 @@ def main() -> None:
         "Messages are trimmed to fit within this limit. "
         "Falls back to MAX_CONTEXT_TOKENS env var. 0 = disabled (default).",
     )
+    parser.add_argument(
+        "--strong-supports-reasoning",
+        action="store_true",
+        default=False,
+        help="Strong model supports reasoning_effort parameter.",
+    )
+    parser.add_argument(
+        "--weak-supports-reasoning",
+        action="store_true",
+        default=False,
+        help="Weak model supports reasoning_effort parameter.",
+    )
     parser.add_argument("--reload", action="store_true", help="Enable auto-reload")
     args = parser.parse_args()
 
@@ -203,6 +215,16 @@ def main() -> None:
         os.environ.get("MAX_CONTEXT_TOKENS", "0")
     )
 
+    # Build per-model capability configs
+    from nemo_switchyard.nemo_switchyard_routellm_strategy_config import ModelConfig
+
+    strong_model_config = ModelConfig(
+        supports_reasoning_effort=args.strong_supports_reasoning,
+    )
+    weak_model_config = ModelConfig(
+        supports_reasoning_effort=args.weak_supports_reasoning,
+    )
+
     # Create switchyard with RouteLLM recipe
     switchyard = NemoSwitchyardRecipes.default_routellm_recipe(
         strong_model=args.strong_model,
@@ -214,6 +236,8 @@ def main() -> None:
         max_routing_tokens=args.max_routing_tokens,
         no_cache_for_benchmark=args.no_cache_for_benchmark,
         max_context_tokens=max_context_tokens,
+        strong_model_config=strong_model_config,
+        weak_model_config=weak_model_config,
     )
 
     # Patch embedding model name on the router after construction if specified.

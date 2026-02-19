@@ -6,7 +6,10 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from nemo_switchyard.strategy.nemo_switchyard_strategy import NemoSwitchyardStrategy
-from nemo_switchyard.nemo_switchyard_routellm_strategy_config import NemoSwitchyardRouteLLMStrategyConfig
+from nemo_switchyard.nemo_switchyard_routellm_strategy_config import (
+    ModelConfig,
+    NemoSwitchyardRouteLLMStrategyConfig,
+)
 
 if TYPE_CHECKING:
     from nemo_switchyard.proxy_context import ProxyContext
@@ -276,6 +279,12 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
                     model, config.default_max_tokens,
                 )
 
+        # Per-model capability config, keyed by model name.
+        self._model_configs: dict[str, ModelConfig] = {
+            config.strong_model: config.strong_model_config,
+            config.weak_model: config.weak_model_config,
+        }
+
         # Routing statistics (thread-safe, optional)
         self._stats_enabled = config.enable_stats
         if self._stats_enabled:
@@ -288,6 +297,11 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
             config.strong_model,
             config.weak_model,
             config.threshold,
+        )
+        logger.info(
+            "Model configs: strong(reasoning=%s), weak(reasoning=%s)",
+            config.strong_model_config.supports_reasoning_effort,
+            config.weak_model_config.supports_reasoning_effort,
         )
 
     # ------------------------------------------------------------------
@@ -624,6 +638,26 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
                 "Applied fallback max_tokens=%d for %s", default, model,
             )
 
+    def _strip_unsupported_params(self, request_data: dict[str, Any]) -> None:
+        """Strip parameters the routed model does not support.
+
+        Uses the per-model ``ModelConfig`` to decide which parameters
+        to remove.  Currently handles ``reasoning_effort``.
+        """
+        model = request_data.get("model", "")
+        model_cfg = self._model_configs.get(model)
+        if model_cfg is None:
+            # Unknown model (shouldn't happen) — be safe, strip reasoning
+            model_cfg = ModelConfig()
+
+        if not model_cfg.supports_reasoning_effort:
+            removed = request_data.pop("reasoning_effort", None)
+            if removed is not None:
+                logger.info(
+                    "Stripped reasoning_effort=%r for %s (not supported)",
+                    removed, model,
+                )
+
     # ------------------------------------------------------------------
     # LiteLLM call helpers
     # ------------------------------------------------------------------
@@ -835,6 +869,7 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         )
         request_data["model"] = routed_model
         self._sanitize_params(request_data)
+        self._strip_unsupported_params(request_data)
         self._trim_context(request_data)
         self._ensure_max_tokens(request_data)
         if self.config.no_cache_for_benchmark:
@@ -868,6 +903,7 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         )
         request_data["model"] = routed_model
         self._sanitize_params(request_data)
+        self._strip_unsupported_params(request_data)
         self._trim_context(request_data)
         self._ensure_max_tokens(request_data)
         if self.config.no_cache_for_benchmark:
@@ -898,6 +934,7 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         )
         request_data["model"] = routed_model
         self._sanitize_params(request_data)
+        self._strip_unsupported_params(request_data)
         self._trim_context(request_data)
         if self.config.no_cache_for_benchmark:
             self._inject_no_cache(request_data)
