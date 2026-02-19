@@ -259,8 +259,28 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         # Resolve max_output_tokens for both models once at init time.
         # Used by _ensure_max_tokens to set a sensible default per model
         # without querying litellm on every request.
+        #
+        # Priority:
+        #   1. ModelConfig.max_output_tokens (explicit per-model override)
+        #   2. litellm registry (get_model_info)
+        #   3. config.default_max_tokens (global fallback, 100K)
         self._max_output_tokens: dict[str, int] = {}
+        model_configs = {
+            config.strong_model: config.strong_model_config,
+            config.weak_model: config.weak_model_config,
+        }
         for model in (config.strong_model, config.weak_model):
+            mcfg = model_configs[model]
+            # Priority 1: explicit per-model override from ModelConfig
+            if mcfg.max_output_tokens is not None:
+                self._max_output_tokens[model] = mcfg.max_output_tokens
+                logger.info(
+                    "Using explicit max_output_tokens=%d for %s (from ModelConfig)",
+                    mcfg.max_output_tokens, model,
+                )
+                continue
+
+            # Priority 2: litellm registry lookup
             resolved, _ = self._resolve_model_info(model)
             try:
                 from litellm import get_model_info

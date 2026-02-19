@@ -148,6 +148,20 @@ def main() -> None:
         default=False,
         help="Weak model supports reasoning_effort parameter.",
     )
+    parser.add_argument(
+        "--strong-max-output-tokens",
+        type=int,
+        default=None,
+        help="Explicit max output tokens for the strong model. "
+        "Overrides litellm registry and default_max_tokens fallback.",
+    )
+    parser.add_argument(
+        "--weak-max-output-tokens",
+        type=int,
+        default=None,
+        help="Explicit max output tokens for the weak model. "
+        "Overrides litellm registry and default_max_tokens fallback.",
+    )
     parser.add_argument("--reload", action="store_true", help="Enable auto-reload")
     args = parser.parse_args()
 
@@ -220,9 +234,11 @@ def main() -> None:
 
     strong_model_config = ModelConfig(
         supports_reasoning_effort=args.strong_supports_reasoning,
+        max_output_tokens=args.strong_max_output_tokens,
     )
     weak_model_config = ModelConfig(
         supports_reasoning_effort=args.weak_supports_reasoning,
+        max_output_tokens=args.weak_max_output_tokens,
     )
 
     # Create switchyard with RouteLLM recipe
