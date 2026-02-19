@@ -1,7 +1,26 @@
 """Configuration for the RouteLLM strategy."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
+
+
+@dataclass
+class ModelConfig:
+    """Per-model capability configuration.
+
+    Allows explicit declaration of model capabilities so the strategy
+    can strip unsupported parameters before forwarding requests.
+    This avoids relying on litellm's registry which may not cover
+    all models (e.g. NVIDIA NIM endpoints).
+
+    Attributes:
+        supports_reasoning_effort: Whether the model accepts the
+            ``reasoning_effort`` parameter.  When False, the strategy
+            strips ``reasoning_effort`` from requests routed to this
+            model to prevent ``UnsupportedParamsError``.
+    """
+
+    supports_reasoning_effort: bool = False
 
 
 @dataclass
@@ -67,6 +86,12 @@ class NemoSwitchyardRouteLLMStrategyConfig:
             disable trimming entirely.  Can also be set via the
             ``MAX_CONTEXT_TOKENS`` environment variable or the
             ``--max-context-tokens`` CLI flag.
+        strong_model_config: Per-model capability config for the strong
+            model.  When ``None``, defaults to
+            ``ModelConfig(supports_reasoning_effort=False)``.
+        weak_model_config: Per-model capability config for the weak
+            model.  When ``None``, defaults to
+            ``ModelConfig(supports_reasoning_effort=False)``.
     """
 
     router_type: str = "bert"
@@ -81,3 +106,5 @@ class NemoSwitchyardRouteLLMStrategyConfig:
     no_cache_for_benchmark: bool = False
     default_max_tokens: int = 100_000
     max_context_tokens: int = 0
+    strong_model_config: ModelConfig = field(default_factory=ModelConfig)
+    weak_model_config: ModelConfig = field(default_factory=ModelConfig)
