@@ -39,6 +39,7 @@ MODEL="openai/gpt-5.2"
 TASK_ID=""
 SMOKE=false
 N_CONCURRENT=4
+N_TASKS=""
 THRESHOLD=0.6
 REASONING_EFFORT="medium"
 
@@ -80,6 +81,8 @@ while [[ $# -gt 0 ]]; do
             THRESHOLD="$2"; shift 2 ;;
         --reasoning-effort)
             REASONING_EFFORT="$2"; shift 2 ;;
+        --n-tasks)
+            N_TASKS="$2"; shift 2 ;;
         -h|--help)
             cat <<'HELP'
 Usage: ./run_terminal_bench_harbor.sh [OPTIONS]
@@ -167,6 +170,10 @@ if [[ -n "$TASK_ID" ]]; then
     HARBOR_CMD+=(--task-name "$TASK_ID")
 fi
 
+if [[ -n "$N_TASKS" ]]; then
+    HARBOR_CMD+=(--n-tasks "$N_TASKS")
+fi
+
 # ---- Banner ---------------------------------------------------------------
 
 WIDTH=60
@@ -180,6 +187,9 @@ printf "  %-16s %s\n" "Model" "${MODEL}"
 printf "  %-16s %s\n" "Threshold" "${THRESHOLD}"
 printf "  %-16s %s\n" "Reasoning" "${REASONING_EFFORT}"
 printf "  %-16s %s\n" "Concurrency" "${N_CONCURRENT}"
+if [[ -n "$N_TASKS" ]]; then
+    printf "  %-16s %s\n" "Tasks" "${N_TASKS}"
+fi
 if [[ -n "$TASK_ID" ]]; then
     printf "  %-16s %s\n" "Task" "${TASK_ID}"
 fi
