@@ -211,8 +211,9 @@ Press `Ctrl+C` in Terminal 1.
 | `--port PORT` | `4000` | Router server port (must match the server) |
 | `--agent AGENT` | `terminus-2` | Agent name |
 | `--dataset DATASET` | `terminal-bench@2.0` | Dataset identifier |
-| `--model MODEL` | `openai/gpt-4o` | Model name (cosmetic, router overrides) |
+| `--model MODEL` | `openai/gpt-5.2` | Model name (must match strong model for correct param support) |
 | `--threshold THRESHOLD` | `0.6` | Routing threshold (displayed in banner) |
+| `--reasoning-effort` | `medium` | Reasoning effort for GPT-5.x models (none/minimal/low/medium/high) |
 | `--concurrency N` | `4` | Number of concurrent trials |
 
 The script performs pre-flight checks (harbor CLI, Docker, server health), resets routing stats, runs `harbor`, and prints a routing stats summary when done.

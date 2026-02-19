@@ -35,11 +35,12 @@ fi
 PORT=4000
 AGENT="terminus-2"
 DATASET="terminal-bench@2.0"
-MODEL="openai/gpt-4o"
+MODEL="openai/gpt-5.2"
 TASK_ID=""
 SMOKE=false
 N_CONCURRENT=4
 THRESHOLD=0.6
+REASONING_EFFORT="medium"
 
 # ---- Colors ---------------------------------------------------------------
 
@@ -77,6 +78,8 @@ while [[ $# -gt 0 ]]; do
             N_CONCURRENT="$2"; shift 2 ;;
         --threshold)
             THRESHOLD="$2"; shift 2 ;;
+        --reasoning-effort)
+            REASONING_EFFORT="$2"; shift 2 ;;
         -h|--help)
             cat <<'HELP'
 Usage: ./run_terminal_bench_harbor.sh [OPTIONS]
@@ -89,9 +92,10 @@ Options:
   --port PORT        Router server port (default: 4000)
   --agent AGENT      Agent name: terminus, terminus-2 (default: terminus-2)
   --dataset DATASET  Dataset identifier (default: terminal-bench@2.0)
-  --model MODEL      Model name for Harbor/LiteLLM (default: openai/gpt-4o)
+  --model MODEL      Model name for Harbor/LiteLLM (default: openai/gpt-5.2)
   -n, --n-concurrent Concurrent trials (default: 4)
-  --threshold FLOAT  Routing threshold for the server (default: 0.5)
+  --threshold FLOAT  Routing threshold for the server (default: 0.6)
+  --reasoning-effort  Reasoning effort for the model (default: medium)
   -h, --help         Show this help message
 
 Examples:
@@ -156,6 +160,7 @@ HARBOR_CMD=(
     --agent "$AGENT"
     --model "$MODEL"
     --n-concurrent "$N_CONCURRENT"
+    --ak "reasoning_effort=$REASONING_EFFORT"
 )
 
 if [[ -n "$TASK_ID" ]]; then
@@ -173,6 +178,7 @@ printf "  %-16s %s\n" "Agent" "${AGENT}"
 printf "  %-16s %s\n" "Dataset" "${DATASET}"
 printf "  %-16s %s\n" "Model" "${MODEL}"
 printf "  %-16s %s\n" "Threshold" "${THRESHOLD}"
+printf "  %-16s %s\n" "Reasoning" "${REASONING_EFFORT}"
 printf "  %-16s %s\n" "Concurrency" "${N_CONCURRENT}"
 if [[ -n "$TASK_ID" ]]; then
     printf "  %-16s %s\n" "Task" "${TASK_ID}"
