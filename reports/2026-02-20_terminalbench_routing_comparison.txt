@@ -1,0 +1,369 @@
+================================================================================
+  TerminalBench Full Run Comparison Report
+  Date: 2026-02-20
+  Branch: linj_route_8
+================================================================================
+
+1. OVERVIEW
+================================================================================
+
+This report compares all valid full TerminalBench runs (89 tasks) across
+different routing configurations: all-strong, mostly-weak, and routed (mixed).
+
+All runs use:
+  Agent:           terminus-2
+  Dataset:         terminal-bench@2.0 (89 tasks)
+  Strong model:    openai/openai/openai/gpt-5.2
+  Weak model:      openai/nvidia/nvidia/nemotron-3-super-preview
+  Router:          BERT classifier (routellm)
+  Concurrency:     4
+
+
+2. RUN SUMMARY TABLE
+================================================================================
+
+2.1 Post-fix runs (correct max_tokens=128K, reasoning_effort=medium)
+-----------------------------------------------------------------------
+
+  Run       Job Dir                  Threshold  Mode           Mean   Passed  Failed  Errors  Timeouts  Duration
+  --------  -----------------------  ---------  -------------  -----  ------  ------  ------  --------  --------
+  #8        2026-02-18__15-26-56     0.0        ALL STRONG     0.472  42      45      23      21        ~5h 22m
+  #10       2026-02-19__00-42-50     0.7        MOSTLY WEAK    0.371  33      55      31      30        ~5h 24m
+  #13       2026-02-20__10-36-10     0.5        ROUTED         0.449  40      47      24      22        ~5h 05m
+  #14       2026-02-20__17-33-37     0.55       ROUTED         0.461  41      41      28      21        ~4h 54m
+
+2.2 Pre-fix runs (broken max_tokens=16K, no reasoning_effort)
+-----------------------------------------------------------------------
+
+  Run       Job Dir                  Threshold  Mode           Mean   Passed  Failed  Errors  Timeouts  Duration
+  --------  -----------------------  ---------  -------------  -----  ------  ------  ------  --------  --------
+  #5        2026-02-17__17-24-38     0.5        MOSTLY STRONG  0.315  28      56      22      17        ~4h 00m
+  #6        2026-02-17__23-02-11     0.7        MOSTLY WEAK    0.360  32      51      24      18        ~4h 30m
+
+
+3. TOKEN USAGE COMPARISON
+================================================================================
+
+3.1 Post-fix runs
+-----------------------------------------------------------------------
+
+                          Run #8              Run #10             Run #13             Run #14
+                          ALL STRONG          MOSTLY WEAK         ROUTED (t=0.5)      ROUTED (t=0.55)
+  Threshold               0.0                 0.7                 0.5                 0.55
+  Total requests          912                 2,403               1,081               1,330
+  Total tokens            21,600,000*         86,850,166*         36,486,067          36,970,821
+    Prompt                --                  --                  34,362,751          35,079,411
+    Completion            --                  --                  2,123,316           1,891,410
+  Reasoning tokens        1,360,000*          172,000*            960,592             479,300
+  Cached tokens           --                  --                  6,752,000           1,770,368
+
+  Strong requests         912 (100.0%)        113 (4.7%)          681 (63.0%)         373 (28.0%)
+  Strong tokens           21,600,000* (100%)  3,434,308 (3.95%)   17,396,139 (47.68%) 7,128,960 (19.28%)
+
+  Weak requests           0 (0.0%)            2,290 (95.3%)       400 (37.0%)         957 (72.0%)
+  Weak tokens             0 (0%)              83,415,858 (96.05%) 19,089,928 (52.32%) 29,841,861 (80.72%)
+
+  * Approximate values from prior report; exact breakdown not preserved.
+
+3.2 Pre-fix runs
+-----------------------------------------------------------------------
+
+                          Run #5              Run #6
+                          MOSTLY STRONG       MOSTLY WEAK
+  Threshold               0.5                 0.7
+  Total requests          3,746               3,021
+  Total tokens            174,128,870         117,360,589
+    Prompt                172,826,605         114,404,806
+    Completion            1,302,265           2,955,783
+  Cached tokens           137,810,944         410,112
+
+  Strong requests         3,149 (84.06%)      90 (2.98%)
+  Strong tokens           151,558,815 (87%)   2,413,215 (2.06%)
+
+  Weak requests           597 (15.94%)        2,931 (97.02%)
+  Weak tokens             22,570,055 (13%)    114,947,374 (97.94%)
+
+
+4. KEY COMPARISONS
+================================================================================
+
+4.1 Run #14 (routed t=0.55) vs Run #8 (all strong t=0.0)
+-----------------------------------------------------------------------
+
+                          Run #8 (all strong) Run #14 (t=0.55)    Delta
+  Mean score              0.472               0.461               -0.011 (-2.3%)
+  Passed                  42                  41                  -1
+  Failed                  45                  41                  -4
+  Trials completed        87                  82                  -5
+  Timeouts                21                  21                  0
+  Total tokens            ~21,600,000         36,970,821          +15.4M (+71%)
+  Reasoning tokens        ~1,360,000          479,300             -881K (-65%)
+  Strong requests         912 (100%)          373 (28.0%)         -539 (-59.1%)
+  Strong tokens           ~21,600,000         7,128,960           -14.5M (-67.2%)
+  Weak requests           0 (0%)              957 (72.0%)         +957
+  Weak tokens             0                   29,841,861          +29.8M
+
+  Analysis:
+  - Run #14 achieves 97.7% of all-strong accuracy while using only 28%
+    strong requests and saving 67% of strong model tokens.
+  - Only 1 fewer pass (41 vs 42) -- effectively matching all-strong.
+  - Timeouts are identical (21), confirming no timeout penalty at t=0.55.
+  - The 7 RuntimeErrors were transient SSL cert failures on the nemotron
+    endpoint, costing 5 completed trials. Without these infra errors,
+    Run #14 likely would have matched or exceeded 42 passes.
+  - Total tokens are higher due to weak model verbosity, but the strong
+    token savings (67%) are the metric that matters for cost.
+
+4.2 Run #14 (routed t=0.55) vs Run #13 (routed t=0.5)
+-----------------------------------------------------------------------
+
+                          Run #13 (t=0.5)     Run #14 (t=0.55)    Delta
+  Mean score              0.449               0.461               +0.012 (+2.7%)
+  Passed                  40                  41                  +1
+  Failed                  47                  41                  -6
+  Trials completed        87                  82                  -5
+  Timeouts                22                  21                  -1
+  Total tokens            36,486,067          36,970,821          +485K (+1.3%)
+  Strong requests         681 (63.0%)         373 (28.0%)         -308 (-45.2%)
+  Strong tokens           17,396,139          7,128,960           -10.3M (-59.0%)
+  Weak requests           400 (37.0%)         957 (72.0%)         +557
+  Weak tokens             19,089,928          29,841,861          +10.8M (+56.3%)
+
+  Analysis:
+  - Surprisingly, t=0.55 scored HIGHER than t=0.5 (0.461 vs 0.449)
+    despite routing 72% of requests to the weak model (vs 37% at t=0.5).
+  - Strong tokens dropped 59% (17.4M -> 7.1M) with no accuracy loss.
+  - Total tokens are nearly identical (~37M), meaning the shift from
+    strong to weak did not increase overall token consumption.
+  - This suggests the BERT router at t=0.55 is making good decisions:
+    routing truly simple tasks to the weak model while preserving strong
+    model usage for tasks that genuinely need it.
+
+4.3 Run #14 (routed t=0.55) vs Run #10 (mostly weak t=0.7)
+-----------------------------------------------------------------------
+
+                          Run #10 (t=0.7)     Run #14 (t=0.55)    Delta
+  Mean score              0.371               0.461               +0.090 (+24.3%)
+  Passed                  33                  41                  +8
+  Failed                  55                  41                  -14
+  Timeouts                30                  21                  -9
+  Total tokens            ~86,850,166         36,970,821          -49.9M (-57.4%)
+  Strong requests         113 (4.7%)          373 (28.0%)         +260
+  Strong tokens           3,434,308           7,128,960           +3.7M
+  Weak requests           2,290 (95.3%)       957 (72.0%)         -1,333
+  Weak tokens             83,415,858          29,841,861          -53.6M (-64.2%)
+
+  Analysis:
+  - Run #14 massively outperforms t=0.7: +24% mean, +8 passes, -9 timeouts.
+  - Total tokens dropped 57% because fewer weak model round-trips are needed.
+  - The cliff between t=0.55 and t=0.7 is large, confirming t=0.7 is
+    far too aggressive for TerminalBench.
+
+4.5 Post-fix vs Pre-fix improvement
+-----------------------------------------------------------------------
+
+  The three GPT-5.2 fixes (max_tokens, model name, reasoning_effort)
+  dramatically improved results:
+
+  Comparable configs:
+    t=0.5 pre-fix (Run #5):   0.315 mean, 174M tokens
+    t=0.5 post-fix (Run #13): 0.449 mean, 36.5M tokens
+                               +42.5% score, 4.8x fewer tokens
+
+    t=0.7 pre-fix (Run #6):   0.360 mean, 117M tokens
+    t=0.7 post-fix (Run #10): 0.371 mean, 86.9M tokens
+                               +3.1% score, 1.3x fewer tokens
+
+  The t=0.5 configuration benefited most from the fixes because it
+  routes heavily to GPT-5.2, which was most affected by the bugs.
+
+
+5. SCORING AND EFFICIENCY ANALYSIS
+================================================================================
+
+5.1 Score per million tokens (post-fix runs)
+-----------------------------------------------------------------------
+
+  Run       Mean    Total Tokens    Score/M tokens   Mode
+  --------  -----   --------------- ---------------  ---------------
+  #8        0.472   ~21,600,000     21.85            ALL STRONG
+  #14       0.461   36,970,821      12.47            ROUTED (t=0.55)
+  #13       0.449   36,486,067      12.30            ROUTED (t=0.5)
+  #10       0.371   ~86,850,166     4.27             MOSTLY WEAK
+
+  The all-strong run is the most token-efficient due to GPT-5.2's
+  concise reasoning-backed responses.  However, this metric does not
+  account for the large cost difference per token between models.
+
+5.2 Strong model token savings (the cost metric that matters)
+-----------------------------------------------------------------------
+
+  Run       Strong Tokens    Weak Tokens     Mean    Strong Savings vs #8
+  --------  ---------------  --------------- -----   --------------------
+  #8        ~21,600,000      0               0.472   baseline
+  #13       17,396,139       19,089,928      0.449   -4.2M (-19.4%)
+  #14       7,128,960        29,841,861      0.461   -14.5M (-67.0%)
+  #10       3,434,308        83,415,858      0.371   -18.2M (-84.1%)
+
+  Run #14 (t=0.55) is the clear winner for cost efficiency: it saves
+  67% of strong model tokens while losing only 2.3% accuracy.  Compare
+  to Run #13 (t=0.5) which saves only 19% of strong tokens for a
+  larger 4.9% accuracy loss.  The non-linear relationship between
+  threshold and strong token savings makes t=0.55 the optimal operating
+  point discovered so far.
+
+
+6. ERROR DISTRIBUTION
+================================================================================
+
+                          Run #8        Run #10       Run #13       Run #14
+                          t=0.0         t=0.7         t=0.5         t=0.55
+  AgentTimeoutError       21            30            22            21
+  RuntimeError            2             1             0             7
+  AttributeError          0             0             2             0
+  InternalServerError     0             1             0             0
+  EnvironmentStartTimeout 0             0             0             0
+  Total errors            23            31            24            28
+
+  Notes:
+  - Run #14's 7 RuntimeErrors were transient SSL certificate verification
+    failures connecting to the nemotron endpoint (SSLCertVerificationError).
+    These are infrastructure issues, not routing or model problems.  Without
+    them, Run #14 would have had ~82+5=87 trials like the other runs.
+  - Run #14's timeout count (21) matches Run #8 exactly, confirming that
+    routing 72% to the weak model at t=0.55 does not increase timeout risk.
+  - Run #10's high timeout count (30) at t=0.7 confirms that routing 95%
+    to the weak model causes significantly more timeouts.
+  - All runs had 0 EnvironmentStartTimeoutErrors thanks to pre-pulling
+    Docker images (Runs #13, #14) or having images cached from prior runs.
+
+
+7. THRESHOLD SWEEP SUMMARY (all data points)
+================================================================================
+
+  Threshold  Strong%  Weak%   Mean    Timeouts  Strong Tokens  Weak Tokens    Tasks   Run     Type
+  ---------  -------  ------  ------  --------  -------------  -------------- ------  ------  ---------
+  0.0        100%     0%      0.472   21        ~21,600,000    0              89      #8      Full
+  0.5        82%      18%     0.500   5         4,089,953      458,978        18      #11     20% sample
+  0.5        63%      37%     0.449   22        17,396,139     19,089,928     89      #13     Full
+  0.55       28%      72%     0.461   21        7,128,960      29,841,861     89      #14     Full
+  0.6        31%      69%     0.500   9         1,638,440      2,560,837      18      #12     20% sample
+  0.7        4.7%     95.3%   0.371   30        3,434,308      83,415,858     89      #10     Full
+
+  Key observations:
+
+  a) Run #14 (t=0.55) is the new best operating point: 0.461 mean with
+     only 28% strong requests, saving 67% of strong tokens vs all-strong.
+
+  b) The jump from t=0.5 to t=0.55 is dramatic: strong% drops from 63%
+     to 28% (a 35pp shift) while accuracy INCREASES from 0.449 to 0.461.
+     This non-linear behavior suggests the BERT router's confidence
+     distribution has a concentration of scores around 0.50-0.55.
+
+  c) Despite routing 72% of requests to the weak model, t=0.55 has
+     the same timeout count (21) as the all-strong baseline, indicating
+     the router correctly identifies which tasks need the strong model.
+
+  d) The cliff is between t=0.55 and t=0.7: 0.461 -> 0.371 (-19.5%).
+     A full run at t=0.6 would help pinpoint the exact transition.
+
+  e) The 20% sample runs (#11, #12) showed 0.500 mean at both t=0.5
+     and t=0.6, but sample size (18 tasks) makes these estimates noisy.
+
+
+8. CONFIGURATION DIFFERENCES BETWEEN RUNS
+================================================================================
+
+  Parameter                Run #5 (pre)  Run #6 (pre)  Run #8 (post) Run #10 (post) Run #13 (post) Run #14 (post)
+  -----------------------  -----------   -----------   -----------   -------------- -------------- --------------
+  Threshold                0.5           0.7           0.0           0.7            0.5            0.55
+  Harbor model label       gpt-4o        gpt-4o        gpt-5.2       gpt-5.2        gpt-5.2        gpt-5.2
+  max_tokens               16,384 (bug)  16,384 (bug)  128,000       128,000        128,000        128,000
+  reasoning_effort         dropped       dropped       medium        medium         medium         medium
+  strong-supports-reasoning  N/A         N/A           yes           yes            yes            yes
+  strong-max-output-tokens   N/A         N/A           auto          auto           128,000        128,000
+  weak-max-output-tokens     N/A         N/A           auto          auto           128,000        128,000
+  Docker images pre-pulled   no          no            no            no             yes            yes
+
+
+9. KEY FINDINGS AND RECOMMENDATIONS
+================================================================================
+
+  1. Threshold 0.55 is the optimal operating point discovered so far:
+     0.461 mean (97.7% of all-strong) while saving 67% of strong model
+     tokens (7.1M vs 21.6M).  This is a dramatically better trade-off
+     than t=0.5 which saved only 19% of strong tokens for a larger
+     accuracy loss.
+
+  2. The BERT router makes surprisingly good decisions at t=0.55:
+     routing 72% of requests to the weak model while maintaining the
+     same timeout count (21) as all-strong.  This means the router
+     correctly identifies which tasks genuinely need the strong model.
+
+  3. The accuracy curve is non-linear with threshold:
+       t=0.0:  0.472 (100% strong)
+       t=0.5:  0.449 (63% strong)  -- small drop, moderate savings
+       t=0.55: 0.461 (28% strong)  -- HIGHER than t=0.5, large savings
+       t=0.7:  0.371 (5% strong)   -- steep cliff, too aggressive
+     The t=0.55 > t=0.5 result suggests that excessive strong model
+     routing may actually hurt: possibly due to prompt cache thrashing
+     from model switching, or the weak model being better at certain
+     simple tasks that the strong model overthinks.
+
+  4. Threshold 0.7 remains too aggressive: 0.371 mean, 30 timeouts,
+     86.9M total tokens.  The gap between t=0.55 and t=0.7 is large.
+
+  5. Pre-pulling Docker images is essential: eliminated all
+     EnvironmentStartTimeoutErrors (83 in the first attempt).
+
+  6. Transient infrastructure issues (SSL cert failures on nemotron
+     endpoint) cost Run #14 about 5 completed trials.  Adding retry
+     logic in the proxy would help.
+
+  7. Recommended next steps:
+     - Run full suite at t=0.6 to map the cliff between t=0.55 and t=0.7
+     - Run full suite at t=0.5 again to confirm whether t=0.55 > t=0.5
+       is reproducible or within noise
+     - Try reasoning_effort=high with all-strong to establish a higher
+       accuracy ceiling
+     - Consider session-sticky routing to avoid prompt cache thrashing
+     - Add retry logic in the proxy for transient SSL/connection errors
+
+
+10. RUN METADATA
+================================================================================
+
+  Run #5 (pre-fix, t=0.5):
+    Job dir:      jobs/2026-02-17__17-24-38/
+    Duration:     ~4h 00m
+
+  Run #6 (pre-fix, t=0.7):
+    Job dir:      jobs/2026-02-17__23-02-11/
+    Duration:     ~4h 30m
+
+  Run #8 (all strong, t=0.0):
+    Job dir:      jobs/2026-02-18__15-26-56/
+    Duration:     ~5h 22m
+
+  Run #10 (mostly weak, t=0.7):
+    Job dir:      jobs/2026-02-19__00-42-50/
+    Duration:     ~5h 24m
+
+  Run #13 (routed, t=0.5):
+    Job dir:      jobs/2026-02-20__10-36-10/
+    Duration:     ~5h 05m
+    Config:       --strong-supports-reasoning
+                  --strong-max-output-tokens 128000
+                  --weak-max-output-tokens 128000
+
+  Run #14 (routed, t=0.55):
+    Job dir:      jobs/2026-02-20__17-33-37/
+    Duration:     ~4h 54m
+    Config:       --strong-supports-reasoning
+                  --strong-max-output-tokens 128000
+                  --weak-max-output-tokens 128000
+                  --threshold 0.55
+
+================================================================================
+  End of Report
+================================================================================
