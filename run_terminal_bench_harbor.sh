@@ -40,7 +40,7 @@ TASK_ID=""
 SMOKE=false
 N_CONCURRENT=4
 N_TASKS=""
-THRESHOLD=0.6
+THRESHOLD=0.55
 REASONING_EFFORT="medium"
 
 # ---- Colors ---------------------------------------------------------------

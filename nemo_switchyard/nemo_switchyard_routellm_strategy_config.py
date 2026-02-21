@@ -18,9 +18,17 @@ class ModelConfig:
             ``reasoning_effort`` parameter.  When False, the strategy
             strips ``reasoning_effort`` from requests routed to this
             model to prevent ``UnsupportedParamsError``.
+        max_output_tokens: Explicit max output token limit for this
+            model.  When set, the strategy uses this value instead of
+            the litellm registry lookup or the global
+            ``default_max_tokens`` fallback.  Useful for models not in
+            litellm's registry (e.g. NVIDIA NIM) where the global
+            fallback (100K) may be too generous and cause timeouts.
+            Set to ``None`` (default) to use the automatic resolution.
     """
 
     supports_reasoning_effort: bool = False
+    max_output_tokens: Optional[int] = None
 
 
 @dataclass
@@ -75,7 +83,7 @@ class NemoSwitchyardRouteLLMStrategyConfig:
             ``max_output_tokens`` from the registry.  This fallback
             exists for providers like NVIDIA NIM that default to very
             small values (32 tokens) when ``max_tokens`` is omitted.
-            Set to 0 to disable the fallback entirely.  Default 100000.
+            Set to 0 to disable the fallback entirely.  Default 128000.
         max_context_tokens: Maximum input token budget for context-window
             trimming.  When set to a positive value, messages are trimmed
             to fit within this limit (with a 5 % safety margin).  Uses
@@ -104,7 +112,7 @@ class NemoSwitchyardRouteLLMStrategyConfig:
     max_routing_tokens: int = 96
     enable_stats: bool = True
     no_cache_for_benchmark: bool = False
-    default_max_tokens: int = 100_000
+    default_max_tokens: int = 128_000
     max_context_tokens: int = 0
     strong_model_config: ModelConfig = field(default_factory=ModelConfig)
     weak_model_config: ModelConfig = field(default_factory=ModelConfig)

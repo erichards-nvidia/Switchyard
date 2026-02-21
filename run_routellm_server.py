@@ -236,6 +236,8 @@ class RouterServer:
         max_context_tokens: int = 0,
         strong_supports_reasoning: bool = False,
         weak_supports_reasoning: bool = False,
+        strong_max_output_tokens: Optional[int] = None,
+        weak_max_output_tokens: Optional[int] = None,
     ):
         self.host = host
         self.port = port or find_free_port()
@@ -253,6 +255,8 @@ class RouterServer:
         self.max_context_tokens = max_context_tokens
         self.strong_supports_reasoning = strong_supports_reasoning
         self.weak_supports_reasoning = weak_supports_reasoning
+        self.strong_max_output_tokens = strong_max_output_tokens
+        self.weak_max_output_tokens = weak_max_output_tokens
         self.process: Optional[subprocess.Popen] = None
         self._log_file = None
         self._registered_cleanup = False
@@ -309,6 +313,10 @@ class RouterServer:
             cmd.append("--strong-supports-reasoning")
         if self.weak_supports_reasoning:
             cmd.append("--weak-supports-reasoning")
+        if self.strong_max_output_tokens is not None:
+            cmd.extend(["--strong-max-output-tokens", str(self.strong_max_output_tokens)])
+        if self.weak_max_output_tokens is not None:
+            cmd.extend(["--weak-max-output-tokens", str(self.weak_max_output_tokens)])
 
         if self.api_key:
             cmd.extend(["--api-key", self.api_key])
@@ -527,6 +535,20 @@ def main() -> int:
         help="Weak model supports reasoning_effort parameter.",
     )
     parser.add_argument(
+        "--strong-max-output-tokens",
+        type=int,
+        default=None,
+        help="Explicit max output tokens for the strong model. "
+        "Overrides litellm registry and default_max_tokens fallback.",
+    )
+    parser.add_argument(
+        "--weak-max-output-tokens",
+        type=int,
+        default=None,
+        help="Explicit max output tokens for the weak model. "
+        "Overrides litellm registry and default_max_tokens fallback.",
+    )
+    parser.add_argument(
         "--agent", type=str, default="terminus-2",
         choices=["terminus", "terminus-2"],
         help="Agent name shown in the copy-paste tb command (default: terminus-2)",
@@ -596,6 +618,8 @@ def main() -> int:
         max_context_tokens=max_context_tokens,
         strong_supports_reasoning=args.strong_supports_reasoning,
         weak_supports_reasoning=args.weak_supports_reasoning,
+        strong_max_output_tokens=args.strong_max_output_tokens,
+        weak_max_output_tokens=args.weak_max_output_tokens,
     )
 
     def signal_handler(signum, frame):

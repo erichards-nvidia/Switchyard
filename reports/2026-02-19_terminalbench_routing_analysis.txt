@@ -185,7 +185,68 @@ Added ModelConfig for per-model capability declaration:
   Updated across all config files, recipes, tests, and docs.
 
 
-7. KEY FINDINGS AND RECOMMENDATIONS
+7. THRESHOLD SWEEP
+================================================================================
+
+Ran a series of thresholds to find the accuracy/cost sweet spot.
+Runs #11 and #12 are 20% random samples (18 tasks); #8 and #10 are
+full runs (89 tasks).
+
+  Threshold  Strong%  Weak%   Mean    Timeouts  Tasks   Run
+  ---------  -------  ------  ------  --------  ------  ------
+  0.0        100%     0%      0.472   21        89      #8
+  0.5        82%      18%     0.500   5         18      #11
+  0.6        31%      69%     0.500   9         18      #12
+  0.7        4.7%     95.3%   0.371   30        89      #10
+
+  Key observations:
+
+  - Threshold 0.5 routes 82% to strong, 18% to weak.  Mean 0.500 on
+    the 20% sample — actually higher than the all-strong full run
+    (0.472), likely due to sampling variance.  Only 5 timeouts.
+
+  - Threshold 0.6 routes 31% to strong, 69% to weak.  Same 0.500 mean
+    but with significantly more cost savings (69% weak).  However,
+    timeouts nearly doubled (9 vs 5) suggesting nemotron struggles
+    with more tasks at this split.
+
+  - Threshold 0.7 is too aggressive — 95% weak, 0.371 mean, 30
+    timeouts.  Large accuracy loss.
+
+  - The sweet spot appears to be threshold 0.5-0.6:
+      * t=0.5 for maximum accuracy with moderate savings (~18% weak)
+      * t=0.6 for maximum savings with acceptable accuracy (~69% weak)
+
+7.1 Run #11 Detail (threshold=0.5, 20% sample)
+-----------------------------------------------------------------------
+  Job dir:      jobs/2026-02-19__09-42-20/
+  Trials:       18
+  Passed:       9 (reward=1.0)
+  Failed:       9 (reward=0.0)
+  Timeouts:     5
+  Mean:         0.500
+  Total tokens: 4,548,931
+  Reasoning:    311,714
+  Strong:       168 reqs (81.95%), 4,089,953 tokens (89.91%)
+  Weak:         37 reqs (18.05%), 458,978 tokens (10.09%)
+  Duration:     ~1h 12min
+
+7.2 Run #12 Detail (threshold=0.6, 20% sample)
+-----------------------------------------------------------------------
+  Job dir:      jobs/2026-02-19__10-55-25/
+  Trials:       18
+  Passed:       9 (reward=1.0)
+  Failed:       9 (reward=0.0)
+  Timeouts:     9
+  Mean:         0.500
+  Total tokens: 4,199,277
+  Reasoning:    194,855
+  Strong:       79 reqs (31.23%), 1,638,440 tokens (39.02%)
+  Weak:         174 reqs (68.77%), 2,560,837 tokens (60.98%)
+  Duration:     ~1h 12min
+
+
+8. KEY FINDINGS AND RECOMMENDATIONS
 ================================================================================
 
   1. GPT-5.2 fixes improved accuracy from 0.278 to 0.472 (+70% relative)
@@ -195,33 +256,47 @@ Added ModelConfig for per-model capability declaration:
      of traffic to the weak model, losing 9 tasks and gaining 9 more
      timeouts compared to all-strong.
 
-  3. Accuracy trade-off: 0.472 (all strong) vs 0.371 (threshold 0.7)
-     = 21% relative drop for ~96% cost savings on the strong model.
+  3. Threshold 0.5-0.6 is the sweet spot:
+     - t=0.5: 82% strong, 0.500 mean, best accuracy
+     - t=0.6: 31% strong, 0.500 mean, best cost savings
+     Both match or exceed the all-strong baseline on the 20% sample.
 
-  4. Recommended next steps:
-     - Try threshold 0.3-0.5 for a better accuracy/cost balance
+  4. Timeout analysis: nemotron causes more timeouts as it handles
+     more traffic. At t=0.6, timeouts doubled vs t=0.5 (9 vs 5).
+     At t=0.7, timeouts reached 30 (vs 21 all-strong).
+
+  5. Recommended next steps:
+     - Run full 89-task suite at t=0.6 to confirm 20% sample results
+     - Try t=0.65 to find the exact cliff between 0.6 and 0.7
      - Try reasoning_effort=high to improve strong model accuracy
-     - Investigate the 9 tasks lost to routing — these are candidates
-       for threshold tuning or router improvement
      - Consider per-task timeout increases for complex tasks
 
 
-8. RUN METADATA
+9. RUN METADATA
 ================================================================================
 
-  Run #8 (all strong):
+  Run #8 (all strong, threshold=0.0, full):
     Job ID:       1d4d258c-6202-4dd2-85f1-8cb421c94fbb
     Job dir:      jobs/2026-02-18__15-26-56/
     Started:      2026-02-18T15:26:57
     Finished:     2026-02-18T20:48:57
     Duration:     5h 22min
 
-  Run #10 (routed, threshold=0.7):
+  Run #10 (routed, threshold=0.7, full):
     Job ID:       6bee660f-182e-4956-b55f-bda65562d9ca
     Job dir:      jobs/2026-02-19__00-42-50/
     Started:      2026-02-19T00:42:51
     Finished:     2026-02-19T06:06:54
     Duration:     5h 24min
+
+  Run #11 (routed, threshold=0.5, 20% sample):
+    Job dir:      jobs/2026-02-19__09-42-20/
+    Started:      2026-02-19T09:42:20
+    Duration:     ~1h 12min
+
+  Run #12 (routed, threshold=0.6, 20% sample):
+    Job dir:      jobs/2026-02-19__10-55-25/
+    Duration:     ~1h 12min
 
 ================================================================================
   End of Report
