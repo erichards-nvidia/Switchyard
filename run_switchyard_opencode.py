@@ -207,8 +207,8 @@ Examples:
         "--port",
         "-p",
         type=int,
-        default=4000,
-        help="Port to bind to (default: 4000)",
+        default=None,
+        help="Port to bind to (default: 4000, or server.port from secrets.json)",
     )
     parser.add_argument(
         "--api-key",
@@ -253,9 +253,12 @@ Examples:
 
     args = parser.parse_args()
 
+    from nemo_switchyard.server.nemo_switchyard_server_config import resolve_port
+    port = args.port or resolve_port()
+
     run(
         host=args.host,
-        port=args.port,
+        port=port,
         api_key=args.api_key,
         base_url=args.base_url,
         model=args.model,

@@ -26,7 +26,10 @@ def main() -> None:
         description="NemoSwitchyard Server (OpenCode) - /v1/chat/completions endpoint with RL logging"
     )
     parser.add_argument("--host", type=str, default="0.0.0.0", help="Host to bind to")
-    parser.add_argument("--port", "-p", type=int, default=4000, help="Port to bind to")
+    parser.add_argument(
+        "--port", "-p", type=int, default=None,
+        help="Port to bind to (default: 4000, or server.port from secrets.json)",
+    )
     parser.add_argument("--reload", action="store_true", help="Enable auto-reload")
     parser.add_argument("--debug", action="store_true", help="Enable debug printing of request/response")
     parser.add_argument(
@@ -86,6 +89,10 @@ def main() -> None:
 
     endpoints = [HealthEndpoint(), ModelsEndpoint(), OpenAIChatEndpoint()]
 
+    # Resolve port: CLI > secrets.json > default
+    from nemo_switchyard.server.nemo_switchyard_server_config import resolve_port
+    port = args.port or resolve_port()
+
     # Resolve API key and base URL: CLI args take precedence, then env vars
     api_key = args.api_key or os.environ.get("OPENAI_API_KEY")
     base_url = args.base_url or os.environ.get("OPENAI_BASE_URL") or os.environ.get("OPENAI_API_BASE")
@@ -134,7 +141,7 @@ def main() -> None:
     server = NemoSwitchyardServer(
         switchyard=switchyard,
         endpoints=endpoints,
-        config=NemoSwitchyardServerConfig(host=args.host, port=args.port),
+        config=NemoSwitchyardServerConfig(host=args.host, port=port),
     )
 
     logging.getLogger(__name__).info(f"OpenCode proxy starting with session-based logging to: {args.rl_log_dir}")

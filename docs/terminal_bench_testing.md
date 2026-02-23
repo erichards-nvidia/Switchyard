@@ -308,10 +308,10 @@ If Docker restarts mid-run, `harbor` will fail on the current task. Stop `harbor
 
 ### Server log
 
-The server writes its log to `/tmp/routellm_server_<port>.log`. Check it for errors:
+The server writes its log to `tmp/logs/routellm_server_<port>_<username>.log` inside the repo. Check it for errors:
 
 ```bash
-tail -f /tmp/routellm_server_4000.log
+tail -f tmp/logs/routellm_server_4000_$(whoami).log
 ```
 
 ## See Also

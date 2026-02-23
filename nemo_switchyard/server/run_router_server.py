@@ -53,7 +53,10 @@ def main() -> None:
         ),
     )
     parser.add_argument("--host", type=str, default="0.0.0.0", help="Host to bind to")
-    parser.add_argument("--port", "-p", type=int, default=4000, help="Port to bind to")
+    parser.add_argument(
+        "--port", "-p", type=int, default=None,
+        help="Port to bind to (default: 4000, or server.port from secrets.json)",
+    )
     parser.add_argument(
         "--strong-model",
         type=str,
@@ -171,12 +174,13 @@ def main() -> None:
     )
     logger = logging.getLogger(__name__)
 
-    # Resolve API key and base URL with priority:
-    #   1. CLI args (--api-key, --api-base)
+    # Resolve API key, base URL, and port with priority:
+    #   1. CLI args (--api-key, --api-base, --port)
     #   2. Environment variables (OPENAI_API_KEY)
-    #   3. secrets/secrets.json (first provider found)
+    #   3. secrets/secrets.json (first provider found, server.port)
     secrets_api_key = None
     secrets_base_url = None
+    secrets_port = None
     secrets = _load_secrets()
     if secrets:
         # Use the first provider in the secrets file
@@ -185,9 +189,13 @@ def main() -> None:
             secrets_api_key = first_provider.get("api_key")
             secrets_base_url = first_provider.get("base_url")
             logger.info(f"Loaded secrets from {_DEFAULT_SECRETS_FILE}")
+        server_section = secrets.get("server", {})
+        if isinstance(server_section, dict) and "port" in server_section:
+            secrets_port = int(server_section["port"])
 
     api_key = args.api_key or os.environ.get("OPENAI_API_KEY") or secrets_api_key
     api_base = args.api_base or secrets_base_url
+    port = args.port or secrets_port or 4000
 
     if not api_key:
         logger.warning(
@@ -268,10 +276,10 @@ def main() -> None:
     server = NemoSwitchyardServer(
         switchyard=switchyard,
         endpoints=[HealthEndpoint(), OpenAIChatEndpoint(), OpenAIResponsesEndpoint()],
-        config=NemoSwitchyardServerConfig(host=args.host, port=args.port),
+        config=NemoSwitchyardServerConfig(host=args.host, port=port),
     )
 
-    logger.info(f"Starting router server on {args.host}:{args.port}")
+    logger.info(f"Starting router server on {args.host}:{port}")
     logger.info(
         f"Router config: type={args.router_type}, threshold={args.threshold}, "
         f"strong={args.strong_model}, weak={args.weak_model}"
