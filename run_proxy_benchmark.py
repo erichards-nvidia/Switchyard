@@ -33,14 +33,26 @@ Usage:
 
 import argparse
 import atexit
+import getpass
 import os
 import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 from typing import Optional
 
 import requests
+
+REPO_ROOT = Path(__file__).parent
+LOG_DIR = REPO_ROOT / "tmp" / "logs"
+
+
+def _log_path(prefix: str, port: int) -> Path:
+    """Build a user-scoped log path inside the repo-local tmp/logs/ directory."""
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    username = getpass.getuser()
+    return LOG_DIR / f"{prefix}_{port}_{username}.log"
 
 # ANSI color codes for terminal output
 class Colors:
@@ -140,7 +152,8 @@ class ProxyManager:
                 self.process = subprocess.Popen(cmd)
             else:
                 # Redirect to log file so we can show errors if health check fails
-                self._log_file = open(f"/tmp/proxy_{self.port}.log", "w")
+                self._log_path = _log_path("proxy", self.port)
+                self._log_file = open(self._log_path, "w")
                 self.process = subprocess.Popen(
                     cmd,
                     stdout=self._log_file,
@@ -173,7 +186,9 @@ class ProxyManager:
 
     def _show_proxy_log(self, lines: int = 50) -> None:
         """Show recent proxy log output for debugging."""
-        log_path = f"/tmp/proxy_{self.port}.log"
+        log_path = getattr(self, "_log_path", None)
+        if not log_path:
+            return
         try:
             with open(log_path, "r") as f:
                 content = f.read()

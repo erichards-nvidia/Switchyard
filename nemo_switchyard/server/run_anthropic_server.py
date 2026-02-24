@@ -32,7 +32,10 @@ def main() -> None:
         description="NemoSwitchyard Server (Anthropic format) - /v1/messages endpoint"
     )
     parser.add_argument("--host", type=str, default="0.0.0.0", help="Host to bind to")
-    parser.add_argument("--port", "-p", type=int, default=4000, help="Port to bind to")
+    parser.add_argument(
+        "--port", "-p", type=int, default=None,
+        help="Port to bind to (default: 4000, or server.port from secrets.json)",
+    )
     parser.add_argument(
         "--api-key",
         type=str,
@@ -90,6 +93,10 @@ def main() -> None:
     )
     logger = logging.getLogger(__name__)
 
+    # Resolve port: CLI > secrets.json > default
+    from nemo_switchyard.server.nemo_switchyard_server_config import resolve_port
+    port = args.port or resolve_port()
+
     # Resolve API key and base URL from args or environment
     # For Anthropic server, check ANTHROPIC_API_KEY first, then fall back to OPENAI_API_KEY
     api_key = (
@@ -136,10 +143,10 @@ def main() -> None:
     server = NemoSwitchyardServer(
         switchyard=switchyard,
         endpoints=[HealthEndpoint(), ModelsEndpoint(), AnthropicMessagesEndpoint()],
-        config=NemoSwitchyardServerConfig(host=args.host, port=args.port),
+        config=NemoSwitchyardServerConfig(host=args.host, port=port),
     )
 
-    logger.info(f"Starting Anthropic-format server on {args.host}:{args.port}")
+    logger.info(f"Starting Anthropic-format server on {args.host}:{port}")
     if base_url:
         logger.info(f"Backend URL: {base_url}")
     if args.model:

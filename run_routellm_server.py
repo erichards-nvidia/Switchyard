@@ -24,6 +24,7 @@ See docs/terminal_bench_testing.md for the full testing workflow.
 
 import argparse
 import atexit
+import getpass
 import json
 import os
 import shutil
@@ -49,7 +50,9 @@ except (AttributeError, TypeError):
 # ---------------------------------------------------------------------------
 
 REPO_ROOT = Path(__file__).parent
+LOG_DIR = REPO_ROOT / "tmp" / "logs"
 
+DEFAULT_PORT = 4000
 DEFAULT_STRONG_MODEL = "openai/openai/openai/gpt-5.2"
 DEFAULT_WEAK_MODEL = "openai/nvidia/nvidia/nemotron-3-super-preview"
 DEFAULT_ROUTER_TYPE = "bert"
@@ -117,6 +120,12 @@ def banner(title: str, items: list[tuple[str, str]]) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _log_path(prefix: str, port: int) -> Path:
+    """Build a user-scoped log path inside the repo-local tmp/logs/ directory."""
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    return LOG_DIR / f"{prefix}_{port}_{getpass.getuser()}.log"
+
+
 def find_free_port() -> int:
     """Find a free port on localhost."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -154,7 +163,7 @@ def load_secrets() -> dict:
     return {}
 
 
-def get_api_config() -> dict[str, Optional[str]]:
+def get_api_config() -> dict[str, Optional[str | int]]:
     """Get API configuration from env vars or secrets file.
 
     Priority:
@@ -162,6 +171,8 @@ def get_api_config() -> dict[str, Optional[str]]:
     2. secrets/secrets.json nvidia section
     3. OPENAI_API_KEY env var
     4. secrets/secrets.json first provider
+
+    Also reads ``server.port`` from secrets.json when present.
     """
     secrets = load_secrets()
 
@@ -182,7 +193,12 @@ def get_api_config() -> dict[str, Optional[str]]:
             api_key = api_key or first_provider.get("api_key")
             api_base = api_base or first_provider.get("base_url")
 
-    return {"api_key": api_key, "api_base": api_base}
+    port: Optional[int] = None
+    server_section = secrets.get("server", {})
+    if isinstance(server_section, dict) and "port" in server_section:
+        port = int(server_section["port"])
+
+    return {"api_key": api_key, "api_base": api_base, "port": port}
 
 
 def check_dependencies() -> list[str]:
@@ -259,6 +275,7 @@ class RouterServer:
         self.weak_max_output_tokens = weak_max_output_tokens
         self.process: Optional[subprocess.Popen] = None
         self._log_file = None
+        self._log_path: Optional[Path] = None
         self._registered_cleanup = False
 
     @property
@@ -330,8 +347,9 @@ class RouterServer:
             cmd.extend(["--embeddings-model", self.embeddings_model])
 
         try:
-            log_path = f"/tmp/routellm_server_{self.port}.log"
-            self._log_file = open(log_path, "w")
+            self._log_path = _log_path("routellm_server", self.port)
+            self._log_file = open(self._log_path, "w")
+            info(f"Log file:     {self._log_path}")
             self.process = subprocess.Popen(
                 cmd,
                 stdout=self._log_file,
@@ -405,7 +423,9 @@ class RouterServer:
         return False
 
     def _show_log(self, tail_lines: int = 30) -> None:
-        log_path = f"/tmp/routellm_server_{self.port}.log"
+        log_path = getattr(self, "_log_path", None)
+        if not log_path:
+            return
         try:
             with open(log_path) as f:
                 content = f.read()
@@ -477,8 +497,8 @@ def main() -> int:
         help="Max tokens from tail of user prompt for routing classifier (default: 96, 0=off)",
     )
     parser.add_argument(
-        "--port", type=int, default=4000,
-        help="Server port (default: 4000)",
+        "--port", type=int, default=None,
+        help=f"Server port (default: {DEFAULT_PORT}, or server.port from secrets.json)",
     )
     parser.add_argument(
         "--host", type=str, default="127.0.0.1",
@@ -577,10 +597,11 @@ def main() -> int:
         return 1
     success("All dependencies available (Docker, routellm)")
 
-    # --- Resolve API credentials ---
+    # --- Resolve API credentials and port ---
     api_config = get_api_config()
     api_key = args.api_key or api_config["api_key"]
     api_base = args.api_base or api_config["api_base"]
+    port = args.port or api_config.get("port") or DEFAULT_PORT
 
     if not api_key:
         warn(
@@ -603,7 +624,7 @@ def main() -> int:
 
     server = RouterServer(
         host=args.host,
-        port=args.port,
+        port=port,
         strong_model=args.strong_model,
         weak_model=args.weak_model,
         router_type=args.router_type,
