@@ -11,6 +11,7 @@ from nemo_switchyard.strategy.nemo_switchyard_noop_strategy import NemoSwitchyar
 from nemo_switchyard.strategy.nemo_switchyard_debug_strategy import NemoSwitchyardDebugStrategy
 from nemo_switchyard.strategy.nemo_switchyard_request_buffer_strategy import NemoSwitchyardRequestBufferStrategy
 from nemo_switchyard.strategy.nemo_switchyard_model_comparison_strategy import NemoSwitchyardModelComparisonStrategy
+from nemo_switchyard.strategy.nemo_switchyard_plugin_router_strategy import NemoSwitchyardPluginRouterStrategy
 
 
 __all__ = [
@@ -25,4 +26,5 @@ __all__ = [
     "NemoSwitchyardDebugStrategy",
     "NemoSwitchyardRequestBufferStrategy",
     "NemoSwitchyardModelComparisonStrategy",
+    "NemoSwitchyardPluginRouterStrategy",
 ]
