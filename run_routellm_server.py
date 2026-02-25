@@ -37,6 +37,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
+from nemo_switchyard.nemo_switchyard_routellm_strategy_config import RouteLLMConfigPreset
+
 # Force unbuffered output so progress appears immediately.
 os.environ["PYTHONUNBUFFERED"] = "1"
 try:
@@ -56,7 +58,7 @@ DEFAULT_PORT = 4000
 DEFAULT_STRONG_MODEL = "openai/openai/openai/gpt-5.2"
 DEFAULT_WEAK_MODEL = "openai/nvidia/nvidia/nemotron-3-super-preview"
 DEFAULT_ROUTER_TYPE = "bert"
-DEFAULT_THRESHOLD = 0.5
+DEFAULT_THRESHOLD = 0.6
 DEFAULT_DATASET = "terminal-bench-core==0.1.1"
 
 ROUTER_SERVER_STARTUP_TIMEOUT = 120
@@ -254,7 +256,9 @@ class RouterServer:
         weak_supports_reasoning: bool = False,
         strong_max_output_tokens: Optional[int] = None,
         weak_max_output_tokens: Optional[int] = None,
+        router_config: Optional[str] = None,
     ):
+        self.router_config = router_config
         self.host = host
         self.port = port or find_free_port()
         self.strong_model = strong_model
@@ -321,6 +325,9 @@ class RouterServer:
             "--threshold", str(self.threshold),
             "--max-routing-tokens", str(self.max_routing_tokens),
         ]
+
+        if self.router_config:
+            cmd.extend(["--router-config", self.router_config])
 
         if self.no_cache_for_benchmark:
             cmd.append("--no-cache-for-benchmark")
@@ -475,6 +482,11 @@ def main() -> int:
         epilog=__doc__,
     )
 
+    parser.add_argument(
+        "--router-config", type=str, default=None,
+        choices=[p.value for p in RouteLLMConfigPreset],
+        help="Named configuration preset. Individual flags override preset values.",
+    )
     parser.add_argument(
         "--strong-model", type=str, default=DEFAULT_STRONG_MODEL,
         help=f"Strong model for complex queries (default: {DEFAULT_STRONG_MODEL})",
@@ -641,6 +653,7 @@ def main() -> int:
         weak_supports_reasoning=args.weak_supports_reasoning,
         strong_max_output_tokens=args.strong_max_output_tokens,
         weak_max_output_tokens=args.weak_max_output_tokens,
+        router_config=args.router_config,
     )
 
     def signal_handler(signum, frame):

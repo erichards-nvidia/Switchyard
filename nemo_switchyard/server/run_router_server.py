@@ -26,9 +26,17 @@ import os
 from pathlib import Path
 
 from nemo_switchyard.nemo_switchyard_recipes import NemoSwitchyardRecipes
+from nemo_switchyard.nemo_switchyard_routellm_strategy_config import (
+    ModelConfig,
+    NemoSwitchyardRouteLLMStrategyConfig,
+    RouteLLMConfigPreset,
+)
 from nemo_switchyard.server.nemo_switchyard_server import NemoSwitchyardServer
 from nemo_switchyard.server.nemo_switchyard_server_config import NemoSwitchyardServerConfig
 from nemo_switchyard.server.endpoints import HealthEndpoint, OpenAIChatEndpoint, OpenAIResponsesEndpoint
+
+# Sentinel object to distinguish "user did not pass this flag" from an explicit default.
+_UNSET = object()
 
 # Default secrets file location (relative to repo root)
 _REPO_ROOT = Path(__file__).parent.parent.parent
@@ -52,6 +60,13 @@ def main() -> None:
             "model based on query complexity. Serves /v1/chat/completions and /v1/responses."
         ),
     )
+    parser.add_argument(
+        "--router-config",
+        type=str,
+        default=None,
+        choices=[p.value for p in RouteLLMConfigPreset],
+        help="Named configuration preset. Individual flags override preset values.",
+    )
     parser.add_argument("--host", type=str, default="0.0.0.0", help="Host to bind to")
     parser.add_argument(
         "--port", "-p", type=int, default=None,
@@ -60,19 +75,21 @@ def main() -> None:
     parser.add_argument(
         "--strong-model",
         type=str,
-        default="openai/openai/openai/gpt-5.2",
-        help="Strong (expensive) model for complex queries (default: openai/openai/openai/gpt-5.2)",
+        default=_UNSET,
+        help="Strong (expensive) model for complex queries "
+        "(default: openai/openai/openai/gpt-5.2)",
     )
     parser.add_argument(
         "--weak-model",
         type=str,
-        default="gpt-4o-mini",
-        help="Weak (cheap) model for simple queries (default: gpt-4o-mini)",
+        default=_UNSET,
+        help="Weak (cheap) model for simple queries "
+        "(default: openai/nvidia/nvidia/nemotron-3-super-preview)",
     )
     parser.add_argument(
         "--router-type",
         type=str,
-        default="bert",
+        default=_UNSET,
         choices=["bert", "causal_llm", "mf", "sw_ranking"],
         help="Router algorithm (default: bert). bert and causal_llm are local; "
         "mf and sw_ranking require OPENAI_API_KEY for embeddings.",
@@ -80,16 +97,16 @@ def main() -> None:
     parser.add_argument(
         "--threshold",
         type=float,
-        default=0.7,
-        help="Routing threshold 0.0-1.0 (default: 0.7). "
+        default=_UNSET,
+        help="Routing threshold 0.0-1.0 (default: 0.6). "
         "Lower = more traffic to strong model, higher = more to weak model.",
     )
     parser.add_argument(
         "--max-routing-tokens",
         type=int,
-        default=96,
+        default=_UNSET,
         help="Max tokens from the tail of the user prompt sent to the "
-        "routing classifier (default: 128, 0=disable truncation).",
+        "routing classifier (default: 96, 0=disable truncation).",
     )
     parser.add_argument(
         "--api-key",
@@ -134,7 +151,7 @@ def main() -> None:
     parser.add_argument(
         "--max-context-tokens",
         type=int,
-        default=0,
+        default=_UNSET,
         help="Maximum input token budget for context-window trimming. "
         "Messages are trimmed to fit within this limit. "
         "Falls back to MAX_CONTEXT_TOKENS env var. 0 = disabled (default).",
@@ -142,26 +159,26 @@ def main() -> None:
     parser.add_argument(
         "--strong-supports-reasoning",
         action="store_true",
-        default=False,
+        default=_UNSET,
         help="Strong model supports reasoning_effort parameter.",
     )
     parser.add_argument(
         "--weak-supports-reasoning",
         action="store_true",
-        default=False,
+        default=_UNSET,
         help="Weak model supports reasoning_effort parameter.",
     )
     parser.add_argument(
         "--strong-max-output-tokens",
         type=int,
-        default=None,
+        default=_UNSET,
         help="Explicit max output tokens for the strong model. "
         "Overrides litellm registry and default_max_tokens fallback.",
     )
     parser.add_argument(
         "--weak-max-output-tokens",
         type=int,
-        default=None,
+        default=_UNSET,
         help="Explicit max output tokens for the weak model. "
         "Overrides litellm registry and default_max_tokens fallback.",
     )
@@ -174,16 +191,56 @@ def main() -> None:
     )
     logger = logging.getLogger(__name__)
 
-    # Resolve API key, base URL, and port with priority:
-    #   1. CLI args (--api-key, --api-base, --port)
-    #   2. Environment variables (OPENAI_API_KEY)
-    #   3. secrets/secrets.json (first provider found, server.port)
+    # -----------------------------------------------------------------
+    # Build strategy config: preset (if any) + explicit CLI overrides
+    # -----------------------------------------------------------------
+    # Collect only CLI args the user actually provided (not _UNSET defaults).
+    cli_overrides: dict = {}
+    _CLI_TO_CONFIG = {
+        "strong_model": "strong_model",
+        "weak_model": "weak_model",
+        "router_type": "router_type",
+        "threshold": "threshold",
+        "max_routing_tokens": "max_routing_tokens",
+        "no_cache_for_benchmark": "no_cache_for_benchmark",
+        "max_context_tokens": "max_context_tokens",
+    }
+    for arg_name, config_name in _CLI_TO_CONFIG.items():
+        val = getattr(args, arg_name)
+        if val is not _UNSET:
+            cli_overrides[config_name] = val
+
+    # Build per-model capability configs only from explicitly-provided flags.
+    _strong_cfg_overrides: dict = {}
+    _weak_cfg_overrides: dict = {}
+    if getattr(args, "strong_supports_reasoning") is not _UNSET:
+        _strong_cfg_overrides["supports_reasoning_effort"] = args.strong_supports_reasoning
+    if getattr(args, "strong_max_output_tokens") is not _UNSET:
+        _strong_cfg_overrides["max_output_tokens"] = args.strong_max_output_tokens
+    if getattr(args, "weak_supports_reasoning") is not _UNSET:
+        _weak_cfg_overrides["supports_reasoning_effort"] = args.weak_supports_reasoning
+    if getattr(args, "weak_max_output_tokens") is not _UNSET:
+        _weak_cfg_overrides["max_output_tokens"] = args.weak_max_output_tokens
+    if _strong_cfg_overrides:
+        cli_overrides["strong_model_config"] = ModelConfig(**_strong_cfg_overrides)
+    if _weak_cfg_overrides:
+        cli_overrides["weak_model_config"] = ModelConfig(**_weak_cfg_overrides)
+
+    if args.router_config:
+        preset = RouteLLMConfigPreset(args.router_config)
+        strategy_cfg = NemoSwitchyardRouteLLMStrategyConfig.from_preset(preset, **cli_overrides)
+        logger.info("Using preset '%s' with %d CLI override(s)", args.router_config, len(cli_overrides))
+    else:
+        strategy_cfg = NemoSwitchyardRouteLLMStrategyConfig(**cli_overrides)
+
+    # -----------------------------------------------------------------
+    # Resolve API key, base URL, and port
+    # -----------------------------------------------------------------
     secrets_api_key = None
     secrets_base_url = None
     secrets_port = None
     secrets = _load_secrets()
     if secrets:
-        # Use the first provider in the secrets file
         first_provider = next(iter(secrets.values()), {})
         if isinstance(first_provider, dict):
             secrets_api_key = first_provider.get("api_key")
@@ -203,13 +260,21 @@ def main() -> None:
             "or set OPENAI_API_KEY environment variable."
         )
 
+    # Apply resolved credentials to the strategy config.
+    strategy_cfg.api_key = api_key
+    strategy_cfg.api_base = api_base
+
+    # Resolve max_context_tokens from env var if not already set via CLI/preset.
+    if strategy_cfg.max_context_tokens == 0:
+        env_mct = int(os.environ.get("MAX_CONTEXT_TOKENS", "0"))
+        if env_mct:
+            strategy_cfg.max_context_tokens = env_mct
+
+    # -----------------------------------------------------------------
     # Monkey-patch the RouteLLM embedding client for mf/sw_ranking routers.
-    # These routers use a module-level OpenAI client that must point at the
-    # correct embeddings endpoint.  We patch BOTH the utils module AND the
-    # model module because model.py does `from ...utils import OPENAI_CLIENT`
-    # which creates a local binding not updated by rebinding sw_utils.OPENAI_CLIENT.
+    # -----------------------------------------------------------------
     embedding_routers = {"mf", "sw_ranking"}
-    if args.router_type in embedding_routers:
+    if strategy_cfg.router_type in embedding_routers:
         from openai import OpenAI
         import routellm.routers.similarity_weighted.utils as sw_utils
         import routellm.routers.matrix_factorization.model as mf_model
@@ -232,43 +297,28 @@ def main() -> None:
             embeddings_api_base or "api.openai.com",
         )
 
-    # Resolve max_context_tokens with env var fallback
-    max_context_tokens = args.max_context_tokens or int(
-        os.environ.get("MAX_CONTEXT_TOKENS", "0")
-    )
-
-    # Build per-model capability configs
-    from nemo_switchyard.nemo_switchyard_routellm_strategy_config import ModelConfig
-
-    strong_model_config = ModelConfig(
-        supports_reasoning_effort=args.strong_supports_reasoning,
-        max_output_tokens=args.strong_max_output_tokens,
-    )
-    weak_model_config = ModelConfig(
-        supports_reasoning_effort=args.weak_supports_reasoning,
-        max_output_tokens=args.weak_max_output_tokens,
-    )
-
+    # -----------------------------------------------------------------
     # Create switchyard with RouteLLM recipe
+    # -----------------------------------------------------------------
     switchyard = NemoSwitchyardRecipes.default_routellm_recipe(
-        strong_model=args.strong_model,
-        weak_model=args.weak_model,
-        router_type=args.router_type,
-        threshold=args.threshold,
-        api_base=api_base,
-        api_key=api_key,
-        max_routing_tokens=args.max_routing_tokens,
-        no_cache_for_benchmark=args.no_cache_for_benchmark,
-        max_context_tokens=max_context_tokens,
-        strong_model_config=strong_model_config,
-        weak_model_config=weak_model_config,
+        strong_model=strategy_cfg.strong_model,
+        weak_model=strategy_cfg.weak_model,
+        router_type=strategy_cfg.router_type,
+        threshold=strategy_cfg.threshold,
+        api_base=strategy_cfg.api_base,
+        api_key=strategy_cfg.api_key,
+        max_routing_tokens=strategy_cfg.max_routing_tokens,
+        no_cache_for_benchmark=strategy_cfg.no_cache_for_benchmark,
+        max_context_tokens=strategy_cfg.max_context_tokens,
+        strong_model_config=strategy_cfg.strong_model_config,
+        weak_model_config=strategy_cfg.weak_model_config,
     )
 
     # Patch embedding model name on the router after construction if specified.
     embeddings_model = args.embeddings_model or os.environ.get("EMBEDDINGS_MODEL")
-    if embeddings_model and args.router_type in embedding_routers:
+    if embeddings_model and strategy_cfg.router_type in embedding_routers:
         strategy = switchyard.strategies[0]  # RouteLLM strategy is the only one
-        router_obj = strategy.controller.routers[args.router_type]
+        router_obj = strategy.controller.routers[strategy_cfg.router_type]
         if hasattr(router_obj, "model") and hasattr(router_obj.model, "embedding_model"):
             router_obj.model.embedding_model = embeddings_model
             logger.info("Patched embedding model -> %s", embeddings_model)
@@ -281,8 +331,8 @@ def main() -> None:
 
     logger.info(f"Starting router server on {args.host}:{port}")
     logger.info(
-        f"Router config: type={args.router_type}, threshold={args.threshold}, "
-        f"strong={args.strong_model}, weak={args.weak_model}"
+        f"Router config: type={strategy_cfg.router_type}, threshold={strategy_cfg.threshold}, "
+        f"strong={strategy_cfg.strong_model}, weak={strategy_cfg.weak_model}"
     )
     if api_base:
         logger.info(f"API base: {api_base}")

@@ -1,7 +1,22 @@
 """Configuration for the RouteLLM strategy."""
 
 from dataclasses import dataclass, field
-from typing import Optional
+from enum import Enum
+from typing import Any, Optional
+
+
+class RouteLLMConfigPreset(str, Enum):
+    """Named configuration presets for RouteLLM routing strategies.
+
+    Each preset captures a well-tested combination of models, thresholds,
+    and capability flags.  Users can select a preset by name via the
+    ``--router-config`` CLI flag and optionally override individual fields.
+    """
+
+    TERMINAL_BENCH_OPTIMUM = "terminal_bench_optimum"
+    TERMINAL_BENCH_ALL_STRONG = "terminal_bench_all_strong"
+    TERMINAL_BENCH_ALL_WEAK = "terminal_bench_all_weak"
+    TERMINAL_BENCH_EXPERIMENT = "terminal_bench_experiment"
 
 
 @dataclass
@@ -49,8 +64,8 @@ class NemoSwitchyardRouteLLMStrategyConfig:
             to the weak model.  Recommended starting points:
             * 0.3 – conservative, routes most traffic to strong.
             * 0.5 – balanced, good for general workloads.
-            * 0.7 – aggressive (default), routes simple tasks to weak.
-              Good for agentic/coding workloads with BERT router.
+            * 0.6 – optimum (default), best operating point from benchmark sweep.
+            * 0.7 – aggressive, routes simple tasks to weak.
         api_base: Custom API base URL for the LLM backend.
         api_key: API key for the backend.
             If None, the key is resolved from environment variables.
@@ -104,8 +119,8 @@ class NemoSwitchyardRouteLLMStrategyConfig:
 
     router_type: str = "bert"
     strong_model: str = "openai/openai/openai/gpt-5.2"
-    weak_model: str = "gpt-3.5-turbo"
-    threshold: float = 0.7
+    weak_model: str = "openai/nvidia/nvidia/nemotron-3-super-preview"
+    threshold: float = 0.6
     api_base: Optional[str] = None
     api_key: Optional[str] = None
     progress_bar: bool = False
@@ -114,5 +129,69 @@ class NemoSwitchyardRouteLLMStrategyConfig:
     no_cache_for_benchmark: bool = False
     default_max_tokens: int = 128_000
     max_context_tokens: int = 0
-    strong_model_config: ModelConfig = field(default_factory=ModelConfig)
-    weak_model_config: ModelConfig = field(default_factory=ModelConfig)
+    strong_model_config: ModelConfig = field(
+        default_factory=lambda: ModelConfig(supports_reasoning_effort=True, max_output_tokens=128_000)
+    )
+    weak_model_config: ModelConfig = field(
+        default_factory=lambda: ModelConfig(max_output_tokens=128_000)
+    )
+
+    @classmethod
+    def from_preset(
+        cls, preset: RouteLLMConfigPreset, **overrides: Any
+    ) -> "NemoSwitchyardRouteLLMStrategyConfig":
+        """Create a config from a named preset, with optional field overrides.
+
+        Args:
+            preset: The preset to start from.
+            **overrides: Field values that override the preset defaults.
+
+        Returns:
+            A fully-constructed config instance.
+
+        Raises:
+            ValueError: If *preset* is not a recognised ``RouteLLMConfigPreset``.
+        """
+        preset = RouteLLMConfigPreset(preset)  # validate / coerce strings
+
+        _PRESET_KWARGS: dict[RouteLLMConfigPreset, dict[str, Any]] = {
+            RouteLLMConfigPreset.TERMINAL_BENCH_OPTIMUM: {
+                "threshold": 0.6,
+                "strong_model": "openai/openai/openai/gpt-5.2",
+                "weak_model": "openai/nvidia/nvidia/nemotron-3-super-preview",
+                "strong_model_config": ModelConfig(
+                    supports_reasoning_effort=True, max_output_tokens=128_000
+                ),
+                "weak_model_config": ModelConfig(max_output_tokens=128_000),
+            },
+            RouteLLMConfigPreset.TERMINAL_BENCH_ALL_STRONG: {
+                "threshold": 0.0,
+                "strong_model": "openai/openai/openai/gpt-5.2",
+                "weak_model": "openai/nvidia/nvidia/nemotron-3-super-preview",
+                "strong_model_config": ModelConfig(
+                    supports_reasoning_effort=True, max_output_tokens=128_000
+                ),
+                "weak_model_config": ModelConfig(max_output_tokens=128_000),
+            },
+            RouteLLMConfigPreset.TERMINAL_BENCH_ALL_WEAK: {
+                "threshold": 1.0,
+                "strong_model": "openai/openai/openai/gpt-5.2",
+                "weak_model": "openai/nvidia/nvidia/nemotron-3-super-preview",
+                "strong_model_config": ModelConfig(
+                    supports_reasoning_effort=True, max_output_tokens=128_000
+                ),
+                "weak_model_config": ModelConfig(max_output_tokens=128_000),
+            },
+            RouteLLMConfigPreset.TERMINAL_BENCH_EXPERIMENT: {
+                "threshold": 0.6,
+                "strong_model": "openai/openai/openai/gpt-5.2",
+                "weak_model": "openai/nvidia/nvidia/nemotron-3-super-preview",
+                "strong_model_config": ModelConfig(
+                    supports_reasoning_effort=True, max_output_tokens=128_000
+                ),
+                "weak_model_config": ModelConfig(max_output_tokens=128_000),
+            },
+        }
+
+        kwargs = {**_PRESET_KWARGS[preset], **overrides}
+        return cls(**kwargs)
