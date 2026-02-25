@@ -224,6 +224,10 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
             controller_kwargs["api_key"] = config.api_key
         if config.progress_bar:
             controller_kwargs["progress_bar"] = config.progress_bar
+        if config.router_checkpoint:
+            controller_kwargs["config"] = {
+                config.router_type: {"checkpoint_path": config.router_checkpoint}
+            }
 
         self.controller = Controller(**controller_kwargs)
 
@@ -234,13 +238,9 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         self._tokenizer = None
         if config.max_routing_tokens:
             try:
-                from routellm.controller import GPT_4_AUGMENTED_CONFIG
                 from transformers import AutoTokenizer
 
-                router_cfg = GPT_4_AUGMENTED_CONFIG.get(
-                    config.router_type, {}
-                )
-                checkpoint = router_cfg.get("checkpoint_path")
+                checkpoint = config.router_checkpoint
                 if checkpoint:
                     self._tokenizer = AutoTokenizer.from_pretrained(
                         checkpoint

@@ -63,6 +63,7 @@ class NemoSwitchyardRecipes:
         api_base: Optional[str] = None,
         api_key: Optional[str] = None,
         max_routing_tokens: int = 96,
+        router_checkpoint: Optional[str] = None,
         no_cache_for_benchmark: bool = False,
         max_context_tokens: int = 0,
         strong_model_config: Optional["ModelConfig"] = None,
@@ -81,19 +82,22 @@ class NemoSwitchyardRecipes:
             NemoSwitchyardRouteLLMStrategy,
         )
 
-        config = NemoSwitchyardRouteLLMStrategyConfig(
-            router_type=router_type,
-            strong_model=strong_model,
-            weak_model=weak_model,
-            threshold=threshold,
-            api_base=api_base,
-            api_key=api_key,
-            max_routing_tokens=max_routing_tokens,
-            no_cache_for_benchmark=no_cache_for_benchmark,
-            max_context_tokens=max_context_tokens,
-            strong_model_config=strong_model_config or ModelConfig(),
-            weak_model_config=weak_model_config or ModelConfig(),
-        )
+        config_kwargs = {
+            "router_type": router_type,
+            "strong_model": strong_model,
+            "weak_model": weak_model,
+            "threshold": threshold,
+            "api_base": api_base,
+            "api_key": api_key,
+            "max_routing_tokens": max_routing_tokens,
+            "no_cache_for_benchmark": no_cache_for_benchmark,
+            "max_context_tokens": max_context_tokens,
+            "strong_model_config": strong_model_config or ModelConfig(),
+            "weak_model_config": weak_model_config or ModelConfig(),
+        }
+        if router_checkpoint is not None:
+            config_kwargs["router_checkpoint"] = router_checkpoint
+        config = NemoSwitchyardRouteLLMStrategyConfig(**config_kwargs)
         return NemoSwitchyard([NemoSwitchyardRouteLLMStrategy(config)])
 
     # ------------------------------------------------------------------

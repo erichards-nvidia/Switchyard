@@ -37,6 +37,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
+from nemo_switchyard.nemo_switchyard_routellm_strategy_config import RouteLLMConfigPreset
+
 # Force unbuffered output so progress appears immediately.
 os.environ["PYTHONUNBUFFERED"] = "1"
 try:
@@ -56,7 +58,7 @@ DEFAULT_PORT = 4000
 DEFAULT_STRONG_MODEL = "openai/openai/openai/gpt-5.2"
 DEFAULT_WEAK_MODEL = "openai/nvidia/nvidia/nemotron-3-super-preview"
 DEFAULT_ROUTER_TYPE = "bert"
-DEFAULT_THRESHOLD = 0.5
+DEFAULT_THRESHOLD = 0.6
 DEFAULT_DATASET = "terminal-bench-core==0.1.1"
 
 ROUTER_SERVER_STARTUP_TIMEOUT = 120
@@ -250,11 +252,14 @@ class RouterServer:
         embeddings_api_key: Optional[str] = None,
         embeddings_model: Optional[str] = None,
         max_context_tokens: int = 0,
+        router_checkpoint: Optional[str] = None,
         strong_supports_reasoning: bool = False,
         weak_supports_reasoning: bool = False,
         strong_max_output_tokens: Optional[int] = None,
         weak_max_output_tokens: Optional[int] = None,
+        router_config: Optional[str] = None,
     ):
+        self.router_config = router_config
         self.host = host
         self.port = port or find_free_port()
         self.strong_model = strong_model
@@ -268,6 +273,7 @@ class RouterServer:
         self.embeddings_api_base = embeddings_api_base
         self.embeddings_api_key = embeddings_api_key
         self.embeddings_model = embeddings_model
+        self.router_checkpoint = router_checkpoint
         self.max_context_tokens = max_context_tokens
         self.strong_supports_reasoning = strong_supports_reasoning
         self.weak_supports_reasoning = weak_supports_reasoning
@@ -321,6 +327,12 @@ class RouterServer:
             "--threshold", str(self.threshold),
             "--max-routing-tokens", str(self.max_routing_tokens),
         ]
+
+        if self.router_checkpoint:
+            cmd.extend(["--router-checkpoint", self.router_checkpoint])
+
+        if self.router_config:
+            cmd.extend(["--router-config", self.router_config])
 
         if self.no_cache_for_benchmark:
             cmd.append("--no-cache-for-benchmark")
@@ -476,6 +488,11 @@ def main() -> int:
     )
 
     parser.add_argument(
+        "--router-config", type=str, default=None,
+        choices=[p.value for p in RouteLLMConfigPreset],
+        help="Named configuration preset. Individual flags override preset values.",
+    )
+    parser.add_argument(
         "--strong-model", type=str, default=DEFAULT_STRONG_MODEL,
         help=f"Strong model for complex queries (default: {DEFAULT_STRONG_MODEL})",
     )
@@ -536,6 +553,14 @@ def main() -> int:
         type=str,
         default=None,
         help="Embedding model name for mf/sw_ranking routers",
+    )
+    parser.add_argument(
+        "--router-checkpoint",
+        type=str,
+        default=None,
+        help="HuggingFace checkpoint for the router model "
+        "(default: routellm/bert_mmlu_augmented). "
+        "See https://huggingface.co/routellm for available checkpoints.",
     )
     parser.add_argument(
         "--max-context-tokens", type=int, default=0,
@@ -636,11 +661,13 @@ def main() -> int:
         embeddings_api_base=args.embeddings_api_base,
         embeddings_api_key=args.embeddings_api_key,
         embeddings_model=args.embeddings_model,
+        router_checkpoint=args.router_checkpoint,
         max_context_tokens=max_context_tokens,
         strong_supports_reasoning=args.strong_supports_reasoning,
         weak_supports_reasoning=args.weak_supports_reasoning,
         strong_max_output_tokens=args.strong_max_output_tokens,
         weak_max_output_tokens=args.weak_max_output_tokens,
+        router_config=args.router_config,
     )
 
     def signal_handler(signum, frame):
