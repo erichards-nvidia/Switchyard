@@ -252,6 +252,7 @@ class RouterServer:
         embeddings_api_key: Optional[str] = None,
         embeddings_model: Optional[str] = None,
         max_context_tokens: int = 0,
+        router_checkpoint: Optional[str] = None,
         strong_supports_reasoning: bool = False,
         weak_supports_reasoning: bool = False,
         strong_max_output_tokens: Optional[int] = None,
@@ -272,6 +273,7 @@ class RouterServer:
         self.embeddings_api_base = embeddings_api_base
         self.embeddings_api_key = embeddings_api_key
         self.embeddings_model = embeddings_model
+        self.router_checkpoint = router_checkpoint
         self.max_context_tokens = max_context_tokens
         self.strong_supports_reasoning = strong_supports_reasoning
         self.weak_supports_reasoning = weak_supports_reasoning
@@ -325,6 +327,9 @@ class RouterServer:
             "--threshold", str(self.threshold),
             "--max-routing-tokens", str(self.max_routing_tokens),
         ]
+
+        if self.router_checkpoint:
+            cmd.extend(["--router-checkpoint", self.router_checkpoint])
 
         if self.router_config:
             cmd.extend(["--router-config", self.router_config])
@@ -550,6 +555,14 @@ def main() -> int:
         help="Embedding model name for mf/sw_ranking routers",
     )
     parser.add_argument(
+        "--router-checkpoint",
+        type=str,
+        default=None,
+        help="HuggingFace checkpoint for the router model "
+        "(default: routellm/bert_mmlu_augmented). "
+        "See https://huggingface.co/routellm for available checkpoints.",
+    )
+    parser.add_argument(
         "--max-context-tokens", type=int, default=0,
         help="Maximum input token budget for context-window trimming. "
         "Falls back to MAX_CONTEXT_TOKENS env var. 0 = disabled (default).",
@@ -648,6 +661,7 @@ def main() -> int:
         embeddings_api_base=args.embeddings_api_base,
         embeddings_api_key=args.embeddings_api_key,
         embeddings_model=args.embeddings_model,
+        router_checkpoint=args.router_checkpoint,
         max_context_tokens=max_context_tokens,
         strong_supports_reasoning=args.strong_supports_reasoning,
         weak_supports_reasoning=args.weak_supports_reasoning,

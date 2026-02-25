@@ -109,6 +109,14 @@ def main() -> None:
         "routing classifier (default: 96, 0=disable truncation).",
     )
     parser.add_argument(
+        "--router-checkpoint",
+        type=str,
+        default=_UNSET,
+        help="HuggingFace checkpoint for the router model "
+        "(default: routellm/bert_mmlu_augmented). "
+        "See https://huggingface.co/routellm for available checkpoints.",
+    )
+    parser.add_argument(
         "--api-key",
         type=str,
         default=None,
@@ -202,6 +210,7 @@ def main() -> None:
         "router_type": "router_type",
         "threshold": "threshold",
         "max_routing_tokens": "max_routing_tokens",
+        "router_checkpoint": "router_checkpoint",
         "no_cache_for_benchmark": "no_cache_for_benchmark",
         "max_context_tokens": "max_context_tokens",
     }
@@ -308,6 +317,7 @@ def main() -> None:
         api_base=strategy_cfg.api_base,
         api_key=strategy_cfg.api_key,
         max_routing_tokens=strategy_cfg.max_routing_tokens,
+        router_checkpoint=strategy_cfg.router_checkpoint,
         no_cache_for_benchmark=strategy_cfg.no_cache_for_benchmark,
         max_context_tokens=strategy_cfg.max_context_tokens,
         strong_model_config=strategy_cfg.strong_model_config,

@@ -118,6 +118,7 @@ class NemoSwitchyardRouteLLMStrategyConfig:
     """
 
     router_type: str = "bert"
+    router_checkpoint: Optional[str] = "routellm/bert_mmlu_augmented"
     strong_model: str = "openai/openai/openai/gpt-5.2"
     weak_model: str = "openai/nvidia/nvidia/nemotron-3-super-preview"
     threshold: float = 0.6
@@ -159,6 +160,7 @@ class NemoSwitchyardRouteLLMStrategyConfig:
                 "threshold": 0.6,
                 "strong_model": "openai/openai/openai/gpt-5.2",
                 "weak_model": "openai/nvidia/nvidia/nemotron-3-super-preview",
+                "router_checkpoint": "routellm/bert_mmlu_augmented",
                 "strong_model_config": ModelConfig(
                     supports_reasoning_effort=True, max_output_tokens=128_000
                 ),
@@ -168,6 +170,7 @@ class NemoSwitchyardRouteLLMStrategyConfig:
                 "threshold": 0.0,
                 "strong_model": "openai/openai/openai/gpt-5.2",
                 "weak_model": "openai/nvidia/nvidia/nemotron-3-super-preview",
+                "router_checkpoint": "routellm/bert_mmlu_augmented",
                 "strong_model_config": ModelConfig(
                     supports_reasoning_effort=True, max_output_tokens=128_000
                 ),
@@ -177,6 +180,7 @@ class NemoSwitchyardRouteLLMStrategyConfig:
                 "threshold": 1.0,
                 "strong_model": "openai/openai/openai/gpt-5.2",
                 "weak_model": "openai/nvidia/nvidia/nemotron-3-super-preview",
+                "router_checkpoint": "routellm/bert_mmlu_augmented",
                 "strong_model_config": ModelConfig(
                     supports_reasoning_effort=True, max_output_tokens=128_000
                 ),
@@ -186,6 +190,7 @@ class NemoSwitchyardRouteLLMStrategyConfig:
                 "threshold": 0.6,
                 "strong_model": "openai/openai/openai/gpt-5.2",
                 "weak_model": "openai/nvidia/nvidia/nemotron-3-super-preview",
+                "router_checkpoint": "routellm/bert_mmlu_augmented",
                 "strong_model_config": ModelConfig(
                     supports_reasoning_effort=True, max_output_tokens=128_000
                 ),
