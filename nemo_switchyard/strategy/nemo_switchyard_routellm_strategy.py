@@ -2,6 +2,7 @@
 
 import logging
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -157,6 +158,37 @@ class RoutingStats:
         }
 
 
+@dataclass
+class RoutingOverheadStats:
+    """Aggregated routing overhead latency (ms)."""
+
+    count: int = 0
+    total_ms: float = 0.0
+    min_ms: float = float("inf")
+    max_ms: float = 0.0
+
+    @property
+    def avg_ms(self) -> float:
+        return (self.total_ms / self.count) if self.count else 0.0
+
+    def record(self, ms: float) -> None:
+        self.count += 1
+        self.total_ms += ms
+        if ms < self.min_ms:
+            self.min_ms = ms
+        if ms > self.max_ms:
+            self.max_ms = ms
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "count": self.count,
+            "total_ms": round(self.total_ms, 2),
+            "avg_ms": round(self.avg_ms, 2),
+            "min_ms": round(self.min_ms, 2) if self.count else 0.0,
+            "max_ms": round(self.max_ms, 2),
+        }
+
+
 # ---------------------------------------------------------------------------
 # Strategy
 # ---------------------------------------------------------------------------
@@ -309,6 +341,7 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         self._stats_enabled = config.enable_stats
         if self._stats_enabled:
             self._routing_stats = RoutingStats()
+            self._routing_overhead = RoutingOverheadStats()
             self._stats_lock = threading.Lock()
 
         logger.info(
@@ -627,6 +660,13 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
             weak_pct,
         )
 
+    def _record_overhead(self, overhead_ms: float) -> None:
+        """Record routing overhead latency under the stats lock."""
+        if not self._stats_enabled:
+            return
+        with self._stats_lock:
+            self._routing_overhead.record(overhead_ms)
+
     # ------------------------------------------------------------------
     # Strategy interface
     # ------------------------------------------------------------------
@@ -882,6 +922,7 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         """
         from litellm import completion
 
+        t0 = time.perf_counter()
         request_data = self._strip_proxy_keys(dict(data))
         threshold_override = self._pop_threshold_override(request_data)
         routed_model = self._route_model(
@@ -895,6 +936,8 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         if self.config.no_cache_for_benchmark:
             self._inject_no_cache(request_data)
 
+        routing_overhead_ms = (time.perf_counter() - t0) * 1000
+        self._record_overhead(routing_overhead_ms)
         response = completion(
             **self._build_litellm_extra(),
             **request_data,
@@ -916,6 +959,7 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         """
         from litellm import acompletion
 
+        t0 = time.perf_counter()
         request_data = self._strip_proxy_keys(dict(data))
         threshold_override = self._pop_threshold_override(request_data)
         routed_model = self._route_model(
@@ -929,6 +973,8 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         if self.config.no_cache_for_benchmark:
             self._inject_no_cache(request_data)
 
+        routing_overhead_ms = (time.perf_counter() - t0) * 1000
+        self._record_overhead(routing_overhead_ms)
         response = await acompletion(
             **self._build_litellm_extra(),
             **request_data,
@@ -946,6 +992,7 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         """
         from litellm import aresponses
 
+        t0 = time.perf_counter()
         request_data = self._strip_proxy_keys(dict(data))
         threshold_override = self._pop_threshold_override(request_data)
         input_data = request_data.get("input", "")
@@ -968,6 +1015,8 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
                     default,
                 )
 
+        routing_overhead_ms = (time.perf_counter() - t0) * 1000
+        self._record_overhead(routing_overhead_ms)
         response = await aresponses(
             **self._build_litellm_extra(),
             **request_data,
@@ -1042,7 +1091,9 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         if not self._stats_enabled:
             return RoutingStats().to_dict()
         with self._stats_lock:
-            return self._routing_stats.to_dict()
+            snapshot = self._routing_stats.to_dict()
+            snapshot["routing_overhead"] = self._routing_overhead.to_dict()
+            return snapshot
 
     def reset_routing_stats(self) -> None:
         """Reset all accumulated routing statistics to zero.
@@ -1053,4 +1104,5 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
             return
         with self._stats_lock:
             self._routing_stats = RoutingStats()
+            self._routing_overhead = RoutingOverheadStats()
         logger.info("Routing statistics reset")
