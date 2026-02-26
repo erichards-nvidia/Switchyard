@@ -345,7 +345,7 @@ class StreamingResponseWrapper:
             # (often empty), causing response.choices[0].message to be null in trace files.
             self._do_log()
             raise
-        except Exception:
+        except BaseException:
             # Log partial content on client disconnect or other exception so we capture something
             if not self._logged:
                 self._do_log()

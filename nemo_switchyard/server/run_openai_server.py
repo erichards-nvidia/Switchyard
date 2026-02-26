@@ -22,7 +22,7 @@ from nemo_switchyard.strategy import (
 )
 from nemo_switchyard.server.nemo_switchyard_server import NemoSwitchyardServer
 from nemo_switchyard.server.nemo_switchyard_server_config import NemoSwitchyardServerConfig
-from nemo_switchyard.server.endpoints import HealthEndpoint, ModelsEndpoint, OpenAIChatEndpoint
+from nemo_switchyard.server.endpoints import HealthEndpoint, ModelsEndpoint, OpenAIChatEndpoint, OpenAIResponsesEndpoint
 
 
 def main() -> None:
@@ -63,6 +63,15 @@ def main() -> None:
         type=str,
         default="./rl_data",
         help="Directory for RL data logs (default: ./rl_data)",
+    )
+    parser.add_argument(
+        "--disable-backend-streaming",
+        action="store_true",
+        help=(
+            "Always make non-streaming requests to the backend and synthesize "
+            "SSE events in the proxy. Required when the backend's tool call "
+            "parser doesn't support streaming (e.g. vLLM with llama_nemotron_json)."
+        ),
     )
     parser.add_argument("--reload", action="store_true", help="Enable auto-reload")
     args = parser.parse_args()
@@ -113,7 +122,14 @@ def main() -> None:
     switchyard = NemoSwitchyard(strategies)
     server = NemoSwitchyardServer(
         switchyard=switchyard,
-        endpoints=[HealthEndpoint(), ModelsEndpoint(), OpenAIChatEndpoint()],
+        endpoints=[
+            HealthEndpoint(),
+            ModelsEndpoint(),
+            OpenAIChatEndpoint(),
+            OpenAIResponsesEndpoint(
+                disable_backend_streaming=args.disable_backend_streaming,
+            ),
+        ],
         config=NemoSwitchyardServerConfig(host=args.host, port=port),
     )
 
