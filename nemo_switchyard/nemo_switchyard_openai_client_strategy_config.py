@@ -25,3 +25,4 @@ class NemoSwitchyardOpenAIClientStrategyConfig:
     model: str | None = None
     timeout: float | None = None
     include_stream_usage: bool = True
+    default_max_tokens: int | None = None

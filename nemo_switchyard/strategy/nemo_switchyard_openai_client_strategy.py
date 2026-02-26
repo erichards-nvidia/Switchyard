@@ -129,6 +129,10 @@ class NemoSwitchyardOpenAIClientStrategy(NemoSwitchyardStrategy):
                 "or ensure the incoming request includes a 'model' field."
             )
 
+        # Apply default max_tokens if not present in request
+        if self.config.default_max_tokens and "max_tokens" not in request_data:
+            request_data["max_tokens"] = self.config.default_max_tokens
+
         # Add stream_options.include_usage for streaming requests if configured
         # This allows capturing token usage from the final streaming chunk
         # Note: Some backends may not support this option (they'll ignore it or error)
