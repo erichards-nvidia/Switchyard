@@ -249,6 +249,14 @@ print()
 print(f'  Weak model:      {w.get(\"model\", \"n/a\")}')
 print(f'    Requests:      {w[\"request_count\"]}  ({w[\"request_pct\"]}%)')
 print(f'    Tokens:        {w[\"total_tokens\"]:,}  ({w[\"token_pct\"]}%)')
+ro = d.get('routing_overhead')
+if ro and ro.get('count', 0):
+    print()
+    print(f'  Routing overhead:')
+    print(f'    Avg:           {ro[\"avg_ms\"]:.2f} ms  ({ro[\"count\"]} samples)')
+    print(f'    Min / Max:     {ro[\"min_ms\"]:.2f} / {ro[\"max_ms\"]:.2f} ms')
+    print(f'    Max at request #{ro[\"max_ms_request_number\"]} of {ro[\"count\"]}')
+    print(f'    Total:         {ro[\"total_ms\"]:,.2f} ms')
 " "$STATS_JSON"
 else
     warn "Could not fetch routing stats"
