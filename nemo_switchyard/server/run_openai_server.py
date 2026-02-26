@@ -65,13 +65,12 @@ def main() -> None:
         help="Directory for RL data logs (default: ./rl_data)",
     )
     parser.add_argument(
-        "--force-tool-choice",
-        type=str,
-        default=None,
+        "--disable-backend-streaming",
+        action="store_true",
         help=(
-            'Override tool_choice on Responses API requests when tools are present. '
-            'Set to "required" to force models that generate text-based <TOOLCALL> '
-            'tags to use the function calling mechanism instead.'
+            "Always make non-streaming requests to the backend and synthesize "
+            "SSE events in the proxy. Required when the backend's tool call "
+            "parser doesn't support streaming (e.g. vLLM with llama_nemotron_json)."
         ),
     )
     parser.add_argument("--reload", action="store_true", help="Enable auto-reload")
@@ -127,7 +126,9 @@ def main() -> None:
             HealthEndpoint(),
             ModelsEndpoint(),
             OpenAIChatEndpoint(),
-            OpenAIResponsesEndpoint(force_tool_choice=args.force_tool_choice),
+            OpenAIResponsesEndpoint(
+                disable_backend_streaming=args.disable_backend_streaming,
+            ),
         ],
         config=NemoSwitchyardServerConfig(host=args.host, port=port),
     )

@@ -300,6 +300,146 @@ async def _stream_responses_sse(
         yield f"event: error\ndata: {json.dumps(error_data)}\n\n"
 
 
+async def _synthesize_responses_sse(
+    response: Any,
+    original_body: dict[str, Any],
+) -> AsyncGenerator[str, None]:
+    """Convert a non-streaming Chat Completions response to Responses API SSE events.
+
+    Used when the backend doesn't support streaming tool call parsing
+    (e.g. vLLM with ``llama_nemotron_json`` parser). The proxy makes a
+    non-streaming request to the backend, then synthesizes the full SSE
+    lifecycle so the client (e.g. Codex) sees a normal streaming response.
+    """
+    resp_id = f"resp_{uuid.uuid4().hex[:24]}"
+    model = original_body.get("model", "unknown")
+
+    # Convert to Responses API format
+    responses_result = convert_chat_response_to_responses(response, original_body)
+    output = responses_result.get("output", [])
+    usage = responses_result.get("usage", {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0})
+
+    # 1. response.created
+    created_event = {
+        "type": "response.created",
+        "response": {
+            "id": resp_id,
+            "object": "response",
+            "status": "in_progress",
+            "model": model,
+            "output": [],
+            "usage": usage,
+        },
+    }
+    yield f"event: response.created\ndata: {json.dumps(created_event)}\n\n"
+
+    # 2. Emit lifecycle events for each output item
+    for idx, item in enumerate(output):
+        if item.get("type") == "message":
+            # output_item.added
+            item_added = {
+                "type": "response.output_item.added",
+                "output_index": idx,
+                "item": {
+                    "type": "message",
+                    "id": item.get("id", f"msg_{uuid.uuid4().hex[:24]}"),
+                    "role": "assistant",
+                    "status": "in_progress",
+                    "content": [],
+                },
+            }
+            yield f"event: response.output_item.added\ndata: {json.dumps(item_added)}\n\n"
+
+            # Emit content parts
+            for ci, part in enumerate(item.get("content", [])):
+                text = part.get("text", "")
+
+                # content_part.added
+                part_added = {
+                    "type": "response.content_part.added",
+                    "output_index": idx,
+                    "content_index": ci,
+                    "part": {"type": "output_text", "text": ""},
+                }
+                yield f"event: response.content_part.added\ndata: {json.dumps(part_added)}\n\n"
+
+                # output_text.delta (emit full text as one delta)
+                if text:
+                    text_delta = {
+                        "type": "response.output_text.delta",
+                        "output_index": idx,
+                        "content_index": ci,
+                        "delta": text,
+                    }
+                    yield f"event: response.output_text.delta\ndata: {json.dumps(text_delta)}\n\n"
+
+                # content_part.done
+                part_done = {
+                    "type": "response.content_part.done",
+                    "output_index": idx,
+                    "content_index": ci,
+                    "part": {"type": "output_text", "text": text},
+                }
+                yield f"event: response.content_part.done\ndata: {json.dumps(part_done)}\n\n"
+
+            # output_item.done
+            item_done = {
+                "type": "response.output_item.done",
+                "output_index": idx,
+                "item": {**item, "status": "completed"},
+            }
+            yield f"event: response.output_item.done\ndata: {json.dumps(item_done)}\n\n"
+
+        elif item.get("type") == "function_call":
+            # output_item.added
+            item_added = {
+                "type": "response.output_item.added",
+                "output_index": idx,
+                "item": {**item, "arguments": "", "status": "in_progress"},
+            }
+            yield f"event: response.output_item.added\ndata: {json.dumps(item_added)}\n\n"
+
+            # function_call_arguments.delta (emit full args as one delta)
+            args = item.get("arguments", "")
+            if args:
+                args_delta = {
+                    "type": "response.function_call_arguments.delta",
+                    "output_index": idx,
+                    "delta": args,
+                }
+                yield f"event: response.function_call_arguments.delta\ndata: {json.dumps(args_delta)}\n\n"
+
+            # function_call_arguments.done
+            args_done = {
+                "type": "response.function_call_arguments.done",
+                "output_index": idx,
+                "arguments": args,
+            }
+            yield f"event: response.function_call_arguments.done\ndata: {json.dumps(args_done)}\n\n"
+
+            # output_item.done
+            item_done = {
+                "type": "response.output_item.done",
+                "output_index": idx,
+                "item": {**item, "status": "completed"},
+            }
+            yield f"event: response.output_item.done\ndata: {json.dumps(item_done)}\n\n"
+
+    # 3. response.completed
+    completed_event = {
+        "type": "response.completed",
+        "response": {
+            "id": resp_id,
+            "object": "response",
+            "status": "completed",
+            "model": model,
+            "output": output,
+            "usage": usage,
+        },
+    }
+    yield f"event: response.completed\ndata: {json.dumps(completed_event)}\n\n"
+
+
 @_api_routes.post("/v1/responses", response_model=None)
 @_api_routes.post("/responses", response_model=None, include_in_schema=False)
 async def responses(request: Request):
@@ -321,24 +461,25 @@ async def responses(request: Request):
     # Convert Responses API -> Chat Completions
     chat_request = convert_responses_request_to_chat_completions(body)
 
-    # Apply force_tool_choice override when tools are present.
-    # Some models (e.g. nemotron on vLLM) generate text-based <TOOLCALL>
-    # tags instead of proper function_call items when tool_choice is "auto"
-    # with long system prompts (e.g. Codex CLI). Forcing "required" makes
-    # the model use the Chat Completions function calling mechanism.
-    # Trade-off: the model cannot produce text-only responses, so Codex
-    # may hit its max-turns limit before generating a summary. This is
-    # acceptable when the primary goal is tool execution + trace collection.
-    force_tool_choice = getattr(request.app.state, "force_tool_choice", None)
-    if force_tool_choice and chat_request.get("tools"):
-        chat_request["tool_choice"] = force_tool_choice
-
     stream = body.get("stream", False)
+    # When the backend doesn't support streaming tool call parsing
+    # (e.g. vLLM with llama_nemotron_json), make a non-streaming request
+    # and synthesize SSE events from the complete response.
+    disable_backend_streaming = getattr(
+        request.app.state, "disable_backend_streaming", False
+    )
 
     if stream:
+        if disable_backend_streaming:
+            # Non-streaming to backend, synthesize SSE to client
+            chat_request.pop("stream", None)
+            response = await proxy.acompletion(**chat_request)
+            return StreamingResponse(
+                _synthesize_responses_sse(response, body),
+                media_type="text/event-stream",
+            )
+
         chat_request["stream"] = True
-        # Call proxy.acompletion() BEFORE creating StreamingResponse
-        # so initial failures raise proper HTTP errors
         response = await proxy.acompletion(**chat_request)
         return StreamingResponse(
             _stream_responses_sse(response, body),
@@ -354,20 +495,19 @@ async def responses(request: Request):
 class OpenAIResponsesEndpoint(NemoSwitchyardEndpoint):
     """Composable endpoint module for the OpenAI Responses API.
 
-    Registers: POST /v1/responses
+    Registers: POST /v1/responses, POST /responses
 
     Args:
-        force_tool_choice: If set (e.g. ``"required"``), override the
-            ``tool_choice`` field on every request that contains tools.
-            Useful when the backend model generates text-based tool call
-            tags instead of proper function_call items with
-            ``tool_choice="auto"``.
+        disable_backend_streaming: If ``True``, always make non-streaming
+            requests to the backend and synthesize SSE events. Required
+            when the backend's tool call parser doesn't support streaming
+            (e.g. vLLM with ``llama_nemotron_json``).
     """
 
-    def __init__(self, force_tool_choice: str | None = None) -> None:
-        self._force_tool_choice = force_tool_choice
+    def __init__(self, disable_backend_streaming: bool = False) -> None:
+        self._disable_backend_streaming = disable_backend_streaming
 
     def register(self, app: "FastAPI") -> None:
-        if self._force_tool_choice:
-            app.state.force_tool_choice = self._force_tool_choice
+        if self._disable_backend_streaming:
+            app.state.disable_backend_streaming = True
         app.include_router(_api_routes, tags=["OpenAI Responses API"])

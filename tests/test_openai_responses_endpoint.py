@@ -3,14 +3,13 @@
 import json
 from dataclasses import dataclass
 from typing import Any, Optional
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 import pytest_asyncio
 
 from nemo_switchyard.server.endpoints.openai_responses_endpoint import (
     _stream_responses_sse,
-    responses as responses_handler,
     OpenAIResponsesEndpoint,
 )
 from nemo_switchyard.translation.responses_openai import (
@@ -299,114 +298,17 @@ class TestNonStreamingResponse:
         assert result["usage"]["output_tokens"] == 5
 
 
-class TestForceToolChoice:
-    """Tests for the force_tool_choice override."""
-
-    def _make_mock_proxy(self):
-        mock_proxy = AsyncMock()
-        mock_proxy.acompletion.return_value = {
-            "id": "chatcmpl-1",
-            "model": "gpt-4",
-            "choices": [{"message": {"role": "assistant", "content": "Hi"}, "finish_reason": "stop"}],
-            "usage": {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7},
-        }
-        return mock_proxy
-
-    def _make_mock_request(self, body, force_tool_choice=None):
-        mock_request = AsyncMock()
-        mock_request.json.return_value = body
-        mock_request.app.state.proxy = self._make_mock_proxy()
-        if force_tool_choice is not None:
-            mock_request.app.state.force_tool_choice = force_tool_choice
-        else:
-            del mock_request.app.state.force_tool_choice
-        return mock_request
-
-    @pytest.mark.asyncio
-    async def test_force_tool_choice_applied_when_tools_present(self):
-        """force_tool_choice overrides tool_choice when tools are in the request."""
-        req = self._make_mock_request({
-            "model": "gpt-4",
-            "input": "List files",
-            "stream": False,
-            "tool_choice": "auto",
-            "tools": [{"id": "exec_command", "description": "Run cmd",
-                        "inputSchema": {"jsonSchema": {"type": "object"}}}],
-        }, force_tool_choice="required")
-
-        await responses_handler(req)
-
-        passed = req.app.state.proxy.acompletion.call_args[1]
-        assert passed["tool_choice"] == "required"
-
-    @pytest.mark.asyncio
-    async def test_force_tool_choice_applied_even_with_tool_results(self):
-        """force_tool_choice overrides on all turns, including follow-ups."""
-        req = self._make_mock_request({
-            "model": "gpt-4",
-            "input": [
-                {"type": "message", "role": "user", "content": "List files"},
-                {"type": "function_call", "name": "exec_command",
-                 "call_id": "call_1", "arguments": '{"cmd": "ls"}'},
-                {"type": "function_call_output", "call_id": "call_1",
-                 "output": "hello.py\nmath.py"},
-            ],
-            "stream": False,
-            "tool_choice": "auto",
-            "tools": [{"id": "exec_command", "description": "Run cmd",
-                        "inputSchema": {"jsonSchema": {"type": "object"}}}],
-        }, force_tool_choice="required")
-
-        await responses_handler(req)
-
-        passed = req.app.state.proxy.acompletion.call_args[1]
-        assert passed["tool_choice"] == "required"
-
-    @pytest.mark.asyncio
-    async def test_force_tool_choice_not_applied_without_tools(self):
-        """force_tool_choice should NOT override when no tools in request."""
-        req = self._make_mock_request({
-            "model": "gpt-4",
-            "input": "Hello",
-            "stream": False,
-        }, force_tool_choice="required")
-
-        await responses_handler(req)
-
-        passed = req.app.state.proxy.acompletion.call_args[1]
-        assert "tool_choice" not in passed
-
-    @pytest.mark.asyncio
-    async def test_no_override_when_force_tool_choice_not_set(self):
-        """Without force_tool_choice, tool_choice passes through unchanged."""
-        req = self._make_mock_request({
-            "model": "gpt-4",
-            "input": "List files",
-            "stream": False,
-            "tool_choice": "auto",
-            "tools": [{"type": "function", "name": "ls", "description": "List",
-                        "parameters": {}}],
-        })
-
-        await responses_handler(req)
-
-        passed = req.app.state.proxy.acompletion.call_args[1]
-        assert passed["tool_choice"] == "auto"
-
-
 class TestOpenAIResponsesEndpointRegistration:
     """Tests for the endpoint class constructor and registration."""
 
-    def test_register_sets_force_tool_choice_on_app_state(self):
-        endpoint = OpenAIResponsesEndpoint(force_tool_choice="required")
+    def test_register_sets_disable_backend_streaming_on_app_state(self):
+        endpoint = OpenAIResponsesEndpoint(disable_backend_streaming=True)
         mock_app = MagicMock()
         endpoint.register(mock_app)
-        assert mock_app.state.force_tool_choice == "required"
+        assert mock_app.state.disable_backend_streaming is True
 
-    def test_register_without_force_tool_choice(self):
+    def test_register_default(self):
         endpoint = OpenAIResponsesEndpoint()
         mock_app = MagicMock()
         endpoint.register(mock_app)
-        # force_tool_choice should not be set on state
-        # (MagicMock auto-creates attributes, so just verify include_router was called)
         mock_app.include_router.assert_called_once()
