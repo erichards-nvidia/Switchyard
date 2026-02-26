@@ -3,12 +3,12 @@
 import logging
 from typing import TYPE_CHECKING, Any
 
-from openai import OpenAI, AsyncOpenAI
+from openai import AsyncOpenAI, OpenAI
 
-from nemo_switchyard.strategy.nemo_switchyard_strategy import NemoSwitchyardStrategy
 from nemo_switchyard.nemo_switchyard_openai_client_strategy_config import (
     NemoSwitchyardOpenAIClientStrategyConfig,
 )
+from nemo_switchyard.strategy.nemo_switchyard_strategy import NemoSwitchyardStrategy
 
 if TYPE_CHECKING:
     from nemo_switchyard.proxy_context import ProxyContext
@@ -102,7 +102,7 @@ class NemoSwitchyardOpenAIClientStrategy(NemoSwitchyardStrategy):
 
     def _prepare_request(self, data: dict[str, Any]) -> dict[str, Any]:
         """Prepare request data, applying model override if configured.
-        
+
         Raises:
             ValueError: If no model is available (neither in config nor request).
         """
