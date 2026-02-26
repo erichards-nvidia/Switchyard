@@ -22,7 +22,7 @@ from nemo_switchyard.strategy import (
 )
 from nemo_switchyard.server.nemo_switchyard_server import NemoSwitchyardServer
 from nemo_switchyard.server.nemo_switchyard_server_config import NemoSwitchyardServerConfig
-from nemo_switchyard.server.endpoints import HealthEndpoint, ModelsEndpoint, OpenAIChatEndpoint
+from nemo_switchyard.server.endpoints import HealthEndpoint, ModelsEndpoint, OpenAIChatEndpoint, OpenAIResponsesEndpoint
 
 
 def main() -> None:
@@ -63,6 +63,16 @@ def main() -> None:
         type=str,
         default="./rl_data",
         help="Directory for RL data logs (default: ./rl_data)",
+    )
+    parser.add_argument(
+        "--force-tool-choice",
+        type=str,
+        default=None,
+        help=(
+            'Override tool_choice on Responses API requests when tools are present. '
+            'Set to "required" to force models that generate text-based <TOOLCALL> '
+            'tags to use the function calling mechanism instead.'
+        ),
     )
     parser.add_argument("--reload", action="store_true", help="Enable auto-reload")
     args = parser.parse_args()
@@ -113,7 +123,12 @@ def main() -> None:
     switchyard = NemoSwitchyard(strategies)
     server = NemoSwitchyardServer(
         switchyard=switchyard,
-        endpoints=[HealthEndpoint(), ModelsEndpoint(), OpenAIChatEndpoint()],
+        endpoints=[
+            HealthEndpoint(),
+            ModelsEndpoint(),
+            OpenAIChatEndpoint(),
+            OpenAIResponsesEndpoint(force_tool_choice=args.force_tool_choice),
+        ],
         config=NemoSwitchyardServerConfig(host=args.host, port=port),
     )
 

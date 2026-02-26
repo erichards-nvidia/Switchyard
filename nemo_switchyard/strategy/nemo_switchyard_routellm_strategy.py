@@ -446,28 +446,6 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
                 return text
         return None
 
-    @classmethod
-    def _extract_user_prompt_from_input(
-        cls, input_data: str | list[dict],
-    ) -> str | None:
-        """Extract user text from a Responses API ``input`` field.
-
-        Works like ``_extract_user_prompt`` but for the Responses API
-        input format (string or array of input items).
-        """
-        if isinstance(input_data, str):
-            return input_data if input_data.strip() else None
-
-        if isinstance(input_data, list):
-            for item in reversed(input_data):
-                if not isinstance(item, dict):
-                    continue
-                if item.get("type") == "message" and item.get("role") == "user":
-                    text = cls._content_to_text(item.get("content"))
-                    if text is not None:
-                        return text
-        return None
-
     def _classify_and_route(
         self, prompt: str | None, threshold_override: float | None = None,
     ) -> str:
@@ -516,14 +494,6 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         """Determine the routed model for Chat Completions ``messages``."""
         return self._classify_and_route(
             self._extract_user_prompt(messages), threshold_override,
-        )
-
-    def _route_model_for_responses(
-        self, input_data: str | list[dict], threshold_override: float | None = None,
-    ) -> str:
-        """Determine the routed model for Responses API ``input``."""
-        return self._classify_and_route(
-            self._extract_user_prompt_from_input(input_data), threshold_override,
         )
 
     @staticmethod
@@ -980,49 +950,6 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
             **request_data,
         )
         if self._stats_enabled:
-            self._record_routing(routed_model, response)
-        return response
-
-    async def aprocess_responses(self, ctx: "ProxyContext", data: Any) -> Any:
-        """Route and complete a Responses API request using RouteLLM (async).
-
-        Mirrors ``aprocess`` but uses ``litellm.aresponses()`` for
-        native Responses API handling.  LiteLLM takes care of all
-        format translation, streaming events, and provider bridging.
-        """
-        from litellm import aresponses
-
-        t0 = time.perf_counter()
-        request_data = self._strip_proxy_keys(dict(data))
-        threshold_override = self._pop_threshold_override(request_data)
-        input_data = request_data.get("input", "")
-        routed_model = self._route_model_for_responses(
-            input_data, threshold_override,
-        )
-        request_data["model"] = routed_model
-        self._sanitize_params(request_data)
-        self._strip_unsupported_params(request_data)
-        self._trim_context(request_data)
-        if self.config.no_cache_for_benchmark:
-            self._inject_no_cache(request_data)
-
-        if "max_output_tokens" not in request_data:
-            default = self.config.default_max_tokens
-            if default:
-                request_data["max_output_tokens"] = default
-                logger.info(
-                    "Applied default max_output_tokens=%d (client did not specify)",
-                    default,
-                )
-
-        routing_overhead_ms = (time.perf_counter() - t0) * 1000
-        self._record_overhead(routing_overhead_ms)
-        response = await aresponses(
-            **self._build_litellm_extra(),
-            **request_data,
-        )
-        # Stats recording for non-streaming responses.
-        if self._stats_enabled and hasattr(response, "usage"):
             self._record_routing(routed_model, response)
         return response
 
