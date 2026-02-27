@@ -95,20 +95,28 @@ def _convert_input_items_to_messages(
       tool calls embedded in content blocks
     - ``{type: "function_call", name, call_id, arguments}`` (assistant tool call)
     - ``{type: "function_call_output", call_id, output}`` (tool result)
+
+    Consecutive ``function_call`` and ``function_call_output`` items are
+    merged into a single assistant message with multiple ``tool_calls``
+    followed by the corresponding tool result messages.  This encourages
+    the model to generate parallel tool calls instead of one-per-turn.
     """
     messages: list[dict[str, Any]] = []
-    # Buffer for consecutive function_call items that need to be merged
-    # into a single assistant message with tool_calls
+    # Buffers for a contiguous block of tool calls / outputs
     pending_tool_calls: list[dict[str, Any]] = []
+    pending_tool_outputs: list[dict[str, Any]] = []
 
     for item in items:
         item_type = item.get("type")
 
         if item_type == "message":
-            # Flush any pending tool calls first
-            if pending_tool_calls:
-                messages.append(_flush_tool_calls(pending_tool_calls))
+            # Flush any pending tool block first
+            if pending_tool_calls or pending_tool_outputs:
+                messages.extend(
+                    _flush_tool_block(pending_tool_calls, pending_tool_outputs)
+                )
                 pending_tool_calls = []
+                pending_tool_outputs = []
 
             role = item.get("role", "user")
             content = _extract_text_from_content(item.get("content", ""))
@@ -126,33 +134,40 @@ def _convert_input_items_to_messages(
             })
 
         elif item_type == "function_call_output":
-            # Flush any pending tool calls first
-            if pending_tool_calls:
-                messages.append(_flush_tool_calls(pending_tool_calls))
-                pending_tool_calls = []
-
-            messages.append({
+            # Buffer tool outputs — they'll follow the merged assistant message
+            pending_tool_outputs.append({
                 "role": "tool",
                 "tool_call_id": item.get("call_id", ""),
                 "content": item.get("output", ""),
             })
 
-    # Flush remaining tool calls
-    if pending_tool_calls:
-        messages.append(_flush_tool_calls(pending_tool_calls))
+    # Flush remaining tool block
+    if pending_tool_calls or pending_tool_outputs:
+        messages.extend(
+            _flush_tool_block(pending_tool_calls, pending_tool_outputs)
+        )
 
     return messages
 
 
-def _flush_tool_calls(tool_calls: list[dict[str, Any]]) -> dict[str, Any]:
-    """Create an assistant message from buffered tool_calls and clear the buffer."""
-    msg: dict[str, Any] = {
-        "role": "assistant",
-        "content": None,
-        "tool_calls": list(tool_calls),
-    }
-    tool_calls.clear()
-    return msg
+def _flush_tool_block(
+    tool_calls: list[dict[str, Any]],
+    tool_outputs: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Create an assistant message with all tool_calls followed by tool result messages.
+
+    Merges all buffered ``function_call`` items into a single assistant
+    message and appends all ``function_call_output`` items as tool messages.
+    """
+    result: list[dict[str, Any]] = []
+    if tool_calls:
+        result.append({
+            "role": "assistant",
+            "content": None,
+            "tool_calls": list(tool_calls),
+        })
+    result.extend(tool_outputs)
+    return result
 
 
 def _extract_text_from_content(content: Any) -> str:
