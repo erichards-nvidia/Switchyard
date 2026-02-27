@@ -47,6 +47,7 @@ class MessageHistoryProcessor(LogEntryProcessor):
         """Extract messages from the original request."""
         messages = []
         raw_messages = request.get("messages", [])
+        enhanced = request.get("_proxy_defer_tool_results", False)
 
         for msg in raw_messages:
             role = msg.get("role", "")
@@ -65,11 +66,12 @@ class MessageHistoryProcessor(LogEntryProcessor):
             # Preserve tool-related fields
             if "tool_calls" in msg:
                 msg_dict["tool_calls"] = msg["tool_calls"]
-                msg_dict["function_names"] = [
-                    tc.get("function", {}).get("name", "")
-                    for tc in msg["tool_calls"]
-                    if tc.get("function", {}).get("name")
-                ]
+                if enhanced:
+                    msg_dict["function_names"] = [
+                        tc.get("function", {}).get("name", "")
+                        for tc in msg["tool_calls"]
+                        if tc.get("function", {}).get("name")
+                    ]
             if "tool_call_id" in msg:
                 msg_dict["tool_call_id"] = msg["tool_call_id"]
             if "name" in msg:
@@ -127,11 +129,12 @@ class MessageHistoryProcessor(LogEntryProcessor):
             assistant_msg["content"] = self._truncate_content(input_data.accumulated_content)
         if input_data.tool_calls and self.include_tool_calls:
             assistant_msg["tool_calls"] = input_data.tool_calls
-            assistant_msg["function_names"] = [
-                tc.get("function", {}).get("name", "")
-                for tc in input_data.tool_calls
-                if tc.get("function", {}).get("name")
-            ]
+            if request.get("_proxy_defer_tool_results", False):
+                assistant_msg["function_names"] = [
+                    tc.get("function", {}).get("name", "")
+                    for tc in input_data.tool_calls
+                    if tc.get("function", {}).get("name")
+                ]
         messages.append(assistant_msg)
 
         # Extract tools

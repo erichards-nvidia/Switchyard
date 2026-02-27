@@ -427,17 +427,19 @@ class TestDeferredLogging:
         entries = _collect_log_entries(log_dir)
         assert len(entries) == 2
 
-        # First entry (deferred from turn 1) should have tool_results
-        first = entries[0]
-        assert "tool_results" in first
-        assert first["tool_results"] == [
+        # Identify entries by content (file ordering is timestamp-based and
+        # can be non-deterministic when entries are written back-to-back).
+        deferred_entry = next(e for e in entries if "tool_results" in e)
+        text_entry = next(e for e in entries if "tool_results" not in e)
+
+        # Deferred entry (from turn 1) should have tool_results attached
+        assert deferred_entry["tool_results"] == [
             {"tool_call_id": "call_abc", "content": "file1.py\nfile2.py"},
             {"tool_call_id": "call_def", "content": "success"},
         ]
 
-        # Second entry (turn 2) should NOT have tool_results (text-only response)
-        second = entries[1]
-        assert "tool_results" not in second
+        # Text-only entry (turn 2) should NOT have tool_results
+        assert text_entry["messages"][-1]["content"] == "I see 2 files."
 
         strategy.shutdown()
 
