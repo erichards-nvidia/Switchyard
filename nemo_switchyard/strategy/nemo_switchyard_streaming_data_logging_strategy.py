@@ -491,10 +491,12 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
 
         This is called by StreamingResponseWrapper when the stream ends.
 
-        If the response contains tool_calls *and* a session ID is available,
-        the trace entry is **deferred** until the next request from the same
-        session arrives (which will carry the tool results).  Otherwise the
-        entry is written immediately.
+        If the response contains tool_calls *and* the request was marked with
+        ``_proxy_defer_tool_results`` (set by the Responses API endpoint), the
+        trace entry is **deferred** until the next request from the same
+        session arrives (which will carry the tool results).  Chat Completions
+        clients already include tool results in the message history, so their
+        traces are always written immediately.
 
         Args:
             ctx: The proxy context with request metadata.
@@ -506,6 +508,7 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
         # Get original request from context
         request = ctx.metadata.get("original_request") or {}
         session_id = request.get("_proxy_session_id")
+        defer_tool_results = request.get("_proxy_defer_tool_results", False)
 
         # --- flush pending entry for this session (previous tool_calls turn) ---
         if session_id and session_id in self._pending_entries:
@@ -530,7 +533,10 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
         entry = self._processor.process(input_data)
 
         # --- defer or write immediately ---
-        if tool_calls and session_id:
+        # Only defer for Responses API clients (Codex) where tool results
+        # arrive in a separate follow-up request.  Chat Completions clients
+        # (opencode, claude) already include tool results in message history.
+        if tool_calls and session_id and defer_tool_results:
             self._pending_entries[session_id] = entry
             logger.debug(
                 "Deferred trace for session %s (has %d tool_calls)",
