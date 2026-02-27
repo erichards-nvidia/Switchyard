@@ -248,6 +248,129 @@ class TestConvertResponsesRequestToChatCompletions:
         assert msgs[3]["tool_call_id"] == "call_def"
         assert msgs[3]["content"] == "65F cloudy"
 
+    def test_interleaved_function_calls_grouped_into_single_assistant_message(self):
+        """Sequential function_call/output pairs should merge into one assistant message.
+
+        Codex often sends interleaved pairs (call A, output A, call B, output B).
+        These must be grouped into a single assistant message with all tool_calls
+        followed by all tool results, so the model sees parallel-call patterns.
+        """
+        body = {
+            "model": "gpt-4",
+            "input": [
+                {"type": "message", "role": "user", "content": "Explore the repo"},
+                {
+                    "type": "function_call",
+                    "name": "exec_command",
+                    "call_id": "call_1",
+                    "arguments": '{"cmd": "ls -la"}',
+                },
+                {
+                    "type": "function_call_output",
+                    "call_id": "call_1",
+                    "output": "file1.py file2.py",
+                },
+                {
+                    "type": "function_call",
+                    "name": "str_replace_editor",
+                    "call_id": "call_2",
+                    "arguments": '{"filename": "AGENTS.md", "command": "view"}',
+                },
+                {
+                    "type": "function_call_output",
+                    "call_id": "call_2",
+                    "output": "# Agents\n...",
+                },
+                {
+                    "type": "function_call",
+                    "name": "exec_command",
+                    "call_id": "call_3",
+                    "arguments": '{"cmd": "cat README.md"}',
+                },
+                {
+                    "type": "function_call_output",
+                    "call_id": "call_3",
+                    "output": "# README",
+                },
+            ],
+        }
+        result = convert_responses_request_to_chat_completions(body)
+        msgs = result["messages"]
+
+        # user message
+        assert msgs[0] == {"role": "user", "content": "Explore the repo"}
+
+        # All 3 tool calls merged into ONE assistant message
+        assert msgs[1]["role"] == "assistant"
+        assert msgs[1]["content"] is None
+        assert len(msgs[1]["tool_calls"]) == 3
+        assert msgs[1]["tool_calls"][0]["id"] == "call_1"
+        assert msgs[1]["tool_calls"][0]["function"]["name"] == "exec_command"
+        assert msgs[1]["tool_calls"][1]["id"] == "call_2"
+        assert msgs[1]["tool_calls"][1]["function"]["name"] == "str_replace_editor"
+        assert msgs[1]["tool_calls"][2]["id"] == "call_3"
+        assert msgs[1]["tool_calls"][2]["function"]["name"] == "exec_command"
+
+        # All 3 tool results follow
+        assert msgs[2] == {"role": "tool", "tool_call_id": "call_1", "content": "file1.py file2.py"}
+        assert msgs[3] == {"role": "tool", "tool_call_id": "call_2", "content": "# Agents\n..."}
+        assert msgs[4] == {"role": "tool", "tool_call_id": "call_3", "content": "# README"}
+
+        # Total: 1 user + 1 assistant + 3 tool = 5 messages
+        assert len(msgs) == 5
+
+    def test_tool_blocks_separated_by_message(self):
+        """Tool blocks separated by a message should produce separate assistant messages."""
+        body = {
+            "model": "gpt-4",
+            "input": [
+                {"type": "message", "role": "user", "content": "Do task"},
+                {
+                    "type": "function_call",
+                    "name": "tool_a",
+                    "call_id": "call_a",
+                    "arguments": "{}",
+                },
+                {
+                    "type": "function_call_output",
+                    "call_id": "call_a",
+                    "output": "result_a",
+                },
+                # Assistant text response separates the two blocks
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "I found something."}],
+                },
+                {
+                    "type": "function_call",
+                    "name": "tool_b",
+                    "call_id": "call_b",
+                    "arguments": "{}",
+                },
+                {
+                    "type": "function_call_output",
+                    "call_id": "call_b",
+                    "output": "result_b",
+                },
+            ],
+        }
+        result = convert_responses_request_to_chat_completions(body)
+        msgs = result["messages"]
+
+        # user, assistant(tool_a), tool_a, assistant_text, assistant(tool_b), tool_b
+        assert msgs[0]["role"] == "user"
+        assert msgs[1]["role"] == "assistant"
+        assert len(msgs[1]["tool_calls"]) == 1
+        assert msgs[1]["tool_calls"][0]["id"] == "call_a"
+        assert msgs[2]["role"] == "tool"
+        assert msgs[3] == {"role": "assistant", "content": "I found something."}
+        assert msgs[4]["role"] == "assistant"
+        assert len(msgs[4]["tool_calls"]) == 1
+        assert msgs[4]["tool_calls"][0]["id"] == "call_b"
+        assert msgs[5]["role"] == "tool"
+        assert len(msgs) == 6
+
     def test_content_blocks_flattened(self):
         """Content blocks with input_text/output_text types should be flattened."""
         body = {
