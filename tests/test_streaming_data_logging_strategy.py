@@ -290,7 +290,7 @@ class TestDeferredLogging:
         )
         return NemoSwitchyardStreamingDataLoggingStrategy(config)
 
-    def _ctx_with_session(self, messages, session_id=None):
+    def _ctx_with_session(self, messages, session_id=None, defer_tool_results=False):
         """Build a ProxyContext whose original_request has the given messages and session."""
         req: dict = {
             "model": "gpt-4",
@@ -298,6 +298,8 @@ class TestDeferredLogging:
         }
         if session_id:
             req["_proxy_session_id"] = session_id
+        if defer_tool_results:
+            req["_proxy_defer_tool_results"] = True
         return ProxyContext(metadata={"original_request": req})
 
     # -- _extract_trailing_tool_results -----------------------------------------
@@ -344,12 +346,13 @@ class TestDeferredLogging:
 
     @pytest.mark.asyncio
     async def test_tool_calls_response_is_deferred(self, log_dir):
-        """Response with tool_calls + session_id is NOT written immediately."""
+        """Response with tool_calls + session_id + defer flag is NOT written immediately."""
         strategy = self._make_strategy(log_dir)
 
         ctx = self._ctx_with_session(
             [{"role": "user", "content": "list files"}],
             session_id=self.SESSION_ID,
+            defer_tool_results=True,
         )
         response = {
             "choices": [
@@ -381,10 +384,11 @@ class TestDeferredLogging:
         """Next request from same session flushes deferred entry with tool_results."""
         strategy = self._make_strategy(log_dir)
 
-        # Turn 1: response has tool_calls → deferred
+        # Turn 1: response has tool_calls → deferred (Responses API path)
         ctx1 = self._ctx_with_session(
             [{"role": "user", "content": "list files"}],
             session_id=self.SESSION_ID,
+            defer_tool_results=True,
         )
         response1 = {
             "choices": [
@@ -411,6 +415,7 @@ class TestDeferredLogging:
                 {"role": "tool", "tool_call_id": "call_def", "content": "success"},
             ],
             session_id=self.SESSION_ID,
+            defer_tool_results=True,
         )
         response2 = {
             "choices": [{"message": {"role": "assistant", "content": "I see 2 files.", "tool_calls": None}}],
@@ -444,6 +449,7 @@ class TestDeferredLogging:
         ctx = self._ctx_with_session(
             [{"role": "user", "content": "list files"}],
             session_id=None,  # no session ID
+            defer_tool_results=True,
         )
         response = {
             "choices": [
@@ -465,6 +471,41 @@ class TestDeferredLogging:
 
         entries = _collect_log_entries(log_dir)
         assert len(entries) == 1, "Without session_id, entry should be written immediately"
+        assert "tool_results" not in entries[0]
+        assert strategy.get_stats()["pending_deferred"] == 0
+
+        strategy.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_chat_completions_client_writes_immediately(self, log_dir):
+        """Chat completions clients (opencode/claude) have session_id but no defer flag → write immediately."""
+        strategy = self._make_strategy(log_dir)
+
+        ctx = self._ctx_with_session(
+            [{"role": "user", "content": "list files"}],
+            session_id=self.SESSION_ID,
+            defer_tool_results=False,  # chat completions path: no defer flag
+        )
+        response = {
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {"id": "call_abc", "type": "function", "function": {"name": "bash", "arguments": '{"cmd":"ls"}'}},
+                        ],
+                    }
+                }
+            ],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 10, "total_tokens": 15},
+        }
+
+        await strategy.aprocess(ctx, response)
+        strategy.flush()
+
+        entries = _collect_log_entries(log_dir)
+        assert len(entries) == 1, "Chat completions client should write immediately even with tool_calls"
         assert "tool_results" not in entries[0]
         assert strategy.get_stats()["pending_deferred"] == 0
 
@@ -502,6 +543,7 @@ class TestDeferredLogging:
         ctx = self._ctx_with_session(
             [{"role": "user", "content": "do something"}],
             session_id=self.SESSION_ID,
+            defer_tool_results=True,
         )
         response = {
             "choices": [
@@ -538,6 +580,7 @@ class TestDeferredLogging:
         ctx = self._ctx_with_session(
             [{"role": "user", "content": "do something"}],
             session_id=self.SESSION_ID,
+            defer_tool_results=True,
         )
         response = {
             "choices": [
@@ -570,6 +613,7 @@ class TestDeferredLogging:
         ctx = self._ctx_with_session(
             [{"role": "user", "content": "do something"}],
             session_id=self.SESSION_ID,
+            defer_tool_results=True,
         )
         response = {
             "choices": [
