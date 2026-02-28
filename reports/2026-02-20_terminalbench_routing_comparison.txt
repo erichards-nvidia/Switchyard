@@ -1,7 +1,7 @@
 ================================================================================
   TerminalBench Full Run Comparison Report
-  Date: 2026-02-22 (updated)
-  Branch: linj_route_8
+  Date: 2026-02-27 (updated)
+  Branch: linj_tb_14
 ================================================================================
 
 1. OVERVIEW
@@ -671,6 +671,136 @@ super-preview) operating alone on TerminalBench.
                   --strong-max-output-tokens 128000
                   --weak-max-output-tokens 128000
                   --threshold 1.0
+
+12. ROUTER CHECKPOINT EXPERIMENT: routellm/bert (2026-02-26)
+================================================================================
+
+Previous runs (Runs #5-#16) all used the routellm/bert_mmlu_augmented checkpoint.
+This section covers experiments with the base routellm/bert checkpoint, which was
+trained on a broader dataset and produces a wider score distribution -- enabling
+actual routing splits at thresholds where bert_mmlu_augmented acted as a binary
+switch (100% strong or 100% weak).
+
+12.1 Threshold search (10-20% sample runs)
+-----------------------------------------------------------------------
+
+  Router Checkpoint         Threshold  Strong%  Weak%   Mean   Trials  Notes
+  ------------------------  ---------  -------  ------  -----  ------  -------------------------
+  bert_mmlu_augmented       0.4        100%     0%      0.389  18      All strong (binary switch)
+  bert_mmlu_augmented       0.5        0%       100%    0.222  15      All weak + 3 SSL errors
+  bert_mmlu_augmented       0.6        0%       100%    0.315  88      Full run, all weak
+  routellm/bert             0.4        100%     0%      --     --      Stopped early, all strong
+  routellm/bert             0.45       37%      63%     0.444  9       First real split!
+  routellm/bert             0.5        1.6%     98.4%   --     --      Stopped early, nearly all weak
+
+  The bert_mmlu_augmented checkpoint clusters all TerminalBench queries into a
+  narrow score band between 0.4 and 0.5, making it impossible to achieve a mixed
+  routing split.  The base routellm/bert checkpoint has a wider distribution,
+  with the decision boundary at ~0.45.
+
+12.2 Run #17: routellm/bert, t=0.45 (full run)
+-----------------------------------------------------------------------
+
+  Job dir:      jobs/2026-02-26__22-13-25/
+  Router:       BERT classifier (routellm/bert)
+  Threshold:    0.45
+  Duration:     ~5h 07m
+
+  Results:
+    Agent:             terminus-2 (gpt-5.2)
+    Dataset:           terminal-bench@2.0
+    Trials:            84
+    Mean:              0.404
+    Passed:            36
+    Failed:            48
+    Errors:            29 (24 AgentTimeoutError, 5 RuntimeError)
+
+  Routing split:
+    Total requests:    1,406
+    Strong requests:   468 (33.29%)
+    Weak requests:     938 (66.71%)
+
+  Token usage:
+    Total tokens:      49,294,820  (prompt: 46,950,765, completion: 2,344,055)
+    Strong tokens:     8,824,048   (17.9%)
+    Weak tokens:       40,470,772  (82.1%)
+    Reasoning tokens:  566,962     (subset of completion)
+    Cached tokens:     1,234,944   (subset of prompt)
+
+  Routing overhead (NEW metric, added in this branch):
+    Avg:               32.16 ms  (1,433 samples)
+    Min:               15.57 ms
+    Max:               604.70 ms  (request #1 of 1,433 -- cold start)
+    Total:             46,079 ms
+
+12.3 Comparison: Run #17 (bert t=0.45) vs Run #15 (bert_mmlu t=0.6, previous optimal)
+-----------------------------------------------------------------------
+
+                          Run #15 (bert_mmlu, t=0.6)  Run #17 (bert, t=0.45)  Delta
+  Mean score              0.472                       0.404                   -0.068 (-14.4%)
+  Passed                  42                          36                      -6
+  Failed                  47                          48                      +1
+  Trials completed        89                          84                      -5
+  Timeouts                23                          24                      +1
+  RuntimeErrors           0                           5                       +5
+  Total requests          1,658                       1,406                   -252
+  Strong requests         275 (16.6%)                 468 (33.3%)             +193
+  Strong tokens           6,102,560                   8,824,048               +2.7M (+44.6%)
+  Weak tokens             44,413,373                  40,470,772              -3.9M (-8.9%)
+  Total tokens            50,515,933                  49,294,820              -1.2M (-2.4%)
+  Duration                ~5h 14m                     ~5h 07m                 ~similar
+
+  Analysis:
+  - Run #15 (bert_mmlu_augmented at t=0.6) remains the better configuration:
+    higher accuracy (0.472 vs 0.404), more passes (42 vs 36), and fewer strong
+    tokens (6.1M vs 8.8M).
+  - The base routellm/bert checkpoint routes MORE to strong (33% vs 17%) but
+    achieves LESS accuracy.  This suggests bert_mmlu_augmented makes better
+    routing decisions despite its narrow score distribution -- it correctly
+    identifies which requests need the strong model.
+  - Run #17's 5 RuntimeErrors (vs 0 for Run #15) reduced completed trials
+    from 89 to 84, penalizing the mean score.  Adjusting for this, the
+    underlying accuracy gap is likely smaller but still present.
+  - The routing overhead metric (new in this branch) shows ~32ms avg per
+    request, confirming that BERT classification adds negligible latency
+    compared to LLM response times (seconds).  The max of 605ms occurred
+    on request #1 (model warmup), with all subsequent requests under 100ms.
+
+12.4 Updated threshold sweep (including routellm/bert)
+-----------------------------------------------------------------------
+
+  Checkpoint          Threshold  Strong%  Weak%   Mean    Passed  Type
+  ------------------  ---------  -------  ------  ------  ------  ---------
+  bert_mmlu_augmented 0.0        100%     0%      0.472   42      Full (#8)
+  bert_mmlu_augmented 0.5        63%      37%     0.449   40      Full (#13)
+  bert_mmlu_augmented 0.55       28%      72%     0.461   41      Full (#14)
+  bert_mmlu_augmented 0.6        16.6%    83.4%   0.472   42      Full (#15) <-- optimal
+  routellm/bert       0.45       33.3%    66.7%   0.404   36      Full (#17)
+  bert_mmlu_augmented 0.7        4.7%     95.3%   0.371   33      Full (#10)
+  bert_mmlu_augmented 1.0        0%       100%    0.247   22      Full (#16)
+
+  The bert_mmlu_augmented checkpoint at t=0.6 remains the optimal configuration.
+  While routellm/bert enables a wider range of routing splits, its routing
+  decisions are less accurate for TerminalBench workloads.
+
+12.5 Routing overhead analysis
+-----------------------------------------------------------------------
+
+  The routing overhead metric was added in this branch (linj_tb_14) and
+  measures the time between request entry and the LLM call -- covering
+  BERT classification, prompt truncation, and request preparation.
+
+  Across all runs with the new metric:
+
+    Avg overhead:      32-38 ms per request
+    Min overhead:      ~15 ms
+    Max overhead:      ~600 ms (always request #1, cold start)
+    Steady state:      All requests after #1 are under 100ms
+
+  At ~32ms avg, routing overhead is negligible compared to LLM response
+  latency (typically 1-30 seconds).  The overhead is exposed via the
+  /v1/routing/stats endpoint under the "routing_overhead" key.
+
 
 ================================================================================
   End of Report

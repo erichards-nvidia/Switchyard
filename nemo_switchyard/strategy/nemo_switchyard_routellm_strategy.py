@@ -166,6 +166,7 @@ class RoutingOverheadStats:
     total_ms: float = 0.0
     min_ms: float = float("inf")
     max_ms: float = 0.0
+    max_ms_request_number: int = 0
 
     @property
     def avg_ms(self) -> float:
@@ -178,6 +179,7 @@ class RoutingOverheadStats:
             self.min_ms = ms
         if ms > self.max_ms:
             self.max_ms = ms
+            self.max_ms_request_number = self.count
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -186,6 +188,7 @@ class RoutingOverheadStats:
             "avg_ms": round(self.avg_ms, 2),
             "min_ms": round(self.min_ms, 2) if self.count else 0.0,
             "max_ms": round(self.max_ms, 2),
+            "max_ms_request_number": self.max_ms_request_number,
         }
 
 

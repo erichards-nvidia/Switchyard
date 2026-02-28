@@ -190,7 +190,7 @@ class NemoSwitchyardRouteLLMStrategyConfig:
                 "threshold": 0.6,
                 "strong_model": "openai/openai/openai/gpt-5.2",
                 "weak_model": "openai/nvidia/nvidia/nemotron-3-super-preview",
-                "router_checkpoint": "routellm/bert_mmlu_augmented",
+                "router_checkpoint": "routellm/bert",
                 "strong_model_config": ModelConfig(
                     supports_reasoning_effort=True, max_output_tokens=128_000
                 ),
