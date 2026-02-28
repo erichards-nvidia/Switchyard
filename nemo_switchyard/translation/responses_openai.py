@@ -123,6 +123,16 @@ def _convert_input_items_to_messages(
             messages.append({"role": role, "content": content})
 
         elif item_type == "function_call":
+            # If we already have pending outputs, a new function_call means
+            # we've crossed a turn boundary (the previous turn's outputs are
+            # done and a new LLM response is starting).  Flush first.
+            if pending_tool_outputs:
+                messages.extend(
+                    _flush_tool_block(pending_tool_calls, pending_tool_outputs)
+                )
+                pending_tool_calls = []
+                pending_tool_outputs = []
+
             # Buffer tool calls — they'll be merged into one assistant message
             pending_tool_calls.append({
                 "id": item.get("call_id", f"call_{uuid.uuid4().hex[:24]}"),
