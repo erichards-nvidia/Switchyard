@@ -417,6 +417,11 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
         # Initialize background writer for non-blocking file I/O
         self._writer = BackgroundFileWriter(self.log_dir)
 
+        # Deferred logging: when a response has tool_calls, hold the trace
+        # until the next request from the same session brings tool results.
+        # Key = session_id, value = processed entry dict.
+        self._pending_entries: dict[str, dict[str, Any]] = {}
+
         # Create the processor based on config
         self._processor = self._create_processor()
 
@@ -450,6 +455,29 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
                 max_content_length=self.config.max_content_length,
             )
 
+    @staticmethod
+    def _extract_trailing_tool_results(
+        messages: list[dict[str, Any]],
+    ) -> list[dict[str, str]]:
+        """Walk messages from the end and collect consecutive ``role: "tool"`` messages.
+
+        Returns a list of ``{"tool_call_id": ..., "content": ...}`` dicts in
+        the original (chronological) order.
+        """
+        results: list[dict[str, str]] = []
+        for msg in reversed(messages):
+            if msg.get("role") == "tool":
+                results.append(
+                    {
+                        "tool_call_id": msg.get("tool_call_id", ""),
+                        "content": msg.get("content", ""),
+                    }
+                )
+            else:
+                break
+        results.reverse()
+        return results
+
     def _log_streaming_response(
         self,
         ctx: "ProxyContext",
@@ -463,6 +491,13 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
 
         This is called by StreamingResponseWrapper when the stream ends.
 
+        If the response contains tool_calls *and* the request was marked with
+        ``_proxy_defer_tool_results`` (set by the Responses API endpoint), the
+        trace entry is **deferred** until the next request from the same
+        session arrives (which will carry the tool results).  Chat Completions
+        clients already include tool results in the message history, so their
+        traces are always written immediately.
+
         Args:
             ctx: The proxy context with request metadata.
             accumulated_content: The accumulated assistant response content.
@@ -472,10 +507,19 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
         """
         # Get original request from context
         request = ctx.metadata.get("original_request") or {}
+        session_id = request.get("_proxy_session_id")
+        defer_tool_results = request.get("_proxy_defer_tool_results", False)
+
+        # --- flush pending entry for this session (previous tool_calls turn) ---
+        if session_id and session_id in self._pending_entries:
+            pending = self._pending_entries.pop(session_id)
+            messages = request.get("messages") or []
+            tool_results = self._extract_trailing_tool_results(messages)
+            if tool_results:
+                pending["tool_results"] = tool_results
+            self._write_entry(pending)
 
         # Create processor input
-        # Note: session_id is extracted by PairProcessor from request["_proxy_session_id"]
-        # which is set by the endpoint from the proxy_x_session_id header
         input_data = ProcessorInput(
             ctx=ctx,
             accumulated_content=accumulated_content,
@@ -485,9 +529,22 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
             reasoning_content=reasoning_content,
         )
 
-        # Process and write entry
+        # Process current response
         entry = self._processor.process(input_data)
-        self._write_entry(entry)
+
+        # --- defer or write immediately ---
+        # Only defer for Responses API clients (Codex) where tool results
+        # arrive in a separate follow-up request.  Chat Completions clients
+        # (opencode, claude) already include tool results in message history.
+        if tool_calls and session_id and defer_tool_results:
+            self._pending_entries[session_id] = entry
+            logger.debug(
+                "Deferred trace for session %s (has %d tool_calls)",
+                session_id,
+                len(tool_calls),
+            )
+        else:
+            self._write_entry(entry)
 
     def _write_entry(self, entry: dict[str, Any]) -> None:
         """
@@ -596,9 +653,17 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
         """
         Flush pending entries by waiting for the write queue to drain.
 
+        Deferred entries (waiting for tool results) are written as-is
+        since no follow-up request will arrive.
+
         Args:
             timeout: Maximum time to wait for pending writes to complete.
         """
+        # Flush deferred entries that are waiting for tool results
+        for session_id in list(self._pending_entries):
+            entry = self._pending_entries.pop(session_id)
+            self._write_entry(entry)
+
         # Wait for the queue to be empty
         start_time = datetime.now()
         while self._writer.get_queue_size() > 0:
@@ -617,10 +682,17 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
         Shutdown the background writer, flushing remaining entries.
 
         Call this when shutting down the server to ensure all traces are written.
+        Deferred entries are written without tool_results since no follow-up
+        will arrive.
 
         Args:
             timeout: Maximum time to wait for pending writes to complete.
         """
+        # Flush deferred entries before shutting down the writer
+        for session_id in list(self._pending_entries):
+            entry = self._pending_entries.pop(session_id)
+            self._write_entry(entry)
+
         self._writer.shutdown(timeout=timeout)
 
     def get_stats(self) -> dict[str, Any]:
@@ -630,6 +702,7 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
             "entries_dropped": self._writer.get_entries_dropped(),
             "queue_size": self._writer.get_queue_size(),
             "max_queue_size": BackgroundFileWriter.MAX_QUEUE_SIZE,
+            "pending_deferred": len(self._pending_entries),
             "log_dir": str(self.log_dir),
             "processor_type": self.config.processor_type,
         }

@@ -461,6 +461,17 @@ async def responses(request: Request):
     # Convert Responses API -> Chat Completions
     chat_request = convert_responses_request_to_chat_completions(body)
 
+    # Extract proxy_x_session_id from headers if present (same as chat endpoint)
+    proxy_session_id = request.headers.get("proxy_x_session_id") or request.headers.get("proxy-x-session-id")
+    if proxy_session_id:
+        chat_request["_proxy_session_id"] = proxy_session_id
+
+    # Responses API clients (e.g. Codex) send tool results in a separate
+    # follow-up request, so the logging strategy must defer writing the trace
+    # until that follow-up arrives.  Chat completions clients already include
+    # tool results in the message history, so they don't need this.
+    chat_request["_proxy_defer_tool_results"] = True
+
     stream = body.get("stream", False)
     # When the backend doesn't support streaming tool call parsing
     # (e.g. vLLM with llama_nemotron_json), make a non-streaming request
