@@ -244,11 +244,15 @@ if tt.get('cached', 0):
 print()
 print(f'  Strong model:    {s.get(\"model\", \"n/a\")}')
 print(f'    Requests:      {s[\"request_count\"]}  ({s[\"request_pct\"]}%)')
-print(f'    Tokens:        {s[\"total_tokens\"]:,}  ({s[\"token_pct\"]}%)')
+print(f'    Input tokens:  {s[\"prompt_tokens\"]:,}')
+print(f'    Output tokens: {s[\"completion_tokens\"]:,}')
+print(f'    Total tokens:  {s[\"total_tokens\"]:,}  ({s[\"token_pct\"]}%)')
 print()
 print(f'  Weak model:      {w.get(\"model\", \"n/a\")}')
 print(f'    Requests:      {w[\"request_count\"]}  ({w[\"request_pct\"]}%)')
-print(f'    Tokens:        {w[\"total_tokens\"]:,}  ({w[\"token_pct\"]}%)')
+print(f'    Input tokens:  {w[\"prompt_tokens\"]:,}')
+print(f'    Output tokens: {w[\"completion_tokens\"]:,}')
+print(f'    Total tokens:  {w[\"total_tokens\"]:,}  ({w[\"token_pct\"]}%)')
 ro = d.get('routing_overhead')
 if ro and ro.get('count', 0):
     print()
@@ -258,6 +262,51 @@ if ro and ro.get('count', 0):
     print(f'    Max at request #{ro[\"max_ms_request_number\"]} of {ro[\"count\"]}')
     print(f'    Total:         {ro[\"total_ms\"]:,.2f} ms')
 " "$STATS_JSON"
+
+    # Save raw stats JSON to tmp/router_runs/ for historical record
+    RUNS_DIR="${SCRIPT_DIR}/tmp/router_runs"
+    mkdir -p "$RUNS_DIR"
+    TIMESTAMP=$(date +"%Y-%m-%d_%H-%M-%S")
+    STATS_FILE="${RUNS_DIR}/stats_${TIMESTAMP}.json"
+    python3 -c "
+import json, sys, os, platform, subprocess
+d = json.loads(sys.argv[1])
+
+# Git info
+git_branch = ''
+git_commit = ''
+git_dirty = False
+try:
+    git_branch = subprocess.check_output(['git', 'rev-parse', '--abbrev-ref', 'HEAD'], stderr=subprocess.DEVNULL).decode().strip()
+    git_commit = subprocess.check_output(['git', 'rev-parse', '--short', 'HEAD'], stderr=subprocess.DEVNULL).decode().strip()
+    git_dirty = subprocess.call(['git', 'diff', '--quiet'], stderr=subprocess.DEVNULL) != 0
+except Exception:
+    pass
+
+d['_meta'] = {
+    'timestamp': '${TIMESTAMP}',
+    'threshold': ${THRESHOLD},
+    'dataset': '${DATASET}',
+    'agent': '${AGENT}',
+    'model': '${MODEL}',
+    'n_concurrent': ${N_CONCURRENT},
+    'reasoning_effort': '${REASONING_EFFORT}',
+    'port': ${PORT},
+    'server_url': '${BASE_URL}',
+    'smoke': $( [[ \"${SMOKE}\" == \"true\" ]] && echo 'true' || echo 'false' ),
+    'task_id': '${TASK_ID}' or None,
+    'n_tasks': '${N_TASKS}' or None,
+    'harbor_exit_code': ${HARBOR_EXIT},
+    'git_branch': git_branch,
+    'git_commit': git_commit,
+    'git_dirty': git_dirty,
+    'hostname': platform.node(),
+    'python_version': platform.python_version(),
+    'user': os.environ.get('USER', ''),
+}
+print(json.dumps(d, indent=2))
+" "$STATS_JSON" > "$STATS_FILE"
+    success "Stats saved to ${STATS_FILE}"
 else
     warn "Could not fetch routing stats"
 fi
