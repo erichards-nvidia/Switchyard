@@ -248,12 +248,13 @@ class TestConvertResponsesRequestToChatCompletions:
         assert msgs[3]["tool_call_id"] == "call_def"
         assert msgs[3]["content"] == "65F cloudy"
 
-    def test_interleaved_function_calls_grouped_into_single_assistant_message(self):
-        """Sequential function_call/output pairs should merge into one assistant message.
+    def test_interleaved_function_calls_produce_separate_turns(self):
+        """Sequential function_call/output pairs represent separate turns.
 
-        Codex often sends interleaved pairs (call A, output A, call B, output B).
-        These must be grouped into a single assistant message with all tool_calls
-        followed by all tool results, so the model sees parallel-call patterns.
+        Codex sends interleaved pairs (call A, output A, call B, output B)
+        when each call was a separate LLM turn.  The transition from
+        function_call_output -> function_call marks a turn boundary.
+        Each turn should produce its own assistant message.
         """
         body = {
             "model": "gpt-4",
@@ -300,24 +301,30 @@ class TestConvertResponsesRequestToChatCompletions:
         # user message
         assert msgs[0] == {"role": "user", "content": "Explore the repo"}
 
-        # All 3 tool calls merged into ONE assistant message
+        # Turn 1: call_1
         assert msgs[1]["role"] == "assistant"
         assert msgs[1]["content"] is None
-        assert len(msgs[1]["tool_calls"]) == 3
+        assert len(msgs[1]["tool_calls"]) == 1
         assert msgs[1]["tool_calls"][0]["id"] == "call_1"
         assert msgs[1]["tool_calls"][0]["function"]["name"] == "exec_command"
-        assert msgs[1]["tool_calls"][1]["id"] == "call_2"
-        assert msgs[1]["tool_calls"][1]["function"]["name"] == "str_replace_editor"
-        assert msgs[1]["tool_calls"][2]["id"] == "call_3"
-        assert msgs[1]["tool_calls"][2]["function"]["name"] == "exec_command"
-
-        # All 3 tool results follow
         assert msgs[2] == {"role": "tool", "tool_call_id": "call_1", "content": "file1.py file2.py"}
-        assert msgs[3] == {"role": "tool", "tool_call_id": "call_2", "content": "# Agents\n..."}
-        assert msgs[4] == {"role": "tool", "tool_call_id": "call_3", "content": "# README"}
 
-        # Total: 1 user + 1 assistant + 3 tool = 5 messages
-        assert len(msgs) == 5
+        # Turn 2: call_2
+        assert msgs[3]["role"] == "assistant"
+        assert len(msgs[3]["tool_calls"]) == 1
+        assert msgs[3]["tool_calls"][0]["id"] == "call_2"
+        assert msgs[3]["tool_calls"][0]["function"]["name"] == "str_replace_editor"
+        assert msgs[4] == {"role": "tool", "tool_call_id": "call_2", "content": "# Agents\n..."}
+
+        # Turn 3: call_3
+        assert msgs[5]["role"] == "assistant"
+        assert len(msgs[5]["tool_calls"]) == 1
+        assert msgs[5]["tool_calls"][0]["id"] == "call_3"
+        assert msgs[5]["tool_calls"][0]["function"]["name"] == "exec_command"
+        assert msgs[6] == {"role": "tool", "tool_call_id": "call_3", "content": "# README"}
+
+        # Total: 1 user + 3 * (assistant + tool) = 7 messages
+        assert len(msgs) == 7
 
     def test_tool_blocks_separated_by_message(self):
         """Tool blocks separated by a message should produce separate assistant messages."""
