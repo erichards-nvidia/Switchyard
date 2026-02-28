@@ -290,9 +290,14 @@ print(f'    TOTAL COST:    \${total_cost:,.2f}')
     mkdir -p "$RUNS_DIR"
     TIMESTAMP=$(date +"%Y-%m-%d_%H-%M-%S")
     STATS_FILE="${RUNS_DIR}/stats_${TIMESTAMP}.json"
+    SMOKE_BOOL="$( [[ "${SMOKE}" == "true" ]] && echo 'true' || echo 'false' )"
     python3 -c "
 import json, sys, os, platform, subprocess
+
 d = json.loads(sys.argv[1])
+smoke_val = sys.argv[2] == 'true'
+task_id = sys.argv[3] or None
+n_tasks = sys.argv[4] or None
 
 # Git info
 git_branch = ''
@@ -315,9 +320,9 @@ d['_meta'] = {
     'reasoning_effort': '${REASONING_EFFORT}',
     'port': ${PORT},
     'server_url': '${BASE_URL}',
-    'smoke': $( [[ \"${SMOKE}\" == \"true\" ]] && echo 'true' || echo 'false' ),
-    'task_id': '${TASK_ID}' or None,
-    'n_tasks': '${N_TASKS}' or None,
+    'smoke': smoke_val,
+    'task_id': task_id,
+    'n_tasks': n_tasks,
     'harbor_exit_code': ${HARBOR_EXIT},
     'git_branch': git_branch,
     'git_commit': git_commit,
@@ -359,7 +364,7 @@ d['cost_estimate'] = {
     'total_cost': round(s_input_cost + s_output_cost + w_input_cost + w_output_cost, 4),
 }
 print(json.dumps(d, indent=2))
-" "$STATS_JSON" > "$STATS_FILE"
+" "$STATS_JSON" "$SMOKE_BOOL" "${TASK_ID}" "${N_TASKS}" > "$STATS_FILE"
     success "Stats saved to ${STATS_FILE}"
 else
     warn "Could not fetch routing stats"
