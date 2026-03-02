@@ -423,7 +423,7 @@ def main() -> int:
         "--router-type",
         type=str,
         default="bert",
-        choices=["bert", "causal_llm", "mf", "sw_ranking"],
+        choices=["bert", "causal_llm", "mf", "sw_ranking", "random"],
         help="Router algorithm (default: bert). Only used with --router.",
     )
     parser.add_argument(

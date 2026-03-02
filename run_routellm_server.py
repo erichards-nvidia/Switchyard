@@ -502,7 +502,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--router-type", type=str, default=DEFAULT_ROUTER_TYPE,
-        choices=["bert", "causal_llm", "mf", "sw_ranking"],
+        choices=["bert", "causal_llm", "mf", "sw_ranking", "random"],
         help=f"Router algorithm (default: {DEFAULT_ROUTER_TYPE})",
     )
     parser.add_argument(
