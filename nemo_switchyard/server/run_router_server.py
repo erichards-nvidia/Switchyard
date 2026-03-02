@@ -90,9 +90,10 @@ def main() -> None:
         "--router-type",
         type=str,
         default=_UNSET,
-        choices=["bert", "causal_llm", "mf", "sw_ranking"],
+        choices=["bert", "causal_llm", "mf", "sw_ranking", "random"],
         help="Router algorithm (default: bert). bert and causal_llm are local; "
-        "mf and sw_ranking require OPENAI_API_KEY for embeddings.",
+        "mf and sw_ranking require OPENAI_API_KEY for embeddings. "
+        "random routes randomly (baseline).",
     )
     parser.add_argument(
         "--threshold",

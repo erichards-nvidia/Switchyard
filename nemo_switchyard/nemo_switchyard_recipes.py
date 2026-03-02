@@ -95,8 +95,7 @@ class NemoSwitchyardRecipes:
             "strong_model_config": strong_model_config or ModelConfig(),
             "weak_model_config": weak_model_config or ModelConfig(),
         }
-        if router_checkpoint is not None:
-            config_kwargs["router_checkpoint"] = router_checkpoint
+        config_kwargs["router_checkpoint"] = router_checkpoint
         config = NemoSwitchyardRouteLLMStrategyConfig(**config_kwargs)
         return NemoSwitchyard([NemoSwitchyardRouteLLMStrategy(config)])
 
