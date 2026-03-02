@@ -188,10 +188,9 @@ class NemoSwitchyardRouteLLMStrategyConfig:
             },
             RouteLLMConfigPreset.TERMINAL_BENCH_EXPERIMENT: {
                 "threshold": 0.6,
-                "router_type": "random",
                 "strong_model": "openai/openai/openai/gpt-5.2",
                 "weak_model": "openai/nvidia/nvidia/nemotron-3-super-preview",
-                "router_checkpoint": None,
+                "router_checkpoint": "routellm/bert_mmlu_augmented",
                 "strong_model_config": ModelConfig(
                     supports_reasoning_effort=True, max_output_tokens=128_000
                 ),
