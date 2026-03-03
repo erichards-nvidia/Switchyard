@@ -3,12 +3,12 @@
 import logging
 from typing import TYPE_CHECKING, Any
 
-from openai import OpenAI, AsyncOpenAI
+from openai import AsyncOpenAI, OpenAI
 
-from nemo_switchyard.strategy.nemo_switchyard_strategy import NemoSwitchyardStrategy
 from nemo_switchyard.nemo_switchyard_openai_client_strategy_config import (
     NemoSwitchyardOpenAIClientStrategyConfig,
 )
+from nemo_switchyard.strategy.nemo_switchyard_strategy import NemoSwitchyardStrategy
 
 if TYPE_CHECKING:
     from nemo_switchyard.proxy_context import ProxyContext
@@ -102,7 +102,7 @@ class NemoSwitchyardOpenAIClientStrategy(NemoSwitchyardStrategy):
 
     def _prepare_request(self, data: dict[str, Any]) -> dict[str, Any]:
         """Prepare request data, applying model override if configured.
-        
+
         Raises:
             ValueError: If no model is available (neither in config nor request).
         """
@@ -128,6 +128,10 @@ class NemoSwitchyardOpenAIClientStrategy(NemoSwitchyardStrategy):
                 "No model specified. Either configure a model in the strategy config "
                 "or ensure the incoming request includes a 'model' field."
             )
+
+        # Apply default max_tokens if not present in request
+        if self.config.default_max_tokens and "max_tokens" not in request_data:
+            request_data["max_tokens"] = self.config.default_max_tokens
 
         # Add stream_options.include_usage for streaming requests if configured
         # This allows capturing token usage from the final streaming chunk
