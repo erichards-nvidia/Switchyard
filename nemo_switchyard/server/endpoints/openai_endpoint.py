@@ -177,11 +177,25 @@ async def chat_completions(request: Request):
     # Read the raw JSON — no Pydantic parsing, nothing dropped.
     request_dict: dict[str, Any] = await request.json()
 
-    # Extract proxy_x_session_id from headers if present
-    proxy_session_id = request.headers.get("proxy_x_session_id") or request.headers.get("proxy-x-session-id")
+    # Resolve session ID for trace grouping, stripping it from the request
+    # so it is never forwarded upstream (OpenAI rejects unknown parameters).
+    # Priority:
+    #   1. explicit HTTP header (proxy_x_session_id / proxy-x-session-id)
+    #   2. top-level session_id — injected by Harbor via --ak "session_id=..."
+    #   3. extra_body.session_id — fallback for other LiteLLM callers
+    proxy_session_id = (
+        request.headers.get("proxy_x_session_id")
+        or request.headers.get("proxy-x-session-id")
+    )
+    if not proxy_session_id:
+        proxy_session_id = request_dict.pop("session_id", None)
+    if not proxy_session_id:
+        extra_body = request_dict.get("extra_body")
+        if isinstance(extra_body, dict):
+            proxy_session_id = extra_body.pop("session_id", None)
     if proxy_session_id:
         request_dict["_proxy_session_id"] = proxy_session_id
-        logger.info(f"Using session ID from header: {proxy_session_id}")
+        logger.info(f"Using session ID: {proxy_session_id}")
 
     stream = request_dict.get("stream", False)
 

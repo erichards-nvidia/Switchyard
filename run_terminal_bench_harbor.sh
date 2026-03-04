@@ -42,6 +42,7 @@ N_CONCURRENT=4
 N_TASKS=""
 THRESHOLD=0.55
 REASONING_EFFORT="medium"
+SESSION_ID=""
 
 # ---- Colors ---------------------------------------------------------------
 
@@ -83,6 +84,8 @@ while [[ $# -gt 0 ]]; do
             REASONING_EFFORT="$2"; shift 2 ;;
         --n-tasks)
             N_TASKS="$2"; shift 2 ;;
+        --session-id)
+            SESSION_ID="$2"; shift 2 ;;
         -h|--help)
             cat <<'HELP'
 Usage: ./run_terminal_bench_harbor.sh [OPTIONS]
@@ -166,6 +169,10 @@ HARBOR_CMD=(
     --ak "reasoning_effort=$REASONING_EFFORT"
 )
 
+if [[ -n "$SESSION_ID" ]]; then
+    HARBOR_CMD+=(--ak "session_id=$SESSION_ID")
+fi
+
 if [[ -n "$TASK_ID" ]]; then
     HARBOR_CMD+=(--task-name "$TASK_ID")
 fi
@@ -192,6 +199,9 @@ if [[ -n "$N_TASKS" ]]; then
 fi
 if [[ -n "$TASK_ID" ]]; then
     printf "  %-16s %s\n" "Task" "${TASK_ID}"
+fi
+if [[ -n "$SESSION_ID" ]]; then
+    printf "  %-16s %s\n" "Session ID" "${SESSION_ID}"
 fi
 if [[ "$SMOKE" == "true" ]]; then
     printf "  %-16s %s\n" "Mode" "Smoke test"

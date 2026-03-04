@@ -136,6 +136,11 @@ class NemoSwitchyardRouteLLMStrategyConfig:
     weak_model_config: ModelConfig = field(
         default_factory=lambda: ModelConfig(max_output_tokens=128_000)
     )
+    routellm_config: Optional[dict] = None
+    """Optional RouteLLM router config dict passed directly to the Controller.
+    Overrides ``router_checkpoint`` when set.  Example:
+    ``{"causal_llm": {"checkpoint_path": "routellm/causal_llm_mmlu_augmented",
+    "model_id": "meta-llama/Meta-Llama-3-8B"}}``."""
 
     @classmethod
     def from_preset(

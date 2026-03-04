@@ -11,6 +11,7 @@ class RecipeName(Enum):
     ROUTELLM = "routellm"
     OPENAI = "openai"
     ANTHROPIC = "anthropic"
+    VLLM_SEMANTIC_ROUTER = "vllm_semantic_router"
 from nemo_switchyard.nemo_switchyard_openai_client_strategy_config import (
     NemoSwitchyardOpenAIClientStrategyConfig,
 )
@@ -68,6 +69,7 @@ class NemoSwitchyardRecipes:
         max_context_tokens: int = 0,
         strong_model_config: Optional["ModelConfig"] = None,
         weak_model_config: Optional["ModelConfig"] = None,
+        routellm_config: Optional[dict] = None,
     ) -> NemoSwitchyard:
         """
         RouteLLM routing with default settings.
@@ -96,6 +98,10 @@ class NemoSwitchyardRecipes:
             "weak_model_config": weak_model_config or ModelConfig(),
         }
         config_kwargs["router_checkpoint"] = router_checkpoint
+        if router_checkpoint is not None:
+            config_kwargs["router_checkpoint"] = router_checkpoint
+        if routellm_config is not None:
+            config_kwargs["routellm_config"] = routellm_config
         config = NemoSwitchyardRouteLLMStrategyConfig(**config_kwargs)
         return NemoSwitchyard([NemoSwitchyardRouteLLMStrategy(config)])
 
@@ -214,3 +220,72 @@ class NemoSwitchyardRecipes:
             strategies.append(NemoSwitchyardStreamingDataLoggingStrategy(streaming_config))
 
         return NemoSwitchyard(strategies)
+
+    # ------------------------------------------------------------------
+    # vLLM Semantic Router (plugin-based)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def vllm_semantic_router_recipe(
+        *,
+        classification_url: str = "http://localhost:8081/v1/classify",
+        default_model: str = "nvidia/openai/gpt-oss-120b",
+        api_base: Optional[str] = None,
+        api_key: Optional[str] = None,
+        model_mapping: Optional[dict[str, str]] = None,
+        timeout: float = 10.0,
+        max_context_tokens: int = 0,
+        default_max_tokens: int = 32_000,
+    ) -> NemoSwitchyard:
+        """
+        vLLM Semantic Router with plugin architecture.
+
+        Routes requests through a running vLLM-SR instance for
+        signal-based classification, then calls the selected model
+        via LiteLLM.
+
+        Chain: PluginRouterStrategy(VLLMSemanticRouterPlugin)
+
+        Args:
+            classification_url: URL of the vLLM-SR Classification API.
+            default_model: Fallback model when classification fails.
+            api_base: API base URL for the LLM backend.
+            api_key: API key for the LLM backend.
+            model_mapping: Map vLLM-SR model names to LiteLLM names.
+            timeout: HTTP timeout for classification requests.
+            max_context_tokens: Max input token budget (0 = disabled).
+        """
+        from nemo_switchyard.plugins.vllm_semantic_router import (
+            VLLMSemanticRouterPlugin,
+            VLLMSemanticRouterConfig,
+        )
+        from nemo_switchyard.strategy.nemo_switchyard_plugin_router_strategy import (
+            NemoSwitchyardPluginRouterStrategy,
+        )
+        from nemo_switchyard.nemo_switchyard_plugin_router_strategy_config import (
+            PluginRouterStrategyConfig,
+        )
+
+        router = VLLMSemanticRouterPlugin(
+            VLLMSemanticRouterConfig(
+                classification_url=classification_url,
+                default_model=default_model,
+                model_mapping=model_mapping or {},
+                timeout=timeout,
+            )
+        )
+
+        strategy_config = PluginRouterStrategyConfig(
+            default_model=default_model,
+            api_base=api_base,
+            api_key=api_key,
+            max_context_tokens=max_context_tokens,
+            default_max_tokens=default_max_tokens,
+        )
+
+        return NemoSwitchyard([
+            NemoSwitchyardPluginRouterStrategy(
+                config=strategy_config,
+                router=router,
+            ),
+        ])
