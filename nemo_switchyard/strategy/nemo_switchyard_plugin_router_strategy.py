@@ -239,7 +239,7 @@ class NemoSwitchyardPluginRouterStrategy(NemoSwitchyardStrategy):
             )
 
     def _build_litellm_extra(self) -> dict[str, Any]:
-        extra: dict[str, Any] = {}
+        extra: dict[str, Any] = {"drop_params": True}
         if self.config.api_base is not None:
             extra["api_base"] = self.config.api_base
         if self.config.api_key is not None:

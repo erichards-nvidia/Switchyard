@@ -87,7 +87,7 @@ def colored(text: str, color: str) -> str:
 from nemo_switchyard.nemo_switchyard_recipes import NemoSwitchyardRecipes
 from nemo_switchyard.server.nemo_switchyard_server import NemoSwitchyardServer
 from nemo_switchyard.server.nemo_switchyard_server_config import NemoSwitchyardServerConfig
-from nemo_switchyard.server.endpoints import HealthEndpoint, OpenAIChatEndpoint, OpenAIResponsesEndpoint
+from nemo_switchyard.server.endpoints import HealthEndpoint, OpenAIChatEndpoint, OpenAIResponsesEndpoint, RoutingStatsEndpoint
 
 _REPO_ROOT = Path(__file__).parent.parent.parent
 _DEFAULT_SECRETS_FILE = _REPO_ROOT / "secrets" / "secrets.json"
@@ -123,14 +123,14 @@ def main() -> None:
     parser.add_argument(
         "--default-model",
         type=str,
-        default="openai/nvidia/openai/gpt-oss-120b",
-        help="Fallback model when classification fails (default: openai/nvidia/openai/gpt-oss-120b)",
+        default="openai/openai/openai/gpt-5.2",
+        help="Fallback model when classification fails (default: openai/openai/openai/gpt-5.2)",
     )
     parser.add_argument(
         "--api-base",
         type=str,
-        default=None,
-        help="API base URL for the LLM backend (falls back to secrets.json)",
+        default="https://inference-api.nvidia.com/v1",
+        help="API base URL for the LLM backend (default: https://inference-api.nvidia.com/v1, falls back to secrets.json)",
     )
     parser.add_argument(
         "--api-key",
@@ -138,12 +138,16 @@ def main() -> None:
         default=None,
         help="API key for the LLM backend (falls back to secrets.json, then OPENAI_API_KEY env var)",
     )
+    _default_model_mapping = json.dumps({
+        "openai/gpt-5.2": "openai/openai/openai/gpt-5.2",
+        "nvidia/llama-3.3-nemotron-super-49b-v1.5": "openai/nvidia/nvidia/llama-3.3-nemotron-super-49b-v1.5",
+    })
     parser.add_argument(
         "--model-mapping",
         type=str,
-        default=None,
-        help='JSON mapping of vLLM-SR model names to LiteLLM names, e.g. '
-             '\'{"nvidia/openai/gpt-oss-120b": "openai/nvidia/openai/gpt-oss-120b"}\'',
+        default=_default_model_mapping,
+        help='JSON mapping of vLLM-SR model names to LiteLLM names. '
+             f'Default: {_default_model_mapping}',
     )
     parser.add_argument(
         "--classification-timeout",
@@ -156,6 +160,12 @@ def main() -> None:
         type=int,
         default=0,
         help="Maximum input token budget for context-window trimming. 0 = disabled (default).",
+    )
+    parser.add_argument(
+        "--max-output-tokens",
+        type=int,
+        default=32000,
+        help="Default max_tokens for completions. Keeps weak models within context window (default: 32000).",
     )
     parser.add_argument(
         "--agent", type=str, default="terminus-2",
@@ -174,6 +184,10 @@ def main() -> None:
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     )
     logger = logging.getLogger(__name__)
+
+    # Suppress noisy LiteLLM INFO logs during benchmarks
+    logging.getLogger("LiteLLM").setLevel(logging.WARNING)
+    logging.getLogger("litellm").setLevel(logging.WARNING)
 
     secrets_api_key = None
     secrets_base_url = None
@@ -215,11 +229,17 @@ def main() -> None:
         model_mapping=model_mapping,
         timeout=args.classification_timeout,
         max_context_tokens=max_context_tokens,
+        default_max_tokens=args.max_output_tokens,
     )
+
+    strategy = switchyard.strategies[0]
+    endpoints = [HealthEndpoint(), OpenAIChatEndpoint(), OpenAIResponsesEndpoint()]
+    if hasattr(strategy, "get_routing_stats") and hasattr(strategy, "reset_routing_stats"):
+        endpoints.append(RoutingStatsEndpoint(strategy))
 
     server = NemoSwitchyardServer(
         switchyard=switchyard,
-        endpoints=[HealthEndpoint(), OpenAIChatEndpoint(), OpenAIResponsesEndpoint()],
+        endpoints=endpoints,
         config=NemoSwitchyardServerConfig(host=args.host, port=port),
     )
 

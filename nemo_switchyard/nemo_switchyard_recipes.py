@@ -69,6 +69,7 @@ class NemoSwitchyardRecipes:
         max_context_tokens: int = 0,
         strong_model_config: Optional["ModelConfig"] = None,
         weak_model_config: Optional["ModelConfig"] = None,
+        routellm_config: Optional[dict] = None,
     ) -> NemoSwitchyard:
         """
         RouteLLM routing with default settings.
@@ -97,6 +98,10 @@ class NemoSwitchyardRecipes:
             "weak_model_config": weak_model_config or ModelConfig(),
         }
         config_kwargs["router_checkpoint"] = router_checkpoint
+        if router_checkpoint is not None:
+            config_kwargs["router_checkpoint"] = router_checkpoint
+        if routellm_config is not None:
+            config_kwargs["routellm_config"] = routellm_config
         config = NemoSwitchyardRouteLLMStrategyConfig(**config_kwargs)
         return NemoSwitchyard([NemoSwitchyardRouteLLMStrategy(config)])
 
@@ -230,6 +235,7 @@ class NemoSwitchyardRecipes:
         model_mapping: Optional[dict[str, str]] = None,
         timeout: float = 10.0,
         max_context_tokens: int = 0,
+        default_max_tokens: int = 32_000,
     ) -> NemoSwitchyard:
         """
         vLLM Semantic Router with plugin architecture.
@@ -274,6 +280,7 @@ class NemoSwitchyardRecipes:
             api_base=api_base,
             api_key=api_key,
             max_context_tokens=max_context_tokens,
+            default_max_tokens=default_max_tokens,
         )
 
         return NemoSwitchyard([

@@ -532,6 +532,11 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
         # Process current response
         entry = self._processor.process(input_data)
 
+        # Enrich trace with routing metadata if available
+        routing_meta = ctx.metadata.get("_routing")
+        if routing_meta:
+            entry["routing"] = routing_meta
+
         # --- defer or write immediately ---
         # Only defer for Responses API clients (Codex) where tool results
         # arrive in a separate follow-up request.  Chat Completions clients

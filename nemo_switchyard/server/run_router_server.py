@@ -25,7 +25,6 @@ import logging
 import os
 from pathlib import Path
 
-from nemo_switchyard.nemo_switchyard_recipes import NemoSwitchyardRecipes
 from nemo_switchyard.nemo_switchyard_routellm_strategy_config import (
     ModelConfig,
     NemoSwitchyardRouteLLMStrategyConfig,
@@ -191,7 +190,39 @@ def main() -> None:
         help="Explicit max output tokens for the weak model. "
         "Overrides litellm registry and default_max_tokens fallback.",
     )
+    parser.add_argument(
+        "--routellm-config",
+        type=str,
+        default=None,
+        help="Path to a YAML file with custom RouteLLM router config. "
+        "Overrides --router-checkpoint when set. Example YAML: "
+        '{"causal_llm": {"checkpoint_path": "routellm/causal_llm_mmlu_augmented", '
+        '"model_id": "meta-llama/Meta-Llama-3-8B"}}',
+    )
     parser.add_argument("--reload", action="store_true", help="Enable auto-reload")
+
+    # Trace logging
+    parser.add_argument(
+        "--enable-trace-logging",
+        action="store_true",
+        default=False,
+        help="Enable per-request trace logging to JSONL files. "
+        "Each request/response pair is written with full routing metadata.",
+    )
+    parser.add_argument(
+        "--trace-log-dir",
+        type=str,
+        default="./logs/routing_traces",
+        help="Directory for trace log files (default: ./logs/routing_traces).",
+    )
+    parser.add_argument(
+        "--trace-processor-type",
+        type=str,
+        default="pair",
+        choices=["pair", "message_history"],
+        help="Trace format: 'pair' (OpenCode format with routing metadata) "
+        "or 'message_history' (full conversation). Default: pair.",
+    )
     args = parser.parse_args()
 
     logging.basicConfig(
@@ -308,29 +339,64 @@ def main() -> None:
         )
 
     # -----------------------------------------------------------------
-    # Create switchyard with RouteLLM recipe
+    # Load custom RouteLLM config YAML if provided
     # -----------------------------------------------------------------
-    switchyard = NemoSwitchyardRecipes.default_routellm_recipe(
-        strong_model=strategy_cfg.strong_model,
-        weak_model=strategy_cfg.weak_model,
-        router_type=strategy_cfg.router_type,
-        threshold=strategy_cfg.threshold,
-        api_base=strategy_cfg.api_base,
-        api_key=strategy_cfg.api_key,
-        max_routing_tokens=strategy_cfg.max_routing_tokens,
-        router_checkpoint=strategy_cfg.router_checkpoint,
-        no_cache_for_benchmark=strategy_cfg.no_cache_for_benchmark,
-        max_context_tokens=strategy_cfg.max_context_tokens,
-        strong_model_config=strategy_cfg.strong_model_config,
-        weak_model_config=strategy_cfg.weak_model_config,
+    if args.routellm_config:
+        import yaml
+
+        with open(args.routellm_config) as f:
+            strategy_cfg.routellm_config = yaml.safe_load(f)
+        logger.info(
+            "Loaded custom RouteLLM config from %s: %s",
+            args.routellm_config,
+            strategy_cfg.routellm_config,
+        )
+
+    # -----------------------------------------------------------------
+    # Create switchyard with RouteLLM strategy + optional trace logging
+    # -----------------------------------------------------------------
+    from nemo_switchyard.nemo_switchyard import NemoSwitchyard
+    from nemo_switchyard.strategy.nemo_switchyard_routellm_strategy import (
+        NemoSwitchyardRouteLLMStrategy,
     )
+
+    routellm_strategy = NemoSwitchyardRouteLLMStrategy(strategy_cfg)
+    strategies = []
+
+    if args.enable_trace_logging:
+        from nemo_switchyard.strategy.nemo_switchyard_request_buffer_strategy import (
+            NemoSwitchyardRequestBufferStrategy,
+        )
+        from nemo_switchyard.strategy.nemo_switchyard_streaming_data_logging_strategy import (
+            NemoSwitchyardStreamingDataLoggingStrategy,
+        )
+        from nemo_switchyard.nemo_switchyard_streaming_data_logging_strategy_config import (
+            NemoSwitchyardStreamingDataLoggingStrategyConfig,
+        )
+
+        trace_config = NemoSwitchyardStreamingDataLoggingStrategyConfig(
+            log_dir=args.trace_log_dir,
+            processor_type=args.trace_processor_type,
+            provider_id="routellm",
+            agent="routellm-router",
+        )
+        strategies.append(NemoSwitchyardRequestBufferStrategy())
+        strategies.append(routellm_strategy)
+        strategies.append(NemoSwitchyardStreamingDataLoggingStrategy(trace_config))
+        logger.info(
+            "Trace logging enabled: dir=%s, format=%s",
+            args.trace_log_dir, args.trace_processor_type,
+        )
+    else:
+        strategies.append(routellm_strategy)
+
+    switchyard = NemoSwitchyard(strategies)
 
     # Patch embedding model name on the router after construction if specified.
     embeddings_model = args.embeddings_model or os.environ.get("EMBEDDINGS_MODEL")
     if embeddings_model and strategy_cfg.router_type in embedding_routers:
-        strategy = switchyard.strategies[0]  # RouteLLM strategy is the only one
-        router_obj = strategy.controller.routers[strategy_cfg.router_type]
-        if hasattr(router_obj, "model") and hasattr(router_obj.model, "embedding_model"):
+        router_obj = routellm_strategy.controller.routers[strategy_cfg.router_type]
+        if hasattr(router_obj, "model") and hasattr(router_obj.model, "embedding_model"):  # noqa: E501
             router_obj.model.embedding_model = embeddings_model
             logger.info("Patched embedding model -> %s", embeddings_model)
 
@@ -347,6 +413,8 @@ def main() -> None:
     )
     if api_base:
         logger.info(f"API base: {api_base}")
+    if args.enable_trace_logging:
+        logger.info(f"Trace logging: {args.trace_log_dir} (format={args.trace_processor_type})")
 
     server.serve(reload=args.reload)
 

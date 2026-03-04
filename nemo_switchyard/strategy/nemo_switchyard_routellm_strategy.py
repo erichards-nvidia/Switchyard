@@ -259,7 +259,9 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
             controller_kwargs["api_key"] = config.api_key
         if config.progress_bar:
             controller_kwargs["progress_bar"] = config.progress_bar
-        if config.router_checkpoint:
+        if config.routellm_config is not None:
+            controller_kwargs["config"] = config.routellm_config
+        elif config.router_checkpoint and config.router_type != "random":
             controller_kwargs["config"] = {
                 config.router_type: {"checkpoint_path": config.router_checkpoint}
             }
@@ -275,14 +277,25 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
             try:
                 from transformers import AutoTokenizer
 
-                checkpoint = config.router_checkpoint
-                if checkpoint:
+                # When routellm_config is set, prefer model_id (base model
+                # whose tokenizer works) over checkpoint_path (which may
+                # lack tokenizer vocab files for fine-tuned checkpoints).
+                tokenizer_source = config.router_checkpoint
+                if config.routellm_config is not None:
+                    router_cfg = config.routellm_config.get(config.router_type, {})
+                    tokenizer_source = (
+                        router_cfg.get("model_id")
+                        or router_cfg.get("checkpoint_path")
+                        or tokenizer_source
+                    )
+
+                if tokenizer_source:
                     self._tokenizer = AutoTokenizer.from_pretrained(
-                        checkpoint
+                        tokenizer_source
                     )
                     logger.info(
                         "Loaded tokenizer for tail-truncation: %s",
-                        checkpoint,
+                        tokenizer_source,
                     )
             except Exception:
                 logger.warning(
@@ -385,6 +398,30 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
             data.pop("top_p")
         return data
 
+    @staticmethod
+    def _truncate_tool_call_ids(data: dict, max_len: int = 40) -> None:
+        """Truncate tool_call IDs that exceed provider limits.
+
+        Some models (e.g. NVIDIA nemotron) generate IDs longer than
+        OpenAI's 40-char limit.  When routing switches models mid-conversation,
+        the accumulated history may contain oversized IDs that get rejected.
+        Truncates both tool_calls[].id and tool-role messages' tool_call_id.
+        """
+        id_map: dict[str, str] = {}
+        for msg in data.get("messages", []):
+            for tc in msg.get("tool_calls", []) or []:
+                old_id = tc.get("id", "")
+                if len(old_id) > max_len:
+                    new_id = old_id[:max_len]
+                    id_map[old_id] = new_id
+                    tc["id"] = new_id
+            if msg.get("role") == "tool":
+                old_id = msg.get("tool_call_id", "")
+                if old_id in id_map:
+                    msg["tool_call_id"] = id_map[old_id]
+                elif len(old_id) > max_len:
+                    msg["tool_call_id"] = old_id[:max_len]
+
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
@@ -473,21 +510,28 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
 
     def _classify_and_route(
         self, prompt: str | None, threshold_override: float | None = None,
-    ) -> str:
-        """Run the routing classifier on *prompt* and return the model.
+    ) -> tuple[str, float | None]:
+        """Run the routing classifier on *prompt* and return (model, score).
 
         Shared core for both Chat Completions and Responses API paths.
         Handles tail-truncation, logging, and the classifier call.
-        Returns the strong model when *prompt* is ``None``.
+        Returns the strong model (with score ``None``) when *prompt* is
+        ``None``.
 
         Args:
             prompt: The user query text to classify.
             threshold_override: Optional per-request threshold that
                 supersedes ``self.config.threshold`` for this call.
+
+        Returns:
+            Tuple of (routed_model, classifier_score).  *classifier_score*
+            is the raw strong-win-rate from the router (higher = more
+            likely to need the strong model), or ``None`` when no prompt
+            was available.
         """
         if prompt is None:
             logger.info("No user prompt extracted – defaulting to strong model")
-            return self.config.strong_model
+            return self.config.strong_model, None
 
         max_tokens = self.config.max_routing_tokens
         if max_tokens and self._tokenizer is not None:
@@ -509,13 +553,16 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
             "..." if len(prompt) > 80 else "",
             threshold,
         )
-        routed = self.controller.route(prompt, self.config.router_type, threshold)
-        logger.info("Classifier decision: %s", routed)
-        return routed
+
+        router_obj = self.controller.routers[self.config.router_type]
+        score = float(router_obj.calculate_strong_win_rate(prompt))
+        routed = self.config.strong_model if score >= threshold else self.config.weak_model
+        logger.info("Classifier score=%.4f, threshold=%.4f -> %s", score, threshold, routed)
+        return routed, score
 
     def _route_model(
         self, messages: list[dict], threshold_override: float | None = None,
-    ) -> str:
+    ) -> tuple[str, float | None]:
         """Determine the routed model for Chat Completions ``messages``."""
         return self._classify_and_route(
             self._extract_user_prompt(messages), threshold_override,
@@ -523,7 +570,7 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
 
     def _route_model_for_responses(
         self, input_data: str | list[dict], threshold_override: float | None = None,
-    ) -> str:
+    ) -> tuple[str, float | None]:
         """Determine the routed model for Responses API ``input``."""
         return self._classify_and_route(
             self._extract_user_prompt_from_input(input_data), threshold_override,
@@ -734,6 +781,9 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         HOSTED_VLLM_API_BASE) which is required for dual-endpoint
         routing scenarios.
         """
+        import litellm
+        litellm.drop_params = True
+
         extra: dict[str, Any] = {}
         if self.controller.api_base is not None:
             extra["api_base"] = self.controller.api_base
@@ -773,6 +823,7 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
             request_data.get("messages", [])
         )
         self._sanitize_params(request_data)
+        self._truncate_tool_call_ids(request_data)
 
         # ----- context-window trimming --------------------------------
         # Custom model strings (e.g. "aws/anthropic/claude-opus-4-5")
@@ -912,6 +963,27 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
     # Strategy interface (process methods)
     # ------------------------------------------------------------------
 
+    def _store_routing_metadata(
+        self,
+        ctx: "ProxyContext",
+        routed_model: str,
+        classifier_score: float | None,
+        threshold_override: float | None,
+        overhead_ms: float,
+    ) -> None:
+        """Store routing decision metadata in the proxy context."""
+        ctx.metadata["_routing"] = {
+            "routed_model": routed_model,
+            "tier": "strong" if self._is_strong(routed_model) else "weak",
+            "classifier_score": round(classifier_score, 4) if classifier_score is not None else None,
+            "threshold": threshold_override if threshold_override is not None else self.config.threshold,
+            "overhead_ms": round(overhead_ms, 2),
+            "router_type": self.config.router_type,
+            "strong_model": self.config.strong_model,
+            "weak_model": self.config.weak_model,
+        }
+        ctx.metadata["_proxy_actual_model"] = routed_model
+
     def process(self, ctx: "ProxyContext", data: Any) -> Any:
         """
         Route and complete the request using RouteLLM (sync).
@@ -928,7 +1000,7 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         t0 = time.perf_counter()
         request_data = self._strip_proxy_keys(dict(data))
         threshold_override = self._pop_threshold_override(request_data)
-        routed_model = self._route_model(
+        routed_model, classifier_score = self._route_model(
             request_data.get("messages", []), threshold_override,
         )
         request_data["model"] = routed_model
@@ -941,6 +1013,7 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
 
         routing_overhead_ms = (time.perf_counter() - t0) * 1000
         self._record_overhead(routing_overhead_ms)
+        self._store_routing_metadata(ctx, routed_model, classifier_score, threshold_override, routing_overhead_ms)
         response = completion(
             **self._build_litellm_extra(),
             **request_data,
@@ -965,7 +1038,7 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         t0 = time.perf_counter()
         request_data = self._strip_proxy_keys(dict(data))
         threshold_override = self._pop_threshold_override(request_data)
-        routed_model = self._route_model(
+        routed_model, classifier_score = self._route_model(
             request_data.get("messages", []), threshold_override,
         )
         request_data["model"] = routed_model
@@ -978,6 +1051,7 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
 
         routing_overhead_ms = (time.perf_counter() - t0) * 1000
         self._record_overhead(routing_overhead_ms)
+        self._store_routing_metadata(ctx, routed_model, classifier_score, threshold_override, routing_overhead_ms)
         response = await acompletion(
             **self._build_litellm_extra(),
             **request_data,
@@ -999,7 +1073,7 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         request_data = self._strip_proxy_keys(dict(data))
         threshold_override = self._pop_threshold_override(request_data)
         input_data = request_data.get("input", "")
-        routed_model = self._route_model_for_responses(
+        routed_model, classifier_score = self._route_model_for_responses(
             input_data, threshold_override,
         )
         request_data["model"] = routed_model
@@ -1020,6 +1094,7 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
 
         routing_overhead_ms = (time.perf_counter() - t0) * 1000
         self._record_overhead(routing_overhead_ms)
+        self._store_routing_metadata(ctx, routed_model, classifier_score, threshold_override, routing_overhead_ms)
         response = await aresponses(
             **self._build_litellm_extra(),
             **request_data,
