@@ -1,0 +1,110 @@
+# Dynamo Nemo Switchyard
+
+Combined Switchyard + KV Router for [ai-dynamo](https://github.com/ai-dynamo/dynamo). Routes requests across multiple model pools (e.g., strong/weak) using pluggable model routers, then applies per-pool KV-aware routing to select the best worker.
+
+**Architecture (2 hops instead of 3):**
+```
+Frontend -> Nemo Switchyard (model routing + KV routing) -> Worker
+```
+
+## Install
+
+```bash
+git clone <this-repo> && cd dynamo-switchyard
+uv venv && source .venv/bin/activate
+uv pip install ai-dynamo
+uv pip install .              # add .[routellm] for RouteLLM router support
+```
+
+## Quick Start
+
+### Prerequisites
+
+- NATS + etcd running (dynamo runtime dependency):
+  ```bash
+  docker compose -f deploy/docker-compose.yml up -d
+  ```
+- Model weights accessible (local path or HuggingFace ID)
+
+### Launch (single model, two pools)
+
+This example uses the same model for both pools to demonstrate the routing flow:
+
+```bash
+# Terminal 1: Strong pool worker
+DYN_SYSTEM_PORT=8081 python -m dynamo.vllm \
+    --model-path Qwen/Qwen3-0.6B \
+    --served-model-name Qwen/Qwen3-0.6B \
+    --namespace dynamo --component-name strong_vllm
+
+# Terminal 2: Weak pool worker
+DYN_SYSTEM_PORT=8082 python -m dynamo.vllm \
+    --model-path Qwen/Qwen3-0.6B \
+    --served-model-name Qwen/Qwen3-0.6B \
+    --namespace dynamo --component-name weak_vllm
+
+# Terminal 3: Nemo Switchyard (model router + KV router)
+python -m dynamo.nemo_switchyard \
+    --model-name Qwen/Qwen3-0.6B \
+    --model-path Qwen/Qwen3-0.6B \
+    --pool strong=dynamo.strong_vllm.generate \
+    --pool weak=dynamo.weak_vllm.generate \
+    --model-router routellm \
+    --routellm-algorithm mf \
+    --routellm-threshold 0.5 \
+    --routellm-strong-pool strong \
+    --routellm-weak-pool weak \
+    --router-block-size 128 \
+    --no-router-kv-events
+
+# Terminal 4: Frontend
+python -m dynamo.frontend --router-mode kv
+```
+
+### Launch (different models per pool, with re-tokenization)
+
+When pools serve different models, the switchyard re-tokenizes requests before forwarding:
+
+```bash
+python -m dynamo.nemo_switchyard \
+    --model-name my-model \
+    --model-path meta-llama/Llama-3.1-8B-Instruct \
+    --pool strong=dynamo.strong_vllm.generate \
+    --pool weak=dynamo.weak_vllm.generate \
+    --pool-model-path "strong=nvidia/gpt-oss-20b" \
+    --pool-model-path "weak=meta-llama/Llama-3.1-8B-Instruct" \
+    --model-router routellm \
+    --routellm-algorithm bert \
+    --routellm-threshold 0.5 \
+    --router-block-size 128 \
+    --no-router-kv-events
+```
+
+See `examples/` for full launch scripts.
+
+## CLI Reference
+
+```
+python -m dynamo.nemo_switchyard --help
+```
+
+Key options:
+
+| Flag | Description |
+|------|-------------|
+| `--model-name` | Model name for registration (must match workers) |
+| `--model-path` | HuggingFace ID or path for tokenizer |
+| `--pool` | Pool definition: `name=namespace.component.endpoint` (repeatable) |
+| `--pool-model-path` | Per-pool tokenizer: `pool_name=model_path` (repeatable) |
+| `--model-router` | Router strategy for pool selection (default: `routellm`) |
+| `--routellm-algorithm` | RouteLLM algorithm: `mf`, `bert`, `causal_llm`, `sw_ranking`, `random` |
+| `--routellm-threshold` | Classification threshold (higher = more requests to weak pool) |
+| `--router-block-size` | KV cache block size for routing decisions |
+| `--no-router-kv-events` | Predict cache state instead of receiving worker events |
+
+## How It Works
+
+1. **Model Router** (e.g., RouteLLM) classifies each request and selects a pool (strong/weak)
+2. **Re-tokenization** (optional): if the target pool uses a different tokenizer, the switchyard decodes and re-encodes the token IDs
+3. **KV Router** picks the best worker within the selected pool based on KV cache overlap
+4. Response streams back through the switchyard to the frontend
