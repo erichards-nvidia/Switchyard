@@ -26,46 +26,24 @@ uv pip install .              # add .[routellm] for RouteLLM router support
   ```
 - Model weights accessible (local path or HuggingFace ID)
 
-### Launch (single model, two pools)
+### Launch
 
-This example uses the same model for both pools to demonstrate the routing flow:
+Start each component in a separate terminal. This example uses `nvidia/gpt-oss-20b` as the strong model and `meta-llama/Llama-3.1-8B-Instruct` as the weak model.
 
 ```bash
 # Terminal 1: Strong pool worker
 DYN_SYSTEM_PORT=8081 python -m dynamo.vllm \
-    --model-path Qwen/Qwen3-0.6B \
-    --served-model-name Qwen/Qwen3-0.6B \
+    --model-path nvidia/gpt-oss-20b \
+    --served-model-name my-model \
     --namespace dynamo --component-name strong_vllm
 
 # Terminal 2: Weak pool worker
 DYN_SYSTEM_PORT=8082 python -m dynamo.vllm \
-    --model-path Qwen/Qwen3-0.6B \
-    --served-model-name Qwen/Qwen3-0.6B \
+    --model-path meta-llama/Llama-3.1-8B-Instruct \
+    --served-model-name my-model \
     --namespace dynamo --component-name weak_vllm
 
 # Terminal 3: Nemo Switchyard (model router + KV router)
-python -m dynamo.nemo_switchyard \
-    --model-name Qwen/Qwen3-0.6B \
-    --model-path Qwen/Qwen3-0.6B \
-    --pool strong=dynamo.strong_vllm.generate \
-    --pool weak=dynamo.weak_vllm.generate \
-    --model-router routellm \
-    --routellm-algorithm mf \
-    --routellm-threshold 0.5 \
-    --routellm-strong-pool strong \
-    --routellm-weak-pool weak \
-    --router-block-size 128 \
-    --no-router-kv-events
-
-# Terminal 4: Frontend
-python -m dynamo.frontend --router-mode kv
-```
-
-### Launch (different models per pool, with re-tokenization)
-
-When pools serve different models, the switchyard re-tokenizes requests before forwarding:
-
-```bash
 python -m dynamo.nemo_switchyard \
     --model-name my-model \
     --model-path meta-llama/Llama-3.1-8B-Instruct \
@@ -76,8 +54,13 @@ python -m dynamo.nemo_switchyard \
     --model-router routellm \
     --routellm-algorithm bert \
     --routellm-threshold 0.5 \
+    --routellm-strong-pool strong \
+    --routellm-weak-pool weak \
     --router-block-size 128 \
     --no-router-kv-events
+
+# Terminal 4: Frontend
+python -m dynamo.frontend --router-mode kv
 ```
 
 See `examples/` for full launch scripts.
