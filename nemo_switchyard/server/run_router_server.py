@@ -313,6 +313,11 @@ def main() -> None:
             "or set OPENAI_API_KEY environment variable."
         )
 
+    # Set OPENAI_API_KEY env var so that the RouteLLM import (which eagerly
+    # creates an OpenAI() client at module level) doesn't crash.
+    if api_key and not os.environ.get("OPENAI_API_KEY"):
+        os.environ["OPENAI_API_KEY"] = api_key
+
     # Apply resolved credentials to the strategy config.
     strategy_cfg.api_key = api_key
     strategy_cfg.api_base = api_base
