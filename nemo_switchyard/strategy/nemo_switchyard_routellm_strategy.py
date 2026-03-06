@@ -6,11 +6,12 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from nemo_switchyard.strategy.nemo_switchyard_strategy import NemoSwitchyardStrategy
 from nemo_switchyard.nemo_switchyard_routellm_strategy_config import (
     ModelConfig,
     NemoSwitchyardRouteLLMStrategyConfig,
+    ReasoningEffortPolicy,
 )
+from nemo_switchyard.strategy.nemo_switchyard_strategy import NemoSwitchyardStrategy
 
 if TYPE_CHECKING:
     from nemo_switchyard.proxy_context import ProxyContext
@@ -368,9 +369,9 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
             config.threshold,
         )
         logger.info(
-            "Model configs: strong(reasoning=%s), weak(reasoning=%s)",
-            config.strong_model_config.supports_reasoning_effort,
-            config.weak_model_config.supports_reasoning_effort,
+            "Model configs: strong(reasoning_policy=%s), weak(reasoning_policy=%s)",
+            config.strong_model_config.reasoning_effort_policy.value,
+            config.weak_model_config.reasoning_effort_policy.value,
         )
 
     # ------------------------------------------------------------------
@@ -748,11 +749,11 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
                 "Applied fallback max_tokens=%d for %s", default, model,
             )
 
-    def _strip_unsupported_params(self, request_data: dict[str, Any]) -> None:
-        """Strip parameters the routed model does not support.
+    def _apply_reasoning_effort_policy(self, request_data: dict[str, Any]) -> None:
+        """Apply the configured reasoning effort policy to the request.
 
-        Uses the per-model ``ModelConfig`` to decide which parameters
-        to remove.  Currently handles ``reasoning_effort``.
+        Uses the per-model ``ModelConfig.reasoning_effort_policy`` to
+        strip, pass through, or override the ``reasoning_effort`` param.
         """
         model = request_data.get("model", "")
         model_cfg = self._model_configs.get(model)
@@ -760,13 +761,29 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
             # Unknown model (shouldn't happen) — be safe, strip reasoning
             model_cfg = ModelConfig()
 
-        if not model_cfg.supports_reasoning_effort:
+        policy = model_cfg.reasoning_effort_policy
+
+        if policy == ReasoningEffortPolicy.PASSTHROUGH:
+            return
+
+        if policy == ReasoningEffortPolicy.STRIP:
             removed = request_data.pop("reasoning_effort", None)
             if removed is not None:
                 logger.info(
-                    "Stripped reasoning_effort=%r for %s (not supported)",
+                    "Stripped reasoning_effort=%r for %s (policy=STRIP)",
                     removed, model,
                 )
+            return
+
+        # FORCE_HIGH / FORCE_MEDIUM / FORCE_LOW
+        level = policy.value.removeprefix("force_")
+        old = request_data.get("reasoning_effort")
+        request_data["reasoning_effort"] = level
+        if old != level:
+            logger.info(
+                "Set reasoning_effort=%r for %s (was %r, policy=%s)",
+                level, model, old, policy.value,
+            )
 
     # ------------------------------------------------------------------
     # LiteLLM call helpers
@@ -815,8 +832,8 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
 
     def _prepare_request(self, data: Any) -> dict:
         """Prepare request data: strip proxy keys, route model, sanitize, trim."""
-        from litellm.utils import trim_messages
         from litellm import token_counter
+        from litellm.utils import trim_messages
 
         request_data = self._strip_proxy_keys(dict(data))
         request_data["model"] = self._route_model(
@@ -1005,7 +1022,7 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         )
         request_data["model"] = routed_model
         self._sanitize_params(request_data)
-        self._strip_unsupported_params(request_data)
+        self._apply_reasoning_effort_policy(request_data)
         self._trim_context(request_data)
         self._ensure_max_tokens(request_data)
         if self.config.no_cache_for_benchmark:
@@ -1043,7 +1060,7 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         )
         request_data["model"] = routed_model
         self._sanitize_params(request_data)
-        self._strip_unsupported_params(request_data)
+        self._apply_reasoning_effort_policy(request_data)
         self._trim_context(request_data)
         self._ensure_max_tokens(request_data)
         if self.config.no_cache_for_benchmark:
@@ -1078,7 +1095,7 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         )
         request_data["model"] = routed_model
         self._sanitize_params(request_data)
-        self._strip_unsupported_params(request_data)
+        self._apply_reasoning_effort_policy(request_data)
         self._trim_context(request_data)
         if self.config.no_cache_for_benchmark:
             self._inject_no_cache(request_data)

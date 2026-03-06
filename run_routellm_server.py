@@ -253,8 +253,8 @@ class RouterServer:
         embeddings_model: Optional[str] = None,
         max_context_tokens: int = 0,
         router_checkpoint: Optional[str] = None,
-        strong_supports_reasoning: bool = False,
-        weak_supports_reasoning: bool = False,
+        strong_reasoning_policy: str | None = None,
+        weak_reasoning_policy: str | None = None,
         strong_max_output_tokens: Optional[int] = None,
         weak_max_output_tokens: Optional[int] = None,
         router_config: Optional[str] = None,
@@ -275,8 +275,8 @@ class RouterServer:
         self.embeddings_model = embeddings_model
         self.router_checkpoint = router_checkpoint
         self.max_context_tokens = max_context_tokens
-        self.strong_supports_reasoning = strong_supports_reasoning
-        self.weak_supports_reasoning = weak_supports_reasoning
+        self.strong_reasoning_policy = strong_reasoning_policy
+        self.weak_reasoning_policy = weak_reasoning_policy
         self.strong_max_output_tokens = strong_max_output_tokens
         self.weak_max_output_tokens = weak_max_output_tokens
         self.process: Optional[subprocess.Popen] = None
@@ -338,10 +338,10 @@ class RouterServer:
             cmd.append("--no-cache-for-benchmark")
         if self.max_context_tokens > 0:
             cmd.extend(["--max-context-tokens", str(self.max_context_tokens)])
-        if self.strong_supports_reasoning:
-            cmd.append("--strong-supports-reasoning")
-        if self.weak_supports_reasoning:
-            cmd.append("--weak-supports-reasoning")
+        if self.strong_reasoning_policy:
+            cmd.extend(["--strong-reasoning-policy", self.strong_reasoning_policy])
+        if self.weak_reasoning_policy:
+            cmd.extend(["--weak-reasoning-policy", self.weak_reasoning_policy])
         if self.strong_max_output_tokens is not None:
             cmd.extend(["--strong-max-output-tokens", str(self.strong_max_output_tokens)])
         if self.weak_max_output_tokens is not None:
@@ -567,17 +567,22 @@ def main() -> int:
         help="Maximum input token budget for context-window trimming. "
         "Falls back to MAX_CONTEXT_TOKENS env var. 0 = disabled (default).",
     )
+    _policy_choices = [
+        "passthrough", "strip", "force_high", "force_medium", "force_low",
+    ]
     parser.add_argument(
-        "--strong-supports-reasoning",
-        action="store_true",
-        default=False,
-        help="Strong model supports reasoning_effort parameter.",
+        "--strong-reasoning-policy",
+        choices=_policy_choices,
+        default=None,
+        help="Reasoning effort policy for the strong model "
+        f"(choices: {', '.join(_policy_choices)}).",
     )
     parser.add_argument(
-        "--weak-supports-reasoning",
-        action="store_true",
-        default=False,
-        help="Weak model supports reasoning_effort parameter.",
+        "--weak-reasoning-policy",
+        choices=_policy_choices,
+        default=None,
+        help="Reasoning effort policy for the weak model "
+        f"(choices: {', '.join(_policy_choices)}).",
     )
     parser.add_argument(
         "--strong-max-output-tokens",
@@ -663,8 +668,8 @@ def main() -> int:
         embeddings_model=args.embeddings_model,
         router_checkpoint=args.router_checkpoint,
         max_context_tokens=max_context_tokens,
-        strong_supports_reasoning=args.strong_supports_reasoning,
-        weak_supports_reasoning=args.weak_supports_reasoning,
+        strong_reasoning_policy=args.strong_reasoning_policy,
+        weak_reasoning_policy=args.weak_reasoning_policy,
         strong_max_output_tokens=args.strong_max_output_tokens,
         weak_max_output_tokens=args.weak_max_output_tokens,
         router_config=args.router_config,
