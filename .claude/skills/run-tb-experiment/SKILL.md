@@ -13,7 +13,7 @@ Extract these from the user's request. Use defaults if not specified:
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
-| `router_type` | `bert` | Router algorithm: `bert`, `causal_llm`, `mf`, `sw_ranking`, `random` |
+| `router_type` | `random` | Router algorithm: `bert`, `causal_llm`, `mf`, `sw_ranking`, `random` |
 | `threshold` | `0.6` | Routing threshold 0.0-1.0 (higher = more weak model traffic) |
 | `strong_model` | `openai/openai/openai/gpt-5.2` | Strong/expensive model |
 | `weak_model` | `openai/nvidia/nvidia/nemotron-3-super-preview` | Weak/cheap model |
