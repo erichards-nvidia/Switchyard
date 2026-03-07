@@ -14,7 +14,12 @@ from typing import Any, AsyncGenerator, Dict, Optional
 
 from transformers import AutoTokenizer
 
-from dynamo.llm import KvRouter, KvRouterConfig
+from dynamo.llm import KvRouterConfig
+
+try:
+    from dynamo.llm import KvRouter
+except ImportError:
+    from dynamo.llm import KvPushRouter as KvRouter
 from dynamo.runtime import DistributedRuntime
 
 from .backend_args import SwitchyardBaseConfig

@@ -9,12 +9,30 @@ Frontend -> Nemo Switchyard (model routing + KV routing) -> Worker
 
 ## Install
 
+### Local development
+
 ```bash
 git clone <this-repo> && cd dynamo-switchyard
 uv venv && source .venv/bin/activate
 uv pip install ai-dynamo        # provides frontend, vllm workers, and runtime
 uv pip install .[routellm]      # this package + RouteLLM router support
 ```
+
+### Kubernetes / Docker
+
+Build a custom frontend image with switchyard pre-installed:
+
+```bash
+git clone <this-repo>
+cd nemo-switchyard/dynamo-switchyard
+docker build -f examples/k8s/Dockerfile.frontend-switchyard \
+  -t my-registry/dynamo-frontend-switchyard:latest .
+docker push my-registry/dynamo-frontend-switchyard:latest
+```
+
+Then use this image in your `DynamoGraphDeployment`. See
+[`examples/k8s/switchyard-routellm.yaml`](examples/k8s/switchyard-routellm.yaml)
+for a complete deployment example.
 
 ## Quick Start
 

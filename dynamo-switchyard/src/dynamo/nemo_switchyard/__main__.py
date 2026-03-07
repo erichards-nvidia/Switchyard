@@ -22,7 +22,12 @@ import logging
 
 import uvloop
 
-from dynamo.llm import ModelInput, ModelType, register_model
+from dynamo.llm import ModelInput, ModelType
+
+try:
+    from dynamo.llm import register_model
+except ImportError:
+    from dynamo.llm import register_llm as register_model
 from dynamo.nemo_switchyard._vendored.router_args import build_kv_router_config
 from dynamo.runtime import DistributedRuntime, dynamo_worker
 from dynamo.runtime.logging import configure_dynamo_logging
