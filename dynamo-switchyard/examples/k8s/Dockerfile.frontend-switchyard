@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Builds a Dynamo frontend image with Nemo Switchyard pre-installed.
+#
+# Usage:
+#   git clone <nemo-switchyard-repo>
+#   cd nemo-switchyard/dynamo-switchyard
+#   docker build -f examples/k8s/Dockerfile.frontend-switchyard -t my-registry/dynamo-frontend-switchyard:latest .
+#   docker push my-registry/dynamo-frontend-switchyard:latest
+#
+# To use a different base image:
+#   docker build --build-arg BASE_IMAGE=nvcr.io/nvidia/ai-dynamo/vllm-runtime:0.9.0 \
+#     -f examples/k8s/Dockerfile.frontend-switchyard -t my-registry/dynamo-frontend-switchyard:latest .
+
+ARG BASE_IMAGE=nvcr.io/nvidia/ai-dynamo/vllm-runtime:0.9.0
+FROM ${BASE_IMAGE}
+
+# Copy switchyard package source
+COPY --chown=dynamo:0 . /opt/dynamo-switchyard
+
+# Install switchyard with RouteLLM support into the existing dynamo venv
+RUN uv pip install /opt/dynamo-switchyard[routellm]
