@@ -789,7 +789,12 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
     # LiteLLM call helpers
     # ------------------------------------------------------------------
 
-    def _build_litellm_extra(self) -> dict[str, Any]:
+    # Providers that resolve credentials from their own env vars
+    # (e.g. HOSTED_VLLM_API_BASE, HOSTED_VLLM_API_KEY) and must NOT
+    # receive the global api_base/api_key which would override them.
+    _SELF_CONFIGURED_PROVIDERS = frozenset({"hosted_vllm", "ollama", "ollama_chat"})
+
+    def _build_litellm_extra(self, model: str | None = None) -> dict[str, Any]:
         """Build extra kwargs for litellm calls.
 
         Only include api_base/api_key when explicitly set on the
@@ -797,15 +802,28 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         resolve per-provider env vars (e.g. OPENAI_API_BASE,
         HOSTED_VLLM_API_BASE) which is required for dual-endpoint
         routing scenarios.
+
+        When *model* uses a provider that manages its own credentials
+        via env vars (e.g. ``hosted_vllm/...``), the global api_base
+        and api_key are omitted so LiteLLM resolves the correct
+        per-provider values.
         """
         import litellm
         litellm.drop_params = True
 
+        # Check if the model's provider resolves its own credentials.
+        skip_global = False
+        if model:
+            provider = model.split("/")[0] if "/" in model else ""
+            if provider in self._SELF_CONFIGURED_PROVIDERS:
+                skip_global = True
+
         extra: dict[str, Any] = {}
-        if self.controller.api_base is not None:
-            extra["api_base"] = self.controller.api_base
-        if self.controller.api_key is not None:
-            extra["api_key"] = self.controller.api_key
+        if not skip_global:
+            if self.controller.api_base is not None:
+                extra["api_base"] = self.controller.api_base
+            if self.controller.api_key is not None:
+                extra["api_key"] = self.controller.api_key
         return extra
 
     @staticmethod
@@ -1032,7 +1050,7 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         self._record_overhead(routing_overhead_ms)
         self._store_routing_metadata(ctx, routed_model, classifier_score, threshold_override, routing_overhead_ms)
         response = completion(
-            **self._build_litellm_extra(),
+            **self._build_litellm_extra(routed_model),
             **request_data,
         )
         if self._stats_enabled:
@@ -1070,7 +1088,7 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         self._record_overhead(routing_overhead_ms)
         self._store_routing_metadata(ctx, routed_model, classifier_score, threshold_override, routing_overhead_ms)
         response = await acompletion(
-            **self._build_litellm_extra(),
+            **self._build_litellm_extra(routed_model),
             **request_data,
         )
         if self._stats_enabled:
@@ -1113,7 +1131,7 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         self._record_overhead(routing_overhead_ms)
         self._store_routing_metadata(ctx, routed_model, classifier_score, threshold_override, routing_overhead_ms)
         response = await aresponses(
-            **self._build_litellm_extra(),
+            **self._build_litellm_extra(routed_model),
             **request_data,
         )
         # Stats recording for non-streaming responses.

@@ -11,6 +11,23 @@ DEFAULT_PORT = 8000
 DEFAULT_HOST = "0.0.0.0"
 
 
+# Map model name patterns to vLLM reasoning parser names.
+_REASONING_PARSER_AUTO: dict[str, str] = {
+    "qwen3": "qwen3",
+    "deepseek-r1": "deepseek_r1",
+    "deepseek-v3": "deepseek_v3",
+}
+
+
+def _auto_detect_reasoning_parser(model: str) -> str | None:
+    """Return a reasoning parser name if the model is a known thinking model."""
+    model_lower = model.lower()
+    for pattern, parser in _REASONING_PARSER_AUTO.items():
+        if pattern in model_lower:
+            return parser
+    return None
+
+
 def build_vllm_cmd(args: argparse.Namespace, tensor_parallel: int) -> list[str]:
     """Build the vllm serve command."""
     cmd = [
@@ -33,6 +50,16 @@ def build_vllm_cmd(args: argparse.Namespace, tensor_parallel: int) -> list[str]:
         cmd.extend(["--served-model-name", args.served_model_name])
     if args.trust_remote_code:
         cmd.append("--trust-remote-code")
+
+    # Reasoning parser: explicit flag > auto-detect from model name
+    reasoning_parser = args.reasoning_parser
+    if reasoning_parser == "auto":
+        reasoning_parser = _auto_detect_reasoning_parser(args.model)
+    elif reasoning_parser == "none":
+        reasoning_parser = None
+    if reasoning_parser:
+        cmd.extend(["--reasoning-parser", reasoning_parser])
+
     if args.extra:
         cmd.extend(args.extra)
 
@@ -52,6 +79,9 @@ def main() -> int:
     parser.add_argument("--gpu-memory-utilization", type=float, default=None, help="Fraction of GPU memory to use (default: 0.9)")
     parser.add_argument("--served-model-name", default=None, help="Override model name in API responses")
     parser.add_argument("--trust-remote-code", action="store_true", help="Trust remote code from HuggingFace")
+    parser.add_argument("--reasoning-parser", default="auto",
+                        help="vLLM reasoning parser for thinking models (default: auto-detect from model name, "
+                             "'none' to disable, or explicit name like 'qwen3', 'deepseek_r1')")
     parser.add_argument("--gpus", type=str, default=None, help="Comma-separated GPU indices (default: auto-detect, excludes GPUs with <16 GiB VRAM)")
     parser.add_argument("extra", nargs="*", help="Extra arguments passed directly to vLLM")
     args = parser.parse_args()
@@ -82,6 +112,13 @@ def main() -> int:
         print(f"  Quantization:   {args.quantization}")
     if args.max_model_len:
         print(f"  Max model len:  {args.max_model_len}")
+    # Resolve reasoning parser for banner
+    rp = args.reasoning_parser
+    if rp == "auto":
+        rp = _auto_detect_reasoning_parser(args.model) or "(none — no match)"
+    elif rp == "none":
+        rp = "(disabled)"
+    print(f"  Reasoning:      {rp}")
     print("=" * 60)
     print()
 
