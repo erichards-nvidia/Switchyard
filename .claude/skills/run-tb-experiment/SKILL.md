@@ -21,6 +21,8 @@ Extract these from the user's request. Use defaults if not specified:
 | `weak_reasoning_policy` | `strip` | Policy: `passthrough`, `strip`, `force_high`, `force_medium`, `force_low` |
 | `reasoning_effort` | `medium` | Client-side reasoning effort sent to Harbor: `high`, `medium`, `low` |
 | `port` | `4000` | Server port |
+| `strong_max_output_tokens` | `128000` | Max output tokens for the strong model |
+| `weak_max_output_tokens` | `128000` | Max output tokens for the weak model |
 | `smoke` | `false` | If true, run smoke test only (single task) |
 | `router_config` | _(none)_ | Optional preset: `terminal_bench_optimum`, `terminal_bench_experiment`, etc. |
 
@@ -38,6 +40,8 @@ Experiment Configuration:
   Weak model:               openai/nvidia/openai/gpt-oss-120b
   Strong reasoning policy:  passthrough
   Weak reasoning policy:    force_high
+  Strong max output tokens: 128000
+  Weak max output tokens:   128000
   Client reasoning effort:  high
   Port:                     4000
   Mode:                     Full run
@@ -59,6 +63,8 @@ python run_routellm_server.py \
     --weak-model "${weak_model}" \
     --strong-reasoning-policy ${strong_reasoning_policy} \
     --weak-reasoning-policy ${weak_reasoning_policy} \
+    --strong-max-output-tokens ${strong_max_output_tokens} \
+    --weak-max-output-tokens ${weak_max_output_tokens} \
     --port ${port}
 ```
 

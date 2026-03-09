@@ -310,7 +310,8 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         # without querying litellm on every request.
         #
         # Priority:
-        #   1. ModelConfig.max_output_tokens (explicit per-model override)
+        #   1. ModelConfig.max_output_tokens (explicit per-model override),
+        #      clamped to the model's registry limit when available
         #   2. litellm registry (get_model_info)
         #   3. config.default_max_tokens (global fallback, 100K)
         self._max_output_tokens: dict[str, int] = {}
@@ -320,28 +321,44 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         }
         for model in (config.strong_model, config.weak_model):
             mcfg = model_configs[model]
-            # Priority 1: explicit per-model override from ModelConfig
-            if mcfg.max_output_tokens is not None:
-                self._max_output_tokens[model] = mcfg.max_output_tokens
-                logger.info(
-                    "Using explicit max_output_tokens=%d for %s (from ModelConfig)",
-                    mcfg.max_output_tokens, model,
-                )
-                continue
 
-            # Priority 2: litellm registry lookup
+            # Look up the model's actual limit from the litellm registry.
+            registry_max: int | None = None
             resolved, _ = self._resolve_model_info(model)
             try:
                 from litellm import get_model_info
                 info = get_model_info(resolved)
-                max_out = info.get("max_output_tokens") or info.get("max_tokens")
-                if max_out:
-                    self._max_output_tokens[model] = max_out
-                    logger.info(
-                        "Resolved max_output_tokens=%d for %s (as %s)",
-                        max_out, model, resolved,
-                    )
+                registry_max = info.get("max_output_tokens") or info.get("max_tokens")
             except Exception:
+                pass
+
+            # Priority 1: explicit per-model override from ModelConfig,
+            # clamped to the registry limit so we never exceed what the
+            # model actually accepts.
+            if mcfg.max_output_tokens is not None:
+                effective = mcfg.max_output_tokens
+                if registry_max is not None and effective > registry_max:
+                    logger.warning(
+                        "Clamping max_output_tokens for %s: %d -> %d "
+                        "(model registry limit)",
+                        model, effective, registry_max,
+                    )
+                    effective = registry_max
+                self._max_output_tokens[model] = effective
+                logger.info(
+                    "Using explicit max_output_tokens=%d for %s (from ModelConfig)",
+                    effective, model,
+                )
+                continue
+
+            # Priority 2: litellm registry lookup
+            if registry_max:
+                self._max_output_tokens[model] = registry_max
+                logger.info(
+                    "Resolved max_output_tokens=%d for %s (as %s)",
+                    registry_max, model, resolved,
+                )
+            else:
                 logger.info(
                     "Could not resolve max_output_tokens for %s; "
                     "will use fallback default_max_tokens=%d",
@@ -621,8 +638,41 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         """Return True if *model* is the configured strong model."""
         return model == self.config.strong_model
 
-    def _record_routing(self, routed_model: str, response: Any) -> None:
-        """Record the routing decision and token usage from *response*.
+    def _record_routing_decision(self, routed_model: str) -> None:
+        """Record the routing decision (request count) before the LLM call.
+
+        This must be called **before** the LLM call so that request counts
+        reflect actual routing decisions, not just successful completions.
+        Token usage is recorded separately by ``_record_routing_usage``
+        after a successful response.
+        """
+        tier = (
+            self._routing_stats.strong
+            if self._is_strong(routed_model)
+            else self._routing_stats.weak
+        )
+        with self._stats_lock:
+            tier.request_count += 1
+            total_reqs = self._routing_stats.total_requests
+            strong_pct = self._routing_stats.strong_request_pct()
+            weak_pct = self._routing_stats.weak_request_pct()
+
+        tier_label = "strong" if self._is_strong(routed_model) else "weak"
+        logger.info(
+            "Routing decision: %s (%s) | cumulative: %d reqs (strong %.1f%% / weak %.1f%%)",
+            tier_label,
+            routed_model,
+            total_reqs,
+            strong_pct,
+            weak_pct,
+        )
+
+    def _record_routing_usage(self, routed_model: str, response: Any) -> None:
+        """Record token usage from a successful *response*.
+
+        Called **after** a successful LLM call to update token counters.
+        The routing decision (request count) is already recorded by
+        ``_record_routing_decision``.
 
         Extracts token counts from the LiteLLM ``usage`` object:
 
@@ -713,16 +763,11 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
                 cached_tok = getattr(prompt_details, "cached_tokens", 0) or 0
 
         with self._stats_lock:
-            tier.request_count += 1
             tier.prompt_tokens += prompt_tok
             tier.completion_tokens += completion_tok
             tier.total_tokens += total_tok
             tier.reasoning_tokens += reasoning_tok
             tier.cached_tokens += cached_tok
-
-            total_reqs = self._routing_stats.total_requests
-            strong_pct = self._routing_stats.strong_request_pct()
-            weak_pct = self._routing_stats.weak_request_pct()
 
         # Build detail suffix only when there are non-zero detail tokens
         detail_parts = []
@@ -733,17 +778,13 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         detail_suffix = f" ({', '.join(detail_parts)})" if detail_parts else ""
 
         logger.info(
-            "Routed to %s (%s) | tokens: prompt=%d, completion=%d, total=%d%s | "
-            "cumulative: %d reqs (strong %.1f%% / weak %.1f%%)",
+            "Usage for %s (%s) | tokens: prompt=%d, completion=%d, total=%d%s",
             tier_label,
             routed_model,
             prompt_tok,
             completion_tok,
             total_tok,
             detail_suffix,
-            total_reqs,
-            strong_pct,
-            weak_pct,
         )
 
     def _record_overhead(self, overhead_ms: float) -> None:
@@ -1084,12 +1125,14 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         routing_overhead_ms = (time.perf_counter() - t0) * 1000
         self._record_overhead(routing_overhead_ms)
         self._store_routing_metadata(ctx, routed_model, classifier_score, threshold_override, routing_overhead_ms)
+        if self._stats_enabled:
+            self._record_routing_decision(routed_model)
         response = completion(
             **self._build_litellm_extra(routed_model),
             **request_data,
         )
         if self._stats_enabled:
-            self._record_routing(routed_model, response)
+            self._record_routing_usage(routed_model, response)
         return response
 
     async def aprocess(self, ctx: "ProxyContext", data: Any) -> Any:
@@ -1122,12 +1165,14 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         routing_overhead_ms = (time.perf_counter() - t0) * 1000
         self._record_overhead(routing_overhead_ms)
         self._store_routing_metadata(ctx, routed_model, classifier_score, threshold_override, routing_overhead_ms)
+        if self._stats_enabled:
+            self._record_routing_decision(routed_model)
         response = await acompletion(
             **self._build_litellm_extra(routed_model),
             **request_data,
         )
         if self._stats_enabled:
-            self._record_routing(routed_model, response)
+            self._record_routing_usage(routed_model, response)
         return response
 
     async def aprocess_responses(self, ctx: "ProxyContext", data: Any) -> Any:
@@ -1165,13 +1210,15 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         routing_overhead_ms = (time.perf_counter() - t0) * 1000
         self._record_overhead(routing_overhead_ms)
         self._store_routing_metadata(ctx, routed_model, classifier_score, threshold_override, routing_overhead_ms)
+        if self._stats_enabled:
+            self._record_routing_decision(routed_model)
         response = await aresponses(
             **self._build_litellm_extra(routed_model),
             **request_data,
         )
-        # Stats recording for non-streaming responses.
+        # Token usage recording for non-streaming responses.
         if self._stats_enabled and hasattr(response, "usage"):
-            self._record_routing(routed_model, response)
+            self._record_routing_usage(routed_model, response)
         return response
 
     # ------------------------------------------------------------------
