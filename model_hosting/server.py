@@ -12,17 +12,28 @@ DEFAULT_HOST = "0.0.0.0"
 
 
 # Map model name patterns to vLLM reasoning parser names.
-_REASONING_PARSER_AUTO: dict[str, str] = {
-    "qwen3": "qwen3",
-    "deepseek-r1": "deepseek_r1",
-    "deepseek-v3": "deepseek_v3",
-}
+# Order matters — first match wins.
+_REASONING_PARSER_AUTO: list[tuple[str, str]] = [
+    ("deepseek-r1", "deepseek_r1"),
+    ("deepseek-v3", "deepseek_v3"),
+    # Qwen3 base/instruct models think, but Coder variants do not.
+    ("qwen3", "qwen3"),
+]
+
+# Models that match a parser pattern above but should NOT use a
+# reasoning parser (they don't emit <think> tags).
+_REASONING_PARSER_EXCLUDE: list[str] = [
+    "coder",
+]
 
 
 def _auto_detect_reasoning_parser(model: str) -> str | None:
     """Return a reasoning parser name if the model is a known thinking model."""
     model_lower = model.lower()
-    for pattern, parser in _REASONING_PARSER_AUTO.items():
+    for exclude in _REASONING_PARSER_EXCLUDE:
+        if exclude in model_lower:
+            return None
+    for pattern, parser in _REASONING_PARSER_AUTO:
         if pattern in model_lower:
             return parser
     return None

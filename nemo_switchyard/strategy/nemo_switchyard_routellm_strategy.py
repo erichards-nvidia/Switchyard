@@ -672,6 +672,41 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
             if completion_details is not None:
                 reasoning_tok = getattr(completion_details, "reasoning_tokens", 0) or 0
 
+            # Fallback: vLLM with --reasoning-parser populates the
+            # message's reasoning_content/reasoning field but does NOT
+            # fill completion_tokens_details.  When a reasoning field
+            # is present and non-empty but reasoning_tok is still 0,
+            # estimate reasoning tokens as (completion - content tokens).
+            #
+            # Important: only count when BOTH reasoning and content are
+            # non-empty.  If content is empty, the "reasoning" field
+            # likely contains the actual answer due to a parser
+            # mismatch (model doesn't emit <think> tags).
+            if reasoning_tok == 0 and completion_tok > 0:
+                choices = getattr(response, "choices", None)
+                if choices:
+                    msg = getattr(choices[0], "message", None)
+                    if msg is not None:
+                        reasoning_text = (
+                            getattr(msg, "reasoning_content", None)
+                            or getattr(msg, "reasoning", None)
+                            # LiteLLM may also store it in model_extra
+                            or (getattr(msg, "model_extra", None) or {}).get(
+                                "reasoning_content"
+                            )
+                            or (getattr(msg, "model_extra", None) or {}).get(
+                                "reasoning"
+                            )
+                        )
+                        content_text = getattr(msg, "content", None) or ""
+                        if reasoning_text and content_text:
+                            # Both present → genuine thinking model.
+                            # Estimate reasoning share by character ratio.
+                            total_chars = len(reasoning_text) + len(content_text)
+                            reasoning_tok = int(
+                                completion_tok * len(reasoning_text) / total_chars
+                            )
+
             # Detail breakdown: cached tokens (subset of prompt_tokens)
             prompt_details = getattr(usage, "prompt_tokens_details", None)
             if prompt_details is not None:
