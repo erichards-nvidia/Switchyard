@@ -28,11 +28,16 @@ from pathlib import Path
 from nemo_switchyard.nemo_switchyard_routellm_strategy_config import (
     ModelConfig,
     NemoSwitchyardRouteLLMStrategyConfig,
+    ReasoningEffortPolicy,
     RouteLLMConfigPreset,
+)
+from nemo_switchyard.server.endpoints import (
+    HealthEndpoint,
+    OpenAIChatEndpoint,
+    OpenAIResponsesEndpoint,
 )
 from nemo_switchyard.server.nemo_switchyard_server import NemoSwitchyardServer
 from nemo_switchyard.server.nemo_switchyard_server_config import NemoSwitchyardServerConfig
-from nemo_switchyard.server.endpoints import HealthEndpoint, OpenAIChatEndpoint, OpenAIResponsesEndpoint
 
 # Sentinel object to distinguish "user did not pass this flag" from an explicit default.
 _UNSET = object()
@@ -164,17 +169,20 @@ def main() -> None:
         "Messages are trimmed to fit within this limit. "
         "Falls back to MAX_CONTEXT_TOKENS env var. 0 = disabled (default).",
     )
+    _policy_choices = [p.value for p in ReasoningEffortPolicy]
     parser.add_argument(
-        "--strong-supports-reasoning",
-        action="store_true",
+        "--strong-reasoning-policy",
+        choices=_policy_choices,
         default=_UNSET,
-        help="Strong model supports reasoning_effort parameter.",
+        help="Reasoning effort policy for the strong model. "
+        f"Choices: {', '.join(_policy_choices)} (default: from preset).",
     )
     parser.add_argument(
-        "--weak-supports-reasoning",
-        action="store_true",
+        "--weak-reasoning-policy",
+        choices=_policy_choices,
         default=_UNSET,
-        help="Weak model supports reasoning_effort parameter.",
+        help="Reasoning effort policy for the weak model. "
+        f"Choices: {', '.join(_policy_choices)} (default: from preset).",
     )
     parser.add_argument(
         "--strong-max-output-tokens",
@@ -254,12 +262,16 @@ def main() -> None:
     # Build per-model capability configs only from explicitly-provided flags.
     _strong_cfg_overrides: dict = {}
     _weak_cfg_overrides: dict = {}
-    if getattr(args, "strong_supports_reasoning") is not _UNSET:
-        _strong_cfg_overrides["supports_reasoning_effort"] = args.strong_supports_reasoning
+    if getattr(args, "strong_reasoning_policy") is not _UNSET:
+        _strong_cfg_overrides["reasoning_effort_policy"] = ReasoningEffortPolicy(
+            args.strong_reasoning_policy
+        )
     if getattr(args, "strong_max_output_tokens") is not _UNSET:
         _strong_cfg_overrides["max_output_tokens"] = args.strong_max_output_tokens
-    if getattr(args, "weak_supports_reasoning") is not _UNSET:
-        _weak_cfg_overrides["supports_reasoning_effort"] = args.weak_supports_reasoning
+    if getattr(args, "weak_reasoning_policy") is not _UNSET:
+        _weak_cfg_overrides["reasoning_effort_policy"] = ReasoningEffortPolicy(
+            args.weak_reasoning_policy
+        )
     if getattr(args, "weak_max_output_tokens") is not _UNSET:
         _weak_cfg_overrides["max_output_tokens"] = args.weak_max_output_tokens
     if _strong_cfg_overrides:
@@ -301,6 +313,11 @@ def main() -> None:
             "or set OPENAI_API_KEY environment variable."
         )
 
+    # Set OPENAI_API_KEY env var so that the RouteLLM import (which eagerly
+    # creates an OpenAI() client at module level) doesn't crash.
+    if api_key and not os.environ.get("OPENAI_API_KEY"):
+        os.environ["OPENAI_API_KEY"] = api_key
+
     # Apply resolved credentials to the strategy config.
     strategy_cfg.api_key = api_key
     strategy_cfg.api_base = api_base
@@ -316,9 +333,9 @@ def main() -> None:
     # -----------------------------------------------------------------
     embedding_routers = {"mf", "sw_ranking"}
     if strategy_cfg.router_type in embedding_routers:
-        from openai import OpenAI
-        import routellm.routers.similarity_weighted.utils as sw_utils
         import routellm.routers.matrix_factorization.model as mf_model
+        import routellm.routers.similarity_weighted.utils as sw_utils
+        from openai import OpenAI
 
         embeddings_api_base = args.embeddings_api_base or os.environ.get(
             "EMBEDDINGS_API_BASE", os.environ.get("OPENAI_API_BASE")
@@ -364,14 +381,14 @@ def main() -> None:
     strategies = []
 
     if args.enable_trace_logging:
+        from nemo_switchyard.nemo_switchyard_streaming_data_logging_strategy_config import (
+            NemoSwitchyardStreamingDataLoggingStrategyConfig,
+        )
         from nemo_switchyard.strategy.nemo_switchyard_request_buffer_strategy import (
             NemoSwitchyardRequestBufferStrategy,
         )
         from nemo_switchyard.strategy.nemo_switchyard_streaming_data_logging_strategy import (
             NemoSwitchyardStreamingDataLoggingStrategy,
-        )
-        from nemo_switchyard.nemo_switchyard_streaming_data_logging_strategy_config import (
-            NemoSwitchyardStreamingDataLoggingStrategyConfig,
         )
 
         trace_config = NemoSwitchyardStreamingDataLoggingStrategyConfig(

@@ -1129,6 +1129,155 @@
     tradeoff discovered in any run.
 
 
+24. RUN #25: RANDOM ROUTER @ t=0.7, WEAK=gpt-oss-120b (force_high, 128k)
+================================================================================
+
+  24.1 Configuration
+  -----------------
+  Router type:     random
+  Threshold:       0.7
+  Strong model:    openai/openai/openai/gpt-5.2
+  Weak model:      openai/nvidia/openai/gpt-oss-120b
+  Strong reasoning policy: passthrough
+  Weak reasoning policy:   force_high
+  Strong max output tokens: 128,000
+  Weak max output tokens:   128,000
+  Agent:           terminus-2
+  Dataset:         terminal-bench@2.0 (89 tasks)
+  Concurrency:     4
+  Reasoning effort: medium (client-side)
+  Job dir:         jobs/2026-03-05__23-49-46/
+  Stats file:      tmp/router_runs/stats_2026-03-06_04-05-35.json
+  Branch:          linj_tb_20
+  Commit:          b9c2888
+
+  24.2 Results
+  -----------
+  Trials:          89
+  Mean score:      0.348
+  Passed:          31
+  Failed:          58
+  Errors:          14
+    AgentTimeoutError:   14
+  Duration:        ~4h 16m
+
+  24.3 Routing Statistics
+  ----------------------
+  Total requests:  1,073
+  Total tokens:    22,540,265  (prompt: 20,979,362, completion: 1,560,903)
+
+  Strong model (openai/openai/openai/gpt-5.2):
+    Requests:      300  (27.96%)
+    Input tokens:  5,267,457
+    Output tokens: 729,731
+    Total tokens:  5,997,188  (26.61%)
+    Reasoning:     465,359  (subset of output)
+    Cached:        674,304  (subset of input)
+
+  Weak model (openai/nvidia/openai/gpt-oss-120b):
+    Requests:      773  (72.04%)
+    Input tokens:  15,711,905
+    Output tokens: 831,172
+    Total tokens:  16,543,077  (73.39%)
+    Reasoning:     0  (force_high policy — reasoning included in output)
+    Cached:        11,813,326  (subset of input)
+
+  24.4 Cost Estimate
+  -----------------
+  Pricing (GPT-5.2 as of 2026-02):
+    Input:         $1.75 / 1M tokens
+    Output:        $14.00 / 1M tokens
+    Cached input:  $0.175 / 1M tokens (90% discount)
+    Weak model:    free (preview)
+
+  Strong input cost:   $8.16
+    Uncached:        4,593,153 tokens x $1.75/1M = $8.04
+    Cached:          674,304 tokens x $0.175/1M = $0.12
+  Strong output cost:  $10.22
+    Output:          729,731 tokens x $14.00/1M = $10.22
+
+  Strong total:      $18.37
+  Weak total:        $0.00
+  TOTAL COST:        $18.37
+
+  24.5 Routing Overhead
+  --------------------
+  Count:           1,080 samples
+  Avg:             1.25 ms
+  Min:             0.13 ms
+  Max:             18.33 ms (request #207)
+  Total:           1,352.52 ms
+
+  24.6 Analysis
+  -------------
+  This run tests gpt-oss-120b with force_high reasoning and 128k max output
+  tokens as the weak model, using a random router at threshold 0.7.
+
+  Comparison with Run #20 (BERT + gpt-oss-120b, t=0.6):
+                          Run #20 (BERT t=0.6)  Run #25 (Random t=0.7)
+  Mean score              0.360                 0.348
+  Passed                  32                    31
+  Errors                  20                    14
+  Strong requests         320 (30.77%)          300 (27.96%)
+  Weak requests           720 (69.23%)          773 (72.04%)
+  Total cost              $19.26                $18.37
+
+  Comparison with Run #24 (Random + Nemotron-3-super, t=0.7):
+                          Run #24 (Nemotron-3)  Run #25 (gpt-oss-120b)
+  Mean score              0.494                 0.348
+  Passed                  44                    31
+  Errors                  9                     14
+  Total cost              $24.92                $18.37
+
+  Key observations:
+  - gpt-oss-120b with force_high reasoning scores 0.348, significantly below
+    Nemotron-3-super (0.494 in Run #24) and below all-strong (0.461 in Run #18).
+  - Adding force_high reasoning policy and 128k max output tokens did NOT
+    improve gpt-oss-120b's performance compared to Run #20 (0.360 → 0.348).
+  - The score difference between Run #20 and #25 is within noise (~0.012),
+    suggesting force_high reasoning does not help gpt-oss-120b on these tasks.
+  - gpt-oss-120b is the cheapest option ($18.37) but with a steep quality
+    penalty vs Nemotron-3-super.
+  - The 14 AgentTimeoutErrors (no other error types) suggest the model can
+    connect reliably but struggles to solve tasks within the time limit.
+
+
+25. UPDATED RANKINGS: ALL RUNS INCLUDING RUN #25
+================================================================================
+
+  RANKING (by score):
+    1. Run #24  Random + Nemotron-3      0.494  $24.92  (-45% cost, +0.033 score)
+    2. Run #19  BERT + Nemotron-3        0.472  $32.61  (-27% cost, +0.011 score)
+    3. Run #23  BERT + Nemotron-3 (32k)  0.472  $36.25  (-19% cost, +0.011 score)
+    4. Run #18  All-strong               0.461  $44.93  (baseline)
+    5. Run #20  BERT + gpt-oss-120b      0.360  $19.26  (-57% cost, -0.101 score)
+    6. Run #25  Random + gpt-oss-120b*   0.348  $18.37  (-59% cost, -0.113 score) ***NEW***
+    7. Run #21  BERT + qwen3-next-80b    0.348  $24.54  (-45% cost, -0.113 score)
+    8. Run #22  BERT + Nemotron-3-Nano   0.315  $21.84  (-51% cost, -0.146 score)
+
+  * force_high reasoning, 128k max output tokens
+
+  RANKING (by cost efficiency = score / cost):
+    1. Run #24  Random + Nemotron-3      0.0198 score/$
+    2. Run #25  Random + gpt-oss-120b    0.0189 score/$  ***NEW***
+    3. Run #20  BERT + gpt-oss-120b      0.0187 score/$
+    4. Run #21  BERT + qwen3-next-80b    0.0142 score/$
+    5. Run #19  BERT + Nemotron-3        0.0145 score/$
+    6. Run #22  BERT + Nemotron-3-Nano   0.0144 score/$
+    7. Run #23  BERT + Nemotron-3 (32k)  0.0130 score/$
+    8. Run #18  All-strong               0.0103 score/$
+
+  KEY FINDINGS:
+  - Run #25 confirms that gpt-oss-120b is a weaker model for agentic coding
+    tasks, even with force_high reasoning and 128k max output tokens.
+  - At $18.37, Run #25 is the cheapest run yet, but the 0.348 score represents
+    a significant quality tradeoff vs Run #24 (Nemotron-3-super, 0.494, $24.92).
+  - Run #24 (Random + Nemotron-3-super) remains the best overall configuration.
+  - The force_high reasoning policy on gpt-oss-120b did not improve results
+    vs Run #20 (0.360 without force_high), suggesting the model's limitations
+    are not about reasoning depth but about fundamental capability on these tasks.
+
+
 ================================================================================
   End of Report
 ================================================================================

@@ -19,20 +19,44 @@ class RouteLLMConfigPreset(str, Enum):
     TERMINAL_BENCH_EXPERIMENT = "terminal_bench_experiment"
 
 
+class ReasoningEffortPolicy(str, Enum):
+    """Policy for handling the ``reasoning_effort`` parameter per model.
+
+    Controls how the strategy processes the client-supplied
+    ``reasoning_effort`` value before forwarding to the LLM backend.
+    """
+
+    PASSTHROUGH = "passthrough"
+    """Forward the client's ``reasoning_effort`` value unchanged."""
+
+    STRIP = "strip"
+    """Remove ``reasoning_effort`` entirely (for models that don't support it)."""
+
+    FORCE_HIGH = "force_high"
+    """Always set ``reasoning_effort="high"`` regardless of the client value."""
+
+    FORCE_MEDIUM = "force_medium"
+    """Always set ``reasoning_effort="medium"`` regardless of the client value."""
+
+    FORCE_LOW = "force_low"
+    """Always set ``reasoning_effort="low"`` regardless of the client value."""
+
+
 @dataclass
 class ModelConfig:
     """Per-model capability configuration.
 
     Allows explicit declaration of model capabilities so the strategy
-    can strip unsupported parameters before forwarding requests.
+    can adjust unsupported parameters before forwarding requests.
     This avoids relying on litellm's registry which may not cover
     all models (e.g. NVIDIA NIM endpoints).
 
     Attributes:
-        supports_reasoning_effort: Whether the model accepts the
-            ``reasoning_effort`` parameter.  When False, the strategy
-            strips ``reasoning_effort`` from requests routed to this
-            model to prevent ``UnsupportedParamsError``.
+        reasoning_effort_policy: How to handle the ``reasoning_effort``
+            parameter for this model.  ``STRIP`` removes it (for models
+            that don't support it), ``PASSTHROUGH`` forwards the client
+            value as-is, and ``FORCE_HIGH``/``FORCE_MEDIUM``/``FORCE_LOW``
+            override the client value with a fixed level.
         max_output_tokens: Explicit max output token limit for this
             model.  When set, the strategy uses this value instead of
             the litellm registry lookup or the global
@@ -42,7 +66,7 @@ class ModelConfig:
             Set to ``None`` (default) to use the automatic resolution.
     """
 
-    supports_reasoning_effort: bool = False
+    reasoning_effort_policy: ReasoningEffortPolicy = ReasoningEffortPolicy.STRIP
     max_output_tokens: Optional[int] = None
 
 
@@ -110,11 +134,9 @@ class NemoSwitchyardRouteLLMStrategyConfig:
             ``MAX_CONTEXT_TOKENS`` environment variable or the
             ``--max-context-tokens`` CLI flag.
         strong_model_config: Per-model capability config for the strong
-            model.  When ``None``, defaults to
-            ``ModelConfig(supports_reasoning_effort=False)``.
+            model.  Defaults to ``PASSTHROUGH`` reasoning effort policy.
         weak_model_config: Per-model capability config for the weak
-            model.  When ``None``, defaults to
-            ``ModelConfig(supports_reasoning_effort=False)``.
+            model.  Defaults to ``STRIP`` reasoning effort policy.
     """
 
     router_type: str = "bert"
@@ -131,7 +153,10 @@ class NemoSwitchyardRouteLLMStrategyConfig:
     default_max_tokens: int = 128_000
     max_context_tokens: int = 0
     strong_model_config: ModelConfig = field(
-        default_factory=lambda: ModelConfig(supports_reasoning_effort=True, max_output_tokens=128_000)
+        default_factory=lambda: ModelConfig(
+            reasoning_effort_policy=ReasoningEffortPolicy.PASSTHROUGH,
+            max_output_tokens=128_000,
+        )
     )
     weak_model_config: ModelConfig = field(
         default_factory=lambda: ModelConfig(max_output_tokens=128_000)
@@ -167,7 +192,8 @@ class NemoSwitchyardRouteLLMStrategyConfig:
                 "weak_model": "openai/nvidia/nvidia/nemotron-3-super-preview",
                 "router_checkpoint": "routellm/bert_mmlu_augmented",
                 "strong_model_config": ModelConfig(
-                    supports_reasoning_effort=True, max_output_tokens=128_000
+                    reasoning_effort_policy=ReasoningEffortPolicy.PASSTHROUGH,
+                    max_output_tokens=128_000,
                 ),
                 "weak_model_config": ModelConfig(max_output_tokens=128_000),
             },
@@ -177,7 +203,8 @@ class NemoSwitchyardRouteLLMStrategyConfig:
                 "weak_model": "openai/nvidia/nvidia/nemotron-3-super-preview",
                 "router_checkpoint": "routellm/bert_mmlu_augmented",
                 "strong_model_config": ModelConfig(
-                    supports_reasoning_effort=True, max_output_tokens=128_000
+                    reasoning_effort_policy=ReasoningEffortPolicy.PASSTHROUGH,
+                    max_output_tokens=128_000,
                 ),
                 "weak_model_config": ModelConfig(max_output_tokens=128_000),
             },
@@ -187,7 +214,8 @@ class NemoSwitchyardRouteLLMStrategyConfig:
                 "weak_model": "openai/nvidia/nvidia/nemotron-3-super-preview",
                 "router_checkpoint": "routellm/bert_mmlu_augmented",
                 "strong_model_config": ModelConfig(
-                    supports_reasoning_effort=True, max_output_tokens=128_000
+                    reasoning_effort_policy=ReasoningEffortPolicy.PASSTHROUGH,
+                    max_output_tokens=128_000,
                 ),
                 "weak_model_config": ModelConfig(max_output_tokens=128_000),
             },
@@ -197,7 +225,8 @@ class NemoSwitchyardRouteLLMStrategyConfig:
                 "weak_model": "openai/nvidia/nvidia/nemotron-3-super-preview",
                 "router_checkpoint": "routellm/bert_mmlu_augmented",
                 "strong_model_config": ModelConfig(
-                    supports_reasoning_effort=True, max_output_tokens=128_000
+                    reasoning_effort_policy=ReasoningEffortPolicy.PASSTHROUGH,
+                    max_output_tokens=128_000,
                 ),
                 "weak_model_config": ModelConfig(max_output_tokens=128_000),
             },
