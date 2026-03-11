@@ -1,0 +1,486 @@
+================================================================================
+  TerminalBench Random Routing Experiments (Runs #25–#29)
+  Date: 2026-03-11
+  Branch: linj_tb_20
+================================================================================
+
+OVERVIEW
+================================================================================
+
+  This report documents five TerminalBench 2.0 experiments using the random
+  router to evaluate the impact of routing threshold and weak model choice on
+  score and cost.  All runs share the same strong model (GPT-5.2) and use
+  random routing (no classifier — pure probability-based split).
+
+  During these experiments, two bugs were discovered and fixed in
+  nemo_switchyard_routellm_strategy.py:
+
+  1. STATS BUG: _record_routing() was called only after successful LLM
+     responses, so failed requests (e.g. from max_tokens errors) were never
+     counted.  Fix: split into _record_routing_decision() (before LLM call)
+     and _record_routing_usage() (after success).
+
+  2. MAX TOKENS BUG: Explicit max_output_tokens from ModelConfig was used
+     as-is without checking the model's actual limit.  131072 (128*1024)
+     exceeds GPT-5.2's limit of 128000, causing every strong request to fail.
+     Fix: clamp to the model's litellm registry limit at init time.
+
+  Common configuration:
+    Router type:     random
+    Strong model:    openai/openai/openai/gpt-5.2
+    Reasoning:       strong=passthrough, client=medium
+    Agent:           terminus-2
+    Dataset:         terminal-bench@2.0 (89 tasks)
+    Concurrency:     4
+
+
+1. RUN #25: RANDOM @ t=0.5, WEAK=gpt-oss-120b (BUGGY — stats recording bug)
+================================================================================
+
+  Weak model:          openai/nvidia/openai/gpt-oss-120b
+  Weak reasoning:      force_high
+  Max output tokens:   131072 (both models — EXCEEDS GPT-5.2 limit of 128000)
+  Threshold:           0.5
+  Job dir:             jobs/2026-03-06__16-13-35/
+  Stats:               tmp/router_runs/stats_2026-03-06_19-57-58.json
+  Duration:            ~3h 44m
+
+  Results:
+    Trials:            82
+    Mean score:        0.157
+    Passed:            14
+    Failed:            68
+    Errors:            18
+      BadRequestError:     4
+      AgentTimeoutError:   11
+      RuntimeError:        2
+      AttributeError:      1
+
+  Routing statistics (MISLEADING — pre-fix):
+    Total requests:    1,163
+    Total tokens:      22,986,784  (prompt: 21,917,093, completion: 1,069,691)
+      Cached:          17,231,482
+
+    Strong (gpt-5.2):
+      Requests:        0  (0.0%)    <-- ALL STRONG REQUESTS FAILED
+      Tokens:          0
+
+    Weak (gpt-oss-120b):
+      Requests:        1,163  (100.0%)
+      Input tokens:    21,917,093
+      Output tokens:   1,069,691
+      Total tokens:    22,986,784
+
+    Routing overhead:  2,301 samples (avg 2.24 ms)
+
+  Cost estimate:       $0.00  (only weak model succeeded, weak is free)
+
+  ANALYSIS:
+  - The routing overhead counter (2,301 samples) vs request counter (1,163)
+    reveals the bug: 2,301 routing decisions were made but only 1,163
+    succeeded.  The ~2:1 ratio matches a geometric retry pattern with 50%
+    failure rate per attempt.
+  - max_tokens=131072 > GPT-5.2's limit of 128000, so EVERY strong request
+    returned BadRequestError.  Harbor retried, eventually landing on weak.
+  - The 4 task-level BadRequestErrors are tasks where all retries exhausted.
+  - Score of 0.157 is effectively "weak model only" performance.
+  - This run directly motivated the two bug fixes described above.
+
+
+2. RUN #26: RANDOM @ t=0.5, WEAK=gpt-oss-120b (FIXED — 128k max tokens)
+================================================================================
+
+  Weak model:          openai/nvidia/openai/gpt-oss-120b
+  Weak reasoning:      force_high
+  Max output tokens:   128000 (both models)
+  Threshold:           0.5
+  Job dir:             jobs/2026-03-07__00-01-06/
+  Stats:               tmp/router_runs/stats_2026-03-07_04-08-38.json
+  Duration:            ~4h 8m
+
+  Results:
+    Trials:            86
+    Mean score:        0.337
+    Passed:            30
+    Failed:            56
+    Errors:            20
+      AgentTimeoutError:   17
+      RuntimeError:        3
+
+  Routing statistics:
+    Total requests:    1,018
+    Total tokens:      23,289,397  (prompt: 21,489,260, completion: 1,800,137)
+      Reasoning:       725,653  (subset of completion)
+      Cached:          8,853,440
+
+    Strong (gpt-5.2):
+      Requests:        503  (49.41%)
+      Input tokens:    10,179,683
+      Output tokens:   1,181,605
+      Total tokens:    11,361,288  (48.78%)
+      Reasoning:       725,653
+      Cached:          2,795,008
+
+    Weak (gpt-oss-120b):
+      Requests:        515  (50.59%)
+      Input tokens:    11,309,577
+      Output tokens:   618,532
+      Total tokens:    11,928,109  (51.22%)
+      Cached:          6,058,432
+
+    Routing overhead:  1,018 samples (avg 1.41 ms)
+
+  Cost estimate:
+    Strong input:      $13.41
+    Strong output:     $16.54
+    Strong total:      $29.95
+    Weak total:        $0.00
+    TOTAL:             $29.95
+
+  ANALYSIS:
+  - With 128000 max tokens, the 50/50 split works correctly (49.4% / 50.6%).
+  - Routing overhead count (1,018) matches request count (1,018) — no retry
+    inflation, confirming the stats fix works.
+  - Zero BadRequestErrors (vs 4 in Run #25).
+  - Score more than doubled vs Run #25 (0.337 vs 0.157), demonstrating the
+    importance of the strong model for harder tasks.
+
+
+3. RUN #27: RANDOM @ t=0.25, WEAK=gpt-oss-120b (75% strong)
+================================================================================
+
+  Weak model:          openai/nvidia/openai/gpt-oss-120b
+  Weak reasoning:      force_high
+  Max output tokens:   128000 (both models)
+  Threshold:           0.25
+  Job dir:             jobs/2026-03-07__09-36-11/
+  Stats:               tmp/router_runs/stats_2026-03-07_14-31-47.json
+  Duration:            ~4h 56m
+
+  Results:
+    Trials:            88
+    Mean score:        0.494
+    Passed:            44
+    Failed:            44
+    Errors:            19
+      AgentTimeoutError:   18
+      RuntimeError:        1
+
+  Routing statistics:
+    Total requests:    1,037
+    Total tokens:      26,825,847  (prompt: 24,664,501, completion: 2,161,346)
+      Reasoning:       1,108,252
+      Cached:          9,078,176
+
+    Strong (gpt-5.2):
+      Requests:        772  (74.45%)
+      Input tokens:    18,459,819
+      Output tokens:   1,821,554
+      Total tokens:    20,281,373  (75.6%)
+      Reasoning:       1,108,252
+      Cached:          6,925,824
+
+    Weak (gpt-oss-120b):
+      Requests:        265  (25.55%)
+      Input tokens:    6,204,682
+      Output tokens:   339,792
+      Total tokens:    6,544,474  (24.4%)
+      Cached:          2,152,352
+
+    Routing overhead:  1,037 samples (avg 1.61 ms)
+
+  Cost estimate:
+    Strong input:      $21.40
+    Strong output:     $25.50
+    Strong total:      $46.90
+    Weak total:        $0.00
+    TOTAL:             $46.90
+
+  ANALYSIS:
+  - Highest score of all runs (0.494), exceeding the all-strong baseline
+    (Run #18: 0.461).  This is likely within noise but suggests random
+    routing at 75% strong doesn't hurt quality.
+  - Cost ($46.90) slightly exceeds all-strong ($44.93) because more total
+    requests are made (1,037 vs 874) — the weak model produces shorter
+    completions, requiring more turns.
+  - Fewest errors of any gpt-oss-120b run (19 vs 20 in #26).
+
+
+4. RUN #28: RANDOM @ t=0.5, WEAK=qwen3-next-80b-a3b (50% strong)
+================================================================================
+
+  Weak model:          openai/nvidia/qwen/qwen3-next-80b-a3b-instruct
+  Weak reasoning:      force_high
+  Max output tokens:   128000 (both models)
+  Threshold:           0.5
+  Job dir:             jobs/2026-03-07__22-24-57/
+  Stats:               tmp/router_runs/stats_2026-03-08_03-24-37.json
+  Duration:            ~3h 49m
+
+  Results:
+    Trials:            88
+    Mean score:        0.382
+    Passed:            34
+    Failed:            54
+    Errors:            12
+      AgentTimeoutError:   11
+      RuntimeError:        1
+
+  Routing statistics:
+    Total requests:    881
+    Total tokens:      17,779,935  (prompt: 16,268,123, completion: 1,511,812)
+      Reasoning:       676,682
+      Cached:          2,330,240
+
+    Strong (gpt-5.2):
+      Requests:        443  (50.28%)
+      Input tokens:    7,779,295
+      Output tokens:   1,116,162
+      Total tokens:    8,895,457  (50.03%)
+      Reasoning:       676,682
+      Cached:          2,330,240
+
+    Weak (qwen3-next-80b-a3b):
+      Requests:        438  (49.72%)
+      Input tokens:    8,488,828
+      Output tokens:   395,650
+      Total tokens:    8,884,478  (49.97%)
+      Cached:          0
+
+    Routing overhead:  881 samples (avg 2.67 ms)
+
+  Cost estimate:
+    Strong input:      $9.94
+    Strong output:     $15.63
+    Strong total:      $25.57
+    Weak total:        $0.00
+    TOTAL:             $25.57
+
+  ANALYSIS:
+  - qwen3-next-80b outperforms gpt-oss-120b at the same threshold (0.382 vs
+    0.337 in Run #26) while being cheaper ($25.57 vs $29.95).
+  - Fewest errors of ALL runs (12), suggesting qwen3 is more reliable.
+  - Fewest total requests (881) — qwen3 produces more useful completions per
+    turn, reducing the multi-turn loop count.
+  - Best score/$ ratio of all runs (0.0149).
+
+
+5. RUN #29: RANDOM @ t=0.25, WEAK=qwen3-next-80b-a3b (75% strong)
+================================================================================
+
+  Weak model:          openai/nvidia/qwen/qwen3-next-80b-a3b-instruct
+  Weak reasoning:      force_high
+  Max output tokens:   128000 (both models)
+  Threshold:           0.25
+  Job dir:             jobs/2026-03-08__23-51-18/
+  Stats:               tmp/router_runs/stats_2026-03-09_04-22-23.json
+  Duration:            ~4h 31m
+
+  Results:
+    Trials:            86
+    Mean score:        0.438
+    Passed:            39
+    Failed:            47
+    Errors:            21
+      AgentTimeoutError:   18
+      RuntimeError:        2
+      AttributeError:      1
+
+  Routing statistics:
+    Total requests:    905
+    Total tokens:      20,168,957  (prompt: 18,498,306, completion: 1,670,651)
+      Reasoning:       886,033
+      Cached:          4,123,392
+
+    Strong (gpt-5.2):
+      Requests:        663  (73.26%)
+      Input tokens:    13,123,343
+      Output tokens:   1,469,764
+      Total tokens:    14,593,107  (72.35%)
+      Reasoning:       886,033
+      Cached:          4,123,392
+
+    Weak (qwen3-next-80b-a3b):
+      Requests:        242  (26.74%)
+      Input tokens:    5,374,963
+      Output tokens:   200,887
+      Total tokens:    5,575,850  (27.65%)
+      Cached:          0
+
+    Routing overhead:  905 samples (avg 2.13 ms)
+
+  Cost estimate:
+    Strong input:      $16.47
+    Strong output:     $20.58
+    Strong total:      $37.05
+    Weak total:        $0.00
+    TOTAL:             $37.05
+
+  ANALYSIS:
+  - Score (0.438) is close to all-strong baseline (0.461) at 18% cost savings.
+  - Fewer errors than Run #27 at the same threshold but with gpt-oss-120b
+    (21 vs 19 — within noise).
+  - qwen3-next at t=0.25 ($37.05) saves 17% vs all-strong ($44.93) with only
+    a marginal score drop (0.438 vs 0.461).
+
+
+6. COMPARISON TABLE
+================================================================================
+
+  All runs use random router, strong=GPT-5.2, agent=terminus-2, TB 2.0.
+  Run #18 (all-strong baseline from prior report) included for reference.
+
+  Run   Weak model        Thresh  Strong%  Score  Solved  Errors  Cost     Score/$
+  ----  ----------------  ------  -------  -----  ------  ------  -------  -------
+  #18   (all strong)       0.00   100.0%   0.461   41/86    21    $44.93   0.0103
+  #25*  gpt-oss-120b       0.50     0.0%   0.157   14/82    18    $0.00    n/a
+  #26   gpt-oss-120b       0.50    49.4%   0.337   30/86    20    $29.95   0.0113
+  #27   gpt-oss-120b       0.25    74.4%   0.494   44/88    19    $46.90   0.0105
+  #28   qwen3-next-80b     0.50    50.3%   0.382   34/88    12    $25.57   0.0149
+  #29   qwen3-next-80b     0.25    73.3%   0.438   39/86    21    $37.05   0.0118
+
+  * Run #25 had the stats recording bug + max_tokens overflow (131072 > 128000).
+    All strong requests failed; stats showed 0% strong but actual routing was ~50/50.
+
+
+7. ANALYSIS: WEAK MODEL COMPARISON
+================================================================================
+
+  At threshold 0.5 (50/50 split):
+                        gpt-oss-120b (#26)    qwen3-next-80b (#28)    Delta
+    Score               0.337                 0.382                   +0.045
+    Solved              30/86                 34/88                   +4
+    Errors              20                    12                      -8
+    Total requests      1,018                 881                     -137
+    Cost                $29.95                $25.57                  -$4.38
+    Score/$             0.0113                0.0149                  +32%
+
+  At threshold 0.25 (75/25 split):
+                        gpt-oss-120b (#27)    qwen3-next-80b (#29)    Delta
+    Score               0.494                 0.438                   -0.056
+    Solved              44/88                 39/86                   -5
+    Errors              19                    21                      +2
+    Total requests      1,037                 905                     -132
+    Cost                $46.90                $37.05                  -$9.85
+    Score/$             0.0105                0.0118                  +12%
+
+  Key findings:
+  - At t=0.5, qwen3-next-80b is STRICTLY BETTER: higher score, fewer errors,
+    lower cost.  It is 32% more cost-efficient.
+  - At t=0.25, gpt-oss-120b scores higher (0.494 vs 0.438) but costs 27% more.
+    qwen3-next-80b remains 12% more cost-efficient (score/$).
+  - qwen3-next-80b consistently produces fewer total requests (~13% fewer),
+    indicating more useful per-turn output.
+  - qwen3-next-80b has significantly fewer errors at t=0.5 (12 vs 20),
+    suggesting better reliability for agentic multi-turn tasks.
+
+
+8. ANALYSIS: THRESHOLD IMPACT
+================================================================================
+
+  gpt-oss-120b:
+    t=0.50 (50% strong):  0.337 score, $29.95
+    t=0.25 (75% strong):  0.494 score, $46.90
+    Delta:                +0.157 score, +$16.95 (+57% cost for +47% score)
+
+  qwen3-next-80b:
+    t=0.50 (50% strong):  0.382 score, $25.57
+    t=0.25 (75% strong):  0.438 score, $37.05
+    Delta:                +0.056 score, +$11.48 (+45% cost for +15% score)
+
+  Key findings:
+  - Increasing strong model share from 50% to 75% improves scores for both
+    weak models, but with diminishing returns.
+  - gpt-oss-120b benefits MORE from additional strong traffic (+0.157 vs
+    +0.056), suggesting it is the weaker of the two weak models — tasks it
+    handles are more likely to fail, so replacing them with strong helps more.
+  - qwen3-next-80b shows less improvement because it already handles its
+    share of tasks reasonably well.
+  - The cost increase is proportional: ~50% more cost for 25% more strong
+    traffic (the strong model is more expensive per request).
+
+
+9. ANALYSIS: COST EFFICIENCY vs ALL-STRONG BASELINE
+================================================================================
+
+  Using Run #18 (all-strong, score=0.461, cost=$44.93) as baseline:
+
+  Run   Config                  Score   Cost     vs Baseline
+  ----  ----------------------  -----   -------  ----------------------------
+  #27   oss-120b, t=0.25        0.494   $46.90   +7% score, +4% cost
+  #29   qwen3, t=0.25           0.438   $37.05   -5% score, -18% cost
+  #28   qwen3, t=0.50           0.382   $25.57   -17% score, -43% cost
+  #26   oss-120b, t=0.50        0.337   $29.95   -27% score, -33% cost
+
+  Best absolute score:    Run #27 (0.494) — but more expensive than baseline.
+  Best cost savings:      Run #28 (43% cheaper) — moderate quality loss.
+  Best balanced:          Run #29 (18% cheaper, only 5% quality loss).
+
+  For context, the best result from the prior report was Run #19
+  (bert router, t=0.45, Nemotron-3-super weak): 0.472 score at $32.61
+  (27% savings, +2% score).  Nemotron-3-super remains the best weak model
+  for quality preservation.
+
+
+10. BUGS DISCOVERED AND FIXED
+================================================================================
+
+  Bug 1: Routing stats only counted successful responses
+  File:  nemo_switchyard/strategy/nemo_switchyard_routellm_strategy.py
+
+    _record_routing() was called AFTER the LLM call (litellm.acompletion).
+    When a request failed (e.g. max_tokens too large), the exception
+    propagated before _record_routing() was reached.  This meant:
+    - Failed requests were never counted in routing stats
+    - The routing overhead counter (called BEFORE the LLM call) showed
+      more samples than the request counter
+    - Stats appeared to show 100% weak when routing was actually 50/50
+
+    Fix: Split into two methods:
+    - _record_routing_decision(routed_model) — called BEFORE the LLM call,
+      increments request count
+    - _record_routing_usage(routed_model, response) — called AFTER success,
+      records token usage
+
+  Bug 2: No clamping of explicit max_output_tokens
+  File:  nemo_switchyard/strategy/nemo_switchyard_routellm_strategy.py
+
+    When ModelConfig.max_output_tokens was explicitly set (via CLI
+    --strong-max-output-tokens), the value was used as-is without checking
+    the model's actual limit from litellm's registry.  131072 (128*1024,
+    binary) exceeds GPT-5.2's limit of 128000 (decimal).
+
+    Fix: At init time, look up the model's registry limit.  If the explicit
+    override exceeds it, clamp with a warning log.
+
+
+11. CONCLUSIONS
+================================================================================
+
+  1. WEAK MODEL RANKING for random routing:
+     Nemotron-3-super >> qwen3-next-80b > gpt-oss-120b
+     (Nemotron data from prior report runs #19/#24)
+
+  2. qwen3-next-80b is a BETTER weak model than gpt-oss-120b:
+     - Higher scores at the same threshold (+0.045 at t=0.5)
+     - Lower cost (fewer requests, more efficient per-turn output)
+     - Fewer errors (more reliable for agentic tasks)
+     - 32% better score/$ at t=0.5
+
+  3. THRESHOLD SWEET SPOTS with random routing:
+     - t=0.25 with qwen3-next-80b: 18% cost savings, only 5% quality loss
+     - t=0.50 with qwen3-next-80b: 43% cost savings, 17% quality loss
+     - t=0.25 with gpt-oss-120b: no savings (slightly MORE expensive)
+     - t=0.50 with gpt-oss-120b: 33% cost savings, 27% quality loss
+
+  4. RANDOM ROUTING VIABILITY:
+     Random routing with a good weak model (qwen3-next-80b at t=0.25) can
+     achieve near-baseline quality with meaningful cost savings.  However,
+     the BERT classifier (Run #19: Nemotron-3-super at t=0.45) remains the
+     best known configuration: +2% score with 27% savings.
+
+  5. BUG IMPACT:
+     The max_tokens bug (131072 vs 128000) caused Run #25 to effectively
+     become a weak-model-only run.  The stats bug masked this by showing
+     0% strong requests instead of revealing the ~50% failure rate.  Both
+     bugs are now fixed.
