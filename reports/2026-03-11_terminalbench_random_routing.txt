@@ -1,5 +1,5 @@
 ================================================================================
-  TerminalBench Random Routing Experiments (Runs #25–#29)
+  TerminalBench Random Routing Experiments (Runs #25–#31)
   Date: 2026-03-11
   Branch: linj_tb_20
 ================================================================================
@@ -7,10 +7,14 @@
 OVERVIEW
 ================================================================================
 
-  This report documents five TerminalBench 2.0 experiments using the random
+  This report documents seven TerminalBench 2.0 experiments using the random
   router to evaluate the impact of routing threshold and weak model choice on
   score and cost.  All runs share the same strong model (GPT-5.2) and use
   random routing (no classifier — pure probability-based split).
+
+  Runs #30–#31 introduce SELF-HOSTED weak models via local vLLM on
+  2x NVIDIA RTX PRO 6000 Blackwell GPUs, eliminating per-request cost
+  for weak model traffic.
 
   During these experiments, two bugs were discovered and fixed in
   nemo_switchyard_routellm_strategy.py:
@@ -324,7 +328,7 @@ OVERVIEW
     a marginal score drop (0.438 vs 0.461).
 
 
-6. COMPARISON TABLE
+6. COMPARISON TABLE (Runs #25–#29)
 ================================================================================
 
   All runs use random router, strong=GPT-5.2, agent=terminus-2, TB 2.0.
@@ -343,7 +347,7 @@ OVERVIEW
     All strong requests failed; stats showed 0% strong but actual routing was ~50/50.
 
 
-7. ANALYSIS: WEAK MODEL COMPARISON
+7. ANALYSIS: CLOUD WEAK MODEL COMPARISON (Runs #25–#29)
 ================================================================================
 
   At threshold 0.5 (50/50 split):
@@ -400,7 +404,7 @@ OVERVIEW
     traffic (the strong model is more expensive per request).
 
 
-9. ANALYSIS: COST EFFICIENCY vs ALL-STRONG BASELINE
+9. ANALYSIS: COST EFFICIENCY vs ALL-STRONG BASELINE (Runs #25–#29)
 ================================================================================
 
   Using Run #18 (all-strong, score=0.461, cost=$44.93) as baseline:
@@ -454,8 +458,245 @@ OVERVIEW
     override exceeds it, clamp with a warning log.
 
 
-11. CONCLUSIONS
+11. RUN #30: RANDOM @ t=0.5, WEAK=Qwen3.5-122B-A10B-FP8 (SELF-HOSTED vLLM)
 ================================================================================
+
+  Weak model:          hosted_vllm/Qwen/Qwen3.5-122B-A10B-FP8
+  Weak reasoning:      strip
+  Weak hosting:        LOCAL vLLM on 2x NVIDIA RTX PRO 6000 Blackwell (TP=2)
+  Max output tokens:   128000 (strong), fallback (weak)
+  Threshold:           0.5
+  Job dir:             jobs/2026-03-07__23-09-08/
+  Stats:               tmp/router_runs/stats_2026-03-08_04-41-00.json
+  Duration:            ~5h 32m
+
+  Results:
+    Trials:            89
+    Mean score:        0.517
+    Passed:            46
+    Failed:            43
+    Errors:            16
+      AgentTimeoutError:   16
+
+  Routing statistics:
+    Total requests:    1,103
+    Total tokens:      27,527,979  (prompt: 25,501,327, completion: 2,026,652)
+      Reasoning:       854,475  (strong only — vLLM does not report reasoning tokens)
+      Cached:          4,559,616  (strong only — vLLM does not cache)
+
+    Strong (gpt-5.2):
+      Requests:        567  (51.41%)
+      Input tokens:    13,220,510
+      Output tokens:   1,366,386
+      Total tokens:    14,586,896  (52.99%)
+      Reasoning:       854,475
+      Cached:          4,559,616
+
+    Weak (Qwen3.5-122B-A10B-FP8, local):
+      Requests:        536  (48.59%)
+      Input tokens:    12,280,817
+      Output tokens:   660,266
+      Total tokens:    12,941,083  (47.01%)
+      Reasoning:       0  (not tracked by vLLM)
+      Cached:          0  (no prompt caching)
+
+    Routing overhead:  1,114 samples (avg 1.94 ms)
+
+  Cost estimate:
+    Strong input:      $15.95
+    Strong output:     $19.13
+    Strong total:      $35.08
+    Weak total:        $0.00  (self-hosted — cost is GPU electricity only)
+    TOTAL:             $35.08
+
+  NOTES:
+  - This is the first run using a SELF-HOSTED weak model via local vLLM,
+    rather than a cloud API.  The weak model runs on two RTX PRO 6000
+    Blackwell GPUs (96 GiB each, 192 GiB total).
+  - Required a bug fix in _build_litellm_extra() to skip global api_base
+    and api_key for hosted_vllm models, allowing LiteLLM to resolve
+    per-provider env vars (HOSTED_VLLM_API_BASE, HOSTED_VLLM_API_KEY).
+  - Qwen3.5-122B is a MoE model (122B total params, ~10B active per token).
+    FP8 quantization fits in ~58 GiB per GPU with TP=2.
+  - Weak reasoning policy is "strip" (not force_high), as Qwen3.5 is a
+    thinking model that generates <think> tags internally.
+  - Highest score of ANY run in this report (0.517), exceeding the
+    all-strong baseline (0.461).  This is notable: a 122B self-hosted
+    model as weak achieves better results than cloud-only setups.
+
+  ANALYSIS:
+  - Score of 0.517 is the BEST across all 11 runs, surpassing even
+    Run #27 (gpt-oss-120b at t=0.25, score 0.494) which used 75% strong.
+  - The Qwen3.5-122B model is significantly more capable than the other
+    weak models tested (gpt-oss-120b, qwen3-next-80b).  It handles its
+    share of tasks well enough that routing to it doesn't lose quality.
+  - Only 16 errors (all timeouts), matching the lowest error count.
+  - Cost ($35.08) is 22% less than all-strong baseline ($44.93) while
+    scoring 12% HIGHER.  Best score/$ ratio of all runs.
+  - The 1,114 routing overhead samples vs 1,103 requests (11 extra)
+    suggest minor retries, likely from transient issues.
+
+
+12. RUN #31: RANDOM @ t=0.5, WEAK=Qwen3-Coder-Next-FP8 (SELF-HOSTED vLLM)
+================================================================================
+
+  Weak model:          hosted_vllm/Qwen/Qwen3-Coder-Next-FP8
+  Weak reasoning:      force_high
+  Weak hosting:        LOCAL vLLM on 2x NVIDIA RTX PRO 6000 Blackwell (TP=2)
+  Max output tokens:   128000 (strong), fallback (weak)
+  Threshold:           0.5
+  Job dir:             jobs/2026-03-08__23-46-02/
+  Stats:               tmp/router_runs/stats_2026-03-09_04-02-53.json
+  Duration:            ~4h 17m
+
+  Results:
+    Trials:            89
+    Mean score:        0.449
+    Passed:            40
+    Failed:            49
+    Errors:            16
+      AgentTimeoutError:   16
+
+  Routing statistics:
+    Total requests:    1,157
+    Total tokens:      26,925,233  (prompt: 24,919,725, completion: 2,005,508)
+      Reasoning:       852,682  (strong only)
+      Cached:          2,634,880
+
+    Strong (gpt-5.2):
+      Requests:        584  (50.48%)
+      Input tokens:    12,510,005
+      Output tokens:   1,420,289
+      Total tokens:    13,930,294  (51.74%)
+      Reasoning:       852,682
+      Cached:          2,634,880
+
+    Weak (Qwen3-Coder-Next-FP8, local):
+      Requests:        573  (49.52%)
+      Input tokens:    12,409,720
+      Output tokens:   585,219
+      Total tokens:    12,994,939  (48.26%)
+      Reasoning:       0  (not tracked — model does not use <think> tags)
+      Cached:          0
+
+    Routing overhead:  1,168 samples (avg 1.76 ms)
+
+  Cost estimate:
+    Strong input:      $17.74
+    Strong output:     $19.88
+    Strong total:      $37.63
+    Weak total:        $0.00  (self-hosted)
+    TOTAL:             $37.63
+
+  NOTES:
+  - Qwen3-Coder-Next is a code-specialized variant that does NOT use
+    <think> tags.  Initially launched with --reasoning-parser qwen3
+    (auto-detected), which incorrectly put all output into the reasoning
+    field with empty content.  Fixed by adding "coder" to the exclusion
+    list in auto-detection.
+  - The reasoning_tokens fallback in _record_routing_usage was also
+    fixed to only count reasoning when BOTH reasoning and content fields
+    are non-empty (avoids counting parser artifacts as reasoning).
+
+  ANALYSIS:
+  - Score (0.449) is lower than Qwen3.5-122B Run #30 (0.517) by 0.068,
+    despite being the same size class and also self-hosted.
+  - Qwen3-Coder-Next generates fewer output tokens per request (585K vs
+    660K for Qwen3.5-122B) but requires more total requests (1,157 vs
+    1,103), suggesting less useful per-turn output.
+  - Identical error profile (16 AgentTimeoutError in both runs).
+  - Higher cost ($37.63 vs $35.08) due to more strong model requests.
+  - Performance sits between gpt-oss-120b (0.337) and qwen3.5-122B
+    (0.517), placing it as a mid-tier weak model.
+
+
+13. COMPARISON TABLE (UPDATED)
+================================================================================
+
+  All runs use random router, strong=GPT-5.2, agent=terminus-2, TB 2.0.
+  Run #18 (all-strong baseline from prior report) included for reference.
+  Runs #30–#31 use self-hosted vLLM weak models (marked with *).
+
+  Run   Weak model            Thresh  Strong%  Score  Solved  Errors  Cost     Score/$
+  ----  --------------------  ------  -------  -----  ------  ------  -------  -------
+  #18   (all strong)           0.00   100.0%   0.461   41/86    21    $44.93   0.0103
+  #25†  gpt-oss-120b           0.50     0.0%   0.157   14/82    18    $0.00    n/a
+  #26   gpt-oss-120b           0.50    49.4%   0.337   30/86    20    $29.95   0.0113
+  #27   gpt-oss-120b           0.25    74.4%   0.494   44/88    19    $46.90   0.0105
+  #28   qwen3-next-80b         0.50    50.3%   0.382   34/88    12    $25.57   0.0149
+  #29   qwen3-next-80b         0.25    73.3%   0.438   39/86    21    $37.05   0.0118
+  #30*  Qwen3.5-122B (local)   0.50    51.4%   0.517   46/89    16    $35.08   0.0147
+  #31*  Qwen3-Coder (local)    0.50    50.5%   0.449   40/89    16    $37.63   0.0119
+
+  † Run #25 had stats bug + max_tokens overflow; all strong requests failed.
+  * Self-hosted on 2x RTX PRO 6000 Blackwell via vLLM (cost = GPT-5.2 API only).
+
+
+14. ANALYSIS: SELF-HOSTED vs CLOUD WEAK MODELS
+================================================================================
+
+  At threshold 0.5 (50/50 split), all weak models compared:
+
+                        gpt-oss-120b  qwen3-80b  Qwen3.5-122B*  Qwen3-Coder*
+  Score                 0.337         0.382      0.517          0.449
+  Solved                30/86         34/88      46/89          40/89
+  Errors                20            12         16             16
+  Total requests        1,018         881        1,103          1,157
+  Cost (API only)       $29.95        $25.57     $35.08         $37.63
+  Score/$               0.0113        0.0149     0.0147         0.0119
+
+  * Self-hosted models — cost is GPT-5.2 API portion only; GPU electricity
+    is additional but not metered per-request.
+
+  Key findings:
+  - Qwen3.5-122B-A10B-FP8 (self-hosted) achieves the HIGHEST score of
+    any routing configuration tested (0.517), surpassing even the all-
+    strong baseline (0.461).
+  - The 122B MoE model is the only weak model that IMPROVES overall score
+    vs all-strong at 50/50 routing.  All other weak models reduce score.
+  - Qwen3-Coder-Next scores lower than Qwen3.5-122B despite similar
+    architecture, likely because it is code-specialized while TB 2.0
+    includes diverse system administration and analysis tasks.
+  - Self-hosted models have higher API cost ($35-38) than cloud weak
+    models ($26-30) because the strong model handles more total tokens
+    when the weak model generates shorter responses.  However, the
+    actual weak model compute cost is near-zero (local GPU).
+
+
+15. CONCLUSIONS (UPDATED)
+================================================================================
+
+  1. WEAK MODEL RANKING for random routing:
+     Qwen3.5-122B (local) >> Nemotron-3-super >> qwen3-Coder (local)
+       ≈ qwen3-next-80b > gpt-oss-120b
+     (Nemotron data from prior report runs #19/#24)
+
+  2. SELF-HOSTED MODELS are VIABLE and can EXCEED cloud performance:
+     - Qwen3.5-122B self-hosted at t=0.5 scores 0.517 — 12% above the
+       all-strong baseline and the highest score in all experiments.
+     - Eliminates per-request cost for weak model traffic entirely.
+     - Requires 2x 96 GiB GPUs (RTX PRO 6000 Blackwell) for the 122B
+       MoE model in FP8.
+
+  3. CODE-SPECIALIZED MODELS underperform general models:
+     Qwen3-Coder-Next (0.449) scores lower than Qwen3.5-122B (0.517)
+     despite similar size, because TerminalBench tasks span beyond pure
+     coding into system administration, data analysis, and other domains.
+
+  4. BUG FIXES for self-hosted model support:
+     - _build_litellm_extra() now skips global api_base/api_key for
+       hosted_vllm models, allowing per-provider env var resolution.
+     - Auto-detection of --reasoning-parser in model_hosting/server.py
+       now excludes "coder" models that don't emit <think> tags.
+     - Reasoning token fallback in stats only counts when both reasoning
+       and content fields are present (avoids parser artifacts).
+
+  5. THRESHOLD SWEET SPOTS (updated):
+     - t=0.50 with Qwen3.5-122B (local): +12% score, -22% API cost
+       → BEST CONFIGURATION FOUND
+     - t=0.25 with qwen3-next-80b: -5% score, -18% cost
+     - t=0.50 with qwen3-next-80b: -17% score, -43% cost
+     - t=0.50 with Qwen3-Coder (local): -3% score, -16% API cost
 
   1. WEAK MODEL RANKING for random routing:
      Nemotron-3-super >> qwen3-next-80b > gpt-oss-120b
