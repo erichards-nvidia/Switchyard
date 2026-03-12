@@ -71,6 +71,12 @@ def build_vllm_cmd(args: argparse.Namespace, tensor_parallel: int) -> list[str]:
     if reasoning_parser:
         cmd.extend(["--reasoning-parser", reasoning_parser])
 
+    # Tool calling support
+    if args.enable_auto_tool_choice:
+        cmd.append("--enable-auto-tool-choice")
+    if args.tool_call_parser:
+        cmd.extend(["--tool-call-parser", args.tool_call_parser])
+
     if args.extra:
         cmd.extend(args.extra)
 
@@ -94,6 +100,8 @@ def main() -> int:
                         help="vLLM reasoning parser for thinking models (default: auto-detect from model name, "
                              "'none' to disable, or explicit name like 'qwen3', 'deepseek_r1')")
     parser.add_argument("--gpus", type=str, default=None, help="Comma-separated GPU indices (default: auto-detect, excludes GPUs with <16 GiB VRAM)")
+    parser.add_argument("--enable-auto-tool-choice", action="store_true", help="Enable vLLM auto tool choice for function calling")
+    parser.add_argument("--tool-call-parser", default=None, help="vLLM tool call parser (e.g. 'hermes', 'mistral', 'llama3_json')")
     parser.add_argument("extra", nargs="*", help="Extra arguments passed directly to vLLM")
     args = parser.parse_args()
 
@@ -130,6 +138,8 @@ def main() -> int:
     elif rp == "none":
         rp = "(disabled)"
     print(f"  Reasoning:      {rp}")
+    if args.enable_auto_tool_choice:
+        print(f"  Tool calling:   {args.tool_call_parser or 'auto'}")
     print("=" * 60)
     print()
 

@@ -47,7 +47,7 @@ Key directories outside the library:
 - `examples/` — Usage examples for the library API
 - `tests/` — Unit tests (pytest)
 - `tests/offline_production_tests/` — Integration tests (require API keys)
-- `benchmark/` — Benchmark suite (BFCL, HLE, GAIA, TerminalBench, SWE-bench)
+- `benchmark/` — Benchmark suite (BFCL, HLE, GAIA, TerminalBench, SWE-bench). See `docs/terminal_bench_testing.md` and `docs/swe_bench_testing.md` for running subsets.
 
 ## Tech Stack
 
