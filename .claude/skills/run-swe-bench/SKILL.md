@@ -144,6 +144,7 @@ for m, c in models.most_common():
 | `run_swe_bench_harbor.sh` | Standalone SWE-bench runner (server must be running) |
 | `run_proxy_benchmark.py` | All-in-one: starts server + runs benchmark |
 | `benchmark/custom_agent.py` | `CustomMiniSweAgent` — forwards `OPENAI_BASE_URL` into Docker |
+| `benchmark/uv_docker_environment.py` | `UvDockerEnvironment` — installs uv in SWE-bench Docker containers for grading |
 | `benchmark/runners/swebench_runner.py` | Harbor invocation logic |
 | `benchmark/registry.json` | Harbor dataset/agent registry |
 | `jobs/*/result.json` | Benchmark results |

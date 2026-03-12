@@ -34,10 +34,7 @@ set -euo pipefail
 # ---- Resolve repo root and venv ------------------------------------------
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
-# Prefer .venv-harbor (has harbor + switchyard), fall back to .venv
-if [[ -d "${SCRIPT_DIR}/.venv-harbor/bin" ]]; then
-    VENV_BIN="${SCRIPT_DIR}/.venv-harbor/bin"
-elif [[ -d "${SCRIPT_DIR}/.venv/bin" ]]; then
+if [[ -d "${SCRIPT_DIR}/.venv/bin" ]]; then
     VENV_BIN="${SCRIPT_DIR}/.venv/bin"
 else
     VENV_BIN=""
