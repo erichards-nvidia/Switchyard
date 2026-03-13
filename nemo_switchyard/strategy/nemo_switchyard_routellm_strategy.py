@@ -416,29 +416,29 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
             data.pop("top_p")
         return data
 
-    @staticmethod
-    def _truncate_tool_call_ids(data: dict, max_len: int = 40) -> None:
-        """Truncate tool_call IDs that exceed provider limits.
-
-        Some models (e.g. NVIDIA nemotron) generate IDs longer than
-        OpenAI's 40-char limit.  When routing switches models mid-conversation,
-        the accumulated history may contain oversized IDs that get rejected.
-        Truncates both tool_calls[].id and tool-role messages' tool_call_id.
-        """
-        id_map: dict[str, str] = {}
-        for msg in data.get("messages", []):
-            for tc in msg.get("tool_calls", []) or []:
-                old_id = tc.get("id", "")
-                if len(old_id) > max_len:
-                    new_id = old_id[:max_len]
-                    id_map[old_id] = new_id
-                    tc["id"] = new_id
-            if msg.get("role") == "tool":
-                old_id = msg.get("tool_call_id", "")
-                if old_id in id_map:
-                    msg["tool_call_id"] = id_map[old_id]
-                elif len(old_id) > max_len:
-                    msg["tool_call_id"] = old_id[:max_len]
+    # @staticmethod
+    # def _truncate_tool_call_ids(data: dict, max_len: int = 40) -> None:
+    #     """Truncate tool_call IDs that exceed provider limits.
+    #
+    #     Some models (e.g. NVIDIA nemotron) generate IDs longer than
+    #     OpenAI's 40-char limit.  When routing switches models mid-conversation,
+    #     the accumulated history may contain oversized IDs that get rejected.
+    #     Truncates both tool_calls[].id and tool-role messages' tool_call_id.
+    #     """
+    #     id_map: dict[str, str] = {}
+    #     for msg in data.get("messages", []):
+    #         for tc in msg.get("tool_calls", []) or []:
+    #             old_id = tc.get("id", "")
+    #             if len(old_id) > max_len:
+    #                 new_id = old_id[:max_len]
+    #                 id_map[old_id] = new_id
+    #                 tc["id"] = new_id
+    #         if msg.get("role") == "tool":
+    #             old_id = msg.get("tool_call_id", "")
+    #             if old_id in id_map:
+    #                 msg["tool_call_id"] = id_map[old_id]
+    #             elif len(old_id) > max_len:
+    #                 msg["tool_call_id"] = old_id[:max_len]
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -806,6 +806,9 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         output) get their full budget while smaller models stay bounded.
         Falls back to ``config.default_max_tokens`` for models not in
         the registry (e.g. NVIDIA NIM which defaults to 32 tokens).
+
+        The value is then clamped so that input_tokens + max_tokens does
+        not exceed the model's context window (avoids 400 errors).
         """
         if "max_tokens" in request_data or "max_completion_tokens" in request_data:
             return
@@ -815,15 +818,59 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         if model_max:
             request_data["max_tokens"] = model_max
             logger.info("Applied max_tokens=%d for %s", model_max, model)
+        else:
+            default = self.config.default_max_tokens
+            if default:
+                request_data["max_tokens"] = default
+                logger.info(
+                    "Applied fallback max_tokens=%d for %s", default, model,
+                )
+
+        self._clamp_max_tokens_to_context(request_data)
+
+    def _clamp_max_tokens_to_context(self, request_data: dict[str, Any]) -> None:
+        """Clamp max_tokens so input + output fits the model's context window."""
+        max_tokens = request_data.get("max_tokens") or request_data.get("max_completion_tokens")
+        if not max_tokens:
             return
 
-        # Fallback for models not resolved at init time.
-        default = self.config.default_max_tokens
-        if default:
-            request_data["max_tokens"] = default
+        model = request_data.get("model", "")
+        resolved, _ = self._resolve_model_info(model)
+        try:
+            from litellm import get_model_info
+            info = get_model_info(resolved)
+            context_window = info.get("max_input_tokens") or info.get("max_tokens")
+        except Exception:
+            context_window = None
+
+        if not context_window:
+            return
+
+        input_tokens = self._estimate_input_tokens(request_data)
+        if input_tokens <= 0:
+            return
+
+        headroom = context_window - input_tokens
+        if headroom < max_tokens:
+            clamped = max(headroom, 1)
+            key = "max_tokens" if "max_tokens" in request_data else "max_completion_tokens"
+            request_data[key] = clamped
             logger.info(
-                "Applied fallback max_tokens=%d for %s", default, model,
+                "Clamped %s %d -> %d for %s (input=%d, context=%d)",
+                key, max_tokens, clamped, model, input_tokens, context_window,
             )
+
+    def _estimate_input_tokens(self, request_data: dict[str, Any]) -> int:
+        """Quick token estimate for the messages in a request."""
+        try:
+            import json
+            messages = request_data.get("messages", [])
+            text = json.dumps(messages, ensure_ascii=False)
+            if self._tokenizer is not None:
+                return len(self._tokenizer.encode(text))
+            return len(text) // 4
+        except Exception:
+            return 0
 
     def _apply_reasoning_effort_policy(self, request_data: dict[str, Any]) -> None:
         """Apply the configured reasoning effort policy to the request.
@@ -934,7 +981,7 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
             request_data.get("messages", [])
         )
         self._sanitize_params(request_data)
-        self._truncate_tool_call_ids(request_data)
+        # self._truncate_tool_call_ids(request_data)
 
         # ----- context-window trimming --------------------------------
         # Custom model strings (e.g. "aws/anthropic/claude-opus-4-5")

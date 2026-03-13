@@ -45,6 +45,8 @@ def run_benchmark(
     benchmark_type: BenchmarkType,
     config: BenchmarkConfig,
     smoke_test: bool = False,
+    n_tasks: int | None = None,
+    task_name: str | None = None,
 ) -> BenchmarkResult:
     """Run a specific benchmark and return its result."""
 
@@ -62,11 +64,22 @@ def run_benchmark(
 
     elif benchmark_type in (BenchmarkType.TERMINALBENCH, BenchmarkType.TERMINALBENCH2):
         from benchmark.runners.terminalbench_runner import run_terminalbench
-        return run_terminalbench(config, smoke_test=smoke_test, benchmark_type=benchmark_type)
+        return run_terminalbench(
+            config,
+            smoke_test=smoke_test,
+            benchmark_type=benchmark_type,
+            n_tasks=n_tasks,
+            task_name=task_name,
+        )
 
     elif benchmark_type == BenchmarkType.SWEBENCH:
         from benchmark.runners.swebench_runner import run_swebench
-        return run_swebench(config, smoke_test=smoke_test)
+        return run_swebench(
+            config,
+            smoke_test=smoke_test,
+            n_tasks=n_tasks,
+            task_name=task_name,
+        )
 
     else:
         raise ValueError(f"Unknown benchmark type: {benchmark_type}")
@@ -125,6 +138,18 @@ def main() -> int:
         type=str,
         default="./benchmark/results",
         help="Directory for result summaries (default: ./benchmark/results)",
+    )
+    parser.add_argument(
+        "--n-tasks",
+        type=int,
+        default=None,
+        help="Run at most N tasks (Harbor; for swebench/terminalbench subset runs)",
+    )
+    parser.add_argument(
+        "--task-name",
+        type=str,
+        default=None,
+        help="Run a specific task by name or glob (Harbor; for swebench/terminalbench)",
     )
 
     parser.add_argument("--smoke-test", action="store_true", help="Run minimal samples")
@@ -190,7 +215,13 @@ def main() -> int:
         logger.info("=" * 60)
 
         try:
-            result = run_benchmark(benchmark_type, config, smoke_test=args.smoke_test)
+            result = run_benchmark(
+                benchmark_type,
+                config,
+                smoke_test=args.smoke_test,
+                n_tasks=args.n_tasks,
+                task_name=args.task_name,
+            )
             all_results.append(result)
 
             save_result(result, config.get_results_path(benchmark_type))

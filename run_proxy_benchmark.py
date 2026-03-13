@@ -29,6 +29,10 @@ Usage:
     # Router smoke test
     uv run python run_proxy_benchmark.py --benchmark terminalbench2 --recipe routellm \
         --strong-model gpt-4o --weak-model gpt-4o-mini --smoke-test
+
+    # SWE-bench subset (see docs/swe_bench_testing.md)
+    uv run python run_proxy_benchmark.py --benchmark swebench --n-tasks 10
+    uv run python run_proxy_benchmark.py --benchmark swebench --smoke-test
 """
 
 import argparse
@@ -274,6 +278,8 @@ def run_benchmark(
     registry_path: Optional[str] = None,
     agent_import_path: Optional[str] = None,
     jobs_dir: Optional[str] = None,
+    n_tasks: Optional[int] = None,
+    task_name: Optional[str] = None,
     verbose: bool = False,
     output_file: Optional[str] = None,
     json_output: bool = False,
@@ -290,6 +296,8 @@ def run_benchmark(
         registry_path: Path to Harbor dataset registry.
         agent_import_path: Python import path for custom Harbor agent.
         jobs_dir: Directory for Harbor job output.
+        n_tasks: Max number of tasks (swebench/terminalbench subset).
+        task_name: Specific task name or glob (swebench/terminalbench).
         verbose: Enable verbose logging.
         output_file: Output file for report.
         json_output: Output as JSON.
@@ -326,6 +334,12 @@ def run_benchmark(
 
     if jobs_dir:
         cmd.extend(["--jobs-dir", jobs_dir])
+
+    if n_tasks is not None:
+        cmd.extend(["--n-tasks", str(n_tasks)])
+
+    if task_name:
+        cmd.extend(["--task-name", task_name])
 
     if verbose:
         cmd.append("--verbose")
@@ -481,6 +495,18 @@ def main() -> int:
         default=None,
         help="Directory for Harbor job output (default: ./jobs)",
     )
+    parser.add_argument(
+        "--n-tasks",
+        type=int,
+        default=None,
+        help="Run at most N tasks (for swebench/terminalbench subset runs)",
+    )
+    parser.add_argument(
+        "--task-name",
+        type=str,
+        default=None,
+        help="Run a specific task by name or glob (for swebench/terminalbench)",
+    )
 
     # Output options
     parser.add_argument(
@@ -614,6 +640,8 @@ def main() -> int:
         registry_path=args.registry_path,
         agent_import_path=args.agent_import_path,
         jobs_dir=args.jobs_dir,
+        n_tasks=args.n_tasks,
+        task_name=args.task_name,
         verbose=args.verbose,
         output_file=args.output,
         json_output=args.json,
