@@ -82,6 +82,33 @@ class SwitchyardBaseArgGroup(ArgGroup):
             default="routellm",
             help=f"Model router strategy for pool selection. Available: {list_model_routers()}",
         )
+        add_argument(
+            g,
+            flag_name="--pool-max-tokens",
+            env_var=None,
+            default=None,
+            help=(
+                "Per-pool max_tokens default in the format 'pool_name=N'. "
+                "Applied when the request does not specify max_tokens. "
+                "Prevents workers with low defaults (e.g. 32 tokens) from "
+                "generating truncated output. "
+                "Can be specified multiple times. "
+                "Example: --pool-max-tokens strong=16384 --pool-max-tokens weak=4096"
+            ),
+            action="append",
+            dest="pool_max_tokens_raw",
+        )
+        add_argument(
+            g,
+            flag_name="--default-max-tokens",
+            env_var="DYN_SWITCHYARD_DEFAULT_MAX_TOKENS",
+            default=0,
+            help=(
+                "Global fallback max_tokens when neither the request nor "
+                "--pool-max-tokens provides a value. 0 = no override (use worker default)."
+            ),
+            arg_type=int,
+        )
 
         # Reuse all --router-* KV flags from DynamoRouterArgGroup
         from dynamo.nemo_switchyard._vendored.router_backend_args import DynamoRouterArgGroup
@@ -101,6 +128,9 @@ class SwitchyardBaseConfig(ConfigBase):
     pool_model_paths: Optional[List[str]] = None  # raw --pool-model-path strings from CLI
     pool_tokenizer_paths: Dict[str, str] = None  # type: ignore[assignment]  # pool_name → model_path
     model_router: str = "routellm"
+    pool_max_tokens_raw: Optional[List[str]] = None  # raw --pool-max-tokens strings from CLI
+    pool_max_tokens: Dict[str, int] = None  # type: ignore[assignment]  # pool_name → max_tokens
+    default_max_tokens: int = 0
 
     # --endpoint from DynamoRouterArgGroup (unused here, but captured to avoid from_cli_args errors)
     endpoint: Optional[str] = None
@@ -194,3 +224,33 @@ class SwitchyardBaseConfig(ConfigBase):
             if pool_name not in pool_tokenizer_paths:
                 pool_tokenizer_paths[pool_name] = self.model_path
         self.pool_tokenizer_paths = pool_tokenizer_paths
+
+        # Parse --pool-max-tokens flags into pool_max_tokens dict
+        pmt_raw = getattr(self, "pool_max_tokens_raw", None) or []
+        pool_max_tokens: Dict[str, int] = {}
+        for pmt_str in pmt_raw:
+            if "=" not in pmt_str:
+                raise ValueError(
+                    f"Invalid --pool-max-tokens format: {pmt_str!r}. "
+                    "Expected 'pool_name=N'"
+                )
+            name, val = pmt_str.split("=", 1)
+            name = name.strip()
+            val = val.strip()
+            if not name or not val:
+                raise ValueError(
+                    f"Invalid --pool-max-tokens format: {pmt_str!r}. "
+                    "Pool name and value must be non-empty."
+                )
+            if name not in self.pool_endpoints:
+                raise ValueError(
+                    f"--pool-max-tokens references unknown pool '{name}'. "
+                    f"Available pools: {list(self.pool_endpoints.keys())}"
+                )
+            try:
+                pool_max_tokens[name] = int(val)
+            except ValueError:
+                raise ValueError(
+                    f"--pool-max-tokens value must be an integer, got: {val!r}"
+                )
+        self.pool_max_tokens = pool_max_tokens

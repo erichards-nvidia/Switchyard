@@ -52,6 +52,7 @@ WEAK_GPU="${WEAK_GPU:-1}"
 ROUTELLM_ALGORITHM="${ROUTELLM_ALGORITHM:-bert}"
 ROUTELLM_THRESHOLD="${ROUTELLM_THRESHOLD:-0.5}"
 CHECKPOINT_PATH="${CHECKPOINT_PATH:-}"  # Optional: path to RouteLLM checkpoint
+TOOL_CALL_PARSER="${TOOL_CALL_PARSER:-}"  # Optional: e.g. llama3_json, minimax_m2
 
 STRONG_NAMESPACE="dynamo"
 STRONG_COMPONENT="strong_vllm"
@@ -113,6 +114,11 @@ if [ -n "$CHECKPOINT_PATH" ]; then
     CHECKPOINT_ARG="--checkpoint-path $CHECKPOINT_PATH"
 fi
 
+TOOL_PARSER_ARG=""
+if [ -n "$TOOL_CALL_PARSER" ]; then
+    TOOL_PARSER_ARG="--dyn-tool-call-parser $TOOL_CALL_PARSER"
+fi
+
 # Build pool-model-path args (for re-tokenization when pools serve different models)
 POOL_MODEL_PATH_ARGS=""
 if [ "$STRONG_MODEL_PATH" != "$FRONTEND_MODEL_PATH" ]; then
@@ -136,7 +142,8 @@ python3 -m dynamo.nemo_switchyard \
     --routellm-weak-pool weak \
     --router-block-size 128 \
     --no-router-kv-events \
-    $CHECKPOINT_ARG &
+    $CHECKPOINT_ARG \
+    $TOOL_PARSER_ARG &
 PIDS+=($!)
 
 # Wait for router to initialize

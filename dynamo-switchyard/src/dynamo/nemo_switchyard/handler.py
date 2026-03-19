@@ -102,6 +102,37 @@ class SwitchyardHandler:
             f"{list(self.pools.keys())}"
         )
 
+    def _ensure_max_tokens(
+        self, stop_conditions: Dict[str, Any], pool_name: str,
+    ) -> Dict[str, Any]:
+        """Set a default max_tokens when the request omits it.
+
+        Priority:
+          1. Request's own max_tokens (if > 0, kept as-is)
+          2. Per-pool override from --pool-max-tokens
+          3. Global fallback from --default-max-tokens
+          4. No change (let the worker use its own default)
+        """
+        current = stop_conditions.get("max_tokens") or 0
+        if current > 0:
+            return stop_conditions
+
+        pool_max = self.config.pool_max_tokens.get(pool_name) if self.config.pool_max_tokens else None
+        default_max = getattr(self.config, "default_max_tokens", 0)
+
+        new_max = pool_max or default_max
+        if new_max and new_max > 0:
+            stop_conditions = dict(stop_conditions)
+            stop_conditions["max_tokens"] = new_max
+            logger.info(
+                "Applied max_tokens=%d for pool '%s' (%s)",
+                new_max,
+                pool_name,
+                "per-pool" if pool_max else "global default",
+            )
+
+        return stop_conditions
+
     async def generate(
         self, request: Dict[str, Any]
     ) -> AsyncGenerator[Dict[str, Any], None]:
@@ -134,7 +165,12 @@ class SwitchyardHandler:
                 f"{len(request.get('token_ids', []))} -> {len(token_ids)} tokens"
             )
 
-        # 3. Build preprocessed request for KvRouter
+        # 3. Apply per-pool max_tokens default
+        stop_conditions = self._ensure_max_tokens(
+            request.get("stop_conditions", {}), pool_name,
+        )
+
+        # 4. Build preprocessed request for KvRouter
         routing = request.get("routing")
         dp_rank = request.get("dp_rank")
         if routing is None and dp_rank is not None:
@@ -143,7 +179,7 @@ class SwitchyardHandler:
         preprocessed_request = {
             "model": request.get("model", "unknown"),
             "token_ids": token_ids,
-            "stop_conditions": request.get("stop_conditions", {}),
+            "stop_conditions": stop_conditions,
             "sampling_options": request.get("sampling_options", {}),
             "output_options": request.get("output_options", {}),
             "eos_token_ids": request.get("eos_token_ids", []),
