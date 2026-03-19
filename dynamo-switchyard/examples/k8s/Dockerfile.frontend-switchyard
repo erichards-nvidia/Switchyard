@@ -13,11 +13,13 @@
 #   docker build --build-arg BASE_IMAGE=nvcr.io/nvidia/ai-dynamo/vllm-runtime:0.9.0 \
 #     -f examples/k8s/Dockerfile.frontend-switchyard -t my-registry/dynamo-frontend-switchyard:latest .
 
-ARG BASE_IMAGE=nvcr.io/nvidia/ai-dynamo/vllm-runtime:0.9.0
+ARG BASE_IMAGE=nvcr.io/nvstaging/ai-dynamo/dynamo-frontend:switchyard
 FROM ${BASE_IMAGE}
 
 # Copy switchyard package source
 COPY --chown=dynamo:0 . /opt/dynamo-switchyard
 
-# Install switchyard with RouteLLM support into the existing dynamo venv
-RUN uv pip install /opt/dynamo-switchyard[routellm]
+# Install ONLY the switchyard package without touching any existing deps
+# (base image already has ai-dynamo-runtime, transformers, routellm, uvloop)
+# --no-deps ensures dynamo runtime and other base packages are NOT overwritten
+RUN uv pip install --system --no-deps /opt/dynamo-switchyard[routellm]

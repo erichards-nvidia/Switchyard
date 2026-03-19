@@ -62,7 +62,7 @@ spec:
         mainContainer:
           # Use the custom image built with switchyard pre-installed
           # (see "Building the frontend image" instructions above)
-          image: my-registry/dynamo-frontend-switchyard:latest
+          image: gitlab-master.nvidia.com:5005/aire/agents/nemo-switchyard/dynamo-frontend:switchyard-v2
           command:
             - /bin/bash
             - -c
@@ -81,7 +81,8 @@ spec:
                 --routellm-strong-pool strong \
                 --routellm-weak-pool weak \
                 --router-block-size 128 \
-                --no-router-kv-events &
+                --no-router-kv-events \
+                --dyn-tool-call-parser llama3_json &
 
               # Start EPP (the original frontend entrypoint)
               exec /epp
@@ -116,7 +117,8 @@ spec:
                 --endpoint dyn://dynamo.strong_worker.generate \
                 --tensor-parallel-size 4 \
                 --gpu-memory-utilization 0.90 \
-                --max-model-len 8192
+                --max-model-len 8192 \
+                --dyn-tool-call-parser llama3_json
 
     # ──────────────────────────────────────────────────────────────────
     # Weak pool worker (small model, fewer GPUs)
@@ -147,4 +149,5 @@ spec:
                 --served-model-name weak-internal \
                 --endpoint dyn://dynamo.weak_worker.generate \
                 --gpu-memory-utilization 0.90 \
-                --max-model-len 8192
+                --max-model-len 8192 \
+                --dyn-tool-call-parser llama3_json

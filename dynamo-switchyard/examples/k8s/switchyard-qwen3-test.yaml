@@ -1,0 +1,274 @@
+# Qwen3 Switchyard -- dedicated switchyard pod, two small models
+# Qwen3-8B (weak, TP1, 1 GPU) + Qwen3-32B (strong, TP1, 1 GPU)
+# Testing qwen3_coder tool parser with switchyard-v2 frontend
+
+apiVersion: nvidia.com/v1alpha1
+kind: DynamoGraphDeployment
+metadata:
+  name: qwen3-switchyard
+  namespace: idhanani
+spec:
+  backendFramework: sglang
+  envs:
+    - name: HF_TOKEN
+      valueFrom:
+        secretKeyRef:
+          name: hf-token-secret
+          key: HF_TOKEN
+    - name: HF_HOME
+      value: /opt/model/cache
+    - name: FLASHINFER_JIT_DIR
+      value: /opt/model/flashinfer-jit
+    - name: TRITON_CACHE_DIR
+      value: /opt/model/triton-cache
+    - name: PYTHONUNBUFFERED
+      value: "1"
+    - name: SGLANG_DISABLE_TP_MEMORY_INBALANCE_CHECK
+      value: "1"
+    - name: SGLANG_DISABLE_CUDNN_CHECK
+      value: "1"
+    - name: SGLANG_ENABLE_JIT_DEEPGEMM
+      value: "0"
+
+  pvcs:
+    - name: model-cache
+      create: false
+
+  services:
+    # ──────────────────────────────────────────────────────────────────
+    # Frontend (no custom command — let the CRD default entrypoint handle
+    # kubernetes discovery and env vars. Tool parser is discovered from
+    # the switchyard's ModelRuntimeConfig via service discovery.)
+    # ──────────────────────────────────────────────────────────────────
+    Frontend:
+      componentType: frontend
+      replicas: 1
+      volumeMounts:
+        - name: model-cache
+          mountPoint: /opt/model
+      envs:
+        - name: DYN_ROUTER_MODE
+          value: kv
+      extraPodSpec:
+        imagePullSecrets:
+          - name: nvcr-nim-llm-dev-secret
+        tolerations:
+          - key: nvidia.com/gpu
+            operator: Exists
+            effect: NoSchedule
+        mainContainer:
+          image: nvcr.io/nvidian/nim-llm-dev/dynamo-switchyard:v1
+          imagePullPolicy: Always
+        nodeSelector:
+          nvidia.com/gpu.product: NVIDIA-B200
+
+    # ──────────────────────────────────────────────────────────────────
+    # Switchyard (dedicated pod, routes to strong/weak via RouteLLM)
+    # --dyn-tool-call-parser advertises the parser to the frontend
+    # via ModelRuntimeConfig in service discovery.
+    # ──────────────────────────────────────────────────────────────────
+    switchyard:
+      componentType: worker
+      replicas: 1
+      volumeMounts:
+        - name: model-cache
+          mountPoint: /opt/model
+      envs:
+        - name: OPENAI_API_KEY
+          value: "unused-routellm-bert-doesnt-need-this"
+      extraPodSpec:
+        imagePullSecrets:
+          - name: nvcr-nim-llm-dev-secret
+        tolerations:
+          - key: nvidia.com/gpu
+            operator: Exists
+            effect: NoSchedule
+        mainContainer:
+          image: nvcr.io/nvidian/nim-llm-dev/dynamo-switchyard:v1
+          imagePullPolicy: Always
+          command:
+            - python3
+            - -m
+            - dynamo.nemo_switchyard
+          args:
+            - --model-name
+            - "Qwen/Qwen3"
+            - --model-path
+            - /opt/model/qwen3-8b
+            - --pool
+            - strong=idhanani-qwen3-switchyard.worker-32b.generate
+            - --pool
+            - weak=idhanani-qwen3-switchyard.worker-8b.generate
+            - --pool-model-path
+            - "strong=/opt/model/qwen3-32b"
+            - --pool-model-path
+            - "weak=/opt/model/qwen3-8b"
+            - --model-router
+            - routellm
+            - --routellm-algorithm
+            - bert
+            - --routellm-threshold
+            - "0.5"
+            - --routellm-strong-pool
+            - strong
+            - --routellm-weak-pool
+            - weak
+            - --dyn-tool-call-parser
+            - hermes
+          startupProbe:
+            httpGet:
+              path: /live
+              port: 9090
+            initialDelaySeconds: 60
+            periodSeconds: 10
+            failureThreshold: 120
+        nodeSelector:
+          nvidia.com/gpu.product: NVIDIA-B200
+
+    # ──────────────────────────────────────────────────────────────────
+    # Worker: Qwen3-8B (weak pool, TP1)
+    # ──────────────────────────────────────────────────────────────────
+    worker-8b:
+      componentType: worker
+      replicas: 1
+      resources:
+        limits:
+          gpu: "1"
+      envs:
+        - name: DYN_ENDPOINT
+          value: "dyn://idhanani-qwen3-switchyard.worker-8b.generate"
+      volumeMounts:
+        - name: model-cache
+          mountPoint: /opt/model
+      sharedMemory:
+        size: 16Gi
+      extraPodSpec:
+        terminationGracePeriodSeconds: 120
+        tolerations:
+          - key: nvidia.com/gpu
+            operator: Exists
+            effect: NoSchedule
+        mainContainer:
+          image: ishandhanani/dynamo-sglang:decode-radix-cache
+          imagePullPolicy: Always
+          securityContext:
+            runAsUser: 0
+            privileged: true
+            capabilities:
+              add:
+              - IPC_LOCK
+          workingDir: /workspace
+          command:
+            - /bin/bash
+            - -c
+            - "ulimit -l unlimited && exec python3 -m dynamo.sglang \"$@\""
+            - --
+          args:
+            - --model-path
+            - /opt/model/qwen3-8b
+            - --served-model-name
+            - Qwen/Qwen3-8B
+            - --trust-remote-code
+            - --attention-backend
+            - trtllm_mha
+            - --kv-cache-dtype
+            - fp8_e4m3
+            - --page-size
+            - "128"
+            - --tp
+            - "1"
+            - --mem-fraction-static
+            - "0.85"
+            - --context-length
+            - "32768"
+            - --chunked-prefill-size
+            - "8192"
+            - --max-prefill-tokens
+            - "8192"
+            - --cuda-graph-max-bs
+            - "256"
+            - --stream-interval
+            - "30"
+            - --watchdog-timeout
+            - "1000000"
+            - --host
+            - 0.0.0.0
+            - --enable-metrics
+            - --kv-events-config
+            - '{"publisher":"zmq","topic":"kv-events","endpoint":"tcp://*:5557"}'
+        nodeSelector:
+          nvidia.com/gpu.product: NVIDIA-B200
+
+    # ──────────────────────────────────────────────────────────────────
+    # Worker: Qwen3-32B (strong pool, TP1)
+    # ──────────────────────────────────────────────────────────────────
+    worker-32b:
+      componentType: worker
+      replicas: 1
+      resources:
+        limits:
+          gpu: "1"
+      envs:
+        - name: DYN_ENDPOINT
+          value: "dyn://idhanani-qwen3-switchyard.worker-32b.generate"
+      volumeMounts:
+        - name: model-cache
+          mountPoint: /opt/model
+      sharedMemory:
+        size: 16Gi
+      extraPodSpec:
+        terminationGracePeriodSeconds: 120
+        tolerations:
+          - key: nvidia.com/gpu
+            operator: Exists
+            effect: NoSchedule
+        mainContainer:
+          image: ishandhanani/dynamo-sglang:decode-radix-cache
+          imagePullPolicy: Always
+          securityContext:
+            runAsUser: 0
+            privileged: true
+            capabilities:
+              add:
+              - IPC_LOCK
+          workingDir: /workspace
+          command:
+            - /bin/bash
+            - -c
+            - "ulimit -l unlimited && exec python3 -m dynamo.sglang \"$@\""
+            - --
+          args:
+            - --model-path
+            - /opt/model/qwen3-32b
+            - --served-model-name
+            - Qwen/Qwen3-32B
+            - --trust-remote-code
+            - --attention-backend
+            - trtllm_mha
+            - --kv-cache-dtype
+            - fp8_e4m3
+            - --page-size
+            - "128"
+            - --tp
+            - "1"
+            - --mem-fraction-static
+            - "0.85"
+            - --context-length
+            - "32768"
+            - --chunked-prefill-size
+            - "8192"
+            - --max-prefill-tokens
+            - "8192"
+            - --cuda-graph-max-bs
+            - "256"
+            - --stream-interval
+            - "30"
+            - --watchdog-timeout
+            - "1000000"
+            - --host
+            - 0.0.0.0
+            - --enable-metrics
+            - --kv-events-config
+            - '{"publisher":"zmq","topic":"kv-events","endpoint":"tcp://*:5557"}'
+        nodeSelector:
+          nvidia.com/gpu.product: NVIDIA-B200

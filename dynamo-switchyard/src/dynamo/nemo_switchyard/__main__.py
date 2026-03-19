@@ -22,7 +22,7 @@ import logging
 
 import uvloop
 
-from dynamo.llm import ModelInput, ModelType
+from dynamo.llm import ModelInput, ModelRuntimeConfig, ModelType
 
 try:
     from dynamo.llm import register_model
@@ -58,6 +58,21 @@ def parse_args():
 
     # Pass 2: add selected router's args, then full parse
     router_cls.get_arg_group().add_arguments(parser)
+
+    # Frontend-facing runtime config flags — forwarded via ModelRuntimeConfig
+    # so the frontend discovers the correct tool/reasoning parsers.
+    runtime_group = parser.add_argument_group("Runtime Config (forwarded to frontend)")
+    runtime_group.add_argument(
+        "--dyn-tool-call-parser",
+        default=None,
+        help="Tool call parser name to advertise to the frontend (e.g. llama3_json, minimax_m2).",
+    )
+    runtime_group.add_argument(
+        "--dyn-reasoning-parser",
+        default=None,
+        help="Reasoning parser name to advertise to the frontend.",
+    )
+
     args = parser.parse_args()
 
     base_config = SwitchyardBaseConfig.from_cli_args(args)
@@ -94,12 +109,24 @@ async def worker(runtime: DistributedRuntime):
         f"{base_config.namespace}.{base_config.component_name}.generate"
     )
 
+    # Build runtime config so the frontend discovers tool/reasoning parsers
+    runtime_config = ModelRuntimeConfig()
+    tool_parser = getattr(args, "dyn_tool_call_parser", None)
+    reasoning_parser = getattr(args, "dyn_reasoning_parser", None)
+    if tool_parser:
+        runtime_config.tool_call_parser = tool_parser
+        logger.info(f"Advertising tool_call_parser={tool_parser!r} to frontend")
+    if reasoning_parser:
+        runtime_config.reasoning_parser = reasoning_parser
+        logger.info(f"Advertising reasoning_parser={reasoning_parser!r} to frontend")
+
     await register_model(
         model_input=ModelInput.Tokens,
         model_type=ModelType.Chat | ModelType.Completions,
         endpoint=generate_endpoint,
         model_path=base_config.model_path,
         model_name=base_config.model_name,
+        runtime_config=runtime_config,
     )
     logger.info(
         f"Registered endpoint: {base_config.namespace}.{base_config.component_name}.generate"
