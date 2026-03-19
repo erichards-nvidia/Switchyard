@@ -20,6 +20,7 @@ from nemo_switchyard.nemo_switchyard_openai_client_strategy_config import (
 )
 from nemo_switchyard.nemo_switchyard_recipes import NemoSwitchyardRecipes
 from nemo_switchyard.nemo_switchyard_routellm_strategy_config import (
+    ModelBackendConfig,
     NemoSwitchyardRouteLLMStrategyConfig,
     ReasoningEffortPolicy,
 )
@@ -69,6 +70,7 @@ __all__ = [
     "MessageHistoryProcessor",
     "PairProcessor",
     # Strategy configs
+    "ModelBackendConfig",
     "ReasoningEffortPolicy",
     "NemoSwitchyardRouteLLMStrategyConfig",
     "NemoSwitchyardStatsStrategyConfig",

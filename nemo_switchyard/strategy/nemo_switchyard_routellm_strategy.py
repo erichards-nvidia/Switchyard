@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from nemo_switchyard.nemo_switchyard_routellm_strategy_config import (
+    ModelBackendConfig,
     ModelConfig,
     NemoSwitchyardRouteLLMStrategyConfig,
     ReasoningEffortPolicy,
@@ -14,10 +15,47 @@ from nemo_switchyard.nemo_switchyard_routellm_strategy_config import (
 from nemo_switchyard.strategy.nemo_switchyard_strategy import NemoSwitchyardStrategy
 
 if TYPE_CHECKING:
+    from openai import AsyncOpenAI, OpenAI
+
     from nemo_switchyard.proxy_context import ProxyContext
     from nemo_switchyard.server.endpoints.nemo_switchyard_endpoint import NemoSwitchyardEndpoint
 
 logger = logging.getLogger(__name__)
+
+
+class _DictAsObj:
+    """Thin wrapper that gives attribute access to a nested dict.
+
+    Used to wrap translated Anthropic responses so that code expecting
+    SDK response objects (e.g. ``response.usage.prompt_tokens``) works
+    without changes.  Also supports ``model_dump()`` and ``to_dict()``
+    so that the endpoint serialisation layer (which checks for these
+    methods) can convert the object back to a plain dict.
+    """
+
+    def __init__(self, d: dict) -> None:
+        self._raw = d
+        for k, v in d.items():
+            if isinstance(v, dict):
+                setattr(self, k, _DictAsObj(v))
+            elif isinstance(v, list):
+                setattr(self, k, [
+                    _DictAsObj(i) if isinstance(i, dict) else i for i in v
+                ])
+            else:
+                setattr(self, k, v)
+
+    def model_dump(self) -> dict:
+        """Return the original dict (matches OpenAI SDK convention)."""
+        return self._raw
+
+    def to_dict(self) -> dict:
+        """Return the original dict."""
+        return self._raw
+
+    def __repr__(self) -> str:
+        return f"_DictAsObj({self._raw})"
+
 
 # text-embedding-3-small has an 8 192-token context window.
 # 1 token ≈ 4 chars on average; use 7 000 tokens (~28 000 chars) to
@@ -370,6 +408,48 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
             config.strong_model: config.strong_model_config,
             config.weak_model: config.weak_model_config,
         }
+
+        # Per-model direct SDK clients for multi-backend routing.
+        # When a model has a ModelBackendConfig, we bypass LiteLLM and
+        # use a direct client instead.
+        self._openai_clients: dict[str, "OpenAI"] = {}
+        self._async_openai_clients: dict[str, "AsyncOpenAI"] = {}
+        self._anthropic_backends: dict[str, ModelBackendConfig] = {}
+        self._has_direct_backends = False
+
+        for model_name, mcfg in self._model_configs.items():
+            if mcfg.backend is None:
+                continue
+            bc = mcfg.backend
+            self._has_direct_backends = True
+            if bc.api_format == "openai":
+                from openai import AsyncOpenAI as _AsyncOpenAI
+                from openai import OpenAI as _OpenAI
+
+                client_kwargs: dict[str, Any] = {}
+                if bc.api_key:
+                    client_kwargs["api_key"] = bc.api_key
+                if bc.api_base:
+                    client_kwargs["base_url"] = bc.api_base
+                if bc.timeout is not None:
+                    client_kwargs["timeout"] = bc.timeout
+                self._openai_clients[model_name] = _OpenAI(**client_kwargs)
+                self._async_openai_clients[model_name] = _AsyncOpenAI(**client_kwargs)
+                logger.info(
+                    "Direct OpenAI client for %s: base_url=%s",
+                    model_name, bc.api_base,
+                )
+            elif bc.api_format == "anthropic":
+                self._anthropic_backends[model_name] = bc
+                logger.info(
+                    "Anthropic backend for %s: base_url=%s",
+                    model_name, bc.api_base,
+                )
+            else:
+                logger.warning(
+                    "Unknown api_format=%r for %s; will fall back to LiteLLM",
+                    bc.api_format, model_name,
+                )
 
         # Routing statistics (thread-safe, optional)
         self._stats_enabled = config.enable_stats
@@ -862,6 +942,158 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
             )
 
     # ------------------------------------------------------------------
+    # Multi-backend dispatch helpers
+    # ------------------------------------------------------------------
+
+    def _get_backend_model_name(self, model: str) -> str:
+        """Return the model name to send to the backend.
+
+        When a ``ModelBackendConfig.model_name`` override is set, use
+        that instead of the routing-level model name.  This is useful
+        when the backend expects a different identifier (e.g. a local
+        vLLM instance expects the HuggingFace path, while the routing
+        config uses a short alias).
+        """
+        mcfg = self._model_configs.get(model)
+        if mcfg and mcfg.backend and mcfg.backend.model_name:
+            return mcfg.backend.model_name
+        return model
+
+    def _prepare_openai_direct_request(
+        self, model: str, request_data: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Prepare request data for a direct OpenAI SDK call.
+
+        Injects ``stream_options.include_usage`` for streaming requests
+        and applies the backend model name override.
+        """
+        data = request_data.copy()
+        data["model"] = self._get_backend_model_name(model)
+
+        if data.get("stream"):
+            stream_options = data.get("stream_options", {})
+            if isinstance(stream_options, dict):
+                stream_options["include_usage"] = True
+                data["stream_options"] = stream_options
+        return data
+
+    async def _call_anthropic_backend(
+        self, model: str, request_data: dict[str, Any],
+    ) -> Any:
+        """Call an Anthropic-format backend via httpx and translate the response.
+
+        Converts the OpenAI-format request to Anthropic format, POSTs
+        to the backend, and converts the response back to OpenAI format.
+
+        Note: streaming is not supported for Anthropic backends in this
+        initial implementation.  When ``stream=True`` is requested, the
+        call is made non-streaming and the response is returned as a
+        non-streaming completion (the endpoint layer can synthesize SSE
+        if needed, similar to ``--disable-backend-streaming``).
+        """
+        import httpx
+
+        from nemo_switchyard.translation.anthropic_openai import (
+            convert_anthropic_response_to_openai,
+            convert_openai_request_to_anthropic,
+        )
+
+        bc = self._anthropic_backends[model]
+        backend_model = self._get_backend_model_name(model)
+
+        # Build the Anthropic request from the OpenAI-format data.
+        # Force non-streaming for Anthropic backends.
+        anthropic_request = convert_openai_request_to_anthropic(
+            messages=request_data.get("messages", []),
+            model=backend_model,
+            max_tokens=request_data.get("max_tokens", 4096),
+            temperature=request_data.get("temperature"),
+            top_p=request_data.get("top_p"),
+            stop=request_data.get("stop"),
+            stream=False,
+            tools=request_data.get("tools"),
+            tool_choice=request_data.get("tool_choice"),
+        )
+
+        headers = {
+            "x-api-key": bc.api_key or "",
+            "anthropic-version": bc.anthropic_version,
+            "content-type": "application/json",
+        }
+        timeout = bc.timeout or 600.0
+        base_url = bc.api_base.rstrip("/")
+
+        logger.info(
+            "Calling Anthropic backend: %s/v1/messages model=%s",
+            base_url, backend_model,
+        )
+
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.post(
+                f"{base_url}/v1/messages",
+                json=anthropic_request,
+                headers=headers,
+            )
+            resp.raise_for_status()
+            anthropic_resp = resp.json()
+
+        # Convert back to OpenAI format.
+        openai_resp_dict = convert_anthropic_response_to_openai(
+            anthropic_resp, model=backend_model,
+        )
+
+        # Wrap in an object with attribute access so that
+        # _record_routing_usage (which uses getattr) works.
+        return _DictAsObj(openai_resp_dict)
+
+    def _call_backend_sync(
+        self, model: str, request_data: dict[str, Any],
+    ) -> Any:
+        """Dispatch a sync LLM call to the correct backend.
+
+        Priority:
+        1. Direct OpenAI SDK client (when ModelBackendConfig with openai format)
+        2. LiteLLM (default, when no backend config)
+
+        Note: Anthropic backends are not supported in sync mode — use
+        the async path (``_call_backend_async``) instead.
+        """
+        if model in self._openai_clients:
+            data = self._prepare_openai_direct_request(model, request_data)
+            logger.debug("Direct OpenAI sync call: model=%s", data["model"])
+            return self._openai_clients[model].chat.completions.create(**data)
+
+        # Fallback: LiteLLM
+        from litellm import completion
+
+        return completion(**self._build_litellm_extra(model), **request_data)
+
+    async def _call_backend_async(
+        self, model: str, request_data: dict[str, Any],
+    ) -> Any:
+        """Dispatch an async LLM call to the correct backend.
+
+        Priority:
+        1. Direct OpenAI SDK client (when ModelBackendConfig with openai format)
+        2. Anthropic backend via httpx (when ModelBackendConfig with anthropic format)
+        3. LiteLLM (default, when no backend config)
+        """
+        if model in self._async_openai_clients:
+            data = self._prepare_openai_direct_request(model, request_data)
+            logger.debug("Direct OpenAI async call: model=%s", data["model"])
+            return await self._async_openai_clients[model].chat.completions.create(
+                **data,
+            )
+
+        if model in self._anthropic_backends:
+            return await self._call_anthropic_backend(model, request_data)
+
+        # Fallback: LiteLLM
+        from litellm import acompletion
+
+        return await acompletion(**self._build_litellm_extra(model), **request_data)
+
+    # ------------------------------------------------------------------
     # LiteLLM call helpers
     # ------------------------------------------------------------------
 
@@ -1106,8 +1338,6 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         Returns:
             The completion response from the routed model.
         """
-        from litellm import completion
-
         t0 = time.perf_counter()
         request_data = self._strip_proxy_keys(dict(data))
         threshold_override = self._pop_threshold_override(request_data)
@@ -1127,10 +1357,7 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         self._store_routing_metadata(ctx, routed_model, classifier_score, threshold_override, routing_overhead_ms)
         if self._stats_enabled:
             self._record_routing_decision(routed_model)
-        response = completion(
-            **self._build_litellm_extra(routed_model),
-            **request_data,
-        )
+        response = self._call_backend_sync(routed_model, request_data)
         if self._stats_enabled:
             self._record_routing_usage(routed_model, response)
         return response
@@ -1146,8 +1373,6 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         Returns:
             The completion response from the routed model.
         """
-        from litellm import acompletion
-
         t0 = time.perf_counter()
         request_data = self._strip_proxy_keys(dict(data))
         threshold_override = self._pop_threshold_override(request_data)
@@ -1167,10 +1392,7 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         self._store_routing_metadata(ctx, routed_model, classifier_score, threshold_override, routing_overhead_ms)
         if self._stats_enabled:
             self._record_routing_decision(routed_model)
-        response = await acompletion(
-            **self._build_litellm_extra(routed_model),
-            **request_data,
-        )
+        response = await self._call_backend_async(routed_model, request_data)
         if self._stats_enabled:
             self._record_routing_usage(routed_model, response)
         return response

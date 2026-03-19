@@ -43,6 +43,44 @@ class ReasoningEffortPolicy(str, Enum):
 
 
 @dataclass
+class ModelBackendConfig:
+    """Per-model backend connection configuration.
+
+    When attached to a :class:`ModelConfig`, the routing strategy uses
+    a direct SDK client (OpenAI or Anthropic) instead of LiteLLM for
+    this model's LLM calls.  This enables routing between models on
+    completely different API formats — e.g. strong model on Anthropic's
+    ``/v1/messages`` and weak model on an OpenAI-compatible
+    ``/v1/chat/completions`` endpoint.
+
+    Attributes:
+        api_base: Base URL for the model's API endpoint
+            (e.g. ``"https://api.anthropic.com"`` or
+            ``"http://localhost:8000/v1"``).
+        api_key: API key for the backend.  When ``None``, resolved
+            from environment variables (``OPENAI_API_KEY`` for openai
+            format, ``ANTHROPIC_API_KEY`` for anthropic format).
+        api_format: Wire format: ``"openai"`` for Chat Completions
+            (``/v1/chat/completions``) or ``"anthropic"`` for
+            Anthropic Messages (``/v1/messages``).
+        model_name: Model name to send to the backend.  When set,
+            overrides the model name from the routing config (useful
+            when the backend expects a different model identifier).
+        timeout: Request timeout in seconds.  ``None`` uses the
+            SDK default.
+        anthropic_version: Anthropic API version header.  Only used
+            when ``api_format="anthropic"``.
+    """
+
+    api_base: str
+    api_key: Optional[str] = None
+    api_format: str = "openai"
+    model_name: Optional[str] = None
+    timeout: Optional[float] = None
+    anthropic_version: str = "2023-06-01"
+
+
+@dataclass
 class ModelConfig:
     """Per-model capability configuration.
 
@@ -64,10 +102,15 @@ class ModelConfig:
             litellm's registry (e.g. NVIDIA NIM) where the global
             fallback (100K) may be too generous and cause timeouts.
             Set to ``None`` (default) to use the automatic resolution.
+        backend: Optional per-model backend connection config.  When
+            set, the strategy bypasses LiteLLM and uses a direct SDK
+            client for this model.  When ``None`` (default), the
+            existing LiteLLM path is used.
     """
 
     reasoning_effort_policy: ReasoningEffortPolicy = ReasoningEffortPolicy.STRIP
     max_output_tokens: Optional[int] = None
+    backend: Optional[ModelBackendConfig] = None
 
 
 @dataclass
