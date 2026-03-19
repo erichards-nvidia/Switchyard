@@ -26,6 +26,7 @@ import os
 from pathlib import Path
 
 from nemo_switchyard.nemo_switchyard_routellm_strategy_config import (
+    ModelBackendConfig,
     ModelConfig,
     NemoSwitchyardRouteLLMStrategyConfig,
     ReasoningEffortPolicy,
@@ -198,6 +199,66 @@ def main() -> None:
         help="Explicit max output tokens for the weak model. "
         "Overrides litellm registry and default_max_tokens fallback.",
     )
+
+    # Per-model backend config (multi-backend routing)
+    parser.add_argument(
+        "--strong-api-base",
+        type=str,
+        default=None,
+        help="API base URL for the strong model backend. When set, the "
+        "strong model uses a direct SDK client instead of LiteLLM. "
+        "Example: https://api.anthropic.com or http://localhost:8000/v1",
+    )
+    parser.add_argument(
+        "--strong-api-key",
+        type=str,
+        default=None,
+        help="API key for the strong model backend. Falls back to env vars.",
+    )
+    parser.add_argument(
+        "--strong-api-format",
+        type=str,
+        default="openai",
+        choices=["openai", "anthropic"],
+        help="API format for the strong model: 'openai' (Chat Completions) "
+        "or 'anthropic' (Messages API). Default: openai.",
+    )
+    parser.add_argument(
+        "--strong-model-name",
+        type=str,
+        default=None,
+        help="Model name override to send to the strong model backend. "
+        "Useful when the backend expects a different model identifier.",
+    )
+    parser.add_argument(
+        "--weak-api-base",
+        type=str,
+        default=None,
+        help="API base URL for the weak model backend. When set, the "
+        "weak model uses a direct SDK client instead of LiteLLM.",
+    )
+    parser.add_argument(
+        "--weak-api-key",
+        type=str,
+        default=None,
+        help="API key for the weak model backend. Falls back to env vars.",
+    )
+    parser.add_argument(
+        "--weak-api-format",
+        type=str,
+        default="openai",
+        choices=["openai", "anthropic"],
+        help="API format for the weak model: 'openai' (Chat Completions) "
+        "or 'anthropic' (Messages API). Default: openai.",
+    )
+    parser.add_argument(
+        "--weak-model-name",
+        type=str,
+        default=None,
+        help="Model name override to send to the weak model backend. "
+        "Useful when the backend expects a different model identifier.",
+    )
+
     parser.add_argument(
         "--routellm-config",
         type=str,
@@ -274,6 +335,23 @@ def main() -> None:
         )
     if getattr(args, "weak_max_output_tokens") is not _UNSET:
         _weak_cfg_overrides["max_output_tokens"] = args.weak_max_output_tokens
+
+    # Per-model backend configs (multi-backend routing)
+    if args.strong_api_base:
+        _strong_cfg_overrides["backend"] = ModelBackendConfig(
+            api_base=args.strong_api_base,
+            api_key=args.strong_api_key,
+            api_format=args.strong_api_format,
+            model_name=args.strong_model_name,
+        )
+    if args.weak_api_base:
+        _weak_cfg_overrides["backend"] = ModelBackendConfig(
+            api_base=args.weak_api_base,
+            api_key=args.weak_api_key,
+            api_format=args.weak_api_format,
+            model_name=args.weak_model_name,
+        )
+
     if _strong_cfg_overrides:
         cli_overrides["strong_model_config"] = ModelConfig(**_strong_cfg_overrides)
     if _weak_cfg_overrides:
