@@ -191,12 +191,11 @@ class NemoSwitchyardPluginRouterStrategy(NemoSwitchyardStrategy):
         return data
 
     def _ensure_max_tokens(self, request_data: dict[str, Any]) -> None:
-        if "max_tokens" in request_data or "max_completion_tokens" in request_data:
-            return
-        default = self.config.default_max_tokens
-        if default:
-            request_data["max_tokens"] = default
-            logger.info("Applied default max_tokens=%d", default)
+        if "max_tokens" not in request_data and "max_completion_tokens" not in request_data:
+            default = self.config.default_max_tokens
+            if default:
+                request_data["max_tokens"] = default
+                logger.info("Applied default max_tokens=%d", default)
 
     @staticmethod
     def _inject_no_cache(request_data: dict[str, Any]) -> None:

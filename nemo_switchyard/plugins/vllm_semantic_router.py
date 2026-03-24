@@ -74,6 +74,28 @@ class VLLMSemanticRouterConfig:
     default_model: str = "gpt-4o"
     timeout: float = 10.0
     model_mapping: dict[str, str] = field(default_factory=dict)
+    max_classification_chars: int = 0
+    """Maximum characters to send to the classification endpoint.
+
+    When set to a positive value, truncates the prompt from the right
+    (same direction as the tokenizer) to this many characters.
+    The mmBERT-32K model handles up to 32K tokens natively, so
+    truncation is disabled by default.  Set to 0 to disable.
+    """
+    confidence_threshold: float = 0.0
+    """Minimum classifier confidence to trust the routing decision.
+
+    When the classifier's confidence falls below this threshold, the
+    request is escalated to ``strong_model`` instead.  Lower confidence
+    implies a harder or more ambiguous task.  Set to 0.0 to disable
+    confidence-based escalation.
+    """
+    strong_model: str = ""
+    """Model to escalate to when confidence is below threshold.
+
+    Must be a mapped model name (after model_mapping).  If empty,
+    falls back to ``default_model``.
+    """
 
 
 class VLLMSemanticRouterPlugin(NemoSwitchyardRouterPlugin):
@@ -108,6 +130,23 @@ class VLLMSemanticRouterPlugin(NemoSwitchyardRouterPlugin):
     def _map_model(self, model: str) -> str:
         """Apply model name mapping if configured."""
         return self.config.model_mapping.get(model, model)
+
+    def _truncate_for_classification(self, text: str) -> str:
+        """Keep only the tail of the prompt to fit BERT's token window.
+
+        Agent frameworks prepend large system instructions; the actual
+        task usually appears at the end.  Truncating to the tail gives
+        the classifier the most relevant text and keeps inference fast.
+        """
+        limit = self.config.max_classification_chars
+        if limit <= 0 or len(text) <= limit:
+            return text
+        truncated = text[-limit:]
+        logger.debug(
+            "Truncated classification input from %d to %d chars (tail)",
+            len(text), limit,
+        )
+        return truncated
 
     def _parse_classification_response(
         self, data: dict[str, Any],
@@ -148,6 +187,21 @@ class VLLMSemanticRouterPlugin(NemoSwitchyardRouterPlugin):
         if decision_result.get("matched_rules"):
             metadata["matched_rules"] = decision_result["matched_rules"]
 
+        confidence = metadata.get("confidence")
+        threshold = self.config.confidence_threshold
+        if threshold > 0 and confidence is not None and confidence < threshold:
+            strong = self._map_model(
+                self.config.strong_model or self.config.default_model
+            )
+            metadata["escalation_reason"] = "low_confidence"
+            metadata["original_model"] = model
+            metadata["threshold"] = threshold
+            logger.info(
+                "Confidence %.4f < threshold %.4f — escalating to %s (was %s)",
+                confidence, threshold, strong, model,
+            )
+            model = strong
+
         return RoutingDecision(model=model, metadata=metadata)
 
     def route(
@@ -161,6 +215,8 @@ class VLLMSemanticRouterPlugin(NemoSwitchyardRouterPlugin):
                 model=self.config.default_model,
                 metadata={"reason": "no_prompt"},
             )
+
+        prompt = self._truncate_for_classification(prompt)
 
         start = time.monotonic()
         try:
@@ -204,6 +260,8 @@ class VLLMSemanticRouterPlugin(NemoSwitchyardRouterPlugin):
                 model=self.config.default_model,
                 metadata={"reason": "no_prompt"},
             )
+
+        prompt = self._truncate_for_classification(prompt)
 
         start = time.monotonic()
         try:
