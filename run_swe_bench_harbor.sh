@@ -56,6 +56,7 @@ SMOKE=false
 N_CONCURRENT=4
 N_TASKS=""
 EXPORT_TRACES=false
+AGENT_TIMEOUT_MULTIPLIER=""
 REGISTRY_PATH="${SCRIPT_DIR}/benchmark/registry.json"
 JOBS_DIR="${SCRIPT_DIR}/jobs"
 
@@ -101,6 +102,8 @@ while [[ $# -gt 0 ]]; do
             JOBS_DIR="$2"; shift 2 ;;
         --export-traces)
             EXPORT_TRACES=true; shift ;;
+        --agent-timeout-multiplier)
+            AGENT_TIMEOUT_MULTIPLIER="$2"; shift 2 ;;
         -h|--help)
             cat <<'HELP'
 Usage: ./run_swe_bench_harbor.sh [OPTIONS]
@@ -121,6 +124,7 @@ Options:
   --registry-path P  Path to Harbor registry (default: benchmark/registry.json)
   --jobs-dir D       Harbor job output directory (default: ./jobs)
   --export-traces    Export ATIF traces after job completes
+  --agent-timeout-multiplier M  Multiply agent timeout (default: Harbor's default)
   -h, --help         Show this help message
 
 Examples:
@@ -215,6 +219,10 @@ fi
 
 if [[ "$EXPORT_TRACES" == "true" ]]; then
     HARBOR_CMD+=(--export-traces)
+fi
+
+if [[ -n "$AGENT_TIMEOUT_MULTIPLIER" ]]; then
+    HARBOR_CMD+=(--agent-timeout-multiplier "$AGENT_TIMEOUT_MULTIPLIER")
 fi
 
 # ---- Banner ---------------------------------------------------------------

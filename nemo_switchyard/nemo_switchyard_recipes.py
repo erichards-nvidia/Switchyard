@@ -236,6 +236,9 @@ class NemoSwitchyardRecipes:
         timeout: float = 10.0,
         max_context_tokens: int = 0,
         default_max_tokens: int = 32_000,
+        max_classification_chars: int = 1500,
+        confidence_threshold: float = 0.0,
+        strong_model: str = "",
     ) -> NemoSwitchyard:
         """
         vLLM Semantic Router with plugin architecture.
@@ -272,6 +275,9 @@ class NemoSwitchyardRecipes:
                 default_model=default_model,
                 model_mapping=model_mapping or {},
                 timeout=timeout,
+                max_classification_chars=max_classification_chars,
+                confidence_threshold=confidence_threshold,
+                strong_model=strong_model,
             )
         )
 

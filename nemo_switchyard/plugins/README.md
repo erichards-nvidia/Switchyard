@@ -193,14 +193,62 @@ switchyard = NemoSwitchyardRecipes.vllm_semantic_router_recipe(
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
-| `--classification-url` | `http://localhost:8081/api/v1/classify/intent` | vLLM-SR classification endpoint |
-| `--default-model` | `openai/nvidia/openai/gpt-oss-120b` | Fallback when classification fails |
-| `--api-base` | None | LLM backend URL |
-| `--api-key` | None | LLM backend API key |
-| `--model-mapping` | None | JSON map of vLLM-SR model names → LiteLLM model names |
+| `--classification-url` | `http://localhost:8080/api/v1/classify/intent` | vLLM-SR classification endpoint |
+| `--default-model` | `openai/openai/openai/gpt-5.2` | Fallback when classification fails |
+| `--api-base` | `https://inference-api.nvidia.com/v1` | LLM backend URL |
+| `--api-key` | None | LLM backend API key (falls back to secrets.json, then `OPENAI_API_KEY`) |
+| `--model-mapping` | GPT-5.2 + Nemotron Super | JSON map of vLLM-SR model names → LiteLLM model names |
 | `--classification-timeout` | 10.0 | HTTP timeout for classification requests (seconds) |
 | `--max-context-tokens` | 0 | Max input tokens for context trimming (0 = disabled) |
+| `--max-output-tokens` | 32000 | Default max_tokens when client omits it |
+| `--max-classification-chars` | 0 | Max chars sent to classifier (0 = no truncation). Set to 1500 for CPU. |
+| `--confidence-threshold` | 0.0 | Min classifier confidence to trust routing. Below this, escalate to `--strong-model`. |
+| `--strong-model` | (uses `--default-model`) | Model to escalate to on low confidence |
 | `--port` | 4000 | Server port |
+
+### Confidence-based routing
+
+When the vLLM-SR classifier is uncertain about a request (low confidence score), it likely means the task is harder or more ambiguous. The `--confidence-threshold` flag exploits this: requests with confidence below the threshold are escalated to the strong model.
+
+```bash
+python -m nemo_switchyard.server.run_vllm_sr_server \
+    --confidence-threshold 0.005 \
+    --strong-model openai/openai/openai/gpt-5.2 \
+    --port 4010
+```
+
+The threshold value depends on whether you're using GPU or CPU classification (they produce different confidence distributions) and how aggressively you want to route to strong. Tune empirically by checking `/v1/routing/stats` during a smoke test.
+
+### GPU-accelerated classification
+
+The BERT classifier runs 100x+ faster on GPU for long prompts. To use GPU:
+
+1. Build the CUDA Docker image (see `configs/vllm-sr/Dockerfile.cuda`):
+
+```bash
+cd /path/to/semantic-router
+docker build -f src/vllm-sr/Dockerfile.cuda -t vllm-sr:cuda .
+```
+
+2. Set `use_cpu: false` in the vLLM-SR config (see `configs/vllm-sr/config-tb-experiment.yaml`)
+
+3. Run the container with GPU access:
+
+```bash
+docker run -d --name vllm-sr-cuda \
+    --gpus "device=1" \
+    -p 8080:8080 -p 8081:8081 \
+    -v /path/to/config.yaml:/app/config.yaml \
+    -v /path/to/models:/app/models \
+    vllm-sr:cuda
+```
+
+| Prompt length | CPU latency | GPU latency (H100) |
+|---------------|------------|---------------------|
+| Short (~50 chars) | ~280ms | ~120ms |
+| Long (~5K chars) | ~25,000ms | ~160ms |
+
+For benchmarks with long agent prompts (TerminalBench, SWE-bench), GPU is strongly recommended. See [docs/vllm_semantic_router_benchmark.md](../docs/vllm_semantic_router_benchmark.md) for full experiment results.
 
 ## Testing
 

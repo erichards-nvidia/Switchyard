@@ -12,7 +12,7 @@ Start the server:
 
     # Full configuration:
     python -m nemo_switchyard.server.run_vllm_sr_server \\
-        --classification-url http://localhost:8081/api/v1/classify/intent \\
+        --classification-url http://localhost:8080/api/v1/classify/intent \\
         --default-model openai/nvidia/openai/gpt-oss-120b \\
         --api-base https://inference-api.nvidia.com/v1 \\
         --api-key $OPENAI_API_KEY \\
@@ -117,8 +117,8 @@ def main() -> None:
     parser.add_argument(
         "--classification-url",
         type=str,
-        default="http://localhost:8081/api/v1/classify/intent",
-        help="vLLM-SR classification endpoint URL (default: http://localhost:8081/api/v1/classify/intent)",
+        default="http://localhost:8080/api/v1/classify/intent",
+        help="vLLM-SR classification endpoint URL (default: http://localhost:8080/api/v1/classify/intent)",
     )
     parser.add_argument(
         "--default-model",
@@ -140,6 +140,7 @@ def main() -> None:
     )
     _default_model_mapping = json.dumps({
         "openai/gpt-5.2": "openai/openai/openai/gpt-5.2",
+        "nvidia/nvidia/nemotron-3-super-v3": "openai/nvidia/nvidia/nemotron-3-super-v3",
         "nvidia/llama-3.3-nemotron-super-49b-v1.5": "openai/nvidia/nvidia/llama-3.3-nemotron-super-49b-v1.5",
     })
     parser.add_argument(
@@ -165,7 +166,28 @@ def main() -> None:
         "--max-output-tokens",
         type=int,
         default=32000,
-        help="Default max_tokens for completions. Keeps weak models within context window (default: 32000).",
+        help="Default max_tokens when the client omits it (default: 32000).",
+    )
+    parser.add_argument(
+        "--max-classification-chars",
+        type=int,
+        default=0,
+        help="Max chars sent to classifier. 0 = no truncation (default). "
+             "The complexity classifier uses embedding similarity which handles long inputs natively.",
+    )
+    parser.add_argument(
+        "--confidence-threshold",
+        type=float,
+        default=0.0,
+        help="Min classifier confidence to trust the routing decision. "
+             "Below this, escalate to --strong-model. 0 = disabled (default: 0.0).",
+    )
+    parser.add_argument(
+        "--strong-model",
+        type=str,
+        default="",
+        help="Model to escalate to when confidence is below threshold. "
+             "Uses the mapped model name. Defaults to --default-model if empty.",
     )
     parser.add_argument(
         "--agent", type=str, default="terminus-2",
@@ -230,6 +252,9 @@ def main() -> None:
         timeout=args.classification_timeout,
         max_context_tokens=max_context_tokens,
         default_max_tokens=args.max_output_tokens,
+        max_classification_chars=args.max_classification_chars,
+        confidence_threshold=args.confidence_threshold,
+        strong_model=args.strong_model,
     )
 
     strategy = switchyard.strategies[0]
