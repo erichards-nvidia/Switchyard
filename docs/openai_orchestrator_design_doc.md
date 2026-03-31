@@ -42,49 +42,39 @@ The core design goal is adaptive complexity:
 
 ```
 User Prompt
-  -> Request Pre-Filter (lightweight, deterministic)
   -> Policy Layer
   -> Main Orchestrator Agent (self-judges complexity via system prompt)
       -> direct response
       -> function tool call
-      -> skill activation
       -> specialist agent as tool
       -> handoff to specialist agent
-      -> escalation to durable workflow runtime
 ```
 
 ### Conceptual layers
 
-**A. Request Pre-Filter**
-- Lightweight deterministic checks before involving the orchestrator LLM.
-- Rejects malformed or empty requests.
-- Short-circuits trivial non-tasks (health checks, empty messages) to avoid paying for a full LLM call.
-- This is not a classifier. It is a small set of cheap structural checks.
-
-**B. Policy Layer**
+**A. Policy Layer**
 - Available LLMs are declared in the strategy config. Each declared LLM is wrapped as a specialist agent and exposed as a tool to the orchestrator.
 - The tool set is determined at construction time and remains static across all requests. Per-prompt tool mutation is not supported.
 - Policy enforces model allowlists, deny lists, privacy constraints, cost ceilings, and tool restrictions by filtering the declared LLMs before agent construction.
 - Policy is enforced structurally: disallowed models and tools are excluded from the orchestrator's manifest, not left to prompt compliance.
 
-**C. Orchestrator Layer**
+**B. Orchestrator Layer**
 - The main agent owns the user interaction and decides its own execution mode.
 - It answers directly when the task is simple.
 - It invokes tools or specialist agents when useful.
-- Execution mode selection is embedded in the orchestrator's system prompt and skill definitions, not in a separate classifier.
+- Execution mode selection is embedded in the orchestrator's system prompt, not in a separate classifier.
 
-**D. Capability Layer**
+**C. Capability Layer**
 - Function tools
 - MCP-backed tools if used
-- Skills, defined at the application level
 - Specialist agents exposed as tools
 - Dynamically registered user-supplied model endpoints
 
-**E. Durable Workflow Layer** *(out of scope for current implementation — see [Section 18](#18-future-plans--out-of-scope-for-current-implementation))*
+**D. Durable Workflow Layer** *(out of scope for current implementation — see [Section 18](#18-future-plans--out-of-scope-for-current-implementation))*
 - Used only for long-running or highly stateful jobs.
 - Can be implemented with LangGraph, Temporal, or another workflow substrate.
 
-**F. Observability Layer** *(out of scope for current implementation — see [Section 18](#18-future-plans--out-of-scope-for-current-implementation))*
+**E. Observability Layer** *(out of scope for current implementation — see [Section 18](#18-future-plans--out-of-scope-for-current-implementation))*
 - Tracing, cost tracking, retry history, approval history, and replay.
 
 ### Strategy chain mapping
@@ -96,22 +86,23 @@ Existing strategy chain (simple):
   [Debug] -> [RequestBuffer] -> [OpenAIClient] -> [Logging] -> [Debug]
 
 Orchestrated strategy chain:
-  [Debug] -> [RequestBuffer] -> [PreFilter] -> [Orchestrator] -> [Logging] -> [Debug]
+  [Debug] -> [Orchestrator] -> [Debug]
 ```
 
-The orchestrator strategy replaces the OpenAI client strategy. It encapsulates layers A through D internally:
-- Pre-filter logic runs at the start of `aprocess()`.
+The orchestrator strategy replaces the OpenAI client strategy. It encapsulates layers A through C internally:
 - Policy resolution and capability filtering happen during agent construction.
 - The orchestrator agent and capability layer are the core of `aprocess()`.
 - Durable workflow escalation is an internal escape hatch (future scope).
 
-Existing strategies remain unchanged:
-- `NemoSwitchyardRequestBufferStrategy` stores the original request in `ctx.metadata`.
-- `NemoSwitchyardStreamingDataLoggingStrategy` logs the response stream.
+The orchestrated chain is simpler than the existing chain. `RequestBuffer` and `Logging` are not required because:
+- The orchestrator owns its own execution loop via the SDK. It does not need `RequestBufferStrategy` to stash the original request — the orchestrator has direct access to the input.
+- Detailed logging and tracing are future scope (see [Section 18](#18-future-plans--out-of-scope-for-current-implementation)). When needed, they can be added back as chain strategies or handled internally by the orchestrator's `TraceRecorder`.
+
+Existing strategies that remain relevant:
 - `NemoSwitchyardDebugStrategy` prints request/response when enabled.
 - Protocol translation strategies (`AnthropicToOpenAI`, `OpenAIToAnthropic`) handle format conversion at the endpoint level.
 
-The orchestrator strategy uses `ProxyContext.metadata` for cross-strategy state, following the same convention as all existing strategies. Internal orchestration state (tool call history, specialist invocations, accumulated cost) is stored in `ctx.metadata` under a namespaced key.
+The orchestrator strategy uses `ProxyContext.metadata` for cross-strategy state, following the same convention as all existing strategies.
 
 ## 4. Why Central Orchestrator + Specialist Agents as Tools
 
@@ -146,29 +137,28 @@ The user declares available LLMs in the strategy config. At construction time, t
 
 ## 5. Execution Modes
 
-The orchestrator naturally operates at different levels of complexity depending on the request. These are not discrete modes selected by a classifier. They are emergent behaviors of a single agent guided by its system prompt and available tools.
+**These modes are entirely decided by the orchestrator model, not by Switchyard code.** Switchyard does not classify requests, select modes, or route based on complexity. It provides the orchestrator model with tools (agent-tools and function tools) and a system prompt, then lets the model decide what to do. The levels below are descriptions of emergent behavior, not code paths.
 
 **Level 0: Direct Response**
 - Greeting, simple chat, lightweight reasoning.
-- The orchestrator answers from its own knowledge.
+- The model answers from its own knowledge.
 - No tools or specialists invoked.
 
-**Level 1: Single-Agent + Tools/Skills**
+**Level 1: Single-Agent + Tools**
 - Normal task requiring one or two tool calls.
-- The orchestrator decides to use a tool based on its judgment.
+- The model decides to use a tool based on its judgment.
 - Still synchronous and low overhead.
 
 **Level 2: Orchestrated Multi-Agent**
-- The orchestrator invokes one or more specialists as tools.
+- The model invokes one or more specialist agent-tools.
 - Suitable for research, coding, synthesis, structured analysis.
-- The orchestrator decides to delegate based on its assessment of task complexity and available specialists.
+- The model decides to delegate based on its assessment of task complexity and available specialists.
 
 **Level 3: Durable Workflow** *(out of scope for current implementation — see [Section 18](#18-future-plans--out-of-scope-for-current-implementation))*
 - Long-running tasks, approval-heavy flows, or workflows that may run for hours.
 - Requires checkpointing, pause/resume, explicit budget limits, and durable state.
-- The orchestrator (or a monitoring layer) escalates to a durable runtime when execution exceeds synchronous limits.
 
-The orchestrator's system prompt should bias toward direct response. Delegation to tools and specialists should happen only when the orchestrator judges it would produce a better result. This keeps the default path simple and low-latency without requiring a separate classification step.
+The system prompt biases the model toward direct response. The model only delegates when it judges delegation would produce a meaningfully better result. Switchyard's role is to provide the tools and enforce policy — behavioral judgment is the model's job.
 
 ## 6. User-Declared LLMs as Agent Tools
 
@@ -208,45 +198,41 @@ The resulting tool set is static. It does not change per request. Every prompt s
 
 Models are resources with capabilities, not just names. The agent-tool description should reflect what the model is good at, not just its model ID.
 
-### Validation checklist
+### SDK requirements for model participation
 
-Before a declared model is wrapped as an agent-tool, it should pass:
+The OpenAI Agents SDK defines the actual requirements for a model to participate. Our validation aligns with these rather than inventing our own checklist.
 
-1. Provider identity
-2. Endpoint reachability
-3. Authentication status
-4. Context length
-5. Tool-calling support
-6. Structured output support
-7. Streaming support
-8. Latency estimate
-9. Cost estimate if available
-10. Safety or privacy tags
-11. Availability / health status
+**Hard requirements (model will not work without these):**
 
-Models that fail validation are excluded from the agent-tool set. Validation runs at construction time, not per request.
+1. **Implements the SDK `Model` interface** — the model must be callable through an adapter that implements `get_response()` and `stream_response()`, both using OpenAI Responses API format for input/output.
+2. **Endpoint is reachable and authenticated** — the adapter must be able to connect and authenticate with the model's API.
+3. **Orchestrator model must support tool calling** — the orchestrator is the one invoking agent-tools, so it must support function/tool calling. Specialist models wrapped as agent-tools do not need tool calling unless they themselves use function tools.
 
-## 7. Skills as an App-Level Abstraction
+**SDK-provided shortcuts:**
 
-Skills are not assumed to be a native OpenAI Agents SDK primitive in this design. Instead, a Skill is an application-level reusable capability bundle.
+- **OpenAI-compatible endpoints** (vLLM, NVIDIA NIM, Ollama, Together, Fireworks): Use the built-in `OpenAIChatCompletionsModel` — just provide an `AsyncOpenAI` client with the right `base_url` and API key. No custom adapter code needed.
+- **Non-compatible providers** (e.g., Anthropic native API): Implement a custom `Model` subclass that translates between the SDK's Responses API format and the provider's API.
 
-A Skill may contain:
-- name
-- description
-- instructions or prompt pack
-- examples
-- allowed tools
-- optional preferred model hints
-- expected input schema
-- expected output schema
+**Model settings:** The SDK passes `ModelSettings` (temperature, max_tokens, tool_choice, etc.) to the model, but explicitly states: *"Not all models/providers support all of these parameters."* The adapter handles what it can and ignores what it cannot. This is not a validation gate.
 
-### How skills are used
+**Known issue (resolved):** The SDK had a bug (#663) where custom model providers passed via `RunConfig` were ignored in `Agent.as_tool()` calls, defaulting to `OpenAIResponsesModel`. This was fixed in SDK ~0.8.x (Feb 2026, PR #2463). Custom providers now properly propagate to nested agent-as-tool runs. As a defensive measure, we also set the `model` directly on each Agent instance at construction time.
 
-1. The orchestrator detects that a task matches a skill based on its system prompt and skill descriptions.
-2. The skill augments the active context or triggers a specialist/tool invocation.
-3. The orchestrator can answer directly using the skill, or route to a specialist that uses the skill.
+**Optional metadata (useful for agent-tool descriptions, not validation gates):**
 
-Skills help keep behavior modular without forcing everything into one monolithic agent prompt.
+These fields on `ModelDescriptor` help the orchestrator decide *when* to use a model, but a model is not excluded for lacking them:
+- Context window size
+- Estimated latency
+- Cost profile
+- Structured output support
+- Safety or privacy tags
+
+Models that fail the hard requirements are excluded from the agent-tool set. Validation runs at construction time, not per request.
+
+## 7. Skills
+
+Skills (additional instructions, examples, tool restrictions, prompt packs) are an application-level concern. Switchyard does not store, match, or manage skills. The calling application provides any skill-related context as part of the request, and the orchestrator passes it through to the Agent's system prompt.
+
+This keeps Switchyard focused on orchestration and avoids building an application framework. If the caller wants to augment the orchestrator's behavior with domain-specific instructions, it includes them in the request — the same way a user would customize a system prompt today.
 
 ## 8. Core Class Model
 
@@ -257,27 +243,7 @@ The following classes fall into two categories:
 
 ### 8A. Strategy Classes
 
-#### 8A.1 NemoSwitchyardRequestPreFilterStrategy
-
-**Purpose:** Optional strategy that runs before the orchestrator. Performs lightweight deterministic checks to short-circuit trivial requests without paying for an LLM call.
-
-**Extends:** `NemoSwitchyardStrategy`
-
-**Config:** `NemoSwitchyardRequestPreFilterStrategyConfig`
-- `max_prompt_length` (optional)
-- `blocked_patterns` (optional)
-
-**Methods**
-- `process(ctx, data)` -> data or short-circuit response
-- `aprocess(ctx, data)` -> data or short-circuit response
-
-**Implementation note**
-- Rejects empty or malformed requests.
-- Short-circuits health-check or ping messages with a canned response.
-- Returns data unchanged for all substantive requests.
-- This strategy is optional. The orchestrator works without it.
-
-#### 8A.2 NemoSwitchyardOrchestratorStrategy
+#### NemoSwitchyardOrchestratorStrategy
 
 **Purpose:** The core strategy. Replaces `NemoSwitchyardOpenAIClientStrategy` in the chain. Instead of making a single LLM API call, it runs an OpenAI Agents SDK execution loop that can answer directly, invoke tools, or delegate to specialists.
 
@@ -288,7 +254,6 @@ The following classes fall into two categories:
 - `available_models: list[ModelDescriptor]` — LLMs declared by the user, each wrapped as an agent-tool at construction
 - `tenant_policy: TenantPolicy` — optional, filters available_models at construction
 - `specialist_overrides: list[SpecialistAgentSpec]` — optional, custom specialist definitions that override auto-generated agent-tools
-- `skill_definitions: list[SkillDefinition]` — optional
 - `function_tools: list[ToolDefinition]` — optional, non-LLM tools like search, code execution
 - `max_delegation_depth: int` — default 3
 - `max_tool_calls: int` — default 10
@@ -310,15 +275,14 @@ The following classes fall into two categories:
 **Why the SDK owns the execution loop:** The agent-as-tool pattern requires a multi-turn execution loop: the orchestrator calls a tool, the tool (a sub-agent) runs, its result returns to the orchestrator, and the orchestrator decides the next step. Building this loop correctly requires handling streaming, error recovery, depth limits, and tracing. The OpenAI Agents SDK provides this via `Runner.run()` and `agent.as_tool()`, eliminating the need to implement it ourselves.
 
 **ProxyContext usage:**
-- Reads `ctx.metadata["original_request"]` (set by `RequestBufferStrategy`).
-- Writes `ctx.metadata["orchestrator_trace"]` with tool calls, specialist invocations, costs.
-- The response flows to downstream strategies (logging, debug) as usual.
+- Reads the incoming request data directly from the `data` parameter passed through the chain.
+- The response flows to downstream strategies (debug) as usual.
 
 ### 8B. Internal Classes
 
 The following classes are internal to `NemoSwitchyardOrchestratorStrategy`. They are not visible to the rest of the strategy chain.
 
-#### 8B.1 TenantPolicy
+#### TenantPolicy
 
 **Purpose:** Represents per-user or per-tenant constraints.
 
@@ -344,30 +308,31 @@ The following classes are internal to `NemoSwitchyardOrchestratorStrategy`. They
 - `validate_capability(capability)`
 - `get_budget_for_request(request_type)`
 
-#### 8B.2 ModelDescriptor
+#### ModelDescriptor
 
-**Purpose:** Represents metadata about a model.
+**Purpose:** Represents metadata about a model. Fields are divided into required (needed to construct the SDK `Model` adapter) and optional (used for agent-tool descriptions and orchestrator decision-making).
 
-**Fields**
-- `model_id`
-- `provider_id`
-- `display_name`
-- `endpoint_type`
-- `context_window`
-- `supports_tool_calling`
-- `supports_structured_output`
-- `supports_streaming`
-- `estimated_latency_ms`
-- `estimated_cost_profile`
-- `safety_tags`
-- `health_status`
-- `is_user_supplied`
+**Required fields**
+- `model_id` — identifier used by the provider's API (e.g., `"gpt-4o"`, `"claude-sonnet-4-20250514"`)
+- `provider_id` — which provider (e.g., `"openai"`, `"anthropic"`, `"nvidia_nim"`)
+- `api_key` — authentication credential (or reference to one)
+- `base_url` — endpoint URL (required for OpenAI-compatible providers; derived for known providers like Anthropic)
+- `supports_tool_calling` — whether the model supports function/tool calling (required for the orchestrator model; optional for specialist models)
+
+**Optional metadata fields**
+- `display_name` — human-readable name for agent-tool descriptions
+- `context_window` — max tokens, useful for the orchestrator to judge delegation
+- `estimated_latency_ms` — helps the orchestrator prefer faster models for simple tasks
+- `estimated_cost_profile` — helps the orchestrator prefer cheaper models when appropriate
+- `supports_structured_output` — whether the model supports JSON schema output
+- `safety_tags` — privacy tier, data residency constraints
+- `description` — custom description for the agent-tool (overrides auto-generated)
 
 **Methods**
-- `is_compatible_with(required_features)`
-- `health_check()`
+- `to_sdk_model()` -> `Model` — constructs the appropriate SDK `Model` adapter (`OpenAIChatCompletionsModel` for OpenAI-compatible endpoints, custom `Model` subclass for others)
+- `validate()` -> `ValidationResult` — checks hard requirements (endpoint reachable, auth works)
 
-#### 8B.3 ModelRegistry
+#### ModelRegistry
 
 **Purpose:** Internal helper built from the `available_models` list in the strategy config. Indexes models for lookup and policy filtering. Not exposed outside the strategy.
 
@@ -381,41 +346,7 @@ The following classes are internal to `NemoSwitchyardOrchestratorStrategy`. They
 - `filter_by_policy(policy)` -> `list[ModelDescriptor]`
 - `validate_model(model_descriptor)` -> `ValidationResult`
 
-#### 8B.4 CapabilityRegistry
-
-**Purpose:** Stores non-LLM capabilities: function tools, skills, and workflow templates. Agent-tools (LLM-backed specialists) are not managed here — they are built from `available_models` in the strategy config.
-
-**Fields**
-- `function_tools_by_id`
-- `skills_by_id`
-- `workflow_templates_by_id`
-
-**Methods**
-- `register_function_tool(tool)`
-- `register_skill(skill)`
-- `get_function_tools(policy)` -> `list[ToolDefinition]`
-- `get_skills(policy)` -> `list[SkillDefinition]`
-
-#### 8B.5 SkillDefinition
-
-**Purpose:** Represents a reusable skill.
-
-**Fields**
-- `skill_id`
-- `name`
-- `description`
-- `instructions`
-- `examples`
-- `allowed_tools`
-- `preferred_model_hints`
-- `input_schema`
-- `output_schema`
-
-**Methods**
-- `matches_request(request)`
-- `render_context(request)`
-
-#### 8B.6 ToolDefinition
+#### ToolDefinition
 
 **Purpose:** Represents an invocable capability visible to the orchestrator.
 
@@ -433,7 +364,7 @@ The following classes are internal to `NemoSwitchyardOrchestratorStrategy`. They
 - `invoke(input)`
 - `validate_input(input)`
 
-#### 8B.7 SpecialistAgentSpec
+#### SpecialistAgentSpec
 
 **Purpose:** Represents a specialist agent exposed as a tool to the orchestrator. By default, one is auto-generated for each declared model in `available_models`. Custom specs can be provided via `specialist_overrides` in the config to replace or augment auto-generated ones.
 
@@ -446,7 +377,6 @@ The following classes are internal to `NemoSwitchyardOrchestratorStrategy`. They
 **Customizable fields (via specialist_overrides)**
 - `default_instructions`
 - `visible_tools` — function tools the specialist can use
-- `supported_skills`
 - `supports_handoff`
 
 **Methods**
@@ -454,7 +384,7 @@ The following classes are internal to `NemoSwitchyardOrchestratorStrategy`. They
 - `build_runtime_agent(policy)` -> `Agent` (OpenAI Agents SDK Agent instance)
 - `as_tool()` -> tool wrapper for the orchestrator (calls `Agent.as_tool()` from the SDK)
 
-#### 8B.8 RequestContext
+#### RequestContext
 
 **Purpose:** Internal request-level data used within the orchestrator strategy.
 
@@ -477,20 +407,7 @@ This is not a new top-level type for the Switchyard chain. The orchestrator cons
   - `ctx.metadata["original_request"]` (if `RequestBufferStrategy` is in the chain)
   - Tenant/session info from the request headers or config
 
-#### 8B.9 PreFilterLogic
-
-**Purpose:** Internal pre-filter logic used by `NemoSwitchyardRequestPreFilterStrategy`. Pure functions, no state.
-
-**Methods**
-- `check(request_data)` -> `FilterResult`
-- `is_trivial_reject(request_data)` -> `bool`
-
-**FilterResult fields**
-- `action`: pass | reject | short_circuit
-- `reason`
-- `short_circuit_response` (optional)
-
-#### 8B.10 OrchestratorAgentFactory
+#### OrchestratorAgentFactory
 
 **Purpose:** Builds the OpenAI Agents SDK Agent inside `NemoSwitchyardOrchestratorStrategy`. Responsible for wrapping declared models as agent-tools and constructing the system prompt that guides the orchestrator's self-judgment about when to answer directly vs. delegate.
 
@@ -498,13 +415,13 @@ This is not a new top-level type for the Switchyard chain. The orchestrator cons
 - `build_main_agent(request_context)` -> `Agent`
 - `build_agent_tools(model_descriptors, specialist_overrides)` -> `list[Tool]` (wraps each model as an agent-tool via `Agent.as_tool()`)
 - `wrap_model_as_agent_tool(model_descriptor, override)` -> `Tool` (creates an Agent for the model, returns `agent.as_tool()`)
-- `build_system_prompt(agent_tools, function_tools, skills)`
+- `build_system_prompt(agent_tools, function_tools)`
 - `attach_function_tools(agent, function_tools)`
 - `attach_handoffs(agent, specialists)`
 
 The factory runs once at construction time to produce the static agent-tool set. The system prompt produced by this factory is the primary mechanism for controlling orchestrator behavior. See [Section 16](#16-orchestrator-system-prompt-design) for system prompt design.
 
-#### 8B.11 OrchestratorRuntime
+#### OrchestratorRuntime
 
 **Purpose:** Thin wrapper around the OpenAI Agents SDK Runner. Invokes `Runner.run()` or `Runner.run_streamed()` with the pre-built orchestrator Agent. The SDK Runner owns the execution loop: it intercepts tool calls, executes agent-tools (sub-agent LLM calls), returns results to the orchestrator, and repeats until the orchestrator produces a final response.
 
@@ -524,30 +441,16 @@ The request lifecycle follows the standard Switchyard strategy chain. Each step 
 - Protocol translation happens at the endpoint level if needed (e.g., `AnthropicMessagesEndpoint` translates to OpenAI format).
 - The server creates a `ProxyContext` and passes request data into the strategy chain.
 
-**Step 2: Request buffering (`NemoSwitchyardRequestBufferStrategy`)**
-- Stores a copy of the original request in `ctx.metadata["original_request"]`.
-- Passes data unchanged to the next strategy.
-
-**Step 3: Pre-filter (`NemoSwitchyardRequestPreFilterStrategy`, optional)**
-- Rejects malformed or empty requests.
-- Short-circuits trivial non-tasks (health checks, pings) with a canned response.
-- All substantive requests pass through unchanged.
-
-**Step 4: Orchestration (`NemoSwitchyardOrchestratorStrategy`)**
+**Step 2: Orchestration (`NemoSwitchyardOrchestratorStrategy`)**
 - This is where the orchestrator design lives. Internally:
   1. Filter declared models from config by tenant policy (done once at construction, cached).
   2. Wrap policy-approved models as agent-tools via `OrchestratorAgentFactory` (done once at construction, cached).
   3. Build the main Agent with the static agent-tool set and a dynamically constructed system prompt.
   4. Delegate to the SDK via `Runner.run()` or `Runner.run_streamed()`. The SDK owns the execution loop: orchestrator calls agent-tool -> SDK runs the sub-agent -> result returns to orchestrator -> orchestrator decides next step -> repeat until final response.
   5. The agent self-judges complexity: answers directly, invokes agent-tools, or uses function tools.
-  6. Store orchestration trace in `ctx.metadata["orchestrator_trace"]` (basic version; full tracing is future scope).
-  7. Return the final response to the chain.
+  6. Return the final response to the chain.
 
-**Step 5: Logging (`NemoSwitchyardStreamingDataLoggingStrategy`)**
-- Logs the response stream using the original request from `ctx.metadata`.
-- Formats log entries via the configured processor (pair or message_history).
-
-**Step 6: Debug (`NemoSwitchyardDebugStrategy`, optional)**
+**Step 3: Debug (`NemoSwitchyardDebugStrategy`, optional)**
 - Prints response data if debug is enabled.
 - Passes data unchanged.
 
@@ -660,7 +563,6 @@ The current implementation targets synchronous request-response flows (Levels 0�
 7. Custom `Model` adapters for non-OpenAI providers (Anthropic, NVIDIA NIM)
 8. Orchestrator recipe in `NemoSwitchyardRecipes`
 9. Unit tests in `tests/test_orchestrator_strategy.py`
-10. Optional: `NemoSwitchyardRequestPreFilterStrategy`
 
 ### Do not build now
 
@@ -671,7 +573,7 @@ The following are explicitly out of scope for the current implementation. They a
 3. Session persistence
 4. Fully free-form workflow synthesis
 5. Deep recursive multi-agent systems
-6. Enormous skill registries with no filtering
+6. Skill registries or matching logic — skills are caller-provided, not Switchyard-managed
 7. A separate admission classifier — let the orchestrator judge
 8. A new HTTP server or framework — use the existing FastAPI server
 
@@ -689,7 +591,8 @@ The system prompt should convey three things:
 
 ### 2. Available capabilities
 
-- Dynamically constructed per request based on policy-filtered tools, skills, and specialists.
+- Dynamically constructed based on policy-filtered agent-tools and function tools.
+- Any caller-provided instructions or context are incorporated into the prompt.
 - Each tool and specialist should have a clear, concise description so the orchestrator can judge when to use it.
 - Poorly described tools cause unnecessary delegation. Tool descriptions are load-bearing.
 
@@ -704,7 +607,6 @@ The system prompt should convey three things:
 
 - The prompt is assembled dynamically by `OrchestratorAgentFactory`, not hard-coded.
 - Capabilities visible to the orchestrator are filtered by `TenantPolicy` before prompt assembly. If a tool is not in the prompt, the orchestrator cannot call it. This is structural enforcement.
-- Skill definitions can inject additional context or instructions into the prompt when matched.
 - The prompt should be kept concise. Including too many tool and specialist descriptions increases latency and degrades model attention. Filter aggressively.
 
 ### Why this works
@@ -725,11 +627,8 @@ The orchestrator is implemented as a Nemo Switchyard strategy:
 - Each declared LLM is wrapped as a specialist agent and exposed as a tool via the SDK's `Agent.as_tool()` mechanism.
 - The SDK Runner owns the execution loop: tool_call interception, sub-agent execution, result passing, and repeat until final response.
 - Handoffs only when a specialist should take over the conversation.
-- Skills are an application-level reusable capability layer.
 - User-declared LLMs are passed in the strategy config, validated at construction, and wrapped as agent-tools. The tool set is static across requests.
 - Policy is enforced structurally by filtering the capability manifest before agent construction, not by prompt compliance.
-- An optional `NemoSwitchyardRequestPreFilterStrategy` handles trivial rejections before the orchestrator.
-
 All existing Switchyard infrastructure — the strategy chain, ProxyContext, protocol translation, logging, debug, stats, recipes, FastAPI server, and CLI entry points — is reused without modification.
 
 This gives the product the right balance of simplicity, extensibility, and control. Users adopt the orchestrator by switching one strategy in their recipe. Everything else works as before.
