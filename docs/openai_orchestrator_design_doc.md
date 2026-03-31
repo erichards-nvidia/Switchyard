@@ -70,11 +70,11 @@ User Prompt
 - Specialist agents exposed as tools
 - Dynamically registered user-supplied model endpoints
 
-**D. Durable Workflow Layer** *(out of scope for current implementation — see [Section 18](#18-future-plans--out-of-scope-for-current-implementation))*
+**D. Durable Workflow Layer** *(out of scope for current implementation — see [Section 19](#19-future-plans--out-of-scope-for-current-implementation))*
 - Used only for long-running or highly stateful jobs.
 - Can be implemented with LangGraph, Temporal, or another workflow substrate.
 
-**E. Observability Layer** *(out of scope for current implementation — see [Section 18](#18-future-plans--out-of-scope-for-current-implementation))*
+**E. Observability Layer** *(out of scope for current implementation — see [Section 19](#19-future-plans--out-of-scope-for-current-implementation))*
 - Tracing, cost tracking, retry history, approval history, and replay.
 
 ### Strategy chain mapping
@@ -96,7 +96,7 @@ The orchestrator strategy replaces the OpenAI client strategy. It encapsulates l
 
 The orchestrated chain is simpler than the existing chain. `RequestBuffer` and `Logging` are not required because:
 - The orchestrator owns its own execution loop via the SDK. It does not need `RequestBufferStrategy` to stash the original request — the orchestrator has direct access to the input.
-- Detailed logging and tracing are future scope (see [Section 18](#18-future-plans--out-of-scope-for-current-implementation)). When needed, they can be added back as chain strategies or handled internally by the orchestrator's `TraceRecorder`.
+- Detailed logging and tracing are future scope (see [Section 19](#19-future-plans--out-of-scope-for-current-implementation)). When needed, they can be added back as chain strategies or handled internally by the orchestrator's `TraceRecorder`.
 
 Existing strategies that remain relevant:
 - `NemoSwitchyardDebugStrategy` prints request/response when enabled.
@@ -154,7 +154,7 @@ The user declares available LLMs in the strategy config. At construction time, t
 - Suitable for research, coding, synthesis, structured analysis.
 - The model decides to delegate based on its assessment of task complexity and available specialists.
 
-**Level 3: Durable Workflow** *(out of scope for current implementation — see [Section 18](#18-future-plans--out-of-scope-for-current-implementation))*
+**Level 3: Durable Workflow** *(out of scope for current implementation — see [Section 19](#19-future-plans--out-of-scope-for-current-implementation))*
 - Long-running tasks, approval-heavy flows, or workflows that may run for hours.
 - Requires checkpointing, pause/resume, explicit budget limits, and durable state.
 
@@ -234,7 +234,51 @@ Skills (additional instructions, examples, tool restrictions, prompt packs) are 
 
 This keeps Switchyard focused on orchestration and avoids building an application framework. If the caller wants to augment the orchestrator's behavior with domain-specific instructions, it includes them in the request — the same way a user would customize a system prompt today.
 
-## 8. Core Class Model
+## 8. Request/Response Format and SDK Integration
+
+### Wire format: Chat Completions throughout
+
+Switchyard's API is Chat Completions (`/v1/◊chat/completions`). The underlying LLMs are hosted behind Chat Completions endpoints. To avoid lossy format translation (especially for tool calls, multi-turn history, and streaming), we keep Chat Completions as the wire format everywhere.
+
+The OpenAI Agents SDK supports this via a global configuration:
+
+```python
+from agents import set_default_openai_api, set_tracing_disabled
+
+set_default_openai_api("chat_completions")  # All LLM calls use Chat Completions API
+set_tracing_disabled(True)                  # Disable OpenAI tracing (no OpenAI API key needed)
+```
+
+With this setting, the SDK uses `OpenAIChatCompletionsModel` for all agents. The SDK's internal `chatcmpl_converter.py` handles translation between its internal Responses API format and Chat Completions format for all LLM calls — including tool calls, multi-turn conversations, and streaming. This converter is maintained by OpenAI and handles edge cases (assistant role in multi-turn, thinking blocks from Claude, strict JSON schemas).
+
+### Input boundary: Switchyard → SDK
+
+`Runner.run()` accepts `input` as:
+- A **string** — treated as a user message. Simplest path, no translation needed.
+- A **list of Responses API items** — for full conversation history.
+
+For MVP:
+- **System message** from the incoming request → passed via `dynamic_instructions` (SDK callback that generates the system prompt at runtime). Appended to the orchestrator's base instructions.
+- **User message** → passed as a string to `Runner.run()`. Zero translation.
+- **Multi-turn with simple messages** (user/assistant) → format-compatible with Responses API input items, pass directly.
+- **Multi-turn with tool call history** → requires conversion from Chat Completions tool_calls format to Responses API function_call items. Deferred to when needed; the SDK's internal converter handles this direction.
+
+### Output boundary: SDK → Switchyard
+
+`Runner.run()` returns a `RunResult`. We convert this back to a Chat Completions response:
+- `result.final_output` → `choices[0].message.content`
+- If the orchestrator's last response contains tool_calls for client-defined tools (not agent-tools), return them as-is so the client can handle them.
+- `result.raw_responses` provides usage data for the response.
+
+### Two-outcome behavior
+
+`aprocess` has two possible outcomes:
+1. **Self-resolved**: The orchestrator answers directly, or uses agent-tools that self-resolve within the SDK loop. Returns a final Chat Completions response to the client.
+2. **External tool call**: The orchestrator's response contains tool_calls for tools the client defined (not agent-tools). Returns the tool_call response to the client. The client executes the tool, sends back the result, and the flow continues. This is the same contract as the existing `NemoSwitchyardOpenAIClientStrategy`.
+
+Agent-tool calls are invisible to the client — they happen inside the SDK execution loop. External tool calls return control to the client, same as any normal LLM response with tool_calls.
+
+## 9. Core Class Model
 
 The following classes fall into two categories:
 
@@ -252,11 +296,10 @@ The following classes fall into two categories:
 **Config:** `NemoSwitchyardOrchestratorStrategyConfig`
 - `orchestrator_model: str` — the model used for the main orchestrator agent
 - `available_models: list[ModelDescriptor]` — LLMs declared by the user, each wrapped as an agent-tool at construction
-- `tenant_policy: TenantPolicy` — optional, filters available_models at construction
+- `allowed_model_ids: list[str] | None` — optional allowlist; if set, only these models from `available_models` are used
 - `specialist_overrides: list[SpecialistAgentSpec]` — optional, custom specialist definitions that override auto-generated agent-tools
-- `function_tools: list[ToolDefinition]` — optional, non-LLM tools like search, code execution
 - `max_delegation_depth: int` — default 3
-- `max_tool_calls: int` — default 10
+- `max_tool_calls: int | None` — default None (unlimited)
 
 **Methods**
 - `process(ctx, data)` -> response
@@ -266,13 +309,17 @@ The following classes fall into two categories:
 
 **Construction (`__init__`):**
 1. Filter `available_models` by `tenant_policy`. Validate each model against SDK hard requirements.
-2. Wrap each surviving model as an agent-tool via `OrchestratorAgentFactory`.
-3. Build the system prompt and construct the main orchestrator `Agent` with agent-tools and any function tools.
+2. Wrap each surviving model as an agent-tool: create an SDK `Agent` per model, call `Agent.as_tool()`.
+3. Construct the main orchestrator `Agent` with agent-tools, function tools, and dynamic instructions. The Agent uses `dynamic_instructions` (an SDK-supported callback) so that caller-provided system messages can be incorporated at runtime.
 4. The orchestrator Agent is fully constructed and ready to handle requests. No lazy initialization.
 
 **Per-request flow (`aprocess`):**
-1. Delegate execution to the SDK via `Runner.run()` or `Runner.run_streamed()` with the pre-built orchestrator Agent. The SDK owns the execution loop: it intercepts tool calls, executes agent-tools (sub-agent LLM calls), returns results, and loops until a final response.
-2. Return the final response (passes to next strategy in the chain).
+1. Extract messages from the incoming Chat Completions request.
+2. System message (if present) → passed via the run context so `dynamic_instructions` appends it to the orchestrator's base instructions.
+3. Last user message → passed as a string to `Runner.run()`. No format translation needed.
+4. The SDK runs the orchestrator in Chat Completions mode (`set_default_openai_api("chat_completions")`). All LLM calls use Chat Completions format natively.
+5. If the orchestrator calls an agent-tool, the SDK self-resolves it (runs the specialist, returns result). If the final response contains tool_calls for client-defined tools, return them to the client.
+6. Convert `RunResult` to a Chat Completions response and return to the chain.
 
 **Why the SDK owns the execution loop:** The agent-as-tool pattern requires a multi-turn execution loop: the orchestrator calls a tool, the tool (a sub-agent) runs, its result returns to the orchestrator, and the orchestrator decides the next step. Building this loop correctly requires handling streaming, error recovery, depth limits, and tracing. The OpenAI Agents SDK provides this via `Runner.run()` and `agent.as_tool()`, eliminating the need to implement it ourselves.
 
@@ -282,157 +329,37 @@ The following classes fall into two categories:
 
 ### 8B. Internal Classes
 
-The following classes are internal to `NemoSwitchyardOrchestratorStrategy`. They are not visible to the rest of the strategy chain.
-
-#### TenantPolicy
-
-**Purpose:** Represents per-user or per-tenant constraints.
-
-**Fields**
-- `tenant_id`
-- `allowed_model_ids`
-- `denied_model_ids`
-- `preferred_models_by_role`
-- `allowed_tool_ids`
-- `denied_tool_ids`
-- `max_cost_per_request`
-- `max_latency_ms_sync`
-- `max_runtime_sec_job`
-- `privacy_tier`
-- `data_residency`
-- `approval_rules`
-- `allow_remote_execution`
-- `allow_user_supplied_models`
-
-**Methods**
-- `is_model_allowed(model_id)`
-- `is_tool_allowed(tool_id)`
-- `validate_capability(capability)`
-- `get_budget_for_request(request_type)`
+Keep these minimal. Only fields that serve the core agent-as-tool functionality are included. Additional fields can be added when a concrete need arises.
 
 #### ModelDescriptor
 
-**Purpose:** Represents metadata about a model. Fields are divided into required (needed to construct the SDK `Model` adapter) and optional (used for agent-tool descriptions and orchestrator decision-making).
-
-**Required fields**
-- `model_id` — identifier used by the provider's API (e.g., `"gpt-4o"`, `"claude-sonnet-4-20250514"`)
-- `provider_id` — which provider (e.g., `"openai"`, `"anthropic"`, `"nvidia_nim"`)
-- `api_key` — authentication credential (or reference to one)
-- `base_url` — endpoint URL (required for OpenAI-compatible providers; derived for known providers like Anthropic)
-- `supports_tool_calling` — whether the model supports function/tool calling (required for the orchestrator model; optional for specialist models)
-
-**Optional metadata fields**
-- `display_name` — human-readable name for agent-tool descriptions
-- `context_window` — max tokens, useful for the orchestrator to judge delegation
-- `estimated_latency_ms` — helps the orchestrator prefer faster models for simple tasks
-- `estimated_cost_profile` — helps the orchestrator prefer cheaper models when appropriate
-- `supports_structured_output` — whether the model supports JSON schema output
-- `safety_tags` — privacy tier, data residency constraints
-- `description` — custom description for the agent-tool (overrides auto-generated)
-
-**Methods**
-- `to_sdk_model()` -> `Model` — constructs the appropriate SDK `Model` adapter (`OpenAIChatCompletionsModel` for OpenAI-compatible endpoints, custom `Model` subclass for others)
-- `validate()` -> `ValidationResult` — checks hard requirements (endpoint reachable, auth works)
-
-#### ModelRegistry
-
-**Purpose:** Internal helper built from the `available_models` list in the strategy config. Indexes models for lookup and policy filtering. Not exposed outside the strategy.
+**Purpose:** Everything needed to construct an SDK `Model` adapter and an agent-tool description.
 
 **Fields**
-- `models_by_id`
+- `model_id: str` — identifier used by the provider's API (e.g., `"gpt-4o"`, `"claude-sonnet-4-20250514"`)
+- `provider_id: str` — which provider (e.g., `"openai"`, `"anthropic"`, `"nvidia_nim"`)
+- `api_key: str` — authentication credential (or reference to one)
+- `base_url: str | None` — endpoint URL (required for OpenAI-compatible providers; derived for known providers)
+- `description: str | None` — description for the agent-tool; if not provided, auto-generated from `model_id`
 
 **Methods**
-- `from_config(available_models)` -> `ModelRegistry` (class method, builds from config)
-- `get_model(model_id)`
-- `list_models(filter)`
-- `filter_by_policy(policy)` -> `list[ModelDescriptor]`
-- `validate_model(model_descriptor)` -> `ValidationResult`
-
-#### ToolDefinition
-
-**Purpose:** Represents an invocable capability visible to the orchestrator.
-
-**Fields**
-- `tool_id`
-- `name`
-- `description`
-- `input_schema`
-- `output_schema`
-- `execution_mode`
-- `safety_level`
-- `backing_runtime`
-
-**Methods**
-- `invoke(input)`
-- `validate_input(input)`
+- `to_sdk_model()` -> `OpenAIChatCompletionsModel` — constructs an `AsyncOpenAI` client from `base_url` + `api_key`, returns `OpenAIChatCompletionsModel(model=model_id, openai_client=client)`
 
 #### SpecialistAgentSpec
 
-**Purpose:** Represents a specialist agent exposed as a tool to the orchestrator. By default, one is auto-generated for each declared model in `available_models`. Custom specs can be provided via `specialist_overrides` in the config to replace or augment auto-generated ones.
-
-**Auto-generated fields (from ModelDescriptor)**
-- `agent_id` — derived from `model_id`
-- `name` — derived from `display_name`
-- `description` — derived from model capabilities
-- `backing_model: ModelDescriptor`
-
-**Customizable fields (via specialist_overrides)**
-- `default_instructions`
-- `visible_tools` — function tools the specialist can use
-- `supports_handoff`
-
-**Methods**
-- `from_model_descriptor(model_descriptor)` -> `SpecialistAgentSpec` (auto-generate from model metadata)
-- `build_runtime_agent(policy)` -> `Agent` (OpenAI Agents SDK Agent instance)
-- `as_tool()` -> tool wrapper for the orchestrator (calls `Agent.as_tool()` from the SDK)
-
-#### RequestContext
-
-**Purpose:** Internal request-level data used within the orchestrator strategy.
-
-This is not a new top-level type for the Switchyard chain. The orchestrator constructs it internally from `ProxyContext.metadata` and the incoming request data. It bridges the Switchyard chain's `ProxyContext` with the orchestrator's internal needs.
+**Purpose:** Optional override for how a declared model is wrapped as an agent-tool. By default, the orchestrator auto-generates agent-tools from `ModelDescriptor` alone. Use `specialist_overrides` in the config only when you need to customize the agent's behavior beyond what `ModelDescriptor` provides.
 
 **Fields**
-- `request_id`
-- `tenant_id`
-- `session_id`
-- `user_prompt`
-- `conversation_summary`
-- `attachments`
-- `user_preferences`
-- `policy_snapshot`
-- `visible_capabilities`
+- `model_id: str` — which model this override applies to
+- `name: str | None` — custom tool name (defaults to `model_id`)
+- `description: str | None` — custom tool description (defaults to `ModelDescriptor.description`)
+- `instructions: str | None` — custom system prompt for the specialist agent
 
-**Construction**
-- Built inside `NemoSwitchyardOrchestratorStrategy.aprocess()` from:
-  - The incoming data dict (request kwargs from the chain)
-  - `ctx.metadata["original_request"]` (if `RequestBufferStrategy` is in the chain)
-  - Tenant/session info from the request headers or config
+The orchestrator's `__init__` constructs an SDK `Agent` per model, calls `Agent.as_tool()`, and registers the result on the main orchestrator Agent. No separate factory or registry classes are needed — this logic lives directly in `NemoSwitchyardOrchestratorStrategy.__init__`.
 
-#### OrchestratorAgentFactory
+Execution is equally simple: `aprocess` calls `Runner.run()` or `Runner.run_streamed()` on the pre-built orchestrator Agent. No wrapper class around the SDK Runner is needed.
 
-**Purpose:** Builds the OpenAI Agents SDK Agent inside `NemoSwitchyardOrchestratorStrategy`. Responsible for wrapping declared models as agent-tools and constructing the system prompt that guides the orchestrator's self-judgment about when to answer directly vs. delegate.
-
-**Methods**
-- `build_main_agent(request_context)` -> `Agent`
-- `build_agent_tools(model_descriptors, specialist_overrides)` -> `list[Tool]` (wraps each model as an agent-tool via `Agent.as_tool()`)
-- `wrap_model_as_agent_tool(model_descriptor, override)` -> `Tool` (creates an Agent for the model, returns `agent.as_tool()`)
-- `build_system_prompt(agent_tools, function_tools)`
-- `attach_function_tools(agent, function_tools)`
-- `attach_handoffs(agent, specialists)`
-
-The factory runs once at construction time to produce the static agent-tool set. The system prompt produced by this factory is the primary mechanism for controlling orchestrator behavior. See [Section 16](#16-orchestrator-system-prompt-design) for system prompt design.
-
-#### OrchestratorRuntime
-
-**Purpose:** Thin wrapper around the OpenAI Agents SDK Runner. Invokes `Runner.run()` or `Runner.run_streamed()` with the pre-built orchestrator Agent. The SDK Runner owns the execution loop: it intercepts tool calls, executes agent-tools (sub-agent LLM calls), returns results to the orchestrator, and repeats until the orchestrator produces a final response.
-
-**Methods**
-- `run(agent, input, context)` -> result (delegates to `Runner.run()`)
-- `run_streamed(agent, input, context)` -> async iterator (delegates to `Runner.run_streamed()`)
-- `resume(run_state)` -> result
-
-*Classes 8B.12 (`WorkflowEscalator`), 8B.13 (`ExecutionState`), and 8B.14 (`TraceRecorder`) are out of scope for the current implementation. Their specifications are preserved in [Section 18](#18-future-plans--out-of-scope-for-current-implementation).*
+*Future internal classes (`WorkflowEscalator`, `ExecutionState`, `TraceRecorder`) are out of scope. Their specifications are preserved in [Section 19](#19-future-plans--out-of-scope-for-current-implementation).*
 
 ## 9. Request Lifecycle
 
@@ -444,10 +371,10 @@ The request lifecycle follows the standard Switchyard strategy chain. Each step 
 - The server creates a `ProxyContext` and passes request data into the strategy chain.
 
 **Step 2: Orchestration (`NemoSwitchyardOrchestratorStrategy`)**
-- The orchestrator Agent is already fully constructed (model filtering, agent-tool wrapping, system prompt all done in `__init__`). Per-request, `aprocess` only runs the pre-built Agent:
-  1. Delegate to the SDK via `Runner.run()` or `Runner.run_streamed()`. The SDK owns the execution loop: orchestrator calls agent-tool -> SDK runs the sub-agent -> result returns to orchestrator -> orchestrator decides next step -> repeat until final response.
-  2. The model self-judges complexity: answers directly, invokes agent-tools, or uses function tools.
-  3. Return the final response to the chain.
+- The orchestrator Agent is already fully constructed in `__init__` (Chat Completions mode set, models wrapped as agent-tools). Per-request, `aprocess`:
+  1. Extract messages from the Chat Completions request. System message → `dynamic_instructions`. User message → string input.
+  2. Call `Runner.run()` or `Runner.run_streamed()`. The SDK uses Chat Completions for all LLM calls. Agent-tool calls self-resolve within the SDK loop.
+  3. Convert `RunResult` back to a Chat Completions response. If the result contains external tool_calls, return them to the client.
 
 **Step 3: Debug (`NemoSwitchyardDebugStrategy`, optional)**
 - Prints response data if debug is enabled.
@@ -480,7 +407,7 @@ The core problem agent-as-tool introduces is the execution loop: the orchestrato
 
 ### How the main pattern maps
 
-- **Main agent** = `Agent` (constructed by `OrchestratorAgentFactory`)
+- **Main agent** = `Agent` (constructed in `__init__`)
 - **Each declared LLM** = `Agent` wrapped via `Agent.as_tool()` — the orchestrator calls it like any other tool
 - **Function tool** = non-LLM tool (search, code execution, MCP-backed)
 - **Execution loop** = `Runner.run(...)` inside `aprocess()` — the SDK handles tool_call -> execute -> return -> repeat
@@ -489,7 +416,7 @@ The core problem agent-as-tool introduces is the execution loop: the orchestrato
 
 ### How agent-as-tool works concretely
 
-1. For each policy-approved model in `available_models`, `OrchestratorAgentFactory` creates an `Agent` instance backed by that model.
+1. For each policy-approved model in `available_models`, the orchestrator's `__init__` creates an `Agent` instance backed by that model.
 2. It calls `Agent.as_tool()` on each to produce a tool wrapper with a description derived from the model's capabilities.
 3. These tool wrappers are registered on the main orchestrator Agent.
 4. When the orchestrator decides to delegate, it emits a `tool_call`. The SDK Runner intercepts this, runs the sub-agent's execution loop, and returns the result to the orchestrator as a `tool_result`.
@@ -497,7 +424,23 @@ The core problem agent-as-tool introduces is the execution loop: the orchestrato
 
 ### Supporting non-OpenAI models
 
-The OpenAI Agents SDK supports custom model providers via the `Model` interface. For each non-OpenAI model (Anthropic, Qwen, NVIDIA NIM, etc.), we implement a thin Model adapter that translates the SDK's internal protocol to the provider's API. This means the orchestrator can be GPT-4o while specialists can be Claude, Qwen, or Llama — the SDK execution loop works identically regardless of which provider backs each agent.
+With `set_default_openai_api("chat_completions")`, the SDK uses `OpenAIChatCompletionsModel` for all agents. Any model behind an OpenAI-compatible `/chat/completions` endpoint (vLLM, NVIDIA NIM, Ollama, Together, Fireworks) works by pointing an `AsyncOpenAI` client at the right `base_url`. No custom `Model` adapter needed.
+
+For each specialist agent, the orchestrator's `__init__` creates an `OpenAIChatCompletionsModel` with the provider's endpoint:
+
+```python
+from openai import AsyncOpenAI
+from agents import Agent, OpenAIChatCompletionsModel
+
+client = AsyncOpenAI(base_url="https://nim.example.com/v1", api_key="...")
+specialist = Agent(
+    name="qwen_specialist",
+    model=OpenAIChatCompletionsModel(model="qwen-72b", openai_client=client),
+    instructions="You are a helpful assistant.",
+)
+```
+
+The orchestrator can be GPT-4o while specialists can be Qwen on NIM, Llama on vLLM, etc. — the SDK execution loop and Chat Completions translation work identically regardless of provider.
 
 ### How Switchyard and the SDK relate
 
@@ -524,7 +467,7 @@ The OpenAI Agents SDK supports custom model providers via the `Model` interface.
 
 ## 12. Long-Running Jobs
 
-*Out of scope for current implementation. See [Section 18](#18-future-plans--out-of-scope-for-current-implementation) for the durable workflow design.*
+*Out of scope for current implementation. See [Section 19](#19-future-plans--out-of-scope-for-current-implementation) for the durable workflow design.*
 
 The current implementation targets synchronous request-response flows (Levels 0–2). Long-running durable workflows (Level 3) will be addressed in a future iteration.
 
@@ -556,16 +499,15 @@ The current implementation targets synchronous request-response flows (Levels 0�
 1. `NemoSwitchyardOrchestratorStrategy` with config dataclass
 2. `NemoSwitchyardOrchestratorStrategyConfig` with `available_models` as the primary input
 3. `ModelDescriptor` and model validation
-4. `OrchestratorAgentFactory`: wrap each declared model as an agent-tool via `Agent.as_tool()`, build dynamic system prompt
-5. `OrchestratorRuntime`: thin wrapper around SDK `Runner.run()` / `Runner.run_streamed()`
-6. `TenantPolicy` with basic model and tool filtering
-7. Custom `Model` adapters for non-OpenAI providers (Anthropic, NVIDIA NIM)
+4. SDK initialization: `set_default_openai_api("chat_completions")`, `set_tracing_disabled(True)`
+5. Agent-as-tool wrapping logic in `__init__`: create `OpenAIChatCompletionsModel` per model, create SDK `Agent` per model, call `Agent.as_tool()`, build system prompt with `dynamic_instructions`
+6. `aprocess`: extract messages, pass user message to `Runner.run()`, convert `RunResult` back to Chat Completions response
 8. Orchestrator recipe in `NemoSwitchyardRecipes`
 9. Unit tests in `tests/test_orchestrator_strategy.py`
 
 ### Do not build now
 
-The following are explicitly out of scope for the current implementation. They are documented in [Section 18](#18-future-plans--out-of-scope-for-current-implementation).
+The following are explicitly out of scope for the current implementation. They are documented in [Section 19](#19-future-plans--out-of-scope-for-current-implementation).
 
 1. Durable workflow layer (`WorkflowEscalator`, `ExecutionState`)
 2. Full observability layer (`TraceRecorder`, detailed cost/latency telemetry)
@@ -604,8 +546,8 @@ The system prompt should convey three things:
 
 ### Design principles for system prompt construction
 
-- The prompt is assembled dynamically by `OrchestratorAgentFactory`, not hard-coded.
-- Capabilities visible to the orchestrator are filtered by `TenantPolicy` before prompt assembly. If a tool is not in the prompt, the orchestrator cannot call it. This is structural enforcement.
+- The prompt is assembled dynamically in `__init__`, not hard-coded.
+- Only models passing the `allowed_model_ids` filter are wrapped as agent-tools. If a model is not wrapped, the orchestrator cannot call it. This is structural enforcement.
 - The prompt should be kept concise. Including too many tool and specialist descriptions increases latency and degrades model attention. Filter aggressively.
 
 ### Why this works
@@ -621,18 +563,142 @@ If cost becomes a concern at scale (e.g., the orchestrator model is expensive an
 The orchestrator is implemented as a Nemo Switchyard strategy:
 
 - `NemoSwitchyardOrchestratorStrategy` replaces `NemoSwitchyardOpenAIClientStrategy` in the chain.
-- It uses the OpenAI Agents SDK internally to run a central orchestrator agent.
+- It uses the OpenAI Agents SDK in Chat Completions mode (`set_default_openai_api("chat_completions")`) to run a central orchestrator agent.
+- Chat Completions is the wire format throughout: incoming requests, all LLM calls, and outgoing responses. No Responses API translation at our layer — the SDK handles it internally.
 - The orchestrator self-judges complexity via its system prompt and decides when to answer directly, use tools, or delegate to specialists.
-- Each declared LLM is wrapped as a specialist agent and exposed as a tool via the SDK's `Agent.as_tool()` mechanism.
+- Each declared LLM is wrapped as a specialist agent (backed by `OpenAIChatCompletionsModel`) and exposed as a tool via `Agent.as_tool()`.
 - The SDK Runner owns the execution loop: tool_call interception, sub-agent execution, result passing, and repeat until final response.
-- Handoffs only when a specialist should take over the conversation.
+- Agent-tool calls are invisible to the client. External tool calls return control to the client, same as the existing strategy.
 - User-declared LLMs are passed in the strategy config, validated at construction, and wrapped as agent-tools. The tool set is static across requests.
 - Policy is enforced structurally by filtering the capability manifest before agent construction, not by prompt compliance.
+
 All existing Switchyard infrastructure — the strategy chain, ProxyContext, protocol translation, logging, debug, stats, recipes, FastAPI server, and CLI entry points — is reused without modification.
 
 This gives the product the right balance of simplicity, extensibility, and control. Users adopt the orchestrator by switching one strategy in their recipe. Everything else works as before.
 
-## 18. Future Plans — Out of Scope for Current Implementation
+## 18. Phased Implementation Plan
+
+This section breaks the implementation into incremental phases. Each phase is independently testable and builds on the previous one. No phase should require more than a few days of focused work.
+
+### Phase 1: Minimal orchestrator strategy (no delegation)
+
+**Goal:** Prove the SDK integration works end-to-end. The orchestrator model answers directly — no specialist agents, no tools, no delegation. Just a single LLM call through the SDK in Chat Completions mode.
+
+**Deliverables:**
+1. `NemoSwitchyardOrchestratorStrategyConfig` dataclass with `orchestrator_model: str` and `available_models: list[ModelDescriptor]` (unused in this phase).
+2. `ModelDescriptor` dataclass with required fields (`model_id`, `provider_id`, `api_key`, `base_url`, `description`).
+3. `NemoSwitchyardOrchestratorStrategy` class extending `NemoSwitchyardStrategy`.
+4. SDK initialization in `__init__`: `set_default_openai_api("chat_completions")`, `set_tracing_disabled(True)`.
+5. `__init__` creates the orchestrator `Agent` with `OpenAIChatCompletionsModel`, no tools, static instructions.
+6. `aprocess` extracts the last user message as a string, calls `Runner.run()`, converts `RunResult.final_output` to a Chat Completions response dict.
+7. Non-streaming only.
+
+**Tests:**
+- Unit test: simple prompt → direct response.
+- Unit test: response format is valid Chat Completions.
+- Integration test (if API key available): real LLM call through the SDK.
+
+**What this proves:** SDK Chat Completions mode works. `Runner.run()` executes. Response conversion is correct. The strategy plugs into the chain.
+
+### Phase 2: Agent-as-tool with specialist models
+
+**Goal:** The orchestrator can delegate to specialist LLMs. This is the core value of the design.
+
+**Deliverables:**
+1. `__init__` reads `available_models` from config, creates an `OpenAIChatCompletionsModel` + `Agent` per model, calls `Agent.as_tool()` to produce tool wrappers.
+2. Tool wrappers registered on the orchestrator Agent.
+3. System prompt construction: base instructions + dynamically generated tool descriptions.
+4. `aprocess` unchanged — `Runner.run()` now handles agent-tool calls internally.
+
+**Tests:**
+- Unit test with mocked specialist: orchestrator delegates a coding task to a specialist, returns the specialist's answer.
+- Unit test: orchestrator answers a simple greeting directly (Level 0), does not delegate.
+- Unit test: multiple specialists available, orchestrator picks the right one based on task.
+- Unit test: tool descriptions are correctly generated from `ModelDescriptor`.
+
+**What this proves:** Agent-as-tool works. The SDK self-resolves specialist calls. The orchestrator correctly decides when to delegate vs. answer directly.
+
+### Phase 3: Dynamic instructions and caller-provided system messages
+
+**Goal:** The caller can customize the orchestrator's behavior by including a system message in the request. Specialist agents can be customized via `SpecialistAgentSpec`.
+
+**Deliverables:**
+1. `dynamic_instructions` callback on the orchestrator Agent: base instructions + caller's system message (if present in the request).
+2. `aprocess` extracts system message from incoming `messages` array, passes it via the run context.
+3. `SpecialistAgentSpec` support: if a `specialist_overrides` entry matches a model, use the custom name/description/instructions instead of auto-generated defaults.
+
+**Tests:**
+- Unit test: request with system message → orchestrator instructions include it.
+- Unit test: request without system message → orchestrator uses base instructions only.
+- Unit test: specialist override changes tool name and description.
+
+**What this proves:** Caller-provided context flows through correctly. Specialist customization works.
+
+### Phase 4: Streaming support
+
+**Goal:** Support streaming responses back to the client when `stream=True` in the request.
+
+**Deliverables:**
+1. `aprocess` detects `stream=True` in the request data.
+2. When streaming, use `Runner.run_streamed()` instead of `Runner.run()`.
+3. Convert SDK streaming events to SSE-formatted Chat Completions chunks (`data: {"choices": [{"delta": ...}]}`)
+4. Return an async generator / SSE response compatible with Switchyard's existing streaming infrastructure.
+
+**Tests:**
+- Unit test: non-streaming request → full response.
+- Unit test: streaming request → sequence of SSE chunks.
+- Unit test: streaming with agent-tool delegation → chunks arrive after delegation resolves.
+
+**What this proves:** Streaming works end-to-end through the SDK execution loop.
+
+### Phase 5: Policy filtering and validation
+
+**Goal:** `allowed_model_ids` filtering and model validation at construction time.
+
+**Deliverables:**
+1. `__init__` applies `allowed_model_ids` filter: if set, only models in the allowlist are wrapped as agent-tools.
+2. `ModelDescriptor.validate()`: checks endpoint reachability and authentication at construction time. Models that fail are excluded with a warning, not a hard error.
+3. Graceful degradation: if no models pass validation, the orchestrator still works (Level 0 direct response only).
+
+**Tests:**
+- Unit test: `allowed_model_ids` filters correctly.
+- Unit test: unreachable model excluded, orchestrator still works with remaining models.
+- Unit test: all models filtered out → orchestrator answers directly, no tools.
+
+**What this proves:** Policy enforcement is structural and construction-time.
+
+### Phase 6: Recipe, integration tests, and documentation
+
+**Goal:** Make the orchestrator easy to adopt and well-tested.
+
+**Deliverables:**
+1. Orchestrator recipe in `NemoSwitchyardRecipes` — a one-liner to create the orchestrated strategy chain.
+2. Example usage in `examples/`.
+3. Integration tests in `tests/offline_production_tests/` — real multi-model orchestration with API keys.
+4. `ruff check` and `mypy` clean.
+5. Update `__init__.py` exports and `__all__`.
+
+**Tests:**
+- Integration test: orchestrator with 2+ real models, verify delegation works.
+- Integration test: streaming with real models.
+- Lint and type check pass.
+
+**What this proves:** Production-ready, follows all Switchyard conventions, easy to adopt.
+
+### Phase summary
+
+| Phase | What it adds | Key risk addressed |
+|---|---|---|
+| 1 | Strategy skeleton, SDK integration, basic request/response | Does the SDK work in Chat Completions mode? |
+| 2 | Agent-as-tool, specialist delegation | Does the agent-as-tool pattern work with our models? |
+| 3 | Dynamic instructions, system message passthrough, specialist overrides | Can callers customize orchestrator behavior? |
+| 4 | Streaming | Does streaming work through the SDK execution loop? |
+| 5 | Policy filtering, model validation | Is policy enforcement correct at construction time? |
+| 6 | Recipe, integration tests, docs | Is it production-ready and easy to adopt? |
+
+Each phase is a working, testable increment. Phase 1 can be deployed as a basic passthrough orchestrator. Phase 2 is the inflection point where the design delivers its core value.
+
+## 19. Future Plans — Out of Scope for Current Implementation
 
 The following capabilities are part of the long-term design but are explicitly excluded from the current implementation. They are documented here to preserve design intent and guide future work.
 
