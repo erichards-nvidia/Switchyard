@@ -70,11 +70,11 @@ User Prompt
 - Specialist agents exposed as tools
 - Dynamically registered user-supplied model endpoints
 
-**D. Durable Workflow Layer** *(out of scope for current implementation — see [Section 19](#19-future-plans--out-of-scope-for-current-implementation))*
+**D. Durable Workflow Layer** *(out of scope for current implementation — see [Section 20](#20-future-plans--out-of-scope-for-current-implementation))*
 - Used only for long-running or highly stateful jobs.
 - Can be implemented with LangGraph, Temporal, or another workflow substrate.
 
-**E. Observability Layer** *(out of scope for current implementation — see [Section 19](#19-future-plans--out-of-scope-for-current-implementation))*
+**E. Observability Layer** *(out of scope for current implementation — see [Section 20](#20-future-plans--out-of-scope-for-current-implementation))*
 - Tracing, cost tracking, retry history, approval history, and replay.
 
 ### Strategy chain mapping
@@ -96,7 +96,7 @@ The orchestrator strategy replaces the OpenAI client strategy. It encapsulates l
 
 The orchestrated chain is simpler than the existing chain. `RequestBuffer` and `Logging` are not required because:
 - The orchestrator owns its own execution loop via the SDK. It does not need `RequestBufferStrategy` to stash the original request — the orchestrator has direct access to the input.
-- Detailed logging and tracing are future scope (see [Section 19](#19-future-plans--out-of-scope-for-current-implementation)). When needed, they can be added back as chain strategies or handled internally by the orchestrator's `TraceRecorder`.
+- Detailed logging and tracing are future scope (see [Section 20](#20-future-plans--out-of-scope-for-current-implementation)). When needed, they can be added back as chain strategies or handled internally by the orchestrator's `TraceRecorder`.
 
 Existing strategies that remain relevant:
 - `NemoSwitchyardDebugStrategy` prints request/response when enabled.
@@ -154,7 +154,7 @@ The user declares available LLMs in the strategy config. At construction time, t
 - Suitable for research, coding, synthesis, structured analysis.
 - The model decides to delegate based on its assessment of task complexity and available specialists.
 
-**Level 3: Durable Workflow** *(out of scope for current implementation — see [Section 19](#19-future-plans--out-of-scope-for-current-implementation))*
+**Level 3: Durable Workflow** *(out of scope for current implementation — see [Section 20](#20-future-plans--out-of-scope-for-current-implementation))*
 - Long-running tasks, approval-heavy flows, or workflows that may run for hours.
 - Requires checkpointing, pause/resume, explicit budget limits, and durable state.
 
@@ -333,17 +333,32 @@ Keep these minimal. Only fields that serve the core agent-as-tool functionality 
 
 #### ModelDescriptor
 
-**Purpose:** Everything needed to construct an SDK `Model` adapter and an agent-tool description.
+**Purpose:** Everything needed to construct an SDK `Model` adapter and an agent-tool description. Reuses the existing `ModelBackendConfig` and `ModelConfig` classes from the RouteLLM strategy config to avoid duplication and keep per-model parameters consistent across strategies.
 
 **Fields**
-- `model_id: str` — identifier used by the provider's API (e.g., `"gpt-4o"`, `"claude-sonnet-4-20250514"`)
-- `provider_id: str` — which provider (e.g., `"openai"`, `"anthropic"`, `"nvidia_nim"`)
-- `api_key: str` — authentication credential (or reference to one)
-- `base_url: str | None` — endpoint URL (required for OpenAI-compatible providers; derived for known providers)
+- `model_id: str` — identifier used by the provider's API (e.g., `"gpt-4o"`, `"qwen-72b"`)
+- `config: ModelConfig` — reuses the existing RouteLLM `ModelConfig` dataclass, which contains:
+  - `reasoning_effort_policy` — how to handle reasoning effort (passthrough, strip, force high/medium/low)
+  - `max_output_tokens` — explicit max output token limit
+  - `backend: ModelBackendConfig` — reuses the existing RouteLLM `ModelBackendConfig` dataclass:
+    - `api_base` — base URL for the model endpoint
+    - `api_key` — authentication credential
+    - `api_format` — `"openai"` for Chat Completions, `"anthropic"` for Anthropic Messages
+    - `model_name` — optional override for the model name sent to the backend
+    - `timeout` — request timeout in seconds
 - `description: str | None` — description for the agent-tool; if not provided, auto-generated from `model_id`
 
 **Methods**
-- `to_sdk_model()` -> `OpenAIChatCompletionsModel` — constructs an `AsyncOpenAI` client from `base_url` + `api_key`, returns `OpenAIChatCompletionsModel(model=model_id, openai_client=client)`
+- `to_sdk_model()` -> `OpenAIChatCompletionsModel` — constructs an `AsyncOpenAI` client from `config.backend.api_base` + `config.backend.api_key`, returns `OpenAIChatCompletionsModel(model=model_id, openai_client=client)`
+- `to_model_settings()` -> `ModelSettings` — converts `ModelConfig` fields to the SDK's `ModelSettings`:
+  - `config.max_output_tokens` → `ModelSettings(max_tokens=...)`
+  - `config.reasoning_effort_policy` → `ModelSettings(reasoning=Reasoning(effort=...))` (mapped from the policy enum)
+
+**Why reuse `ModelBackendConfig` and `ModelConfig`:**
+These classes already exist in `nemo_switchyard_routellm_strategy_config.py` and capture per-model connection and capability parameters. Reusing them means:
+- The same model config works across RouteLLM and Orchestrator strategies.
+- Parameters like `max_output_tokens`, `reasoning_effort_policy`, `api_base`, `api_key`, and `timeout` are already well-tested.
+- No duplication of model configuration logic.
 
 #### SpecialistAgentSpec
 
@@ -359,7 +374,7 @@ The orchestrator's `__init__` constructs an SDK `Agent` per model, calls `Agent.
 
 Execution is equally simple: `aprocess` calls `Runner.run()` or `Runner.run_streamed()` on the pre-built orchestrator Agent. No wrapper class around the SDK Runner is needed.
 
-*Future internal classes (`WorkflowEscalator`, `ExecutionState`, `TraceRecorder`) are out of scope. Their specifications are preserved in [Section 19](#19-future-plans--out-of-scope-for-current-implementation).*
+*Future internal classes (`WorkflowEscalator`, `ExecutionState`, `TraceRecorder`) are out of scope. Their specifications are preserved in [Section 20](#20-future-plans--out-of-scope-for-current-implementation).*
 
 ## 9. Request Lifecycle
 
@@ -467,7 +482,7 @@ The orchestrator can be GPT-4o while specialists can be Qwen on NIM, Llama on vL
 
 ## 12. Long-Running Jobs
 
-*Out of scope for current implementation. See [Section 19](#19-future-plans--out-of-scope-for-current-implementation) for the durable workflow design.*
+*Out of scope for current implementation. See [Section 20](#20-future-plans--out-of-scope-for-current-implementation) for the durable workflow design.*
 
 The current implementation targets synchronous request-response flows (Levels 0–2). Long-running durable workflows (Level 3) will be addressed in a future iteration.
 
@@ -507,7 +522,7 @@ The current implementation targets synchronous request-response flows (Levels 0�
 
 ### Do not build now
 
-The following are explicitly out of scope for the current implementation. They are documented in [Section 19](#19-future-plans--out-of-scope-for-current-implementation).
+The following are explicitly out of scope for the current implementation. They are documented in [Section 20](#20-future-plans--out-of-scope-for-current-implementation).
 
 1. Durable workflow layer (`WorkflowEscalator`, `ExecutionState`)
 2. Full observability layer (`TraceRecorder`, detailed cost/latency telemetry)
@@ -586,7 +601,7 @@ This section breaks the implementation into incremental phases. Each phase is in
 
 **Deliverables:**
 1. `NemoSwitchyardOrchestratorStrategyConfig` dataclass with `orchestrator_model: str` and `available_models: list[ModelDescriptor]` (unused in this phase).
-2. `ModelDescriptor` dataclass with required fields (`model_id`, `provider_id`, `api_key`, `base_url`, `description`).
+2. `ModelDescriptor` dataclass reusing existing `ModelBackendConfig` and `ModelConfig` from the RouteLLM strategy config, plus `description` for agent-tool descriptions.
 3. `NemoSwitchyardOrchestratorStrategy` class extending `NemoSwitchyardStrategy`.
 4. SDK initialization in `__init__`: `set_default_openai_api("chat_completions")`, `set_tracing_disabled(True)`.
 5. `__init__` creates the orchestrator `Agent` with `OpenAIChatCompletionsModel`, no tools, static instructions.
@@ -698,7 +713,123 @@ This section breaks the implementation into incremental phases. Each phase is in
 
 Each phase is a working, testable increment. Phase 1 can be deployed as a basic passthrough orchestrator. Phase 2 is the inflection point where the design delivers its core value.
 
-## 19. Future Plans — Out of Scope for Current Implementation
+## 19. Test Plan
+
+Tests follow Switchyard conventions: `pytest` with `asyncio_mode = "auto"`, `respx` for HTTP mocking, `pytest-mock` for general mocking. Unit tests live in `tests/`, integration tests in `tests/offline_production_tests/`. All tests stop on first failure by default.
+
+### 19A. Unit Tests (`tests/test_orchestrator_strategy.py`)
+
+No API keys needed. All LLM calls are mocked.
+
+#### Config and construction
+
+| Test | What it verifies |
+|---|---|
+| `test_config_minimal` | Strategy constructs with only `orchestrator_model` and empty `available_models`. No crash. |
+| `test_config_with_models` | Strategy constructs with multiple `ModelDescriptor` entries. Each becomes an agent-tool on the orchestrator Agent. |
+| `test_allowed_model_ids_filters` | When `allowed_model_ids` is set, only listed models become agent-tools. Others are excluded. |
+| `test_allowed_model_ids_none_includes_all` | When `allowed_model_ids` is None, all declared models become agent-tools. |
+| `test_specialist_override_applied` | A `SpecialistAgentSpec` override changes the tool name, description, and instructions for a specific model. |
+| `test_model_descriptor_to_sdk_model` | `ModelDescriptor.to_sdk_model()` returns an `OpenAIChatCompletionsModel` with the correct `base_url` and model name. |
+| `test_model_descriptor_to_model_settings` | `ModelDescriptor.to_model_settings()` correctly maps `max_output_tokens` and `reasoning_effort_policy` to SDK `ModelSettings`. |
+| `test_reuses_routellm_model_config` | `ModelDescriptor.config` accepts a `ModelConfig` instance from the RouteLLM strategy config. Fields pass through correctly. |
+
+#### Direct response (Level 0)
+
+| Test | What it verifies |
+|---|---|
+| `test_simple_prompt_direct_response` | A simple greeting returns a direct response. No tools invoked. Mock the orchestrator LLM to return text. |
+| `test_response_format_is_chat_completions` | The response from `aprocess` is a valid Chat Completions response dict with `choices[0].message.content`. |
+| `test_system_message_passed_to_instructions` | When the incoming request has a system message, it is appended to the orchestrator's dynamic instructions. |
+| `test_no_system_message_uses_base_instructions` | When no system message is present, the orchestrator uses only its base instructions. |
+
+#### Agent-tool delegation (Level 2)
+
+| Test | What it verifies |
+|---|---|
+| `test_orchestrator_delegates_to_specialist` | Mock the orchestrator to emit a tool_call for a specialist. Mock the specialist to return a result. Verify the final response contains the specialist's answer. |
+| `test_agent_tool_call_invisible_to_client` | The final response does not contain tool_calls for agent-tools. Agent-tool calls are resolved within the SDK loop. |
+| `test_external_tool_call_returned_to_client` | If the orchestrator emits a tool_call for a tool NOT in the agent-tool set, the response contains that tool_call for the client to handle. |
+| `test_multiple_specialists_correct_routing` | With 2+ specialists, the orchestrator delegates to the correct one based on the task. |
+
+#### Streaming
+
+| Test | What it verifies |
+|---|---|
+| `test_streaming_request_uses_run_streamed` | When `stream=True`, `aprocess` uses `Runner.run_streamed()`. |
+| `test_streaming_response_format` | Streaming output produces valid SSE-formatted Chat Completions chunks. |
+| `test_non_streaming_request_uses_run` | When `stream=False` or absent, `aprocess` uses `Runner.run()`. |
+
+#### Edge cases
+
+| Test | What it verifies |
+|---|---|
+| `test_empty_available_models` | With no specialist models, the orchestrator works in Level 0 only (direct response). |
+| `test_max_delegation_depth_respected` | Delegation depth is capped at `max_delegation_depth`. |
+| `test_process_sync_delegates_to_aprocess` | The sync `process()` method correctly delegates to `aprocess()`. |
+
+### 19B. Integration Tests (`tests/offline_production_tests/test_orchestrator_strategy.py`)
+
+Require API keys (OPENAI_API_KEY or NVIDIA_API_KEY). Make real LLM calls.
+
+```bash
+pytest tests/offline_production_tests/test_orchestrator_strategy.py -v
+# Run a single class to stay within rate limits:
+pytest tests/offline_production_tests/test_orchestrator_strategy.py -v -k TestOrchestratorBasic
+```
+
+#### Basic orchestration (`TestOrchestratorBasic`)
+
+| Test | What it verifies |
+|---|---|
+| `test_direct_response_real_llm` | Send a simple greeting to the orchestrator. Verify it responds directly without delegation. |
+| `test_response_format_valid` | Response is a valid Chat Completions response with `id`, `choices`, `usage`. |
+| `test_orchestrator_with_single_specialist` | Configure one specialist. Send a task that requires delegation. Verify the orchestrator delegates and returns the specialist's result. |
+
+#### Multi-model orchestration (`TestOrchestratorMultiModel`)
+
+| Test | What it verifies |
+|---|---|
+| `test_two_specialists_different_providers` | Orchestrator on OpenAI, specialists on different providers (e.g., NVIDIA NIM). Verify delegation works cross-provider. |
+| `test_orchestrator_chooses_correct_specialist` | With 2+ specialists with distinct descriptions, send tasks that clearly match each. Verify correct routing. |
+
+#### Streaming (`TestOrchestratorStreaming`)
+
+| Test | What it verifies |
+|---|---|
+| `test_streaming_direct_response` | Stream a simple prompt. Collect all chunks. Verify concatenated content is coherent. |
+| `test_streaming_with_delegation` | Stream a prompt that triggers delegation. Verify chunks arrive after delegation resolves. |
+
+#### System message passthrough (`TestOrchestratorSystemMessage`)
+
+| Test | What it verifies |
+|---|---|
+| `test_system_message_influences_behavior` | Send the same prompt with different system messages. Verify the orchestrator's behavior changes accordingly. |
+
+#### Recipe (`TestOrchestratorRecipe`)
+
+| Test | What it verifies |
+|---|---|
+| `test_orchestrator_recipe_creates_valid_chain` | `NemoSwitchyardRecipes.orchestrator_recipe()` returns a working strategy chain. |
+| `test_recipe_end_to_end` | Send a real request through the recipe. Verify response. |
+
+### 19C. Test infrastructure notes
+
+**Mocking strategy for unit tests:**
+- Use `respx` to mock HTTP calls to LLM endpoints. The SDK's `OpenAIChatCompletionsModel` uses the `openai` Python client under the hood, which makes HTTP calls via `httpx` — `respx` intercepts these.
+- Mock the orchestrator's LLM response to control whether it returns direct text or tool_calls.
+- Mock specialist LLM responses to verify delegation flow.
+
+**Test fixtures:**
+- `make_strategy(orchestrator_model, available_models, ...)` — factory that creates a configured `NemoSwitchyardOrchestratorStrategy` with mocked endpoints.
+- `make_model_descriptor(model_id, base_url, ...)` — factory for `ModelDescriptor` with test defaults.
+- `sample_chat_request(messages, stream=False)` — creates a Chat Completions request dict.
+
+**Integration test prerequisites:**
+- `OPENAI_API_KEY` or `NVIDIA_API_KEY` environment variable.
+- Tests use real models; rate limits may apply. Run one class at a time if throttled.
+
+## 20. Future Plans — Out of Scope for Current Implementation
 
 The following capabilities are part of the long-term design but are explicitly excluded from the current implementation. They are documented here to preserve design intent and guide future work.
 
