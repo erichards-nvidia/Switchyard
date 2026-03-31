@@ -264,13 +264,15 @@ The following classes fall into two categories:
 - `aprocess_responses(ctx, data)` -> response (for Responses API)
 - `alist_models()` -> model listing from registry
 
-**Internal flow within `aprocess`:**
-1. On first call, build the agent-tool set from `available_models` filtered by `tenant_policy`. Cache the result. The tool set is static across requests.
-2. Build system prompt via `OrchestratorAgentFactory` with the static agent-tool set.
-3. Construct the OpenAI Agents SDK Agent with agent-tools and any function tools.
-4. Delegate execution to the SDK via `Runner.run()` or `Runner.run_streamed()`. The SDK owns the execution loop: it intercepts tool calls from the orchestrator, executes agent-tools (sub-agent LLM calls), returns results, and loops until the orchestrator produces a final response.
-5. Store orchestration trace in `ctx.metadata["orchestrator_trace"]`.
-6. Return the final response (passes to next strategy in the chain).
+**Construction (`__init__`):**
+1. Filter `available_models` by `tenant_policy`. Validate each model against SDK hard requirements.
+2. Wrap each surviving model as an agent-tool via `OrchestratorAgentFactory`.
+3. Build the system prompt and construct the main orchestrator `Agent` with agent-tools and any function tools.
+4. The orchestrator Agent is fully constructed and ready to handle requests. No lazy initialization.
+
+**Per-request flow (`aprocess`):**
+1. Delegate execution to the SDK via `Runner.run()` or `Runner.run_streamed()` with the pre-built orchestrator Agent. The SDK owns the execution loop: it intercepts tool calls, executes agent-tools (sub-agent LLM calls), returns results, and loops until a final response.
+2. Return the final response (passes to next strategy in the chain).
 
 **Why the SDK owns the execution loop:** The agent-as-tool pattern requires a multi-turn execution loop: the orchestrator calls a tool, the tool (a sub-agent) runs, its result returns to the orchestrator, and the orchestrator decides the next step. Building this loop correctly requires handling streaming, error recovery, depth limits, and tracing. The OpenAI Agents SDK provides this via `Runner.run()` and `agent.as_tool()`, eliminating the need to implement it ourselves.
 
@@ -442,13 +444,10 @@ The request lifecycle follows the standard Switchyard strategy chain. Each step 
 - The server creates a `ProxyContext` and passes request data into the strategy chain.
 
 **Step 2: Orchestration (`NemoSwitchyardOrchestratorStrategy`)**
-- This is where the orchestrator design lives. Internally:
-  1. Filter declared models from config by tenant policy (done once at construction, cached).
-  2. Wrap policy-approved models as agent-tools via `OrchestratorAgentFactory` (done once at construction, cached).
-  3. Build the main Agent with the static agent-tool set and a dynamically constructed system prompt.
-  4. Delegate to the SDK via `Runner.run()` or `Runner.run_streamed()`. The SDK owns the execution loop: orchestrator calls agent-tool -> SDK runs the sub-agent -> result returns to orchestrator -> orchestrator decides next step -> repeat until final response.
-  5. The agent self-judges complexity: answers directly, invokes agent-tools, or uses function tools.
-  6. Return the final response to the chain.
+- The orchestrator Agent is already fully constructed (model filtering, agent-tool wrapping, system prompt all done in `__init__`). Per-request, `aprocess` only runs the pre-built Agent:
+  1. Delegate to the SDK via `Runner.run()` or `Runner.run_streamed()`. The SDK owns the execution loop: orchestrator calls agent-tool -> SDK runs the sub-agent -> result returns to orchestrator -> orchestrator decides next step -> repeat until final response.
+  2. The model self-judges complexity: answers directly, invokes agent-tools, or uses function tools.
+  3. Return the final response to the chain.
 
 **Step 3: Debug (`NemoSwitchyardDebugStrategy`, optional)**
 - Prints response data if debug is enabled.
