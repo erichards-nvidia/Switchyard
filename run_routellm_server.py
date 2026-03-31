@@ -37,7 +37,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from nemo_switchyard.nemo_switchyard_routellm_strategy_config import RouteLLMConfigPreset
+from nemo_switchyard.config.nemo_switchyard_routellm_strategy_config import RouteLLMConfigPreset
 
 # Force unbuffered output so progress appears immediately.
 os.environ["PYTHONUNBUFFERED"] = "1"

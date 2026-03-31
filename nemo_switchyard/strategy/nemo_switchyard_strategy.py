@@ -4,7 +4,7 @@ from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from nemo_switchyard.proxy_context import ProxyContext
+    from nemo_switchyard.core.proxy_context import ProxyContext
     from nemo_switchyard.server.endpoints.nemo_switchyard_endpoint import NemoSwitchyardEndpoint
 
 
@@ -25,8 +25,11 @@ class NemoSwitchyardStrategy(ABC):
     
     Strategies can optionally contribute an endpoint module to the server
     by overriding get_endpoint().
+
+    Strategies that make LLM calls receive their client(s) via their
+    constructor — there is no shared pool or service locator.
     """
-    
+
     @abstractmethod
     def process(self, ctx: "ProxyContext", data: Any) -> Any:
         """

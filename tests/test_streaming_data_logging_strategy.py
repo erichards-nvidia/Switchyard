@@ -6,11 +6,11 @@ import tempfile
 from pathlib import Path
 import pytest
 
-from nemo_switchyard.proxy_context import ProxyContext
+from nemo_switchyard.core.proxy_context import ProxyContext
 from nemo_switchyard.strategy.nemo_switchyard_streaming_data_logging_strategy import (
     NemoSwitchyardStreamingDataLoggingStrategy,
 )
-from nemo_switchyard.nemo_switchyard_streaming_data_logging_strategy_config import (
+from nemo_switchyard.config.nemo_switchyard_streaming_data_logging_strategy_config import (
     NemoSwitchyardStreamingDataLoggingStrategyConfig,
 )
 

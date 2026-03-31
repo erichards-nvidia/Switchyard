@@ -8,11 +8,11 @@ when accepting Anthropic inbound requests.
 from typing import TYPE_CHECKING, Any, Optional
 
 from nemo_switchyard.strategy.nemo_switchyard_strategy import NemoSwitchyardStrategy
-from nemo_switchyard.nemo_switchyard_translator_strategy_config import NemoSwitchyardTranslatorStrategyConfig
+from nemo_switchyard.config.nemo_switchyard_translator_strategy_config import NemoSwitchyardTranslatorStrategyConfig
 from nemo_switchyard.translation import convert_anthropic_request_to_openai
 
 if TYPE_CHECKING:
-    from nemo_switchyard.proxy_context import ProxyContext
+    from nemo_switchyard.core.proxy_context import ProxyContext
 
 
 class NemoSwitchyardAnthropicToOpenAIStrategy(NemoSwitchyardStrategy):

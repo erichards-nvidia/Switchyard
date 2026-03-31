@@ -13,12 +13,16 @@ import threading
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from nemo_switchyard.router_plugin import NemoSwitchyardRouterPlugin, RoutingDecision
-from nemo_switchyard.nemo_switchyard_plugin_router_strategy_config import PluginRouterStrategyConfig
+from nemo_switchyard.config.nemo_switchyard_plugin_router_strategy_config import (
+    PluginRouterStrategyConfig,
+)
+from nemo_switchyard.core.llm_client import LiteLLMClient
+from nemo_switchyard.core.router_plugin import NemoSwitchyardRouterPlugin, RoutingDecision
 from nemo_switchyard.strategy.nemo_switchyard_strategy import NemoSwitchyardStrategy
+from nemo_switchyard.strategy.request_preparation_mixin import RequestPreparationMixin
 
 if TYPE_CHECKING:
-    from nemo_switchyard.proxy_context import ProxyContext
+    from nemo_switchyard.core.proxy_context import ProxyContext
     from nemo_switchyard.server.endpoints.nemo_switchyard_endpoint import NemoSwitchyardEndpoint
 
 logger = logging.getLogger(__name__)
@@ -76,7 +80,7 @@ class PluginRoutingStats:
 # ---------------------------------------------------------------------------
 
 
-class NemoSwitchyardPluginRouterStrategy(NemoSwitchyardStrategy):
+class NemoSwitchyardPluginRouterStrategy(RequestPreparationMixin, NemoSwitchyardStrategy):
     """Strategy that delegates routing to a pluggable router.
 
     Handles all the common plumbing:
@@ -95,7 +99,7 @@ class NemoSwitchyardPluginRouterStrategy(NemoSwitchyardStrategy):
 
     Example::
 
-        from nemo_switchyard.router_plugin import NemoSwitchyardRouterPlugin, RoutingDecision
+        from nemo_switchyard.core.router_plugin import NemoSwitchyardRouterPlugin, RoutingDecision
 
         class MyRouter(NemoSwitchyardRouterPlugin):
             def route(self, prompt, messages, **kwargs):
@@ -111,11 +115,17 @@ class NemoSwitchyardPluginRouterStrategy(NemoSwitchyardStrategy):
         self,
         config: PluginRouterStrategyConfig,
         router: NemoSwitchyardRouterPlugin,
+        client: LiteLLMClient | None = None,
     ) -> None:
         self.config = config
         self.router = router
 
         router.initialize()
+
+        self._backend = client or LiteLLMClient(
+            api_base=config.api_base,
+            api_key=config.api_key,
+        )
 
         self._stats_enabled = config.enable_stats
         self._stats: PluginRoutingStats | None = None
@@ -129,121 +139,6 @@ class NemoSwitchyardPluginRouterStrategy(NemoSwitchyardStrategy):
             router.name,
             config.default_model,
         )
-
-    # ------------------------------------------------------------------
-    # Prompt extraction (shared with RouteLLM strategy)
-    # ------------------------------------------------------------------
-
-    _TEXT_BLOCK_TYPES = {"text", "input_text", "output_text"}
-
-    @classmethod
-    def _content_to_text(cls, content: Any) -> str | None:
-        if isinstance(content, str):
-            return content if content.strip() else None
-        if isinstance(content, list):
-            parts = []
-            for block in content:
-                if isinstance(block, dict) and block.get("type") in cls._TEXT_BLOCK_TYPES:
-                    text = block.get("text", "")
-                    if text:
-                        parts.append(text)
-            return "\n".join(parts) if parts else None
-        return None
-
-    @classmethod
-    def _extract_user_prompt(cls, messages: list[dict]) -> str | None:
-        for msg in reversed(messages):
-            if msg.get("role") != "user":
-                continue
-            text = cls._content_to_text(msg.get("content"))
-            if text is not None:
-                return text
-        return None
-
-    @classmethod
-    def _extract_user_prompt_from_input(
-        cls, input_data: str | list[dict],
-    ) -> str | None:
-        if isinstance(input_data, str):
-            return input_data if input_data.strip() else None
-        if isinstance(input_data, list):
-            for item in reversed(input_data):
-                if not isinstance(item, dict):
-                    continue
-                if item.get("type") == "message" and item.get("role") == "user":
-                    text = cls._content_to_text(item.get("content"))
-                    if text is not None:
-                        return text
-        return None
-
-    # ------------------------------------------------------------------
-    # Request helpers
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def _strip_proxy_keys(data: dict) -> dict:
-        return {k: v for k, v in data.items() if not k.startswith("_proxy_")}
-
-    @staticmethod
-    def _sanitize_params(data: dict) -> dict:
-        if "temperature" in data and "top_p" in data:
-            data.pop("top_p")
-        return data
-
-    def _ensure_max_tokens(self, request_data: dict[str, Any]) -> None:
-        if "max_tokens" not in request_data and "max_completion_tokens" not in request_data:
-            default = self.config.default_max_tokens
-            if default:
-                request_data["max_tokens"] = default
-                logger.info("Applied default max_tokens=%d", default)
-
-    @staticmethod
-    def _inject_no_cache(request_data: dict[str, Any]) -> None:
-        extra = request_data.get("extra_body") or {}
-        extra["cache"] = {"no-cache": True}
-        request_data["extra_body"] = extra
-
-    def _trim_context(self, request_data: dict) -> None:
-        max_tokens = self.config.max_context_tokens
-        if max_tokens <= 0:
-            return
-
-        from litellm import token_counter
-        from litellm.utils import trim_messages
-
-        try:
-            model = request_data.get("model", "")
-            safe_limit = int(max_tokens * 0.95)
-
-            request_data["messages"] = trim_messages(
-                messages=request_data["messages"],
-                model=model,
-                max_tokens=safe_limit,
-                trim_ratio=1.0,
-            )
-
-            tok_count = token_counter(
-                model=model, messages=request_data["messages"],
-            )
-            if tok_count > safe_limit:
-                logger.warning(
-                    "After trim_messages still %d tokens (limit %d)",
-                    tok_count, safe_limit,
-                )
-        except Exception:
-            logger.warning(
-                "Context trimming failed for model=%s, proceeding untrimmed",
-                request_data.get("model"),
-                exc_info=True,
-            )
-
-    def _build_litellm_extra(self) -> dict[str, Any]:
-        extra: dict[str, Any] = {"drop_params": True}
-        if self.config.api_base is not None:
-            extra["api_base"] = self.config.api_base
-        if self.config.api_key is not None:
-            extra["api_key"] = self.config.api_key
-        return extra
 
     # ------------------------------------------------------------------
     # Routing
@@ -304,11 +199,9 @@ class NemoSwitchyardPluginRouterStrategy(NemoSwitchyardStrategy):
     # ------------------------------------------------------------------
 
     def process(self, ctx: "ProxyContext", data: Any) -> Any:
-        from litellm import completion
-
-        request_data = self._strip_proxy_keys(dict(data))
+        request_data = self.strip_proxy_keys(dict(data))
         messages = request_data.get("messages", [])
-        prompt = self._extract_user_prompt(messages)
+        prompt = self.extract_user_prompt(messages)
 
         decision = self._do_route(prompt, messages)
         request_data["model"] = decision.model
@@ -319,22 +212,20 @@ class NemoSwitchyardPluginRouterStrategy(NemoSwitchyardStrategy):
             "metadata": decision.metadata,
         }
 
-        self._sanitize_params(request_data)
-        self._trim_context(request_data)
-        self._ensure_max_tokens(request_data)
+        self.sanitize_params(request_data)
+        self.trim_context(request_data, self.config.max_context_tokens)
+        self.ensure_max_tokens(request_data, self.config.default_max_tokens)
         if self.config.no_cache_for_benchmark:
-            self._inject_no_cache(request_data)
+            self.inject_no_cache(request_data)
 
-        response = completion(**self._build_litellm_extra(), **request_data)
+        response = self._backend.completion(**request_data)
         self._record_stats(decision.model, response, decision)
         return response
 
     async def aprocess(self, ctx: "ProxyContext", data: Any) -> Any:
-        from litellm import acompletion
-
-        request_data = self._strip_proxy_keys(dict(data))
+        request_data = self.strip_proxy_keys(dict(data))
         messages = request_data.get("messages", [])
-        prompt = self._extract_user_prompt(messages)
+        prompt = self.extract_user_prompt(messages)
 
         decision = await self._ado_route(prompt, messages)
         request_data["model"] = decision.model
@@ -345,22 +236,20 @@ class NemoSwitchyardPluginRouterStrategy(NemoSwitchyardStrategy):
             "metadata": decision.metadata,
         }
 
-        self._sanitize_params(request_data)
-        self._trim_context(request_data)
-        self._ensure_max_tokens(request_data)
+        self.sanitize_params(request_data)
+        self.trim_context(request_data, self.config.max_context_tokens)
+        self.ensure_max_tokens(request_data, self.config.default_max_tokens)
         if self.config.no_cache_for_benchmark:
-            self._inject_no_cache(request_data)
+            self.inject_no_cache(request_data)
 
-        response = await acompletion(**self._build_litellm_extra(), **request_data)
+        response = await self._backend.acompletion(**request_data)
         self._record_stats(decision.model, response, decision)
         return response
 
     async def aprocess_responses(self, ctx: "ProxyContext", data: Any) -> Any:
-        from litellm import aresponses
-
-        request_data = self._strip_proxy_keys(dict(data))
+        request_data = self.strip_proxy_keys(dict(data))
         input_data = request_data.get("input", "")
-        prompt = self._extract_user_prompt_from_input(input_data)
+        prompt = self.extract_user_prompt_from_input(input_data)
 
         decision = await self._ado_route(prompt, [])
         request_data["model"] = decision.model
@@ -371,17 +260,17 @@ class NemoSwitchyardPluginRouterStrategy(NemoSwitchyardStrategy):
             "metadata": decision.metadata,
         }
 
-        self._sanitize_params(request_data)
-        self._trim_context(request_data)
+        self.sanitize_params(request_data)
+        self.trim_context(request_data, self.config.max_context_tokens)
         if self.config.no_cache_for_benchmark:
-            self._inject_no_cache(request_data)
+            self.inject_no_cache(request_data)
 
         if "max_output_tokens" not in request_data:
             default = self.config.default_max_tokens
             if default:
                 request_data["max_output_tokens"] = default
 
-        response = await aresponses(**self._build_litellm_extra(), **request_data)
+        response = await self._backend.aresponses(**request_data)
         if hasattr(response, "usage"):
             self._record_stats(decision.model, response, decision)
         return response

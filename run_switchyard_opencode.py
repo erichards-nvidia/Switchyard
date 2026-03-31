@@ -45,14 +45,14 @@ def create_proxy(
     Returns:
         NemoSwitchyard: Configured proxy instance.
     """
-    from nemo_switchyard.nemo_switchyard import NemoSwitchyard
-    from nemo_switchyard.nemo_switchyard_streaming_data_logging_strategy_config import (
+    from nemo_switchyard.core.nemo_switchyard import NemoSwitchyard
+    from nemo_switchyard.config.nemo_switchyard_streaming_data_logging_strategy_config import (
         NemoSwitchyardStreamingDataLoggingStrategyConfig,
     )
-    from nemo_switchyard.nemo_switchyard_debug_strategy_config import (
+    from nemo_switchyard.config.nemo_switchyard_debug_strategy_config import (
         NemoSwitchyardDebugStrategyConfig,
     )
-    from nemo_switchyard.nemo_switchyard_openai_client_strategy_config import (
+    from nemo_switchyard.config.nemo_switchyard_openai_client_strategy_config import (
         NemoSwitchyardOpenAIClientStrategyConfig,
     )
     from nemo_switchyard.strategy import (

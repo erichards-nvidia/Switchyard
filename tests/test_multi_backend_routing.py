@@ -3,12 +3,13 @@
 import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from nemo_switchyard.nemo_switchyard_routellm_strategy_config import (
+from nemo_switchyard.config.nemo_switchyard_routellm_strategy_config import (
     ModelBackendConfig,
     ModelConfig,
     NemoSwitchyardRouteLLMStrategyConfig,
     ReasoningEffortPolicy,
 )
+from nemo_switchyard.core.llm_client import AnthropicHTTPClient
 
 # RouteLLM Controller eagerly creates an OpenAI client at init time.
 os.environ.setdefault("OPENAI_API_KEY", "sk-test-fake-key")
@@ -138,8 +139,7 @@ class TestMultiBackendInit:
                 api_key="sk-strong",
             ),
         )
-        assert "strong-model" in strategy._openai_clients
-        assert "strong-model" in strategy._async_openai_clients
+        assert "strong-model" in strategy._openai_backends
         assert strategy._has_direct_backends is True
 
     def test_anthropic_backend_stored(self):
@@ -153,14 +153,13 @@ class TestMultiBackendInit:
             ),
         )
         assert "strong-model" in strategy._anthropic_backends
-        assert strategy._anthropic_backends["strong-model"].api_format == "anthropic"
+        assert isinstance(strategy._anthropic_backends["strong-model"], AnthropicHTTPClient)
         assert strategy._has_direct_backends is True
 
     def test_no_backend_falls_back_to_litellm(self):
         """When no backend config, the strategy has no direct clients."""
         strategy = _make_strategy()
-        assert len(strategy._openai_clients) == 0
-        assert len(strategy._async_openai_clients) == 0
+        assert len(strategy._openai_backends) == 0
         assert len(strategy._anthropic_backends) == 0
         assert strategy._has_direct_backends is False
 
@@ -179,8 +178,7 @@ class TestMultiBackendInit:
             ),
         )
         assert "strong-model" in strategy._anthropic_backends
-        assert "weak-model" in strategy._openai_clients
-        assert "weak-model" in strategy._async_openai_clients
+        assert "weak-model" in strategy._openai_backends
         assert strategy._has_direct_backends is True
 
 
@@ -200,9 +198,9 @@ class TestBackendDispatch:
         )
 
         mock_response = _mock_openai_response("weak-model")
-        mock_client = MagicMock()
-        mock_client.chat.completions.create = MagicMock(return_value=mock_response)
-        strategy._openai_clients["weak-model"] = mock_client
+        mock_backend = MagicMock()
+        mock_backend.completion = MagicMock(return_value=mock_response)
+        strategy._openai_backends["weak-model"] = mock_backend
 
         request_data = {
             "model": "weak-model",
@@ -211,7 +209,7 @@ class TestBackendDispatch:
         }
         response = strategy._call_backend_sync("weak-model", request_data)
 
-        mock_client.chat.completions.create.assert_called_once()
+        mock_backend.completion.assert_called_once()
         assert response == mock_response
 
     async def test_openai_direct_async(self):
@@ -224,9 +222,9 @@ class TestBackendDispatch:
         )
 
         mock_response = _mock_openai_response("weak-model")
-        mock_client = AsyncMock()
-        mock_client.chat.completions.create = AsyncMock(return_value=mock_response)
-        strategy._async_openai_clients["weak-model"] = mock_client
+        mock_backend = AsyncMock()
+        mock_backend.acompletion = AsyncMock(return_value=mock_response)
+        strategy._openai_backends["weak-model"] = mock_backend
 
         request_data = {
             "model": "weak-model",
@@ -235,7 +233,7 @@ class TestBackendDispatch:
         }
         response = await strategy._call_backend_async("weak-model", request_data)
 
-        mock_client.chat.completions.create.assert_called_once()
+        mock_backend.acompletion.assert_called_once()
         assert response == mock_response
 
     async def test_litellm_fallback_async(self):
@@ -248,8 +246,8 @@ class TestBackendDispatch:
             "messages": [{"role": "user", "content": "hi"}],
         }
 
-        with patch(
-            "litellm.acompletion",
+        with patch.object(
+            strategy._litellm_backend, "acompletion",
             new_callable=AsyncMock,
             return_value=mock_response,
         ) as mock_acompletion:
@@ -350,7 +348,7 @@ class TestAnthropicBackendDispatch:
                 "strong-model", request_data,
             )
 
-        # Should be a _DictAsObj wrapping an OpenAI-format response
+        # Should be a DictAsObj wrapping an OpenAI-format response
         assert hasattr(response, "choices")
         assert hasattr(response, "usage")
         assert response.usage.prompt_tokens == 10
@@ -358,42 +356,34 @@ class TestAnthropicBackendDispatch:
 
 
 # ---------------------------------------------------------------------------
-# _DictAsObj tests
+# DictAsObj tests
 # ---------------------------------------------------------------------------
 
 
 class TestDictAsObj:
     def test_basic_access(self):
-        from nemo_switchyard.strategy.nemo_switchyard_routellm_strategy import (
-            _DictAsObj,
-        )
+        from nemo_switchyard.core.llm_client import DictAsObj
 
-        obj = _DictAsObj({"foo": 1, "bar": "hello"})
+        obj = DictAsObj({"foo": 1, "bar": "hello"})
         assert obj.foo == 1
         assert obj.bar == "hello"
 
     def test_nested_dict(self):
-        from nemo_switchyard.strategy.nemo_switchyard_routellm_strategy import (
-            _DictAsObj,
-        )
+        from nemo_switchyard.core.llm_client import DictAsObj
 
-        obj = _DictAsObj({"usage": {"prompt_tokens": 10, "completion_tokens": 20}})
+        obj = DictAsObj({"usage": {"prompt_tokens": 10, "completion_tokens": 20}})
         assert obj.usage.prompt_tokens == 10
         assert obj.usage.completion_tokens == 20
 
     def test_nested_list(self):
-        from nemo_switchyard.strategy.nemo_switchyard_routellm_strategy import (
-            _DictAsObj,
-        )
+        from nemo_switchyard.core.llm_client import DictAsObj
 
-        obj = _DictAsObj({"choices": [{"index": 0, "message": {"content": "hi"}}]})
+        obj = DictAsObj({"choices": [{"index": 0, "message": {"content": "hi"}}]})
         assert obj.choices[0].index == 0
         assert obj.choices[0].message.content == "hi"
 
     def test_getattr_none_for_missing(self):
-        from nemo_switchyard.strategy.nemo_switchyard_routellm_strategy import (
-            _DictAsObj,
-        )
+        from nemo_switchyard.core.llm_client import DictAsObj
 
-        obj = _DictAsObj({"foo": 1})
+        obj = DictAsObj({"foo": 1})
         assert getattr(obj, "bar", None) is None

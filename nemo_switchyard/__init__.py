@@ -5,31 +5,31 @@ This library provides an extensible LLM proxy with support for
 intelligent model routing via RouteLLM and extensible strategy chains.
 """
 
-from nemo_switchyard.nemo_switchyard import NemoSwitchyard
-from nemo_switchyard.nemo_switchyard_exceptions import (
+from nemo_switchyard.core.nemo_switchyard import NemoSwitchyard
+from nemo_switchyard.core.nemo_switchyard_exceptions import (
     NemoSwitchyardConfigError,
     NemoSwitchyardError,
     NemoSwitchyardStrategyError,
     NemoSwitchyardStrategyNotFoundError,
 )
-from nemo_switchyard.nemo_switchyard_model_comparison_strategy_config import (
+from nemo_switchyard.config.nemo_switchyard_model_comparison_strategy_config import (
     NemoSwitchyardModelComparisonStrategyConfig,
 )
-from nemo_switchyard.nemo_switchyard_openai_client_strategy_config import (
+from nemo_switchyard.config.nemo_switchyard_openai_client_strategy_config import (
     NemoSwitchyardOpenAIClientStrategyConfig,
 )
-from nemo_switchyard.nemo_switchyard_recipes import NemoSwitchyardRecipes
-from nemo_switchyard.nemo_switchyard_routellm_strategy_config import (
+from nemo_switchyard.core.nemo_switchyard_recipes import NemoSwitchyardRecipes
+from nemo_switchyard.config.nemo_switchyard_routellm_strategy_config import (
     ModelBackendConfig,
     NemoSwitchyardRouteLLMStrategyConfig,
     ReasoningEffortPolicy,
 )
-from nemo_switchyard.nemo_switchyard_stats_strategy_config import NemoSwitchyardStatsStrategyConfig
-from nemo_switchyard.nemo_switchyard_streaming_data_logging_strategy_config import (
+from nemo_switchyard.config.nemo_switchyard_stats_strategy_config import NemoSwitchyardStatsStrategyConfig
+from nemo_switchyard.config.nemo_switchyard_streaming_data_logging_strategy_config import (
     LogEntryProcessorType,
     NemoSwitchyardStreamingDataLoggingStrategyConfig,
 )
-from nemo_switchyard.nemo_switchyard_translator_strategy_config import (
+from nemo_switchyard.config.nemo_switchyard_translator_strategy_config import (
     NemoSwitchyardTranslatorStrategyConfig,
 )
 from nemo_switchyard.processor import (

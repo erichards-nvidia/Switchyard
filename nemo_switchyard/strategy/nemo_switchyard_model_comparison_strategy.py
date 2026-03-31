@@ -12,31 +12,22 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, AsyncIterator, Optional
 
-from openai import OpenAI, AsyncOpenAI
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
 
-from nemo_switchyard.strategy.nemo_switchyard_strategy import NemoSwitchyardStrategy
-from nemo_switchyard.nemo_switchyard_model_comparison_strategy_config import (
+from nemo_switchyard.config.nemo_switchyard_model_comparison_strategy_config import (
     NemoSwitchyardModelComparisonStrategyConfig,
 )
-from nemo_switchyard.nemo_switchyard_openai_client_strategy_config import (
+from nemo_switchyard.config.nemo_switchyard_openai_client_strategy_config import (
     NemoSwitchyardOpenAIClientStrategyConfig,
 )
+from nemo_switchyard.core.llm_client import OpenAILLMClient, mask_api_key
+from nemo_switchyard.strategy.nemo_switchyard_strategy import NemoSwitchyardStrategy
 
 if TYPE_CHECKING:
-    from nemo_switchyard.proxy_context import ProxyContext
+    from nemo_switchyard.core.proxy_context import ProxyContext
 
 
 logger = logging.getLogger(__name__)
-
-
-def _mask_api_key(api_key: str | None) -> str:
-    """Mask API key for logging, showing only first 8 and last 4 chars."""
-    if not api_key:
-        return "<not set>"
-    if len(api_key) <= 12:
-        return "***"
-    return f"{api_key[:8]}...{api_key[-4:]}"
 
 
 @dataclass
@@ -237,13 +228,8 @@ class NemoSwitchyardModelComparisonStrategy(NemoSwitchyardStrategy):
         self.config = config
         self.log_dir = Path(config.log_dir)
 
-        # Initialize OpenAI clients for both models
-        self._base_client, self._base_async_client = self._create_clients(
-            config.base_model_config
-        )
-        self._comparison_client, self._comparison_async_client = self._create_clients(
-            config.comparison_model_config
-        )
+        self._base_backend = self._create_backend(config.base_model_config)
+        self._comparison_backend = self._create_backend(config.comparison_model_config)
 
         # Buffering for log entries
         self._buffer: list[ComparisonEntry] = []
@@ -270,26 +256,20 @@ class NemoSwitchyardModelComparisonStrategy(NemoSwitchyardStrategy):
             f"log_dir={self.log_dir}"
         )
 
-    def _create_clients(
-        self, config: NemoSwitchyardOpenAIClientStrategyConfig
-    ) -> tuple[OpenAI, AsyncOpenAI]:
-        """Create sync and async OpenAI clients from config."""
-        client_kwargs: dict[str, Any] = {}
-
-        if config.api_key:
-            client_kwargs["api_key"] = config.api_key
-        if config.base_url:
-            client_kwargs["base_url"] = config.base_url
-        if config.timeout is not None:
-            client_kwargs["timeout"] = config.timeout
-
+    @staticmethod
+    def _create_backend(config: NemoSwitchyardOpenAIClientStrategyConfig) -> OpenAILLMClient:
+        """Create an OpenAI backend from a client config."""
         logger.debug(
-            f"Creating client: base_url={config.base_url}, "
-            f"model={config.model or '<from request>'}, "
-            f"api_key={_mask_api_key(config.api_key)}"
+            "Creating backend: base_url=%s, model=%s, api_key=%s",
+            config.base_url,
+            config.model or "<from request>",
+            mask_api_key(config.api_key),
         )
-
-        return OpenAI(**client_kwargs), AsyncOpenAI(**client_kwargs)
+        return OpenAILLMClient(
+            api_key=config.api_key,
+            base_url=config.base_url,
+            timeout=config.timeout,
+        )
 
     def _should_sample(self) -> bool:
         """Determine if this request should be sampled for comparison."""
@@ -504,19 +484,16 @@ class NemoSwitchyardModelComparisonStrategy(NemoSwitchyardStrategy):
                     "Skipping comparison for streaming request in sync mode. "
                     "Use aprocess for streaming comparison support."
                 )
-            response = self._base_client.chat.completions.create(**base_request)
+            response = self._base_backend.completion(**base_request)
             return response
 
-        # Do comparison for non-streaming sync requests
         self._sampled_requests += 1
         logger.debug(f"Sampling request for comparison (sync, non-streaming)")
 
-        # Call base model
         start_time = time.time()
-        base_response = self._base_client.chat.completions.create(**base_request)
+        base_response = self._base_backend.completion(**base_request)
         base_latency = (time.time() - start_time) * 1000
 
-        # Call comparison model
         comparison_request = self._prepare_request(
             data, self.config.comparison_model_config
         )
@@ -528,7 +505,7 @@ class NemoSwitchyardModelComparisonStrategy(NemoSwitchyardStrategy):
 
         try:
             start_time = time.time()
-            comparison_response = self._comparison_client.chat.completions.create(
+            comparison_response = self._comparison_backend.completion(
                 **comparison_request
             )
             comparison_latency = (time.time() - start_time) * 1000
@@ -581,10 +558,7 @@ class NemoSwitchyardModelComparisonStrategy(NemoSwitchyardStrategy):
         is_streaming = base_request.get("stream", False)
 
         if not should_compare:
-            # No comparison - just call base model
-            response = await self._base_async_client.chat.completions.create(
-                **base_request
-            )
+            response = await self._base_backend.acompletion(**base_request)
             return response
 
         self._sampled_requests += 1
@@ -624,13 +598,13 @@ class NemoSwitchyardModelComparisonStrategy(NemoSwitchyardStrategy):
 
         async def call_base():
             t = time.time()
-            resp = await self._base_async_client.chat.completions.create(**base_request)
+            resp = await self._base_backend.acompletion(**base_request)
             return resp, (time.time() - t) * 1000
 
         async def call_comparison():
             t = time.time()
             try:
-                resp = await self._comparison_async_client.chat.completions.create(
+                resp = await self._comparison_backend.acompletion(
                     **comparison_request
                 )
                 return resp, (time.time() - t) * 1000, None
@@ -701,7 +675,7 @@ class NemoSwitchyardModelComparisonStrategy(NemoSwitchyardStrategy):
 
         if not self.config.include_streaming_content:
             # User doesn't want streaming content logged, skip comparison
-            return await self._base_async_client.chat.completions.create(**base_request)
+            return await self._base_backend.acompletion(**base_request)
 
         # Get original request data for logging
         request_kwargs = ctx.metadata.get("original_request") or original_data
@@ -710,7 +684,7 @@ class NemoSwitchyardModelComparisonStrategy(NemoSwitchyardStrategy):
         # Start both streams
         start_time = time.time()
 
-        base_stream = await self._base_async_client.chat.completions.create(
+        base_stream = await self._base_backend.acompletion(
             **base_request
         )
 
@@ -744,7 +718,7 @@ class NemoSwitchyardModelComparisonStrategy(NemoSwitchyardStrategy):
         """Consume the comparison stream and return accumulated data."""
         try:
             comparison_stream = (
-                await self._comparison_async_client.chat.completions.create(
+                await self._comparison_backend.acompletion(
                     **comparison_request
                 )
             )

@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import Optional
 
-from nemo_switchyard.nemo_switchyard_openai_client_strategy_config import (
+from nemo_switchyard.config.nemo_switchyard_openai_client_strategy_config import (
     NemoSwitchyardOpenAIClientStrategyConfig,
 )
 
