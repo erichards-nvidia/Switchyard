@@ -65,45 +65,57 @@ uv sync --extra dev     # Development dependencies
 
 ### Run the Server
 
-Three CLI entry points are available:
+The unified `nemo-switchyard` CLI provides four subcommands:
 
-| Command | API Format | Endpoint | Use With |
-|---------|------------|----------|----------|
-| `nemo-switchyard-openai` | OpenAI | `/v1/chat/completions` | OpenAI clients |
-| `nemo-switchyard-anthropic` | Anthropic | `/v1/messages` | Claude Code, Anthropic clients |
-| `nemo-switchyard-opencode` | OpenAI | `/v1/chat/completions` | OpenCode CLI (RL logging on by default) |
+| Subcommand | Description | Default Inbound | Use With |
+|------------|-------------|-----------------|----------|
+| `passthrough` | Direct proxy to a single LLM backend | OpenAI | OpenAI clients, Claude Code |
+| `opencode` | Passthrough with always-on trace collection | OpenAI | OpenCode CLI |
+| `routellm` | RouteLLM routing between strong/weak models | OpenAI | Cost-optimized routing |
+| `vllm-router` | vLLM Semantic Router plugin | OpenAI | Signal-based classification |
+
+Each subcommand accepts `--inbound {openai,anthropic,both}` to select the API format.
 
 ```bash
-# OpenAI-compatible server
 export OPENAI_API_KEY="your-api-key"
-nemo-switchyard-openai --port 4000
 
-# Anthropic-compatible server
-export OPENAI_API_KEY="your-api-key"
-nemo-switchyard-anthropic --port 4000
+# OpenAI-compatible passthrough
+nemo-switchyard passthrough --port 4000
+
+# Anthropic-compatible passthrough
+nemo-switchyard passthrough --inbound anthropic --port 4000
+
+# Both OpenAI and Anthropic endpoints
+nemo-switchyard passthrough --inbound both --port 4000
 
 # OpenCode server (RL logging enabled by default)
-export OPENAI_API_KEY="your-api-key"
-nemo-switchyard-opencode --port 4000
+nemo-switchyard opencode --port 4000
+
+# RouteLLM routing
+nemo-switchyard routellm --strong-model gpt-4o --weak-model gpt-4o-mini --port 4000
+
+# vLLM Semantic Router
+nemo-switchyard vllm-router --api-key $OPENAI_API_KEY --port 4000
 ```
 
-Or use the shell scripts:
+Legacy entry points still work as backward-compatible wrappers:
 
 ```bash
-./run_switchyard_openai.sh
-./run_switchyard_anthropic.sh
-./run_switchyard_opencode.sh
+nemo-switchyard-openai --port 4000       # → passthrough --inbound openai
+nemo-switchyard-anthropic --port 4000    # → passthrough --inbound anthropic
+nemo-switchyard-opencode --port 4000     # → opencode
 ```
 
 #### RL Logging with NVIDIA Backend
 
 ```bash
 export OPENAI_API_KEY="your-nvidia-api-key"
-export OPENAI_API_BASE="https://integrate.api.nvidia.com/v1"
-export TARGET_MODEL="nvidia/openai/gpt-oss-120b"
 
-nemo-switchyard-anthropic \
+nemo-switchyard passthrough \
+  --inbound anthropic \
   --port 8080 \
+  --base-url "https://integrate.api.nvidia.com/v1" \
+  --model "nvidia/openai/gpt-oss-120b" \
   --enable-rl-logging \
   --rl-log-dir "./traces"
 
@@ -277,36 +289,39 @@ The streaming data logging strategy supports pluggable processors for formatting
 nemo-switchyard/
 ├── nemo_switchyard/
 │   ├── __init__.py                        # Public API exports
-│   ├── nemo_switchyard.py                 # Main NemoSwitchyard class
-│   ├── proxy_context.py                   # Shared context for strategy chain
-│   ├── nemo_switchyard_exceptions.py      # Custom exceptions
-│   ├── nemo_switchyard_*_config.py        # Strategy configuration dataclasses
+│   ├── core/                              # Core library (no server dependencies)
+│   │   ├── nemo_switchyard.py             # Main NemoSwitchyard class
+│   │   ├── proxy_context.py               # Shared context for strategy chain
+│   │   ├── nemo_switchyard_exceptions.py  # Custom exceptions
+│   │   ├── nemo_switchyard_recipes.py     # Pre-built strategy configurations
+│   │   ├── llm_client.py                  # LLM client abstractions
+│   │   ├── llm_client_pool.py             # Shared client registry (dispatch by model)
+│   │   └── router_plugin.py               # Abstract router plugin interface
+│   ├── config/                            # Strategy configuration dataclasses
+│   │   └── nemo_switchyard_*_config.py
 │   ├── server/
 │   │   ├── nemo_switchyard_server.py      # FastAPI app factory and uvicorn launcher
-│   │   ├── nemo_switchyard_server_config.py
-│   │   ├── run_openai_server.py           # CLI: nemo-switchyard-openai
-│   │   ├── run_anthropic_server.py        # CLI: nemo-switchyard-anthropic
-│   │   ├── run_opencode_server.py         # CLI: nemo-switchyard-opencode
+│   │   ├── run_server.py                  # Unified CLI: nemo-switchyard
+│   │   ├── endpoint_sets.py               # InboundFormat enum + build_endpoints()
 │   │   └── endpoints/
 │   │       ├── openai_endpoint.py         # /v1/chat/completions
-│   │       └── anthropic_endpoint.py      # /v1/messages
+│   │       ├── openai_responses_endpoint.py # /v1/responses
+│   │       ├── anthropic_endpoint.py      # /v1/messages
+│   │       └── ...                        # health, models, routing stats
 │   ├── strategy/                          # All strategy implementations
 │   ├── translation/
-│   │   └── anthropic_openai.py            # Bidirectional format conversion
+│   │   ├── anthropic_openai.py            # Bidirectional format conversion
+│   │   └── responses_openai.py            # Responses API <-> Chat Completions
 │   └── processor/
 │       ├── log_entry_processor.py         # Abstract base
 │       ├── message_history_processor.py   # Conversation history format
 │       └── pair_processor.py              # Request-response pair format
 ├── examples/                              # Usage examples
 ├── tests/
-│   ├── test_processors.py                 # Unit tests
-│   ├── test_benchmark_utils.py
+│   ├── test_*.py                          # Unit tests
 │   └── offline_production_tests/          # End-to-end integration tests
 ├── benchmark/                             # Benchmark suite (BFCL, HLE, GAIA, etc.)
 ├── secrets/                               # API keys (git-ignored)
-├── run_switchyard_openai.sh
-├── run_switchyard_anthropic.sh
-├── run_switchyard_opencode.sh
 ├── setup.sh
 └── pyproject.toml
 ```

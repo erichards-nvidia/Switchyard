@@ -8,11 +8,11 @@ inbound request was Anthropic format.
 from typing import TYPE_CHECKING, Any, Optional
 
 from nemo_switchyard.strategy.nemo_switchyard_strategy import NemoSwitchyardStrategy
-from nemo_switchyard.nemo_switchyard_translator_strategy_config import NemoSwitchyardTranslatorStrategyConfig
+from nemo_switchyard.config.nemo_switchyard_translator_strategy_config import NemoSwitchyardTranslatorStrategyConfig
 from nemo_switchyard.translation import convert_openai_response_to_anthropic
 
 if TYPE_CHECKING:
-    from nemo_switchyard.proxy_context import ProxyContext
+    from nemo_switchyard.core.proxy_context import ProxyContext
 
 
 class NemoSwitchyardOpenAIToAnthropicStrategy(NemoSwitchyardStrategy):

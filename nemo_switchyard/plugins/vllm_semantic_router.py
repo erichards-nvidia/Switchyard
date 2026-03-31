@@ -22,7 +22,7 @@ Example::
     from nemo_switchyard.strategy.nemo_switchyard_plugin_router_strategy import (
         NemoSwitchyardPluginRouterStrategy,
     )
-    from nemo_switchyard.nemo_switchyard_plugin_router_strategy_config import (
+    from nemo_switchyard.config.nemo_switchyard_plugin_router_strategy_config import (
         PluginRouterStrategyConfig,
     )
 
@@ -49,7 +49,7 @@ from typing import Any, Optional
 
 import httpx
 
-from nemo_switchyard.router_plugin import NemoSwitchyardRouterPlugin, RoutingDecision
+from nemo_switchyard.core.router_plugin import NemoSwitchyardRouterPlugin, RoutingDecision
 
 logger = logging.getLogger(__name__)
 

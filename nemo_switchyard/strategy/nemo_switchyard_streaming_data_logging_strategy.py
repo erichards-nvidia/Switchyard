@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Optional
 
 from nemo_switchyard.strategy.nemo_switchyard_strategy import NemoSwitchyardStrategy
-from nemo_switchyard.nemo_switchyard_streaming_data_logging_strategy_config import (
+from nemo_switchyard.config.nemo_switchyard_streaming_data_logging_strategy_config import (
     NemoSwitchyardStreamingDataLoggingStrategyConfig,
     LogEntryProcessorType,
 )
@@ -24,7 +24,7 @@ from nemo_switchyard.processor import (
 )
 
 if TYPE_CHECKING:
-    from nemo_switchyard.proxy_context import ProxyContext
+    from nemo_switchyard.core.proxy_context import ProxyContext
 
 
 logger = logging.getLogger(__name__)

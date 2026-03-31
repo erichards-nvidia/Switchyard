@@ -14,7 +14,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from nemo_switchyard.nemo_switchyard import NemoSwitchyard
+from nemo_switchyard.core.nemo_switchyard import NemoSwitchyard
 from nemo_switchyard.server.endpoints.nemo_switchyard_endpoint import NemoSwitchyardEndpoint
 from nemo_switchyard.server.nemo_switchyard_server_config import NemoSwitchyardServerConfig
 

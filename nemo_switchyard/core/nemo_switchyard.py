@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from nemo_switchyard.proxy_context import ProxyContext
+from nemo_switchyard.core.proxy_context import ProxyContext
 from nemo_switchyard.strategy.nemo_switchyard_strategy import NemoSwitchyardStrategy
 
 
@@ -42,6 +42,8 @@ class NemoSwitchyard:
         
         Args:
             strategies: List of strategy instances to process requests through.
+                Each strategy should be fully configured with its own LLM
+                client(s) via its constructor.
         """
         self.strategies = strategies
     
