@@ -904,3 +904,289 @@ class TestSanitizeToolName:
         )
 
         assert _sanitize_tool_name("my_model_123") == "my_model_123"
+
+
+# ------------------------------------------------------------------ #
+# Phase 4 — Streaming
+# ------------------------------------------------------------------ #
+
+
+def _mock_stream_event(delta_text: str) -> MagicMock:
+    """Create a mock RawResponsesStreamEvent with a text delta."""
+    data = MagicMock()
+    data.type = "response.output_text.delta"
+    data.delta = delta_text
+    event = MagicMock()
+    event.type = "raw_response_event"
+    event.data = data
+    return event
+
+
+def _mock_non_text_event() -> MagicMock:
+    """Create a mock event that is not a text delta (should be skipped)."""
+    data = MagicMock()
+    data.type = "response.created"
+    event = MagicMock()
+    event.type = "raw_response_event"
+    event.data = data
+    return event
+
+
+def _mock_agent_updated_event() -> MagicMock:
+    """Create a mock AgentUpdatedStreamEvent (should be skipped)."""
+    event = MagicMock()
+    event.type = "agent_updated_stream_event"
+    return event
+
+
+def _mock_streamed_result(
+    events: list | None = None,
+    usage: dict | None = None,
+) -> MagicMock:
+    """Build a mock RunResultStreaming.
+
+    *events* defaults to two text-delta events yielding "Hello" and " world".
+    """
+    if events is None:
+        events = [_mock_stream_event("Hello"), _mock_stream_event(" world")]
+
+    async def stream_events():
+        for e in events:
+            yield e
+
+    result = MagicMock()
+    result.stream_events = stream_events
+    if usage:
+        resp = MagicMock()
+        resp.usage.input_tokens = usage["input_tokens"]
+        resp.usage.output_tokens = usage["output_tokens"]
+        result.raw_responses = [resp]
+    else:
+        result.raw_responses = []
+    return result
+
+
+class TestStreaming:
+    """Verify streaming path: aprocess returns async iterable of ChatCompletionChunks."""
+
+    async def test_streaming_returns_async_iterable(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        ctx = ProxyContext()
+
+        with patch(_RUNNER) as MockRunner:
+            MockRunner.run_streamed = MagicMock(return_value=_mock_streamed_result())
+            response = await strategy.aprocess(ctx, {
+                "model": "gpt-4o",
+                "messages": [{"role": "user", "content": "Hello"}],
+                "stream": True,
+            })
+
+        chunks = [chunk async for chunk in response]
+        assert len(chunks) > 0
+
+    async def test_streaming_uses_run_streamed(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        ctx = ProxyContext()
+
+        with patch(_RUNNER) as MockRunner:
+            MockRunner.run_streamed = MagicMock(return_value=_mock_streamed_result())
+            await strategy.aprocess(ctx, {
+                "model": "gpt-4o",
+                "messages": [{"role": "user", "content": "Hello"}],
+                "stream": True,
+            })
+
+        MockRunner.run_streamed.assert_called_once()
+        MockRunner.run.assert_not_called()
+
+    async def test_non_streaming_uses_run(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        ctx = ProxyContext()
+
+        with patch(_RUNNER) as MockRunner:
+            MockRunner.run = AsyncMock(return_value=_mock_run_result("OK"))
+            await strategy.aprocess(ctx, {
+                "model": "gpt-4o",
+                "messages": [{"role": "user", "content": "Hello"}],
+                "stream": False,
+            })
+
+        MockRunner.run.assert_called_once()
+
+    async def test_streaming_chunks_are_chat_completion_chunks(self):
+        from openai.types.chat import ChatCompletionChunk
+
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        ctx = ProxyContext()
+
+        with patch(_RUNNER) as MockRunner:
+            MockRunner.run_streamed = MagicMock(return_value=_mock_streamed_result())
+            response = await strategy.aprocess(ctx, {
+                "model": "gpt-4o",
+                "messages": [{"role": "user", "content": "Hello"}],
+                "stream": True,
+            })
+
+        chunks = [chunk async for chunk in response]
+        for chunk in chunks:
+            assert isinstance(chunk, ChatCompletionChunk)
+            assert chunk.object == "chat.completion.chunk"
+            assert chunk.model == "gpt-4o"
+
+    async def test_streaming_text_deltas_in_order(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        ctx = ProxyContext()
+        events = [
+            _mock_stream_event("Hello"),
+            _mock_stream_event(", "),
+            _mock_stream_event("world!"),
+        ]
+
+        with patch(_RUNNER) as MockRunner:
+            MockRunner.run_streamed = MagicMock(
+                return_value=_mock_streamed_result(events=events),
+            )
+            response = await strategy.aprocess(ctx, {
+                "model": "gpt-4o",
+                "messages": [{"role": "user", "content": "Hi"}],
+                "stream": True,
+            })
+
+        chunks = [chunk async for chunk in response]
+        text_chunks = [c for c in chunks if c.choices[0].delta.content is not None]
+        assert len(text_chunks) == 3
+        full_text = "".join(c.choices[0].delta.content for c in text_chunks)
+        assert full_text == "Hello, world!"
+
+    async def test_streaming_final_chunk_has_stop(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        ctx = ProxyContext()
+
+        with patch(_RUNNER) as MockRunner:
+            MockRunner.run_streamed = MagicMock(return_value=_mock_streamed_result())
+            response = await strategy.aprocess(ctx, {
+                "model": "gpt-4o",
+                "messages": [{"role": "user", "content": "Hello"}],
+                "stream": True,
+            })
+
+        chunks = [chunk async for chunk in response]
+        last = chunks[-1]
+        assert last.choices[0].finish_reason == "stop"
+
+    async def test_streaming_non_text_events_skipped(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        ctx = ProxyContext()
+        events = [
+            _mock_non_text_event(),
+            _mock_stream_event("Hello"),
+            _mock_agent_updated_event(),
+            _mock_non_text_event(),
+        ]
+
+        with patch(_RUNNER) as MockRunner:
+            MockRunner.run_streamed = MagicMock(
+                return_value=_mock_streamed_result(events=events),
+            )
+            response = await strategy.aprocess(ctx, {
+                "model": "gpt-4o",
+                "messages": [{"role": "user", "content": "Hi"}],
+                "stream": True,
+            })
+
+        chunks = [chunk async for chunk in response]
+        text_chunks = [c for c in chunks if c.choices[0].delta.content is not None]
+        assert len(text_chunks) == 1
+        assert text_chunks[0].choices[0].delta.content == "Hello"
+
+    async def test_streaming_consistent_id_across_chunks(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        ctx = ProxyContext()
+        events = [_mock_stream_event("A"), _mock_stream_event("B")]
+
+        with patch(_RUNNER) as MockRunner:
+            MockRunner.run_streamed = MagicMock(
+                return_value=_mock_streamed_result(events=events),
+            )
+            response = await strategy.aprocess(ctx, {
+                "model": "gpt-4o",
+                "messages": [{"role": "user", "content": "Hi"}],
+                "stream": True,
+            })
+
+        chunks = [chunk async for chunk in response]
+        ids = {c.id for c in chunks}
+        assert len(ids) == 1, f"All chunks should share one ID, got {ids}"
+
+    async def test_streaming_includes_usage_in_final_chunk(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        ctx = ProxyContext()
+
+        with patch(_RUNNER) as MockRunner:
+            MockRunner.run_streamed = MagicMock(
+                return_value=_mock_streamed_result(
+                    usage={"input_tokens": 15, "output_tokens": 25},
+                ),
+            )
+            response = await strategy.aprocess(ctx, {
+                "model": "gpt-4o",
+                "messages": [{"role": "user", "content": "Hi"}],
+                "stream": True,
+            })
+
+        chunks = [chunk async for chunk in response]
+        last = chunks[-1]
+        assert last.usage is not None
+        assert last.usage.prompt_tokens == 15
+        assert last.usage.completion_tokens == 25
+        assert last.usage.total_tokens == 40
+
+    async def test_streaming_sets_model_in_context(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        ctx = ProxyContext()
+
+        with patch(_RUNNER) as MockRunner:
+            MockRunner.run_streamed = MagicMock(return_value=_mock_streamed_result())
+            response = await strategy.aprocess(ctx, {
+                "model": "gpt-4o",
+                "messages": [{"role": "user", "content": "Hi"}],
+                "stream": True,
+            })
+
+        # Context is set after consuming the stream
+        _ = [chunk async for chunk in response]
+        assert ctx.metadata["_proxy_actual_model"] == "gpt-4o"
+
+    async def test_streaming_passes_input_and_context_to_runner(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        ctx = ProxyContext()
+
+        with patch(_RUNNER) as MockRunner:
+            MockRunner.run_streamed = MagicMock(return_value=_mock_streamed_result())
+            await strategy.aprocess(ctx, {
+                "model": "gpt-4o",
+                "messages": [
+                    {"role": "system", "content": "Be concise."},
+                    {"role": "user", "content": "Hello"},
+                ],
+                "stream": True,
+            })
+
+        call_kwargs = MockRunner.run_streamed.call_args.kwargs
+        assert call_kwargs["context"] == {"system_message": "Be concise."}
+        assert len(call_kwargs["input"]) == 1
+        assert call_kwargs["input"][0] == {"role": "user", "content": "Hello"}
+
+    async def test_streaming_max_turns_passed(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(max_delegation_depth=4))
+        ctx = ProxyContext()
+
+        with patch(_RUNNER) as MockRunner:
+            MockRunner.run_streamed = MagicMock(return_value=_mock_streamed_result())
+            await strategy.aprocess(ctx, {
+                "model": "gpt-4o",
+                "messages": [{"role": "user", "content": "Hi"}],
+                "stream": True,
+            })
+
+        assert MockRunner.run_streamed.call_args.kwargs["max_turns"] == 4
