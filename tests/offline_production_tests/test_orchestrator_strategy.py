@@ -368,3 +368,104 @@ class TestOrchestratorDelegation:
         assert response.choices[0].message.content
         assert response.usage is not None
         assert response.usage.total_tokens > 0
+
+
+# ================================================================== #
+# Phase 4 — Streaming
+# ================================================================== #
+
+
+@pytest.mark.skipif(not _nvidia["api_key"], reason=_skip_reason)
+class TestOrchestratorStreaming:
+    """Real LLM streaming through the orchestrator."""
+
+    async def test_streaming_direct_response(self):
+        """Stream a simple prompt — collect all chunks and verify content."""
+        strategy = _make_strategy()
+        ctx = ProxyContext()
+
+        response = await strategy.aprocess(ctx, {
+            **_chat_request([{"role": "user", "content": "Say hello in one word."}]),
+            "stream": True,
+        })
+
+        chunks = [chunk async for chunk in response]
+        assert len(chunks) >= 2, "Expected at least one content chunk + stop chunk"
+
+        last = chunks[-1]
+        assert last.choices[0].finish_reason == "stop"
+
+        text_parts = [
+            c.choices[0].delta.content
+            for c in chunks
+            if c.choices[0].delta.content
+        ]
+        full_text = "".join(text_parts)
+        assert len(full_text) > 0, "Concatenated streaming text should be non-empty"
+
+    async def test_streaming_chunks_are_valid_format(self):
+        """Every chunk should be a valid ChatCompletionChunk."""
+        from openai.types.chat import ChatCompletionChunk
+
+        strategy = _make_strategy()
+        ctx = ProxyContext()
+
+        response = await strategy.aprocess(ctx, {
+            **_chat_request([{"role": "user", "content": "What is 2+2?"}]),
+            "stream": True,
+        })
+
+        chunks = [chunk async for chunk in response]
+        for chunk in chunks:
+            assert isinstance(chunk, ChatCompletionChunk)
+            assert chunk.object == "chat.completion.chunk"
+            assert chunk.model
+
+    async def test_streaming_consistent_ids(self):
+        """All chunks in a single stream should share the same id."""
+        strategy = _make_strategy()
+        ctx = ProxyContext()
+
+        response = await strategy.aprocess(ctx, {
+            **_chat_request([{"role": "user", "content": "Say OK."}]),
+            "stream": True,
+        })
+
+        chunks = [chunk async for chunk in response]
+        ids = {c.id for c in chunks}
+        assert len(ids) == 1, f"Expected one consistent id, got {ids}"
+
+    async def test_streaming_with_specialist(self):
+        """Streaming should work when specialists are registered."""
+        specialist = _nvidia_model_descriptor(description="General assistant")
+        strategy = _make_strategy(available_models=[specialist])
+        ctx = ProxyContext()
+
+        response = await strategy.aprocess(ctx, {
+            **_chat_request([{"role": "user", "content": "What is 5 * 6?"}]),
+            "stream": True,
+        })
+
+        chunks = [chunk async for chunk in response]
+        assert len(chunks) >= 2
+
+        text_parts = [
+            c.choices[0].delta.content
+            for c in chunks
+            if c.choices[0].delta.content
+        ]
+        full_text = "".join(text_parts)
+        assert len(full_text) > 0
+
+    async def test_streaming_sets_model_in_context(self):
+        """After consuming the stream, _proxy_actual_model should be set."""
+        strategy = _make_strategy()
+        ctx = ProxyContext()
+
+        response = await strategy.aprocess(ctx, {
+            **_chat_request([{"role": "user", "content": "Hi."}]),
+            "stream": True,
+        })
+
+        _ = [chunk async for chunk in response]
+        assert ctx.metadata["_proxy_actual_model"] == _nvidia["model"]

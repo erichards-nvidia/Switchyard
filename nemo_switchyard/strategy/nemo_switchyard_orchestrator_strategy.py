@@ -19,6 +19,7 @@ import logging
 import re
 import time
 import uuid
+from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING, Any
 
 from agents import (
@@ -30,8 +31,10 @@ from agents import (
 )
 from openai import AsyncOpenAI
 from openai.types import CompletionUsage
-from openai.types.chat import ChatCompletion, ChatCompletionMessage
+from openai.types.chat import ChatCompletion, ChatCompletionChunk, ChatCompletionMessage
 from openai.types.chat.chat_completion import Choice
+from openai.types.chat.chat_completion_chunk import Choice as ChunkChoice
+from openai.types.chat.chat_completion_chunk import ChoiceDelta
 
 from nemo_switchyard.config.nemo_switchyard_orchestrator_strategy_config import (
     NemoSwitchyardOrchestratorStrategyConfig,
@@ -276,7 +279,7 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
     # ------------------------------------------------------------------
 
     def _run_and_build(self, ctx: "ProxyContext", result: Any) -> ChatCompletion:
-        """Common post-processing for both sync and async paths."""
+        """Common post-processing for both sync and async non-streaming paths."""
         usage = self._extract_usage(result)
         response_id = getattr(result, "last_response_id", None)
         response = self._build_response(
@@ -287,6 +290,60 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
         )
         ctx.metadata["_proxy_actual_model"] = self._config.orchestrator_model
         return response
+
+    async def _stream_response(
+        self,
+        streamed_result: Any,
+        ctx: "ProxyContext",
+    ) -> AsyncIterator[ChatCompletionChunk]:
+        """Yield ``ChatCompletionChunk`` objects from a streaming SDK run.
+
+        Iterates ``stream_events()`` and converts text-delta events from the
+        Responses API format into Chat Completions chunks.  After the stream
+        completes, a final chunk with ``finish_reason="stop"`` (and aggregated
+        usage) is emitted.
+        """
+        response_id = f"chatcmpl-orch-{uuid.uuid4().hex[:12]}"
+        model = self._config.orchestrator_model
+        created = int(time.time())
+
+        async for event in streamed_result.stream_events():
+            if event.type != "raw_response_event":
+                continue
+            data = event.data
+            if getattr(data, "type", None) != "response.output_text.delta":
+                continue
+            yield ChatCompletionChunk(
+                id=response_id,
+                object="chat.completion.chunk",
+                created=created,
+                model=model,
+                choices=[
+                    ChunkChoice(
+                        index=0,
+                        delta=ChoiceDelta(content=data.delta),
+                        finish_reason=None,
+                    )
+                ],
+            )
+
+        usage = self._extract_usage(streamed_result)
+
+        yield ChatCompletionChunk(
+            id=response_id,
+            object="chat.completion.chunk",
+            created=created,
+            model=model,
+            choices=[
+                ChunkChoice(
+                    index=0,
+                    delta=ChoiceDelta(),
+                    finish_reason="stop",
+                )
+            ],
+            usage=usage,
+        )
+        ctx.metadata["_proxy_actual_model"] = model
 
     def process(self, ctx: "ProxyContext", data: Any) -> Any:
         """Sync path — delegates to ``Runner.run_sync``."""
@@ -308,11 +365,33 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
         return self._run_and_build(ctx, result)
 
     async def aprocess(self, ctx: "ProxyContext", data: Any) -> Any:
-        """Async path — delegates to ``Runner.run``."""
+        """Async path — non-streaming or streaming.
+
+        When ``stream=True`` in the request, uses ``Runner.run_streamed()``
+        and returns an async iterator of ``ChatCompletionChunk`` objects.
+        Otherwise uses ``Runner.run()`` and returns a ``ChatCompletion``.
+        """
         system_message, input_items = self._prepare_input(data)
         run_context = {"system_message": system_message} if system_message else None
-        logger.debug("Orchestrator async processing %d input items", _item_count(input_items))
+        stream = data.get("stream", False)
 
+        if stream:
+            logger.debug(
+                "Orchestrator streaming %d input items", _item_count(input_items),
+            )
+            try:
+                streamed_result = Runner.run_streamed(
+                    self._agent,
+                    input=input_items,
+                    context=run_context,
+                    max_turns=self._config.max_delegation_depth,
+                )
+            except Exception as e:
+                logger.error("Orchestrator stream start failed: %s: %s", type(e).__name__, e)
+                raise
+            return self._stream_response(streamed_result, ctx)
+
+        logger.debug("Orchestrator async processing %d input items", _item_count(input_items))
         try:
             result = await Runner.run(
                 self._agent,
