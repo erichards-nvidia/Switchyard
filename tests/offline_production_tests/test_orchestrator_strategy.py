@@ -1,0 +1,210 @@
+"""Integration tests for NemoSwitchyardOrchestratorStrategy.
+
+These tests make real LLM calls through the OpenAI Agents SDK.  They
+validate that the orchestrator strategy works end-to-end with a live
+backend — something unit tests with mocks cannot prove.
+
+Tests are organised by phase so new test classes are added as each
+implementation phase lands.
+
+Prerequisites:
+    - NVIDIA_API_KEY environment variable (or secrets/secrets.json)
+
+Run with:
+    # All orchestrator integration tests:
+    pytest tests/offline_production_tests/test_orchestrator_strategy.py -v
+
+    # A single class (to stay within rate limits):
+    pytest tests/offline_production_tests/test_orchestrator_strategy.py -v -k TestOrchestratorDirectResponse
+    pytest tests/offline_production_tests/test_orchestrator_strategy.py -v -k TestOrchestratorResponseFormat
+    pytest tests/offline_production_tests/test_orchestrator_strategy.py -v -k TestOrchestratorSystemMessage
+    pytest tests/offline_production_tests/test_orchestrator_strategy.py -v -k TestOrchestratorMultiTurn
+"""
+
+import pytest
+
+from nemo_switchyard.config.nemo_switchyard_orchestrator_strategy_config import (
+    NemoSwitchyardOrchestratorStrategyConfig,
+)
+from nemo_switchyard.core.proxy_context import ProxyContext
+from nemo_switchyard.strategy.nemo_switchyard_orchestrator_strategy import (
+    NemoSwitchyardOrchestratorStrategy,
+)
+from tests.offline_production_tests.conftest import get_nvidia_config
+
+pytestmark = pytest.mark.integration
+
+_nvidia = get_nvidia_config()
+_skip_reason = "NVIDIA_API_KEY not set (required for orchestrator integration tests)"
+
+
+def _make_strategy() -> NemoSwitchyardOrchestratorStrategy:
+    """Create an orchestrator strategy pointed at the NVIDIA backend."""
+    return NemoSwitchyardOrchestratorStrategy(
+        NemoSwitchyardOrchestratorStrategyConfig(
+            orchestrator_model=_nvidia["model"],
+            orchestrator_api_key=_nvidia["api_key"],
+            orchestrator_base_url=_nvidia["base_url"],
+        )
+    )
+
+
+def _chat_request(
+    messages: list[dict],
+    model: str | None = None,
+) -> dict:
+    """Build a minimal Chat Completions request dict."""
+    return {
+        "model": model or _nvidia["model"],
+        "messages": messages,
+    }
+
+
+# ================================================================== #
+# Phase 1 — Direct response, response format, system message,
+#            multi-turn conversation
+# ================================================================== #
+
+
+@pytest.mark.skipif(not _nvidia["api_key"], reason=_skip_reason)
+class TestOrchestratorDirectResponse:
+    """Real LLM calls through the orchestrator — no delegation."""
+
+    async def test_simple_greeting(self):
+        strategy = _make_strategy()
+        ctx = ProxyContext()
+        response = await strategy.aprocess(ctx, _chat_request([
+            {"role": "user", "content": "Say hello in one word."},
+        ]))
+
+        assert response.choices[0].message.content
+        assert response.choices[0].message.role == "assistant"
+
+    async def test_math_correctness(self):
+        strategy = _make_strategy()
+        ctx = ProxyContext()
+        response = await strategy.aprocess(ctx, _chat_request([
+            {"role": "user", "content": "What is 15 * 3? Reply with just the number."},
+        ]))
+
+        assert "45" in response.choices[0].message.content
+
+
+@pytest.mark.skipif(not _nvidia["api_key"], reason=_skip_reason)
+class TestOrchestratorResponseFormat:
+    """Validate the Chat Completions response structure from real calls."""
+
+    async def test_response_has_required_fields(self):
+        strategy = _make_strategy()
+        ctx = ProxyContext()
+        response = await strategy.aprocess(ctx, _chat_request([
+            {"role": "user", "content": "Say OK."},
+        ]))
+
+        assert response.id, "Response should have an id"
+        assert response.object == "chat.completion"
+        assert response.model
+        assert response.created > 0
+        assert len(response.choices) == 1
+        assert response.choices[0].finish_reason == "stop"
+
+    async def test_response_has_usage(self):
+        strategy = _make_strategy()
+        ctx = ProxyContext()
+        response = await strategy.aprocess(ctx, _chat_request([
+            {"role": "user", "content": "What is 2+2?"},
+        ]))
+
+        assert response.usage is not None
+        assert response.usage.prompt_tokens > 0
+        assert response.usage.completion_tokens > 0
+        assert response.usage.total_tokens == (
+            response.usage.prompt_tokens + response.usage.completion_tokens
+        )
+
+    async def test_model_stored_in_context(self):
+        strategy = _make_strategy()
+        ctx = ProxyContext()
+        await strategy.aprocess(ctx, _chat_request([
+            {"role": "user", "content": "Hi."},
+        ]))
+
+        assert ctx.metadata["_proxy_actual_model"] == _nvidia["model"]
+
+
+@pytest.mark.skipif(not _nvidia["api_key"], reason=_skip_reason)
+class TestOrchestratorSystemMessage:
+    """Verify system messages influence orchestrator behavior."""
+
+    async def test_system_message_changes_response_language(self):
+        strategy = _make_strategy()
+        ctx = ProxyContext()
+        response = await strategy.aprocess(ctx, _chat_request([
+            {"role": "system", "content": "Always respond in French, no matter what."},
+            {"role": "user", "content": "What color is the sky?"},
+        ]))
+
+        content = response.choices[0].message.content.lower()
+        french_indicators = ["bleu", "ciel", "le ", "la ", "est ", "du "]
+        assert any(w in content for w in french_indicators), (
+            f"Expected French response, got: {content[:200]}"
+        )
+
+    async def test_system_message_constrains_format(self):
+        strategy = _make_strategy()
+        ctx = ProxyContext()
+        response = await strategy.aprocess(ctx, _chat_request([
+            {"role": "system", "content": "Reply with exactly one word. Nothing else."},
+            {"role": "user", "content": "What is the capital of Japan?"},
+        ]))
+
+        content = response.choices[0].message.content.strip()
+        words = content.split()
+        assert len(words) <= 3, f"Expected ~1 word, got {len(words)}: {content}"
+        assert "tokyo" in content.lower()
+
+
+@pytest.mark.skipif(not _nvidia["api_key"], reason=_skip_reason)
+class TestOrchestratorMultiTurn:
+    """Verify full conversation history is passed to the model."""
+
+    async def test_two_turn_name_recall(self):
+        strategy = _make_strategy()
+        ctx = ProxyContext()
+        response = await strategy.aprocess(ctx, _chat_request([
+            {"role": "user", "content": "My name is Alice."},
+            {"role": "assistant", "content": "Nice to meet you, Alice!"},
+            {"role": "user", "content": "What is my name? Reply with just the name."},
+        ]))
+
+        assert "Alice" in response.choices[0].message.content
+
+    async def test_three_turn_context_accumulation(self):
+        strategy = _make_strategy()
+        ctx = ProxyContext()
+        response = await strategy.aprocess(ctx, _chat_request([
+            {"role": "user", "content": "Remember: the secret word is 'banana'."},
+            {"role": "assistant", "content": "Got it, I'll remember 'banana'."},
+            {"role": "user", "content": "Also remember: the number is 42."},
+            {"role": "assistant", "content": "Noted — banana and 42."},
+            {"role": "user", "content": "What is the secret word and the number?"},
+        ]))
+
+        content = response.choices[0].message.content.lower()
+        assert "banana" in content
+        assert "42" in content
+
+    def test_sync_process_works(self):
+        """Verify the synchronous process() path also works with real LLM.
+
+        This must be a regular (non-async) test because Runner.run_sync()
+        cannot execute inside an already-running event loop.
+        """
+        strategy = _make_strategy()
+        ctx = ProxyContext()
+        response = strategy.process(ctx, _chat_request([
+            {"role": "user", "content": "Say yes."},
+        ]))
+
+        content = response.choices[0].message.content.lower()
+        assert "yes" in content

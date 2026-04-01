@@ -14,6 +14,9 @@ from nemo_switchyard.strategy.nemo_switchyard_openai_client_strategy import (
 from nemo_switchyard.strategy.nemo_switchyard_openai_to_anthropic_strategy import (
     NemoSwitchyardOpenAIToAnthropicStrategy,
 )
+from nemo_switchyard.strategy.nemo_switchyard_orchestrator_strategy import (
+    NemoSwitchyardOrchestratorStrategy,
+)
 from nemo_switchyard.strategy.nemo_switchyard_plugin_router_strategy import (
     NemoSwitchyardPluginRouterStrategy,
 )
@@ -43,5 +46,6 @@ __all__ = [
     "NemoSwitchyardRequestBufferStrategy",
     "NemoSwitchyardModelComparisonStrategy",
     "NemoSwitchyardPluginRouterStrategy",
+    "NemoSwitchyardOrchestratorStrategy",
     "RequestPreparationMixin",
 ]
