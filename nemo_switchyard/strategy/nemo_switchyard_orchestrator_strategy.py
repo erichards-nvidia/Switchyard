@@ -62,24 +62,6 @@ def _sanitize_tool_name(model_id: str) -> str:
     return re.sub(r"[^a-zA-Z0-9_]", "_", model_id)
 
 
-def _dynamic_instructions(ctx: Any, _agent: Any) -> str:
-    """Build orchestrator instructions, merging delegation guidance and system messages.
-
-    Delegation guidance is only added when the run context signals that
-    specialist LLMs are available (``has_specialists``).  This distinguishes
-    specialist agent-tools from regular function tools — the guidance is
-    about delegating to other LLMs, not about calling utility functions.
-    """
-    base = _DEFAULT_INSTRUCTIONS
-    if ctx and hasattr(ctx, "context") and isinstance(ctx.context, dict):
-        if ctx.context.get("has_specialists"):
-            base += _DELEGATION_GUIDANCE
-        system_msg = ctx.context.get("system_message")
-        if system_msg:
-            base = f"{base}\n\n{system_msg}"
-    return base
-
-
 class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
     """Orchestrator strategy backed by the OpenAI Agents SDK.
 
@@ -137,7 +119,7 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
         self._agent = Agent(
             name="orchestrator",
             model=orchestrator_model,
-            instructions=_dynamic_instructions,
+            instructions=self._dynamic_instructions,
             tools=tools,
         )
 
@@ -148,6 +130,30 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
             config.orchestrator_base_url or "<default>",
             specialist_names or "(none)",
         )
+
+    # ------------------------------------------------------------------
+    # Instructions
+    # ------------------------------------------------------------------
+
+    def _dynamic_instructions(self, ctx: Any, _agent: Any) -> str:
+        """Build orchestrator instructions per-request.
+
+        Delegation guidance is included only when specialist LLMs were
+        registered at construction time (``self._has_specialists``).
+        This distinguishes specialist agent-tools from regular function
+        tools — the guidance is about delegating to other LLMs, not
+        about calling utility functions.
+
+        Caller-provided system messages are appended from the run context.
+        """
+        base = _DEFAULT_INSTRUCTIONS
+        if self._has_specialists:
+            base += _DELEGATION_GUIDANCE
+        if ctx and hasattr(ctx, "context") and isinstance(ctx.context, dict):
+            system_msg = ctx.context.get("system_message")
+            if system_msg:
+                base = f"{base}\n\n{system_msg}"
+        return base
 
     # ------------------------------------------------------------------
     # Input preparation
@@ -282,17 +288,10 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
         ctx.metadata["_proxy_actual_model"] = self._config.orchestrator_model
         return response
 
-    def _build_run_context(self, system_message: str | None) -> dict[str, Any]:
-        """Build the per-request context dict passed to Runner."""
-        return {
-            "system_message": system_message,
-            "has_specialists": self._has_specialists,
-        }
-
     def process(self, ctx: "ProxyContext", data: Any) -> Any:
         """Sync path — delegates to ``Runner.run_sync``."""
         system_message, input_items = self._prepare_input(data)
-        run_context = self._build_run_context(system_message)
+        run_context = {"system_message": system_message} if system_message else None
         logger.debug("Orchestrator sync processing %d input items", _item_count(input_items))
 
         try:
@@ -311,7 +310,7 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
     async def aprocess(self, ctx: "ProxyContext", data: Any) -> Any:
         """Async path — delegates to ``Runner.run``."""
         system_message, input_items = self._prepare_input(data)
-        run_context = self._build_run_context(system_message)
+        run_context = {"system_message": system_message} if system_message else None
         logger.debug("Orchestrator async processing %d input items", _item_count(input_items))
 
         try:

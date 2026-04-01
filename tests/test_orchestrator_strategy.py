@@ -456,13 +456,12 @@ class TestMessagePassthrough:
             })
 
         run_context = mock_run.call_args.kwargs["context"]
-        assert run_context["system_message"] == "Be concise."
-        assert run_context["has_specialists"] is False
+        assert run_context == {"system_message": "Be concise."}
         input_items = mock_run.call_args.kwargs["input"]
         assert len(input_items) == 1
         assert input_items[0] == {"role": "user", "content": "Hello"}
 
-    async def test_no_system_message_context_has_none_system(self):
+    async def test_no_system_message_passes_none_context(self):
         strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
         ctx = ProxyContext()
         mock_run = AsyncMock(return_value=_mock_run_result("Answer"))
@@ -474,8 +473,7 @@ class TestMessagePassthrough:
                 "messages": [{"role": "user", "content": "Hello"}],
             })
 
-        run_context = mock_run.call_args.kwargs["context"]
-        assert run_context["system_message"] is None
+        assert mock_run.call_args.kwargs["context"] is None
 
     async def test_tool_call_history_converted_and_passed(self):
         strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
@@ -527,48 +525,38 @@ class TestMessagePassthrough:
 
 class TestDynamicInstructions:
     def test_base_instructions_without_system_message(self):
-        from nemo_switchyard.strategy.nemo_switchyard_orchestrator_strategy import (
-            _dynamic_instructions,
-        )
-
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
         ctx = MagicMock()
-        ctx.context = {"system_message": None, "has_specialists": False}
-        result = _dynamic_instructions(ctx, MagicMock())
+        ctx.context = None
+        result = strategy._dynamic_instructions(ctx, MagicMock())
         assert result == (
             "You are a general-purpose assistant. "
             "Answer the user's question directly and helpfully."
         )
 
     def test_system_message_appended(self):
-        from nemo_switchyard.strategy.nemo_switchyard_orchestrator_strategy import (
-            _dynamic_instructions,
-        )
-
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
         ctx = MagicMock()
-        ctx.context = {"system_message": "Be concise.", "has_specialists": False}
-        result = _dynamic_instructions(ctx, MagicMock())
+        ctx.context = {"system_message": "Be concise."}
+        result = strategy._dynamic_instructions(ctx, MagicMock())
         assert "Be concise." in result
         assert result.startswith("You are a general-purpose assistant.")
 
     def test_delegation_guidance_when_specialists_present(self):
-        from nemo_switchyard.strategy.nemo_switchyard_orchestrator_strategy import (
-            _dynamic_instructions,
-        )
-
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
+            available_models=[_make_model_descriptor("spec-1")],
+        ))
         ctx = MagicMock()
-        ctx.context = {"system_message": None, "has_specialists": True}
-        result = _dynamic_instructions(ctx, MagicMock())
+        ctx.context = None
+        result = strategy._dynamic_instructions(ctx, MagicMock())
         assert "specialist" in result.lower()
         assert "delegate" in result.lower()
 
     def test_no_delegation_guidance_when_no_specialists(self):
-        from nemo_switchyard.strategy.nemo_switchyard_orchestrator_strategy import (
-            _dynamic_instructions,
-        )
-
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
         ctx = MagicMock()
-        ctx.context = {"system_message": None, "has_specialists": False}
-        result = _dynamic_instructions(ctx, MagicMock())
+        ctx.context = None
+        result = strategy._dynamic_instructions(ctx, MagicMock())
         assert "specialist" not in result.lower()
         assert "delegate" not in result.lower()
 
@@ -609,8 +597,7 @@ class TestSyncProcess:
                 ],
             })
 
-        assert mock_run_sync.call_args.kwargs["context"]["system_message"] == "Be brief."
-        assert mock_run_sync.call_args.kwargs["context"]["has_specialists"] is False
+        assert mock_run_sync.call_args.kwargs["context"] == {"system_message": "Be brief."}
         input_items = mock_run_sync.call_args.kwargs["input"]
         assert len(input_items) == 1
         assert input_items[0]["role"] == "user"
@@ -730,21 +717,21 @@ class TestAgentToolDelegation:
         assert response.choices[0].message.content == "Delegated answer from specialist"
         assert response.object == "chat.completion"
 
-    async def test_has_specialists_true_in_context(self):
+    def test_instructions_include_delegation_when_specialists_configured(self):
         strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
             available_models=[_make_model_descriptor("specialist-1")],
         ))
-        ctx = ProxyContext()
-        mock_run = AsyncMock(return_value=_mock_run_result("OK"))
+        ctx = MagicMock()
+        ctx.context = None
+        result = strategy._dynamic_instructions(ctx, strategy._agent)
+        assert "specialist" in result.lower()
 
-        with patch(_RUNNER) as MockRunner:
-            MockRunner.run = mock_run
-            await strategy.aprocess(ctx, {
-                "model": "gpt-4o",
-                "messages": [{"role": "user", "content": "Test"}],
-            })
-
-        assert mock_run.call_args.kwargs["context"]["has_specialists"] is True
+    def test_instructions_no_delegation_without_specialists(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(available_models=[]))
+        ctx = MagicMock()
+        ctx.context = None
+        result = strategy._dynamic_instructions(ctx, strategy._agent)
+        assert "specialist" not in result.lower()
 
     async def test_max_turns_passed_to_runner(self):
         strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
