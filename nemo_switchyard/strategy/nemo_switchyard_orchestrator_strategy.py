@@ -62,12 +62,18 @@ def _sanitize_tool_name(model_id: str) -> str:
     return re.sub(r"[^a-zA-Z0-9_]", "_", model_id)
 
 
-def _dynamic_instructions(ctx: Any, agent: Any) -> str:
-    """Build orchestrator instructions, merging delegation guidance and system messages."""
+def _dynamic_instructions(ctx: Any, _agent: Any) -> str:
+    """Build orchestrator instructions, merging delegation guidance and system messages.
+
+    Delegation guidance is only added when the run context signals that
+    specialist LLMs are available (``has_specialists``).  This distinguishes
+    specialist agent-tools from regular function tools — the guidance is
+    about delegating to other LLMs, not about calling utility functions.
+    """
     base = _DEFAULT_INSTRUCTIONS
-    if hasattr(agent, "tools") and agent.tools:
-        base += _DELEGATION_GUIDANCE
     if ctx and hasattr(ctx, "context") and isinstance(ctx.context, dict):
+        if ctx.context.get("has_specialists"):
+            base += _DELEGATION_GUIDANCE
         system_msg = ctx.context.get("system_message")
         if system_msg:
             base = f"{base}\n\n{system_msg}"
@@ -125,6 +131,8 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
                 tool_name=tool_name,
                 tool_description=tool_description,
             ))
+
+        self._has_specialists = len(tools) > 0
 
         self._agent = Agent(
             name="orchestrator",
@@ -274,10 +282,17 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
         ctx.metadata["_proxy_actual_model"] = self._config.orchestrator_model
         return response
 
+    def _build_run_context(self, system_message: str | None) -> dict[str, Any]:
+        """Build the per-request context dict passed to Runner."""
+        return {
+            "system_message": system_message,
+            "has_specialists": self._has_specialists,
+        }
+
     def process(self, ctx: "ProxyContext", data: Any) -> Any:
         """Sync path — delegates to ``Runner.run_sync``."""
         system_message, input_items = self._prepare_input(data)
-        run_context = {"system_message": system_message} if system_message else None
+        run_context = self._build_run_context(system_message)
         logger.debug("Orchestrator sync processing %d input items", _item_count(input_items))
 
         try:
@@ -296,7 +311,7 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
     async def aprocess(self, ctx: "ProxyContext", data: Any) -> Any:
         """Async path — delegates to ``Runner.run``."""
         system_message, input_items = self._prepare_input(data)
-        run_context = {"system_message": system_message} if system_message else None
+        run_context = self._build_run_context(system_message)
         logger.debug("Orchestrator async processing %d input items", _item_count(input_items))
 
         try:
