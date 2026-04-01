@@ -525,28 +525,40 @@ class TestMessagePassthrough:
 
 class TestDynamicInstructions:
     def test_base_instructions_without_system_message(self):
-        from nemo_switchyard.strategy.nemo_switchyard_orchestrator_strategy import (
-            _dynamic_instructions,
-        )
-
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
         ctx = MagicMock()
         ctx.context = None
-        result = _dynamic_instructions(ctx, MagicMock())
+        result = strategy._dynamic_instructions(ctx, MagicMock())
         assert result == (
             "You are a general-purpose assistant. "
             "Answer the user's question directly and helpfully."
         )
 
     def test_system_message_appended(self):
-        from nemo_switchyard.strategy.nemo_switchyard_orchestrator_strategy import (
-            _dynamic_instructions,
-        )
-
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
         ctx = MagicMock()
         ctx.context = {"system_message": "Be concise."}
-        result = _dynamic_instructions(ctx, MagicMock())
+        result = strategy._dynamic_instructions(ctx, MagicMock())
         assert "Be concise." in result
         assert result.startswith("You are a general-purpose assistant.")
+
+    def test_delegation_guidance_when_specialists_present(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
+            available_models=[_make_model_descriptor("spec-1")],
+        ))
+        ctx = MagicMock()
+        ctx.context = None
+        result = strategy._dynamic_instructions(ctx, MagicMock())
+        assert "specialist" in result.lower()
+        assert "delegate" in result.lower()
+
+    def test_no_delegation_guidance_when_no_specialists(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        ctx = MagicMock()
+        ctx.context = None
+        result = strategy._dynamic_instructions(ctx, MagicMock())
+        assert "specialist" not in result.lower()
+        assert "delegate" not in result.lower()
 
 
 # ------------------------------------------------------------------ #
@@ -616,3 +628,171 @@ class TestEdgeCases:
             })
 
         assert response.choices[0].message.content == ""
+
+
+# ------------------------------------------------------------------ #
+# Phase 2 — Agent-as-tool delegation
+# ------------------------------------------------------------------ #
+
+
+def _make_model_descriptor(
+    model_id: str = "test-model",
+    description: str | None = None,
+    api_base: str = "http://localhost:9999/v1",
+    api_key: str = "test-key",
+) -> ModelDescriptor:
+    return ModelDescriptor(
+        model_id=model_id,
+        description=description,
+        config=ModelConfig(
+            backend=ModelBackendConfig(api_base=api_base, api_key=api_key),
+        ),
+    )
+
+
+class TestAgentToolConstruction:
+    """Verify specialist agents are registered as tools on the orchestrator."""
+
+    def test_specialists_registered_as_tools(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
+            available_models=[
+                _make_model_descriptor("model-a", description="Specialist A"),
+                _make_model_descriptor("model-b", description="Specialist B"),
+            ],
+        ))
+        assert len(strategy._agent.tools) == 2
+
+    def test_no_specialists_means_no_tools(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(available_models=[]))
+        assert len(strategy._agent.tools) == 0
+
+    def test_tool_names_sanitized(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
+            available_models=[
+                _make_model_descriptor("openai/gpt-4o"),
+                _make_model_descriptor("nvidia/nemotron-3"),
+            ],
+        ))
+        tool_names = [t.name for t in strategy._agent.tools]
+        assert "openai_gpt_4o" in tool_names
+        assert "nvidia_nemotron_3" in tool_names
+
+    def test_tool_descriptions_from_descriptor(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
+            available_models=[
+                _make_model_descriptor("model-a", description="Expert coder"),
+                _make_model_descriptor("model-b"),
+            ],
+        ))
+        descriptions = {t.name: t.description for t in strategy._agent.tools}
+        assert descriptions["model_a"] == "Expert coder"
+        assert "model-b" in descriptions["model_b"]
+
+    def test_tool_is_function_tool(self):
+        from agents import FunctionTool
+
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
+            available_models=[_make_model_descriptor("test-model")],
+        ))
+        assert isinstance(strategy._agent.tools[0], FunctionTool)
+
+
+class TestAgentToolDelegation:
+    """Verify that delegation through agent-tools produces valid output."""
+
+    async def test_delegation_produces_final_output(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
+            available_models=[_make_model_descriptor("specialist-1", "Code expert")],
+        ))
+        ctx = ProxyContext()
+        mock_result = _mock_run_result("Delegated answer from specialist")
+
+        with patch(_RUNNER) as MockRunner:
+            MockRunner.run = AsyncMock(return_value=mock_result)
+            response = await strategy.aprocess(ctx, {
+                "model": "gpt-4o",
+                "messages": [{"role": "user", "content": "Write a function"}],
+            })
+
+        assert response.choices[0].message.content == "Delegated answer from specialist"
+        assert response.object == "chat.completion"
+
+    def test_instructions_include_delegation_when_specialists_configured(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
+            available_models=[_make_model_descriptor("specialist-1")],
+        ))
+        ctx = MagicMock()
+        ctx.context = None
+        result = strategy._dynamic_instructions(ctx, strategy._agent)
+        assert "specialist" in result.lower()
+
+    def test_instructions_no_delegation_without_specialists(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(available_models=[]))
+        ctx = MagicMock()
+        ctx.context = None
+        result = strategy._dynamic_instructions(ctx, strategy._agent)
+        assert "specialist" not in result.lower()
+
+    async def test_max_turns_passed_to_runner(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
+            max_delegation_depth=5,
+        ))
+        ctx = ProxyContext()
+        mock_run = AsyncMock(return_value=_mock_run_result("OK"))
+
+        with patch(_RUNNER) as MockRunner:
+            MockRunner.run = mock_run
+            await strategy.aprocess(ctx, {
+                "model": "gpt-4o",
+                "messages": [{"role": "user", "content": "Test"}],
+            })
+
+        assert mock_run.call_args.kwargs["max_turns"] == 5
+
+    def test_max_turns_passed_to_runner_sync(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
+            max_delegation_depth=7,
+        ))
+        ctx = ProxyContext()
+        mock_run_sync = MagicMock(return_value=_mock_run_result("OK"))
+
+        with patch(_RUNNER) as MockRunner:
+            MockRunner.run_sync = mock_run_sync
+            strategy.process(ctx, {
+                "model": "gpt-4o",
+                "messages": [{"role": "user", "content": "Test"}],
+            })
+
+        assert mock_run_sync.call_args.kwargs["max_turns"] == 7
+
+
+class TestSanitizeToolName:
+    """Verify _sanitize_tool_name handles various model ID patterns."""
+
+    def test_slashes_replaced(self):
+        from nemo_switchyard.strategy.nemo_switchyard_orchestrator_strategy import (
+            _sanitize_tool_name,
+        )
+
+        assert _sanitize_tool_name("openai/gpt-4o") == "openai_gpt_4o"
+
+    def test_hyphens_replaced(self):
+        from nemo_switchyard.strategy.nemo_switchyard_orchestrator_strategy import (
+            _sanitize_tool_name,
+        )
+
+        assert _sanitize_tool_name("nemotron-3-super") == "nemotron_3_super"
+
+    def test_dots_replaced(self):
+        from nemo_switchyard.strategy.nemo_switchyard_orchestrator_strategy import (
+            _sanitize_tool_name,
+        )
+
+        assert _sanitize_tool_name("gpt-5.2") == "gpt_5_2"
+
+    def test_already_clean(self):
+        from nemo_switchyard.strategy.nemo_switchyard_orchestrator_strategy import (
+            _sanitize_tool_name,
+        )
+
+        assert _sanitize_tool_name("my_model_123") == "my_model_123"
