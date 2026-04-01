@@ -16,6 +16,7 @@ the SDK-provided ``last_response_id`` and aggregated usage.
 """
 
 import logging
+import re
 import time
 import uuid
 from typing import TYPE_CHECKING, Any
@@ -47,14 +48,29 @@ _DEFAULT_INSTRUCTIONS = (
     "Answer the user's question directly and helpfully."
 )
 
+_DELEGATION_GUIDANCE = (
+    "\n\nYou have access to specialist models as tools. "
+    "Answer directly when you can. Only delegate to a specialist "
+    "when the task clearly benefits from that specialist's capabilities."
+)
 
-def _dynamic_instructions(ctx: Any, _agent: Any) -> str:
-    """Build orchestrator instructions, merging caller-provided system messages."""
+_DEFAULT_SPECIALIST_INSTRUCTIONS = "You are a helpful assistant. Answer the user's question."
+
+
+def _sanitize_tool_name(model_id: str) -> str:
+    """Convert a model ID to a valid function-style tool name."""
+    return re.sub(r"[^a-zA-Z0-9_]", "_", model_id)
+
+
+def _dynamic_instructions(ctx: Any, agent: Any) -> str:
+    """Build orchestrator instructions, merging delegation guidance and system messages."""
     base = _DEFAULT_INSTRUCTIONS
+    if hasattr(agent, "tools") and agent.tools:
+        base += _DELEGATION_GUIDANCE
     if ctx and hasattr(ctx, "context") and isinstance(ctx.context, dict):
         system_msg = ctx.context.get("system_message")
         if system_msg:
-            return f"{base}\n\n{system_msg}"
+            base = f"{base}\n\n{system_msg}"
     return base
 
 
@@ -65,10 +81,10 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
     Instead of a single LLM call, it runs an Agents SDK execution loop that
     can answer directly, invoke tools, or delegate to specialist agents.
 
-    The full Chat Completions ``messages`` array is passed through to the
-    SDK with minimal conversion.  System messages are incorporated via the
-    Agent's ``dynamic_instructions`` callback so they merge cleanly with
-    the orchestrator's base prompt.
+    Each ``ModelDescriptor`` in ``config.available_models`` is wrapped as a
+    specialist ``Agent`` and exposed via ``Agent.as_tool()``.  The SDK's
+    ``Runner`` self-resolves agent-tool calls in a nested execution loop,
+    transparent to the client.
     """
 
     def __init__(self, config: NemoSwitchyardOrchestratorStrategyConfig) -> None:
@@ -84,21 +100,45 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
             client_kwargs["base_url"] = config.orchestrator_base_url
 
         client = AsyncOpenAI(**client_kwargs)
-        model = OpenAIChatCompletionsModel(
+        orchestrator_model = OpenAIChatCompletionsModel(
             model=config.orchestrator_model,
             openai_client=client,
         )
 
+        # --- Build specialist agent-tools from available_models ---
+        tools = []
+        for descriptor in config.available_models:
+            sdk_model = descriptor.to_sdk_model()
+            model_settings = descriptor.to_model_settings()
+
+            specialist = Agent(
+                name=descriptor.model_id,
+                model=sdk_model,
+                model_settings=model_settings,
+                instructions=_DEFAULT_SPECIALIST_INSTRUCTIONS,
+            )
+
+            tool_name = _sanitize_tool_name(descriptor.model_id)
+            tool_description = descriptor.description or f"Delegate to {descriptor.model_id}"
+
+            tools.append(specialist.as_tool(
+                tool_name=tool_name,
+                tool_description=tool_description,
+            ))
+
         self._agent = Agent(
             name="orchestrator",
-            model=model,
+            model=orchestrator_model,
             instructions=_dynamic_instructions,
+            tools=tools,
         )
 
+        specialist_names = [_sanitize_tool_name(d.model_id) for d in config.available_models]
         logger.info(
-            "Orchestrator strategy initialized: model=%s, base_url=%s",
+            "Orchestrator strategy initialized: model=%s, base_url=%s, specialists=%s",
             config.orchestrator_model,
             config.orchestrator_base_url or "<default>",
+            specialist_names or "(none)",
         )
 
     # ------------------------------------------------------------------
@@ -241,7 +281,12 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
         logger.debug("Orchestrator sync processing %d input items", _item_count(input_items))
 
         try:
-            result = Runner.run_sync(self._agent, input=input_items, context=run_context)
+            result = Runner.run_sync(
+                self._agent,
+                input=input_items,
+                context=run_context,
+                max_turns=self._config.max_delegation_depth,
+            )
         except Exception as e:
             logger.error("Orchestrator sync run failed: %s: %s", type(e).__name__, e)
             raise
@@ -255,7 +300,12 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
         logger.debug("Orchestrator async processing %d input items", _item_count(input_items))
 
         try:
-            result = await Runner.run(self._agent, input=input_items, context=run_context)
+            result = await Runner.run(
+                self._agent,
+                input=input_items,
+                context=run_context,
+                max_turns=self._config.max_delegation_depth,
+            )
         except Exception as e:
             logger.error("Orchestrator async run failed: %s: %s", type(e).__name__, e)
             raise

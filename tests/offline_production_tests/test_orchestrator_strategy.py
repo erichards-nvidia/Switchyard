@@ -16,15 +16,18 @@ Run with:
 
     # A single class (to stay within rate limits):
     pytest tests/offline_production_tests/test_orchestrator_strategy.py -v -k TestOrchestratorDirectResponse
-    pytest tests/offline_production_tests/test_orchestrator_strategy.py -v -k TestOrchestratorResponseFormat
-    pytest tests/offline_production_tests/test_orchestrator_strategy.py -v -k TestOrchestratorSystemMessage
-    pytest tests/offline_production_tests/test_orchestrator_strategy.py -v -k TestOrchestratorMultiTurn
+    pytest tests/offline_production_tests/test_orchestrator_strategy.py -v -k TestOrchestratorDelegation
 """
 
 import pytest
 
 from nemo_switchyard.config.nemo_switchyard_orchestrator_strategy_config import (
+    ModelDescriptor,
     NemoSwitchyardOrchestratorStrategyConfig,
+)
+from nemo_switchyard.config.nemo_switchyard_routellm_strategy_config import (
+    ModelBackendConfig,
+    ModelConfig,
 )
 from nemo_switchyard.core.proxy_context import ProxyContext
 from nemo_switchyard.strategy.nemo_switchyard_orchestrator_strategy import (
@@ -38,13 +41,33 @@ _nvidia = get_nvidia_config()
 _skip_reason = "NVIDIA_API_KEY not set (required for orchestrator integration tests)"
 
 
-def _make_strategy() -> NemoSwitchyardOrchestratorStrategy:
+def _nvidia_model_descriptor(
+    model_id: str | None = None,
+    description: str | None = None,
+) -> ModelDescriptor:
+    """Build a ModelDescriptor pointing at the NVIDIA backend."""
+    return ModelDescriptor(
+        model_id=model_id or _nvidia["model"],
+        description=description,
+        config=ModelConfig(
+            backend=ModelBackendConfig(
+                api_base=_nvidia["base_url"],
+                api_key=_nvidia["api_key"],
+            ),
+        ),
+    )
+
+
+def _make_strategy(
+    available_models: list[ModelDescriptor] | None = None,
+) -> NemoSwitchyardOrchestratorStrategy:
     """Create an orchestrator strategy pointed at the NVIDIA backend."""
     return NemoSwitchyardOrchestratorStrategy(
         NemoSwitchyardOrchestratorStrategyConfig(
             orchestrator_model=_nvidia["model"],
             orchestrator_api_key=_nvidia["api_key"],
             orchestrator_base_url=_nvidia["base_url"],
+            available_models=available_models or [],
         )
     )
 
@@ -208,3 +231,60 @@ class TestOrchestratorMultiTurn:
 
         content = response.choices[0].message.content.lower()
         assert "yes" in content
+
+
+# ================================================================== #
+# Phase 2 — Agent-as-tool delegation
+# ================================================================== #
+
+
+@pytest.mark.skipif(not _nvidia["api_key"], reason=_skip_reason)
+class TestOrchestratorDelegation:
+    """Real LLM calls with specialist agent-tools registered."""
+
+    async def test_orchestrator_with_single_specialist(self):
+        """Orchestrator with one specialist should return a coherent response.
+
+        The orchestrator may or may not delegate — both outcomes are valid.
+        We just need to prove the round-trip works when specialists exist.
+        """
+        specialist = _nvidia_model_descriptor(description="General-purpose assistant")
+        strategy = _make_strategy(available_models=[specialist])
+        ctx = ProxyContext()
+
+        response = await strategy.aprocess(ctx, _chat_request([
+            {"role": "user", "content": "What is 7 * 8? Reply with just the number."},
+        ]))
+
+        assert response.choices[0].message.content
+        assert response.object == "chat.completion"
+
+    async def test_direct_response_still_works_with_specialists(self):
+        """Simple greetings should still get direct answers even when specialists exist."""
+        specialist = _nvidia_model_descriptor(description="Expert at complex analysis")
+        strategy = _make_strategy(available_models=[specialist])
+        ctx = ProxyContext()
+
+        response = await strategy.aprocess(ctx, _chat_request([
+            {"role": "user", "content": "Say hello in one word."},
+        ]))
+
+        content = response.choices[0].message.content
+        assert content, "Should get a non-empty response"
+
+    async def test_response_format_valid_with_delegation(self):
+        """Response should be valid Chat Completions even after potential delegation."""
+        specialist = _nvidia_model_descriptor(description="Coding assistant")
+        strategy = _make_strategy(available_models=[specialist])
+        ctx = ProxyContext()
+
+        response = await strategy.aprocess(ctx, _chat_request([
+            {"role": "user", "content": "Write a Python function that adds two numbers."},
+        ]))
+
+        assert response.id
+        assert response.object == "chat.completion"
+        assert response.choices[0].message.role == "assistant"
+        assert response.choices[0].message.content
+        assert response.usage is not None
+        assert response.usage.total_tokens > 0
