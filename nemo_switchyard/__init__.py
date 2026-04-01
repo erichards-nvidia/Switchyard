@@ -14,7 +14,6 @@ from nemo_switchyard.config.nemo_switchyard_openai_client_strategy_config import
 from nemo_switchyard.config.nemo_switchyard_orchestrator_strategy_config import (
     ModelDescriptor,
     NemoSwitchyardOrchestratorStrategyConfig,
-    SpecialistAgentSpec,
 )
 from nemo_switchyard.config.nemo_switchyard_routellm_strategy_config import (
     ModelBackendConfig,
@@ -88,7 +87,6 @@ __all__ = [
     "NemoSwitchyardOpenAIClientStrategyConfig",
     "NemoSwitchyardOrchestratorStrategyConfig",
     "ModelDescriptor",
-    "SpecialistAgentSpec",
     # Exceptions
     "NemoSwitchyardError",
     "NemoSwitchyardConfigError",

@@ -238,6 +238,86 @@ class TestOrchestratorMultiTurn:
 # ================================================================== #
 
 
+# ================================================================== #
+# Phase 3 — Specialist agent customization
+# ================================================================== #
+
+
+@pytest.mark.skipif(not _nvidia["api_key"], reason=_skip_reason)
+class TestOrchestratorSpecialistOverrides:
+    """Verify specialist_overrides customise behavior with real LLM calls."""
+
+    async def test_custom_instructions_influence_specialist(self):
+        """Specialist with custom instructions should follow them.
+
+        We configure one specialist with instructions to always respond
+        in uppercase.  Whether the orchestrator delegates or not, the
+        overall round-trip must succeed without errors.
+        """
+        specialist = ModelDescriptor(
+            model_id=_nvidia["model"],
+            tool_name="uppercase_expert",
+            description="Always responds in uppercase letters",
+            instructions="You MUST respond entirely in uppercase letters. "
+                         "No exceptions. Every word must be capitalized.",
+            config=ModelConfig(
+                backend=ModelBackendConfig(
+                    api_base=_nvidia["base_url"],
+                    api_key=_nvidia["api_key"],
+                ),
+            ),
+        )
+        strategy = NemoSwitchyardOrchestratorStrategy(
+            NemoSwitchyardOrchestratorStrategyConfig(
+                orchestrator_model=_nvidia["model"],
+                orchestrator_api_key=_nvidia["api_key"],
+                orchestrator_base_url=_nvidia["base_url"],
+                available_models=[specialist],
+            )
+        )
+        ctx = ProxyContext()
+        response = await strategy.aprocess(ctx, _chat_request([
+            {"role": "user", "content": "Say hello world."},
+        ]))
+
+        assert response.choices[0].message.content
+        assert response.object == "chat.completion"
+
+    async def test_custom_name_does_not_break_delegation(self):
+        """Renaming a specialist tool should not break the orchestration flow."""
+        specialist = ModelDescriptor(
+            model_id=_nvidia["model"],
+            tool_name="renamed_assistant",
+            description="A renamed general-purpose assistant",
+            config=ModelConfig(
+                backend=ModelBackendConfig(
+                    api_base=_nvidia["base_url"],
+                    api_key=_nvidia["api_key"],
+                ),
+            ),
+        )
+        strategy = NemoSwitchyardOrchestratorStrategy(
+            NemoSwitchyardOrchestratorStrategyConfig(
+                orchestrator_model=_nvidia["model"],
+                orchestrator_api_key=_nvidia["api_key"],
+                orchestrator_base_url=_nvidia["base_url"],
+                available_models=[specialist],
+            )
+        )
+        ctx = ProxyContext()
+        response = await strategy.aprocess(ctx, _chat_request([
+            {"role": "user", "content": "What is 3 + 4? Reply with just the number."},
+        ]))
+
+        assert response.choices[0].message.content
+        assert response.usage is not None
+
+
+# ================================================================== #
+# Phase 2 — Agent-as-tool delegation
+# ================================================================== #
+
+
 @pytest.mark.skipif(not _nvidia["api_key"], reason=_skip_reason)
 class TestOrchestratorDelegation:
     """Real LLM calls with specialist agent-tools registered."""

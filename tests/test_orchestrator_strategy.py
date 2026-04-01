@@ -7,7 +7,6 @@ from agents import OpenAIChatCompletionsModel
 from nemo_switchyard.config.nemo_switchyard_orchestrator_strategy_config import (
     ModelDescriptor,
     NemoSwitchyardOrchestratorStrategyConfig,
-    SpecialistAgentSpec,
 )
 from nemo_switchyard.config.nemo_switchyard_routellm_strategy_config import (
     ModelBackendConfig,
@@ -76,15 +75,16 @@ class TestConfig:
         assert len(config.available_models) == 2
         assert config.available_models[1].description == "Fast coding model"
 
-    def test_specialist_override_fields(self):
-        spec = SpecialistAgentSpec(
+    def test_model_descriptor_tool_customization_fields(self):
+        descriptor = ModelDescriptor(
             model_id="gpt-4o",
-            name="coding_expert",
+            tool_name="coding_expert",
             description="Expert at code generation",
             instructions="Focus on clean, tested code.",
         )
-        assert spec.model_id == "gpt-4o"
-        assert spec.name == "coding_expert"
+        assert descriptor.model_id == "gpt-4o"
+        assert descriptor.tool_name == "coding_expert"
+        assert descriptor.instructions == "Focus on clean, tested code."
 
 
 class TestModelDescriptor:
@@ -638,12 +638,16 @@ class TestEdgeCases:
 def _make_model_descriptor(
     model_id: str = "test-model",
     description: str | None = None,
+    tool_name: str | None = None,
+    instructions: str | None = None,
     api_base: str = "http://localhost:9999/v1",
     api_key: str = "test-key",
 ) -> ModelDescriptor:
     return ModelDescriptor(
         model_id=model_id,
         description=description,
+        tool_name=tool_name,
+        instructions=instructions,
         config=ModelConfig(
             backend=ModelBackendConfig(api_base=api_base, api_key=api_key),
         ),
@@ -764,6 +768,110 @@ class TestAgentToolDelegation:
             })
 
         assert mock_run_sync.call_args.kwargs["max_turns"] == 7
+
+
+# ------------------------------------------------------------------ #
+# Phase 3 — Specialist agent customization (via ModelDescriptor)
+# ------------------------------------------------------------------ #
+
+
+class TestSpecialistCustomization:
+    """Verify tool_name, description, and instructions on ModelDescriptor."""
+
+    def test_custom_tool_name(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
+            available_models=[
+                _make_model_descriptor("gpt-4o", description="General", tool_name="coding_expert"),
+            ],
+        ))
+        assert len(strategy._agent.tools) == 1
+        assert strategy._agent.tools[0].name == "coding_expert"
+
+    def test_custom_description(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
+            available_models=[
+                _make_model_descriptor(
+                    "gpt-4o",
+                    description="Expert at writing production-quality code",
+                ),
+            ],
+        ))
+        assert strategy._agent.tools[0].description == "Expert at writing production-quality code"
+
+    def test_custom_name_and_description_together(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
+            available_models=[
+                _make_model_descriptor(
+                    "gpt-4o",
+                    description="Writes flawless code",
+                    tool_name="code_wizard",
+                ),
+            ],
+        ))
+        tool = strategy._agent.tools[0]
+        assert tool.name == "code_wizard"
+        assert tool.description == "Writes flawless code"
+
+    def test_custom_instructions(self):
+        """Custom instructions should propagate to the underlying specialist Agent."""
+        from agents import Agent as SDKAgent
+
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
+            available_models=[
+                _make_model_descriptor(
+                    "gpt-4o",
+                    instructions="Focus on clean, tested, idiomatic Python code.",
+                ),
+            ],
+        ))
+        tool = strategy._agent.tools[0]
+        inner_agent = tool._agent_instance
+        assert isinstance(inner_agent, SDKAgent)
+        assert inner_agent.instructions == "Focus on clean, tested, idiomatic Python code."
+
+    def test_no_instructions_uses_default(self):
+        from nemo_switchyard.strategy.nemo_switchyard_orchestrator_strategy import (
+            _DEFAULT_SPECIALIST_INSTRUCTIONS,
+        )
+
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
+            available_models=[_make_model_descriptor("gpt-4o")],
+        ))
+        inner_agent = strategy._agent.tools[0]._agent_instance
+        assert inner_agent.instructions == _DEFAULT_SPECIALIST_INSTRUCTIONS
+
+    def test_no_tool_name_uses_sanitized_model_id(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
+            available_models=[_make_model_descriptor("openai/gpt-4o")],
+        ))
+        assert strategy._agent.tools[0].name == "openai_gpt_4o"
+
+    def test_no_description_uses_default(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
+            available_models=[_make_model_descriptor("gpt-4o")],
+        ))
+        assert "gpt-4o" in strategy._agent.tools[0].description
+
+    def test_mixed_customization_across_specialists(self):
+        """One specialist customized, the other uses defaults."""
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
+            available_models=[
+                _make_model_descriptor("model-a", description="Model A"),
+                _make_model_descriptor(
+                    "model-b",
+                    description="Custom B",
+                    tool_name="b_expert",
+                    instructions="Be brief.",
+                ),
+            ],
+        ))
+        tools_by_name = {t.name: t for t in strategy._agent.tools}
+        assert "model_a" in tools_by_name
+        assert tools_by_name["model_a"].description == "Model A"
+
+        assert "b_expert" in tools_by_name
+        assert tools_by_name["b_expert"].description == "Custom B"
+        assert tools_by_name["b_expert"]._agent_instance.instructions == "Be brief."
 
 
 class TestSanitizeToolName:
