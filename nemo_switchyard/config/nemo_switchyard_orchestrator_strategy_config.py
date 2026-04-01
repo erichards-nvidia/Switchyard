@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 from typing import Any
 
-from nemo_switchyard.nemo_switchyard_routellm_strategy_config import (
+from nemo_switchyard.config.nemo_switchyard_routellm_strategy_config import (
     ModelConfig,
 )
 

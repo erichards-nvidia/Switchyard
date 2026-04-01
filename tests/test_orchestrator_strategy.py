@@ -1,20 +1,20 @@
-"""Unit tests for NemoSwitchyardOrchestratorStrategy (Phase 1)."""
+"""Unit tests for NemoSwitchyardOrchestratorStrategy."""
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from agents import OpenAIChatCompletionsModel
 
-from nemo_switchyard.nemo_switchyard_orchestrator_strategy_config import (
+from nemo_switchyard.config.nemo_switchyard_orchestrator_strategy_config import (
     ModelDescriptor,
     NemoSwitchyardOrchestratorStrategyConfig,
     SpecialistAgentSpec,
 )
-from nemo_switchyard.nemo_switchyard_routellm_strategy_config import (
+from nemo_switchyard.config.nemo_switchyard_routellm_strategy_config import (
     ModelBackendConfig,
     ModelConfig,
     ReasoningEffortPolicy,
 )
-from nemo_switchyard.proxy_context import ProxyContext
+from nemo_switchyard.core.proxy_context import ProxyContext
 from nemo_switchyard.strategy.nemo_switchyard_orchestrator_strategy import (
     NemoSwitchyardOrchestratorStrategy,
 )
@@ -32,9 +32,14 @@ def _make_config(**overrides) -> NemoSwitchyardOrchestratorStrategyConfig:
     return NemoSwitchyardOrchestratorStrategyConfig(**defaults)
 
 
-def _mock_run_result(final_output: str = "Hello!", usage: dict | None = None) -> MagicMock:
+def _mock_run_result(
+    final_output: str = "Hello!",
+    usage: dict | None = None,
+    response_id: str | None = None,
+) -> MagicMock:
     result = MagicMock()
     result.final_output = final_output
+    result.last_response_id = response_id
     if usage:
         resp = MagicMock()
         resp.usage.input_tokens = usage["input_tokens"]
@@ -152,6 +157,144 @@ class TestStrategyConstruction:
         strategy = NemoSwitchyardOrchestratorStrategy(_make_config(available_models=[]))
         assert strategy._agent is not None
 
+    def test_agent_uses_dynamic_instructions(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        assert callable(strategy._agent.instructions)
+
+
+# ------------------------------------------------------------------ #
+# Input preparation (_prepare_input)
+# ------------------------------------------------------------------ #
+
+
+class TestPrepareInput:
+    def test_simple_messages_pass_through(self):
+        _, items = NemoSwitchyardOrchestratorStrategy._prepare_input({
+            "messages": [
+                {"role": "user", "content": "Hello"},
+                {"role": "assistant", "content": "Hi"},
+                {"role": "user", "content": "How are you?"},
+            ],
+        })
+        assert isinstance(items, list)
+        assert len(items) == 3
+        assert items[0] == {"role": "user", "content": "Hello"}
+        assert items[1] == {"role": "assistant", "content": "Hi"}
+        assert items[2] == {"role": "user", "content": "How are you?"}
+
+    def test_system_message_extracted(self):
+        sys_msg, items = NemoSwitchyardOrchestratorStrategy._prepare_input({
+            "messages": [
+                {"role": "system", "content": "Be concise."},
+                {"role": "user", "content": "Hello"},
+            ],
+        })
+        assert sys_msg == "Be concise."
+        assert len(items) == 1
+        assert items[0] == {"role": "user", "content": "Hello"}
+
+    def test_developer_message_extracted(self):
+        sys_msg, items = NemoSwitchyardOrchestratorStrategy._prepare_input({
+            "messages": [
+                {"role": "developer", "content": "Respond in JSON."},
+                {"role": "user", "content": "List colors"},
+            ],
+        })
+        assert sys_msg == "Respond in JSON."
+        assert len(items) == 1
+
+    def test_multiple_system_messages_merged(self):
+        sys_msg, _ = NemoSwitchyardOrchestratorStrategy._prepare_input({
+            "messages": [
+                {"role": "system", "content": "Be concise."},
+                {"role": "developer", "content": "Respond in JSON."},
+                {"role": "user", "content": "Hello"},
+            ],
+        })
+        assert sys_msg == "Be concise.\n\nRespond in JSON."
+
+    def test_no_system_message_returns_none(self):
+        sys_msg, _ = NemoSwitchyardOrchestratorStrategy._prepare_input({
+            "messages": [{"role": "user", "content": "Hello"}],
+        })
+        assert sys_msg is None
+
+    def test_tool_calls_converted_to_function_call(self):
+        _, items = NemoSwitchyardOrchestratorStrategy._prepare_input({
+            "messages": [
+                {"role": "user", "content": "Weather?"},
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": "call_abc",
+                        "type": "function",
+                        "function": {"name": "get_weather", "arguments": '{"city":"SF"}'},
+                    }],
+                },
+                {"role": "tool", "tool_call_id": "call_abc", "content": "Sunny 72F"},
+                {"role": "assistant", "content": "It's sunny and 72F."},
+            ],
+        })
+        assert len(items) == 4
+        assert items[0] == {"role": "user", "content": "Weather?"}
+        assert items[1] == {
+            "type": "function_call",
+            "call_id": "call_abc",
+            "name": "get_weather",
+            "arguments": '{"city":"SF"}',
+        }
+        assert items[2] == {
+            "type": "function_call_output",
+            "call_id": "call_abc",
+            "output": "Sunny 72F",
+        }
+        assert items[3] == {"role": "assistant", "content": "It's sunny and 72F."}
+
+    def test_assistant_tool_calls_with_text_preserves_both(self):
+        _, items = NemoSwitchyardOrchestratorStrategy._prepare_input({
+            "messages": [{
+                "role": "assistant",
+                "content": "Let me check.",
+                "tool_calls": [{
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "search", "arguments": "{}"},
+                }],
+            }],
+        })
+        assert len(items) == 2
+        assert items[0]["type"] == "function_call"
+        assert items[1] == {"role": "assistant", "content": "Let me check."}
+
+    def test_empty_messages_returns_empty_string(self):
+        sys_msg, items = NemoSwitchyardOrchestratorStrategy._prepare_input({
+            "messages": [],
+        })
+        assert sys_msg is None
+        assert items == ""
+
+    def test_only_system_message_returns_empty_string(self):
+        sys_msg, items = NemoSwitchyardOrchestratorStrategy._prepare_input({
+            "messages": [{"role": "system", "content": "Be helpful."}],
+        })
+        assert sys_msg == "Be helpful."
+        assert items == ""
+
+    def test_multimodal_content_passes_through(self):
+        _, items = NemoSwitchyardOrchestratorStrategy._prepare_input({
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Describe this."},
+                    {"type": "image_url", "image_url": {"url": "http://example.com/i.png"}},
+                ],
+            }],
+        })
+        assert len(items) == 1
+        assert items[0]["role"] == "user"
+        assert isinstance(items[0]["content"], list)
+
 
 # ------------------------------------------------------------------ #
 # Direct response (Level 0)
@@ -185,7 +328,6 @@ class TestDirectResponse:
                 "messages": [{"role": "user", "content": "Test"}],
             })
 
-        assert response.id.startswith("chatcmpl-orch-")
         assert response.object == "chat.completion"
         assert response.model == "gpt-4o"
         assert len(response.choices) == 1
@@ -193,6 +335,34 @@ class TestDirectResponse:
         assert response.choices[0].message.role == "assistant"
         assert response.choices[0].finish_reason == "stop"
         assert response.created > 0
+
+    async def test_response_uses_sdk_response_id(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        ctx = ProxyContext()
+        mock_result = _mock_run_result("Hi", response_id="resp_abc123")
+
+        with patch(_RUNNER) as MockRunner:
+            MockRunner.run = AsyncMock(return_value=mock_result)
+            response = await strategy.aprocess(ctx, {
+                "model": "gpt-4o",
+                "messages": [{"role": "user", "content": "Hello"}],
+            })
+
+        assert response.id == "resp_abc123"
+
+    async def test_response_fallback_id_when_sdk_returns_none(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        ctx = ProxyContext()
+        mock_result = _mock_run_result("Hi", response_id=None)
+
+        with patch(_RUNNER) as MockRunner:
+            MockRunner.run = AsyncMock(return_value=mock_result)
+            response = await strategy.aprocess(ctx, {
+                "model": "gpt-4o",
+                "messages": [{"role": "user", "content": "Hello"}],
+            })
+
+        assert response.id.startswith("chatcmpl-orch-")
 
     async def test_response_includes_usage(self):
         strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
@@ -217,10 +387,9 @@ class TestDirectResponse:
     async def test_no_usage_when_raw_responses_empty(self):
         strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
         ctx = ProxyContext()
-        mock_result = _mock_run_result("Response")
 
         with patch(_RUNNER) as MockRunner:
-            MockRunner.run = AsyncMock(return_value=mock_result)
+            MockRunner.run = AsyncMock(return_value=_mock_run_result("Response"))
             response = await strategy.aprocess(ctx, {
                 "model": "gpt-4o",
                 "messages": [{"role": "user", "content": "Test"}],
@@ -231,10 +400,9 @@ class TestDirectResponse:
     async def test_sets_actual_model_in_context(self):
         strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
         ctx = ProxyContext()
-        mock_result = _mock_run_result("Response")
 
         with patch(_RUNNER) as MockRunner:
-            MockRunner.run = AsyncMock(return_value=mock_result)
+            MockRunner.run = AsyncMock(return_value=_mock_run_result("Response"))
             await strategy.aprocess(ctx, {
                 "model": "gpt-4o",
                 "messages": [{"role": "user", "content": "Test"}],
@@ -244,69 +412,141 @@ class TestDirectResponse:
 
 
 # ------------------------------------------------------------------ #
-# User message extraction
+# Full message passthrough
 # ------------------------------------------------------------------ #
 
 
-class TestMessageExtraction:
-    async def test_extracts_last_user_message(self):
+class TestMessagePassthrough:
+    async def test_full_conversation_passed_to_runner(self):
         strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
         ctx = ProxyContext()
-        mock_result = _mock_run_result("Response")
-        mock_run = AsyncMock(return_value=mock_result)
+        mock_run = AsyncMock(return_value=_mock_run_result("Answer"))
 
         with patch(_RUNNER) as MockRunner:
             MockRunner.run = mock_run
             await strategy.aprocess(ctx, {
                 "model": "gpt-4o",
                 "messages": [
-                    {"role": "system", "content": "You are helpful."},
                     {"role": "user", "content": "First question"},
                     {"role": "assistant", "content": "First answer"},
                     {"role": "user", "content": "Second question"},
                 ],
             })
 
-        assert mock_run.call_args.kwargs["input"] == "Second question"
+        input_items = mock_run.call_args.kwargs["input"]
+        assert isinstance(input_items, list)
+        assert len(input_items) == 3
+        assert input_items[0] == {"role": "user", "content": "First question"}
+        assert input_items[1] == {"role": "assistant", "content": "First answer"}
+        assert input_items[2] == {"role": "user", "content": "Second question"}
 
-    async def test_handles_empty_messages(self):
+    async def test_system_message_passed_via_context(self):
         strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
         ctx = ProxyContext()
-        mock_result = _mock_run_result("Fallback")
-        mock_run = AsyncMock(return_value=mock_result)
-
-        with patch(_RUNNER) as MockRunner:
-            MockRunner.run = mock_run
-            response = await strategy.aprocess(ctx, {
-                "model": "gpt-4o",
-                "messages": [],
-            })
-
-        assert mock_run.call_args.kwargs["input"] == ""
-        assert response.choices[0].message.content == "Fallback"
-
-    async def test_handles_multimodal_content(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
-        ctx = ProxyContext()
-        mock_result = _mock_run_result("Image description")
-        mock_run = AsyncMock(return_value=mock_result)
+        mock_run = AsyncMock(return_value=_mock_run_result("Answer"))
 
         with patch(_RUNNER) as MockRunner:
             MockRunner.run = mock_run
             await strategy.aprocess(ctx, {
                 "model": "gpt-4o",
                 "messages": [
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": "What is this?"},
-                            {"type": "image_url", "image_url": {"url": "http://example.com/i.png"}},
-                        ],
-                    }
+                    {"role": "system", "content": "Be concise."},
+                    {"role": "user", "content": "Hello"},
                 ],
             })
 
-        assert mock_run.call_args.kwargs["input"] == "What is this?"
+        run_context = mock_run.call_args.kwargs["context"]
+        assert run_context == {"system_message": "Be concise."}
+        input_items = mock_run.call_args.kwargs["input"]
+        assert len(input_items) == 1
+        assert input_items[0] == {"role": "user", "content": "Hello"}
+
+    async def test_no_system_message_passes_none_context(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        ctx = ProxyContext()
+        mock_run = AsyncMock(return_value=_mock_run_result("Answer"))
+
+        with patch(_RUNNER) as MockRunner:
+            MockRunner.run = mock_run
+            await strategy.aprocess(ctx, {
+                "model": "gpt-4o",
+                "messages": [{"role": "user", "content": "Hello"}],
+            })
+
+        assert mock_run.call_args.kwargs["context"] is None
+
+    async def test_tool_call_history_converted_and_passed(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        ctx = ProxyContext()
+        mock_run = AsyncMock(return_value=_mock_run_result("Result"))
+
+        with patch(_RUNNER) as MockRunner:
+            MockRunner.run = mock_run
+            await strategy.aprocess(ctx, {
+                "model": "gpt-4o",
+                "messages": [
+                    {"role": "user", "content": "Weather?"},
+                    {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {"name": "weather", "arguments": "{}"},
+                        }],
+                    },
+                    {"role": "tool", "tool_call_id": "call_1", "content": "Sunny"},
+                ],
+            })
+
+        input_items = mock_run.call_args.kwargs["input"]
+        assert len(input_items) == 3
+        assert input_items[1]["type"] == "function_call"
+        assert input_items[1]["call_id"] == "call_1"
+        assert input_items[2]["type"] == "function_call_output"
+        assert input_items[2]["output"] == "Sunny"
+
+    async def test_empty_messages_passes_empty_string(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        ctx = ProxyContext()
+        mock_run = AsyncMock(return_value=_mock_run_result("Fallback"))
+
+        with patch(_RUNNER) as MockRunner:
+            MockRunner.run = mock_run
+            await strategy.aprocess(ctx, {"model": "gpt-4o", "messages": []})
+
+        assert mock_run.call_args.kwargs["input"] == ""
+
+
+# ------------------------------------------------------------------ #
+# Dynamic instructions
+# ------------------------------------------------------------------ #
+
+
+class TestDynamicInstructions:
+    def test_base_instructions_without_system_message(self):
+        from nemo_switchyard.strategy.nemo_switchyard_orchestrator_strategy import (
+            _dynamic_instructions,
+        )
+
+        ctx = MagicMock()
+        ctx.context = None
+        result = _dynamic_instructions(ctx, MagicMock())
+        assert result == (
+            "You are a general-purpose assistant. "
+            "Answer the user's question directly and helpfully."
+        )
+
+    def test_system_message_appended(self):
+        from nemo_switchyard.strategy.nemo_switchyard_orchestrator_strategy import (
+            _dynamic_instructions,
+        )
+
+        ctx = MagicMock()
+        ctx.context = {"system_message": "Be concise."}
+        result = _dynamic_instructions(ctx, MagicMock())
+        assert "Be concise." in result
+        assert result.startswith("You are a general-purpose assistant.")
 
 
 # ------------------------------------------------------------------ #
@@ -318,10 +558,9 @@ class TestSyncProcess:
     def test_sync_returns_valid_response(self):
         strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
         ctx = ProxyContext()
-        mock_result = _mock_run_result("Sync response")
 
         with patch(_RUNNER) as MockRunner:
-            MockRunner.run_sync = MagicMock(return_value=mock_result)
+            MockRunner.run_sync = MagicMock(return_value=_mock_run_result("Sync response"))
             response = strategy.process(ctx, {
                 "model": "gpt-4o",
                 "messages": [{"role": "user", "content": "Hello"}],
@@ -330,6 +569,26 @@ class TestSyncProcess:
         assert response.choices[0].message.content == "Sync response"
         assert response.object == "chat.completion"
         assert ctx.metadata["_proxy_actual_model"] == "gpt-4o"
+
+    def test_sync_passes_full_messages_and_context(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        ctx = ProxyContext()
+        mock_run_sync = MagicMock(return_value=_mock_run_result("OK"))
+
+        with patch(_RUNNER) as MockRunner:
+            MockRunner.run_sync = mock_run_sync
+            strategy.process(ctx, {
+                "model": "gpt-4o",
+                "messages": [
+                    {"role": "system", "content": "Be brief."},
+                    {"role": "user", "content": "Hello"},
+                ],
+            })
+
+        assert mock_run_sync.call_args.kwargs["context"] == {"system_message": "Be brief."}
+        input_items = mock_run_sync.call_args.kwargs["input"]
+        assert len(input_items) == 1
+        assert input_items[0]["role"] == "user"
 
 
 # ------------------------------------------------------------------ #

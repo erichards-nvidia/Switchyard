@@ -1,4 +1,19 @@
-"""Orchestrator strategy using the OpenAI Agents SDK."""
+"""Orchestrator strategy using the OpenAI Agents SDK.
+
+Input messages flow through the SDK with near-zero conversion:
+
+* **user / assistant (text)** — pass directly as ``EasyInputMessageParam``.
+  The SDK's ``TResponseInputItem`` union already accepts Chat Completions
+  style ``{"role": …, "content": …}`` dicts.
+* **system / developer** — extracted and merged into the orchestrator's
+  ``dynamic_instructions`` so they combine with the base system prompt.
+* **assistant with tool_calls** — restructured to Responses API
+  ``function_call`` items (field rename only).
+* **tool results** — restructured to ``function_call_output`` items.
+
+Output is reconstructed as a ``ChatCompletion`` from ``RunResult``, using
+the SDK-provided ``last_response_id`` and aggregated usage.
+"""
 
 import logging
 import time
@@ -17,13 +32,13 @@ from openai.types import CompletionUsage
 from openai.types.chat import ChatCompletion, ChatCompletionMessage
 from openai.types.chat.chat_completion import Choice
 
-from nemo_switchyard.nemo_switchyard_orchestrator_strategy_config import (
+from nemo_switchyard.config.nemo_switchyard_orchestrator_strategy_config import (
     NemoSwitchyardOrchestratorStrategyConfig,
 )
 from nemo_switchyard.strategy.nemo_switchyard_strategy import NemoSwitchyardStrategy
 
 if TYPE_CHECKING:
-    from nemo_switchyard.proxy_context import ProxyContext
+    from nemo_switchyard.core.proxy_context import ProxyContext
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +48,16 @@ _DEFAULT_INSTRUCTIONS = (
 )
 
 
+def _dynamic_instructions(ctx: Any, _agent: Any) -> str:
+    """Build orchestrator instructions, merging caller-provided system messages."""
+    base = _DEFAULT_INSTRUCTIONS
+    if ctx and hasattr(ctx, "context") and isinstance(ctx.context, dict):
+        system_msg = ctx.context.get("system_message")
+        if system_msg:
+            return f"{base}\n\n{system_msg}"
+    return base
+
+
 class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
     """Orchestrator strategy backed by the OpenAI Agents SDK.
 
@@ -40,8 +65,10 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
     Instead of a single LLM call, it runs an Agents SDK execution loop that
     can answer directly, invoke tools, or delegate to specialist agents.
 
-    **Phase 1** — direct response only.  No tools, no specialist delegation.
-    The orchestrator model answers all requests via ``Runner.run()``.
+    The full Chat Completions ``messages`` array is passed through to the
+    SDK with minimal conversion.  System messages are incorporated via the
+    Agent's ``dynamic_instructions`` callback so they merge cleanly with
+    the orchestrator's base prompt.
     """
 
     def __init__(self, config: NemoSwitchyardOrchestratorStrategyConfig) -> None:
@@ -65,7 +92,7 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
         self._agent = Agent(
             name="orchestrator",
             model=model,
-            instructions=_DEFAULT_INSTRUCTIONS,
+            instructions=_dynamic_instructions,
         )
 
         logger.info(
@@ -75,38 +102,85 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
         )
 
     # ------------------------------------------------------------------
-    # Helpers
+    # Input preparation
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _extract_user_message(data: dict[str, Any]) -> str:
-        """Return the last user message from a Chat Completions request."""
+    def _prepare_input(
+        data: dict[str, Any],
+    ) -> tuple[str | None, str | list[dict[str, Any]]]:
+        """Convert Chat Completions messages to SDK input items.
+
+        Returns ``(system_message, input_items)`` where *system_message* is
+        the merged system/developer text (or ``None``) and *input_items* is
+        either a list of SDK-compatible dicts or an empty string when no
+        non-system messages are present.
+
+        Most messages pass through untouched via ``EasyInputMessageParam``.
+        Only ``assistant`` messages with ``tool_calls`` and ``tool`` result
+        messages are restructured (field rename, no semantic change).
+        """
         messages = data.get("messages", [])
-        for msg in reversed(messages):
-            if msg.get("role") != "user":
+        system_parts: list[str] = []
+        input_items: list[dict[str, Any]] = []
+
+        for msg in messages:
+            role = msg.get("role")
+
+            if role in ("system", "developer"):
+                content = msg.get("content", "")
+                if isinstance(content, str):
+                    system_parts.append(content)
+                elif isinstance(content, list):
+                    parts = [
+                        p.get("text", "")
+                        for p in content
+                        if isinstance(p, dict) and p.get("type") == "text"
+                    ]
+                    system_parts.append(" ".join(parts))
                 continue
-            content = msg.get("content", "")
-            if isinstance(content, str):
-                return content
-            if isinstance(content, list):
-                parts = [
-                    p.get("text", "")
-                    for p in content
-                    if isinstance(p, dict) and p.get("type") == "text"
-                ]
-                return " ".join(parts)
-            return str(content)
-        return ""
+
+            if role == "assistant" and msg.get("tool_calls"):
+                for tc in msg["tool_calls"]:
+                    input_items.append({
+                        "type": "function_call",
+                        "call_id": tc["id"],
+                        "name": tc["function"]["name"],
+                        "arguments": tc["function"]["arguments"],
+                    })
+                if msg.get("content"):
+                    input_items.append({"role": "assistant", "content": msg["content"]})
+                continue
+
+            if role == "tool":
+                input_items.append({
+                    "type": "function_call_output",
+                    "call_id": msg["tool_call_id"],
+                    "output": msg.get("content", ""),
+                })
+                continue
+
+            input_items.append(msg)
+
+        system_message = "\n\n".join(system_parts) if system_parts else None
+        if not input_items:
+            return system_message, ""
+        return system_message, input_items
+
+    # ------------------------------------------------------------------
+    # Output helpers
+    # ------------------------------------------------------------------
 
     @staticmethod
     def _build_response(
         final_output: str,
         model: str,
+        response_id: str | None = None,
         usage: CompletionUsage | None = None,
     ) -> ChatCompletion:
         """Wrap agent output in a Chat Completions response object."""
         return ChatCompletion(
-            id=f"chatcmpl-orch-{uuid.uuid4().hex[:12]}",
+            id=response_id or f"chatcmpl-orch-{uuid.uuid4().hex[:12]}",
             object="chat.completion",
             created=int(time.time()),
             model=model,
@@ -147,42 +221,47 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
     # Strategy interface
     # ------------------------------------------------------------------
 
+    def _run_and_build(self, ctx: "ProxyContext", result: Any) -> ChatCompletion:
+        """Common post-processing for both sync and async paths."""
+        usage = self._extract_usage(result)
+        response_id = getattr(result, "last_response_id", None)
+        response = self._build_response(
+            final_output=str(result.final_output) if result.final_output is not None else "",
+            model=self._config.orchestrator_model,
+            response_id=response_id,
+            usage=usage,
+        )
+        ctx.metadata["_proxy_actual_model"] = self._config.orchestrator_model
+        return response
+
     def process(self, ctx: "ProxyContext", data: Any) -> Any:
         """Sync path — delegates to ``Runner.run_sync``."""
-        user_message = self._extract_user_message(data)
-        logger.debug("Orchestrator sync processing: %s...", user_message[:100])
+        system_message, input_items = self._prepare_input(data)
+        run_context = {"system_message": system_message} if system_message else None
+        logger.debug("Orchestrator sync processing %d input items", _item_count(input_items))
 
         try:
-            result = Runner.run_sync(self._agent, input=user_message)
+            result = Runner.run_sync(self._agent, input=input_items, context=run_context)
         except Exception as e:
             logger.error("Orchestrator sync run failed: %s: %s", type(e).__name__, e)
             raise
 
-        usage = self._extract_usage(result)
-        response = self._build_response(
-            final_output=str(result.final_output) if result.final_output is not None else "",
-            model=self._config.orchestrator_model,
-            usage=usage,
-        )
-        ctx.metadata["_proxy_actual_model"] = self._config.orchestrator_model
-        return response
+        return self._run_and_build(ctx, result)
 
     async def aprocess(self, ctx: "ProxyContext", data: Any) -> Any:
         """Async path — delegates to ``Runner.run``."""
-        user_message = self._extract_user_message(data)
-        logger.debug("Orchestrator async processing: %s...", user_message[:100])
+        system_message, input_items = self._prepare_input(data)
+        run_context = {"system_message": system_message} if system_message else None
+        logger.debug("Orchestrator async processing %d input items", _item_count(input_items))
 
         try:
-            result = await Runner.run(self._agent, input=user_message)
+            result = await Runner.run(self._agent, input=input_items, context=run_context)
         except Exception as e:
             logger.error("Orchestrator async run failed: %s: %s", type(e).__name__, e)
             raise
 
-        usage = self._extract_usage(result)
-        response = self._build_response(
-            final_output=str(result.final_output) if result.final_output is not None else "",
-            model=self._config.orchestrator_model,
-            usage=usage,
-        )
-        ctx.metadata["_proxy_actual_model"] = self._config.orchestrator_model
-        return response
+        return self._run_and_build(ctx, result)
+
+
+def _item_count(items: str | list[Any]) -> int:
+    return 0 if isinstance(items, str) else len(items)

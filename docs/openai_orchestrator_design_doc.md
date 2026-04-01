@@ -251,24 +251,36 @@ set_tracing_disabled(True)                  # Disable OpenAI tracing (no OpenAI 
 
 With this setting, the SDK uses `OpenAIChatCompletionsModel` for all agents. The SDK's internal `chatcmpl_converter.py` handles translation between its internal Responses API format and Chat Completions format for all LLM calls — including tool calls, multi-turn conversations, and streaming. This converter is maintained by OpenAI and handles edge cases (assistant role in multi-turn, thinking blocks from Claude, strict JSON schemas).
 
-### Input boundary: Switchyard → SDK
+### Input boundary: Switchyard → SDK (near-lossless)
 
 `Runner.run()` accepts `input` as:
-- A **string** — treated as a user message. Simplest path, no translation needed.
-- A **list of Responses API items** — for full conversation history.
+- A **string** — treated as a user message.
+- A **list of `TResponseInputItem`** — for full conversation history.
 
-For MVP:
-- **System message** from the incoming request → passed via `dynamic_instructions` (SDK callback that generates the system prompt at runtime). Appended to the orchestrator's base instructions.
-- **User message** → passed as a string to `Runner.run()`. Zero translation.
-- **Multi-turn with simple messages** (user/assistant) → format-compatible with Responses API input items, pass directly.
-- **Multi-turn with tool call history** → requires conversion from Chat Completions tool_calls format to Responses API function_call items. Deferred to when needed; the SDK's internal converter handles this direction.
+The SDK's `TResponseInputItem` union includes `EasyInputMessageParam`, which accepts Chat Completions-style `{"role": …, "content": …}` dicts directly. This means most messages require **zero conversion**:
+
+| Chat Completions message type | Conversion | Notes |
+|---|---|---|
+| `user` (text or multimodal) | **None** — pass directly | `EasyInputMessageParam` |
+| `assistant` (text only) | **None** — pass directly | `EasyInputMessageParam` |
+| `system` / `developer` | **Extracted** → `dynamic_instructions` | Merged with orchestrator base prompt |
+| `assistant` with `tool_calls` | **Field rename** → `{"type": "function_call", …}` | `call_id`, `name`, `arguments` |
+| `tool` result | **Field rename** → `{"type": "function_call_output", …}` | `call_id`, `output` |
+
+The `_prepare_input()` method handles this:
+1. System/developer messages → extracted and merged into a single string for `dynamic_instructions`.
+2. Tool call messages → restructured from Chat Completions field layout to Responses API field layout (no semantic change).
+3. All other messages → passed through unchanged.
+
+The SDK's internal `Converter.items_to_messages()` then converts these items back to Chat Completions messages when calling the LLM — completing a lossless round-trip for simple messages and a field-rename-only conversion for tool calls.
 
 ### Output boundary: SDK → Switchyard
 
 `Runner.run()` returns a `RunResult`. We convert this back to a Chat Completions response:
 - `result.final_output` → `choices[0].message.content`
+- `result.last_response_id` → `ChatCompletion.id` (preserves the SDK's response ID)
+- `result.raw_responses` → aggregated `usage` (prompt_tokens, completion_tokens)
 - If the orchestrator's last response contains tool_calls for client-defined tools (not agent-tools), return them as-is so the client can handle them.
-- `result.raw_responses` provides usage data for the response.
 
 ### Two-outcome behavior
 
@@ -314,12 +326,11 @@ The following classes fall into two categories:
 4. The orchestrator Agent is fully constructed and ready to handle requests. No lazy initialization.
 
 **Per-request flow (`aprocess`):**
-1. Extract messages from the incoming Chat Completions request.
-2. System message (if present) → passed via the run context so `dynamic_instructions` appends it to the orchestrator's base instructions.
-3. Last user message → passed as a string to `Runner.run()`. No format translation needed.
-4. The SDK runs the orchestrator in Chat Completions mode (`set_default_openai_api("chat_completions")`). All LLM calls use Chat Completions format natively.
-5. If the orchestrator calls an agent-tool, the SDK self-resolves it (runs the specialist, returns result). If the final response contains tool_calls for client-defined tools, return them to the client.
-6. Convert `RunResult` to a Chat Completions response and return to the chain.
+1. `_prepare_input()` separates the incoming `messages` into: (a) system/developer text for `dynamic_instructions`, and (b) a list of SDK input items. Simple messages pass through as `EasyInputMessageParam`; tool call messages are restructured to Responses API format.
+2. Call `Runner.run()` with the input items and a context dict containing the system message. The `dynamic_instructions` callback merges the system message with the orchestrator's base prompt.
+3. The SDK runs the orchestrator in Chat Completions mode. All LLM calls use Chat Completions format natively (the SDK's internal `Converter.items_to_messages()` reconstructs Chat Completions messages from the input items).
+4. If the orchestrator calls an agent-tool, the SDK self-resolves it (runs the specialist, returns result). If the final response contains tool_calls for client-defined tools, return them to the client.
+5. Convert `RunResult` to a `ChatCompletion` response (using `last_response_id` and aggregated usage) and return to the chain.
 
 **Why the SDK owns the execution loop:** The agent-as-tool pattern requires a multi-turn execution loop: the orchestrator calls a tool, the tool (a sub-agent) runs, its result returns to the orchestrator, and the orchestrator decides the next step. Building this loop correctly requires handling streaming, error recovery, depth limits, and tracing. The OpenAI Agents SDK provides this via `Runner.run()` and `agent.as_tool()`, eliminating the need to implement it ourselves.
 
@@ -595,25 +606,30 @@ This gives the product the right balance of simplicity, extensibility, and contr
 
 This section breaks the implementation into incremental phases. Each phase is independently testable and builds on the previous one. No phase should require more than a few days of focused work.
 
-### Phase 1: Minimal orchestrator strategy (no delegation)
+### Phase 1: Orchestrator strategy with full message passthrough (no delegation)
 
-**Goal:** Prove the SDK integration works end-to-end. The orchestrator model answers directly — no specialist agents, no tools, no delegation. Just a single LLM call through the SDK in Chat Completions mode.
+**Goal:** Prove the SDK integration works end-to-end with lossless message translation. The orchestrator model answers directly — no specialist agents, no tools, no delegation. The full Chat Completions `messages` array passes through to the SDK with near-zero conversion.
 
 **Deliverables:**
 1. `NemoSwitchyardOrchestratorStrategyConfig` dataclass with `orchestrator_model: str` and `available_models: list[ModelDescriptor]` (unused in this phase).
 2. `ModelDescriptor` dataclass reusing existing `ModelBackendConfig` and `ModelConfig` from the RouteLLM strategy config, plus `description` for agent-tool descriptions.
 3. `NemoSwitchyardOrchestratorStrategy` class extending `NemoSwitchyardStrategy`.
 4. SDK initialization in `__init__`: `set_default_openai_api("chat_completions")`, `set_tracing_disabled(True)`.
-5. `__init__` creates the orchestrator `Agent` with `OpenAIChatCompletionsModel`, no tools, static instructions.
-6. `aprocess` extracts the last user message as a string, calls `Runner.run()`, converts `RunResult.final_output` to a Chat Completions response dict.
-7. Non-streaming only.
+5. `__init__` creates the orchestrator `Agent` with `OpenAIChatCompletionsModel`, no tools, `dynamic_instructions` callback.
+6. `_prepare_input()` separates system messages (for `dynamic_instructions`) from conversation messages (passed as `list[TResponseInputItem]`). Tool call messages are restructured from Chat Completions format to Responses API format. Simple messages pass through unchanged.
+7. `aprocess` calls `Runner.run()` with the prepared input items and run context, converts `RunResult` to a `ChatCompletion` response using `last_response_id` and aggregated usage.
+8. Non-streaming only.
 
 **Tests:**
 - Unit test: simple prompt → direct response.
 - Unit test: response format is valid Chat Completions.
+- Unit test: full multi-turn conversation passed to Runner.
+- Unit test: system message extracted and passed via context.
+- Unit test: tool call messages converted to Responses API format.
+- Unit test: dynamic instructions merge system message with base prompt.
 - Integration test (if API key available): real LLM call through the SDK.
 
-**What this proves:** SDK Chat Completions mode works. `Runner.run()` executes. Response conversion is correct. The strategy plugs into the chain.
+**What this proves:** SDK Chat Completions mode works. Full message passthrough is lossless. System messages flow through `dynamic_instructions`. `Runner.run()` executes. Response conversion is correct. The strategy plugs into the chain.
 
 ### Phase 2: Agent-as-tool with specialist models
 
@@ -633,21 +649,20 @@ This section breaks the implementation into incremental phases. Each phase is in
 
 **What this proves:** Agent-as-tool works. The SDK self-resolves specialist calls. The orchestrator correctly decides when to delegate vs. answer directly.
 
-### Phase 3: Dynamic instructions and caller-provided system messages
+### Phase 3: Specialist agent customization
 
-**Goal:** The caller can customize the orchestrator's behavior by including a system message in the request. Specialist agents can be customized via `SpecialistAgentSpec`.
+**Goal:** Specialist agents can be customized via `SpecialistAgentSpec`.
+
+*Note: `dynamic_instructions` and system message passthrough were implemented in Phase 1 as part of the lossless message translation design.*
 
 **Deliverables:**
-1. `dynamic_instructions` callback on the orchestrator Agent: base instructions + caller's system message (if present in the request).
-2. `aprocess` extracts system message from incoming `messages` array, passes it via the run context.
-3. `SpecialistAgentSpec` support: if a `specialist_overrides` entry matches a model, use the custom name/description/instructions instead of auto-generated defaults.
+1. `SpecialistAgentSpec` support: if a `specialist_overrides` entry matches a model, use the custom name/description/instructions instead of auto-generated defaults.
 
 **Tests:**
-- Unit test: request with system message → orchestrator instructions include it.
-- Unit test: request without system message → orchestrator uses base instructions only.
 - Unit test: specialist override changes tool name and description.
+- Unit test: specialist override provides custom instructions.
 
-**What this proves:** Caller-provided context flows through correctly. Specialist customization works.
+**What this proves:** Specialist customization works.
 
 ### Phase 4: Streaming support
 
@@ -704,9 +719,9 @@ This section breaks the implementation into incremental phases. Each phase is in
 
 | Phase | What it adds | Key risk addressed |
 |---|---|---|
-| 1 | Strategy skeleton, SDK integration, basic request/response | Does the SDK work in Chat Completions mode? |
+| 1 | Strategy skeleton, SDK integration, full message passthrough, system message via dynamic_instructions | Does the SDK work in Chat Completions mode? Is message translation lossless? |
 | 2 | Agent-as-tool, specialist delegation | Does the agent-as-tool pattern work with our models? |
-| 3 | Dynamic instructions, system message passthrough, specialist overrides | Can callers customize orchestrator behavior? |
+| 3 | Specialist agent customization (overrides) | Can specialists be customized beyond auto-generated defaults? |
 | 4 | Streaming | Does streaming work through the SDK execution loop? |
 | 5 | Policy filtering, model validation | Is policy enforcement correct at construction time? |
 | 6 | Recipe, integration tests, docs | Is it production-ready and easy to adopt? |
