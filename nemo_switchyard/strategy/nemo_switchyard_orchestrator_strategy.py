@@ -103,10 +103,10 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
                 name=descriptor.model_id,
                 model=sdk_model,
                 model_settings=model_settings,
-                instructions=_DEFAULT_SPECIALIST_INSTRUCTIONS,
+                instructions=descriptor.instructions or _DEFAULT_SPECIALIST_INSTRUCTIONS,
             )
 
-            tool_name = _sanitize_tool_name(descriptor.model_id)
+            tool_name = descriptor.tool_name or _sanitize_tool_name(descriptor.model_id)
             tool_description = descriptor.description or f"Delegate to {descriptor.model_id}"
 
             tools.append(specialist.as_tool(

@@ -21,11 +21,18 @@ class ModelDescriptor:
         config: Per-model capability and backend connection config.
         description: Description for the agent-tool.  If not provided,
             auto-generated from *model_id*.
+        tool_name: Custom tool name exposed to the orchestrator.  If not
+            provided, derived from *model_id* by replacing non-alphanumeric
+            characters with underscores.
+        instructions: Custom system prompt for the specialist agent.  If not
+            provided, a generic default is used.
     """
 
     model_id: str
     config: ModelConfig = field(default_factory=ModelConfig)
     description: str | None = None
+    tool_name: str | None = None
+    instructions: str | None = None
 
     def to_sdk_model(self) -> Any:
         """Construct an ``OpenAIChatCompletionsModel`` from this descriptor.
@@ -70,28 +77,6 @@ class ModelDescriptor:
 
 
 @dataclass
-class SpecialistAgentSpec:
-    """Optional override for how a declared model is wrapped as an agent-tool.
-
-    By default, the orchestrator auto-generates agent-tools from
-    ``ModelDescriptor`` alone.  Use *specialist_overrides* in the config
-    only when you need to customise the agent's behaviour beyond what
-    ``ModelDescriptor`` provides.
-
-    Attributes:
-        model_id: Which model this override applies to.
-        name: Custom tool name (defaults to *model_id*).
-        description: Custom tool description.
-        instructions: Custom system prompt for the specialist agent.
-    """
-
-    model_id: str
-    name: str | None = None
-    description: str | None = None
-    instructions: str | None = None
-
-
-@dataclass
 class NemoSwitchyardOrchestratorStrategyConfig:
     """Configuration for :class:`NemoSwitchyardOrchestratorStrategy`.
 
@@ -105,8 +90,6 @@ class NemoSwitchyardOrchestratorStrategyConfig:
             Falls back to the OpenAI default when ``None``.
         allowed_model_ids: Optional allowlist; if set, only these models
             from *available_models* are wrapped as agent-tools.
-        specialist_overrides: Custom specialist definitions that override
-            auto-generated agent-tools.
         max_delegation_depth: Maximum agent delegation depth.
         max_tool_calls: Maximum tool calls per run.  ``None`` = unlimited.
     """
@@ -116,6 +99,5 @@ class NemoSwitchyardOrchestratorStrategyConfig:
     orchestrator_api_key: str | None = None
     orchestrator_base_url: str | None = None
     allowed_model_ids: list[str] | None = None
-    specialist_overrides: list[SpecialistAgentSpec] = field(default_factory=list)
     max_delegation_depth: int = 3
     max_tool_calls: int | None = None
