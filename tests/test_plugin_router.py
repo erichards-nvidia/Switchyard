@@ -7,19 +7,20 @@ Tests cover:
 4. RoutingStatsEndpoint compatibility with both strategy types
 """
 
-from unittest.mock import AsyncMock, MagicMock, patch
 from typing import Any, Optional
+from unittest.mock import MagicMock
 
 import pytest
 
-from nemo_switchyard.proxy_context import ProxyContext
-from nemo_switchyard.router_plugin import NemoSwitchyardRouterPlugin, RoutingDecision
-from nemo_switchyard.nemo_switchyard_plugin_router_strategy_config import PluginRouterStrategyConfig
+from nemo_switchyard.config.nemo_switchyard_plugin_router_strategy_config import (
+    PluginRouterStrategyConfig,
+)
+from nemo_switchyard.core.proxy_context import ProxyContext
+from nemo_switchyard.core.router_plugin import NemoSwitchyardRouterPlugin, RoutingDecision
 from nemo_switchyard.strategy.nemo_switchyard_plugin_router_strategy import (
     NemoSwitchyardPluginRouterStrategy,
     PluginRoutingStats,
 )
-
 
 # ---------------------------------------------------------------------------
 # Test fixtures: a simple router plugin for testing
@@ -159,7 +160,7 @@ class TestPluginRouterStrategy:
             {"role": "system", "content": "You are helpful"},
             {"role": "user", "content": "Hello world"},
         ]
-        prompt = NemoSwitchyardPluginRouterStrategy._extract_user_prompt(messages)
+        prompt = NemoSwitchyardPluginRouterStrategy.extract_user_prompt(messages)
         assert prompt == "Hello world"
 
     def test_extract_user_prompt_multi_turn(self):
@@ -168,12 +169,12 @@ class TestPluginRouterStrategy:
             {"role": "assistant", "content": "Answer"},
             {"role": "user", "content": "Follow up about math"},
         ]
-        prompt = NemoSwitchyardPluginRouterStrategy._extract_user_prompt(messages)
+        prompt = NemoSwitchyardPluginRouterStrategy.extract_user_prompt(messages)
         assert prompt == "Follow up about math"
 
     def test_extract_user_prompt_no_user(self):
         messages = [{"role": "system", "content": "System only"}]
-        prompt = NemoSwitchyardPluginRouterStrategy._extract_user_prompt(messages)
+        prompt = NemoSwitchyardPluginRouterStrategy.extract_user_prompt(messages)
         assert prompt is None
 
     def test_extract_user_prompt_content_blocks(self):
@@ -186,63 +187,63 @@ class TestPluginRouterStrategy:
                 ],
             }
         ]
-        prompt = NemoSwitchyardPluginRouterStrategy._extract_user_prompt(messages)
+        prompt = NemoSwitchyardPluginRouterStrategy.extract_user_prompt(messages)
         assert prompt == "Describe this image"
 
-    @patch("litellm.completion")
-    def test_process_routes_math_to_strong(self, mock_completion):
-        mock_completion.return_value = MagicMock(usage=MagicMock(
+    def test_process_routes_math_to_strong(self):
+        strategy, router = self._make_strategy()
+        mock_response = MagicMock(usage=MagicMock(
             prompt_tokens=10, completion_tokens=20, total_tokens=30,
         ))
+        strategy._backend.completion = MagicMock(return_value=mock_response)
 
-        strategy, router = self._make_strategy()
         ctx = ProxyContext()
         data = {"messages": [{"role": "user", "content": "solve math equation"}]}
 
         strategy.process(ctx, data)
 
-        call_kwargs = mock_completion.call_args
-        assert call_kwargs[1]["model"] == "strong-model"
+        call_kwargs = strategy._backend.completion.call_args[1]
+        assert call_kwargs["model"] == "strong-model"
         assert ctx.metadata["routing_decision"]["model"] == "strong-model"
         assert ctx.metadata["routing_decision"]["router"] == "test-router"
 
-    @patch("litellm.completion")
-    def test_process_routes_general_to_weak(self, mock_completion):
-        mock_completion.return_value = MagicMock(usage=MagicMock(
+    def test_process_routes_general_to_weak(self):
+        strategy, router = self._make_strategy()
+        mock_response = MagicMock(usage=MagicMock(
             prompt_tokens=5, completion_tokens=10, total_tokens=15,
         ))
+        strategy._backend.completion = MagicMock(return_value=mock_response)
 
-        strategy, router = self._make_strategy()
         ctx = ProxyContext()
         data = {"messages": [{"role": "user", "content": "hello there"}]}
 
         strategy.process(ctx, data)
 
-        call_kwargs = mock_completion.call_args
-        assert call_kwargs[1]["model"] == "weak-model"
+        call_kwargs = strategy._backend.completion.call_args[1]
+        assert call_kwargs["model"] == "weak-model"
 
-    @patch("litellm.completion")
-    def test_process_no_user_message_uses_default(self, mock_completion):
-        mock_completion.return_value = MagicMock(usage=MagicMock(
+    def test_process_no_user_message_uses_default(self):
+        strategy, _ = self._make_strategy()
+        mock_response = MagicMock(usage=MagicMock(
             prompt_tokens=5, completion_tokens=10, total_tokens=15,
         ))
+        strategy._backend.completion = MagicMock(return_value=mock_response)
 
-        strategy, _ = self._make_strategy()
         ctx = ProxyContext()
         data = {"messages": [{"role": "system", "content": "system prompt"}]}
 
         strategy.process(ctx, data)
 
-        call_kwargs = mock_completion.call_args
-        assert call_kwargs[1]["model"] == "fallback-model"
+        call_kwargs = strategy._backend.completion.call_args[1]
+        assert call_kwargs["model"] == "fallback-model"
 
-    @patch("litellm.completion")
-    def test_stats_tracking(self, mock_completion):
-        mock_completion.return_value = MagicMock(usage=MagicMock(
+    def test_stats_tracking(self):
+        strategy, _ = self._make_strategy()
+        mock_response = MagicMock(usage=MagicMock(
             prompt_tokens=10, completion_tokens=20, total_tokens=30,
         ))
+        strategy._backend.completion = MagicMock(return_value=mock_response)
 
-        strategy, _ = self._make_strategy()
         ctx = ProxyContext()
 
         strategy.process(ctx, {"messages": [{"role": "user", "content": "math problem"}]})
@@ -254,13 +255,13 @@ class TestPluginRouterStrategy:
         assert "strong-model" in stats["models"]
         assert "weak-model" in stats["models"]
 
-    @patch("litellm.completion")
-    def test_stats_reset(self, mock_completion):
-        mock_completion.return_value = MagicMock(usage=MagicMock(
+    def test_stats_reset(self):
+        strategy, _ = self._make_strategy()
+        mock_response = MagicMock(usage=MagicMock(
             prompt_tokens=5, completion_tokens=10, total_tokens=15,
         ))
+        strategy._backend.completion = MagicMock(return_value=mock_response)
 
-        strategy, _ = self._make_strategy()
         ctx = ProxyContext()
         strategy.process(ctx, {"messages": [{"role": "user", "content": "hi"}]})
 
@@ -268,11 +269,10 @@ class TestPluginRouterStrategy:
         stats = strategy.get_routing_stats()
         assert stats["total_requests"] == 0
 
-    @patch("litellm.completion")
-    def test_proxy_keys_stripped(self, mock_completion):
-        mock_completion.return_value = MagicMock(usage=None)
-
+    def test_proxy_keys_stripped(self):
         strategy, _ = self._make_strategy()
+        strategy._backend.completion = MagicMock(return_value=MagicMock(usage=None))
+
         ctx = ProxyContext()
         data = {
             "messages": [{"role": "user", "content": "hi"}],
@@ -281,7 +281,7 @@ class TestPluginRouterStrategy:
 
         strategy.process(ctx, data)
 
-        call_kwargs = mock_completion.call_args[1]
+        call_kwargs = strategy._backend.completion.call_args[1]
         assert "_proxy_session_id" not in call_kwargs
 
     def test_api_base_and_key_forwarded(self):
@@ -289,7 +289,7 @@ class TestPluginRouterStrategy:
             api_base="https://example.com/v1",
             api_key="test-key",
         )
-        extra = strategy._build_litellm_extra()
+        extra = strategy._backend._build_extra()
         assert extra["api_base"] == "https://example.com/v1"
         assert extra["api_key"] == "test-key"
 
@@ -302,8 +302,8 @@ class TestPluginRouterStrategy:
 class TestVLLMSemanticRouterPlugin:
     def test_parse_classification_response(self):
         from nemo_switchyard.plugins.vllm_semantic_router import (
-            VLLMSemanticRouterPlugin,
             VLLMSemanticRouterConfig,
+            VLLMSemanticRouterPlugin,
         )
 
         plugin = VLLMSemanticRouterPlugin(VLLMSemanticRouterConfig(
@@ -327,8 +327,8 @@ class TestVLLMSemanticRouterPlugin:
 
     def test_model_mapping(self):
         from nemo_switchyard.plugins.vllm_semantic_router import (
-            VLLMSemanticRouterPlugin,
             VLLMSemanticRouterConfig,
+            VLLMSemanticRouterPlugin,
         )
 
         plugin = VLLMSemanticRouterPlugin(VLLMSemanticRouterConfig(
@@ -345,8 +345,8 @@ class TestVLLMSemanticRouterPlugin:
 
     def test_fallback_on_no_model_in_response(self):
         from nemo_switchyard.plugins.vllm_semantic_router import (
-            VLLMSemanticRouterPlugin,
             VLLMSemanticRouterConfig,
+            VLLMSemanticRouterPlugin,
         )
 
         plugin = VLLMSemanticRouterPlugin(VLLMSemanticRouterConfig(
@@ -362,8 +362,8 @@ class TestVLLMSemanticRouterPlugin:
 
     def test_route_with_none_prompt(self):
         from nemo_switchyard.plugins.vllm_semantic_router import (
-            VLLMSemanticRouterPlugin,
             VLLMSemanticRouterConfig,
+            VLLMSemanticRouterPlugin,
         )
 
         plugin = VLLMSemanticRouterPlugin(VLLMSemanticRouterConfig(
@@ -376,8 +376,8 @@ class TestVLLMSemanticRouterPlugin:
 
     def test_stats_tracking(self):
         from nemo_switchyard.plugins.vllm_semantic_router import (
-            VLLMSemanticRouterPlugin,
             VLLMSemanticRouterConfig,
+            VLLMSemanticRouterPlugin,
         )
 
         plugin = VLLMSemanticRouterPlugin(VLLMSemanticRouterConfig())
@@ -392,8 +392,8 @@ class TestVLLMSemanticRouterPlugin:
 
     def test_stats_reset(self):
         from nemo_switchyard.plugins.vllm_semantic_router import (
-            VLLMSemanticRouterPlugin,
             VLLMSemanticRouterConfig,
+            VLLMSemanticRouterPlugin,
         )
 
         plugin = VLLMSemanticRouterPlugin(VLLMSemanticRouterConfig())

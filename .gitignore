@@ -129,4 +129,10 @@ swebench_runs*.json
 **/.file_locks/*
 runs/**/*.*
 third party/**/*.*
+
+# Scratch / local working files
+scratch/
+
+# Benchmark result directories
+bench_results*/
 jobs/**/*.*

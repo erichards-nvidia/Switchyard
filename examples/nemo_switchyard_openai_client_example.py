@@ -28,7 +28,7 @@ from nemo_switchyard.strategy import (
     NemoSwitchyardRequestBufferStrategy,
     NemoSwitchyardDebugStrategy,
 )
-from nemo_switchyard.nemo_switchyard_debug_strategy_config import (
+from nemo_switchyard.config.nemo_switchyard_debug_strategy_config import (
     NemoSwitchyardDebugStrategyConfig,
 )
 

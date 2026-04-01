@@ -33,14 +33,14 @@ from nemo_switchyard.plugins.vllm_semantic_router import (
     VLLMSemanticRouterConfig,
     VLLMSemanticRouterPlugin,
 )
-from nemo_switchyard.nemo_switchyard_plugin_router_strategy_config import (
+from nemo_switchyard.config.nemo_switchyard_plugin_router_strategy_config import (
     PluginRouterStrategyConfig,
 )
 from nemo_switchyard.strategy.nemo_switchyard_plugin_router_strategy import (
     NemoSwitchyardPluginRouterStrategy,
 )
-from nemo_switchyard.nemo_switchyard import NemoSwitchyard
-from nemo_switchyard.proxy_context import ProxyContext
+from nemo_switchyard.core.nemo_switchyard import NemoSwitchyard
+from nemo_switchyard.core.proxy_context import ProxyContext
 
 logging.basicConfig(
     level=logging.INFO,

@@ -6,11 +6,23 @@ Nemo Switchyard is a Python control plane library for LLM traffic orchestration.
 
 ```
 nemo_switchyard/
-├── nemo_switchyard.py                  # Core orchestrator — chains strategies
-├── proxy_context.py                    # Shared request context (ProxyContext dataclass)
-├── nemo_switchyard_recipes.py          # Pre-built strategy configurations
-├── nemo_switchyard_exceptions.py       # Custom exception hierarchy
-├── nemo_switchyard_*_config.py         # Strategy config dataclasses
+├── core/                               # Core library (no server dependencies)
+│   ├── nemo_switchyard.py              # Orchestrator — chains strategies, injects LLMClientPool
+│   ├── proxy_context.py                # Shared request context (ProxyContext dataclass)
+│   ├── nemo_switchyard_recipes.py      # Pre-built strategy configurations
+│   ├── nemo_switchyard_exceptions.py   # Custom exception hierarchy
+│   ├── llm_client.py                   # LLM client abstractions (OpenAILLMClient, AnthropicHTTPClient, LiteLLMClient)
+│   ├── llm_client_pool.py             # Shared client registry — dispatches calls by model name
+│   └── router_plugin.py               # Abstract router plugin interface
+├── config/                             # Strategy configuration dataclasses
+│   ├── nemo_switchyard_openai_client_strategy_config.py
+│   ├── nemo_switchyard_routellm_strategy_config.py
+│   ├── nemo_switchyard_model_comparison_strategy_config.py
+│   ├── nemo_switchyard_streaming_data_logging_strategy_config.py
+│   ├── nemo_switchyard_debug_strategy_config.py
+│   ├── nemo_switchyard_plugin_router_strategy_config.py
+│   ├── nemo_switchyard_stats_strategy_config.py
+│   └── nemo_switchyard_translator_strategy_config.py
 ├── strategy/                           # Strategy implementations (the core abstraction)
 │   ├── nemo_switchyard_strategy.py     # Abstract base class — read this first
 │   ├── nemo_switchyard_openai_client_strategy.py
@@ -19,9 +31,11 @@ nemo_switchyard/
 │   ├── nemo_switchyard_openai_to_anthropic_strategy.py
 │   ├── nemo_switchyard_streaming_data_logging_strategy.py
 │   ├── nemo_switchyard_model_comparison_strategy.py
+│   ├── nemo_switchyard_plugin_router_strategy.py
 │   ├── nemo_switchyard_request_buffer_strategy.py
 │   ├── nemo_switchyard_stats_strategy.py
-│   └── nemo_switchyard_debug_strategy.py
+│   ├── nemo_switchyard_debug_strategy.py
+│   └── request_preparation_mixin.py    # Shared request pre-processing helpers
 ├── translation/                        # Pure format conversion functions
 │   ├── anthropic_openai.py             # Anthropic <-> OpenAI message/tool translation
 │   └── responses_openai.py             # Responses API <-> Chat Completions
@@ -31,9 +45,13 @@ nemo_switchyard/
 │   └── pair_processor.py              # Request-response pair format
 └── server/                             # FastAPI HTTP layer
     ├── nemo_switchyard_server.py        # App factory, CORS, exception handlers
-    ├── run_openai_server.py             # CLI: nemo-switchyard-openai
-    ├── run_anthropic_server.py          # CLI: nemo-switchyard-anthropic
-    ├── run_opencode_server.py           # CLI: nemo-switchyard-opencode
+    ├── run_server.py                    # Unified CLI: nemo-switchyard (subcommands below)
+    ├── endpoint_sets.py                 # InboundFormat enum + build_endpoints() factory
+    ├── run_openai_server.py             # Compat wrapper → nemo-switchyard passthrough --inbound openai
+    ├── run_anthropic_server.py          # Compat wrapper → nemo-switchyard passthrough --inbound anthropic
+    ├── run_opencode_server.py           # Compat wrapper → nemo-switchyard opencode
+    ├── run_router_server.py             # Compat wrapper → nemo-switchyard routellm
+    ├── run_vllm_sr_server.py            # Compat wrapper → nemo-switchyard vllm-router
     └── endpoints/                       # Route handlers
         ├── openai_endpoint.py           # POST /v1/chat/completions
         ├── openai_responses_endpoint.py # POST /v1/responses
@@ -77,13 +95,33 @@ uv sync --extra dev     # Dev
 
 ### Running the Server
 
+The unified `nemo-switchyard` CLI has four subcommands:
+
 ```bash
 # Set API key for the backend
 export OPENAI_API_KEY="your-key"
 
-nemo-switchyard-openai --port 4000       # OpenAI format: /v1/chat/completions
-nemo-switchyard-anthropic --port 4000    # Anthropic format: /v1/messages
-nemo-switchyard-opencode --port 4000     # OpenAI format + RL logging
+# Direct passthrough (OpenAI or Anthropic inbound format)
+nemo-switchyard passthrough --port 4000                    # OpenAI format (default)
+nemo-switchyard passthrough --inbound anthropic --port 4000 # Anthropic format
+nemo-switchyard passthrough --inbound both --port 4000      # Both formats
+
+# OpenCode trace collection (always-on RL logging)
+nemo-switchyard opencode --port 4000
+
+# RouteLLM routing between strong/weak models
+nemo-switchyard routellm --strong-model gpt-4o --weak-model gpt-4o-mini
+
+# vLLM Semantic Router
+nemo-switchyard vllm-router --classification-url http://localhost:8080/api/v1/classify/intent
+```
+
+Old entry points still work as backward-compatible wrappers:
+
+```bash
+nemo-switchyard-openai --port 4000       # → nemo-switchyard passthrough --inbound openai
+nemo-switchyard-anthropic --port 4000    # → nemo-switchyard passthrough --inbound anthropic
+nemo-switchyard-opencode --port 4000     # → nemo-switchyard opencode
 ```
 
 ### Testing
@@ -129,6 +167,10 @@ Everything flows through a linear chain of `NemoSwitchyardStrategy` subclasses. 
 Request → [Strategy A] → [Strategy B] → [Strategy C] → Response
               ↕                ↕               ↕
           ProxyContext    ProxyContext    ProxyContext
+                    \         |         /
+                     ---- LLMClientPool ----
+                    /         |         \
+            OpenAILLMClient  AnthropicHTTPClient  LiteLLMClient
 ```
 
 ### Strategy base class (`strategy/nemo_switchyard_strategy.py`)
@@ -141,6 +183,17 @@ Optional overrides:
 - `aprocess_responses(ctx, data)` — Responses API handling (defaults to `aprocess`)
 - `list_models()` / `alist_models()` — model listing
 - `get_endpoint()` — contribute HTTP routes to the server
+- `set_client_pool(pool)` — receive the shared `LLMClientPool` (called by `NemoSwitchyard`)
+
+### LLMClientPool (`core/llm_client_pool.py`)
+
+A shared registry of LLM client instances. Strategies call `pool.completion()` / `pool.acompletion()` / `pool.aresponses()` and the pool dispatches to the right client based on the model name.
+
+- **`OpenAILLMClient`** — wraps the OpenAI SDK (`openai.OpenAI` / `openai.AsyncOpenAI`)
+- **`AnthropicHTTPClient`** — direct HTTPX client for Anthropic's Messages API
+- **`LiteLLMClient`** — wraps `litellm.completion` / `litellm.acompletion` for multi-provider routing
+
+The pool is created by the server CLI, passed to `NemoSwitchyard(strategies, client_pool=pool)`, and injected into each strategy's `set_client_pool()` method. Strategies that need LLM calls use `self._pool` when available, falling back to their own internal client for standalone (library) mode.
 
 ### ProxyContext
 
@@ -152,7 +205,7 @@ Optional overrides:
 
 1. Create `nemo_switchyard/strategy/nemo_switchyard_<name>_strategy.py`
 2. Subclass `NemoSwitchyardStrategy`, implement `process()` and `aprocess()`
-3. If it needs config, create a matching `nemo_switchyard_<name>_strategy_config.py` dataclass
+3. If it needs config, create a matching `nemo_switchyard/config/nemo_switchyard_<name>_strategy_config.py` dataclass
 4. Export from `nemo_switchyard/strategy/__init__.py` and `nemo_switchyard/__init__.py`
 5. Add to `__all__` in both files
 6. Write tests in `tests/test_<name>_strategy.py`
@@ -210,9 +263,9 @@ class NemoSwitchyardFooStrategy(NemoSwitchyardStrategy):
 
 ### Ask first
 - Modifying `pyproject.toml` dependencies
-- Changes to the server CLI entry points (`run_*_server.py`)
+- Changes to the unified server CLI (`run_server.py`) or subcommand structure
 - Adding new HTTP endpoints
-- Changing the `NemoSwitchyardStrategy` base class interface
+- Changing the `NemoSwitchyardStrategy` base class interface or `LLMClientPool` dispatch logic
 
 ### Never do
 - Commit API keys, tokens, or secrets

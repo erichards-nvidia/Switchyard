@@ -3,7 +3,7 @@
 from enum import Enum
 from typing import Optional
 
-from nemo_switchyard.nemo_switchyard import NemoSwitchyard
+from nemo_switchyard.core.nemo_switchyard import NemoSwitchyard
 
 
 class RecipeName(Enum):
@@ -12,13 +12,13 @@ class RecipeName(Enum):
     OPENAI = "openai"
     ANTHROPIC = "anthropic"
     VLLM_SEMANTIC_ROUTER = "vllm_semantic_router"
-from nemo_switchyard.nemo_switchyard_openai_client_strategy_config import (
+from nemo_switchyard.config.nemo_switchyard_openai_client_strategy_config import (
     NemoSwitchyardOpenAIClientStrategyConfig,
 )
-from nemo_switchyard.nemo_switchyard_streaming_data_logging_strategy_config import (
+from nemo_switchyard.config.nemo_switchyard_streaming_data_logging_strategy_config import (
     NemoSwitchyardStreamingDataLoggingStrategyConfig,
 )
-from nemo_switchyard.nemo_switchyard_debug_strategy_config import (
+from nemo_switchyard.config.nemo_switchyard_debug_strategy_config import (
     NemoSwitchyardDebugStrategyConfig,
 )
 from nemo_switchyard.strategy.nemo_switchyard_openai_client_strategy import (
@@ -76,7 +76,7 @@ class NemoSwitchyardRecipes:
 
         Chain: RouteLLM (routes + calls LLM via RouteLLM Controller)
         """
-        from nemo_switchyard.nemo_switchyard_routellm_strategy_config import (
+        from nemo_switchyard.config.nemo_switchyard_routellm_strategy_config import (
             ModelConfig,
             NemoSwitchyardRouteLLMStrategyConfig,
         )
@@ -265,7 +265,7 @@ class NemoSwitchyardRecipes:
         from nemo_switchyard.strategy.nemo_switchyard_plugin_router_strategy import (
             NemoSwitchyardPluginRouterStrategy,
         )
-        from nemo_switchyard.nemo_switchyard_plugin_router_strategy_config import (
+        from nemo_switchyard.config.nemo_switchyard_plugin_router_strategy_config import (
             PluginRouterStrategyConfig,
         )
 

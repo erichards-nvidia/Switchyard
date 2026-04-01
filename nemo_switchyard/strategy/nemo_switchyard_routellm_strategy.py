@@ -6,55 +6,24 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from nemo_switchyard.nemo_switchyard_routellm_strategy_config import (
-    ModelBackendConfig,
+from nemo_switchyard.config.nemo_switchyard_routellm_strategy_config import (
     ModelConfig,
     NemoSwitchyardRouteLLMStrategyConfig,
     ReasoningEffortPolicy,
 )
+from nemo_switchyard.core.llm_client import (
+    AnthropicHTTPClient,
+    LiteLLMClient,
+    OpenAILLMClient,
+)
 from nemo_switchyard.strategy.nemo_switchyard_strategy import NemoSwitchyardStrategy
+from nemo_switchyard.strategy.request_preparation_mixin import RequestPreparationMixin
 
 if TYPE_CHECKING:
-    from openai import AsyncOpenAI, OpenAI
-
-    from nemo_switchyard.proxy_context import ProxyContext
+    from nemo_switchyard.core.proxy_context import ProxyContext
     from nemo_switchyard.server.endpoints.nemo_switchyard_endpoint import NemoSwitchyardEndpoint
 
 logger = logging.getLogger(__name__)
-
-
-class _DictAsObj:
-    """Thin wrapper that gives attribute access to a nested dict.
-
-    Used to wrap translated Anthropic responses so that code expecting
-    SDK response objects (e.g. ``response.usage.prompt_tokens``) works
-    without changes.  Also supports ``model_dump()`` and ``to_dict()``
-    so that the endpoint serialisation layer (which checks for these
-    methods) can convert the object back to a plain dict.
-    """
-
-    def __init__(self, d: dict) -> None:
-        self._raw = d
-        for k, v in d.items():
-            if isinstance(v, dict):
-                setattr(self, k, _DictAsObj(v))
-            elif isinstance(v, list):
-                setattr(self, k, [
-                    _DictAsObj(i) if isinstance(i, dict) else i for i in v
-                ])
-            else:
-                setattr(self, k, v)
-
-    def model_dump(self) -> dict:
-        """Return the original dict (matches OpenAI SDK convention)."""
-        return self._raw
-
-    def to_dict(self) -> dict:
-        """Return the original dict."""
-        return self._raw
-
-    def __repr__(self) -> str:
-        return f"_DictAsObj({self._raw})"
 
 
 # text-embedding-3-small has an 8 192-token context window.
@@ -236,7 +205,7 @@ class RoutingOverheadStats:
 # ---------------------------------------------------------------------------
 
 
-class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
+class NemoSwitchyardRouteLLMStrategy(RequestPreparationMixin, NemoSwitchyardStrategy):
     """
     Thin wrapper over RouteLLM's Controller for intelligent model routing.
 
@@ -409,12 +378,11 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
             config.weak_model: config.weak_model_config,
         }
 
-        # Per-model direct SDK clients for multi-backend routing.
+        # Per-model direct backends for multi-backend routing.
         # When a model has a ModelBackendConfig, we bypass LiteLLM and
-        # use a direct client instead.
-        self._openai_clients: dict[str, "OpenAI"] = {}
-        self._async_openai_clients: dict[str, "AsyncOpenAI"] = {}
-        self._anthropic_backends: dict[str, ModelBackendConfig] = {}
+        # use a direct backend instead.
+        self._openai_backends: dict[str, OpenAILLMClient] = {}
+        self._anthropic_backends: dict[str, AnthropicHTTPClient] = {}
         self._has_direct_backends = False
 
         for model_name, mcfg in self._model_configs.items():
@@ -423,33 +391,30 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
             bc = mcfg.backend
             self._has_direct_backends = True
             if bc.api_format == "openai":
-                from openai import AsyncOpenAI as _AsyncOpenAI
-                from openai import OpenAI as _OpenAI
-
-                client_kwargs: dict[str, Any] = {}
-                if bc.api_key:
-                    client_kwargs["api_key"] = bc.api_key
-                if bc.api_base:
-                    client_kwargs["base_url"] = bc.api_base
-                if bc.timeout is not None:
-                    client_kwargs["timeout"] = bc.timeout
-                self._openai_clients[model_name] = _OpenAI(**client_kwargs)
-                self._async_openai_clients[model_name] = _AsyncOpenAI(**client_kwargs)
-                logger.info(
-                    "Direct OpenAI client for %s: base_url=%s",
-                    model_name, bc.api_base,
+                self._openai_backends[model_name] = OpenAILLMClient(
+                    api_key=bc.api_key,
+                    base_url=bc.api_base,
+                    timeout=bc.timeout,
                 )
             elif bc.api_format == "anthropic":
-                self._anthropic_backends[model_name] = bc
-                logger.info(
-                    "Anthropic backend for %s: base_url=%s",
-                    model_name, bc.api_base,
+                self._anthropic_backends[model_name] = AnthropicHTTPClient(
+                    api_base=bc.api_base,
+                    api_key=bc.api_key,
+                    model_name=bc.model_name,
+                    timeout=bc.timeout,
+                    anthropic_version=bc.anthropic_version,
                 )
             else:
                 logger.warning(
                     "Unknown api_format=%r for %s; will fall back to LiteLLM",
                     bc.api_format, model_name,
                 )
+
+        # LiteLLM backend for models without direct backends.
+        self._litellm_backend = LiteLLMClient(
+            api_base=config.api_base,
+            api_key=config.api_key,
+        )
 
         # Routing statistics (thread-safe, optional)
         self._stats_enabled = config.enable_stats
@@ -472,29 +437,9 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         )
 
     # ------------------------------------------------------------------
-    # Request data helpers
+    # Request data helpers (strip_proxy_keys, sanitize_params, etc.
+    # are inherited from RequestPreparationMixin)
     # ------------------------------------------------------------------
-
-    @staticmethod
-    def _strip_proxy_keys(data: dict) -> dict:
-        """Return a copy of data without keys starting with '_proxy_'.
-
-        The OpenAI endpoint may inject keys like ``_proxy_session_id`` that
-        LiteLLM would reject as unknown kwargs.
-        """
-        return {k: v for k, v in data.items() if not k.startswith("_proxy_")}
-
-    @staticmethod
-    def _sanitize_params(data: dict) -> dict:
-        """Remove conflicting params that certain providers reject.
-
-        AWS Bedrock does not allow ``temperature`` and ``top_p`` in the
-        same request.  When both are present, keep ``temperature`` and
-        drop ``top_p``.
-        """
-        if "temperature" in data and "top_p" in data:
-            data.pop("top_p")
-        return data
 
     # @staticmethod
     # def _truncate_tool_call_ids(data: dict, max_len: int = 40) -> None:
@@ -524,87 +469,8 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
     # Internal helpers
     # ------------------------------------------------------------------
 
-    _TEXT_BLOCK_TYPES = {"text", "input_text", "output_text"}
-
-    @classmethod
-    def _content_to_text(cls, content: Any) -> str | None:
-        """Collapse a ``content`` field to plain text.
-
-        Handles the formats used across OpenAI-compatible APIs:
-
-        * **String** -- returned as-is.
-        * **List of content blocks** -- the ``text`` fields from blocks
-          whose ``type`` is ``"text"``, ``"input_text"``, or
-          ``"output_text"`` are concatenated.  This covers Chat
-          Completions (``text``), the Responses API
-          (``input_text`` / ``output_text``), Anthropic prompt caching,
-          and vision messages.
-
-        Returns ``None`` when no text can be extracted.
-        """
-        if isinstance(content, str):
-            return content if content.strip() else None
-
-        if isinstance(content, list):
-            parts = []
-            for block in content:
-                if isinstance(block, dict) and block.get("type") in cls._TEXT_BLOCK_TYPES:
-                    text = block.get("text", "")
-                    if text:
-                        parts.append(text)
-            return "\n".join(parts) if parts else None
-
-        return None
-
-    # ------------------------------------------------------------------
-    # Routing helpers
-    # ------------------------------------------------------------------
-
-    @classmethod
-    def _extract_user_prompt(cls, messages: list[dict]) -> str | None:
-        """Extract the last user message content for routing classification.
-
-        RouteLLM routers are trained on **user query complexity** to
-        decide strong-vs-weak model.  In multi-turn conversations with
-        tool calls, the last message may be an assistant tool-call or a
-        tool result — neither is meaningful for routing.
-
-        We look for the last ``role: "user"`` message with extractable
-        text content (plain string or list-of-content-blocks), which
-        represents the actual user query the router was designed to
-        classify.  Returns ``None`` when no suitable user message is
-        found (e.g. a conversation consisting entirely of tool-call
-        rounds).
-        """
-        for msg in reversed(messages):
-            if msg.get("role") != "user":
-                continue
-            text = cls._content_to_text(msg.get("content"))
-            if text is not None:
-                return text
-        return None
-
-    @classmethod
-    def _extract_user_prompt_from_input(
-        cls, input_data: str | list[dict],
-    ) -> str | None:
-        """Extract user text from a Responses API ``input`` field.
-
-        Works like ``_extract_user_prompt`` but for the Responses API
-        input format (string or array of input items).
-        """
-        if isinstance(input_data, str):
-            return input_data if input_data.strip() else None
-
-        if isinstance(input_data, list):
-            for item in reversed(input_data):
-                if not isinstance(item, dict):
-                    continue
-                if item.get("type") == "message" and item.get("role") == "user":
-                    text = cls._content_to_text(item.get("content"))
-                    if text is not None:
-                        return text
-        return None
+    # content_to_text, extract_user_prompt, extract_user_prompt_from_input
+    # are inherited from RequestPreparationMixin.
 
     def _classify_and_route(
         self, prompt: str | None, threshold_override: float | None = None,
@@ -663,7 +529,7 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
     ) -> tuple[str, float | None]:
         """Determine the routed model for Chat Completions ``messages``."""
         return self._classify_and_route(
-            self._extract_user_prompt(messages), threshold_override,
+            self.extract_user_prompt(messages), threshold_override,
         )
 
     def _route_model_for_responses(
@@ -671,7 +537,7 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
     ) -> tuple[str, float | None]:
         """Determine the routed model for Responses API ``input``."""
         return self._classify_and_route(
-            self._extract_user_prompt_from_input(input_data), threshold_override,
+            self.extract_user_prompt_from_input(input_data), threshold_override,
         )
 
     @staticmethod
@@ -1024,162 +890,38 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
                 data["stream_options"] = stream_options
         return data
 
-    async def _call_anthropic_backend(
-        self, model: str, request_data: dict[str, Any],
-    ) -> Any:
-        """Call an Anthropic-format backend via httpx and translate the response.
-
-        Converts the OpenAI-format request to Anthropic format, POSTs
-        to the backend, and converts the response back to OpenAI format.
-
-        Note: streaming is not supported for Anthropic backends in this
-        initial implementation.  When ``stream=True`` is requested, the
-        call is made non-streaming and the response is returned as a
-        non-streaming completion (the endpoint layer can synthesize SSE
-        if needed, similar to ``--disable-backend-streaming``).
-        """
-        import httpx
-
-        from nemo_switchyard.translation.anthropic_openai import (
-            convert_anthropic_response_to_openai,
-            convert_openai_request_to_anthropic,
-        )
-
-        bc = self._anthropic_backends[model]
-        backend_model = self._get_backend_model_name(model)
-
-        # Build the Anthropic request from the OpenAI-format data.
-        # Force non-streaming for Anthropic backends.
-        anthropic_request = convert_openai_request_to_anthropic(
-            messages=request_data.get("messages", []),
-            model=backend_model,
-            max_tokens=request_data.get("max_tokens", 4096),
-            temperature=request_data.get("temperature"),
-            top_p=request_data.get("top_p"),
-            stop=request_data.get("stop"),
-            stream=False,
-            tools=request_data.get("tools"),
-            tool_choice=request_data.get("tool_choice"),
-        )
-
-        headers = {
-            "x-api-key": bc.api_key or "",
-            "anthropic-version": bc.anthropic_version,
-            "content-type": "application/json",
-        }
-        timeout = bc.timeout or 600.0
-        base_url = bc.api_base.rstrip("/")
-
-        logger.info(
-            "Calling Anthropic backend: %s/v1/messages model=%s",
-            base_url, backend_model,
-        )
-
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            resp = await client.post(
-                f"{base_url}/v1/messages",
-                json=anthropic_request,
-                headers=headers,
-            )
-            resp.raise_for_status()
-            anthropic_resp = resp.json()
-
-        # Convert back to OpenAI format.
-        openai_resp_dict = convert_anthropic_response_to_openai(
-            anthropic_resp, model=backend_model,
-        )
-
-        # Wrap in an object with attribute access so that
-        # _record_routing_usage (which uses getattr) works.
-        return _DictAsObj(openai_resp_dict)
-
     def _call_backend_sync(
         self, model: str, request_data: dict[str, Any],
     ) -> Any:
         """Dispatch a sync LLM call to the correct backend.
 
-        Priority:
-        1. Direct OpenAI SDK client (when ModelBackendConfig with openai format)
-        2. LiteLLM (default, when no backend config)
-
         Note: Anthropic backends are not supported in sync mode — use
         the async path (``_call_backend_async``) instead.
         """
-        if model in self._openai_clients:
+        if model in self._openai_backends:
             data = self._prepare_openai_direct_request(model, request_data)
             logger.debug("Direct OpenAI sync call: model=%s", data["model"])
-            return self._openai_clients[model].chat.completions.create(**data)
+            return self._openai_backends[model].completion(**data)
 
-        # Fallback: LiteLLM
-        from litellm import completion
-
-        return completion(**self._build_litellm_extra(model), **request_data)
+        return self._litellm_backend.completion(**request_data)
 
     async def _call_backend_async(
         self, model: str, request_data: dict[str, Any],
     ) -> Any:
-        """Dispatch an async LLM call to the correct backend.
-
-        Priority:
-        1. Direct OpenAI SDK client (when ModelBackendConfig with openai format)
-        2. Anthropic backend via httpx (when ModelBackendConfig with anthropic format)
-        3. LiteLLM (default, when no backend config)
-        """
-        if model in self._async_openai_clients:
+        """Dispatch an async LLM call to the correct backend."""
+        if model in self._openai_backends:
             data = self._prepare_openai_direct_request(model, request_data)
             logger.debug("Direct OpenAI async call: model=%s", data["model"])
-            return await self._async_openai_clients[model].chat.completions.create(
-                **data,
-            )
+            return await self._openai_backends[model].acompletion(**data)
 
         if model in self._anthropic_backends:
-            return await self._call_anthropic_backend(model, request_data)
+            backend_model = self._get_backend_model_name(model)
+            return await self._anthropic_backends[model].acompletion(
+                backend_model=backend_model,
+                request_data=request_data,
+            )
 
-        # Fallback: LiteLLM
-        from litellm import acompletion
-
-        return await acompletion(**self._build_litellm_extra(model), **request_data)
-
-    # ------------------------------------------------------------------
-    # LiteLLM call helpers
-    # ------------------------------------------------------------------
-
-    # Providers that resolve credentials from their own env vars
-    # (e.g. HOSTED_VLLM_API_BASE, HOSTED_VLLM_API_KEY) and must NOT
-    # receive the global api_base/api_key which would override them.
-    _SELF_CONFIGURED_PROVIDERS = frozenset({"hosted_vllm", "ollama", "ollama_chat"})
-
-    def _build_litellm_extra(self, model: str | None = None) -> dict[str, Any]:
-        """Build extra kwargs for litellm calls.
-
-        Only include api_base/api_key when explicitly set on the
-        Controller.  When they are None, omitting them lets LiteLLM
-        resolve per-provider env vars (e.g. OPENAI_API_BASE,
-        HOSTED_VLLM_API_BASE) which is required for dual-endpoint
-        routing scenarios.
-
-        When *model* uses a provider that manages its own credentials
-        via env vars (e.g. ``hosted_vllm/...``), the global api_base
-        and api_key are omitted so LiteLLM resolves the correct
-        per-provider values.
-        """
-        import litellm
-        litellm.drop_params = True
-
-        # Check if the model's provider resolves its own credentials.
-        skip_global = False
-        if model:
-            provider = model.split("/")[0] if "/" in model else ""
-            if provider in self._SELF_CONFIGURED_PROVIDERS:
-                skip_global = True
-
-        extra: dict[str, Any] = {}
-        if not skip_global:
-            if self.controller.api_base is not None:
-                extra["api_base"] = self.controller.api_base
-            if self.controller.api_key is not None:
-                extra["api_key"] = self.controller.api_key
-        return extra
+        return await self._litellm_backend.acompletion(**request_data)
 
     @staticmethod
     def _resolve_model_info(model: str) -> tuple[str, int | None]:
@@ -1208,11 +950,11 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         from litellm import token_counter
         from litellm.utils import trim_messages
 
-        request_data = self._strip_proxy_keys(dict(data))
+        request_data = self.strip_proxy_keys(dict(data))
         request_data["model"] = self._route_model(
             request_data.get("messages", [])
         )
-        self._sanitize_params(request_data)
+        self.sanitize_params(request_data)
         # self._truncate_tool_call_ids(request_data)
 
         # ----- context-window trimming --------------------------------
@@ -1386,13 +1128,13 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
             The completion response from the routed model.
         """
         t0 = time.perf_counter()
-        request_data = self._strip_proxy_keys(dict(data))
+        request_data = self.strip_proxy_keys(dict(data))
         threshold_override = self._pop_threshold_override(request_data)
         routed_model, classifier_score = self._route_model(
             request_data.get("messages", []), threshold_override,
         )
         request_data["model"] = routed_model
-        self._sanitize_params(request_data)
+        self.sanitize_params(request_data)
         self._apply_reasoning_effort_policy(request_data)
         self._trim_context(request_data)
         self._ensure_max_tokens(request_data)
@@ -1421,13 +1163,13 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
             The completion response from the routed model.
         """
         t0 = time.perf_counter()
-        request_data = self._strip_proxy_keys(dict(data))
+        request_data = self.strip_proxy_keys(dict(data))
         threshold_override = self._pop_threshold_override(request_data)
         routed_model, classifier_score = self._route_model(
             request_data.get("messages", []), threshold_override,
         )
         request_data["model"] = routed_model
-        self._sanitize_params(request_data)
+        self.sanitize_params(request_data)
         self._apply_reasoning_effort_policy(request_data)
         self._trim_context(request_data)
         self._ensure_max_tokens(request_data)
@@ -1451,17 +1193,15 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         native Responses API handling.  LiteLLM takes care of all
         format translation, streaming events, and provider bridging.
         """
-        from litellm import aresponses
-
         t0 = time.perf_counter()
-        request_data = self._strip_proxy_keys(dict(data))
+        request_data = self.strip_proxy_keys(dict(data))
         threshold_override = self._pop_threshold_override(request_data)
         input_data = request_data.get("input", "")
         routed_model, classifier_score = self._route_model_for_responses(
             input_data, threshold_override,
         )
         request_data["model"] = routed_model
-        self._sanitize_params(request_data)
+        self.sanitize_params(request_data)
         self._apply_reasoning_effort_policy(request_data)
         self._trim_context(request_data)
         if self.config.no_cache_for_benchmark:
@@ -1481,11 +1221,7 @@ class NemoSwitchyardRouteLLMStrategy(NemoSwitchyardStrategy):
         self._store_routing_metadata(ctx, routed_model, classifier_score, threshold_override, routing_overhead_ms)
         if self._stats_enabled:
             self._record_routing_decision(routed_model)
-        response = await aresponses(
-            **self._build_litellm_extra(routed_model),
-            **request_data,
-        )
-        # Token usage recording for non-streaming responses.
+        response = await self._litellm_backend.aresponses(**request_data)
         if self._stats_enabled and hasattr(response, "usage"):
             self._record_routing_usage(routed_model, response)
         return response

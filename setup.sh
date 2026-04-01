@@ -287,9 +287,10 @@ else
 fi
 echo ""
 echo "To run the server:"
-echo -e "  ${YELLOW}nemo-switchyard-openai --port 4000${NC}"
-echo -e "  ${YELLOW}nemo-switchyard-anthropic --port 4000${NC}"
-echo -e "  ${YELLOW}nemo-switchyard-opencode --port 4000${NC}  (with RL logging)"
+echo -e "  ${YELLOW}nemo-switchyard passthrough --port 4000${NC}"
+echo -e "  ${YELLOW}nemo-switchyard passthrough --inbound anthropic --port 4000${NC}"
+echo -e "  ${YELLOW}nemo-switchyard opencode --port 4000${NC}  (with RL logging)"
+echo -e "  ${YELLOW}nemo-switchyard routellm --port 4000${NC}  (RouteLLM routing)"
 echo ""
 echo "To run tests (if dev dependencies installed):"
 echo -e "  ${YELLOW}pytest${NC}"
