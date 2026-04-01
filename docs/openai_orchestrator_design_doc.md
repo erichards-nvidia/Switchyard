@@ -646,6 +646,8 @@ This section breaks the implementation into incremental phases. Each phase is in
 - Unit test: orchestrator answers a simple greeting directly (Level 0), does not delegate.
 - Unit test: multiple specialists available, orchestrator picks the right one based on task.
 - Unit test: tool descriptions are correctly generated from `ModelDescriptor`.
+- **Integration test:** orchestrator with single real specialist, verify delegation end-to-end.
+- **Integration test:** orchestrator with 2+ real specialists on different providers, verify cross-provider delegation.
 
 **What this proves:** Agent-as-tool works. The SDK self-resolves specialist calls. The orchestrator correctly decides when to delegate vs. answer directly.
 
@@ -678,6 +680,8 @@ This section breaks the implementation into incremental phases. Each phase is in
 - Unit test: non-streaming request → full response.
 - Unit test: streaming request → sequence of SSE chunks.
 - Unit test: streaming with agent-tool delegation → chunks arrive after delegation resolves.
+- **Integration test:** streaming direct response with real LLM, verify chunks arrive.
+- **Integration test:** streaming with delegation, verify end-to-end.
 
 **What this proves:** Streaming works end-to-end through the SDK execution loop.
 
@@ -697,36 +701,38 @@ This section breaks the implementation into incremental phases. Each phase is in
 
 **What this proves:** Policy enforcement is structural and construction-time.
 
-### Phase 6: Recipe, integration tests, and documentation
+### Phase 6: Recipe, documentation, and final sweep
 
-**Goal:** Make the orchestrator easy to adopt and well-tested.
+**Goal:** Make the orchestrator easy to adopt and production-ready.
+
+*Note: integration tests are built incrementally alongside each phase (see phases 1–4). Phase 6 adds the recipe and polishes.*
 
 **Deliverables:**
 1. Orchestrator recipe in `NemoSwitchyardRecipes` — a one-liner to create the orchestrated strategy chain.
 2. Example usage in `examples/`.
-3. Integration tests in `tests/offline_production_tests/` — real multi-model orchestration with API keys.
-4. `ruff check` and `mypy` clean.
-5. Update `__init__.py` exports and `__all__`.
+3. `ruff check` and `mypy` clean.
+4. Update `__init__.py` exports and `__all__`.
+5. Integration test: recipe end-to-end with real models.
 
 **Tests:**
-- Integration test: orchestrator with 2+ real models, verify delegation works.
-- Integration test: streaming with real models.
+- Integration test: `NemoSwitchyardRecipes.orchestrator_recipe()` creates a working chain.
+- Integration test: recipe end-to-end request with real model.
 - Lint and type check pass.
 
 **What this proves:** Production-ready, follows all Switchyard conventions, easy to adopt.
 
 ### Phase summary
 
-| Phase | What it adds | Key risk addressed |
-|---|---|---|
-| 1 | Strategy skeleton, SDK integration, full message passthrough, system message via dynamic_instructions | Does the SDK work in Chat Completions mode? Is message translation lossless? |
-| 2 | Agent-as-tool, specialist delegation | Does the agent-as-tool pattern work with our models? |
-| 3 | Specialist agent customization (overrides) | Can specialists be customized beyond auto-generated defaults? |
-| 4 | Streaming | Does streaming work through the SDK execution loop? |
-| 5 | Policy filtering, model validation | Is policy enforcement correct at construction time? |
-| 6 | Recipe, integration tests, docs | Is it production-ready and easy to adopt? |
+| Phase | What it adds | Integration tests added | Key risk addressed |
+|---|---|---|---|
+| 1 | Strategy skeleton, SDK integration, full message passthrough, dynamic_instructions | Direct response, response format, system message, multi-turn | Does the SDK work with a real LLM? Is message translation lossless? |
+| 2 | Agent-as-tool, specialist delegation | Single specialist, cross-provider multi-model | Does agent-as-tool work with real models across providers? |
+| 3 | Specialist agent customization (overrides) | *(unit tests only — builds on Phase 2 integration)* | Can specialists be customized? |
+| 4 | Streaming | Streaming direct, streaming with delegation | Does streaming work through the SDK execution loop? |
+| 5 | Policy filtering, model validation | *(unit tests only — construction-time logic)* | Is policy enforcement correct? |
+| 6 | Recipe, docs, final sweep | Recipe end-to-end | Is it production-ready and easy to adopt? |
 
-Each phase is a working, testable increment. Phase 1 can be deployed as a basic passthrough orchestrator. Phase 2 is the inflection point where the design delivers its core value.
+Each phase includes its own integration tests (where applicable) so that real-backend risks are caught immediately, not deferred to a final phase. Phase 1 can be deployed as a basic passthrough orchestrator. Phase 2 is the inflection point where the design delivers its core value.
 
 ## 19. Test Plan
 
