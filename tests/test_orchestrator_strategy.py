@@ -60,7 +60,6 @@ class TestConfig:
         assert config.orchestrator_model == "gpt-4o"
         assert config.available_models == []
         assert config.max_delegation_depth == 3
-        assert config.max_tool_calls is None
 
     def test_config_with_models(self):
         models = [

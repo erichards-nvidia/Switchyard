@@ -469,3 +469,61 @@ class TestOrchestratorStreaming:
 
         _ = [chunk async for chunk in response]
         assert ctx.metadata["_proxy_actual_model"] == _nvidia["model"]
+
+
+# ================================================================== #
+# Phase 5 — Recipe
+# ================================================================== #
+
+
+@pytest.mark.skipif(not _nvidia["api_key"], reason=_skip_reason)
+class TestOrchestratorRecipe:
+    """Verify the orchestrator recipe creates a working chain."""
+
+    def test_recipe_creates_valid_chain(self):
+        """orchestrator_recipe() should return a NemoSwitchyard with strategies."""
+        from nemo_switchyard.core.nemo_switchyard import NemoSwitchyard
+        from nemo_switchyard.core.nemo_switchyard_recipes import NemoSwitchyardRecipes
+
+        proxy = NemoSwitchyardRecipes.orchestrator_recipe(
+            orchestrator_model=_nvidia["model"],
+            orchestrator_api_key=_nvidia["api_key"],
+            orchestrator_base_url=_nvidia["base_url"],
+        )
+        assert isinstance(proxy, NemoSwitchyard)
+        assert len(proxy.strategies) == 3  # Debug -> Orchestrator -> Debug
+
+    async def test_recipe_end_to_end(self):
+        """Send a real request through the recipe and verify response."""
+        from nemo_switchyard.core.nemo_switchyard_recipes import NemoSwitchyardRecipes
+
+        proxy = NemoSwitchyardRecipes.orchestrator_recipe(
+            orchestrator_model=_nvidia["model"],
+            orchestrator_api_key=_nvidia["api_key"],
+            orchestrator_base_url=_nvidia["base_url"],
+        )
+        response = await proxy.acompletion(
+            messages=[{"role": "user", "content": "What is 3 + 4? Reply with just the number."}],
+            model=_nvidia["model"],
+        )
+
+        assert response.choices[0].message.content
+        assert "7" in response.choices[0].message.content
+
+    async def test_recipe_with_specialist(self):
+        """Recipe with a specialist model should work end-to-end."""
+        from nemo_switchyard.core.nemo_switchyard_recipes import NemoSwitchyardRecipes
+
+        specialist = _nvidia_model_descriptor(description="General-purpose assistant")
+        proxy = NemoSwitchyardRecipes.orchestrator_recipe(
+            orchestrator_model=_nvidia["model"],
+            orchestrator_api_key=_nvidia["api_key"],
+            orchestrator_base_url=_nvidia["base_url"],
+            available_models=[specialist],
+        )
+        response = await proxy.acompletion(
+            messages=[{"role": "user", "content": "Say hello in one word."}],
+            model=_nvidia["model"],
+        )
+
+        assert response.choices[0].message.content

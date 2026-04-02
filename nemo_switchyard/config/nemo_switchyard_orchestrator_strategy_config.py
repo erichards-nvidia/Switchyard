@@ -89,7 +89,6 @@ class NemoSwitchyardOrchestratorStrategyConfig:
         orchestrator_base_url: Base URL for the orchestrator model endpoint.
             Falls back to the OpenAI default when ``None``.
         max_delegation_depth: Maximum agent delegation depth.
-        max_tool_calls: Maximum tool calls per run.  ``None`` = unlimited.
     """
 
     orchestrator_model: str
@@ -97,4 +96,3 @@ class NemoSwitchyardOrchestratorStrategyConfig:
     orchestrator_api_key: str | None = None
     orchestrator_base_url: str | None = None
     max_delegation_depth: int = 3
-    max_tool_calls: int | None = None
