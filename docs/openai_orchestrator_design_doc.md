@@ -242,14 +242,9 @@ Switchyard's API is Chat Completions (`/v1/◊chat/completions`). The underlying
 
 The OpenAI Agents SDK supports this via a global configuration:
 
-```python
-from agents import set_default_openai_api, set_tracing_disabled
+Rather than relying on the global `set_default_openai_api("chat_completions")` setting (which mutates process-wide SDK state), we pass explicit `OpenAIChatCompletionsModel` instances to every Agent — both the orchestrator and each specialist. This avoids global state mutation and makes the API format choice per-agent, not per-process. The SDK's internal `chatcmpl_converter.py` handles translation between its internal Responses API format and Chat Completions format for all LLM calls — including tool calls, multi-turn conversations, and streaming. This converter is maintained by OpenAI and handles edge cases (assistant role in multi-turn, thinking blocks from Claude, strict JSON schemas).
 
-set_default_openai_api("chat_completions")  # All LLM calls use Chat Completions API
-set_tracing_disabled(True)                  # Disable OpenAI tracing (no OpenAI API key needed)
-```
-
-With this setting, the SDK uses `OpenAIChatCompletionsModel` for all agents. The SDK's internal `chatcmpl_converter.py` handles translation between its internal Responses API format and Chat Completions format for all LLM calls — including tool calls, multi-turn conversations, and streaming. This converter is maintained by OpenAI and handles edge cases (assistant role in multi-turn, thinking blocks from Claude, strict JSON schemas).
+Tracing is disabled at module import time via `set_tracing_disabled(True)`. This is a global SDK setting with no per-run alternative, but is appropriate since we don't need OpenAI platform tracing.
 
 ### Input boundary: Switchyard → SDK (near-lossless)
 
@@ -310,7 +305,6 @@ The following classes fall into two categories:
 - `available_models: list[ModelDescriptor]` — LLMs declared by the user, each wrapped as an agent-tool at construction
 - `specialist_overrides: list[SpecialistAgentSpec]` — optional, custom specialist definitions that override auto-generated agent-tools
 - `max_delegation_depth: int` — default 3
-- `max_tool_calls: int | None` — default None (unlimited)
 
 **Methods**
 - `process(ctx, data)` -> response
@@ -449,7 +443,7 @@ The core problem agent-as-tool introduces is the execution loop: the orchestrato
 
 ### Supporting non-OpenAI models
 
-With `set_default_openai_api("chat_completions")`, the SDK uses `OpenAIChatCompletionsModel` for all agents. Any model behind an OpenAI-compatible `/chat/completions` endpoint (vLLM, NVIDIA NIM, Ollama, Together, Fireworks) works by pointing an `AsyncOpenAI` client at the right `base_url`. No custom `Model` adapter needed.
+Because we pass explicit `OpenAIChatCompletionsModel` instances to every Agent, any model behind an OpenAI-compatible `/chat/completions` endpoint (vLLM, NVIDIA NIM, Ollama, Together, Fireworks) works by pointing an `AsyncOpenAI` client at the right `base_url`. No custom `Model` adapter needed.
 
 For each specialist agent, the orchestrator's `__init__` creates an `OpenAIChatCompletionsModel` with the provider's endpoint:
 
@@ -524,7 +518,7 @@ The current implementation targets synchronous request-response flows (Levels 0�
 1. `NemoSwitchyardOrchestratorStrategy` with config dataclass
 2. `NemoSwitchyardOrchestratorStrategyConfig` with `available_models` as the primary input
 3. `ModelDescriptor` and model validation
-4. SDK initialization: `set_default_openai_api("chat_completions")`, `set_tracing_disabled(True)`
+4. SDK tracing disabled at module level via `set_tracing_disabled(True)`
 5. Agent-as-tool wrapping logic in `__init__`: create `OpenAIChatCompletionsModel` per model, create SDK `Agent` per model, call `Agent.as_tool()`, build system prompt with `dynamic_instructions`
 6. `aprocess`: extract messages, pass user message to `Runner.run()`, convert `RunResult` back to Chat Completions response
 8. Orchestrator recipe in `NemoSwitchyardRecipes`
@@ -588,7 +582,7 @@ If cost becomes a concern at scale (e.g., the orchestrator model is expensive an
 The orchestrator is implemented as a Nemo Switchyard strategy:
 
 - `NemoSwitchyardOrchestratorStrategy` replaces `NemoSwitchyardOpenAIClientStrategy` in the chain.
-- It uses the OpenAI Agents SDK in Chat Completions mode (`set_default_openai_api("chat_completions")`) to run a central orchestrator agent.
+- It uses the OpenAI Agents SDK with explicit `OpenAIChatCompletionsModel` instances (no global `set_default_openai_api` mutation) to run a central orchestrator agent.
 - Chat Completions is the wire format throughout: incoming requests, all LLM calls, and outgoing responses. No Responses API translation at our layer — the SDK handles it internally.
 - The orchestrator self-judges complexity via its system prompt and decides when to answer directly, use tools, or delegate to specialists.
 - Each declared LLM is wrapped as a specialist agent (backed by `OpenAIChatCompletionsModel`) and exposed as a tool via `Agent.as_tool()`.
@@ -613,8 +607,8 @@ This section breaks the implementation into incremental phases. Each phase is in
 1. `NemoSwitchyardOrchestratorStrategyConfig` dataclass with `orchestrator_model: str` and `available_models: list[ModelDescriptor]` (unused in this phase).
 2. `ModelDescriptor` dataclass reusing existing `ModelBackendConfig` and `ModelConfig` from the RouteLLM strategy config, plus `description` for agent-tool descriptions.
 3. `NemoSwitchyardOrchestratorStrategy` class extending `NemoSwitchyardStrategy`.
-4. SDK initialization in `__init__`: `set_default_openai_api("chat_completions")`, `set_tracing_disabled(True)`.
-5. `__init__` creates the orchestrator `Agent` with `OpenAIChatCompletionsModel`, no tools, `dynamic_instructions` callback.
+4. SDK tracing disabled at module level via `set_tracing_disabled(True)`.
+5. `__init__` creates the orchestrator `Agent` with explicit `OpenAIChatCompletionsModel`, no tools, `dynamic_instructions` callback.
 6. `_prepare_input()` separates system messages (for `dynamic_instructions`) from conversation messages (passed as `list[TResponseInputItem]`). Tool call messages are restructured from Chat Completions format to Responses API format. Simple messages pass through unchanged.
 7. `aprocess` calls `Runner.run()` with the prepared input items and run context, converts `RunResult` to a `ChatCompletion` response using `last_response_id` and aggregated usage.
 8. Non-streaming only.

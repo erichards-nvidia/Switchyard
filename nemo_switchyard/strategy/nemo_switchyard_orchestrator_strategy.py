@@ -26,7 +26,6 @@ from agents import (
     Agent,
     OpenAIChatCompletionsModel,
     Runner,
-    set_default_openai_api,
     set_tracing_disabled,
 )
 from openai import AsyncOpenAI
@@ -45,6 +44,10 @@ if TYPE_CHECKING:
     from nemo_switchyard.core.proxy_context import ProxyContext
 
 logger = logging.getLogger(__name__)
+
+# Global SDK setting: disable tracing (no OpenAI platform key needed).
+# Called once at import time rather than per-construction.
+set_tracing_disabled(True)
 
 _DEFAULT_INSTRUCTIONS = (
     "You are a general-purpose assistant. "
@@ -80,9 +83,6 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
 
     def __init__(self, config: NemoSwitchyardOrchestratorStrategyConfig) -> None:
         self._config = config
-
-        set_default_openai_api("chat_completions")
-        set_tracing_disabled(True)
 
         client_kwargs: dict[str, Any] = {}
         if config.orchestrator_api_key:

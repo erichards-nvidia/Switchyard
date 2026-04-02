@@ -491,7 +491,7 @@ class TestOrchestratorRecipe:
             orchestrator_base_url=_nvidia["base_url"],
         )
         assert isinstance(proxy, NemoSwitchyard)
-        assert len(proxy._strategies) == 3  # Debug -> Orchestrator -> Debug
+        assert len(proxy.strategies) == 3  # Debug -> Orchestrator -> Debug
 
     async def test_recipe_end_to_end(self):
         """Send a real request through the recipe and verify response."""
