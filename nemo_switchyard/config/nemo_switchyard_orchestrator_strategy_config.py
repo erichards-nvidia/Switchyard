@@ -88,8 +88,6 @@ class NemoSwitchyardOrchestratorStrategyConfig:
             Falls back to ``OPENAI_API_KEY`` env var when ``None``.
         orchestrator_base_url: Base URL for the orchestrator model endpoint.
             Falls back to the OpenAI default when ``None``.
-        allowed_model_ids: Optional allowlist; if set, only these models
-            from *available_models* are wrapped as agent-tools.
         max_delegation_depth: Maximum agent delegation depth.
         max_tool_calls: Maximum tool calls per run.  ``None`` = unlimited.
     """
@@ -98,6 +96,5 @@ class NemoSwitchyardOrchestratorStrategyConfig:
     available_models: list[ModelDescriptor] = field(default_factory=list)
     orchestrator_api_key: str | None = None
     orchestrator_base_url: str | None = None
-    allowed_model_ids: list[str] | None = None
     max_delegation_depth: int = 3
     max_tool_calls: int | None = None

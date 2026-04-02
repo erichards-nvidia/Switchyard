@@ -59,7 +59,6 @@ class TestConfig:
         config = NemoSwitchyardOrchestratorStrategyConfig(orchestrator_model="gpt-4o")
         assert config.orchestrator_model == "gpt-4o"
         assert config.available_models == []
-        assert config.allowed_model_ids is None
         assert config.max_delegation_depth == 3
         assert config.max_tool_calls is None
 
