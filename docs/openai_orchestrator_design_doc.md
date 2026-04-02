@@ -308,7 +308,6 @@ The following classes fall into two categories:
 **Config:** `NemoSwitchyardOrchestratorStrategyConfig`
 - `orchestrator_model: str` — the model used for the main orchestrator agent
 - `available_models: list[ModelDescriptor]` — LLMs declared by the user, each wrapped as an agent-tool at construction
-- `allowed_model_ids: list[str] | None` — optional allowlist; if set, only these models from `available_models` are used
 - `specialist_overrides: list[SpecialistAgentSpec]` — optional, custom specialist definitions that override auto-generated agent-tools
 - `max_delegation_depth: int` — default 3
 - `max_tool_calls: int | None` — default None (unlimited)
@@ -573,7 +572,7 @@ The system prompt should convey three things:
 ### Design principles for system prompt construction
 
 - The prompt is assembled dynamically in `__init__`, not hard-coded.
-- Only models passing the `allowed_model_ids` filter are wrapped as agent-tools. If a model is not wrapped, the orchestrator cannot call it. This is structural enforcement.
+- Only models declared in `available_models` are wrapped as agent-tools. If a model is not declared, the orchestrator cannot call it. This is structural enforcement.
 - The prompt should be kept concise. Including too many tool and specialist descriptions increases latency and degrades model attention. Filter aggressively.
 
 ### Why this works
@@ -685,27 +684,11 @@ This section breaks the implementation into incremental phases. Each phase is in
 
 **What this proves:** Streaming works end-to-end through the SDK execution loop.
 
-### Phase 5: Policy filtering and validation
-
-**Goal:** `allowed_model_ids` filtering and model validation at construction time.
-
-**Deliverables:**
-1. `__init__` applies `allowed_model_ids` filter: if set, only models in the allowlist are wrapped as agent-tools.
-2. `ModelDescriptor.validate()`: checks endpoint reachability and authentication at construction time. Models that fail are excluded with a warning, not a hard error.
-3. Graceful degradation: if no models pass validation, the orchestrator still works (Level 0 direct response only).
-
-**Tests:**
-- Unit test: `allowed_model_ids` filters correctly.
-- Unit test: unreachable model excluded, orchestrator still works with remaining models.
-- Unit test: all models filtered out → orchestrator answers directly, no tools.
-
-**What this proves:** Policy enforcement is structural and construction-time.
-
-### Phase 6: Recipe, documentation, and final sweep
+### Phase 5: Recipe, documentation, and final sweep
 
 **Goal:** Make the orchestrator easy to adopt and production-ready.
 
-*Note: integration tests are built incrementally alongside each phase (see phases 1–4). Phase 6 adds the recipe and polishes.*
+*Note: integration tests are built incrementally alongside each phase (see phases 1–4). Phase 5 adds the recipe and polishes.*
 
 **Deliverables:**
 1. Orchestrator recipe in `NemoSwitchyardRecipes` — a one-liner to create the orchestrated strategy chain.
@@ -729,10 +712,9 @@ This section breaks the implementation into incremental phases. Each phase is in
 | 2 | Agent-as-tool, specialist delegation | Single specialist, cross-provider multi-model | Does agent-as-tool work with real models across providers? |
 | 3 | Specialist agent customization (overrides) | *(unit tests only — builds on Phase 2 integration)* | Can specialists be customized? |
 | 4 | Streaming | Streaming direct, streaming with delegation | Does streaming work through the SDK execution loop? |
-| 5 | Policy filtering, model validation | *(unit tests only — construction-time logic)* | Is policy enforcement correct? |
-| 6 | Recipe, docs, final sweep | Recipe end-to-end | Is it production-ready and easy to adopt? |
+| 5 | Recipe, docs, final sweep | Recipe end-to-end | Is it production-ready and easy to adopt? |
 
-Each phase includes its own integration tests (where applicable) so that real-backend risks are caught immediately, not deferred to a final phase. Phase 1 can be deployed as a basic passthrough orchestrator. Phase 2 is the inflection point where the design delivers its core value.
+Each phase includes its own integration tests (where applicable) so that real-backend risks are caught immediately, not deferred to a final phase. Phase 1 can be deployed as a basic passthrough orchestrator. Phase 2 is the inflection point where the design delivers its core value. Policy filtering (e.g., model allowlists) is not a separate phase — the operator controls which models are available by declaring them in `available_models`. If per-request policy filtering is needed in the future, it can be added as a construction-time filter without changing the architecture.
 
 ## 19. Test Plan
 
@@ -748,8 +730,6 @@ No API keys needed. All LLM calls are mocked.
 |---|---|
 | `test_config_minimal` | Strategy constructs with only `orchestrator_model` and empty `available_models`. No crash. |
 | `test_config_with_models` | Strategy constructs with multiple `ModelDescriptor` entries. Each becomes an agent-tool on the orchestrator Agent. |
-| `test_allowed_model_ids_filters` | When `allowed_model_ids` is set, only listed models become agent-tools. Others are excluded. |
-| `test_allowed_model_ids_none_includes_all` | When `allowed_model_ids` is None, all declared models become agent-tools. |
 | `test_specialist_override_applied` | A `SpecialistAgentSpec` override changes the tool name, description, and instructions for a specific model. |
 | `test_model_descriptor_to_sdk_model` | `ModelDescriptor.to_sdk_model()` returns an `OpenAIChatCompletionsModel` with the correct `base_url` and model name. |
 | `test_model_descriptor_to_model_settings` | `ModelDescriptor.to_model_settings()` correctly maps `max_output_tokens` and `reasoning_effort_policy` to SDK `ModelSettings`. |
