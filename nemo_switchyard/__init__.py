@@ -5,6 +5,9 @@ This library provides an extensible LLM proxy with support for
 intelligent model routing via RouteLLM and extensible strategy chains.
 """
 
+from nemo_switchyard.config.nemo_switchyard_latency_routing_strategy_config import (
+    NemoSwitchyardLatencyRoutingStrategyConfig,
+)
 from nemo_switchyard.config.nemo_switchyard_model_comparison_strategy_config import (
     NemoSwitchyardModelComparisonStrategyConfig,
 )
@@ -46,6 +49,7 @@ from nemo_switchyard.processor import (
 )
 from nemo_switchyard.strategy import (
     NemoSwitchyardAnthropicToOpenAIStrategy,
+    NemoSwitchyardLatencyRoutingStrategy,
     NemoSwitchyardModelComparisonStrategy,
     NemoSwitchyardNoOpStrategy,
     NemoSwitchyardOpenAIToAnthropicStrategy,
@@ -85,6 +89,8 @@ __all__ = [
     "LogEntryProcessorType",
     "NemoSwitchyardModelComparisonStrategyConfig",
     "NemoSwitchyardOpenAIClientStrategyConfig",
+    "NemoSwitchyardLatencyRoutingStrategy",
+    "NemoSwitchyardLatencyRoutingStrategyConfig",
     "NemoSwitchyardOrchestratorStrategyConfig",
     "ModelDescriptor",
     # Exceptions

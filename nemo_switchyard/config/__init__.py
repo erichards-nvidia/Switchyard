@@ -3,6 +3,9 @@
 from nemo_switchyard.config.nemo_switchyard_debug_strategy_config import (
     NemoSwitchyardDebugStrategyConfig,
 )
+from nemo_switchyard.config.nemo_switchyard_latency_routing_strategy_config import (
+    NemoSwitchyardLatencyRoutingStrategyConfig,
+)
 from nemo_switchyard.config.nemo_switchyard_model_comparison_strategy_config import (
     NemoSwitchyardModelComparisonStrategyConfig,
 )
@@ -43,5 +46,6 @@ __all__ = [
     "NemoSwitchyardStatsStrategyConfig",
     "LogEntryProcessorType",
     "NemoSwitchyardStreamingDataLoggingStrategyConfig",
+    "NemoSwitchyardLatencyRoutingStrategyConfig",
     "NemoSwitchyardTranslatorStrategyConfig",
 ]
