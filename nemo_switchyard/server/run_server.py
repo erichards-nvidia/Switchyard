@@ -472,6 +472,106 @@ def _cmd_routellm(args: argparse.Namespace) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Subcommand: orchestrator
+# ---------------------------------------------------------------------------
+
+def _cmd_orchestrator(args: argparse.Namespace) -> None:
+    """Central orchestrator with specialist LLMs as agent-tools."""
+    from nemo_switchyard.config.nemo_switchyard_orchestrator_strategy_config import (
+        ModelDescriptor,
+    )
+    from nemo_switchyard.config.nemo_switchyard_routellm_strategy_config import (
+        ModelBackendConfig,
+        ModelConfig,
+        ReasoningEffortPolicy,
+    )
+    from nemo_switchyard.core.nemo_switchyard_recipes import NemoSwitchyardRecipes
+
+    secrets = _load_secrets()
+    secrets_api_key = None
+    secrets_base_url = None
+    secrets_port = None
+    if secrets:
+        nvidia_secrets = secrets.get("nvidia", {})
+        if isinstance(nvidia_secrets, dict):
+            secrets_api_key = nvidia_secrets.get("api_key")
+            secrets_base_url = nvidia_secrets.get("base_url")
+        if not secrets_api_key:
+            first_provider = next(iter(secrets.values()), {})
+            if isinstance(first_provider, dict):
+                secrets_api_key = secrets_api_key or first_provider.get("api_key")
+                secrets_base_url = secrets_base_url or first_provider.get("base_url")
+        server_section = secrets.get("server", {})
+        if isinstance(server_section, dict) and "port" in server_section:
+            secrets_port = int(server_section["port"])
+
+    api_key = (
+        args.api_key
+        or os.environ.get("NVIDIA_API_KEY")
+        or os.environ.get("OPENAI_API_KEY")
+        or secrets_api_key
+    )
+    api_base = (
+        args.api_base
+        or os.environ.get("NVIDIA_BASE_URL")
+        or os.environ.get("OPENAI_BASE_URL")
+        or secrets_base_url
+    )
+    if args.port is None and secrets_port is not None:
+        args.port = secrets_port
+
+    if api_key and not os.environ.get("OPENAI_API_KEY"):
+        os.environ["OPENAI_API_KEY"] = api_key
+
+    specialists: list[ModelDescriptor] = []
+    if args.strong_model:
+        policy = ReasoningEffortPolicy(args.strong_reasoning_policy)
+        specialists.append(ModelDescriptor(
+            model_id=args.strong_model,
+            description=args.strong_description,
+            config=ModelConfig(
+                reasoning_effort_policy=policy,
+                max_output_tokens=args.strong_max_output_tokens,
+                backend=ModelBackendConfig(
+                    api_base=api_base,
+                    api_key=api_key,
+                ) if api_base else None,
+            ),
+        ))
+    if args.weak_model:
+        policy = ReasoningEffortPolicy(args.weak_reasoning_policy)
+        specialists.append(ModelDescriptor(
+            model_id=args.weak_model,
+            description=args.weak_description,
+            config=ModelConfig(
+                reasoning_effort_policy=policy,
+                max_output_tokens=args.weak_max_output_tokens,
+                backend=ModelBackendConfig(
+                    api_base=api_base,
+                    api_key=api_key,
+                ) if api_base else None,
+            ),
+        ))
+
+    switchyard = NemoSwitchyardRecipes.orchestrator_recipe(
+        orchestrator_model=args.orchestrator_model,
+        available_models=specialists or None,
+        orchestrator_api_key=api_key,
+        orchestrator_base_url=api_base,
+        max_delegation_depth=args.max_delegation_depth,
+    )
+
+    logger.info(
+        "Orchestrator config: model=%s, specialists=%s, depth=%d",
+        args.orchestrator_model,
+        [s.model_id for s in specialists] or "(none)",
+        args.max_delegation_depth,
+    )
+
+    _build_and_serve(args, switchyard.strategies, inbound_default="openai")
+
+
+# ---------------------------------------------------------------------------
 # Subcommand: vllm-router
 # ---------------------------------------------------------------------------
 
@@ -721,6 +821,60 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=["pair", "message_history"],
     )
     rl.set_defaults(func=_cmd_routellm)
+
+    # -- orchestrator --
+    from nemo_switchyard.config.nemo_switchyard_routellm_strategy_config import (
+        ReasoningEffortPolicy as _REPolicy,
+    )
+    orc = subparsers.add_parser(
+        "orchestrator",
+        help="Central orchestrator with specialist LLMs as agent-tools",
+        description=(
+            "Run an OpenAI Agents SDK orchestrator that can answer directly "
+            "or delegate to specialist models via agent-as-tool."
+        ),
+    )
+    _add_common_args(orc)
+    orc.add_argument(
+        "--orchestrator-model", type=str, default="openai/openai/gpt-5.2",
+        help="Model id for the central orchestrator agent",
+    )
+    orc.add_argument(
+        "--strong-model", type=str, default=None,
+        help="Specialist model (strong). Omit to run without specialists.",
+    )
+    orc.add_argument(
+        "--weak-model", type=str, default=None,
+        help="Specialist model (weak). Omit to run without specialists.",
+    )
+    orc.add_argument(
+        "--strong-description", type=str,
+        default="High-capability model for complex reasoning, multi-step coding, and hard tasks.",
+        help="Tool description for the strong specialist",
+    )
+    orc.add_argument(
+        "--weak-description", type=str,
+        default="Faster, cheaper model for simpler subtasks and straightforward queries.",
+        help="Tool description for the weak specialist",
+    )
+    _re_choices = [p.value for p in _REPolicy]
+    orc.add_argument(
+        "--strong-reasoning-policy", choices=_re_choices, default="passthrough",
+    )
+    orc.add_argument(
+        "--weak-reasoning-policy", choices=_re_choices, default="strip",
+    )
+    orc.add_argument("--strong-max-output-tokens", type=int, default=None)
+    orc.add_argument("--weak-max-output-tokens", type=int, default=None)
+    orc.add_argument(
+        "--max-delegation-depth", type=int, default=3,
+        help="Maximum SDK agent delegation depth (default: 3)",
+    )
+    orc.add_argument(
+        "--api-base", type=str, default=None,
+        help="Base URL for orchestrator and specialists",
+    )
+    orc.set_defaults(func=_cmd_orchestrator)
 
     # -- vllm-router --
     vr = subparsers.add_parser(
