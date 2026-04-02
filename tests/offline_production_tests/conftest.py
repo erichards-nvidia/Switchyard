@@ -790,6 +790,8 @@ def run_opencode_cli(
 
     # Set up environment with optional custom config
     env = os.environ.copy()
+    # CI=true prevents OpenCode from blocking on interactive TTY detection
+    env["CI"] = "true"
     if config_file:
         env["OPENCODE_CONFIG"] = str(config_file)
 
@@ -965,7 +967,7 @@ def get_latest_trace(rl_dir: Path, wait: float = 1.0) -> dict | None:
         return normalize_trace(json.load(f))
 
 
-def get_all_traces(rl_dir: Path, wait: float = 1.0) -> list[dict]:
+def get_all_traces(rl_dir: Path, wait: float = 5.0) -> list[dict]:
     """
     Get all traces from the RL data directory.
 

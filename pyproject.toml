@@ -37,9 +37,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Benchmark tooling requires harbor (Python >=3.12). Install manually after sync:
-#   uv pip install 'harbor @ git+https://github.com/laude-institute/harbor.git@edff2f966ad398a5b2bf9d97f2f17c59c54c4065'
-benchmark = []
+benchmark = [
+    "harbor @ git+https://github.com/laude-institute/harbor.git@edff2f966ad398a5b2bf9d97f2f17c59c54c4065 ; python_version >= '3.12'",
+]
 dev = [
     "pytest>=7.4.0",
     "pytest-asyncio>=0.21.0",
@@ -50,6 +50,7 @@ dev = [
     "ruff>=0.1.0",
     "mypy>=1.0.0",
     "httpx>=0.28.0",
+    "socksio>=1.0.0",
 ]
 
 [project.scripts]

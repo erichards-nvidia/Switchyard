@@ -77,7 +77,12 @@ class NemoSwitchyardOpenAIClientStrategy(NemoSwitchyardStrategy):
         Raises:
             ValueError: If no model is available (neither in config nor request).
         """
-        request_data = {k: v for k, v in data.items() if not k.startswith("_proxy_")}
+        # Strip proxy-internal keys and params not accepted by the OpenAI SDK
+        _UNSUPPORTED_PARAMS = {"reasoningSummary"}
+        request_data = {
+            k: v for k, v in data.items()
+            if not k.startswith("_proxy_") and k not in _UNSUPPORTED_PARAMS
+        }
 
         if self.config.model:
             original_model = request_data.get("model", "<unknown>")
