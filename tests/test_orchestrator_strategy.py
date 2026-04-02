@@ -1188,3 +1188,412 @@ class TestStreaming:
             })
 
         assert MockRunner.run_streamed.call_args.kwargs["max_turns"] == 4
+
+
+# ================================================================== #
+# Live-LLM tests (require NVIDIA_API_KEY)
+#
+# These call strategy.aprocess() and the orchestrator recipe directly
+# against a real backend — they validate library-level behavior, not
+# the HTTP server layer.
+# ================================================================== #
+
+import os as _os  # noqa: E402
+
+import pytest  # noqa: E402
+
+from nemo_switchyard.core.nemo_switchyard_recipes import (  # noqa: E402
+    NemoSwitchyardRecipes as _Recipes,
+)
+
+
+def _get_nvidia() -> dict:
+    """Resolve NVIDIA credentials from env or secrets.json."""
+    from tests.offline_production_tests.conftest import get_nvidia_config
+    return get_nvidia_config()
+
+
+_nvidia = _get_nvidia()
+_skip_no_key = "NVIDIA_API_KEY not set (required for live-LLM tests)"
+
+
+def _nvidia_descriptor(
+    model_id: str | None = None,
+    description: str | None = None,
+) -> ModelDescriptor:
+    return ModelDescriptor(
+        model_id=model_id or _nvidia["model"],
+        description=description,
+        config=ModelConfig(
+            backend=ModelBackendConfig(
+                api_base=_nvidia["base_url"],
+                api_key=_nvidia["api_key"],
+            ),
+        ),
+    )
+
+
+def _live_strategy(
+    available_models: list[ModelDescriptor] | None = None,
+) -> NemoSwitchyardOrchestratorStrategy:
+    return NemoSwitchyardOrchestratorStrategy(
+        NemoSwitchyardOrchestratorStrategyConfig(
+            orchestrator_model=_nvidia["model"],
+            orchestrator_api_key=_nvidia["api_key"],
+            orchestrator_base_url=_nvidia["base_url"],
+            available_models=available_models or [],
+        )
+    )
+
+
+def _live_request(
+    messages: list[dict],
+    model: str | None = None,
+) -> dict:
+    return {
+        "model": model or _nvidia["model"],
+        "messages": messages,
+    }
+
+
+# Phase 1 — Direct response
+
+@pytest.mark.skipif(not _nvidia["api_key"], reason=_skip_no_key)
+class TestLiveDirectResponse:
+    async def test_simple_greeting(self):
+        strategy = _live_strategy()
+        ctx = ProxyContext()
+        response = await strategy.aprocess(ctx, _live_request([
+            {"role": "user", "content": "Say hello in one word."},
+        ]))
+        assert response.choices[0].message.content
+        assert response.choices[0].message.role == "assistant"
+
+    async def test_math_correctness(self):
+        strategy = _live_strategy()
+        ctx = ProxyContext()
+        response = await strategy.aprocess(ctx, _live_request([
+            {"role": "user", "content": "What is 15 * 3? Reply with just the number."},
+        ]))
+        assert "45" in response.choices[0].message.content
+
+
+# Phase 1 — Response format
+
+@pytest.mark.skipif(not _nvidia["api_key"], reason=_skip_no_key)
+class TestLiveResponseFormat:
+    async def test_response_has_required_fields(self):
+        strategy = _live_strategy()
+        ctx = ProxyContext()
+        response = await strategy.aprocess(ctx, _live_request([
+            {"role": "user", "content": "Say OK."},
+        ]))
+        assert response.id
+        assert response.object == "chat.completion"
+        assert response.model
+        assert response.created > 0
+        assert len(response.choices) == 1
+        assert response.choices[0].finish_reason == "stop"
+
+    async def test_response_has_usage(self):
+        strategy = _live_strategy()
+        ctx = ProxyContext()
+        response = await strategy.aprocess(ctx, _live_request([
+            {"role": "user", "content": "What is 2+2?"},
+        ]))
+        assert response.usage is not None
+        assert response.usage.prompt_tokens > 0
+        assert response.usage.completion_tokens > 0
+        assert response.usage.total_tokens == (
+            response.usage.prompt_tokens + response.usage.completion_tokens
+        )
+
+    async def test_model_stored_in_context(self):
+        strategy = _live_strategy()
+        ctx = ProxyContext()
+        await strategy.aprocess(ctx, _live_request([
+            {"role": "user", "content": "Hi."},
+        ]))
+        assert ctx.metadata["_proxy_actual_model"] == _nvidia["model"]
+
+
+# Phase 1 — System message
+
+@pytest.mark.skipif(not _nvidia["api_key"], reason=_skip_no_key)
+class TestLiveSystemMessage:
+    async def test_system_message_changes_response_language(self):
+        strategy = _live_strategy()
+        ctx = ProxyContext()
+        response = await strategy.aprocess(ctx, _live_request([
+            {"role": "system", "content": "Always respond in French, no matter what."},
+            {"role": "user", "content": "What color is the sky?"},
+        ]))
+        content = response.choices[0].message.content.lower()
+        french_indicators = ["bleu", "ciel", "le ", "la ", "est ", "du "]
+        assert any(w in content for w in french_indicators), (
+            f"Expected French response, got: {content[:200]}"
+        )
+
+    async def test_system_message_constrains_format(self):
+        strategy = _live_strategy()
+        ctx = ProxyContext()
+        response = await strategy.aprocess(ctx, _live_request([
+            {"role": "system", "content": "Reply with exactly one word. Nothing else."},
+            {"role": "user", "content": "What is the capital of Japan?"},
+        ]))
+        content = response.choices[0].message.content.strip()
+        words = content.split()
+        assert len(words) <= 3, f"Expected ~1 word, got {len(words)}: {content}"
+        assert "tokyo" in content.lower()
+
+
+# Phase 1 — Multi-turn
+
+@pytest.mark.skipif(not _nvidia["api_key"], reason=_skip_no_key)
+class TestLiveMultiTurn:
+    async def test_two_turn_name_recall(self):
+        strategy = _live_strategy()
+        ctx = ProxyContext()
+        response = await strategy.aprocess(ctx, _live_request([
+            {"role": "user", "content": "My name is Alice."},
+            {"role": "assistant", "content": "Nice to meet you, Alice!"},
+            {"role": "user", "content": "What is my name? Reply with just the name."},
+        ]))
+        assert "Alice" in response.choices[0].message.content
+
+    async def test_three_turn_context_accumulation(self):
+        strategy = _live_strategy()
+        ctx = ProxyContext()
+        response = await strategy.aprocess(ctx, _live_request([
+            {"role": "user", "content": "Remember: the secret word is 'banana'."},
+            {"role": "assistant", "content": "Got it, I'll remember 'banana'."},
+            {"role": "user", "content": "Also remember: the number is 42."},
+            {"role": "assistant", "content": "Noted — banana and 42."},
+            {"role": "user", "content": "What is the secret word and the number?"},
+        ]))
+        content = response.choices[0].message.content.lower()
+        assert "banana" in content
+        assert "42" in content
+
+    def test_sync_process_works(self):
+        if not _nvidia["api_key"]:
+            pytest.skip(_skip_no_key)
+        strategy = _live_strategy()
+        ctx = ProxyContext()
+        response = strategy.process(ctx, _live_request([
+            {"role": "user", "content": "Say yes."},
+        ]))
+        content = response.choices[0].message.content.lower()
+        assert "yes" in content
+
+
+# Phase 3 — Specialist overrides
+
+@pytest.mark.skipif(not _nvidia["api_key"], reason=_skip_no_key)
+class TestLiveSpecialistOverrides:
+    async def test_custom_instructions_influence_specialist(self):
+        specialist = ModelDescriptor(
+            model_id=_nvidia["model"],
+            tool_name="uppercase_expert",
+            description="Always responds in uppercase letters",
+            instructions="You MUST respond entirely in uppercase letters. "
+                         "No exceptions. Every word must be capitalized.",
+            config=ModelConfig(
+                backend=ModelBackendConfig(
+                    api_base=_nvidia["base_url"],
+                    api_key=_nvidia["api_key"],
+                ),
+            ),
+        )
+        strategy = NemoSwitchyardOrchestratorStrategy(
+            NemoSwitchyardOrchestratorStrategyConfig(
+                orchestrator_model=_nvidia["model"],
+                orchestrator_api_key=_nvidia["api_key"],
+                orchestrator_base_url=_nvidia["base_url"],
+                available_models=[specialist],
+            )
+        )
+        ctx = ProxyContext()
+        response = await strategy.aprocess(ctx, _live_request([
+            {"role": "user", "content": "Say hello world."},
+        ]))
+        assert response.choices[0].message.content
+        assert response.object == "chat.completion"
+
+    async def test_custom_name_does_not_break_delegation(self):
+        specialist = ModelDescriptor(
+            model_id=_nvidia["model"],
+            tool_name="renamed_assistant",
+            description="A renamed general-purpose assistant",
+            config=ModelConfig(
+                backend=ModelBackendConfig(
+                    api_base=_nvidia["base_url"],
+                    api_key=_nvidia["api_key"],
+                ),
+            ),
+        )
+        strategy = NemoSwitchyardOrchestratorStrategy(
+            NemoSwitchyardOrchestratorStrategyConfig(
+                orchestrator_model=_nvidia["model"],
+                orchestrator_api_key=_nvidia["api_key"],
+                orchestrator_base_url=_nvidia["base_url"],
+                available_models=[specialist],
+            )
+        )
+        ctx = ProxyContext()
+        response = await strategy.aprocess(ctx, _live_request([
+            {"role": "user", "content": "What is 3 + 4? Reply with just the number."},
+        ]))
+        assert response.choices[0].message.content
+        assert response.usage is not None
+
+
+# Phase 2 — Agent-as-tool delegation
+
+@pytest.mark.skipif(not _nvidia["api_key"], reason=_skip_no_key)
+class TestLiveDelegation:
+    async def test_orchestrator_with_single_specialist(self):
+        specialist = _nvidia_descriptor(description="General-purpose assistant")
+        strategy = _live_strategy(available_models=[specialist])
+        ctx = ProxyContext()
+        response = await strategy.aprocess(ctx, _live_request([
+            {"role": "user", "content": "What is 7 * 8? Reply with just the number."},
+        ]))
+        assert response.choices[0].message.content
+        assert response.object == "chat.completion"
+
+    async def test_direct_response_still_works_with_specialists(self):
+        specialist = _nvidia_descriptor(description="Expert at complex analysis")
+        strategy = _live_strategy(available_models=[specialist])
+        ctx = ProxyContext()
+        response = await strategy.aprocess(ctx, _live_request([
+            {"role": "user", "content": "Say hello in one word."},
+        ]))
+        assert response.choices[0].message.content
+
+    async def test_response_format_valid_with_delegation(self):
+        specialist = _nvidia_descriptor(description="Coding assistant")
+        strategy = _live_strategy(available_models=[specialist])
+        ctx = ProxyContext()
+        response = await strategy.aprocess(ctx, _live_request([
+            {"role": "user", "content": "Write a Python function that adds two numbers."},
+        ]))
+        assert response.id
+        assert response.object == "chat.completion"
+        assert response.choices[0].message.role == "assistant"
+        assert response.choices[0].message.content
+        assert response.usage is not None
+        assert response.usage.total_tokens > 0
+
+
+# Phase 4 — Streaming
+
+@pytest.mark.skipif(not _nvidia["api_key"], reason=_skip_no_key)
+class TestLiveStreaming:
+    async def test_streaming_direct_response(self):
+        strategy = _live_strategy()
+        ctx = ProxyContext()
+        response = await strategy.aprocess(ctx, {
+            **_live_request([{"role": "user", "content": "Say hello in one word."}]),
+            "stream": True,
+        })
+        chunks = [chunk async for chunk in response]
+        assert len(chunks) >= 2
+        last = chunks[-1]
+        assert last.choices[0].finish_reason == "stop"
+        text_parts = [
+            c.choices[0].delta.content for c in chunks if c.choices[0].delta.content
+        ]
+        assert len("".join(text_parts)) > 0
+
+    async def test_streaming_chunks_are_valid_format(self):
+        from openai.types.chat import ChatCompletionChunk
+        strategy = _live_strategy()
+        ctx = ProxyContext()
+        response = await strategy.aprocess(ctx, {
+            **_live_request([{"role": "user", "content": "What is 2+2?"}]),
+            "stream": True,
+        })
+        chunks = [chunk async for chunk in response]
+        for chunk in chunks:
+            assert isinstance(chunk, ChatCompletionChunk)
+            assert chunk.object == "chat.completion.chunk"
+            assert chunk.model
+
+    async def test_streaming_consistent_ids(self):
+        strategy = _live_strategy()
+        ctx = ProxyContext()
+        response = await strategy.aprocess(ctx, {
+            **_live_request([{"role": "user", "content": "Say OK."}]),
+            "stream": True,
+        })
+        chunks = [chunk async for chunk in response]
+        ids = {c.id for c in chunks}
+        assert len(ids) == 1, f"Expected one consistent id, got {ids}"
+
+    async def test_streaming_with_specialist(self):
+        specialist = _nvidia_descriptor(description="General assistant")
+        strategy = _live_strategy(available_models=[specialist])
+        ctx = ProxyContext()
+        response = await strategy.aprocess(ctx, {
+            **_live_request([{"role": "user", "content": "What is 5 * 6?"}]),
+            "stream": True,
+        })
+        chunks = [chunk async for chunk in response]
+        assert len(chunks) >= 2
+        text_parts = [
+            c.choices[0].delta.content for c in chunks if c.choices[0].delta.content
+        ]
+        assert len("".join(text_parts)) > 0
+
+    async def test_streaming_sets_model_in_context(self):
+        strategy = _live_strategy()
+        ctx = ProxyContext()
+        response = await strategy.aprocess(ctx, {
+            **_live_request([{"role": "user", "content": "Hi."}]),
+            "stream": True,
+        })
+        _ = [chunk async for chunk in response]
+        assert ctx.metadata["_proxy_actual_model"] == _nvidia["model"]
+
+
+# Phase 5 — Recipe
+
+@pytest.mark.skipif(not _nvidia["api_key"], reason=_skip_no_key)
+class TestLiveRecipe:
+    def test_recipe_creates_valid_chain(self):
+        from nemo_switchyard.core.nemo_switchyard import NemoSwitchyard
+        proxy = _Recipes.orchestrator_recipe(
+            orchestrator_model=_nvidia["model"],
+            orchestrator_api_key=_nvidia["api_key"],
+            orchestrator_base_url=_nvidia["base_url"],
+        )
+        assert isinstance(proxy, NemoSwitchyard)
+        assert len(proxy.strategies) == 3
+
+    async def test_recipe_end_to_end(self):
+        proxy = _Recipes.orchestrator_recipe(
+            orchestrator_model=_nvidia["model"],
+            orchestrator_api_key=_nvidia["api_key"],
+            orchestrator_base_url=_nvidia["base_url"],
+        )
+        response = await proxy.acompletion(
+            messages=[{"role": "user", "content": "What is 3 + 4? Reply with just the number."}],
+            model=_nvidia["model"],
+        )
+        assert response.choices[0].message.content
+        assert "7" in response.choices[0].message.content
+
+    async def test_recipe_with_specialist(self):
+        specialist = _nvidia_descriptor(description="General-purpose assistant")
+        proxy = _Recipes.orchestrator_recipe(
+            orchestrator_model=_nvidia["model"],
+            orchestrator_api_key=_nvidia["api_key"],
+            orchestrator_base_url=_nvidia["base_url"],
+            available_models=[specialist],
+        )
+        response = await proxy.acompletion(
+            messages=[{"role": "user", "content": "Say hello in one word."}],
+            model=_nvidia["model"],
+        )
+        assert response.choices[0].message.content

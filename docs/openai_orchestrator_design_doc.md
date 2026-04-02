@@ -763,14 +763,14 @@ No API keys needed. All LLM calls are mocked.
 | `test_max_delegation_depth_respected` | Delegation depth is capped at `max_delegation_depth`. |
 | `test_process_sync_delegates_to_aprocess` | The sync `process()` method correctly delegates to `aprocess()`. |
 
-### 19B. Integration Tests (`tests/offline_production_tests/test_orchestrator_strategy.py`)
+### 19B. E2E Integration Tests (`tests/offline_production_tests/test_orchestrator_e2e.py`)
 
 Require API keys (OPENAI_API_KEY or NVIDIA_API_KEY). Make real LLM calls.
 
 ```bash
-pytest tests/offline_production_tests/test_orchestrator_strategy.py -v
+pytest tests/offline_production_tests/test_orchestrator_e2e.py -v
 # Run a single class to stay within rate limits:
-pytest tests/offline_production_tests/test_orchestrator_strategy.py -v -k TestOrchestratorBasic
+pytest tests/offline_production_tests/test_orchestrator_e2e.py -v -k TestOrchestratorBasic
 ```
 
 #### Basic orchestration (`TestOrchestratorBasic`)
