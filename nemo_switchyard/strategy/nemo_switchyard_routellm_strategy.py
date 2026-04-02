@@ -200,6 +200,53 @@ class RoutingOverheadStats:
         }
 
 
+@dataclass
+class LatencyStats:
+    """Aggregated latency statistics with percentile support.
+
+    Stores the last ``max_samples`` raw latency values (milliseconds)
+    in a ring buffer.  Percentiles are computed on read from the stored
+    samples, so they reflect recent traffic rather than all-time history.
+    """
+
+    _samples: list[float] = field(default_factory=list, repr=False)
+    _count: int = 0
+    max_samples: int = field(default=10_000, repr=False)
+
+    def record(self, ms: float) -> None:
+        """Record a single latency observation in milliseconds."""
+        self._count += 1
+        if len(self._samples) < self.max_samples:
+            self._samples.append(ms)
+        else:
+            self._samples[self._count % self.max_samples] = ms
+
+    @property
+    def count(self) -> int:
+        return self._count
+
+    def to_dict(self) -> dict[str, Any]:
+        if not self._samples:
+            return {
+                "count": 0,
+                "min_ms": 0.0,
+                "max_ms": 0.0,
+                "avg_ms": 0.0,
+                "p50_ms": 0.0,
+                "p99_ms": 0.0,
+            }
+        s = sorted(self._samples)
+        n = len(s)
+        return {
+            "count": self._count,
+            "min_ms": round(s[0], 2),
+            "max_ms": round(s[-1], 2),
+            "avg_ms": round(sum(s) / n, 2),
+            "p50_ms": round(s[n // 2], 2),
+            "p99_ms": round(s[min(int(n * 0.99), n - 1)], 2),
+        }
+
+
 # ---------------------------------------------------------------------------
 # Strategy
 # ---------------------------------------------------------------------------
@@ -421,6 +468,10 @@ class NemoSwitchyardRouteLLMStrategy(RequestPreparationMixin, NemoSwitchyardStra
         if self._stats_enabled:
             self._routing_stats = RoutingStats()
             self._routing_overhead = RoutingOverheadStats()
+            self._model_call_latency_strong = LatencyStats()
+            self._model_call_latency_weak = LatencyStats()
+            self._total_latency_strong = LatencyStats()
+            self._total_latency_weak = LatencyStats()
             self._stats_lock = threading.Lock()
 
         logger.info(
@@ -739,6 +790,65 @@ class NemoSwitchyardRouteLLMStrategy(RequestPreparationMixin, NemoSwitchyardStra
             return
         with self._stats_lock:
             self._routing_overhead.record(overhead_ms)
+
+    @staticmethod
+    def _extract_litellm_response_ms(response: Any) -> float | None:
+        """Extract ``_response_ms`` from a LiteLLM response if available.
+
+        LiteLLM automatically measures the HTTP round-trip time for each
+        API call and attaches it as ``_response_ms`` on the response
+        object (or inside ``_hidden_params``).  This is more precise
+        than wrapping the call with ``time.perf_counter()`` because
+        LiteLLM measures closer to the actual HTTP layer.
+
+        Returns the value in milliseconds, or ``None`` when the response
+        does not carry LiteLLM timing (e.g. direct OpenAI SDK calls).
+        """
+        # Direct attribute (ModelResponse, EmbeddingResponse, etc.)
+        ms = getattr(response, "_response_ms", None)
+        if ms is not None:
+            return float(ms)
+        # Nested inside _hidden_params dict/object
+        hidden = getattr(response, "_hidden_params", None)
+        if hidden is not None:
+            if isinstance(hidden, dict):
+                ms = hidden.get("_response_ms")
+            else:
+                ms = getattr(hidden, "_response_ms", None)
+            if ms is not None:
+                return float(ms)
+        return None
+
+    def _record_model_call_latency(
+        self, routed_model: str, fallback_ms: float, response: Any = None,
+    ) -> None:
+        """Record backend model call latency under the stats lock.
+
+        Prefers LiteLLM's built-in ``_response_ms`` when available on the
+        response object (more precise — measured at the HTTP layer).
+        Falls back to the ``fallback_ms`` value measured via
+        ``time.perf_counter()`` around the call site (used for direct
+        OpenAI SDK calls that bypass LiteLLM).
+        """
+        if not self._stats_enabled:
+            return
+        litellm_ms = self._extract_litellm_response_ms(response) if response is not None else None
+        latency_ms = litellm_ms if litellm_ms is not None else fallback_ms
+        with self._stats_lock:
+            if self._is_strong(routed_model):
+                self._model_call_latency_strong.record(latency_ms)
+            else:
+                self._model_call_latency_weak.record(latency_ms)
+
+    def _record_total_latency(self, routed_model: str, latency_ms: float) -> None:
+        """Record total request latency (routing + model call) under the stats lock."""
+        if not self._stats_enabled:
+            return
+        with self._stats_lock:
+            if self._is_strong(routed_model):
+                self._total_latency_strong.record(latency_ms)
+            else:
+                self._total_latency_weak.record(latency_ms)
 
     # ------------------------------------------------------------------
     # Strategy interface
@@ -1146,9 +1256,14 @@ class NemoSwitchyardRouteLLMStrategy(RequestPreparationMixin, NemoSwitchyardStra
         self._store_routing_metadata(ctx, routed_model, classifier_score, threshold_override, routing_overhead_ms)
         if self._stats_enabled:
             self._record_routing_decision(routed_model)
+        t_model = time.perf_counter()
         response = self._call_backend_sync(routed_model, request_data)
+        model_call_ms = (time.perf_counter() - t_model) * 1000
+        self._record_model_call_latency(routed_model, model_call_ms, response)
         if self._stats_enabled:
             self._record_routing_usage(routed_model, response)
+        total_ms = (time.perf_counter() - t0) * 1000
+        self._record_total_latency(routed_model, total_ms)
         return response
 
     async def aprocess(self, ctx: "ProxyContext", data: Any) -> Any:
@@ -1181,9 +1296,14 @@ class NemoSwitchyardRouteLLMStrategy(RequestPreparationMixin, NemoSwitchyardStra
         self._store_routing_metadata(ctx, routed_model, classifier_score, threshold_override, routing_overhead_ms)
         if self._stats_enabled:
             self._record_routing_decision(routed_model)
+        t_model = time.perf_counter()
         response = await self._call_backend_async(routed_model, request_data)
+        model_call_ms = (time.perf_counter() - t_model) * 1000
+        self._record_model_call_latency(routed_model, model_call_ms, response)
         if self._stats_enabled:
             self._record_routing_usage(routed_model, response)
+        total_ms = (time.perf_counter() - t0) * 1000
+        self._record_total_latency(routed_model, total_ms)
         return response
 
     async def aprocess_responses(self, ctx: "ProxyContext", data: Any) -> Any:
@@ -1221,9 +1341,14 @@ class NemoSwitchyardRouteLLMStrategy(RequestPreparationMixin, NemoSwitchyardStra
         self._store_routing_metadata(ctx, routed_model, classifier_score, threshold_override, routing_overhead_ms)
         if self._stats_enabled:
             self._record_routing_decision(routed_model)
+        t_model = time.perf_counter()
         response = await self._litellm_backend.aresponses(**request_data)
+        model_call_ms = (time.perf_counter() - t_model) * 1000
+        self._record_model_call_latency(routed_model, model_call_ms, response)
         if self._stats_enabled and hasattr(response, "usage"):
             self._record_routing_usage(routed_model, response)
+        total_ms = (time.perf_counter() - t0) * 1000
+        self._record_total_latency(routed_model, total_ms)
         return response
 
     # ------------------------------------------------------------------
@@ -1293,6 +1418,10 @@ class NemoSwitchyardRouteLLMStrategy(RequestPreparationMixin, NemoSwitchyardStra
         with self._stats_lock:
             snapshot = self._routing_stats.to_dict()
             snapshot["routing_overhead"] = self._routing_overhead.to_dict()
+            snapshot["strong"]["model_call_latency"] = self._model_call_latency_strong.to_dict()
+            snapshot["strong"]["total_latency"] = self._total_latency_strong.to_dict()
+            snapshot["weak"]["model_call_latency"] = self._model_call_latency_weak.to_dict()
+            snapshot["weak"]["total_latency"] = self._total_latency_weak.to_dict()
             return snapshot
 
     def reset_routing_stats(self) -> None:
@@ -1305,4 +1434,8 @@ class NemoSwitchyardRouteLLMStrategy(RequestPreparationMixin, NemoSwitchyardStra
         with self._stats_lock:
             self._routing_stats = RoutingStats()
             self._routing_overhead = RoutingOverheadStats()
+            self._model_call_latency_strong = LatencyStats()
+            self._model_call_latency_weak = LatencyStats()
+            self._total_latency_strong = LatencyStats()
+            self._total_latency_weak = LatencyStats()
         logger.info("Routing statistics reset")
