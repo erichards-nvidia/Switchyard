@@ -12,6 +12,7 @@ class RecipeName(Enum):
     OPENAI = "openai"
     ANTHROPIC = "anthropic"
     VLLM_SEMANTIC_ROUTER = "vllm_semantic_router"
+    ORCHESTRATOR = "orchestrator"
 from nemo_switchyard.config.nemo_switchyard_openai_client_strategy_config import (
     NemoSwitchyardOpenAIClientStrategyConfig,
 )
@@ -294,4 +295,64 @@ class NemoSwitchyardRecipes:
                 config=strategy_config,
                 router=router,
             ),
+        ])
+
+    # ------------------------------------------------------------------
+    # Orchestrator (OpenAI Agents SDK)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def orchestrator_recipe(
+        *,
+        orchestrator_model: str,
+        available_models: Optional[list["ModelDescriptor"]] = None,
+        orchestrator_api_key: Optional[str] = None,
+        orchestrator_base_url: Optional[str] = None,
+        max_delegation_depth: int = 3,
+        debug: bool = False,
+        debug_truncate: Optional[int] = None,
+    ) -> NemoSwitchyard:
+        """
+        Central orchestrator with specialist LLMs as tools.
+
+        Chain: Debug -> Orchestrator -> Debug
+
+        The orchestrator uses the OpenAI Agents SDK to run a central agent
+        that can answer directly or delegate to specialist models via
+        ``Agent.as_tool()``.  Each entry in *available_models* is wrapped
+        as a specialist agent-tool at construction time.
+
+        Args:
+            orchestrator_model: Model name for the main orchestrator agent.
+            available_models: Specialist LLMs to expose as agent-tools.
+            orchestrator_api_key: API key for the orchestrator model.
+            orchestrator_base_url: Base URL for the orchestrator model.
+            max_delegation_depth: Max agent delegation depth (SDK max_turns).
+            debug: Enable debug printing of request/response.
+            debug_truncate: Max characters in debug output (None = no truncation).
+        """
+        from nemo_switchyard.config.nemo_switchyard_orchestrator_strategy_config import (
+            NemoSwitchyardOrchestratorStrategyConfig,
+        )
+        from nemo_switchyard.strategy.nemo_switchyard_orchestrator_strategy import (
+            NemoSwitchyardOrchestratorStrategy,
+        )
+
+        orchestrator_config = NemoSwitchyardOrchestratorStrategyConfig(
+            orchestrator_model=orchestrator_model,
+            available_models=available_models or [],
+            orchestrator_api_key=orchestrator_api_key,
+            orchestrator_base_url=orchestrator_base_url,
+            max_delegation_depth=max_delegation_depth,
+        )
+
+        debug_config = NemoSwitchyardDebugStrategyConfig(
+            enabled=debug,
+            truncate_content=debug_truncate,
+        )
+
+        return NemoSwitchyard([
+            NemoSwitchyardDebugStrategy(debug_config),
+            NemoSwitchyardOrchestratorStrategy(orchestrator_config),
+            NemoSwitchyardDebugStrategy(debug_config),
         ])

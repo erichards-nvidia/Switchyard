@@ -53,6 +53,7 @@ from nemo_switchyard.strategy import (
     NemoSwitchyardModelComparisonStrategy,
     NemoSwitchyardNoOpStrategy,
     NemoSwitchyardOpenAIToAnthropicStrategy,
+    NemoSwitchyardOrchestratorStrategy,
     NemoSwitchyardRequestBufferStrategy,
     NemoSwitchyardRouteLLMStrategy,
     NemoSwitchyardStatsStrategy,
@@ -73,6 +74,7 @@ __all__ = [
     "NemoSwitchyardStreamingDataLoggingStrategy",
     "NemoSwitchyardNoOpStrategy",
     "NemoSwitchyardModelComparisonStrategy",
+    "NemoSwitchyardOrchestratorStrategy",
     "NemoSwitchyardRequestBufferStrategy",
     # Processor classes
     "LogEntryProcessor",
