@@ -790,6 +790,8 @@ def run_opencode_cli(
 
     # Set up environment with optional custom config
     env = os.environ.copy()
+    # CI=true prevents OpenCode from blocking on interactive TTY detection
+    env["CI"] = "true"
     if config_file:
         env["OPENCODE_CONFIG"] = str(config_file)
 
@@ -802,8 +804,10 @@ def run_opencode_cli(
     start_time = time.time()
 
     # Use Popen for better progress monitoring on long-running commands
+    # stdin=DEVNULL + CI=true prevent OpenCode from blocking on TTY detection
     proc = subprocess.Popen(
         cmd,
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -938,7 +942,7 @@ def wait_for_traces(rl_dir: Path, expected_count: int, timeout: float = 10.0) ->
     return traces
 
 
-def get_latest_trace(rl_dir: Path, wait: float = 1.0) -> dict | None:
+def get_latest_trace(rl_dir: Path, wait: float = 5.0) -> dict | None:
     """
     Get the most recent trace from the RL data directory.
 
@@ -965,7 +969,7 @@ def get_latest_trace(rl_dir: Path, wait: float = 1.0) -> dict | None:
         return normalize_trace(json.load(f))
 
 
-def get_all_traces(rl_dir: Path, wait: float = 1.0) -> list[dict]:
+def get_all_traces(rl_dir: Path, wait: float = 5.0) -> list[dict]:
     """
     Get all traces from the RL data directory.
 
