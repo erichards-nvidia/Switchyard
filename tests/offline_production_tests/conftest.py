@@ -942,7 +942,7 @@ def wait_for_traces(rl_dir: Path, expected_count: int, timeout: float = 10.0) ->
     return traces
 
 
-def get_latest_trace(rl_dir: Path, wait: float = 1.0) -> dict | None:
+def get_latest_trace(rl_dir: Path, wait: float = 5.0) -> dict | None:
     """
     Get the most recent trace from the RL data directory.
 
