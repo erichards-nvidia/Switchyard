@@ -1,7 +1,10 @@
 """OpenAI Client strategy for direct OpenAI SDK usage."""
 
+import inspect
 import logging
 from typing import TYPE_CHECKING, Any
+
+import openai
 
 from nemo_switchyard.config.nemo_switchyard_openai_client_strategy_config import (
     NemoSwitchyardOpenAIClientStrategyConfig,
@@ -14,6 +17,16 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
+
+
+def _get_sdk_accepted_params() -> set[str]:
+    """Inspect the OpenAI SDK to get the set of accepted params for create()."""
+    sig = inspect.signature(openai.resources.chat.completions.Completions.create)
+    return {p for p in sig.parameters if p != "self"}
+
+
+# Cached at module load — the SDK signature won't change at runtime.
+_SDK_ACCEPTED_PARAMS = _get_sdk_accepted_params()
 
 
 class NemoSwitchyardOpenAIClientStrategy(NemoSwitchyardStrategy):
@@ -74,15 +87,23 @@ class NemoSwitchyardOpenAIClientStrategy(NemoSwitchyardStrategy):
     def _prepare_request(self, data: dict[str, Any]) -> dict[str, Any]:
         """Prepare request data, applying model override if configured.
 
+        Strips proxy-internal keys and any params not accepted by the OpenAI SDK.
+
         Raises:
             ValueError: If no model is available (neither in config nor request).
         """
-        # Strip proxy-internal keys and params not accepted by the OpenAI SDK
-        _UNSUPPORTED_PARAMS = {"reasoningSummary"}
-        request_data = {
-            k: v for k, v in data.items()
-            if not k.startswith("_proxy_") and k not in _UNSUPPORTED_PARAMS
-        }
+        request_data = {}
+        stripped = []
+        for k, v in data.items():
+            if k.startswith("_proxy_"):
+                continue
+            if k not in _SDK_ACCEPTED_PARAMS:
+                stripped.append(k)
+                continue
+            request_data[k] = v
+
+        if stripped:
+            logger.info("Stripped params not accepted by OpenAI SDK: %s", stripped)
 
         if self.config.model:
             original_model = request_data.get("model", "<unknown>")

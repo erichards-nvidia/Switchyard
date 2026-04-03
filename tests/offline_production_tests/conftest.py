@@ -804,8 +804,10 @@ def run_opencode_cli(
     start_time = time.time()
 
     # Use Popen for better progress monitoring on long-running commands
+    # stdin=DEVNULL + CI=true prevent OpenCode from blocking on TTY detection
     proc = subprocess.Popen(
         cmd,
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
