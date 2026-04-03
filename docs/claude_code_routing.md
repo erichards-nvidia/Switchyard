@@ -4,9 +4,43 @@ Route Claude Code traffic through Switchyard for cost-optimized routing between 
 
 ## Installation
 
-The package is hosted on NVIDIA's internal GitLab PyPI registry.
+The package is published to NVIDIA's company-wide Artifactory (`nv-shared` PyPI) and the project's GitLab PyPI registry.
 
-### One-time install
+### Option A: Install from nv-shared Artifactory (recommended)
+
+If your pip is already configured to use `nv-shared`, just run:
+
+```bash
+pip install nemo-switchyard
+```
+
+#### Configure nv-shared (one-time setup)
+
+Add the NVIDIA Artifactory index to your pip config:
+
+**macOS / Linux**: `~/.config/pip/pip.conf` (or `~/.pip/pip.conf`)
+
+```ini
+[global]
+extra-index-url = https://urm.nvidia.com/artifactory/api/pypi/nv-shared-pypi-local/simple
+```
+
+If your Artifactory instance requires authentication, use your NVIDIA SSO credentials:
+
+```ini
+[global]
+extra-index-url = https://<NVIDIA_USERNAME>:<ARTIFACTORY_API_KEY>@urm.nvidia.com/artifactory/api/pypi/nv-shared-pypi-local/simple
+```
+
+You can generate an Artifactory API key at https://urm.nvidia.com/ui/admin/artifactory/user_profile.
+
+Then install with:
+
+```bash
+pip install nemo-switchyard
+```
+
+### Option B: Install from GitLab PyPI
 
 ```bash
 pip install nemo-switchyard \
@@ -16,24 +50,14 @@ pip install nemo-switchyard \
 
 You will be prompted for credentials. Use your GitLab username and a [personal access token](https://gitlab-master.nvidia.com/-/user_settings/personal_access_tokens) with `read_api` scope.
 
-### Persist credentials (recommended)
-
-To avoid entering credentials every time, add the registry to your pip config:
-
-**macOS / Linux**: `~/.config/pip/pip.conf` (or `~/.pip/pip.conf`)
+To persist credentials, add to `~/.config/pip/pip.conf`:
 
 ```ini
 [global]
 extra-index-url = https://__token__:<YOUR_PERSONAL_ACCESS_TOKEN>@gitlab-master.nvidia.com/api/v4/projects/223051/packages/pypi/simple
 ```
 
-Then install with just:
-
-```bash
-pip install nemo-switchyard
-```
-
-### Alternative: install from source
+### Option C: Install from source
 
 ```bash
 git clone https://gitlab-master.nvidia.com/aire/agents/nemo-switchyard.git

@@ -1,5 +1,10 @@
 include:
   - component: $CI_SERVER_FQDN/dl/ai-services/gitlab-components/nemo-artifact/python-publish@7.1
+    inputs:
+      pypi_dests:
+        - TWINE_USERNAME: $ARTIFACTORY_USERNAME
+          TWINE_PASSWORD: $ARTIFACTORY_PASSWORD
+          TWINE_REPOSITORY_URL: https://urm.nvidia.com/artifactory/api/pypi/nv-shared-pypi-local
 
 stages:
   - lint

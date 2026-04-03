@@ -107,10 +107,8 @@ nemo-switchyard recipe claude-code --api-key $NVIDIA_API_KEY
 Install from NVIDIA's internal GitLab PyPI registry and route Claude Code traffic with a single command:
 
 ```bash
-# Install (one-time, see docs/claude_code_routing.md for persistent credential setup)
-pip install nemo-switchyard \
-  --index-url https://gitlab-master.nvidia.com/api/v4/projects/223051/packages/pypi/simple \
-  --extra-index-url https://pypi.org/simple
+# Install from nv-shared Artifactory (see docs/claude_code_routing.md for setup)
+pip install nemo-switchyard
 
 # Terminal 1: Start the proxy
 export NVIDIA_API_KEY="your-nvidia-api-key"
