@@ -655,6 +655,81 @@ def _cmd_vllm_router(args: argparse.Namespace) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Subcommand: recipe claude-code
+# ---------------------------------------------------------------------------
+
+def _cmd_recipe_claude_code(args: argparse.Namespace) -> None:
+    """Claude Code routing recipe: random 50/50 routing with Anthropic inbound."""
+    from nemo_switchyard.core.nemo_switchyard_recipes import NemoSwitchyardRecipes
+
+    # Resolve credentials: CLI > NVIDIA_API_KEY > OPENAI_API_KEY > secrets.json
+    secrets = _load_secrets()
+    secrets_api_key = None
+    secrets_base_url = None
+    secrets_port = None
+    if secrets:
+        nvidia_secrets = secrets.get("nvidia", {})
+        if isinstance(nvidia_secrets, dict):
+            secrets_api_key = nvidia_secrets.get("api_key")
+            secrets_base_url = nvidia_secrets.get("base_url")
+        if not secrets_api_key:
+            first_provider = next(iter(secrets.values()), {})
+            if isinstance(first_provider, dict):
+                secrets_api_key = secrets_api_key or first_provider.get("api_key")
+                secrets_base_url = secrets_base_url or first_provider.get("base_url")
+        server_section = secrets.get("server", {})
+        if isinstance(server_section, dict) and "port" in server_section:
+            secrets_port = int(server_section["port"])
+
+    api_key = (
+        args.api_key
+        or os.environ.get("NVIDIA_API_KEY")
+        or os.environ.get("OPENAI_API_KEY")
+        or secrets_api_key
+    )
+    api_base = (
+        args.api_base
+        or os.environ.get("NVIDIA_BASE_URL")
+        or os.environ.get("OPENAI_BASE_URL")
+        or secrets_base_url
+    )
+    if args.port is None and secrets_port is not None:
+        args.port = secrets_port
+
+    if not api_key:
+        logger.warning(
+            "No API key provided. Set --api-key, NVIDIA_API_KEY, or OPENAI_API_KEY."
+        )
+
+    # RouteLLM Controller needs OPENAI_API_KEY in the environment
+    if api_key and not os.environ.get("OPENAI_API_KEY"):
+        os.environ["OPENAI_API_KEY"] = api_key
+
+    recipe_kwargs: dict = {
+        "strong_model": args.strong_model,
+        "weak_model": args.weak_model,
+        "threshold": args.threshold,
+    }
+    if api_key is not None:
+        recipe_kwargs["api_key"] = api_key
+    if api_base is not None:
+        recipe_kwargs["api_base"] = api_base
+
+    switchyard = NemoSwitchyardRecipes.claude_code_recipe(**recipe_kwargs)
+
+    logger.info(
+        "Claude Code recipe: router=random, threshold=%s, strong=%s, weak=%s",
+        args.threshold, args.strong_model, args.weak_model,
+    )
+
+    _build_and_serve(
+        args, switchyard.strategies,
+        inbound_default="anthropic",
+        include_models=False,
+    )
+
+
+# ---------------------------------------------------------------------------
 # Argument parser construction
 # ---------------------------------------------------------------------------
 
@@ -932,6 +1007,66 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     vr.add_argument("--dataset", type=str, default="terminal-bench-core==0.1.1")
     vr.set_defaults(func=_cmd_vllm_router)
+
+    # -- recipe --
+    recipe = subparsers.add_parser(
+        "recipe",
+        help="Run a pre-built recipe",
+        description="Start the server with a named, pre-configured recipe.",
+    )
+    recipe_sub = recipe.add_subparsers(dest="recipe_name", help="Recipe name")
+
+    # -- recipe claude-code --
+    cc = recipe_sub.add_parser(
+        "claude-code",
+        help="Claude Code routing: random 50/50 between strong and weak models",
+        description=(
+            "Start a proxy optimized for Claude Code. Accepts Anthropic Messages "
+            "API format and routes requests randomly between a strong and weak "
+            "model via NVIDIA Inference Hub. "
+            "Connect Claude Code by setting ANTHROPIC_BASE_URL=http://localhost:4000"
+        ),
+    )
+    cc.add_argument("--host", type=str, default="0.0.0.0", help="Host to bind to")
+    cc.add_argument(
+        "--port", "-p", type=int, default=None,
+        help="Port to bind to (default: 4000, or server.port from secrets.json)",
+    )
+    cc.add_argument(
+        "--api-key", type=str, default=None,
+        help="API key for the backend (falls back to NVIDIA_API_KEY env var)",
+    )
+    cc.add_argument(
+        "--api-base", type=str, default=None,
+        help="Base URL for the backend LLM API (falls back to NVIDIA_BASE_URL env var)",
+    )
+    cc.add_argument(
+        "--strong-model", type=str,
+        default="openai/aws/anthropic/bedrock-claude-opus-4-6",
+        help="Strong model for complex queries (default: bedrock-claude-opus-4-6)",
+    )
+    cc.add_argument(
+        "--weak-model", type=str,
+        default="openai/nvidia/nvidia/nemotron-3-super-v3",
+        help="Weak model for simple queries (default: nemotron-3-super-v3)",
+    )
+    cc.add_argument(
+        "--threshold", type=float, default=0.5,
+        help="Routing threshold 0.0-1.0 (default: 0.5 = 50/50 split)",
+    )
+    cc.add_argument(
+        "--inbound", type=str, default=None,
+        choices=[f.value for f in InboundFormat],
+        help="Inbound API format (default: anthropic)",
+    )
+    cc.add_argument("--reload", action="store_true", help="Enable auto-reload")
+    cc.set_defaults(func=_cmd_recipe_claude_code)
+
+    def _recipe_help(args: argparse.Namespace) -> None:
+        recipe.print_help()
+        raise SystemExit(1)
+
+    recipe.set_defaults(func=_recipe_help)
 
     return parser
 

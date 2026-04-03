@@ -1,0 +1,34 @@
+include:
+  - component: $CI_SERVER_FQDN/dl/ai-services/gitlab-components/nemo-artifact/python-publish@7.1
+    inputs:
+      pypi_dests:
+        - TWINE_USERNAME: $ARTIFACTORY_USERNAME
+          TWINE_PASSWORD: $ARTIFACTORY_PASSWORD
+          TWINE_REPOSITORY_URL: https://urm.nvidia.com/artifactory/api/pypi/nv-shared-pypi-local
+
+stages:
+  - lint
+  - test
+  - publish  # from nemo-artifact component, triggers on git tags only
+
+variables:
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.pip-cache"
+
+.python-setup:
+  image: python:3.12
+  before_script:
+    - pip install uv
+    - uv sync --extra dev
+
+lint:
+  extends: .python-setup
+  stage: lint
+  script:
+    - ruff check .
+    - mypy nemo_switchyard
+
+test:
+  extends: .python-setup
+  stage: test
+  script:
+    - pytest tests/ -v --ignore=tests/offline_production_tests
