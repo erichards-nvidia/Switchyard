@@ -8,13 +8,14 @@ The package is published to NVIDIA's company-wide Artifactory (`nv-shared` PyPI)
 
 ### Option A: Install from nv-shared Artifactory (recommended)
 
-If your pip is already configured to use `nv-shared`, just run:
-
 ```bash
-pip install nemo-switchyard
+pip install nemo-switchyard \
+  --extra-index-url https://urm.nvidia.com/artifactory/api/pypi/nv-shared-pypi-local/simple
 ```
 
-#### Configure nv-shared (one-time setup)
+Or, if you'd prefer to skip the `--extra-index-url` flag every time, configure it once:
+
+#### Persist nv-shared in pip config (optional)
 
 Add the NVIDIA Artifactory index to your pip config:
 
