@@ -13,6 +13,7 @@ class RecipeName(Enum):
     ANTHROPIC = "anthropic"
     VLLM_SEMANTIC_ROUTER = "vllm_semantic_router"
     ORCHESTRATOR = "orchestrator"
+    CLAUDE_CODE = "claude_code"
 from nemo_switchyard.config.nemo_switchyard_openai_client_strategy_config import (
     NemoSwitchyardOpenAIClientStrategyConfig,
 )
@@ -356,3 +357,60 @@ class NemoSwitchyardRecipes:
             NemoSwitchyardOrchestratorStrategy(orchestrator_config),
             NemoSwitchyardDebugStrategy(debug_config),
         ])
+
+    # ------------------------------------------------------------------
+    # Claude Code (random 50/50 routing via RouteLLM)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def claude_code_recipe(
+        *,
+        strong_model: str = "openai/aws/anthropic/bedrock-claude-opus-4-6",
+        weak_model: str = "openai/nvidia/nvidia/nemotron-3-super-v3",
+        router_type: str = "random",
+        threshold: float = 0.5,
+        api_base: str | None = "https://inference-api.nvidia.com/v1",
+        api_key: str | None = None,
+        max_context_tokens: int = 0,
+    ) -> NemoSwitchyard:
+        """
+        Claude Code routing recipe: random 50/50 between strong and weak models.
+
+        Chain: RouteLLM (routes + calls LLM via RouteLLM Controller)
+
+        Designed for Claude Code traffic. The server should use
+        ``inbound="anthropic"`` so the AnthropicMessagesEndpoint handles
+        Anthropic-to-OpenAI translation at the endpoint level.
+
+        PinchBench shows 50/50 random routing achieves 90.0% top accuracy
+        vs 88.7% all-strong — quality indistinguishable from direct Opus.
+
+        Args:
+            strong_model: Strong (expensive) model for complex queries.
+            weak_model: Weak (cheap) model for simple queries.
+            router_type: Router algorithm (default: random).
+            threshold: Routing threshold 0.0-1.0 (0.5 = 50/50 split).
+            api_base: Base URL for the LLM backend (e.g. NVIDIA Inference Hub).
+            api_key: API key for the backend (NVIDIA_API_KEY).
+            max_context_tokens: Max input token budget (0 = disabled).
+        """
+        from nemo_switchyard.config.nemo_switchyard_routellm_strategy_config import (
+            ModelConfig,
+            NemoSwitchyardRouteLLMStrategyConfig,
+        )
+        from nemo_switchyard.strategy.nemo_switchyard_routellm_strategy import (
+            NemoSwitchyardRouteLLMStrategy,
+        )
+
+        config = NemoSwitchyardRouteLLMStrategyConfig(
+            router_type=router_type,
+            strong_model=strong_model,
+            weak_model=weak_model,
+            threshold=threshold,
+            api_base=api_base,
+            api_key=api_key,
+            max_context_tokens=max_context_tokens,
+            strong_model_config=ModelConfig(),
+            weak_model_config=ModelConfig(),
+        )
+        return NemoSwitchyard([NemoSwitchyardRouteLLMStrategy(config)])

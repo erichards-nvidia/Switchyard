@@ -40,7 +40,7 @@ from nemo_switchyard.core.nemo_switchyard_exceptions import (
     NemoSwitchyardStrategyError,
     NemoSwitchyardStrategyNotFoundError,
 )
-from nemo_switchyard.core.nemo_switchyard_recipes import NemoSwitchyardRecipes
+from nemo_switchyard.core.nemo_switchyard_recipes import NemoSwitchyardRecipes, RecipeName
 from nemo_switchyard.processor import (
     LogEntryProcessor,
     MessageHistoryProcessor,
@@ -65,6 +65,7 @@ __all__ = [
     # Main classes
     "NemoSwitchyard",
     "NemoSwitchyardRecipes",
+    "RecipeName",
     # Strategy classes
     "NemoSwitchyardStrategy",
     "NemoSwitchyardRouteLLMStrategy",

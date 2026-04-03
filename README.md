@@ -73,6 +73,7 @@ The unified `nemo-switchyard` CLI provides four subcommands:
 | `opencode` | Passthrough with always-on trace collection | OpenAI | OpenCode CLI |
 | `routellm` | RouteLLM routing between strong/weak models | OpenAI | Cost-optimized routing |
 | `vllm-router` | vLLM Semantic Router plugin | OpenAI | Signal-based classification |
+| `recipe` | Pre-built recipes (e.g., `claude-code`) | Varies | Claude Code, future recipes |
 
 Each subcommand accepts `--inbound {openai,anthropic,both}` to select the API format.
 
@@ -96,7 +97,34 @@ nemo-switchyard routellm --strong-model gpt-4o --weak-model gpt-4o-mini --port 4
 
 # vLLM Semantic Router
 nemo-switchyard vllm-router --api-key $OPENAI_API_KEY --port 4000
+
+# Claude Code recipe (random 50/50 routing, one-liner)
+nemo-switchyard recipe claude-code --api-key $NVIDIA_API_KEY
 ```
+
+### Claude Code Integration
+
+Install from NVIDIA's internal GitLab PyPI registry and route Claude Code traffic with a single command:
+
+```bash
+# Install (one-time, see docs/claude_code_routing.md for persistent credential setup)
+pip install nemo-switchyard \
+  --index-url https://gitlab-master.nvidia.com/api/v4/projects/223051/packages/pypi/simple \
+  --extra-index-url https://pypi.org/simple
+
+# Terminal 1: Start the proxy
+export NVIDIA_API_KEY="your-nvidia-api-key"
+nemo-switchyard recipe claude-code
+
+# Terminal 2: Point Claude Code at the proxy
+export ANTHROPIC_BASE_URL=http://localhost:4000
+export ANTHROPIC_API_KEY=dummy
+claude "Hello!"
+```
+
+PinchBench shows 50/50 random routing achieves 90.0% top accuracy vs 88.7% all-strong — quality indistinguishable from direct Opus 4.6.
+
+See [docs/claude_code_routing.md](docs/claude_code_routing.md) for full options, installation, and configuration.
 
 Legacy entry points still work as backward-compatible wrappers:
 
