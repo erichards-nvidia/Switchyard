@@ -1,9 +1,9 @@
 """Unit tests for NemoSwitchyardOpenAIClientStrategy."""
 
-from nemo_switchyard.config.nemo_switchyard_openai_client_strategy_config import (
+from nemo_switchyard.config.openai_client import (
     NemoSwitchyardOpenAIClientStrategyConfig,
 )
-from nemo_switchyard.strategy.nemo_switchyard_openai_client_strategy import (
+from nemo_switchyard.strategy.openai_client import (
     NemoSwitchyardOpenAIClientStrategy,
 )
 

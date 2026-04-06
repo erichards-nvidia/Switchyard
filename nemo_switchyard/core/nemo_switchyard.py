@@ -3,50 +3,52 @@
 from typing import Any
 
 from nemo_switchyard.core.proxy_context import ProxyContext
-from nemo_switchyard.strategy.nemo_switchyard_strategy import NemoSwitchyardStrategy
+from nemo_switchyard.strategy.base import NemoSwitchyardStrategy
 
 
 class NemoSwitchyard:
     """
     Main entry point for the NemoSwitchyard library.
-    
+
     NemoSwitchyard routes requests through a chain of strategies
     before making the actual LLM call.
-    
+
     Example usage:
-    
+
     ```python
     from nemo_switchyard import NemoSwitchyard
     from nemo_switchyard.strategy import (
         NemoSwitchyardRouteLLMStrategy,
         NemoSwitchyardOpenAIClientStrategy,
     )
-    
+
     strategies = [
         NemoSwitchyardRouteLLMStrategy(routellm_config),
         NemoSwitchyardOpenAIClientStrategy(openai_config),
     ]
     proxy = NemoSwitchyard(strategies)
-    
+
     # Sync usage
     response = proxy.completion(messages=[{"role": "user", "content": "Hello"}])
-    
+
     # Async usage
     response = await proxy.acompletion(messages=[{"role": "user", "content": "Hello"}])
     ```
     """
-    
+
+    strategies: list[NemoSwitchyardStrategy]
+
     def __init__(self, strategies: list[NemoSwitchyardStrategy]) -> None:
         """
         Initialize NemoSwitchyard with a list of strategies.
-        
+
         Args:
             strategies: List of strategy instances to process requests through.
                 Each strategy should be fully configured with its own LLM
                 client(s) via its constructor.
         """
         self.strategies = strategies
-    
+
     def completion(self, **kwargs: Any) -> Any:
         """
         Sync: Process a completion request through the strategy chain.
@@ -64,7 +66,7 @@ class NemoSwitchyard:
             data = strategy.process(ctx, data)
 
         return data
-    
+
     async def acompletion(self, **kwargs: Any) -> Any:
         """
         Async: Process a completion request through the strategy chain.
@@ -103,6 +105,20 @@ class NemoSwitchyard:
             data = await strategy.aprocess_responses(ctx, data)
 
         return data
+
+    async def aroute(self, **kwargs: Any) -> dict[str, Any] | None:
+        """Return the routing decision without calling any LLM backend.
+
+        Iterates the strategy chain and returns the first non-``None``
+        result from ``aroute_only()``.  Returns ``None`` when no strategy
+        in the chain performs routing.
+        """
+        ctx = ProxyContext()
+        for strategy in self.strategies:
+            result = await strategy.aroute_only(ctx, kwargs)
+            if result is not None:
+                return result
+        return None
 
     def list_models(self) -> Any:
         """

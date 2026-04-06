@@ -7,11 +7,11 @@ overrides the ``reasoning_effort`` parameter based on the configured
 
 import pytest
 
-from nemo_switchyard.config.nemo_switchyard_routellm_strategy_config import (
+from nemo_switchyard.config.routellm import (
     ModelConfig,
     ReasoningEffortPolicy,
 )
-from nemo_switchyard.strategy.nemo_switchyard_routellm_strategy import (
+from nemo_switchyard.strategy.routellm import (
     NemoSwitchyardRouteLLMStrategy,
 )
 

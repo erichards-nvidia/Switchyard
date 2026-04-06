@@ -320,20 +320,29 @@ class TestRouterServerLifecycle:
         )
         logger.info(f"  [Process] PID={proc.pid}, running=True")
 
-    def test_models_endpoint_not_available(self, router_server: dict) -> None:
-        """The /v1/models endpoint should NOT be registered on the router server.
+    def test_models_endpoint_returns_configured_models(self, router_server: dict) -> None:
+        """The /v1/models endpoint should return only router-configured models.
 
-        The router has two backend models (strong + weak) and routing is an
-        internal detail.  ModelsEndpoint is intentionally omitted from the
-        router's endpoint list, so GET /v1/models should return 404.
+        Previously this proxied to the upstream backend and returned every
+        available model.  Now it returns a local inventory of the strong/weak
+        models and the litellm routing backend.
         """
         models_url = f"{router_server['base_url']}/v1/models"
-        response = requests.get(models_url, timeout=5)
+        response = requests.get(models_url, timeout=10)
 
-        assert response.status_code == 404, (
-            f"Expected 404 (not registered), got {response.status_code}: {response.text}"
+        assert response.status_code == 200, (
+            f"Expected 200, got {response.status_code}: {response.text}"
         )
-        logger.info(f"  [Models] Correctly returned 404 (not registered)")
+        data = response.json()
+        assert data["object"] == "list"
+        model_ids = {entry["model"] for entry in data["data"]}
+        assert STRONG_MODEL in model_ids, f"Strong model not in {model_ids}"
+        assert WEAK_MODEL in model_ids, f"Weak model not in {model_ids}"
+        assert len(data["data"]) <= 5, (
+            f"Expected at most 5 entries, got {len(data['data'])} — "
+            f"may be proxying full upstream catalog"
+        )
+        logger.info(f"  [Models] Returned {len(data['data'])} entries: {model_ids}")
 
 
 # ============================================================================
@@ -726,7 +735,7 @@ class TestRouterCustomPort:
         """Server started with ``--port <non-default>`` should bind to that port."""
         port = find_free_port()
         # Ensure we don't accidentally get the default 4000
-        from nemo_switchyard.server.nemo_switchyard_server_config import DEFAULT_PORT
+        from nemo_switchyard.server.server_config import DEFAULT_PORT
         assert port != DEFAULT_PORT or True  # free port is random; just proceed
 
         proc = _start_router_server(
@@ -854,7 +863,7 @@ class TestRouterCustomPort:
         secrets_file.write_text(json.dumps(secrets_data))
 
         # Verify resolve_port reads the custom port correctly
-        from nemo_switchyard.server.nemo_switchyard_server_config import resolve_port
+        from nemo_switchyard.server.server_config import resolve_port
         assert resolve_port(secrets_file) == custom_port
 
         # Start server using --port flag (the CLI reads secrets internally;

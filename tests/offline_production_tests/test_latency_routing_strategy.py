@@ -15,14 +15,14 @@ Run with:
 
 import pytest
 
-from nemo_switchyard.config.nemo_switchyard_latency_routing_strategy_config import (
+from nemo_switchyard.config.latency_routing import (
     NemoSwitchyardLatencyRoutingStrategyConfig,
 )
-from nemo_switchyard.config.nemo_switchyard_openai_client_strategy_config import (
+from nemo_switchyard.config.openai_client import (
     NemoSwitchyardOpenAIClientStrategyConfig,
 )
 from nemo_switchyard.core.proxy_context import ProxyContext
-from nemo_switchyard.strategy.nemo_switchyard_latency_routing_strategy import (
+from nemo_switchyard.strategy.latency_routing import (
     EndpointHealth,
     NemoSwitchyardLatencyRoutingStrategy,
 )

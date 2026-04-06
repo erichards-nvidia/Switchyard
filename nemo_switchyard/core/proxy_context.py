@@ -3,6 +3,32 @@
 from dataclasses import dataclass, field
 from typing import Any
 
+# ---------------------------------------------------------------------------
+# Metadata key constants
+# ---------------------------------------------------------------------------
+# Use these instead of bare strings to avoid silent typos and to make
+# cross-strategy key contracts discoverable at import time.
+
+#: Stores a deep-copy of the incoming request dict.
+#: Written by :class:`~nemo_switchyard.strategy.request_buffer.NemoSwitchyardRequestBufferStrategy`.
+CTX_ORIGINAL_REQUEST = "original_request"
+
+#: Model that was actually used for the LLM call, after any routing/override.
+#: Written by OpenAIClientStrategy, RouteLLMStrategy, and OrchestratorStrategy.
+CTX_PROXY_ACTUAL_MODEL = "_proxy_actual_model"
+
+#: Routing metadata dict produced by RouteLLMStrategy (score, thresholds, etc.).
+CTX_ROUTING = "_routing"
+
+#: Routing decision dict produced by PluginRouterStrategy.
+CTX_ROUTING_DECISION = "routing_decision"
+
+#: Original inbound format stored by OpenAI-to-Anthropic translation strategy.
+CTX_ORIGINAL_FORMAT = "_original_format"
+
+#: Original model name stored by OpenAI-to-Anthropic translation strategy.
+CTX_ORIGINAL_MODEL = "_original_model"
+
 
 @dataclass
 class ProxyContext:
@@ -12,12 +38,12 @@ class ProxyContext:
     This is a generic metadata container that strategies can use to share data.
     The proxy creates it at the start of each request and passes it to all strategies.
 
-    Common keys used by built-in strategies:
-        - "original_request": Stored by RequestBufferStrategy, used by StreamingDataLoggingStrategy
-        - "response": Stored by proxy after LLM strategy returns non-dict result
+    Prefer the module-level ``CTX_*`` constants over bare string keys to avoid
+    silent typos and make cross-strategy contracts discoverable.
 
     Example:
-        ctx.metadata["original_request"] = kwargs.copy()
+        from nemo_switchyard.core.proxy_context import CTX_ORIGINAL_REQUEST
+        ctx.metadata[CTX_ORIGINAL_REQUEST] = kwargs.copy()
         ctx.metadata["my_custom_data"] = {"key": "value"}
     """
 

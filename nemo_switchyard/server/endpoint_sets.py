@@ -6,11 +6,12 @@ so server CLIs don't manually wire endpoint lists.
 
 from enum import Enum
 
+from nemo_switchyard.server.endpoints.endpoint_base import NemoSwitchyardEndpoint
 from nemo_switchyard.server.endpoints.health_endpoint import HealthEndpoint
 from nemo_switchyard.server.endpoints.models_endpoint import ModelsEndpoint
-from nemo_switchyard.server.endpoints.nemo_switchyard_endpoint import NemoSwitchyardEndpoint
 from nemo_switchyard.server.endpoints.openai_endpoint import OpenAIChatEndpoint
 from nemo_switchyard.server.endpoints.openai_responses_endpoint import OpenAIResponsesEndpoint
+from nemo_switchyard.server.endpoints.route_endpoint import RouteEndpoint
 
 
 class InboundFormat(str, Enum):
@@ -24,14 +25,15 @@ class InboundFormat(str, Enum):
 def build_endpoints(
     inbound: InboundFormat,
     *,
-    include_models: bool = True,
     disable_backend_streaming: bool = False,
 ) -> list[NemoSwitchyardEndpoint]:
     """Build the endpoint list for a given inbound format.
 
+    ``GET /v1/models`` and ``GET /v1/route/`` are always included so that
+    operators can introspect configured clients and routing state.
+
     Args:
         inbound: Which API format(s) to expose.
-        include_models: Whether to include the ``GET /v1/models`` endpoint.
         disable_backend_streaming: Passed to ``OpenAIResponsesEndpoint`` when
             the backend doesn't support streaming tool-call parsing.
 
@@ -40,8 +42,8 @@ def build_endpoints(
     """
     endpoints: list[NemoSwitchyardEndpoint] = [HealthEndpoint()]
 
-    if include_models:
-        endpoints.append(ModelsEndpoint())
+    endpoints.append(ModelsEndpoint())
+    endpoints.append(RouteEndpoint())
 
     if inbound in (InboundFormat.OPENAI, InboundFormat.BOTH):
         endpoints.append(OpenAIChatEndpoint())

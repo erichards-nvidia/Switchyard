@@ -56,7 +56,7 @@ class MyRouter(NemoSwitchyardRouterPlugin):
 ### 2. Wire it into the strategy
 
 ```python
-from nemo_switchyard.strategy.nemo_switchyard_plugin_router_strategy import (
+from nemo_switchyard.strategy.plugin_router import (
     NemoSwitchyardPluginRouterStrategy,
 )
 from nemo_switchyard.nemo_switchyard_plugin_router_strategy_config import (
@@ -77,8 +77,8 @@ strategy = NemoSwitchyardPluginRouterStrategy(
 
 ```python
 from nemo_switchyard.nemo_switchyard import NemoSwitchyard
-from nemo_switchyard.server.nemo_switchyard_server import NemoSwitchyardServer
-from nemo_switchyard.server.nemo_switchyard_server_config import NemoSwitchyardServerConfig
+from nemo_switchyard.server.server import NemoSwitchyardServer
+from nemo_switchyard.server.server_config import NemoSwitchyardServerConfig
 from nemo_switchyard.server.endpoints import HealthEndpoint, OpenAIChatEndpoint
 
 server = NemoSwitchyardServer(

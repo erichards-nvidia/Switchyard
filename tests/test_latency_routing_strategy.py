@@ -5,14 +5,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from nemo_switchyard.config.nemo_switchyard_latency_routing_strategy_config import (
+from nemo_switchyard.config.latency_routing import (
     NemoSwitchyardLatencyRoutingStrategyConfig,
 )
-from nemo_switchyard.config.nemo_switchyard_openai_client_strategy_config import (
+from nemo_switchyard.config.openai_client import (
     NemoSwitchyardOpenAIClientStrategyConfig,
 )
 from nemo_switchyard.core.proxy_context import ProxyContext
-from nemo_switchyard.strategy.nemo_switchyard_latency_routing_strategy import (
+from nemo_switchyard.strategy.latency_routing import (
     EndpointHealth,
     LatencyMeasuringStream,
     NemoSwitchyardLatencyRoutingStrategy,
@@ -44,7 +44,7 @@ def _make_strategy(
 ) -> NemoSwitchyardLatencyRoutingStrategy:
     """Create a strategy with mocked OpenAILLMClient instances."""
     with patch(
-        "nemo_switchyard.strategy.nemo_switchyard_latency_routing_strategy.OpenAILLMClient"
+        "nemo_switchyard.strategy.latency_routing.OpenAILLMClient"
     ) as mock_cls:
         mock_cls.side_effect = lambda **kw: MagicMock(name=f"client-{kw.get('base_url')}")
         return NemoSwitchyardLatencyRoutingStrategy(config)

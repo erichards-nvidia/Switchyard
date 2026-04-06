@@ -4,21 +4,21 @@ import json
 import pytest
 from unittest.mock import MagicMock
 
-from nemo_switchyard.processor import (
-    LogEntryProcessor,
-    ProcessorInput,
-    MessageHistoryProcessor,
-    PairProcessor,
+from nemo_switchyard.log_format import (
+    LogFormatter,
+    LogFormatterInput,
+    MessageHistoryFormatter,
+    PairFormatter,
 )
 
 
-class TestProcessorInput:
-    """Tests for ProcessorInput dataclass."""
+class TestLogFormatterInput:
+    """Tests for LogFormatterInput dataclass."""
 
     def test_create_processor_input(self):
         """Should create processor input with all fields."""
         ctx = MagicMock()
-        input_data = ProcessorInput(
+        input_data = LogFormatterInput(
             ctx=ctx,
             accumulated_content="Hello, world!",
             tool_calls=[{"id": "call_1", "name": "bash"}],
@@ -33,15 +33,15 @@ class TestProcessorInput:
         assert input_data.original_request == {"model": "gpt-4", "messages": []}
 
 
-class TestMessageHistoryProcessor:
-    """Tests for MessageHistoryProcessor."""
+class TestMessageHistoryFormatter:
+    """Tests for MessageHistoryFormatter."""
 
     def test_process_basic_conversation(self):
         """Should process a basic conversation."""
-        processor = MessageHistoryProcessor()
+        processor = MessageHistoryFormatter()
         ctx = MagicMock()
 
-        input_data = ProcessorInput(
+        input_data = LogFormatterInput(
             ctx=ctx,
             accumulated_content="Hello! How can I help you?",
             tool_calls=[],
@@ -70,10 +70,10 @@ class TestMessageHistoryProcessor:
 
     def test_exclude_system_prompt(self):
         """Should exclude system prompt when configured."""
-        processor = MessageHistoryProcessor(include_system_prompt=False)
+        processor = MessageHistoryFormatter(include_system_prompt=False)
         ctx = MagicMock()
 
-        input_data = ProcessorInput(
+        input_data = LogFormatterInput(
             ctx=ctx,
             accumulated_content="Hello!",
             tool_calls=[],
@@ -95,14 +95,14 @@ class TestMessageHistoryProcessor:
 
     def test_include_tool_calls(self):
         """Should include tool calls in assistant message."""
-        processor = MessageHistoryProcessor(include_tool_calls=True)
+        processor = MessageHistoryFormatter(include_tool_calls=True)
         ctx = MagicMock()
 
         tool_calls = [
             {"id": "call_1", "type": "function", "function": {"name": "bash", "arguments": '{"cmd": "ls"}'}}
         ]
 
-        input_data = ProcessorInput(
+        input_data = LogFormatterInput(
             ctx=ctx,
             accumulated_content="",
             tool_calls=tool_calls,
@@ -116,14 +116,14 @@ class TestMessageHistoryProcessor:
 
     def test_exclude_tool_calls(self):
         """Should exclude tool calls when configured."""
-        processor = MessageHistoryProcessor(include_tool_calls=False)
+        processor = MessageHistoryFormatter(include_tool_calls=False)
         ctx = MagicMock()
 
         tool_calls = [
             {"id": "call_1", "type": "function", "function": {"name": "bash", "arguments": '{"cmd": "ls"}'}}
         ]
 
-        input_data = ProcessorInput(
+        input_data = LogFormatterInput(
             ctx=ctx,
             accumulated_content="",
             tool_calls=tool_calls,
@@ -137,10 +137,10 @@ class TestMessageHistoryProcessor:
 
     def test_truncate_content(self):
         """Should truncate content when exceeding limit."""
-        processor = MessageHistoryProcessor(max_content_length=10)
+        processor = MessageHistoryFormatter(max_content_length=10)
         ctx = MagicMock()
 
-        input_data = ProcessorInput(
+        input_data = LogFormatterInput(
             ctx=ctx,
             accumulated_content="This is a very long response that should be truncated",
             tool_calls=[],
@@ -154,10 +154,10 @@ class TestMessageHistoryProcessor:
 
     def test_extract_tools_from_request(self):
         """Should extract tools from request."""
-        processor = MessageHistoryProcessor()
+        processor = MessageHistoryFormatter()
         ctx = MagicMock()
 
-        input_data = ProcessorInput(
+        input_data = LogFormatterInput(
             ctx=ctx,
             accumulated_content="I'll help you.",
             tool_calls=[],
@@ -186,10 +186,10 @@ class TestMessageHistoryProcessor:
 
     def test_tool_choice_string(self):
         """Should handle string tool_choice."""
-        processor = MessageHistoryProcessor()
+        processor = MessageHistoryFormatter()
         ctx = MagicMock()
 
-        input_data = ProcessorInput(
+        input_data = LogFormatterInput(
             ctx=ctx,
             accumulated_content="",
             tool_calls=[],
@@ -203,10 +203,10 @@ class TestMessageHistoryProcessor:
 
     def test_tool_choice_dict(self):
         """Should handle dict tool_choice."""
-        processor = MessageHistoryProcessor()
+        processor = MessageHistoryFormatter()
         ctx = MagicMock()
 
-        input_data = ProcessorInput(
+        input_data = LogFormatterInput(
             ctx=ctx,
             accumulated_content="",
             tool_calls=[],
@@ -219,12 +219,12 @@ class TestMessageHistoryProcessor:
         assert entry["tool_choice"] == "function"
 
 
-class TestPairProcessor:
-    """Tests for PairProcessor."""
+class TestPairFormatter:
+    """Tests for PairFormatter."""
 
     def test_create_trace_entry_structure(self):
         """Should create trace entry with correct structure."""
-        processor = PairProcessor(provider_id="openai", agent="default")
+        processor = PairFormatter(provider_id="openai", agent="default")
         entry = processor.create_trace_entry({
             "model": "gpt-4",
             "messages": [
@@ -255,7 +255,7 @@ class TestPairProcessor:
 
     def test_update_trace_with_response(self):
         """Should update trace entry with response data."""
-        processor = PairProcessor()
+        processor = PairFormatter()
         entry = processor.create_trace_entry({"model": "gpt-4", "messages": []})
 
         processor.update_trace_with_response(
@@ -275,7 +275,7 @@ class TestPairProcessor:
 
     def test_handle_error(self):
         """Should handle errors in trace entry."""
-        processor = PairProcessor()
+        processor = PairFormatter()
         entry = processor.create_trace_entry({"model": "gpt-4", "messages": []})
 
         error = ValueError("Test error")
@@ -287,7 +287,7 @@ class TestPairProcessor:
 
     def test_tool_calls_in_response(self):
         """Should include tool calls in response."""
-        processor = PairProcessor()
+        processor = PairFormatter()
         entry = processor.create_trace_entry({"model": "gpt-4", "messages": []})
 
         processor.update_trace_with_response(
@@ -308,7 +308,7 @@ class TestPairProcessor:
 
     def test_tools_dict_to_array(self):
         """Should convert tools dict to array."""
-        processor = PairProcessor()
+        processor = PairFormatter()
         entry = processor.create_trace_entry({
             "model": "gpt-4",
             "messages": [],
@@ -319,7 +319,7 @@ class TestPairProcessor:
 
     def test_tools_list_passthrough(self):
         """Should pass through tools list unchanged."""
-        processor = PairProcessor()
+        processor = PairFormatter()
         tools = [{"type": "function", "function": {"name": "bash"}}]
         entry = processor.create_trace_entry({
             "model": "gpt-4",
@@ -331,7 +331,7 @@ class TestPairProcessor:
 
     def test_tools_none(self):
         """Should handle None tools."""
-        processor = PairProcessor()
+        processor = PairFormatter()
         entry = processor.create_trace_entry({
             "model": "gpt-4",
             "messages": [],
@@ -341,10 +341,10 @@ class TestPairProcessor:
 
     def test_process_combines_create_and_update(self):
         """Should combine create and update in single process call."""
-        processor = PairProcessor(provider_id="test-provider")
+        processor = PairFormatter(provider_id="test-provider")
         ctx = MagicMock()
 
-        input_data = ProcessorInput(
+        input_data = LogFormatterInput(
             ctx=ctx,
             accumulated_content="Hello!",
             tool_calls=[],
@@ -366,7 +366,7 @@ class TestPairProcessor:
 
     def test_request_id_format(self):
         """Should generate request ID with correct format."""
-        processor = PairProcessor()
+        processor = PairFormatter()
         request_id = processor._generate_request_id()
 
         assert request_id.startswith("trace_")
@@ -375,7 +375,7 @@ class TestPairProcessor:
 
     def test_system_info_included(self):
         """Should include system info when configured."""
-        processor = PairProcessor(include_system_info=True)
+        processor = PairFormatter(include_system_info=True)
         entry = processor.create_trace_entry({"model": "gpt-4", "messages": []})
         processor.update_trace_with_response(entry, "test", [], {})
 
@@ -385,7 +385,7 @@ class TestPairProcessor:
 
     def test_system_info_excluded(self):
         """Should exclude system info when configured."""
-        processor = PairProcessor(include_system_info=False)
+        processor = PairFormatter(include_system_info=False)
         entry = processor.create_trace_entry({"model": "gpt-4", "messages": []})
         processor.update_trace_with_response(entry, "test", [], {})
 
@@ -393,7 +393,7 @@ class TestPairProcessor:
 
     def test_format_tool_calls_with_function_format(self):
         """Should handle tool calls in function format."""
-        processor = PairProcessor()
+        processor = PairFormatter()
 
         tool_calls = [
             {"id": "call_1", "function": {"name": "bash", "arguments": '{"cmd": "ls"}'}}
@@ -409,7 +409,7 @@ class TestPairProcessor:
 
     def test_format_tool_calls_with_input_format(self):
         """Should handle tool calls in input format."""
-        processor = PairProcessor()
+        processor = PairFormatter()
 
         tool_calls = [
             {"id": "call_1", "name": "bash", "input": {"cmd": "ls"}}
@@ -424,7 +424,7 @@ class TestPairProcessor:
 
     def test_truncate_content(self):
         """Should truncate content when exceeding limit."""
-        processor = PairProcessor(max_content_length=10)
+        processor = PairFormatter(max_content_length=10)
         entry = processor.create_trace_entry({"model": "gpt-4", "messages": []})
 
         processor.update_trace_with_response(
@@ -438,7 +438,7 @@ class TestPairProcessor:
 
     def test_cache_tokens_in_usage(self):
         """Should include cache tokens in usage."""
-        processor = PairProcessor()
+        processor = PairFormatter()
         entry = processor.create_trace_entry({"model": "gpt-4", "messages": []})
 
         processor.update_trace_with_response(
@@ -460,7 +460,7 @@ class TestPairProcessor:
 
     def test_generate_session_id_when_not_provided(self):
         """Should generate session ID when not provided in request."""
-        processor = PairProcessor()
+        processor = PairFormatter()
         # No _proxy_session_id in request - should generate UUID
         entry = processor.create_trace_entry({"model": "gpt-4", "messages": []})
 
@@ -469,12 +469,12 @@ class TestPairProcessor:
 
     def test_actual_model_override_from_context(self):
         """Should parse actual model from context and extract provider/model."""
-        processor = PairProcessor()
+        processor = PairFormatter()
         ctx = MagicMock()
         # Simulate the OpenAI client strategy setting the actual model
         ctx.metadata = {"_proxy_actual_model": "nvidia/openai/gpt-oss-20b"}
 
-        input_data = ProcessorInput(
+        input_data = LogFormatterInput(
             ctx=ctx,
             accumulated_content="Hello!",
             tool_calls=[],
@@ -496,11 +496,11 @@ class TestPairProcessor:
 
     def test_falls_back_to_request_model_when_no_override(self):
         """Should use request model when no actual model in context."""
-        processor = PairProcessor(provider_id="default-provider")
+        processor = PairFormatter(provider_id="default-provider")
         ctx = MagicMock()
         ctx.metadata = {}  # No _proxy_actual_model set
 
-        input_data = ProcessorInput(
+        input_data = LogFormatterInput(
             ctx=ctx,
             accumulated_content="Hello!",
             tool_calls=[],
@@ -521,7 +521,7 @@ class TestPairProcessor:
 
     def test_parse_model_string(self):
         """Should parse model string into provider and model name."""
-        processor = PairProcessor()
+        processor = PairFormatter()
 
         # Test with multiple slashes - split on last /
         provider, model = processor._parse_model_string("nvidia/openai/gpt-oss-20b")
@@ -545,11 +545,11 @@ class TestPairProcessor:
 
     def test_model_without_slash_keeps_configured_provider(self):
         """Should keep configured providerID when model has no slash."""
-        processor = PairProcessor(provider_id="configured-provider")
+        processor = PairFormatter(provider_id="configured-provider")
         ctx = MagicMock()
         ctx.metadata = {"_proxy_actual_model": "gpt-4"}  # No slash in model
 
-        input_data = ProcessorInput(
+        input_data = LogFormatterInput(
             ctx=ctx,
             accumulated_content="Hello!",
             tool_calls=[],
@@ -565,7 +565,7 @@ class TestPairProcessor:
 
     def test_reasoning_content_in_response(self):
         """Should include reasoning_content in response when provided."""
-        processor = PairProcessor()
+        processor = PairFormatter()
         entry = processor.create_trace_entry({"model": "o1", "messages": []})
 
         processor.update_trace_with_response(
@@ -582,11 +582,11 @@ class TestPairProcessor:
 
     def test_reasoning_content_via_process(self):
         """Should pass reasoning_content through process() method."""
-        processor = PairProcessor()
+        processor = PairFormatter()
         ctx = MagicMock()
         ctx.metadata = {}
 
-        input_data = ProcessorInput(
+        input_data = LogFormatterInput(
             ctx=ctx,
             accumulated_content="Final answer: 42",
             tool_calls=[],
@@ -603,7 +603,7 @@ class TestPairProcessor:
 
     def test_reasoning_content_none_when_not_provided(self):
         """Should have reasoning_content as None when not provided."""
-        processor = PairProcessor()
+        processor = PairFormatter()
         entry = processor.create_trace_entry({"model": "gpt-4", "messages": []})
 
         processor.update_trace_with_response(
@@ -617,18 +617,18 @@ class TestPairProcessor:
         assert message["reasoning_content"] is None
 
 
-class TestLogEntryProcessorAbstract:
-    """Tests for LogEntryProcessor abstract base class."""
+class TestLogFormatterAbstract:
+    """Tests for LogFormatter abstract base class."""
 
     def test_cannot_instantiate_abstract_class(self):
         """Should not be able to instantiate abstract class."""
         with pytest.raises(TypeError):
-            LogEntryProcessor()
+            LogFormatter()
 
     def test_subclass_must_implement_process(self):
         """Subclass must implement process method."""
 
-        class IncompleteProcessor(LogEntryProcessor):
+        class IncompleteProcessor(LogFormatter):
             pass
 
         with pytest.raises(TypeError):

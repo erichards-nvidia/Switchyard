@@ -1,42 +1,51 @@
 """Config subpackage — strategy configuration dataclasses."""
 
-from nemo_switchyard.config.nemo_switchyard_debug_strategy_config import (
+from nemo_switchyard.config.debug import (
     NemoSwitchyardDebugStrategyConfig,
 )
-from nemo_switchyard.config.nemo_switchyard_latency_routing_strategy_config import (
+from nemo_switchyard.config.latency_routing import (
     NemoSwitchyardLatencyRoutingStrategyConfig,
 )
-from nemo_switchyard.config.nemo_switchyard_model_comparison_strategy_config import (
+from nemo_switchyard.config.model_comparison import (
     NemoSwitchyardModelComparisonStrategyConfig,
 )
-from nemo_switchyard.config.nemo_switchyard_openai_client_strategy_config import (
+from nemo_switchyard.config.openai_client import (
     NemoSwitchyardOpenAIClientStrategyConfig,
 )
-from nemo_switchyard.config.nemo_switchyard_plugin_router_strategy_config import (
+from nemo_switchyard.config.orchestrator import (
+    ModelDescriptor,
+    NemoSwitchyardOrchestratorStrategyConfig,
+    SpecialistAgentSpec,
+)
+from nemo_switchyard.config.plugin_router import (
     PluginRouterStrategyConfig,
 )
-from nemo_switchyard.config.nemo_switchyard_routellm_strategy_config import (
+from nemo_switchyard.config.routellm import (
     ModelBackendConfig,
     ModelConfig,
     NemoSwitchyardRouteLLMStrategyConfig,
     ReasoningEffortPolicy,
     RouteLLMConfigPreset,
 )
-from nemo_switchyard.config.nemo_switchyard_stats_strategy_config import (
+from nemo_switchyard.config.stats import (
     NemoSwitchyardStatsStrategyConfig,
 )
-from nemo_switchyard.config.nemo_switchyard_streaming_data_logging_strategy_config import (
-    LogEntryProcessorType,
+from nemo_switchyard.config.streaming_data_logging import (
+    LogFormatterType,
     NemoSwitchyardStreamingDataLoggingStrategyConfig,
 )
-from nemo_switchyard.config.nemo_switchyard_translator_strategy_config import (
+from nemo_switchyard.config.translator import (
     NemoSwitchyardTranslatorStrategyConfig,
 )
 
 __all__ = [
     "NemoSwitchyardDebugStrategyConfig",
+    "NemoSwitchyardLatencyRoutingStrategyConfig",
     "NemoSwitchyardModelComparisonStrategyConfig",
     "NemoSwitchyardOpenAIClientStrategyConfig",
+    "ModelDescriptor",
+    "NemoSwitchyardOrchestratorStrategyConfig",
+    "SpecialistAgentSpec",
     "PluginRouterStrategyConfig",
     "ModelBackendConfig",
     "ModelConfig",
@@ -44,7 +53,7 @@ __all__ = [
     "ReasoningEffortPolicy",
     "RouteLLMConfigPreset",
     "NemoSwitchyardStatsStrategyConfig",
-    "LogEntryProcessorType",
+    "LogFormatterType",
     "NemoSwitchyardStreamingDataLoggingStrategyConfig",
     "NemoSwitchyardLatencyRoutingStrategyConfig",
     "NemoSwitchyardTranslatorStrategyConfig",

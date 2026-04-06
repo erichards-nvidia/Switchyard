@@ -22,17 +22,18 @@ import json
 import logging
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from nemo_switchyard.server.endpoint_sets import InboundFormat, build_endpoints
-from nemo_switchyard.server.nemo_switchyard_server import NemoSwitchyardServer
-from nemo_switchyard.server.nemo_switchyard_server_config import (
+from nemo_switchyard.server.server import NemoSwitchyardServer
+from nemo_switchyard.server.server_config import (
     NemoSwitchyardServerConfig,
     resolve_port,
 )
 
 if TYPE_CHECKING:
-    pass
+    from nemo_switchyard.server.endpoints.endpoint_base import NemoSwitchyardEndpoint
+    from nemo_switchyard.strategy.base import NemoSwitchyardStrategy
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +45,7 @@ _DEFAULT_SECRETS_FILE = _REPO_ROOT / "secrets" / "secrets.json"
 # Shared helpers
 # ---------------------------------------------------------------------------
 
-def _load_secrets(secrets_file: Path | None = None) -> dict:
+def _load_secrets(secrets_file: Path | None = None) -> dict[str, Any]:
     """Load secrets from secrets.json, returning an empty dict if not found."""
     path = secrets_file or _DEFAULT_SECRETS_FILE
     if path.exists():
@@ -131,12 +132,11 @@ def _resolve_credentials_from_env(
 
 def _build_and_serve(
     args: argparse.Namespace,
-    strategies: list,
+    strategies: list[NemoSwitchyardStrategy],
     *,
     inbound_default: str = "openai",
-    include_models: bool = True,
     disable_backend_streaming: bool = False,
-    extra_endpoints: list | None = None,
+    extra_endpoints: list[NemoSwitchyardEndpoint] | None = None,
 ) -> None:
     """Wire everything together and start the server."""
     from nemo_switchyard.core.nemo_switchyard import NemoSwitchyard
@@ -144,7 +144,6 @@ def _build_and_serve(
     inbound = InboundFormat(args.inbound or inbound_default)
     endpoints = build_endpoints(
         inbound,
-        include_models=include_models,
         disable_backend_streaming=disable_backend_streaming,
     )
     if extra_endpoints:
@@ -166,10 +165,10 @@ def _build_and_serve(
 
 def _cmd_passthrough(args: argparse.Namespace) -> None:
     """Direct proxy to a single LLM backend via the OpenAI SDK."""
-    from nemo_switchyard.config.nemo_switchyard_openai_client_strategy_config import (
+    from nemo_switchyard.config.openai_client import (
         NemoSwitchyardOpenAIClientStrategyConfig,
     )
-    from nemo_switchyard.config.nemo_switchyard_streaming_data_logging_strategy_config import (
+    from nemo_switchyard.config.streaming_data_logging import (
         NemoSwitchyardStreamingDataLoggingStrategyConfig,
     )
     from nemo_switchyard.strategy import (
@@ -191,7 +190,7 @@ def _cmd_passthrough(args: argparse.Namespace) -> None:
         api_key=api_key, base_url=base_url, model=args.model,
     )
 
-    strategies: list = []
+    strategies: list[NemoSwitchyardStrategy] = []
     if args.enable_rl_logging:
         strategies.append(NemoSwitchyardRequestBufferStrategy())
 
@@ -219,13 +218,13 @@ def _cmd_passthrough(args: argparse.Namespace) -> None:
 
 def _cmd_opencode(args: argparse.Namespace) -> None:
     """Passthrough with always-on trace collection for OpenCode."""
-    from nemo_switchyard.config.nemo_switchyard_debug_strategy_config import (
+    from nemo_switchyard.config.debug import (
         NemoSwitchyardDebugStrategyConfig,
     )
-    from nemo_switchyard.config.nemo_switchyard_openai_client_strategy_config import (
+    from nemo_switchyard.config.openai_client import (
         NemoSwitchyardOpenAIClientStrategyConfig,
     )
-    from nemo_switchyard.config.nemo_switchyard_streaming_data_logging_strategy_config import (
+    from nemo_switchyard.config.streaming_data_logging import (
         NemoSwitchyardStreamingDataLoggingStrategyConfig,
     )
     from nemo_switchyard.strategy import (
@@ -251,7 +250,7 @@ def _cmd_opencode(args: argparse.Namespace) -> None:
         enabled=args.debug, truncate_content=truncate_limit,
     )
 
-    strategies: list = [
+    strategies: list[NemoSwitchyardStrategy] = [
         NemoSwitchyardDebugStrategy(debug_config),
         NemoSwitchyardRequestBufferStrategy(),
         NemoSwitchyardOpenAIClientStrategy(openai_config),
@@ -275,7 +274,7 @@ _UNSET = object()
 
 def _cmd_routellm(args: argparse.Namespace) -> None:
     """RouteLLM routing between strong/weak models."""
-    from nemo_switchyard.config.nemo_switchyard_routellm_strategy_config import (
+    from nemo_switchyard.config.routellm import (
         ModelBackendConfig,
         ModelConfig,
         NemoSwitchyardRouteLLMStrategyConfig,
@@ -311,7 +310,7 @@ def _cmd_routellm(args: argparse.Namespace) -> None:
         os.environ["OPENAI_API_KEY"] = api_key
 
     # Build strategy config from preset + CLI overrides
-    cli_overrides: dict = {}
+    cli_overrides: dict[str, Any] = {}
     _CLI_TO_CONFIG = {
         "strong_model": "strong_model",
         "weak_model": "weak_model",
@@ -327,8 +326,8 @@ def _cmd_routellm(args: argparse.Namespace) -> None:
         if val is not _UNSET:
             cli_overrides[config_name] = val
 
-    _strong_cfg_overrides: dict = {}
-    _weak_cfg_overrides: dict = {}
+    _strong_cfg_overrides: dict[str, Any] = {}
+    _weak_cfg_overrides: dict[str, Any] = {}
     if getattr(args, "strong_reasoning_policy", _UNSET) is not _UNSET:
         _strong_cfg_overrides["reasoning_effort_policy"] = ReasoningEffortPolicy(
             args.strong_reasoning_policy
@@ -395,7 +394,7 @@ def _cmd_routellm(args: argparse.Namespace) -> None:
         embeddings_api_key = args.embeddings_api_key or os.environ.get(
             "EMBEDDINGS_API_KEY", os.environ.get("OPENAI_API_KEY"),
         )
-        client_kwargs: dict = {"api_key": embeddings_api_key}
+        client_kwargs: dict[str, Any] = {"api_key": embeddings_api_key}
         if embeddings_api_base:
             client_kwargs["base_url"] = embeddings_api_base
         patched_client = OpenAI(**client_kwargs)
@@ -414,21 +413,21 @@ def _cmd_routellm(args: argparse.Namespace) -> None:
         logger.info("Loaded custom RouteLLM config from %s", args.routellm_config)
 
     # Build strategy chain
-    from nemo_switchyard.strategy.nemo_switchyard_routellm_strategy import (
+    from nemo_switchyard.strategy.routellm import (
         NemoSwitchyardRouteLLMStrategy,
     )
 
     routellm_strategy = NemoSwitchyardRouteLLMStrategy(strategy_cfg)
-    strategies: list = []
+    strategies: list[NemoSwitchyardStrategy] = []
 
     if args.enable_trace_logging:
-        from nemo_switchyard.config.nemo_switchyard_streaming_data_logging_strategy_config import (
+        from nemo_switchyard.config.streaming_data_logging import (
             NemoSwitchyardStreamingDataLoggingStrategyConfig,
         )
-        from nemo_switchyard.strategy.nemo_switchyard_request_buffer_strategy import (
+        from nemo_switchyard.strategy.request_buffer import (
             NemoSwitchyardRequestBufferStrategy,
         )
-        from nemo_switchyard.strategy.nemo_switchyard_streaming_data_logging_strategy import (
+        from nemo_switchyard.strategy.streaming_data_logging import (
             NemoSwitchyardStreamingDataLoggingStrategy,
         )
 
@@ -467,7 +466,6 @@ def _cmd_routellm(args: argparse.Namespace) -> None:
     _build_and_serve(
         args, strategies,
         inbound_default="openai",
-        include_models=False,
     )
 
 
@@ -477,15 +475,15 @@ def _cmd_routellm(args: argparse.Namespace) -> None:
 
 def _cmd_orchestrator(args: argparse.Namespace) -> None:
     """Central orchestrator with specialist LLMs as agent-tools."""
-    from nemo_switchyard.config.nemo_switchyard_orchestrator_strategy_config import (
+    from nemo_switchyard.config.orchestrator import (
         ModelDescriptor,
     )
-    from nemo_switchyard.config.nemo_switchyard_routellm_strategy_config import (
+    from nemo_switchyard.config.routellm import (
         ModelBackendConfig,
         ModelConfig,
         ReasoningEffortPolicy,
     )
-    from nemo_switchyard.core.nemo_switchyard_recipes import NemoSwitchyardRecipes
+    from nemo_switchyard.core.recipes import NemoSwitchyardRecipes
 
     secrets = _load_secrets()
     secrets_api_key = None
@@ -577,7 +575,7 @@ def _cmd_orchestrator(args: argparse.Namespace) -> None:
 
 def _cmd_vllm_router(args: argparse.Namespace) -> None:
     """vLLM Semantic Router plugin-based routing."""
-    from nemo_switchyard.core.nemo_switchyard_recipes import NemoSwitchyardRecipes
+    from nemo_switchyard.core.recipes import NemoSwitchyardRecipes
     from nemo_switchyard.server.endpoints import RoutingStatsEndpoint
 
     logging.getLogger("LiteLLM").setLevel(logging.WARNING)
@@ -630,7 +628,7 @@ def _cmd_vllm_router(args: argparse.Namespace) -> None:
     )
 
     inbound = InboundFormat(args.inbound or "openai")
-    endpoints = build_endpoints(inbound, include_models=False)
+    endpoints = build_endpoints(inbound)
 
     strategy = switchyard.strategies[0]
     extra_endpoints = []
@@ -660,7 +658,7 @@ def _cmd_vllm_router(args: argparse.Namespace) -> None:
 
 def _cmd_recipe_claude_code(args: argparse.Namespace) -> None:
     """Claude Code routing recipe: random 50/50 routing with Anthropic inbound."""
-    from nemo_switchyard.core.nemo_switchyard_recipes import NemoSwitchyardRecipes
+    from nemo_switchyard.core.recipes import NemoSwitchyardRecipes
 
     # Resolve credentials: CLI > NVIDIA_API_KEY > OPENAI_API_KEY > secrets.json
     secrets = _load_secrets()
@@ -809,7 +807,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     rl.add_argument("--reload", action="store_true", help="Enable auto-reload")
 
-    from nemo_switchyard.config.nemo_switchyard_routellm_strategy_config import (
+    from nemo_switchyard.config.routellm import (
         ReasoningEffortPolicy,
         RouteLLMConfigPreset,
     )
@@ -898,7 +896,7 @@ def _build_parser() -> argparse.ArgumentParser:
     rl.set_defaults(func=_cmd_routellm)
 
     # -- orchestrator --
-    from nemo_switchyard.config.nemo_switchyard_routellm_strategy_config import (
+    from nemo_switchyard.config.routellm import (
         ReasoningEffortPolicy as _REPolicy,
     )
     orc = subparsers.add_parser(

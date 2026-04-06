@@ -5,47 +5,48 @@ This library provides an extensible LLM proxy with support for
 intelligent model routing via RouteLLM and extensible strategy chains.
 """
 
-from nemo_switchyard.config.nemo_switchyard_latency_routing_strategy_config import (
+from nemo_switchyard.config.latency_routing import (
     NemoSwitchyardLatencyRoutingStrategyConfig,
 )
-from nemo_switchyard.config.nemo_switchyard_model_comparison_strategy_config import (
+from nemo_switchyard.config.model_comparison import (
     NemoSwitchyardModelComparisonStrategyConfig,
 )
-from nemo_switchyard.config.nemo_switchyard_openai_client_strategy_config import (
+from nemo_switchyard.config.openai_client import (
     NemoSwitchyardOpenAIClientStrategyConfig,
 )
-from nemo_switchyard.config.nemo_switchyard_orchestrator_strategy_config import (
+from nemo_switchyard.config.orchestrator import (
     ModelDescriptor,
     NemoSwitchyardOrchestratorStrategyConfig,
+    SpecialistAgentSpec,
 )
-from nemo_switchyard.config.nemo_switchyard_routellm_strategy_config import (
+from nemo_switchyard.config.routellm import (
     ModelBackendConfig,
     NemoSwitchyardRouteLLMStrategyConfig,
     ReasoningEffortPolicy,
 )
-from nemo_switchyard.config.nemo_switchyard_stats_strategy_config import (
+from nemo_switchyard.config.stats import (
     NemoSwitchyardStatsStrategyConfig,
 )
-from nemo_switchyard.config.nemo_switchyard_streaming_data_logging_strategy_config import (
-    LogEntryProcessorType,
+from nemo_switchyard.config.streaming_data_logging import (
+    LogFormatterType,
     NemoSwitchyardStreamingDataLoggingStrategyConfig,
 )
-from nemo_switchyard.config.nemo_switchyard_translator_strategy_config import (
+from nemo_switchyard.config.translator import (
     NemoSwitchyardTranslatorStrategyConfig,
 )
-from nemo_switchyard.core.nemo_switchyard import NemoSwitchyard
-from nemo_switchyard.core.nemo_switchyard_exceptions import (
+from nemo_switchyard.core.exceptions import (
     NemoSwitchyardConfigError,
     NemoSwitchyardError,
     NemoSwitchyardStrategyError,
     NemoSwitchyardStrategyNotFoundError,
 )
-from nemo_switchyard.core.nemo_switchyard_recipes import NemoSwitchyardRecipes, RecipeName
-from nemo_switchyard.processor import (
-    LogEntryProcessor,
-    MessageHistoryProcessor,
-    PairProcessor,
-    ProcessorInput,
+from nemo_switchyard.core.nemo_switchyard import NemoSwitchyard
+from nemo_switchyard.core.recipes import NemoSwitchyardRecipes, RecipeName
+from nemo_switchyard.log_format import (
+    LogFormatter,
+    LogFormatterInput,
+    MessageHistoryFormatter,
+    PairFormatter,
 )
 from nemo_switchyard.strategy import (
     NemoSwitchyardAnthropicToOpenAIStrategy,
@@ -77,11 +78,12 @@ __all__ = [
     "NemoSwitchyardModelComparisonStrategy",
     "NemoSwitchyardOrchestratorStrategy",
     "NemoSwitchyardRequestBufferStrategy",
-    # Processor classes
-    "LogEntryProcessor",
-    "ProcessorInput",
-    "MessageHistoryProcessor",
-    "PairProcessor",
+    "NemoSwitchyardLatencyRoutingStrategy",
+    # Log format classes
+    "LogFormatter",
+    "LogFormatterInput",
+    "MessageHistoryFormatter",
+    "PairFormatter",
     # Strategy configs
     "ModelBackendConfig",
     "ReasoningEffortPolicy",
@@ -89,13 +91,13 @@ __all__ = [
     "NemoSwitchyardStatsStrategyConfig",
     "NemoSwitchyardTranslatorStrategyConfig",
     "NemoSwitchyardStreamingDataLoggingStrategyConfig",
-    "LogEntryProcessorType",
+    "LogFormatterType",
     "NemoSwitchyardModelComparisonStrategyConfig",
     "NemoSwitchyardOpenAIClientStrategyConfig",
-    "NemoSwitchyardLatencyRoutingStrategy",
     "NemoSwitchyardLatencyRoutingStrategyConfig",
     "NemoSwitchyardOrchestratorStrategyConfig",
     "ModelDescriptor",
+    "SpecialistAgentSpec",
     # Exceptions
     "NemoSwitchyardError",
     "NemoSwitchyardConfigError",

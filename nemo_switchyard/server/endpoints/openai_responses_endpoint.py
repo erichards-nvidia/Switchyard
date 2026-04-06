@@ -12,15 +12,15 @@ internally.
 import json
 import logging
 import uuid
-from typing import Any, AsyncGenerator, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, AsyncGenerator
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from nemo_switchyard.server.endpoints.nemo_switchyard_endpoint import NemoSwitchyardEndpoint
+from nemo_switchyard.server.endpoints.endpoint_base import NemoSwitchyardEndpoint
 from nemo_switchyard.translation.responses_openai import (
-    convert_responses_request_to_chat_completions,
     convert_chat_response_to_responses,
+    convert_responses_request_to_chat_completions,
 )
 
 if TYPE_CHECKING:
@@ -84,7 +84,7 @@ async def _stream_responses_sse(
 
             choice = chunk.choices[0]
             delta = getattr(choice, "delta", None)
-            finish_reason = getattr(choice, "finish_reason", None)
+            getattr(choice, "finish_reason", None)
 
             # Capture usage from chunk if present
             chunk_usage = getattr(chunk, "usage", None)

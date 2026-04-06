@@ -96,7 +96,7 @@ def _create_routellm_proxy(
     Routes between a strong model (Claude Opus 4.5) and a weak model
     (Nemotron Super 3 Preview) via the NVIDIA inference API.
     """
-    from nemo_switchyard.core.nemo_switchyard_recipes import NemoSwitchyardRecipes
+    from nemo_switchyard.core.recipes import NemoSwitchyardRecipes
 
     return NemoSwitchyardRecipes.default_routellm_recipe(
         strong_model=strong_model,
@@ -531,7 +531,7 @@ class TestRouteLLMRecipeConfig:
 
     def test_recipe_with_explicit_api_key(self, nvidia_config, require_routellm) -> None:
         """The recipe should accept an explicit api_key and produce valid results."""
-        from nemo_switchyard.core.nemo_switchyard_recipes import NemoSwitchyardRecipes
+        from nemo_switchyard.core.recipes import NemoSwitchyardRecipes
 
         proxy = NemoSwitchyardRecipes.default_routellm_recipe(
             strong_model=STRONG_MODEL,

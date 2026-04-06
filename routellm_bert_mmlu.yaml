@@ -1,2 +1,0 @@
-bert:
-  checkpoint_path: routellm/bert_mmlu_augmented

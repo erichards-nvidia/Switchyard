@@ -19,10 +19,10 @@ Example::
         VLLMSemanticRouterPlugin,
         VLLMSemanticRouterConfig,
     )
-    from nemo_switchyard.strategy.nemo_switchyard_plugin_router_strategy import (
+    from nemo_switchyard.strategy.plugin_router import (
         NemoSwitchyardPluginRouterStrategy,
     )
-    from nemo_switchyard.config.nemo_switchyard_plugin_router_strategy_config import (
+    from nemo_switchyard.config.plugin_router import (
         PluginRouterStrategyConfig,
     )
 

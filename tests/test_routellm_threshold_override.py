@@ -18,10 +18,10 @@ WEAK = "weak-model"
 def strategy():
     """Create a strategy with a mocked Controller (no network, no model download)."""
     with patch("routellm.controller.Controller") as MockController:
-        from nemo_switchyard.config.nemo_switchyard_routellm_strategy_config import (
+        from nemo_switchyard.config.routellm import (
             NemoSwitchyardRouteLLMStrategyConfig,
         )
-        from nemo_switchyard.strategy.nemo_switchyard_routellm_strategy import (
+        from nemo_switchyard.strategy.routellm import (
             NemoSwitchyardRouteLLMStrategy,
         )
 

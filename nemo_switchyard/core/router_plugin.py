@@ -28,9 +28,10 @@ Example::
     )
 """
 
+import asyncio
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 
 
 @dataclass
@@ -80,14 +81,18 @@ class NemoSwitchyardRouterPlugin(ABC):
 
         Called instead of :meth:`initialize` when the wrapping strategy
         is used in an async context.  The default delegates to the sync
-        version.
+        version via ``asyncio.to_thread`` so that blocking I/O in
+        :meth:`initialize` (model loading, file reads, etc.) does not
+        block the event loop.
+
+        Override this directly when your setup is natively async.
         """
-        self.initialize()
+        await asyncio.to_thread(self.initialize)
 
     @abstractmethod
     def route(
         self,
-        prompt: Optional[str],
+        prompt: str | None,
         messages: list[dict[str, Any]],
         **kwargs: Any,
     ) -> RoutingDecision:
@@ -109,7 +114,7 @@ class NemoSwitchyardRouterPlugin(ABC):
 
     async def aroute(
         self,
-        prompt: Optional[str],
+        prompt: str | None,
         messages: list[dict[str, Any]],
         **kwargs: Any,
     ) -> RoutingDecision:
@@ -121,7 +126,7 @@ class NemoSwitchyardRouterPlugin(ABC):
         """
         return self.route(prompt, messages, **kwargs)
 
-    def get_stats(self) -> Optional[dict[str, Any]]:
+    def get_stats(self) -> dict[str, Any] | None:
         """Return router-specific statistics.
 
         Override to expose custom metrics (e.g. signal hit rates, cache

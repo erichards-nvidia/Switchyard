@@ -3,7 +3,7 @@
 import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from nemo_switchyard.config.nemo_switchyard_routellm_strategy_config import (
+from nemo_switchyard.config.routellm import (
     ModelBackendConfig,
     ModelConfig,
     NemoSwitchyardRouteLLMStrategyConfig,
@@ -20,7 +20,7 @@ os.environ.setdefault("OPENAI_API_KEY", "sk-test-fake-key")
 # ---------------------------------------------------------------------------
 
 _RESOLVE_PATCH = (
-    "nemo_switchyard.strategy.nemo_switchyard_routellm_strategy"
+    "nemo_switchyard.strategy.routellm"
     ".NemoSwitchyardRouteLLMStrategy._resolve_model_info"
 )
 
@@ -31,7 +31,7 @@ def _make_strategy(
     **overrides,
 ):
     """Build a strategy with the random router (no model downloads)."""
-    from nemo_switchyard.strategy.nemo_switchyard_routellm_strategy import (
+    from nemo_switchyard.strategy.routellm import (
         NemoSwitchyardRouteLLMStrategy,
     )
 
