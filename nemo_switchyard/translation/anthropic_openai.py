@@ -17,8 +17,7 @@ Mapping summary:
 
 import json
 import uuid
-from typing import Any, Optional
-
+from typing import Any, AsyncGenerator
 
 # -----------------------------------------------------------------------------
 # Anthropic → OpenAI (Request)
@@ -26,16 +25,16 @@ from typing import Any, Optional
 
 def convert_anthropic_request_to_openai(
     messages: list[dict[str, Any]],
-    system: Optional[str | list[dict[str, Any]]] = None,
-    tools: Optional[list[dict[str, Any]]] = None,
-    tool_choice: Optional[dict[str, Any] | str] = None,
-    model: Optional[str] = None,
-    max_tokens: Optional[int] = None,
-    temperature: Optional[float] = None,
-    top_p: Optional[float] = None,
-    top_k: Optional[int] = None,
-    stop_sequences: Optional[list[str]] = None,
-    stream: Optional[bool] = None,
+    system: str | list[dict[str, Any]] | None = None,
+    tools: list[dict[str, Any]] | None = None,
+    tool_choice: dict[str, Any] | str | None = None,
+    model: str | None = None,
+    max_tokens: int | None = None,
+    temperature: float | None = None,
+    top_p: float | None = None,
+    top_k: int | None = None,
+    stop_sequences: list[str] | None = None,
+    stream: bool | None = None,
     **extra_kwargs: Any,
 ) -> dict[str, Any]:
     """
@@ -154,12 +153,19 @@ def _convert_anthropic_message_to_openai(
 
             elif block_type == "tool_use":
                 # Anthropic tool_use → OpenAI tool_calls entry
+                raw_input = block.get("input", {})
+                # Avoid double-encoding: if input is already a JSON string,
+                # use it directly; otherwise serialize the dict.
+                arguments = (
+                    raw_input if isinstance(raw_input, str)
+                    else json.dumps(raw_input)
+                )
                 tool_call = {
                     "id": block.get("id", f"call_{uuid.uuid4().hex[:24]}"),
                     "type": "function",
                     "function": {
                         "name": block.get("name", ""),
-                        "arguments": json.dumps(block.get("input", {})),
+                        "arguments": arguments,
                     },
                 }
                 tool_calls.append(tool_call)
@@ -168,10 +174,20 @@ def _convert_anthropic_message_to_openai(
                 # Anthropic tool_result → OpenAI tool message
                 tool_result_content = block.get("content", "")
                 if isinstance(tool_result_content, list):
-                    # Flatten content blocks to string
-                    tool_result_content = " ".join(
-                        b.get("text", "") for b in tool_result_content if isinstance(b, dict) and b.get("type") == "text"
-                    )
+                    # Flatten content blocks to string.  Extract text
+                    # blocks directly; serialize non-text blocks as JSON
+                    # so their data is preserved rather than silently dropped.
+                    parts: list[str] = []
+                    for b in tool_result_content:
+                        if not isinstance(b, dict):
+                            continue
+                        if b.get("type") == "text":
+                            parts.append(b.get("text", ""))
+                        else:
+                            # Preserve non-text blocks (images, etc.) as
+                            # JSON so downstream consumers can recover them.
+                            parts.append(json.dumps(b))
+                    tool_result_content = " ".join(parts)
                 tool_results.append({
                     "role": "tool",
                     "tool_call_id": block.get("tool_use_id", ""),
@@ -265,7 +281,7 @@ def _convert_anthropic_tool_choice_to_openai(
 
 def convert_openai_response_to_anthropic(
     response: Any,
-    model: Optional[str] = None,
+    model: str | None = None,
 ) -> dict[str, Any]:
     """
     Convert OpenAI Chat Completions response to Anthropic Messages format.
@@ -402,7 +418,7 @@ def _convert_openai_message_to_anthropic_content(
     return content_blocks
 
 
-def _map_openai_finish_reason_to_anthropic(finish_reason: Optional[str]) -> str:
+def _map_openai_finish_reason_to_anthropic(finish_reason: str | None) -> str:
     """Map OpenAI finish_reason to Anthropic stop_reason."""
     mapping = {
         "stop": "end_turn",
@@ -434,14 +450,14 @@ def _create_empty_anthropic_response(model: str) -> dict[str, Any]:
 
 def convert_openai_request_to_anthropic(
     messages: list[dict[str, Any]],
-    model: Optional[str] = None,
-    max_tokens: Optional[int] = None,
-    temperature: Optional[float] = None,
-    top_p: Optional[float] = None,
-    stop: Optional[str | list[str]] = None,
-    stream: Optional[bool] = None,
-    tools: Optional[list[dict[str, Any]]] = None,
-    tool_choice: Optional[str | dict[str, Any]] = None,
+    model: str | None = None,
+    max_tokens: int | None = None,
+    temperature: float | None = None,
+    top_p: float | None = None,
+    stop: str | list[str] | None = None,
+    stream: bool | None = None,
+    tools: list[dict[str, Any]] | None = None,
+    tool_choice: str | dict[str, Any] | None = None,
     **extra_kwargs: Any,
 ) -> dict[str, Any]:
     """
@@ -463,7 +479,7 @@ def convert_openai_request_to_anthropic(
         Anthropic-format request dict.
     """
     anthropic_messages: list[dict[str, Any]] = []
-    system_prompt: Optional[str] = None
+    system_prompt: str | None = None
 
     for msg in messages:
         role = msg.get("role", "user")
@@ -629,7 +645,7 @@ def _convert_openai_tool_choice_to_anthropic(
 
 def convert_anthropic_response_to_openai(
     response: dict[str, Any],
-    model: Optional[str] = None,
+    model: str | None = None,
 ) -> dict[str, Any]:
     """
     Convert Anthropic Messages response to OpenAI Chat Completions format.
@@ -699,7 +715,7 @@ def convert_anthropic_response_to_openai(
     }
 
 
-def _map_anthropic_stop_reason_to_openai(stop_reason: Optional[str]) -> str:
+def _map_anthropic_stop_reason_to_openai(stop_reason: str | None) -> str:
     """Map Anthropic stop_reason to OpenAI finish_reason."""
     mapping = {
         "end_turn": "stop",
@@ -708,3 +724,187 @@ def _map_anthropic_stop_reason_to_openai(stop_reason: Optional[str]) -> str:
         "stop_sequence": "stop",
     }
     return mapping.get(stop_reason or "end_turn", "stop")
+
+
+# -----------------------------------------------------------------------------
+# OpenAI → Anthropic (Streaming Response)
+# -----------------------------------------------------------------------------
+
+async def stream_openai_to_anthropic(
+    response: Any,
+    model: str,
+    msg_id: str | None = None,
+) -> AsyncGenerator[dict[str, Any], None]:
+    """Convert an OpenAI streaming response to Anthropic SSE event dicts.
+
+    Yields plain dicts for each Anthropic SSE event (message_start,
+    content_block_start, content_block_delta, content_block_stop,
+    message_delta, message_stop). Does not wrap in ServerSentEvent;
+    callers are responsible for that.
+
+    Args:
+        response: An async iterable of OpenAI streaming chunks.
+        model: Model name to include in the message_start event.
+        msg_id: Optional message ID; auto-generated if not provided.
+    """
+    if msg_id is None:
+        msg_id = f"msg_{uuid.uuid4().hex[:24]}"
+
+    yield {
+        "type": "message_start",
+        "message": {
+            "id": msg_id,
+            "type": "message",
+            "role": "assistant",
+            "content": [],
+            "model": model,
+            "stop_reason": None,
+            "stop_sequence": None,
+            "usage": {"input_tokens": 0, "output_tokens": 0},
+        },
+    }
+
+    output_tokens = 0
+    # Monotonically increasing index assigned to each content block in order.
+    # Incremented when a block is *started*, so every block (text and tool_use)
+    # gets a unique, gapless index regardless of how many tool calls there are.
+    next_block_idx = 0
+    text_block_idx = 0
+    text_block_started = False
+    tool_calls: dict[int, dict[str, Any]] = {}
+    stop_reason = "end_turn"
+
+    async for chunk in response:
+        if not (hasattr(chunk, "choices") and chunk.choices):
+            continue
+
+        choice = chunk.choices[0]
+        delta = getattr(choice, "delta", None)
+        finish_reason = getattr(choice, "finish_reason", None)
+
+        if finish_reason == "tool_calls":
+            stop_reason = "tool_use"
+
+        if not delta:
+            continue
+
+        # Handle text / reasoning content
+        content = getattr(delta, "content", None) or ""
+        if not content:
+            content = getattr(delta, "reasoning", None) or ""
+        if content:
+            if not text_block_started:
+                text_block_idx = next_block_idx
+                next_block_idx += 1
+                yield {
+                    "type": "content_block_start",
+                    "index": text_block_idx,
+                    "content_block": {"type": "text", "text": ""},
+                }
+                text_block_started = True
+
+            output_tokens += 1
+            yield {
+                "type": "content_block_delta",
+                "index": text_block_idx,
+                "delta": {"type": "text_delta", "text": content},
+            }
+
+        # Handle tool calls
+        tool_calls_delta = getattr(delta, "tool_calls", None)
+        if not tool_calls_delta:
+            continue
+
+        for tc in tool_calls_delta:
+            tc_index = getattr(tc, "index", 0)
+            tc_id = getattr(tc, "id", None)
+            tc_function = getattr(tc, "function", None)
+
+            if tc_index not in tool_calls:
+                tool_calls[tc_index] = {
+                    "id": tc_id or f"toolu_{uuid.uuid4().hex[:24]}",
+                    "name": "",
+                    "input_json": "",
+                    "started": False,
+                    "block_index": -1,
+                }
+
+            if tc_id and not tool_calls[tc_index]["id"]:
+                tool_calls[tc_index]["id"] = tc_id
+
+            if tc_function:
+                fn_name = getattr(tc_function, "name", None)
+                fn_args = getattr(tc_function, "arguments", None)
+                if fn_name:
+                    tool_calls[tc_index]["name"] = fn_name
+                if fn_args:
+                    tool_calls[tc_index]["input_json"] += fn_args
+
+            if tool_calls[tc_index]["name"] and not tool_calls[tc_index]["started"]:
+                # Close open text block before starting a tool_use block
+                if text_block_started:
+                    yield {"type": "content_block_stop", "index": text_block_idx}
+                    text_block_started = False
+
+                tool_block_idx = next_block_idx
+                next_block_idx += 1
+                tool_calls[tc_index]["block_index"] = tool_block_idx
+
+                yield {
+                    "type": "content_block_start",
+                    "index": tool_block_idx,
+                    "content_block": {
+                        "type": "tool_use",
+                        "id": tool_calls[tc_index]["id"],
+                        "name": tool_calls[tc_index]["name"],
+                        "input": {},
+                    },
+                }
+                tool_calls[tc_index]["started"] = True
+
+                # Flush any buffered input_json
+                if tool_calls[tc_index]["input_json"]:
+                    yield {
+                        "type": "content_block_delta",
+                        "index": tool_block_idx,
+                        "delta": {
+                            "type": "input_json_delta",
+                            "partial_json": tool_calls[tc_index]["input_json"],
+                        },
+                    }
+                    tool_calls[tc_index]["input_json"] = ""
+
+            elif tool_calls[tc_index]["started"] and tc_function:
+                fn_args = getattr(tc_function, "arguments", None)
+                if fn_args:
+                    yield {
+                        "type": "content_block_delta",
+                        "index": tool_calls[tc_index]["block_index"],
+                        "delta": {"type": "input_json_delta", "partial_json": fn_args},
+                    }
+
+    # Close any open text block
+    if text_block_started:
+        yield {"type": "content_block_stop", "index": text_block_idx}
+
+    # Close tool call blocks (only those that were actually started)
+    for tc_data in tool_calls.values():
+        if tc_data["started"]:
+            yield {"type": "content_block_stop", "index": tc_data["block_index"]}
+
+    # Empty response: emit a minimal text block so the event stream is valid
+    if not text_block_started and not tool_calls:
+        yield {
+            "type": "content_block_start",
+            "index": 0,
+            "content_block": {"type": "text", "text": ""},
+        }
+        yield {"type": "content_block_stop", "index": 0}
+
+    yield {
+        "type": "message_delta",
+        "delta": {"stop_reason": stop_reason, "stop_sequence": None},
+        "usage": {"output_tokens": output_tokens},
+    }
+
+    yield {"type": "message_stop"}

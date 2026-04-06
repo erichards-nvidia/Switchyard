@@ -42,7 +42,7 @@ try:
 except (AttributeError, TypeError):
     pass
 
-from nemo_switchyard.config.nemo_switchyard_routellm_strategy_config import (
+from nemo_switchyard.config.routellm import (
     ReasoningEffortPolicy,
 )
 from run_routellm_server import (

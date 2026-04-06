@@ -1,3 +1,0 @@
-causal_llm:
-  checkpoint_path: routellm/causal_llm_mmlu_augmented
-  model_id: meta-llama/Meta-Llama-3-8B

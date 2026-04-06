@@ -5,8 +5,8 @@ to avoid loading dependencies until actually needed.
 """
 
 from nemo_switchyard.server.endpoint_sets import InboundFormat, build_endpoints
-from nemo_switchyard.server.nemo_switchyard_server import NemoSwitchyardServer
-from nemo_switchyard.server.nemo_switchyard_server_config import NemoSwitchyardServerConfig
+from nemo_switchyard.server.server import NemoSwitchyardServer
+from nemo_switchyard.server.server_config import NemoSwitchyardServerConfig
 
 
 def __getattr__(name: str):

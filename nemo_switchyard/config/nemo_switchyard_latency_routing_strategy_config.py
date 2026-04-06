@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from nemo_switchyard.config.nemo_switchyard_openai_client_strategy_config import (
+from nemo_switchyard.config.openai_client import (
     NemoSwitchyardOpenAIClientStrategyConfig,
 )
 

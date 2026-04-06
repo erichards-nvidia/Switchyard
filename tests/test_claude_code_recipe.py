@@ -11,11 +11,11 @@ import pytest
 os.environ.setdefault("OPENAI_API_KEY", "sk-test-fake-key")
 
 from nemo_switchyard.core.nemo_switchyard import NemoSwitchyard  # noqa: E402
-from nemo_switchyard.core.nemo_switchyard_recipes import (  # noqa: E402
+from nemo_switchyard.core.recipes import (  # noqa: E402
     NemoSwitchyardRecipes,
     RecipeName,
 )
-from nemo_switchyard.strategy.nemo_switchyard_routellm_strategy import (  # noqa: E402
+from nemo_switchyard.strategy.routellm import (  # noqa: E402
     NemoSwitchyardRouteLLMStrategy,
 )
 

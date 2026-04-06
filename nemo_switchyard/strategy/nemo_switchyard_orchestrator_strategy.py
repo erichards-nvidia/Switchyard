@@ -38,7 +38,7 @@ from openai.types.chat.chat_completion_chunk import ChoiceDelta
 from nemo_switchyard.config.nemo_switchyard_orchestrator_strategy_config import (
     NemoSwitchyardOrchestratorStrategyConfig,
 )
-from nemo_switchyard.strategy.nemo_switchyard_strategy import NemoSwitchyardStrategy
+from nemo_switchyard.strategy.base import NemoSwitchyardStrategy
 
 if TYPE_CHECKING:
     from nemo_switchyard.core.proxy_context import ProxyContext

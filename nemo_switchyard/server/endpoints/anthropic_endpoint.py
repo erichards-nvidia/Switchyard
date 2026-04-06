@@ -19,17 +19,19 @@ import json
 import logging
 import os
 import re
-import time
 import uuid
-from typing import Any, AsyncGenerator, Optional, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, AsyncGenerator
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse, ServerSentEvent
 
-from nemo_switchyard.server.endpoints.nemo_switchyard_endpoint import NemoSwitchyardEndpoint
-from nemo_switchyard.translation.anthropic_openai import convert_openai_response_to_anthropic
+from nemo_switchyard.server.endpoints.endpoint_base import NemoSwitchyardEndpoint
+from nemo_switchyard.translation.anthropic_openai import (
+    convert_openai_response_to_anthropic,
+    stream_openai_to_anthropic,
+)
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -40,7 +42,9 @@ logger = logging.getLogger(__name__)
 _api_routes = APIRouter()
 
 
-def _filter_system_prompt(system: Optional[str | list[dict[str, Any]]]) -> Optional[str | list[dict[str, Any]]]:
+def _filter_system_prompt(
+    system: str | list[dict[str, Any]] | None,
+) -> str | list[dict[str, Any]] | None:
     """
     Filter the system prompt based on environment variable settings.
 
@@ -78,17 +82,17 @@ class AnthropicContentBlock(BaseModel):
     """Anthropic content block (text, tool_use, tool_result, image)."""
     type: str
     # For text blocks
-    text: Optional[str] = None
+    text: str | None = None
     # For image blocks
-    source: Optional[dict[str, Any]] = None
+    source: dict[str, Any] | None = None
     # For tool_use blocks
-    id: Optional[str] = None
-    name: Optional[str] = None
-    input: Optional[dict[str, Any]] = None
+    id: str | None = None
+    name: str | None = None
+    input: dict[str, Any] | None = None
     # For tool_result blocks
-    tool_use_id: Optional[str] = None
-    content: Optional[str | list[Any]] = None
-    is_error: Optional[bool] = None
+    tool_use_id: str | None = None
+    content: str | list[Any] | None = None
+    is_error: bool | None = None
 
     class Config:
         extra = "allow"
@@ -103,8 +107,8 @@ class AnthropicMessage(BaseModel):
 class AnthropicTool(BaseModel):
     """Anthropic tool definition."""
     name: str
-    description: Optional[str] = None
-    input_schema: Optional[dict[str, Any]] = None
+    description: str | None = None
+    input_schema: dict[str, Any] | None = None
 
 
 class AnthropicMessagesRequest(BaseModel):
@@ -112,15 +116,15 @@ class AnthropicMessagesRequest(BaseModel):
     model: str
     messages: list[AnthropicMessage]
     max_tokens: int  # Required in Anthropic API
-    system: Optional[str | list[dict[str, Any]]] = None
-    stop_sequences: Optional[list[str]] = None
-    stream: Optional[bool] = False
-    temperature: Optional[float] = None
-    top_p: Optional[float] = None
-    top_k: Optional[int] = None
-    metadata: Optional[dict[str, Any]] = None
-    tools: Optional[list[AnthropicTool]] = None
-    tool_choice: Optional[dict[str, Any] | str] = None
+    system: str | list[dict[str, Any]] | None = None
+    stop_sequences: list[str] | None = None
+    stream: bool | None = False
+    temperature: float | None = None
+    top_p: float | None = None
+    top_k: int | None = None
+    metadata: dict[str, Any] | None = None
+    tools: list[AnthropicTool] | None = None
+    tool_choice: dict[str, Any] | str | None = None
 
     class Config:
         extra = "allow"  # Allow additional fields for forward compatibility
@@ -196,7 +200,7 @@ def _extract_tool_results_from_content(
 
 def _convert_anthropic_to_openai_messages(
     messages: list[AnthropicMessage],
-    system: Optional[str | list[dict[str, Any]]] = None,
+    system: str | list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Convert Anthropic message format to OpenAI format.
 
@@ -300,8 +304,8 @@ def _convert_anthropic_to_openai_messages(
 
 
 def _convert_anthropic_tools_to_openai(
-    tools: Optional[list[AnthropicTool]],
-) -> Optional[list[dict[str, Any]]]:
+    tools: list[AnthropicTool] | None,
+) -> list[dict[str, Any]] | None:
     """Convert Anthropic tools format to OpenAI tools format."""
     if not tools:
         return None
@@ -333,12 +337,12 @@ def _convert_openai_response_to_anthropic(
         message = getattr(choice, "message", None)
         if message:
             content = getattr(message, "content", "") or ""
-    
+
     # Extract usage info
     usage = getattr(openai_response, "usage", None)
     input_tokens = getattr(usage, "prompt_tokens", 0) if usage else 0
     output_tokens = getattr(usage, "completion_tokens", 0) if usage else 0
-    
+
     return _create_anthropic_response(
         content=content,
         model=model,
@@ -351,7 +355,7 @@ async def _stream_anthropic_chunks(
     response: Any,
     model: str,
 ) -> AsyncGenerator[ServerSentEvent, None]:
-    """Iterate chunks from an already-established stream and yield Anthropic SSE events.
+    """Wrap stream_openai_to_anthropic() events in ServerSentEvent.
 
     The ``proxy.acompletion()`` call that creates *response* is made by the
     endpoint handler **before** the EventSourceResponse is created.  This means
@@ -362,182 +366,17 @@ async def _stream_anthropic_chunks(
     HTTP 200 status has already been sent at that point, the best we can do is
     emit an SSE error event so the client can react.
     """
-    msg_id = f"msg_{uuid.uuid4().hex[:24]}"
-
     try:
-        # Send message_start event
-        message_start = {
-            "type": "message_start",
-            "message": {
-                "id": msg_id,
-                "type": "message",
-                "role": "assistant",
-                "content": [],
-                "model": model,
-                "stop_reason": None,
-                "stop_sequence": None,
-                "usage": {"input_tokens": 0, "output_tokens": 0},
-            }
-        }
-        yield ServerSentEvent(data=json.dumps(message_start), event="message_start")
-
-        output_tokens = 0
-        content_block_index = 0
-        text_block_started = False
-        tool_calls: dict[int, dict[str, Any]] = {}  # Track tool calls by index
-        stop_reason = "end_turn"
-
-        async for chunk in response:
-            if hasattr(chunk, "choices") and chunk.choices:
-                choice = chunk.choices[0]
-                delta = getattr(choice, "delta", None)
-                finish_reason = getattr(choice, "finish_reason", None)
-
-                if finish_reason == "tool_calls":
-                    stop_reason = "tool_use"
-
-                if delta:
-                    # Handle text content (also check reasoning for extended thinking models)
-                    content = getattr(delta, "content", None) or ""
-                    if not content:
-                        content = getattr(delta, "reasoning", None) or ""
-                    if content:
-                        if not text_block_started:
-                            # Start text content block
-                            content_block_start = {
-                                "type": "content_block_start",
-                                "index": content_block_index,
-                                "content_block": {"type": "text", "text": ""},
-                            }
-                            yield ServerSentEvent(data=json.dumps(content_block_start), event="content_block_start")
-                            text_block_started = True
-
-                        output_tokens += 1
-                        content_delta = {
-                            "type": "content_block_delta",
-                            "index": content_block_index,
-                            "delta": {"type": "text_delta", "text": content},
-                        }
-                        yield ServerSentEvent(data=json.dumps(content_delta), event="content_block_delta")
-
-                    # Handle tool calls
-                    tool_calls_delta = getattr(delta, "tool_calls", None)
-                    if tool_calls_delta:
-                        for tc in tool_calls_delta:
-                            tc_index = getattr(tc, "index", 0)
-                            tc_id = getattr(tc, "id", None)
-                            tc_function = getattr(tc, "function", None)
-
-                            # Initialize tool call tracking if new
-                            if tc_index not in tool_calls:
-                                tool_calls[tc_index] = {
-                                    "id": tc_id or f"toolu_{uuid.uuid4().hex[:24]}",
-                                    "name": "",
-                                    "input_json": "",
-                                    "started": False,  # Track if content_block_start sent
-                                }
-
-                            # Update tool call info
-                            if tc_id and not tool_calls[tc_index]["id"]:
-                                tool_calls[tc_index]["id"] = tc_id
-
-                            if tc_function:
-                                fn_name = getattr(tc_function, "name", None)
-                                fn_args = getattr(tc_function, "arguments", None)
-
-                                if fn_name:
-                                    tool_calls[tc_index]["name"] = fn_name
-
-                                if fn_args:
-                                    tool_calls[tc_index]["input_json"] += fn_args
-
-                            # Send content_block_start once we have the name
-                            if tool_calls[tc_index]["name"] and not tool_calls[tc_index]["started"]:
-                                # Close text block if open
-                                if text_block_started:
-                                    content_block_stop = {"type": "content_block_stop", "index": content_block_index}
-                                    yield ServerSentEvent(data=json.dumps(content_block_stop), event="content_block_stop")
-                                    content_block_index += 1
-                                    text_block_started = False
-
-                                # Start tool_use block with name
-                                content_block_start = {
-                                    "type": "content_block_start",
-                                    "index": content_block_index + tc_index,
-                                    "content_block": {
-                                        "type": "tool_use",
-                                        "id": tool_calls[tc_index]["id"],
-                                        "name": tool_calls[tc_index]["name"],
-                                        "input": {},
-                                    },
-                                }
-                                yield ServerSentEvent(data=json.dumps(content_block_start), event="content_block_start")
-                                tool_calls[tc_index]["started"] = True
-
-                                # Send any buffered input_json
-                                if tool_calls[tc_index]["input_json"]:
-                                    input_delta = {
-                                        "type": "content_block_delta",
-                                        "index": content_block_index + tc_index,
-                                        "delta": {"type": "input_json_delta", "partial_json": tool_calls[tc_index]["input_json"]},
-                                    }
-                                    yield ServerSentEvent(data=json.dumps(input_delta), event="content_block_delta")
-                                    tool_calls[tc_index]["input_json"] = ""  # Clear buffer
-
-                            # Send input_json delta if block already started
-                            elif tool_calls[tc_index]["started"] and tc_function:
-                                fn_args = getattr(tc_function, "arguments", None)
-                                if fn_args:
-                                    input_delta = {
-                                        "type": "content_block_delta",
-                                        "index": content_block_index + tc_index,
-                                        "delta": {"type": "input_json_delta", "partial_json": fn_args},
-                                    }
-                                    yield ServerSentEvent(data=json.dumps(input_delta), event="content_block_delta")
-
-        # Close any open text block
-        if text_block_started:
-            content_block_stop = {"type": "content_block_stop", "index": content_block_index}
-            yield ServerSentEvent(data=json.dumps(content_block_stop), event="content_block_stop")
-            content_block_index += 1
-
-        # Close tool call blocks
-        for tc_index in tool_calls:
-            content_block_stop = {"type": "content_block_stop", "index": content_block_index + tc_index}
-            yield ServerSentEvent(data=json.dumps(content_block_stop), event="content_block_stop")
-
-        # If no content blocks were started, start and close an empty text block
-        if not text_block_started and not tool_calls:
-            content_block_start = {
-                "type": "content_block_start",
-                "index": 0,
-                "content_block": {"type": "text", "text": ""},
-            }
-            yield ServerSentEvent(data=json.dumps(content_block_start), event="content_block_start")
-            content_block_stop = {"type": "content_block_stop", "index": 0}
-            yield ServerSentEvent(data=json.dumps(content_block_stop), event="content_block_stop")
-
-        # Send message_delta with stop reason
-        message_delta = {
-            "type": "message_delta",
-            "delta": {"stop_reason": stop_reason, "stop_sequence": None},
-            "usage": {"output_tokens": output_tokens},
-        }
-        yield ServerSentEvent(data=json.dumps(message_delta), event="message_delta")
-
-        # Send message_stop
-        message_stop = {"type": "message_stop"}
-        yield ServerSentEvent(data=json.dumps(message_stop), event="message_stop")
-
+        async for event_dict in stream_openai_to_anthropic(response, model):
+            yield ServerSentEvent(data=json.dumps(event_dict), event=event_dict["type"])
     except Exception as e:
-        logger.error(f"Error during Anthropic streaming: {type(e).__name__}: {e}")
-        # Mid-stream error: HTTP 200 is already sent, so emit an SSE error event.
+        logger.error("Error during Anthropic streaming: %s: %s", type(e).__name__, e)
         error_data = {
             "type": "error",
             "error": {
                 "type": type(e).__name__,
                 "message": str(e),
-            }
+            },
         }
         yield ServerSentEvent(data=json.dumps(error_data), event="error")
 
@@ -549,12 +388,18 @@ async def messages(
 ):
     """
     Anthropic-compatible messages endpoint.
-    
+
     Accepts Anthropic Messages API requests and routes them
     through the NemoSwitchyard strategy chain.
     """
     # Get the proxy instance from app state
     proxy = request.app.state.proxy
+
+    logger.info(
+        "Anthropic messages request: model=%s, stream=%s",
+        body.model,
+        body.stream or False,
+    )
 
     # Filter system prompt if STRIP_SECURITY_RESTRICTION is enabled
     filtered_system = _filter_system_prompt(body.system)
@@ -564,14 +409,14 @@ async def messages(
         body.messages,
         filtered_system,
     )
-    
+
     # Build the request dict in OpenAI format (what the proxy expects)
     request_dict: dict[str, Any] = {
         "model": body.model,
         "messages": openai_messages,
         "max_tokens": body.max_tokens,
     }
-    
+
     if body.temperature is not None:
         request_dict["temperature"] = body.temperature
     if body.top_p is not None:
@@ -604,7 +449,7 @@ async def messages(
 
     stream = body.stream or False
     model = body.model
-    
+
     if stream:
         # Call the proxy BEFORE creating EventSourceResponse so that initial
         # failures (auth, connection, rate-limit, etc.) raise exceptions that

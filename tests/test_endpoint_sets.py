@@ -6,18 +6,25 @@ from nemo_switchyard.server.endpoints.health_endpoint import HealthEndpoint
 from nemo_switchyard.server.endpoints.models_endpoint import ModelsEndpoint
 from nemo_switchyard.server.endpoints.openai_endpoint import OpenAIChatEndpoint
 from nemo_switchyard.server.endpoints.openai_responses_endpoint import OpenAIResponsesEndpoint
+from nemo_switchyard.server.endpoints.route_endpoint import RouteEndpoint
 
 
 class TestBuildEndpoints:
     def test_openai_format(self):
         eps = build_endpoints(InboundFormat.OPENAI)
         types = [type(e) for e in eps]
-        assert types == [HealthEndpoint, ModelsEndpoint, OpenAIChatEndpoint, OpenAIResponsesEndpoint]
+        assert types == [
+            HealthEndpoint, ModelsEndpoint, RouteEndpoint,
+            OpenAIChatEndpoint, OpenAIResponsesEndpoint,
+        ]
 
     def test_anthropic_format(self):
         eps = build_endpoints(InboundFormat.ANTHROPIC)
         types = [type(e) for e in eps]
-        assert types == [HealthEndpoint, ModelsEndpoint, AnthropicMessagesEndpoint]
+        assert types == [
+            HealthEndpoint, ModelsEndpoint, RouteEndpoint,
+            AnthropicMessagesEndpoint,
+        ]
 
     def test_both_format(self):
         eps = build_endpoints(InboundFormat.BOTH)
@@ -25,16 +32,18 @@ class TestBuildEndpoints:
         assert types == [
             HealthEndpoint,
             ModelsEndpoint,
+            RouteEndpoint,
             OpenAIChatEndpoint,
             OpenAIResponsesEndpoint,
             AnthropicMessagesEndpoint,
         ]
 
-    def test_no_models_endpoint(self):
-        eps = build_endpoints(InboundFormat.OPENAI, include_models=False)
-        types = [type(e) for e in eps]
-        assert ModelsEndpoint not in types
-        assert types == [HealthEndpoint, OpenAIChatEndpoint, OpenAIResponsesEndpoint]
+    def test_models_and_route_always_present(self):
+        for fmt in InboundFormat:
+            eps = build_endpoints(fmt)
+            types = [type(e) for e in eps]
+            assert ModelsEndpoint in types
+            assert RouteEndpoint in types
 
     def test_disable_backend_streaming_passed_through(self):
         eps = build_endpoints(InboundFormat.OPENAI, disable_backend_streaming=True)

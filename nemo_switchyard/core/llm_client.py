@@ -4,10 +4,18 @@ Provides consistent wrappers around the OpenAI SDK and LiteLLM so that
 strategies don't duplicate client creation and call plumbing.
 """
 
+from __future__ import annotations
+
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from openai import AsyncOpenAI, OpenAI
+
+if TYPE_CHECKING:
+    from openai import AsyncStream, Stream
+    from openai.pagination import AsyncPage, SyncPage
+    from openai.types import Model
+    from openai.types.chat import ChatCompletion, ChatCompletionChunk
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +39,9 @@ class DictAsObj:
     methods) can convert the object back to a plain dict.
     """
 
-    def __init__(self, d: dict) -> None:
+    _raw: dict[str, Any]
+
+    def __init__(self, d: dict[str, Any]) -> None:
         self._raw = d
         for k, v in d.items():
             if isinstance(v, dict):
@@ -43,11 +53,11 @@ class DictAsObj:
             else:
                 setattr(self, k, v)
 
-    def model_dump(self) -> dict:
+    def model_dump(self) -> dict[str, Any]:
         """Return the original dict (matches OpenAI SDK convention)."""
         return self._raw
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         """Return the original dict."""
         return self._raw
 
@@ -66,6 +76,9 @@ class OpenAILLMClient:
     Works with any OpenAI-compatible API (OpenAI, NVIDIA NIM, Azure,
     vLLM, etc.) by accepting a custom ``base_url``.
     """
+
+    client: OpenAI
+    async_client: AsyncOpenAI
 
     def __init__(
         self,
@@ -90,19 +103,23 @@ class OpenAILLMClient:
             base_url, mask_api_key(api_key),
         )
 
-    def completion(self, **request_data: Any) -> Any:
+    def completion(
+        self, **request_data: Any,
+    ) -> ChatCompletion | Stream[ChatCompletionChunk]:
         """Sync chat completion via the OpenAI SDK."""
         return self.client.chat.completions.create(**request_data)
 
-    async def acompletion(self, **request_data: Any) -> Any:
+    async def acompletion(
+        self, **request_data: Any,
+    ) -> ChatCompletion | AsyncStream[ChatCompletionChunk]:
         """Async chat completion via the OpenAI SDK."""
         return await self.async_client.chat.completions.create(**request_data)
 
-    def list_models(self) -> Any:
+    def list_models(self) -> SyncPage[Model]:
         """List available models (sync)."""
         return self.client.models.list()
 
-    async def alist_models(self) -> Any:
+    async def alist_models(self) -> AsyncPage[Model]:
         """List available models (async)."""
         return await self.async_client.models.list()
 
@@ -118,14 +135,13 @@ class AnthropicHTTPClient:
     Translates OpenAI-format requests to Anthropic Messages format,
     POSTs to the endpoint, and converts the response back to OpenAI
     format.  Non-streaming only.
-
-    Args:
-        api_base: Base URL for the Anthropic API (e.g. ``https://api.anthropic.com``).
-        api_key: API key sent in the ``x-api-key`` header.
-        model_name: Model name override to send to the API.
-        timeout: Request timeout in seconds (default 600).
-        anthropic_version: ``anthropic-version`` header value.
     """
+
+    api_base: str
+    api_key: str
+    model_name: str | None
+    timeout: float
+    anthropic_version: str
 
     def __init__(
         self,
@@ -149,7 +165,7 @@ class AnthropicHTTPClient:
 
     async def acompletion(
         self, *, backend_model: str, request_data: dict[str, Any],
-    ) -> Any:
+    ) -> DictAsObj:
         """Async: translate to Anthropic format, call, translate back.
 
         Returns a :class:`DictAsObj` wrapping the OpenAI-format response
@@ -192,7 +208,7 @@ class AnthropicHTTPClient:
                 headers=headers,
             )
             resp.raise_for_status()
-            anthropic_resp = resp.json()
+            anthropic_resp: dict[str, Any] = resp.json()
 
         openai_resp_dict = convert_anthropic_response_to_openai(
             anthropic_resp, model=backend_model,
@@ -204,10 +220,9 @@ class AnthropicHTTPClient:
 # LiteLLM client
 # ---------------------------------------------------------------------------
 
-# Providers that resolve credentials from their own env vars
-# (e.g. HOSTED_VLLM_API_BASE, HOSTED_VLLM_API_KEY) and must NOT
-# receive the global api_base/api_key which would override them.
 _SELF_CONFIGURED_PROVIDERS = frozenset({"hosted_vllm", "ollama", "ollama_chat"})
+"""Providers that resolve credentials from their own env vars and must NOT
+receive the global api_base/api_key which would override them."""
 
 
 class LiteLLMClient:
@@ -215,11 +230,10 @@ class LiteLLMClient:
 
     Handles the ``drop_params`` flag and per-provider credential
     resolution so that callers don't need to repeat the logic.
-
-    Args:
-        api_base: Default API base URL (passed to LiteLLM when set).
-        api_key: Default API key (passed to LiteLLM when set).
     """
+
+    api_base: str | None
+    api_key: str | None
 
     def __init__(
         self,

@@ -1,5 +1,11 @@
 """Core subpackage — orchestrator, context, plugins, exceptions, recipes, and LLM clients."""
 
+from nemo_switchyard.core.exceptions import (
+    NemoSwitchyardConfigError,
+    NemoSwitchyardError,
+    NemoSwitchyardStrategyError,
+    NemoSwitchyardStrategyNotFoundError,
+)
 from nemo_switchyard.core.llm_client import (
     AnthropicHTTPClient,
     DictAsObj,
@@ -8,14 +14,16 @@ from nemo_switchyard.core.llm_client import (
     mask_api_key,
 )
 from nemo_switchyard.core.nemo_switchyard import NemoSwitchyard
-from nemo_switchyard.core.nemo_switchyard_exceptions import (
-    NemoSwitchyardConfigError,
-    NemoSwitchyardError,
-    NemoSwitchyardStrategyError,
-    NemoSwitchyardStrategyNotFoundError,
+from nemo_switchyard.core.proxy_context import (
+    CTX_ORIGINAL_FORMAT,
+    CTX_ORIGINAL_MODEL,
+    CTX_ORIGINAL_REQUEST,
+    CTX_PROXY_ACTUAL_MODEL,
+    CTX_ROUTING,
+    CTX_ROUTING_DECISION,
+    ProxyContext,
 )
-from nemo_switchyard.core.nemo_switchyard_recipes import NemoSwitchyardRecipes
-from nemo_switchyard.core.proxy_context import ProxyContext
+from nemo_switchyard.core.recipes import NemoSwitchyardRecipes
 from nemo_switchyard.core.router_plugin import NemoSwitchyardRouterPlugin, RoutingDecision
 
 __all__ = [
@@ -30,6 +38,12 @@ __all__ = [
     "NemoSwitchyardStrategyError",
     "NemoSwitchyardStrategyNotFoundError",
     "OpenAILLMClient",
+    "CTX_ORIGINAL_FORMAT",
+    "CTX_ORIGINAL_MODEL",
+    "CTX_ORIGINAL_REQUEST",
+    "CTX_PROXY_ACTUAL_MODEL",
+    "CTX_ROUTING",
+    "CTX_ROUTING_DECISION",
     "ProxyContext",
     "RoutingDecision",
     "mask_api_key",

@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from nemo_switchyard.config.nemo_switchyard_routellm_strategy_config import (
+from nemo_switchyard.config.routellm import (
     ModelBackendConfig,
     ModelConfig,
     NemoSwitchyardRouteLLMStrategyConfig,
@@ -15,7 +15,7 @@ from nemo_switchyard.config.nemo_switchyard_routellm_strategy_config import (
 os.environ.setdefault("OPENAI_API_KEY", "sk-test-fake-key")
 
 _RESOLVE_PATCH = (
-    "nemo_switchyard.strategy.nemo_switchyard_routellm_strategy"
+    "nemo_switchyard.strategy.routellm"
     ".NemoSwitchyardRouteLLMStrategy._resolve_model_info"
 )
 
@@ -27,7 +27,7 @@ _RESOLVE_PATCH = (
 
 class TestLatencyStats:
     def _make(self, max_samples=10_000):
-        from nemo_switchyard.strategy.nemo_switchyard_routellm_strategy import (
+        from nemo_switchyard.strategy.routellm import (
             LatencyStats,
         )
         return LatencyStats(max_samples=max_samples)
@@ -99,7 +99,7 @@ class TestLatencyStats:
 
 
 def _make_strategy(**overrides):
-    from nemo_switchyard.strategy.nemo_switchyard_routellm_strategy import (
+    from nemo_switchyard.strategy.routellm import (
         NemoSwitchyardRouteLLMStrategy,
     )
 
@@ -237,7 +237,7 @@ class TestStrategyLatencyTracking:
 
 class TestLiteLLMResponseMsExtraction:
     def _extract(self, response):
-        from nemo_switchyard.strategy.nemo_switchyard_routellm_strategy import (
+        from nemo_switchyard.strategy.routellm import (
             NemoSwitchyardRouteLLMStrategy,
         )
         return NemoSwitchyardRouteLLMStrategy._extract_litellm_response_ms(response)

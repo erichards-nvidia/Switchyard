@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from fastapi import APIRouter
 
-from nemo_switchyard.server.endpoints.nemo_switchyard_endpoint import NemoSwitchyardEndpoint
+from nemo_switchyard.server.endpoints.endpoint_base import NemoSwitchyardEndpoint
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -54,15 +54,7 @@ class RoutingStatsEndpoint(NemoSwitchyardEndpoint):
         @_api_routes.get("/v1/routing/stats")
         async def routing_stats() -> dict[str, Any]:
             """Return a snapshot of routing statistics."""
-            stats = strategy.get_routing_stats()
-            # Inject model names for RouteLLM strategy (backward compat)
-            if hasattr(strategy, "config"):
-                config = strategy.config
-                if hasattr(config, "strong_model") and "strong" in stats:
-                    stats["strong"]["model"] = config.strong_model
-                if hasattr(config, "weak_model") and "weak" in stats:
-                    stats["weak"]["model"] = config.weak_model
-            return stats
+            return strategy.get_routing_stats()
 
         @_api_routes.post("/v1/routing/stats/reset")
         async def reset_routing_stats() -> dict[str, str]:

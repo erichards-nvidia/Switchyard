@@ -3,11 +3,12 @@
 Provides the HealthEndpoint composable endpoint module.
 """
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
 
-from nemo_switchyard.server.endpoints.nemo_switchyard_endpoint import NemoSwitchyardEndpoint
+from nemo_switchyard.server.endpoints.endpoint_base import NemoSwitchyardEndpoint
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -18,7 +19,8 @@ class HealthEndpoint(NemoSwitchyardEndpoint):
     Composable endpoint module for health check and server info.
 
     Registers the following routes:
-    - GET /health  -- health check
+    - GET /health  -- liveness check (always 200 if process is up)
+    - GET /ready   -- readiness check (200 only when all strategies are ready)
     - GET /        -- server info (strategies, endpoints)
     """
 
@@ -28,8 +30,41 @@ class HealthEndpoint(NemoSwitchyardEndpoint):
 
         @_api_routes.get("/health")
         async def health_check() -> dict[str, str]:
-            """Health check endpoint."""
+            """Liveness check — returns 200 if the process is running."""
             return {"status": "healthy"}
+
+        @_api_routes.get("/ready", response_model=None)
+        async def readiness_check(request: Request) -> JSONResponse:
+            """Readiness check — returns 200 only when all strategies are ready.
+
+            Each strategy in the chain is asked whether it is ready via
+            ``is_ready()``.  If any strategy is not ready, returns 503 with
+            a list of the unready strategy names so operators know what to
+            look at.
+            """
+            switchyard = request.app.state.proxy
+            if not switchyard.strategies:
+                return JSONResponse(
+                    status_code=503,
+                    content={"status": "unavailable", "reason": "no strategies configured"},
+                )
+
+            unready: list[dict[str, Any]] = [
+                {"strategy": type(s).__name__}
+                for s in switchyard.strategies
+                if not s.is_ready()
+            ]
+
+            if unready:
+                return JSONResponse(
+                    status_code=503,
+                    content={"status": "unavailable", "unready_strategies": unready},
+                )
+
+            return JSONResponse(
+                status_code=200,
+                content={"status": "ready", "strategies": len(switchyard.strategies)},
+            )
 
         @_api_routes.get("/")
         async def info(request: Request) -> dict[str, str | list[str]]:

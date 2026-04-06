@@ -24,12 +24,12 @@ import json
 import logging
 import time
 import uuid
-from typing import Any, AsyncGenerator, AsyncIterator, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, AsyncGenerator, AsyncIterator
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from nemo_switchyard.server.endpoints.nemo_switchyard_endpoint import NemoSwitchyardEndpoint
+from nemo_switchyard.server.endpoints.endpoint_base import NemoSwitchyardEndpoint
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -71,7 +71,7 @@ async def _stream_chunks(
         yield "data: [DONE]\n\n"
 
     except Exception as e:
-        logger.error(f"Error during streaming: {type(e).__name__}: {e}")
+        logger.error("Error during streaming: %s: %s", type(e).__name__, e)
         # Mid-stream error: HTTP 200 is already sent, so emit an SSE error event.
         error_data = {
             "error": {
@@ -163,19 +163,39 @@ async def chat_completions(request: Request):
     as-is.  This ensures any provider-specific fields (``extra_body``,
     ``thinking``, ``cache_control``, etc.) are preserved transparently.
     """
-    logger.info("=" * 60)
-    logger.info("INCOMING REQUEST HEADERS:")
-    for header_name, header_value in request.headers.items():
-        if header_name.lower() == "authorization":
-            logger.info(f"  {header_name}: [MASKED]")
-        else:
-            logger.info(f"  {header_name}: {header_value}")
-    logger.info("=" * 60)
-
     proxy = request.app.state.proxy
 
     # Read the raw JSON — no Pydantic parsing, nothing dropped.
+    # We intentionally avoid strict Pydantic models so provider-specific
+    # fields pass through, but we validate the minimum required structure.
     request_dict: dict[str, Any] = await request.json()
+
+    if not isinstance(request_dict, dict):
+        return JSONResponse(
+            status_code=400,
+            content={"error": {"message": "Request body must be a JSON object", "type": "invalid_request_error"}},
+        )
+    if "model" not in request_dict:
+        return JSONResponse(
+            status_code=400,
+            content={"error": {"message": "'model' is a required field", "type": "invalid_request_error"}},
+        )
+    if "messages" not in request_dict:
+        return JSONResponse(
+            status_code=400,
+            content={"error": {"message": "'messages' is a required field", "type": "invalid_request_error"}},
+        )
+    if not isinstance(request_dict["messages"], list):
+        return JSONResponse(
+            status_code=400,
+            content={"error": {"message": "'messages' must be an array", "type": "invalid_request_error"}},
+        )
+
+    logger.info(
+        "Chat completions request: model=%s, stream=%s",
+        request_dict.get("model"),
+        request_dict.get("stream", False),
+    )
 
     # Resolve session ID for trace grouping, stripping it from the request
     # so it is never forwarded upstream (OpenAI rejects unknown parameters).

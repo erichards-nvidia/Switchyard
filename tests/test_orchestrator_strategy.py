@@ -4,21 +4,22 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from agents import OpenAIChatCompletionsModel
 
-from nemo_switchyard.config.nemo_switchyard_orchestrator_strategy_config import (
+from nemo_switchyard.config.orchestrator import (
     ModelDescriptor,
     NemoSwitchyardOrchestratorStrategyConfig,
+    SpecialistAgentSpec,
 )
-from nemo_switchyard.config.nemo_switchyard_routellm_strategy_config import (
+from nemo_switchyard.config.routellm import (
     ModelBackendConfig,
     ModelConfig,
     ReasoningEffortPolicy,
 )
 from nemo_switchyard.core.proxy_context import ProxyContext
-from nemo_switchyard.strategy.nemo_switchyard_orchestrator_strategy import (
+from nemo_switchyard.strategy.orchestrator import (
     NemoSwitchyardOrchestratorStrategy,
 )
 
-_RUNNER = "nemo_switchyard.strategy.nemo_switchyard_orchestrator_strategy.Runner"
+_RUNNER = "nemo_switchyard.strategy.orchestrator.Runner"
 
 
 def _make_config(**overrides) -> NemoSwitchyardOrchestratorStrategyConfig:
@@ -73,16 +74,16 @@ class TestConfig:
         assert len(config.available_models) == 2
         assert config.available_models[1].description == "Fast coding model"
 
-    def test_model_descriptor_tool_customization_fields(self):
-        descriptor = ModelDescriptor(
+    def test_specialist_agent_spec_customization_fields(self):
+        spec = SpecialistAgentSpec(
             model_id="gpt-4o",
-            tool_name="coding_expert",
+            name="coding_expert",
             description="Expert at code generation",
             instructions="Focus on clean, tested code.",
         )
-        assert descriptor.model_id == "gpt-4o"
-        assert descriptor.tool_name == "coding_expert"
-        assert descriptor.instructions == "Focus on clean, tested code."
+        assert spec.model_id == "gpt-4o"
+        assert spec.name == "coding_expert"
+        assert spec.instructions == "Focus on clean, tested code."
 
 
 class TestModelDescriptor:
@@ -828,7 +829,7 @@ class TestSpecialistCustomization:
         assert inner_agent.instructions == "Focus on clean, tested, idiomatic Python code."
 
     def test_no_instructions_uses_default(self):
-        from nemo_switchyard.strategy.nemo_switchyard_orchestrator_strategy import (
+        from nemo_switchyard.strategy.orchestrator import (
             _DEFAULT_SPECIALIST_INSTRUCTIONS,
         )
 
@@ -876,28 +877,28 @@ class TestSanitizeToolName:
     """Verify _sanitize_tool_name handles various model ID patterns."""
 
     def test_slashes_replaced(self):
-        from nemo_switchyard.strategy.nemo_switchyard_orchestrator_strategy import (
+        from nemo_switchyard.strategy.orchestrator import (
             _sanitize_tool_name,
         )
 
         assert _sanitize_tool_name("openai/gpt-4o") == "openai_gpt_4o"
 
     def test_hyphens_replaced(self):
-        from nemo_switchyard.strategy.nemo_switchyard_orchestrator_strategy import (
+        from nemo_switchyard.strategy.orchestrator import (
             _sanitize_tool_name,
         )
 
         assert _sanitize_tool_name("nemotron-3-super") == "nemotron_3_super"
 
     def test_dots_replaced(self):
-        from nemo_switchyard.strategy.nemo_switchyard_orchestrator_strategy import (
+        from nemo_switchyard.strategy.orchestrator import (
             _sanitize_tool_name,
         )
 
         assert _sanitize_tool_name("gpt-5.2") == "gpt_5_2"
 
     def test_already_clean(self):
-        from nemo_switchyard.strategy.nemo_switchyard_orchestrator_strategy import (
+        from nemo_switchyard.strategy.orchestrator import (
             _sanitize_tool_name,
         )
 
@@ -1202,7 +1203,7 @@ import os as _os  # noqa: E402
 
 import pytest  # noqa: E402
 
-from nemo_switchyard.core.nemo_switchyard_recipes import (  # noqa: E402
+from nemo_switchyard.core.recipes import (  # noqa: E402
     NemoSwitchyardRecipes as _Recipes,
 )
 

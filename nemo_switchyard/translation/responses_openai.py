@@ -22,10 +22,8 @@ Mapping summary (response):
 - ``usage.completion_tokens`` -> ``usage.output_tokens``
 """
 
-import json
 import uuid
-from typing import Any, Optional
-
+from typing import Any
 
 # -----------------------------------------------------------------------------
 # Responses API -> Chat Completions (Request)
@@ -280,8 +278,6 @@ def convert_chat_response_to_responses(
     if choices:
         choice = choices[0]
         message = choice.get("message", {})
-        finish_reason = choice.get("finish_reason", "stop")
-
         # Text content
         text = message.get("content")
         if text:

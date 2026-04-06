@@ -12,12 +12,12 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from nemo_switchyard.config.nemo_switchyard_plugin_router_strategy_config import (
+from nemo_switchyard.config.plugin_router import (
     PluginRouterStrategyConfig,
 )
 from nemo_switchyard.core.proxy_context import ProxyContext
 from nemo_switchyard.core.router_plugin import NemoSwitchyardRouterPlugin, RoutingDecision
-from nemo_switchyard.strategy.nemo_switchyard_plugin_router_strategy import (
+from nemo_switchyard.strategy.plugin_router import (
     NemoSwitchyardPluginRouterStrategy,
     PluginRoutingStats,
 )

@@ -25,7 +25,7 @@ class RequestPreparationMixin:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def strip_proxy_keys(data: dict) -> dict:
+    def strip_proxy_keys(data: dict[str, Any]) -> dict[str, Any]:
         """Return a copy of *data* without keys starting with ``_proxy_``.
 
         The OpenAI endpoint may inject keys like ``_proxy_session_id``
@@ -34,15 +34,17 @@ class RequestPreparationMixin:
         return {k: v for k, v in data.items() if not k.startswith("_proxy_")}
 
     @staticmethod
-    def sanitize_params(data: dict) -> dict:
+    def sanitize_params(data: dict[str, Any]) -> dict[str, Any]:
         """Remove conflicting params that certain providers reject.
 
         AWS Bedrock does not allow ``temperature`` and ``top_p`` in the
         same request.  When both are present, keep ``temperature`` and
         drop ``top_p``.
+
+        Returns a new dict; the original is never mutated.
         """
         if "temperature" in data and "top_p" in data:
-            data.pop("top_p")
+            data = {k: v for k, v in data.items() if k != "top_p"}
         return data
 
     @staticmethod
@@ -67,7 +69,7 @@ class RequestPreparationMixin:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def trim_context(request_data: dict, max_tokens: int) -> None:
+    def trim_context(request_data: dict[str, Any], max_tokens: int) -> None:
         """Trim messages to fit within *max_tokens* (with 5% safety margin).
 
         Uses LiteLLM's ``trim_messages`` to drop earlier messages first.
@@ -134,7 +136,7 @@ class RequestPreparationMixin:
         return None
 
     @classmethod
-    def extract_user_prompt(cls, messages: list[dict]) -> str | None:
+    def extract_user_prompt(cls, messages: list[dict[str, Any]]) -> str | None:
         """Extract the last user message content for routing classification.
 
         Walks the message list in reverse and returns the text content
@@ -151,7 +153,7 @@ class RequestPreparationMixin:
 
     @classmethod
     def extract_user_prompt_from_input(
-        cls, input_data: str | list[dict],
+        cls, input_data: str | list[dict[str, Any]],
     ) -> str | None:
         """Extract user prompt from a Responses API ``input`` field.
 

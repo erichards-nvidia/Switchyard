@@ -1240,8 +1240,8 @@ def test_workspace(tmp_path) -> Path:
     return workspace
 
 
-# Path to integration test OpenCode config template (in project/data_collection/)
-OPENCODE_CONFIG_TEMPLATE = REPO_ROOT / "project" / "data_collection" / "opencode_integration_tests.json"
+# Path to integration test OpenCode config template
+OPENCODE_CONFIG_TEMPLATE = Path(__file__).parent / "opencode_integration_tests.json"
 
 
 def _create_opencode_config(
