@@ -81,6 +81,11 @@ def _add_common_args(parser: argparse.ArgumentParser) -> None:
         help="Model name override (replaces model from incoming requests)",
     )
     parser.add_argument("--reload", action="store_true", help="Enable auto-reload")
+    parser.add_argument(
+        "--workers", "-w", type=int,
+        default=int(os.environ.get("SWITCHYARD_WORKERS", "1")),
+        help="Number of uvicorn worker processes (default: 1, or SWITCHYARD_WORKERS env var)",
+    )
 
 
 def _add_rl_logging_args(parser: argparse.ArgumentParser) -> None:
@@ -150,11 +155,12 @@ def _build_and_serve(
         endpoints.extend(extra_endpoints)
 
     port = args.port or resolve_port()
+    workers = getattr(args, "workers", 1)
     switchyard = NemoSwitchyard(strategies)
     server = NemoSwitchyardServer(
         switchyard=switchyard,
         endpoints=endpoints,
-        config=NemoSwitchyardServerConfig(host=args.host, port=port),
+        config=NemoSwitchyardServerConfig(host=args.host, port=port, workers=workers),
     )
     server.serve(reload=args.reload)
 

@@ -262,19 +262,87 @@ class NemoSwitchyardServer:
         """
         Run the server using uvicorn.
 
+        For ``workers > 1``, uses :mod:`gunicorn` with uvicorn worker class
+        to fork multiple processes from the current state — no import-string
+        gymnastics needed.
+
         Args:
             reload: Enable auto-reload for development.
         """
-        logger.info(f"Starting NemoSwitchyard server on {self.config.host}:{self.config.port}")
+        workers = self.config.workers
+        if workers < 1:
+            raise ValueError(f"workers must be >= 1, got {workers}")
+        if workers > 1 and reload:
+            raise ValueError("--reload is not supported with --workers > 1")
+
+        logger.info(
+            f"Starting NemoSwitchyard server on {self.config.host}:{self.config.port}"
+            + (f" with {workers} workers" if workers > 1 else ""),
+        )
+
+        if workers > 1:
+            self._serve_multiworker(workers)
+        else:
+            app = self.create_app()
+            uvicorn.run(
+                app,
+                host=self.config.host,
+                port=self.config.port,
+                log_level="info",
+                reload=reload,
+            )
+
+    def _serve_multiworker(self, workers: int) -> None:
+        """Fork *workers* uvicorn processes from the current process state.
+
+        Creates the app in the parent, then forks. Each child binds to the
+        same port via ``SO_REUSEPORT`` — the kernel load-balances across them.
+        """
+        import multiprocessing
+        import signal
+        import socket
 
         app = self.create_app()
+        host = self.config.host
+        port = self.config.port
 
-        # Note: reload=True with an app object requires the app to be importable
-        # from a module. For full reload support, use uvicorn CLI.
-        uvicorn.run(
-            app,
-            host=self.config.host,
-            port=self.config.port,
-            log_level="info",
-            reload=reload,
-        )
+        def _worker() -> None:
+            """Each forked child creates its own socket and runs uvicorn."""
+            import asyncio
+
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            sock.bind((host, port))
+            sock.listen(65535)
+            sock.setblocking(False)
+
+            config = uvicorn.Config(app, log_level="info")
+            server = uvicorn.Server(config)
+
+            async def _serve() -> None:
+                config.load()
+                server.lifespan = config.lifespan_class(config)
+                await server.startup(sockets=[sock])
+                if server.started:
+                    await server.main_loop()
+                await server.shutdown(sockets=[sock])
+
+            asyncio.run(_serve())
+
+        processes: list[multiprocessing.Process] = []
+        for i in range(workers):
+            p = multiprocessing.Process(target=_worker, daemon=True)
+            p.start()
+            processes.append(p)
+            logger.info(f"Worker {i + 1}/{workers} started (pid {p.pid})")
+
+        def _shutdown(signum: int, frame: Any) -> None:
+            for p in processes:
+                p.terminate()
+
+        signal.signal(signal.SIGINT, _shutdown)
+        signal.signal(signal.SIGTERM, _shutdown)
+
+        for p in processes:
+            p.join()
