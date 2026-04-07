@@ -32,13 +32,16 @@ class NemoSwitchyardServerConfig:
     """
     Transport configuration for NemoSwitchyardServer.
 
-    Holds only transport concerns (where to listen).
+    Holds only transport concerns (where to listen, how many workers).
     Endpoint modules and strategies live elsewhere.
 
     Attributes:
         host: Host address to bind to (default: "0.0.0.0").
         port: Port number to bind to (default: 4000).
+        workers: Number of uvicorn worker processes (default: 1).
+            Values > 1 use uvicorn's multiprocess mode for higher throughput.
     """
 
     host: str = "0.0.0.0"
     port: int = DEFAULT_PORT
+    workers: int = 1
