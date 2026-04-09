@@ -64,17 +64,22 @@ class OrchestratorRecipeFactory:
                     model_id="nvidia/nvidia/nemotron-3-super-v3",
                     tool_name="quick_tasks",
                     description=(
-                        "Specialist for routine and straightforward tasks: "
-                        "simple shell commands, file operations, boilerplate "
-                        "code generation, factual lookups, and quick answers "
-                        "that don't require deep reasoning."
+                        "Specialist for terminal and systems tasks: shell "
+                        "commands (single or piped), file operations, text "
+                        "processing (grep, sed, awk), package management, "
+                        "service management, log inspection, network "
+                        "diagnostics, cron jobs, permissions, disk usage, "
+                        "process management, and any task that can be "
+                        "answered in a single well-crafted response."
                     ),
                     instructions=(
-                        "You are a specialist for quick, routine tasks in a "
-                        "Linux terminal environment. Be concise and direct. "
-                        "If the task includes a required response format "
-                        "(JSON schema, structured output, etc.), you MUST "
-                        "follow it exactly."
+                        "You are a specialist for terminal and systems "
+                        "tasks in a Linux environment. Be concise and "
+                        "direct. Provide exact commands, file contents, or "
+                        "configuration as requested. If the task includes "
+                        "a required response format (JSON schema, "
+                        "structured output, etc.), you MUST follow it "
+                        "exactly."
                     ),
                     config=ModelConfig(
                         max_output_tokens=16_000, backend=backend,
@@ -97,17 +102,25 @@ class OrchestratorRecipeFactory:
             ),
             delegation_guidance=(
                 "\n\nYou have access to a specialist LLM as a tool. "
-                "Read the specialist's description to understand what it is "
-                "good at.\n"
-                "- Handle complex tasks yourself: multi-step debugging, "
-                "designing algorithms, architectural decisions, intricate "
-                "system administration, and problems requiring deep "
-                "reasoning.\n"
-                "- Delegate routine tasks to the specialist: simple shell "
-                "commands, file operations, boilerplate code, factual "
-                "lookups.\n\n"
-                "When delegating, pass the full task context — include "
-                "any response format constraints the user specified."
+                "Your DEFAULT behavior is to delegate tasks to the "
+                "specialist. Read the specialist's description to "
+                "understand what it can handle.\n\n"
+                "DELEGATE to the specialist (most tasks):\n"
+                "- Single shell commands or short pipelines\n"
+                "- File operations, text processing, log inspection\n"
+                "- Service/process/package management\n"
+                "- Network diagnostics, permissions, disk usage\n"
+                "- Writing configs, scripts, or cron jobs\n"
+                "- Any task the specialist can answer in one response\n\n"
+                "Handle ONLY these yourself:\n"
+                "- Multi-step debugging that requires iterating on "
+                "intermediate results\n"
+                "- Tasks requiring you to synthesize information across "
+                "multiple prior conversation turns\n"
+                "- Architectural design or complex algorithm development\n\n"
+                "When in doubt, delegate. Pass the full task context — "
+                "include any response format constraints the user "
+                "specified."
             ),
             default_specialist_instructions=(
                 "You are an expert software engineer and systems "

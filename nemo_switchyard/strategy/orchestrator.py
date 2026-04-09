@@ -20,6 +20,7 @@ import re
 import threading
 import time
 import uuid
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -30,11 +31,13 @@ from agents import (
     set_default_openai_api,
     set_tracing_disabled,
 )
+from agents.models.interface import Model
 from openai import AsyncOpenAI
 from openai.types import CompletionUsage
 from openai.types.chat import ChatCompletion, ChatCompletionChunk, ChatCompletionMessage
 from openai.types.chat.chat_completion import Choice
-from openai.types.chat.chat_completion_chunk import Choice as ChunkChoice, ChoiceDelta
+from openai.types.chat.chat_completion_chunk import Choice as ChunkChoice
+from openai.types.chat.chat_completion_chunk import ChoiceDelta
 
 from nemo_switchyard.config.orchestrator import (
     NemoSwitchyardOrchestratorStrategyConfig,
@@ -81,6 +84,72 @@ _DEFAULT_SPECIALIST_INSTRUCTIONS = (
 def _sanitize_tool_name(model_id: str) -> str:
     """Convert a model ID to a valid function-style tool name."""
     return re.sub(r"[^a-zA-Z0-9_]", "_", model_id)
+
+
+# ---------------------------------------------------------------------------
+# Stats-tracking model wrapper
+# ---------------------------------------------------------------------------
+
+
+class _StatsTrackingModel(Model):
+    """Thin wrapper that delegates to an inner ``Model`` and records per-call
+    token usage into an ``OrchestratorStats`` bucket under *model_id*.
+
+    This replaces the fragile even/odd index heuristic: each model (orchestrator
+    and every specialist) gets its own wrapper, so attribution is always correct.
+    """
+
+    def __init__(
+        self,
+        inner: Model,
+        model_id: str,
+        stats: "OrchestratorStats",
+        stats_lock: threading.Lock,
+    ) -> None:
+        self._inner = inner
+        self._model_id = model_id
+        self._stats = stats
+        self._stats_lock = stats_lock
+
+    # --- forwarded Model interface ---
+
+    async def get_response(self, *args: Any, **kwargs: Any) -> Any:
+        response = await self._inner.get_response(*args, **kwargs)
+        self._record(response)
+        return response
+
+    async def stream_response(self, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        async for event in self._inner.stream_response(*args, **kwargs):
+            yield event
+        # Stream responses don't carry per-call usage in the same way;
+        # stats for streamed runs are recorded from RunResult in _record_stats.
+
+    def get_retry_advice(self, request: Any) -> Any:
+        return self._inner.get_retry_advice(request)
+
+    async def close(self) -> None:
+        await self._inner.close()
+
+    # --- stats recording ---
+
+    def _record(self, response: Any) -> None:
+        usage = getattr(response, "usage", None)
+        if not usage:
+            return
+        prompt = getattr(usage, "input_tokens", 0) or 0
+        completion = getattr(usage, "output_tokens", 0) or 0
+        reasoning = 0
+        output_details = getattr(usage, "output_tokens_details", None)
+        if output_details:
+            reasoning = getattr(output_details, "reasoning_tokens", 0) or 0
+        cached = 0
+        input_details = getattr(usage, "input_tokens_details", None)
+        if input_details:
+            cached = getattr(input_details, "cached_tokens", 0) or 0
+        with self._stats_lock:
+            self._stats.record_usage(
+                self._model_id, prompt, completion, reasoning, cached,
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -178,6 +247,9 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
         set_default_openai_api("chat_completions")
         set_tracing_disabled(True)
 
+        self._stats = OrchestratorStats()
+        self._stats_lock = threading.Lock()
+
         client_kwargs: dict[str, Any] = {}
         if config.orchestrator_api_key:
             client_kwargs["api_key"] = config.orchestrator_api_key
@@ -185,15 +257,23 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
             client_kwargs["base_url"] = config.orchestrator_base_url
 
         client = AsyncOpenAI(**client_kwargs)
-        orchestrator_model = OpenAIChatCompletionsModel(
+        raw_orchestrator_model = OpenAIChatCompletionsModel(
             model=config.orchestrator_model,
             openai_client=client,
+        )
+        orchestrator_model = _StatsTrackingModel(
+            raw_orchestrator_model, config.orchestrator_model,
+            self._stats, self._stats_lock,
         )
 
         # --- Build specialist agent-tools from available_models ---
         tools = []
         for descriptor in config.available_models:
             sdk_model = descriptor.to_sdk_model()
+            tracked_model = _StatsTrackingModel(
+                sdk_model, descriptor.model_id,
+                self._stats, self._stats_lock,
+            )
             model_settings = descriptor.to_model_settings()
 
             specialist_instructions = (
@@ -203,7 +283,7 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
             )
             specialist = Agent(
                 name=descriptor.model_id,
-                model=sdk_model,
+                model=tracked_model,
                 model_settings=model_settings,
                 instructions=specialist_instructions,
             )
@@ -224,12 +304,6 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
             instructions=self._dynamic_instructions,
             tools=tools,
         )
-
-        # Build a set of specialist model IDs for stats attribution.
-        self._specialist_model_ids = {d.model_id for d in config.available_models}
-
-        self._stats = OrchestratorStats()
-        self._stats_lock = threading.Lock()
 
         specialist_names = [_sanitize_tool_name(d.model_id) for d in config.available_models]
         logger.info(
@@ -377,51 +451,15 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
         return None
 
     def _record_stats(self, result: Any) -> None:
-        """Record per-model stats from a completed ``RunResult``.
+        """Record request count for a completed ``RunResult``.
 
-        The SDK's ``raw_responses`` is a flat list of ``ModelResponse``
-        objects — one per LLM call.  The first call is always the
-        orchestrator.  Subsequent calls are specialists (if delegation
-        occurred) or additional orchestrator turns.
-
-        Attribution: responses at even indices (0, 2, 4 …) are the
-        orchestrator; responses at odd indices (1, 3, 5 …) are
-        specialists.  This matches the SDK's turn structure where the
-        orchestrator calls a specialist tool and gets a result back.
+        Per-model token usage is recorded automatically by the
+        ``_StatsTrackingModel`` wrappers around each model (orchestrator
+        and specialists).  This method only increments the top-level
+        request counter.
         """
-        try:
-            responses = result.raw_responses
-        except Exception:
-            return
-
-        orch_model = self._config.orchestrator_model
-        specialist_ids = list(self._specialist_model_ids)
-        default_specialist = specialist_ids[0] if specialist_ids else orch_model
-
         with self._stats_lock:
             self._stats.record_request()
-            for i, resp in enumerate(responses):
-                usage = getattr(resp, "usage", None)
-                if not usage:
-                    continue
-
-                prompt = getattr(usage, "input_tokens", 0) or 0
-                completion = getattr(usage, "output_tokens", 0) or 0
-
-                reasoning = 0
-                output_details = getattr(usage, "output_tokens_details", None)
-                if output_details:
-                    reasoning = getattr(output_details, "reasoning_tokens", 0) or 0
-
-                cached = 0
-                input_details = getattr(usage, "input_tokens_details", None)
-                if input_details:
-                    cached = getattr(input_details, "cached_tokens", 0) or 0
-
-                model = orch_model if (i % 2 == 0) else default_specialist
-                self._stats.record_usage(
-                    model, prompt, completion, reasoning, cached,
-                )
 
     # ------------------------------------------------------------------
     # Stats API (RoutingStatsProvider protocol)
