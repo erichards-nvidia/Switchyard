@@ -209,7 +209,6 @@ class _HealthPoller(threading.Thread):
         cache_lock: threading.Lock,
         poll_interval_s: float,
         poll_timeout_s: float,
-        fallback_mode: str,
     ) -> None:
         super().__init__(daemon=True, name="latency-health-poller")
         self._url = latency_service_url.rstrip("/") + "/v1/endpoints/health"
@@ -217,7 +216,6 @@ class _HealthPoller(threading.Thread):
         self._health_cache = health_cache
         self._cache_lock = cache_lock
         self._poll_interval_s = poll_interval_s
-        self._fallback_mode = fallback_mode
         self._http_client = httpx.Client(timeout=poll_timeout_s)
         self._stop_event = threading.Event()
         self._poll_count = 0              # For is_ready() — nonzero after first success
@@ -237,12 +235,8 @@ class _HealthPoller(threading.Thread):
                             self._health_cache[eid] = EndpointHealthStatus(info["status"])
                 self._poll_count += 1
             except Exception:
-                logger.warning("Health poller: failed to reach Latency Service")
-                if self._fallback_mode == "round_robin":
-                    with self._cache_lock:
-                        for eid in self._health_cache:
-                            self._health_cache[eid] = EndpointHealthStatus.UNKNOWN
-                # "last_known" fallback: do nothing, keep existing cache
+                logger.warning("Health poller: failed to reach Latency Service, keeping last-known state")
+                # On failure, keep existing cache — last-known health is the safest fallback.
             self._stop_event.wait(timeout=self._poll_interval_s)
 
     @property
@@ -286,7 +280,6 @@ class NemoSwitchyardLatencyServiceRoutingStrategy(NemoSwitchyardStrategy):
             cache_lock=self._cache_lock,           # Shared lock
             poll_interval_s=config.poll_interval_s,
             poll_timeout_s=config.poll_timeout_s,
-            fallback_mode=config.fallback_on_service_unavailable,
         )
         self._poller.start()
 
@@ -356,10 +349,10 @@ class NemoSwitchyardLatencyServiceRoutingStrategy(NemoSwitchyardStrategy):
 - **Zero request-path overhead from health polling.** `aprocess()` / `process()` read `_health_cache` behind a lock — no network call, no await, no blocking. The background thread writes to the same dict on its own schedule.
 - **Shared mutable state via `_health_cache` + `_cache_lock`.** The poller and the strategy hold references to the same dict and lock. The lock is held only for the duration of a dict read or write — microseconds.
 - **Daemon thread lifecycle.** Starts in `__init__` and is automatically killed when the process exits. No explicit shutdown is needed, though `_stop_event` is available for graceful teardown in tests.
-- **Fallback on poll failure.** If the Latency Service is unreachable, the poller either keeps the last-known state (`"last_known"`) or resets all endpoints to `UNKNOWN` (`"round_robin"`). The request path is unaffected either way — it reads whatever is in the cache.
+- **Fallback on poll failure.** If the Latency Service is unreachable, the poller keeps the last-known state. This is the safest default — the request path is unaffected and continues routing based on the most recent successful poll.
 - **`is_ready()` gates on first successful poll.** The `/ready` endpoint returns 503 until the poller has fetched health at least once, preventing traffic from arriving before any health data exists.
 
-**Deliverables:** Strategy with background `_HealthPoller` thread, tiered selection, retry with dedup, fallback modes, `is_ready()`, metadata propagation.
+**Deliverables:** Strategy with background `_HealthPoller` thread, tiered selection, retry with dedup, `is_ready()`, metadata propagation.
 
 ### Phase 3: Tests
 
@@ -369,7 +362,7 @@ Unit tests with mocked Latency Service responses using `respx`.
 - Health polling updates the cache correctly.
 - Tiered endpoint selection: HEALTHY is preferred over UNKNOWN, over DEGRADED.
 - Retry avoids re-selecting the same endpoint.
-- Fallback behavior when the Latency Service is unreachable (`last_known` vs `round_robin`).
+- Last-known fallback when the Latency Service is unreachable.
 - `is_ready()` returns `False` before the first poll and `True` after.
 - Config validation: empty endpoints raises `ValueError`.
 
@@ -536,55 +529,24 @@ The persistence format is one JSON file per endpoint: `{"endpoint_id": "ep-A", "
 
 ## 8. General Class Design
 
+`EndpointHealthStatus` and `LatencyProfile` are defined in sections 3 and 6.2 respectively. The remaining Latency Service classes:
+
 ```python
-# --- models.py ---
-
-class EndpointHealthStatus(enum.Enum): ...   # HEALTHY, DEGRADED, UNKNOWN
-
-class LatencyProfile:
-    """Ring buffer of non-outlier latency samples. ~500 floats per endpoint."""
-    samples: list[float]
-    max_samples: int = 500
-    def record(self, latency_ms: float) -> None: ...          # Append to ring buffer
-    def percentile(self, p: float) -> float: ...               # Exact, from sorted samples
-    def is_outlier(self, latency_ms: float, p: float) -> bool: ...
-    def to_dict(self) -> dict: ...                             # {"endpoint_id", "samples", ...}
-    @classmethod
-    def from_dict(cls, data: dict) -> LatencyProfile: ...
-
-class EndpointHealthInfo:
-    status: EndpointHealthStatus
-    last_latency_ms: float | None
-    last_probe_at: str | None
-
-
-# --- heartbeat.py ---
-
 class HeartbeatProber:
     """Periodically probes endpoints, updates health map and profiles."""
-    def __init__(self, endpoints, config, health_store, profile_store): ...
+    def __init__(self, endpoints, config, health_map, profile_store): ...
     async def run(self) -> None: ...                    # Main loop, runs forever
     async def _probe_endpoint(self, endpoint) -> None: ...
-
-
-# --- health_store.py ---
-
-class HealthStateStore:
-    """Thread-safe in-memory endpoint -> health map. Backed by RAM."""
-    def get_health(self, endpoint_ids: list[str]) -> dict[str, EndpointHealthInfo]: ...
-    def set_health(self, endpoint_id: str, status: EndpointHealthStatus, ...) -> None: ...
-
-
-# --- profile_store.py ---
 
 class ProfileStore:
     """In-memory profiles with periodic save/load to remote disk."""
     def __init__(self, config: ProfilePersistenceConfig): ...
-    async def load_profiles(self) -> dict[str, LatencyProfile]: ...  # From remote disk on init
-    async def save_profiles(self) -> None: ...                        # Flush to remote disk
+    async def load_profiles(self) -> dict[str, LatencyProfile]: ...
+    async def save_profiles(self) -> None: ...
     def get_profile(self, endpoint_id: str) -> LatencyProfile | None: ...
-    def update_profile(self, endpoint_id: str, latency_ms: float) -> None: ...
 ```
+
+The **health map** (`dict[str, EndpointHealthStatus]`) and **profile store** (`dict[str, LatencyProfile]`) are plain dicts behind a `threading.Lock` — no separate `HealthStateStore` class is needed. The `HeartbeatProber` holds references to both dicts and updates them directly.
 
 ## 9. API Summary
 
@@ -602,7 +564,7 @@ class ProfileStore:
 
 | Failure | Impact | Mitigation |
 |---------|--------|------------|
-| Latency Service is down | No fresh health data | Switchyard falls back to `last_known` cache or `round_robin` |
+| Latency Service is down | No fresh health data | Poller keeps last-known cache; request path is unaffected |
 | All endpoints degraded | No healthy target | Strategy falls through priority tiers: HEALTHY > UNKNOWN > DEGRADED; always routes somewhere |
 | Profile contaminated by outliers | Threshold drift, reduced sensitivity | Outlier exclusion by construction — samples > p95 are never recorded into the ring buffer |
 | Remote disk unavailable on init | No pre-loaded profiles | Cold-start warmup activates; profiles are built from scratch |
