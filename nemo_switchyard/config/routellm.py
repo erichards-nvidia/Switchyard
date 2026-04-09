@@ -204,7 +204,7 @@ class NemoSwitchyardRouteLLMStrategyConfig:
         )
     )
     weak_model_config: ModelConfig = field(
-        default_factory=lambda: ModelConfig(max_output_tokens=128_000)
+        default_factory=lambda: ModelConfig(max_output_tokens=16_000)
     )
     routellm_config: dict[str, Any] | None = None
     """Optional RouteLLM router config dict passed directly to the Controller.
@@ -240,7 +240,7 @@ class NemoSwitchyardRouteLLMStrategyConfig:
                     reasoning_effort_policy=ReasoningEffortPolicy.PASSTHROUGH,
                     max_output_tokens=128_000,
                 ),
-                "weak_model_config": ModelConfig(max_output_tokens=128_000),
+                "weak_model_config": ModelConfig(max_output_tokens=16_000),
             },
             RouteLLMConfigPreset.TERMINAL_BENCH_ALL_STRONG: {
                 "threshold": 0.0,
@@ -251,7 +251,7 @@ class NemoSwitchyardRouteLLMStrategyConfig:
                     reasoning_effort_policy=ReasoningEffortPolicy.PASSTHROUGH,
                     max_output_tokens=128_000,
                 ),
-                "weak_model_config": ModelConfig(max_output_tokens=128_000),
+                "weak_model_config": ModelConfig(max_output_tokens=16_000),
             },
             RouteLLMConfigPreset.TERMINAL_BENCH_ALL_WEAK: {
                 "threshold": 1.0,
@@ -262,7 +262,7 @@ class NemoSwitchyardRouteLLMStrategyConfig:
                     reasoning_effort_policy=ReasoningEffortPolicy.PASSTHROUGH,
                     max_output_tokens=128_000,
                 ),
-                "weak_model_config": ModelConfig(max_output_tokens=128_000),
+                "weak_model_config": ModelConfig(max_output_tokens=16_000),
             },
             RouteLLMConfigPreset.TERMINAL_BENCH_EXPERIMENT: {
                 "threshold": 0.6,
@@ -273,7 +273,7 @@ class NemoSwitchyardRouteLLMStrategyConfig:
                     reasoning_effort_policy=ReasoningEffortPolicy.PASSTHROUGH,
                     max_output_tokens=128_000,
                 ),
-                "weak_model_config": ModelConfig(max_output_tokens=128_000),
+                "weak_model_config": ModelConfig(max_output_tokens=16_000),
             },
         }
 

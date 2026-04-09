@@ -76,7 +76,9 @@ class OrchestratorRecipeFactory:
                         "(JSON schema, structured output, etc.), you MUST "
                         "follow it exactly."
                     ),
-                    config=ModelConfig(backend=backend),
+                    config=ModelConfig(
+                        max_output_tokens=16_000, backend=backend,
+                    ),
                 ),
             ]
 
@@ -154,7 +156,9 @@ class OrchestratorRecipeFactory:
                         "includes a required response format, follow it "
                         "exactly."
                     ),
-                    config=ModelConfig(backend=backend),
+                    config=ModelConfig(
+                        max_output_tokens=16_000, backend=backend,
+                    ),
                 ),
             ]
 
@@ -228,7 +232,9 @@ class OrchestratorRecipeFactory:
                         "planning. Break problems down step by step. "
                         "Provide thorough, well-structured answers."
                     ),
-                    config=ModelConfig(backend=backend),
+                    config=ModelConfig(
+                        max_output_tokens=128_000, backend=backend,
+                    ),
                 ),
                 ModelDescriptor(
                     model_id="nvidia/nvidia/nemotron-3-super-v3",
@@ -243,7 +249,9 @@ class OrchestratorRecipeFactory:
                         "You are a specialist for quick, straightforward "
                         "tasks. Be concise and direct."
                     ),
-                    config=ModelConfig(backend=backend),
+                    config=ModelConfig(
+                        max_output_tokens=16_000, backend=backend,
+                    ),
                 ),
             ]
 
