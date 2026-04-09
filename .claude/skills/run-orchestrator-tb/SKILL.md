@@ -7,23 +7,30 @@ description: Run TerminalBench 2.0 via Harbor against an OpenAI Agents orchestra
 
 Run a TerminalBench 2.0 benchmark end-to-end using the orchestrator server: start the server with specialist LLMs as agent-tools, execute Harbor, display results, and clean up.
 
-The orchestrator replaces RouteLLM's classifier-based routing with an LLM-driven decision: a central orchestrator agent answers directly when it can, and delegates to strong/weak specialist models (exposed as agent-tools) when the task benefits from it.
+The orchestrator replaces RouteLLM's classifier-based routing with an LLM-driven decision: a central orchestrator agent answers directly when it can, and delegates to specialist models (exposed as agent-tools) when the task benefits from it.
+
+## Recipe Presets
+
+The orchestrator uses `OrchestratorRecipeFactory` (in `nemo_switchyard/config/orchestrator_recipes.py`) to provide pre-built configurations. Each preset auto-configures specialists, system prompts, and delegation guidance for a specific workload.
+
+| Preset | Default Specialists | Tool Names | Use Case |
+|--------|-------------------|------------|----------|
+| `tb2` | 1x Nemotron-v3 | `quick_tasks` | TerminalBench 2.0 / systems workload |
+| `swe_bench` | 1x Nemotron-v3 | `quick_edits` | SWE-bench / code repair workload |
+| `general` | 1x GPT-5.2 + 1x Nemotron-v3 | `planner`, `simple_tasks` | General-purpose workload |
+
+All presets accept: `api_key`, `api_base`, `orchestrator_model`, `specialists` (custom override), `max_delegation_depth`.
 
 ## Parameters
 
 Extract these from the user's request. Use defaults if not specified:
 
+### Primary parameters (preset mode — recommended)
+
 | Parameter | Default | Description |
 |-----------|---------|-------------|
+| `preset` | `tb2` | Recipe preset: `tb2`, `swe_bench`, `general`. Auto-configures specialists, prompts, descriptions. |
 | `orchestrator_model` | `openai/openai/gpt-5.2` | Central orchestrator agent model |
-| `strong_model` | `openai/openai/gpt-5.2` | Strong specialist model (agent-tool) |
-| `weak_model` | `nvidia/nvidia/nemotron-3-super-v3` | Weak specialist model (agent-tool) |
-| `strong_description` | `"High-capability model for complex reasoning, multi-step coding, and hard tasks."` | Tool description for the strong specialist |
-| `weak_description` | `"Faster, cheaper model for simpler subtasks and straightforward queries."` | Tool description for the weak specialist |
-| `strong_reasoning_policy` | `passthrough` | Policy: `passthrough`, `strip`, `force_high`, `force_medium`, `force_low` |
-| `weak_reasoning_policy` | `strip` | Policy: `passthrough`, `strip`, `force_high`, `force_medium`, `force_low` |
-| `strong_max_output_tokens` | _(none)_ | Max output tokens for the strong model |
-| `weak_max_output_tokens` | _(none)_ | Max output tokens for the weak model |
 | `max_delegation_depth` | `3` | Max SDK agent delegation turns |
 | `reasoning_effort` | `medium` | Client-side reasoning effort sent to Harbor |
 | `port` | `4000` | Server port |
@@ -31,29 +38,60 @@ Extract these from the user's request. Use defaults if not specified:
 | `smoke` | `false` | If true, run smoke test (hello-world dataset, ~2 min) |
 | `harbor_model` | `openai/gpt-5.2` | Model name for Harbor bookkeeping |
 
+### Manual override parameters (only needed when NOT using a preset)
+
+These are ignored when a preset is specified — the factory handles them automatically:
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `strong_model` | `openai/openai/gpt-5.2` | Strong specialist model (agent-tool) |
+| `weak_model` | `nvidia/nvidia/nemotron-3-super-v3` | Weak specialist model (agent-tool) |
+| `strong_description` | _(set by factory)_ | Tool description for the strong specialist |
+| `weak_description` | _(set by factory)_ | Tool description for the weak specialist |
+| `strong_reasoning_policy` | `passthrough` | Policy: `passthrough`, `strip`, `force_high`, `force_medium`, `force_low` |
+| `weak_reasoning_policy` | `strip` | Policy: `passthrough`, `strip`, `force_high`, `force_medium`, `force_low` |
+| `strong_max_output_tokens` | _(none)_ | Max output tokens for the strong model |
+| `weak_max_output_tokens` | _(none)_ | Max output tokens for the weak model |
+
 ## Key Differences from RouteLLM TB Experiment
 
 | Aspect | RouteLLM | Orchestrator |
 |--------|----------|-------------|
 | Routing | BERT classifier + threshold | LLM orchestrator decides via system prompt |
-| Server script | `run_routellm_server.py` | `run_orchestrator_server.py` |
+| Server command | `nemo-switchyard routellm` | `nemo-switchyard orchestrator` |
+| Configuration | Manual model/threshold flags | `--preset` with `OrchestratorRecipeFactory` |
 | Benchmark script | `run_terminal_bench_harbor.sh` | `run_terminal_bench_harbor_orchestration.sh` |
 | Routing stats | `/v1/routing/stats` available | Not available — no strong/weak counters |
-| Tuning knob | `threshold` (0.0–1.0) | `max_delegation_depth`, tool descriptions |
+| Tuning knob | `threshold` (0.0–1.0) | `max_delegation_depth`, tool descriptions, preset choice |
 
 ## Workflow
 
 ### Step 1: Confirm configuration
 
-Print a summary table before starting:
+Print a summary table before starting.
+
+**Preset mode (default):**
+
+```
+Orchestrator TB Experiment Configuration:
+  Preset:                   tb2
+  Orchestrator model:       openai/openai/gpt-5.2
+  Specialists:              quick_tasks (nvidia/nvidia/nemotron-3-super-v3)
+  Max delegation depth:     3
+  Client reasoning effort:  medium
+  Harbor model:             openai/gpt-5.2
+  Concurrency:              4
+  Port:                     4000
+  Mode:                     Smoke test / Full run
+```
+
+**Manual mode (no preset):**
 
 ```
 Orchestrator TB Experiment Configuration:
   Orchestrator model:       openai/openai/gpt-5.2
   Strong specialist:        openai/openai/gpt-5.2
   Weak specialist:          nvidia/nvidia/nemotron-3-super-v3
-  Strong description:       High-capability model for complex reasoning...
-  Weak description:         Faster, cheaper model for simpler subtasks...
   Strong reasoning policy:  passthrough
   Weak reasoning policy:    strip
   Max delegation depth:     3
@@ -66,7 +104,21 @@ Orchestrator TB Experiment Configuration:
 
 ### Step 2: Start the orchestrator server
 
-Kill any existing process on the port, then start in the background:
+Kill any existing process on the port, then start in the background.
+
+**Preset mode (recommended):**
+
+```bash
+lsof -ti:${port} | xargs kill -9 2>/dev/null || true
+
+nemo-switchyard orchestrator \
+    --preset ${preset} \
+    --orchestrator-model "${orchestrator_model}" \
+    --max-delegation-depth ${max_delegation_depth} \
+    --port ${port}
+```
+
+**Manual mode (when custom specialists/descriptions are needed):**
 
 ```bash
 lsof -ti:${port} | xargs kill -9 2>/dev/null || true
@@ -85,6 +137,7 @@ python run_orchestrator_server.py \
 ```
 
 Add `--strong-max-output-tokens` / `--weak-max-output-tokens` if specified.
+Add `--api-base` / `--api-key` if explicit credentials are needed.
 
 Use `run_in_background: true` — the server needs to stay running.
 
@@ -137,11 +190,12 @@ lsof -ti:${port} | xargs kill -9 2>/dev/null || true
 
 ## Important Notes
 
-- The orchestrator server is started via `run_orchestrator_server.py` (repo root), which spawns `nemo_switchyard.server.run_orchestrator_server` as a subprocess
-- The server delegates to the unified CLI: `nemo-switchyard orchestrator ...`
+- **Prefer `--preset tb2` over manual flags** — the `OrchestratorRecipeFactory` provides tuned specialist descriptions, system prompts, and delegation guidance for each workload
+- The unified CLI `nemo-switchyard orchestrator --preset tb2` is the recommended entry point; it calls `OrchestratorRecipeFactory.tb2()` internally
+- The root wrapper `python run_orchestrator_server.py` provides subprocess lifecycle management but currently does not forward `--preset` to the subprocess — use the unified CLI directly when using presets
 - Server logs go to `tmp/logs/orchestrator_server_${port}_{username}.log`
-- Unlike RouteLLM, there is no threshold to tune — the orchestrator LLM decides when to delegate based on its judgment and the tool descriptions
-- When `orchestrator_model == strong_model` (the default), delegation to the strong specialist adds an extra round-trip for the same model — this is by design (tests the orchestrator's delegation judgment) but increases latency
+- Unlike RouteLLM, there is no threshold to tune — the orchestrator LLM decides when to delegate based on its judgment and the factory-configured tool descriptions
+- The `tb2` preset configures one specialist (`quick_tasks` on Nemotron-v3) for routine shell commands/file ops, while the orchestrator handles complex tasks directly
 - The shell script sets `OPENAI_API_KEY=dummy` because the proxy handles authentication
 - Docker must be running (TerminalBench tasks execute in containers)
 - Harbor CLI must be installed (`uv tool install harbor` or available in `.venv/bin/harbor`)
