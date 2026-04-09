@@ -172,15 +172,76 @@ Add `--smoke` for smoke test mode. Add `--model ${harbor_model}` if non-default.
 
 This runs 2-6 hours for a full suite, ~2 min for smoke. Use `run_in_background` for full runs.
 
-### Step 5: Display results
+### Step 5: Query stats and estimate cost
 
-After the benchmark completes:
-1. Show the Harbor exit code and pass/fail summary
-2. Note that **no routing stats are available** in orchestrator mode (no `/v1/routing/stats`)
-3. Check for server logs in `tmp/logs/` — these show delegation decisions if debug logging is enabled
-4. Show any Harbor output with per-task results
+After the benchmark completes, query the orchestrator's stats API **before** stopping the server:
 
-### Step 6: Clean up
+```bash
+STATS_JSON=$(curl -s http://127.0.0.1:${port}/v1/routing/stats)
+echo "$STATS_JSON" | python -m json.tool
+```
+
+This returns per-model token usage:
+
+```json
+{
+  "total_requests": 142,
+  "total_tokens": {"prompt": 385200, "completion": 94800, "total": 480000},
+  "models": {
+    "openai/openai/gpt-5.2": {
+      "calls": 142, "prompt_tokens": 290000, "completion_tokens": 72000,
+      "total_tokens": 362000, "token_pct": 75.42,
+      "reasoning_tokens": 31200, "cached_tokens": 42000
+    },
+    "nvidia/nvidia/nemotron-3-super-v3": {
+      "calls": 44, "prompt_tokens": 95200, "completion_tokens": 22800,
+      "total_tokens": 118000, "token_pct": 24.58,
+      "reasoning_tokens": 0, "cached_tokens": 12000
+    }
+  }
+}
+```
+
+Then estimate cost using the shared cost estimator utility:
+
+```bash
+python -c "
+import json, requests
+from nemo_switchyard.core.cost_estimator import format_cost_report
+stats = requests.get('http://127.0.0.1:${port}/v1/routing/stats').json()
+print(format_cost_report(stats))
+"
+```
+
+This uses `nemo_switchyard.core.cost_estimator` which has built-in pricing for:
+
+| Model | Input (per 1M) | Output (per 1M) | Cached input (per 1M) |
+|-------|----------------|------------------|-----------------------|
+| GPT-5.2 | $1.75 | $14.00 | $0.175 |
+| Nemotron-3-Super-v3 | $0.10 | $0.50 | $0.01 |
+
+The utility also supports programmatic use:
+
+```python
+from nemo_switchyard.core.cost_estimator import estimate_cost
+cost = estimate_cost(stats["models"])
+# cost = {"models": {"openai/...": {"input_cost": ..., "output_cost": ..., "total_cost": ...}}, "total_cost": 1.23}
+```
+
+Optionally save the stats JSON for historical record:
+
+```bash
+RUNS_DIR="tmp/orchestrator_runs"
+mkdir -p "$RUNS_DIR"
+TIMESTAMP=$(date +%Y-%m-%d_%H-%M-%S)
+echo "$STATS_JSON" > "${RUNS_DIR}/stats_${TIMESTAMP}.json"
+```
+
+### Step 6: Display results
+
+Show the Harbor exit code and per-task pass/fail summary from the benchmark output.
+
+### Step 7: Clean up
 
 Stop the background server:
 

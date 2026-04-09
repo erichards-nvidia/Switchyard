@@ -1191,6 +1191,104 @@ class TestStreaming:
 
 
 # ------------------------------------------------------------------ #
+# Stats tracking
+# ------------------------------------------------------------------ #
+
+
+from nemo_switchyard.strategy.orchestrator import (  # noqa: E402
+    OrchestratorStats as _OrchestratorStats,
+)
+
+
+class TestOrchestratorStats:
+    """Verify per-model stats tracking."""
+
+    def test_stats_initialized_on_strategy(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        stats = strategy.get_routing_stats()
+        assert stats["total_requests"] == 0
+        assert stats["models"] == {}
+
+    def test_stats_recorded_after_request(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        ctx = ProxyContext()
+
+        mock_resp = MagicMock()
+        mock_resp.usage.input_tokens = 100
+        mock_resp.usage.output_tokens = 50
+        mock_resp.usage.output_tokens_details = None
+        mock_resp.usage.input_tokens_details = None
+
+        mock_result = _mock_run_result("Hello!")
+        mock_result.raw_responses = [mock_resp]
+
+        with patch(_RUNNER) as MockRunner:
+            MockRunner.run = AsyncMock(return_value=mock_result)
+            import asyncio
+            asyncio.get_event_loop().run_until_complete(
+                strategy.aprocess(ctx, {
+                    "model": "gpt-4o",
+                    "messages": [{"role": "user", "content": "Hello"}],
+                })
+            )
+
+        stats = strategy.get_routing_stats()
+        assert stats["total_requests"] == 1
+        assert "gpt-4o" in stats["models"]
+        assert stats["models"]["gpt-4o"]["prompt_tokens"] == 100
+        assert stats["models"]["gpt-4o"]["completion_tokens"] == 50
+        assert stats["models"]["gpt-4o"]["total_tokens"] == 150
+
+    def test_stats_reset(self):
+        stats = _OrchestratorStats()
+        stats.record_request()
+        stats.record_usage("model-a", 100, 50)
+        assert stats.total_requests == 1
+
+        stats.reset()
+        assert stats.total_requests == 0
+        assert stats.models == {}
+
+    def test_stats_multiple_models(self):
+        stats = _OrchestratorStats()
+        stats.record_request()
+        stats.record_usage("orchestrator", 100, 50)
+        stats.record_usage("specialist", 30, 20)
+
+        result = stats.to_dict()
+        assert result["total_requests"] == 1
+        assert result["total_tokens"]["total"] == 200
+        assert "orchestrator" in result["models"]
+        assert "specialist" in result["models"]
+        assert result["models"]["orchestrator"]["total_tokens"] == 150
+        assert result["models"]["specialist"]["total_tokens"] == 50
+
+    def test_stats_token_pct(self):
+        stats = _OrchestratorStats()
+        stats.record_usage("model-a", 75, 25)
+        stats.record_usage("model-b", 0, 0)
+
+        result = stats.to_dict()
+        assert result["models"]["model-a"]["token_pct"] == 100.0
+        assert result["models"]["model-b"]["token_pct"] == 0.0
+
+    def test_get_endpoint_returns_routing_stats_endpoint(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        endpoint = strategy.get_endpoint()
+        assert endpoint is not None
+        assert hasattr(endpoint, "register")
+
+    def test_reset_routing_stats(self):
+        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        strategy._stats.record_request()
+        strategy._stats.record_usage("gpt-4o", 100, 50)
+        assert strategy.get_routing_stats()["total_requests"] == 1
+
+        strategy.reset_routing_stats()
+        assert strategy.get_routing_stats()["total_requests"] == 0
+
+
+# ------------------------------------------------------------------ #
 # OrchestratorRecipeFactory
 # ------------------------------------------------------------------ #
 

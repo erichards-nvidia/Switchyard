@@ -17,8 +17,10 @@ the SDK-provided ``last_response_id`` and aggregated usage.
 
 import logging
 import re
+import threading
 import time
 import uuid
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from agents import (
@@ -41,6 +43,7 @@ from nemo_switchyard.strategy.base import NemoSwitchyardStrategy
 
 if TYPE_CHECKING:
     from nemo_switchyard.core.proxy_context import ProxyContext
+    from nemo_switchyard.server.endpoints.endpoint_base import NemoSwitchyardEndpoint
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +81,82 @@ _DEFAULT_SPECIALIST_INSTRUCTIONS = (
 def _sanitize_tool_name(model_id: str) -> str:
     """Convert a model ID to a valid function-style tool name."""
     return re.sub(r"[^a-zA-Z0-9_]", "_", model_id)
+
+
+# ---------------------------------------------------------------------------
+# Stats tracking
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _ModelStats:
+    """Accumulated token stats for a single model."""
+
+    calls: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    reasoning_tokens: int = 0
+    cached_tokens: int = 0
+
+
+@dataclass
+class OrchestratorStats:
+    """Per-model token and request stats for the orchestrator strategy.
+
+    Each model (orchestrator + specialists) gets its own bucket.
+    Thread-safe via an external lock held by the strategy.
+    """
+
+    models: dict[str, _ModelStats] = field(default_factory=dict)
+    total_requests: int = 0
+
+    def record_request(self) -> None:
+        self.total_requests += 1
+
+    def record_usage(
+        self, model: str, prompt: int, completion: int,
+        reasoning: int = 0, cached: int = 0,
+    ) -> None:
+        if model not in self.models:
+            self.models[model] = _ModelStats()
+        bucket = self.models[model]
+        bucket.calls += 1
+        bucket.prompt_tokens += prompt
+        bucket.completion_tokens += completion
+        bucket.total_tokens += prompt + completion
+        bucket.reasoning_tokens += reasoning
+        bucket.cached_tokens += cached
+
+    def to_dict(self) -> dict[str, Any]:
+        total_prompt = sum(m.prompt_tokens for m in self.models.values())
+        total_completion = sum(m.completion_tokens for m in self.models.values())
+        total_tokens = total_prompt + total_completion
+        result: dict[str, Any] = {
+            "total_requests": self.total_requests,
+            "total_tokens": {
+                "prompt": total_prompt,
+                "completion": total_completion,
+                "total": total_tokens,
+            },
+            "models": {},
+        }
+        for model, stats in self.models.items():
+            pct = (stats.total_tokens / total_tokens * 100) if total_tokens else 0.0
+            result["models"][model] = {
+                "calls": stats.calls,
+                "prompt_tokens": stats.prompt_tokens,
+                "completion_tokens": stats.completion_tokens,
+                "total_tokens": stats.total_tokens,
+                "token_pct": round(pct, 2),
+                "reasoning_tokens": stats.reasoning_tokens,
+                "cached_tokens": stats.cached_tokens,
+            }
+        return result
+
+    def reset(self) -> None:
+        self.models.clear()
+        self.total_requests = 0
 
 
 class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
@@ -145,6 +224,12 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
             instructions=self._dynamic_instructions,
             tools=tools,
         )
+
+        # Build a set of specialist model IDs for stats attribution.
+        self._specialist_model_ids = {d.model_id for d in config.available_models}
+
+        self._stats = OrchestratorStats()
+        self._stats_lock = threading.Lock()
 
         specialist_names = [_sanitize_tool_name(d.model_id) for d in config.available_models]
         logger.info(
@@ -291,6 +376,75 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
             logger.debug("Could not extract usage from RunResult", exc_info=True)
         return None
 
+    def _record_stats(self, result: Any) -> None:
+        """Record per-model stats from a completed ``RunResult``.
+
+        The SDK's ``raw_responses`` is a flat list of ``ModelResponse``
+        objects — one per LLM call.  The first call is always the
+        orchestrator.  Subsequent calls are specialists (if delegation
+        occurred) or additional orchestrator turns.
+
+        Attribution: responses at even indices (0, 2, 4 …) are the
+        orchestrator; responses at odd indices (1, 3, 5 …) are
+        specialists.  This matches the SDK's turn structure where the
+        orchestrator calls a specialist tool and gets a result back.
+        """
+        try:
+            responses = result.raw_responses
+        except Exception:
+            return
+
+        orch_model = self._config.orchestrator_model
+        specialist_ids = list(self._specialist_model_ids)
+        default_specialist = specialist_ids[0] if specialist_ids else orch_model
+
+        with self._stats_lock:
+            self._stats.record_request()
+            for i, resp in enumerate(responses):
+                usage = getattr(resp, "usage", None)
+                if not usage:
+                    continue
+
+                prompt = getattr(usage, "input_tokens", 0) or 0
+                completion = getattr(usage, "output_tokens", 0) or 0
+
+                reasoning = 0
+                output_details = getattr(usage, "output_tokens_details", None)
+                if output_details:
+                    reasoning = getattr(output_details, "reasoning_tokens", 0) or 0
+
+                cached = 0
+                input_details = getattr(usage, "input_tokens_details", None)
+                if input_details:
+                    cached = getattr(input_details, "cached_tokens", 0) or 0
+
+                model = orch_model if (i % 2 == 0) else default_specialist
+                self._stats.record_usage(
+                    model, prompt, completion, reasoning, cached,
+                )
+
+    # ------------------------------------------------------------------
+    # Stats API (RoutingStatsProvider protocol)
+    # ------------------------------------------------------------------
+
+    def get_routing_stats(self) -> dict[str, Any]:
+        """Return a snapshot of per-model token and request stats."""
+        with self._stats_lock:
+            return self._stats.to_dict()
+
+    def reset_routing_stats(self) -> None:
+        """Reset all stats counters to zero."""
+        with self._stats_lock:
+            self._stats.reset()
+        logger.info("Orchestrator stats reset")
+
+    def get_endpoint(self) -> "NemoSwitchyardEndpoint | None":
+        """Contribute the ``/v1/routing/stats`` endpoint."""
+        from nemo_switchyard.server.endpoints.routing_stats_endpoint import (
+            RoutingStatsEndpoint,
+        )
+        return RoutingStatsEndpoint(self)
+
     # ------------------------------------------------------------------
     # Strategy interface
     # ------------------------------------------------------------------
@@ -298,6 +452,7 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
     def _run_and_build(self, ctx: "ProxyContext", result: Any) -> ChatCompletion:
         """Common post-processing for both sync and async paths."""
         usage = self._extract_usage(result)
+        self._record_stats(result)
         response_id = getattr(result, "last_response_id", None)
         response = self._build_response(
             final_output=str(result.final_output) if result.final_output is not None else "",
@@ -382,6 +537,7 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
                 )
 
         usage = self._extract_usage(result)
+        self._record_stats(result)
         ctx.metadata["_proxy_actual_model"] = model
         yield ChatCompletionChunk(
             id=stream_id,
