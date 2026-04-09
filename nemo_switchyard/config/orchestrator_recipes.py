@@ -211,6 +211,178 @@ class OrchestratorRecipeFactory:
         )
 
     @staticmethod
+    def evaluator_optimizer(
+        *,
+        api_key: str | None = None,
+        api_base: str | None = None,
+        orchestrator_model: str = "openai/openai/gpt-5.2",
+        planner_model: str = "openai/openai/gpt-5.2",
+        generator_model: str = "nvidia/nvidia/nemotron-3-super-v3",
+        evaluator_model: str = "openai/openai/gpt-5.2",
+        specialists: list[ModelDescriptor] | None = None,
+        max_delegation_depth: int = 10,
+        parallel_tool_calls: bool = False,
+    ) -> NemoSwitchyardOrchestratorStrategyConfig:
+        """Evaluator-Optimizer loop — plan, generate, evaluate, refine.
+
+        The orchestrator drives a multi-turn loop:
+
+        1. **Planner** decomposes the task into a structured approach.
+        2. **Generator** produces the response following the plan.
+        3. **Evaluator** reviews the output and either approves or returns
+           actionable feedback.
+        4. On feedback, the orchestrator calls the generator again with
+           the evaluator's critique.  The loop repeats until the evaluator
+           approves or *max_delegation_depth* is exhausted.
+
+        Default specialists (overridable via *specialists*):
+          - ``planner`` (GPT-5.2): task decomposition and approach design.
+          - ``generator`` (Nemotron-v3): code / response production.
+          - ``evaluator`` (GPT-5.2): quality review and feedback.
+
+        Args:
+            planner_model: Model for the planner specialist.
+            generator_model: Model for the generator specialist.
+            evaluator_model: Model for the evaluator specialist.
+            parallel_tool_calls: Allow concurrent specialist invocation.
+                Defaults to ``False`` since the eval-opt loop is
+                inherently sequential.
+        """
+        backend = _backend(api_key, api_base)
+
+        if specialists is None:
+            specialists = [
+                ModelDescriptor(
+                    model_id=planner_model,
+                    tool_name="planner",
+                    description=(
+                        "Specialist for task analysis and planning. Call "
+                        "this FIRST on every request. It decomposes a "
+                        "complex task into a clear, step-by-step approach: "
+                        "what to change, which files to touch, what edge "
+                        "cases to consider, and what the acceptance "
+                        "criteria are."
+                    ),
+                    instructions=(
+                        "You are a planning specialist. Given a task, "
+                        "produce a concise, actionable plan:\n"
+                        "1. Restate the goal in one sentence.\n"
+                        "2. List the concrete steps to achieve it.\n"
+                        "3. Identify risks, edge cases, or constraints.\n"
+                        "4. State clear acceptance criteria.\n\n"
+                        "Do NOT produce code or patches — only the plan. "
+                        "If the task includes a required response format, "
+                        "note it in the acceptance criteria so the "
+                        "generator follows it."
+                    ),
+                    config=ModelConfig(
+                        max_output_tokens=16_000, backend=backend,
+                    ),
+                ),
+                ModelDescriptor(
+                    model_id=generator_model,
+                    tool_name="generator",
+                    description=(
+                        "Specialist for producing code, patches, configs, "
+                        "shell commands, or any concrete output. Call this "
+                        "AFTER the planner has provided a plan. Pass the "
+                        "plan and full task context. On subsequent "
+                        "iterations, also pass the evaluator's feedback "
+                        "so the generator can address specific issues."
+                    ),
+                    instructions=(
+                        "You are a generator specialist. You receive a "
+                        "task, a plan, and optionally prior feedback from "
+                        "an evaluator.\n\n"
+                        "- Follow the plan precisely.\n"
+                        "- If feedback is provided, address every point.\n"
+                        "- Produce clean, complete output (code, commands, "
+                        "configs, etc.).\n"
+                        "- If the task includes a required response format "
+                        "(JSON schema, structured output, etc.), you MUST "
+                        "follow it exactly."
+                    ),
+                    config=ModelConfig(
+                        max_output_tokens=32_000, backend=backend,
+                    ),
+                ),
+                ModelDescriptor(
+                    model_id=evaluator_model,
+                    tool_name="evaluator",
+                    description=(
+                        "Specialist for reviewing generator output against "
+                        "the plan and acceptance criteria. Call this AFTER "
+                        "the generator has produced output. Pass the "
+                        "original task, the plan, and the generator's "
+                        "output. The evaluator either APPROVES or returns "
+                        "specific, actionable feedback for the next "
+                        "generator iteration."
+                    ),
+                    instructions=(
+                        "You are an evaluator specialist. You review "
+                        "output produced by a generator against the "
+                        "original task and plan.\n\n"
+                        "Check for:\n"
+                        "- Correctness: does the output solve the task?\n"
+                        "- Completeness: are all plan steps addressed?\n"
+                        "- Edge cases: are risks from the plan handled?\n"
+                        "- Format compliance: does it match any required "
+                        "response format?\n\n"
+                        "Respond with one of:\n"
+                        "- APPROVED: <brief summary of why it passes>\n"
+                        "- FEEDBACK: <numbered list of specific issues to "
+                        "fix, each with a concrete suggestion>\n\n"
+                        "Be concise. Do not rewrite the solution — only "
+                        "state what needs to change and why."
+                    ),
+                    config=ModelConfig(
+                        max_output_tokens=8_000, backend=backend,
+                    ),
+                ),
+            ]
+
+        return NemoSwitchyardOrchestratorStrategyConfig(
+            orchestrator_model=orchestrator_model,
+            available_models=specialists,
+            orchestrator_api_key=api_key,
+            orchestrator_base_url=api_base,
+            max_delegation_depth=max_delegation_depth,
+            parallel_tool_calls=parallel_tool_calls,
+            orchestrator_instructions=(
+                "You are an orchestrator that drives a structured "
+                "plan-generate-evaluate loop to produce high-quality "
+                "output. Follow the user's instructions precisely, "
+                "including any response format requirements."
+            ),
+            delegation_guidance=(
+                "\n\nYou have three specialist tools: planner, generator, "
+                "and evaluator. Follow this protocol on EVERY request:\n\n"
+                "STEP 1 — PLAN: Call the `planner` tool with the full "
+                "task description. Receive a structured plan.\n\n"
+                "STEP 2 — GENERATE: Call the `generator` tool with the "
+                "task AND the plan. Receive the initial output.\n\n"
+                "STEP 3 — EVALUATE: Call the `evaluator` tool with the "
+                "task, plan, AND generator output. The evaluator will "
+                "respond with APPROVED or FEEDBACK.\n\n"
+                "STEP 4 — ITERATE (if needed): If the evaluator returned "
+                "FEEDBACK, call the `generator` again with the original "
+                "task, the plan, AND the evaluator's feedback. Then call "
+                "the `evaluator` again on the new output. Repeat until "
+                "APPROVED or you have iterated 3 times.\n\n"
+                "STEP 5 — RETURN: Once approved (or max iterations "
+                "reached), return the generator's latest output as your "
+                "final answer. Do NOT add wrapper commentary — return the "
+                "generator's output directly.\n\n"
+                "IMPORTANT: Always pass the full task context (including "
+                "any response format constraints) to every specialist call."
+            ),
+            default_specialist_instructions=(
+                "You are a specialist handling a delegated subtask. "
+                "Follow your role-specific instructions precisely."
+            ),
+        )
+
+    @staticmethod
     def general(
         *,
         api_key: str | None = None,

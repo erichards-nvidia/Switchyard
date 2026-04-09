@@ -115,8 +115,12 @@ class NemoSwitchyardOrchestratorStrategyConfig:
             from *available_models* are wrapped as agent-tools.
         specialist_overrides: Custom specialist definitions that override
             auto-generated agent-tools.
-        max_delegation_depth: Maximum agent delegation depth.
+        max_delegation_depth: Maximum agent delegation depth (maps to
+            ``max_turns`` in the SDK Runner).
         max_tool_calls: Maximum tool calls per run.  ``None`` = unlimited.
+        parallel_tool_calls: Allow the orchestrator to invoke multiple
+            specialist tools in a single turn.  When ``True``, the SDK
+            executes concurrent ``Agent.as_tool()`` calls via asyncio.
         orchestrator_instructions: Custom orchestrator system prompt.
             ``None`` uses the strategy's built-in default.
         delegation_guidance: Custom delegation guidance appended when
@@ -134,6 +138,7 @@ class NemoSwitchyardOrchestratorStrategyConfig:
     specialist_overrides: list[SpecialistAgentSpec] = field(default_factory=list)
     max_delegation_depth: int = 3
     max_tool_calls: int | None = None
+    parallel_tool_calls: bool = False
     orchestrator_instructions: str | None = None
     delegation_guidance: str | None = None
     default_specialist_instructions: str | None = None

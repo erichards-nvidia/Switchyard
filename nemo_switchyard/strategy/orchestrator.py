@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 
 from agents import (
     Agent,
+    ModelSettings,
     OpenAIChatCompletionsModel,
     Runner,
     set_default_openai_api,
@@ -408,9 +409,14 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
 
         self._has_specialists = len(tools) > 0
 
+        orchestrator_settings = ModelSettings(
+            parallel_tool_calls=config.parallel_tool_calls,
+        )
+
         self._agent = Agent(
             name="orchestrator",
             model=orchestrator_model,
+            model_settings=orchestrator_settings,
             instructions=self._dynamic_instructions,
             tools=tools,
         )
