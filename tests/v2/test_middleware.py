@@ -12,8 +12,12 @@ from nemo_switchyard.v2 import (
     ChatResponse,
     ClientInfo,
     Forward,
+    MiddlewareError,
+    ProviderError,
     RouteDecision,
     Router,
+    SwitchyardError,
+    TimeoutError,
 )
 
 # Re-use fixtures from Phase 1 tests.
@@ -133,6 +137,29 @@ class TestForward:
 
         assert NotReady().is_ready() is False
 
+    async def test_safe_process_passes_through_switchyard_errors(self):
+        class RaisesProvider(Forward):
+            async def process(self, ctx: ChainContext, request: ChatRequest) -> ChatRequest:
+                raise ProviderError("bad gateway", status_code=502)
+
+        with pytest.raises(ProviderError):
+            await RaisesProvider().safe_process(ChainContext(), ChatRequest.from_dict({"model": "m"}))
+
+    async def test_safe_process_wraps_unexpected_errors(self):
+        class RaisesKeyError(Forward):
+            async def process(self, ctx: ChainContext, request: ChatRequest) -> ChatRequest:
+                raise KeyError("missing_field")
+
+        with pytest.raises(MiddlewareError) as exc_info:
+            await RaisesKeyError().safe_process(
+                ChainContext(), ChatRequest.from_dict({"model": "m"})
+            )
+        e = exc_info.value
+        assert e.stage == "forward"
+        assert e.middleware == "RaisesKeyError"
+        assert isinstance(e.source, KeyError)
+        assert "missing_field" in str(e)
+
 
 # ---------------------------------------------------------------------------
 # Router ABC
@@ -249,6 +276,47 @@ class TestBackend:
         assert len(info) == 1
         assert info[0].client_type == "openai"
 
+    def test_is_retriable_default(self):
+        """Default delegates to global is_retriable heuristic."""
+        from nemo_switchyard.v2 import ProviderError, TimeoutError
+
+        b = _MinimalBackend()
+        assert b.is_retriable(TimeoutError("backend", 300.0)) is True
+        assert b.is_retriable(ProviderError("x", status_code=429)) is True
+        assert b.is_retriable(ProviderError("x", status_code=401)) is False
+        assert b.is_retriable(ValueError("bad")) is False
+
+    def test_is_retriable_overridable(self):
+        """Backends can customize retry logic."""
+
+        class NeverRetry(_MinimalBackend):
+            def is_retriable(self, exc: Exception) -> bool:
+                return False
+
+        assert NeverRetry().is_retriable(Exception("anything")) is False
+
+    async def test_safe_call_passes_through_switchyard_errors(self):
+        class RaisesTimeout(Backend):
+            async def call(self, ctx: ChainContext, request: ChatRequest) -> ChatResponse:
+                raise TimeoutError("backend", 300.0)
+
+        with pytest.raises(TimeoutError):
+            await RaisesTimeout().safe_call(ChainContext(), ChatRequest.from_dict({"model": "m"}))
+
+    async def test_safe_call_wraps_unexpected_errors(self):
+        class RaisesRuntime(Backend):
+            async def call(self, ctx: ChainContext, request: ChatRequest) -> ChatResponse:
+                raise RuntimeError("connection pool exhausted")
+
+        with pytest.raises(MiddlewareError) as exc_info:
+            await RaisesRuntime().safe_call(
+                ChainContext(), ChatRequest.from_dict({"model": "m"})
+            )
+        e = exc_info.value
+        assert e.stage == "backend"
+        assert e.middleware == "RaisesRuntime"
+        assert isinstance(e.source, RuntimeError)
+
 
 # ---------------------------------------------------------------------------
 # Backward ABC
@@ -308,3 +376,26 @@ class TestBackward:
                 return response
 
         assert MinimalBackward().is_ready() is True
+
+    async def test_safe_process_passes_through_switchyard_errors(self):
+        class RaisesTranslation(Backward):
+            async def process(self, ctx: ChainContext, response: ChatResponse) -> ChatResponse:
+                from nemo_switchyard.v2 import TranslationError
+                raise TranslationError("bad chunk format")
+
+        resp = ChatResponse.from_completion(make_completion())
+        with pytest.raises(SwitchyardError):
+            await RaisesTranslation().safe_process(ChainContext(), resp)
+
+    async def test_safe_process_wraps_unexpected_errors(self):
+        class RaisesIndex(Backward):
+            async def process(self, ctx: ChainContext, response: ChatResponse) -> ChatResponse:
+                raise IndexError("out of range")
+
+        resp = ChatResponse.from_completion(make_completion())
+        with pytest.raises(MiddlewareError) as exc_info:
+            await RaisesIndex().safe_process(ChainContext(), resp)
+        e = exc_info.value
+        assert e.stage == "backward"
+        assert e.middleware == "RaisesIndex"
+        assert isinstance(e.source, IndexError)

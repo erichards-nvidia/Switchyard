@@ -1,5 +1,18 @@
-"""v2 core — types and middleware ABCs for the chain architecture."""
+"""v2 core — types, middleware ABCs, and errors for the chain architecture."""
 
+from nemo_switchyard.v2.core.errors import (
+    ConfigError,
+    MiddlewareError,
+    ProviderError,
+    RetriesExhausted,
+    RoutingError,
+    StreamError,
+    SwitchyardError,
+    TimeoutError,
+    TranslationError,
+    ValidationError,
+    is_retriable,
+)
 from nemo_switchyard.v2.core.middleware import (
     Backend,
     Backward,
@@ -23,9 +36,20 @@ __all__ = [
     "ChatRequest",
     "ChatResponse",
     "ClientInfo",
+    "ConfigError",
     "Forward",
+    "MiddlewareError",
     "ModelList",
+    "ProviderError",
     "ResponseStream",
+    "RetriesExhausted",
     "RouteDecision",
     "Router",
+    "RoutingError",
+    "StreamError",
+    "SwitchyardError",
+    "TimeoutError",
+    "TranslationError",
+    "ValidationError",
+    "is_retriable",
 ]
