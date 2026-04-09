@@ -241,7 +241,7 @@ def routellm_proxy(nvidia_config, require_routellm):
     logger.info("")
     logger.info(f"[RouteLLM] {'='*60}")
     logger.info("[RouteLLM] Creating RouteLLM proxy (module-scoped)")
-    logger.info(f"[RouteLLM] Router: bert, Threshold: 0.3")
+    logger.info("[RouteLLM] Router: bert, Threshold: 0.3")
     logger.info(f"[RouteLLM] Backend: {nvidia_config['base_url']}")
     logger.info(f"[RouteLLM] Strong: {STRONG_MODEL}")
     logger.info(f"[RouteLLM] Weak:   {WEAK_MODEL}")

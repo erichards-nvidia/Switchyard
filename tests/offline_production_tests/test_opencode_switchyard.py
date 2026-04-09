@@ -85,7 +85,6 @@ from tests.offline_production_tests.conftest import (
     verify_tool_call_structure,
 )
 
-
 # ============================================================================
 # TestOpenCodeProxy — basic single-turn proxy tests
 # ============================================================================
@@ -208,7 +207,7 @@ class TestOpenCodeProxy:
 
 class TestMultiTurnConversation:
     """Tests for multi-turn conversations using session management.
-    
+
     Note: These tests verify that the proxy correctly logs traces for multi-turn
     conversations. Session IDs are extracted from the JSON response and used
     with --session flag for subsequent turns in the same conversation.
@@ -316,7 +315,7 @@ class TestMultiTurnConversation:
                 config_file=opencode_config_file,
             )
             assert result.returncode == 0, f"Turn {i+1} failed: {result.stderr}"
-            
+
             # Extract session ID from first response
             if session_id is None:
                 session_id = extract_session_id(result)
@@ -335,7 +334,7 @@ class TestMultiTurnConversation:
 
 class TestBuiltinToolCalling:
     """Tests for OpenCode's built-in tools (shell, etc.).
-    
+
     NOTE: These tests use shell commands that don't require file system access
     to user-created files, avoiding hangs in sandbox environments where OpenCode
     cannot read/write files.
@@ -482,33 +481,33 @@ class TestBuiltinToolCalling:
         self, proxy_server: dict, test_workspace: Path, opencode_config_file: Path
     ) -> None:
         """Test reading a file from the test workspace.
-        
+
         This test verifies that OpenCode can read files from external directories
         (like pytest temp paths) when proper permissions are configured.
-        
+
         Note: The test checks that the file was actually read (tool executed),
         even if OpenCode later fails to complete the full conversation due to
         connection issues on subsequent turns.
         """
         sample_file = test_workspace / "sample.txt"
-        
+
         result = run_opencode_cli(
             f"Run: head -3 {sample_file}",
             proxy_server["port"],
             config_file=opencode_config_file,
         )
-        
+
         # The tool may execute successfully but OpenCode may fail on subsequent
         # turns due to connection issues. Check stdout for evidence of tool execution.
         stdout = result.stdout
-        
+
         # Check if the file was actually read (tool executed successfully)
         file_was_read = (
-            "This is a test file" in stdout or 
+            "This is a test file" in stdout or
             '"status":"completed"' in stdout or
             "sample.txt" in stdout
         )
-        
+
         if result.returncode != 0 and file_was_read:
             # Tool executed but connection failed on follow-up - consider this a pass
             # for the purposes of testing file permissions
@@ -1023,7 +1022,7 @@ class TestToolContentValidation:
         self, proxy_server: dict, opencode_config_file: Path
     ) -> None:
         """Test that tool calls have correct argument structure.
-        
+
         Note: We test tool call structure using shell commands instead of file reads
         because OpenCode may not have file system access in test/sandbox environments,
         causing hangs when it tries to execute file read tools.
@@ -1063,7 +1062,7 @@ class TestToolContentValidation:
         assert trace is not None, "No trace found"
 
         tool_calls = get_tool_calls_from_trace(trace)
-        tool_results = get_tool_results_from_trace(trace)
+        get_tool_results_from_trace(trace)
 
         # Verify tool call structure if present
         for tc in tool_calls:
@@ -1512,7 +1511,7 @@ class TestTraceDataIntegrity:
 
         initial_files = set(rl_dir.glob("*.json"))
 
-        start_time = time.time()
+        time.time()
         result = run_opencode_cli("Quick timing test", proxy_server["port"], config_file=opencode_config_file)
         request_complete_time = time.time()
         assert result.returncode == 0
@@ -1553,7 +1552,7 @@ class TestTraceDataIntegrity:
 
         # Count initial trace files
         initial_files = set(rl_dir.glob("*.json"))
-        initial_count = len(initial_files)
+        len(initial_files)
 
         # Create files to read
         file1 = test_workspace / "file1.txt"
@@ -2284,7 +2283,7 @@ class TestPythonScriptWrapper:
 
 class TestProxySessionId:
     """Tests for proxy_x_session_id header functionality.
-    
+
     These tests verify that the proxy_x_session_id header is correctly:
     1. Extracted from the request
     2. Stored in the trace's sessionID field
@@ -2297,11 +2296,11 @@ class TestProxySessionId:
     ) -> None:
         """Test that a single-turn request captures the session ID from header."""
         from tests.offline_production_tests.conftest import create_opencode_config_with_session_id
-        
+
         # Create config with a specific session ID
         test_session_id = "test-session-single-turn-12345"
         config_file = create_opencode_config_with_session_id(tmp_path, test_session_id)
-        
+
         # Run a simple prompt
         result = run_opencode_cli(
             "What is 1+1? Reply with just the number.",
@@ -2309,11 +2308,11 @@ class TestProxySessionId:
             config_file=config_file,
         )
         assert result.returncode == 0, f"Request failed: {result.stderr}"
-        
+
         # Get the trace and verify session ID
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
-        
+
         # Check that sessionID matches what we set in the header
         assert "sessionID" in trace, "sessionID not found in trace"
         assert trace["sessionID"] == test_session_id, (
@@ -2325,14 +2324,14 @@ class TestProxySessionId:
     ) -> None:
         """Test that a two-turn conversation has the same session ID in both traces."""
         from tests.offline_production_tests.conftest import create_opencode_config_with_session_id
-        
+
         initial_traces = get_all_traces(proxy_server["rl_dir"], wait=0)
         initial_count = len(initial_traces)
-        
+
         # Create config with a specific session ID
         test_session_id = "test-session-two-turn-same-67890"
         config_file = create_opencode_config_with_session_id(tmp_path, test_session_id)
-        
+
         # First turn
         result1 = run_opencode_cli(
             "What is 2+2? Reply with just the number.",
@@ -2340,10 +2339,10 @@ class TestProxySessionId:
             config_file=config_file,
         )
         assert result1.returncode == 0, f"First turn failed: {result1.stderr}"
-        
+
         # Extract OpenCode session ID for conversation continuity
         opencode_session_id = extract_session_id(result1)
-        
+
         # Second turn (continuing the conversation)
         result2 = run_opencode_cli(
             "Add 1 to that. Reply with just the number.",
@@ -2352,13 +2351,13 @@ class TestProxySessionId:
             config_file=config_file,
         )
         assert result2.returncode == 0, f"Second turn failed: {result2.stderr}"
-        
+
         # Get all new traces
         all_traces = get_all_traces(proxy_server["rl_dir"])
         new_traces = all_traces[initial_count:]
-        
+
         assert len(new_traces) >= 2, f"Expected at least 2 new traces, got {len(new_traces)}"
-        
+
         # Verify both traces have the same session ID
         for i, trace in enumerate(new_traces):
             assert "sessionID" in trace, f"Trace {i+1} missing sessionID"
@@ -2371,48 +2370,48 @@ class TestProxySessionId:
     ) -> None:
         """Test that changing proxy_x_session_id results in different session IDs in traces."""
         from tests.offline_production_tests.conftest import create_opencode_config_with_session_id
-        
+
         initial_traces = get_all_traces(proxy_server["rl_dir"], wait=0)
         initial_count = len(initial_traces)
-        
+
         # First turn with session ID A
         session_id_a = "test-session-A-first-turn"
         config_file_a = create_opencode_config_with_session_id(tmp_path / "config_a", session_id_a)
-        
+
         result1 = run_opencode_cli(
             "What is 3+3? Reply with just the number.",
             proxy_server["port"],
             config_file=config_file_a,
         )
         assert result1.returncode == 0, f"First turn failed: {result1.stderr}"
-        
+
         # Get trace count after first turn
         traces_after_first = get_all_traces(proxy_server["rl_dir"])
-        first_turn_count = len(traces_after_first) - initial_count
-        
+        len(traces_after_first) - initial_count
+
         # Second turn with session ID B (different session)
         session_id_b = "test-session-B-second-turn"
         config_file_b = create_opencode_config_with_session_id(tmp_path / "config_b", session_id_b)
-        
+
         result2 = run_opencode_cli(
             "What is 4+4? Reply with just the number.",
             proxy_server["port"],
             config_file=config_file_b,
         )
         assert result2.returncode == 0, f"Second turn failed: {result2.stderr}"
-        
+
         # Get all new traces
         all_traces = get_all_traces(proxy_server["rl_dir"])
         new_traces = all_traces[initial_count:]
-        
+
         assert len(new_traces) >= 2, f"Expected at least 2 new traces, got {len(new_traces)}"
-        
+
         # Collect session IDs from traces
         session_ids_found = set()
         for trace in new_traces:
             assert "sessionID" in trace, "Trace missing sessionID"
             session_ids_found.add(trace["sessionID"])
-        
+
         # Verify we have both session IDs in the traces
         assert session_id_a in session_ids_found, (
             f"Session ID A '{session_id_a}' not found in traces. Found: {session_ids_found}"
@@ -2420,7 +2419,7 @@ class TestProxySessionId:
         assert session_id_b in session_ids_found, (
             f"Session ID B '{session_id_b}' not found in traces. Found: {session_ids_found}"
         )
-        
+
         # Verify the session IDs are different
         assert session_id_a != session_id_b, "Test setup error: session IDs should be different"
 
@@ -2467,7 +2466,6 @@ class TestSubagentInvocation:
         Calls pytest.skip() if the prompt succeeded but no task tool_use event
         appeared (meaning the model/client didn't route to a sub-agent).
         """
-        import subprocess  # noqa: F811 — local import for type hint
         result = run_opencode_cli(
             prompt,
             proxy_server["port"],
@@ -2603,7 +2601,7 @@ class TestSubagentInvocation:
         initial_traces = get_all_traces(proxy_server["rl_dir"], wait=0)
         initial_count = len(initial_traces)
 
-        result = self._run_and_require_subagent(
+        self._run_and_require_subagent(
             "@explore What is the current date? Just tell me.",
             proxy_server, opencode_config_file,
         )
@@ -2629,7 +2627,7 @@ class TestSubagentInvocation:
         initial_traces = get_all_traces(proxy_server["rl_dir"], wait=0)
         initial_count = len(initial_traces)
 
-        result = self._run_and_require_subagent(
+        self._run_and_require_subagent(
             "@explore Run: echo 'USER_ASST_CHECK'. Return the output.",
             proxy_server, opencode_config_file,
         )
@@ -2650,7 +2648,7 @@ class TestSubagentInvocation:
         initial_traces = get_all_traces(proxy_server["rl_dir"], wait=0)
         initial_count = len(initial_traces)
 
-        result = self._run_and_require_subagent(
+        self._run_and_require_subagent(
             "@general Run: echo 'TOOLS_CHECK'. Return the output.",
             proxy_server, opencode_config_file,
         )
@@ -2666,7 +2664,7 @@ class TestSubagentInvocation:
         initial_traces = get_all_traces(proxy_server["rl_dir"], wait=0)
         initial_count = len(initial_traces)
 
-        result = self._run_and_require_subagent(
+        self._run_and_require_subagent(
             "@explore What is 9+9? Reply with just the number.",
             proxy_server, opencode_config_file,
         )
@@ -2682,7 +2680,7 @@ class TestSubagentInvocation:
         initial_traces = get_all_traces(proxy_server["rl_dir"], wait=0)
         initial_count = len(initial_traces)
 
-        result = self._run_and_require_subagent(
+        self._run_and_require_subagent(
             "@explore What color is the sky? One word answer.",
             proxy_server, opencode_config_file,
         )
@@ -2699,7 +2697,7 @@ class TestSubagentInvocation:
         initial_traces = get_all_traces(proxy_server["rl_dir"], wait=0)
         initial_count = len(initial_traces)
 
-        result = self._run_and_require_subagent(
+        self._run_and_require_subagent(
             "@explore List files in the current directory.",
             proxy_server, opencode_config_file,
         )
@@ -2730,7 +2728,7 @@ class TestSubagentInvocation:
         initial_traces = get_all_traces(proxy_server["rl_dir"], wait=0)
         initial_count = len(initial_traces)
 
-        result = self._run_and_require_subagent(
+        self._run_and_require_subagent(
             "@general Run: echo 'ID_CONSISTENCY_TEST'. Return the output.",
             proxy_server, opencode_config_file,
         )
@@ -2756,7 +2754,7 @@ class TestSubagentInvocation:
         initial_traces = get_all_traces(proxy_server["rl_dir"], wait=0)
         initial_count = len(initial_traces)
 
-        result = self._run_and_require_subagent(
+        self._run_and_require_subagent(
             "@explore What is 7+7? Reply with just the number.",
             proxy_server, opencode_config_file,
         )
@@ -2776,7 +2774,7 @@ class TestSubagentInvocation:
         initial_traces = get_all_traces(proxy_server["rl_dir"], wait=0)
         initial_count = len(initial_traces)
 
-        result = self._run_and_require_subagent(
+        self._run_and_require_subagent(
             "@general Run: echo 'CONTENT_TYPE_CHECK'. Return the output.",
             proxy_server, opencode_config_file,
         )
@@ -2807,7 +2805,7 @@ class TestSubagentInvocation:
         rl_dir = proxy_server["rl_dir"]
         initial_files = set(rl_dir.glob("*.json"))
 
-        result = self._run_and_require_subagent(
+        self._run_and_require_subagent(
             "@explore What is 4+4? Reply with just the number.",
             proxy_server, opencode_config_file,
         )

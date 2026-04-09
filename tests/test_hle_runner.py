@@ -6,9 +6,7 @@ access are needed.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import Optional
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -21,7 +19,6 @@ from benchmark.runners.hle_runner import (
     _extract_first_number,
     run_hle,
 )
-
 
 # ---------------------------------------------------------------------------
 # Helpers to build mock objects

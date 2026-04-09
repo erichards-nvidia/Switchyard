@@ -8,9 +8,6 @@ Covers:
 import json
 from pathlib import Path
 
-import pytest
-
-
 # ---------------------------------------------------------------------------
 # resolve_port (nemo_switchyard.server.server_config)
 # ---------------------------------------------------------------------------
@@ -30,25 +27,25 @@ class TestResolvePort:
         secrets = tmp_path / "secrets.json"
         secrets.write_text(json.dumps({"nvidia": {"api_key": "k"}}))
 
-        from nemo_switchyard.server.server_config import resolve_port, DEFAULT_PORT
+        from nemo_switchyard.server.server_config import DEFAULT_PORT, resolve_port
         assert resolve_port(secrets_file=secrets) == DEFAULT_PORT
 
     def test_returns_default_when_file_missing(self, tmp_path):
-        from nemo_switchyard.server.server_config import resolve_port, DEFAULT_PORT
+        from nemo_switchyard.server.server_config import DEFAULT_PORT, resolve_port
         assert resolve_port(secrets_file=tmp_path / "nonexistent.json") == DEFAULT_PORT
 
     def test_returns_default_on_malformed_json(self, tmp_path):
         secrets = tmp_path / "secrets.json"
         secrets.write_text("NOT JSON")
 
-        from nemo_switchyard.server.server_config import resolve_port, DEFAULT_PORT
+        from nemo_switchyard.server.server_config import DEFAULT_PORT, resolve_port
         assert resolve_port(secrets_file=secrets) == DEFAULT_PORT
 
     def test_returns_default_when_port_missing_from_server(self, tmp_path):
         secrets = tmp_path / "secrets.json"
         secrets.write_text(json.dumps({"server": {}}))
 
-        from nemo_switchyard.server.server_config import resolve_port, DEFAULT_PORT
+        from nemo_switchyard.server.server_config import DEFAULT_PORT, resolve_port
         assert resolve_port(secrets_file=secrets) == DEFAULT_PORT
 
     def test_coerces_string_port_to_int(self, tmp_path):
@@ -62,7 +59,7 @@ class TestResolvePort:
         secrets = tmp_path / "secrets.json"
         secrets.write_text(json.dumps({"server": "not-a-dict"}))
 
-        from nemo_switchyard.server.server_config import resolve_port, DEFAULT_PORT
+        from nemo_switchyard.server.server_config import DEFAULT_PORT, resolve_port
         assert resolve_port(secrets_file=secrets) == DEFAULT_PORT
 
 
@@ -76,8 +73,8 @@ class TestServerConfigDefaults:
 
     def test_default_port(self):
         from nemo_switchyard.server.server_config import (
-            NemoSwitchyardServerConfig,
             DEFAULT_PORT,
+            NemoSwitchyardServerConfig,
         )
         config = NemoSwitchyardServerConfig()
         assert config.port == DEFAULT_PORT

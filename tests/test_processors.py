@@ -1,8 +1,8 @@
 """Tests for log entry processors."""
 
-import json
-import pytest
 from unittest.mock import MagicMock
+
+import pytest
 
 from nemo_switchyard.log_format import (
     LogFormatter,

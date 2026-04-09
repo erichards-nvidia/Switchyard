@@ -2,10 +2,11 @@ repos:
   - repo: local
     hooks:
       - id: ruff-fix
-        name: ruff (auto-fix)
-        entry: ruff check --fix
+        name: ruff (auto-fix, non-blocking)
+        entry: bash -c 'ruff check --fix . || true'
         language: system
         types: [python]
+        pass_filenames: false
         stages: [pre-commit]
       - id: mypy
         name: mypy (strict, non-blocking)

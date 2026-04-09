@@ -42,9 +42,6 @@ try:
 except (AttributeError, TypeError):
     pass
 
-from nemo_switchyard.config.routellm import (
-    ReasoningEffortPolicy,
-)
 from run_routellm_server import (
     DEFAULT_PORT,
     ROUTER_SERVER_STARTUP_TIMEOUT,
@@ -58,6 +55,10 @@ from run_routellm_server import (
     step,
     success,
     warn,
+)
+
+from nemo_switchyard.config.routellm import (
+    ReasoningEffortPolicy,
 )
 
 REPO_ROOT = Path(__file__).parent

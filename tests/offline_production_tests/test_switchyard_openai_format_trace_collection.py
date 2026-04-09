@@ -43,29 +43,24 @@ Note on backend rate limits:
 """
 
 import json
-import re
 import time
-from pathlib import Path
 
 import pytest
 
 # Mark all tests in this module as integration tests
 pytestmark = pytest.mark.integration
 
+import requests
+
 from tests.offline_production_tests.conftest import (
     SwitchyardDummyHarness,
     get_all_traces,
-    get_latest_trace,
     get_messages_by_role,
     get_tool_calls_from_trace,
     get_tool_results_from_trace,
-    normalize_trace,
     parse_tool_arguments,
     verify_tool_call_structure,
 )
-
-import requests
-
 
 # ============================================================================
 # TestModelsEndpoint — /v1/models pass-through via strategy
@@ -248,7 +243,7 @@ class TestTraceDataIntegrity:
             for t in get_all_traces(direct_proxy_server["rl_dir"])[initial_count:]
             for msg in get_messages_by_role(t, "user")
         )
-        assert found, f"Prompt not found in traces"
+        assert found, "Prompt not found in traces"
 
     def test_trace_response_matches_sdk_response(self, harness: SwitchyardDummyHarness, direct_proxy_server: dict) -> None:
         """The assistant content in the trace should match the SDK response."""
@@ -733,7 +728,7 @@ class TestToolCallTraceIntegrity:
     def test_trace_tool_call_has_valid_structure(self, harness: SwitchyardDummyHarness, direct_proxy_server: dict) -> None:
         """Tool calls in traces should have id, type, and function fields."""
         initial_count = len(get_all_traces(direct_proxy_server["rl_dir"], wait=0))
-        result = self._run_weather_flow(harness)
+        self._run_weather_flow(harness)
         new = get_all_traces(direct_proxy_server["rl_dir"])[initial_count:]
         tcs = []
         for t in new:
@@ -746,7 +741,7 @@ class TestToolCallTraceIntegrity:
     def test_trace_tool_call_id_matches_result(self, harness: SwitchyardDummyHarness, direct_proxy_server: dict) -> None:
         """tool_call_id in tool messages should match the id from the tool call."""
         initial_count = len(get_all_traces(direct_proxy_server["rl_dir"], wait=0))
-        result = self._run_weather_flow(harness)
+        self._run_weather_flow(harness)
         new = get_all_traces(direct_proxy_server["rl_dir"])[initial_count:]
         for i, trace in enumerate(new):
             call_ids = {tc.get("id") for tc in get_tool_calls_from_trace(trace) if tc.get("id")}

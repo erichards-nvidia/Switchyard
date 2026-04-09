@@ -8,7 +8,6 @@ import socket
 import subprocess
 import sys
 import time
-import uuid as uuid_lib
 from datetime import datetime
 from pathlib import Path
 from typing import Generator
@@ -133,7 +132,7 @@ def module_test_root(request) -> Generator[Path, None, None]:
     root_dir.mkdir(parents=True, exist_ok=True)
 
     module_name = request.module.__name__.split(".")[-1]
-    logger.info(f"")
+    logger.info("")
     logger.info(f"[TestRoot] {'='*60}")
     logger.info(f"[TestRoot] Module: {module_name}")
     logger.info(f"[TestRoot] Root directory: {root_dir}")
@@ -182,7 +181,7 @@ def module_proxy_server(request, module_test_root: Path) -> Generator[dict, None
     port = DEFAULT_PROXY_PORT
 
     # Start the proxy server
-    logger.info(f"")
+    logger.info("")
     logger.info(f"[Proxy] {'='*60}")
     logger.info(f"[Proxy] Starting MODULE-SCOPED proxy for: {module_name}")
     logger.info(f"[Proxy] {'='*60}")
@@ -278,7 +277,7 @@ def proxy_server(request, module_proxy_server: dict, module_test_root: Path) -> 
     test_name = test_name.replace("[", "_").replace("]", "_").replace("/", "_")
 
     # Log which test is running
-    logger.info(f"")
+    logger.info("")
     logger.info(f"[Test] {'='*60}")
     logger.info(f"[Test] Running: {test_name}")
     logger.info(f"[Test] {'='*60}")
@@ -332,7 +331,7 @@ def proxy_server_python_script(request, module_test_root: Path) -> Generator[dic
     port = DEFAULT_PROXY_PORT
 
     # Start the proxy server using Python script
-    logger.info(f"")
+    logger.info("")
     logger.info(f"[Proxy-Script] {'='*60}")
     logger.info(f"[Proxy-Script] Test: {test_name}")
     logger.info(f"[Proxy-Script] {'='*60}")
@@ -438,7 +437,7 @@ def claude_proxy_server(request, module_test_root: Path) -> Generator[dict, None
     port = DEFAULT_CLAUDE_PROXY_PORT
 
     # Start the Anthropic proxy server
-    logger.info(f"")
+    logger.info("")
     logger.info(f"[ClaudeProxy] {'='*60}")
     logger.info(f"[ClaudeProxy] Test: {test_name}")
     logger.info(f"[ClaudeProxy] {'='*60}")
@@ -774,7 +773,7 @@ def run_opencode_cli(
 
     Returns:
         CompletedProcess with stdout, stderr, and return code
-        
+
     Raises:
         pytest.skip: If OpenCode has a known startup bug (not a proxy issue)
     """
@@ -822,7 +821,7 @@ def run_opencode_cli(
             elapsed = time.time() - start_time
             status = "OK" if proc.returncode == 0 else f"FAILED (code={proc.returncode})"
             logger.info(f"  [OpenCode CLI] {status} in {elapsed:.1f}s")
-            
+
             return subprocess.CompletedProcess(
                 args=cmd,
                 returncode=proc.returncode,
@@ -1251,16 +1250,16 @@ def _create_opencode_config(
 ) -> Path:
     """
     Create an OpenCode configuration file from the template.
-    
+
     The template already includes permissions for non-interactive test execution.
     See: https://opencode.ai/docs/permissions/
-    
+
     Args:
         tmp_path: Temp directory to write the config file to
         include_mcp: If True, include MCP tools config; if False, remove it
         proxy_session_id: If provided, set the proxy_x_session_id header in config.
             If None, removes the header from config.
-        
+
     Returns:
         Path to the configuration file
     """
@@ -1316,13 +1315,13 @@ def _create_opencode_config(
 def create_opencode_config_with_session_id(tmp_path: Path, session_id: str) -> Path:
     """
     Create an OpenCode configuration file with a specific proxy_x_session_id.
-    
+
     This is a convenience function for tests that need to verify session ID behavior.
-    
+
     Args:
         tmp_path: Temp directory to write the config file to
         session_id: The session ID to set in the proxy_x_session_id header
-        
+
     Returns:
         Path to the configuration file
     """

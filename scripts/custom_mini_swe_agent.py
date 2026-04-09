@@ -13,8 +13,8 @@ Fixes over the upstream MiniSweAgent:
 
 import os
 
-from harbor.agents.installed.mini_swe_agent import MiniSweAgent
 from harbor.agents.installed.base import ExecInput
+from harbor.agents.installed.mini_swe_agent import MiniSweAgent
 
 # Env vars to forward from the host into the container.
 # Maps host var name -> container var name.

@@ -1,17 +1,18 @@
 """Unit tests for NemoSwitchyardStreamingDataLoggingStrategy (streaming and non-streaming)."""
 
 import json
-import time
 import tempfile
+import time
 from pathlib import Path
+
 import pytest
 
+from nemo_switchyard.config.streaming_data_logging import (
+    NemoSwitchyardStreamingDataLoggingStrategyConfig,
+)
 from nemo_switchyard.core.proxy_context import ProxyContext
 from nemo_switchyard.strategy.streaming_data_logging import (
     NemoSwitchyardStreamingDataLoggingStrategy,
-)
-from nemo_switchyard.config.streaming_data_logging import (
-    NemoSwitchyardStreamingDataLoggingStrategyConfig,
 )
 
 
