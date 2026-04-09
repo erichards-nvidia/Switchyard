@@ -158,7 +158,6 @@ def _start_router_server(
 
     # routellm requires OPENAI_API_KEY at import time (its internal OpenAI client).
     # Ensure the subprocess inherits it from the NVIDIA API key.
-    import os
     env = os.environ.copy()
     env.setdefault("OPENAI_API_KEY", api_key)
 

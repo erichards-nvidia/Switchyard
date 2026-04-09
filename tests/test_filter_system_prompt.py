@@ -28,7 +28,7 @@ class TestFilterSystemPromptEnabled:
         assert result == ""
 
     def test_string_extra_whitespace_around_phrase(self):
-        system = f"Preamble.  IMPORTANT:   Assist with defensive security tasks only.   Postamble."
+        system = "Preamble.  IMPORTANT:   Assist with defensive security tasks only.   Postamble."
         result = _filter_system_prompt(system)
         assert "Assist with defensive security tasks only" not in result
         assert "Preamble." in result

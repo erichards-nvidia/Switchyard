@@ -14,7 +14,6 @@ Documentation:
 import asyncio
 import json
 import logging
-import os
 import re
 from pathlib import Path
 from typing import Optional
@@ -38,25 +37,25 @@ DEFAULT_TIMEOUT = 600.0  # 10 minutes per request
 def check_hle_dependencies() -> tuple[bool, str]:
     """Check if HLE dependencies are installed."""
     missing = []
-    
+
     try:
         import openai
     except ImportError:
         missing.append("openai")
-    
+
     try:
         from datasets import load_dataset
     except ImportError:
         missing.append("datasets")
-    
+
     try:
         from tqdm.asyncio import tqdm_asyncio
     except ImportError:
         missing.append("tqdm")
-    
+
     if missing:
         return False, f"Missing dependencies: {', '.join(missing)}. Run: uv pip install {' '.join(missing)}"
-    
+
     return True, ""
 
 
@@ -69,10 +68,10 @@ def _get_cache_path(config: BenchmarkConfig) -> Path:
 
 def _load_cached_predictions(cache_path: Path) -> dict[str, dict]:
     """Load cached predictions from disk.
-    
+
     Args:
         cache_path: Path to the cache file
-        
+
     Returns:
         Dict mapping question IDs to prediction results
     """
@@ -87,7 +86,7 @@ def _load_cached_predictions(cache_path: Path) -> dict[str, dict]:
 
 def _save_cached_predictions(cache_path: Path, predictions: dict[str, dict]) -> None:
     """Save predictions to cache file.
-    
+
     Args:
         cache_path: Path to the cache file
         predictions: Dict mapping question IDs to prediction results
@@ -108,10 +107,10 @@ def run_hle(
     use_cache: bool = True,
 ) -> BenchmarkResult:
     """Run Humanity's Last Exam benchmark.
-    
+
     Uses async parallelization for high throughput. Supports checkpointing
     to resume failed runs.
-    
+
     Args:
         config: Benchmark configuration
         max_samples: Maximum number of samples to evaluate (None = all)
@@ -119,7 +118,7 @@ def run_hle(
         num_workers: Number of parallel async workers (default: 50)
         max_completion_tokens: Maximum tokens for model responses (default: 32000)
         use_cache: Whether to use caching for resume on failure (default: True)
-        
+
     Returns:
         BenchmarkResult with score and metrics
     """
@@ -152,31 +151,30 @@ async def _run_hle_async(
 
     from datasets import load_dataset
     from openai import AsyncOpenAI
-    from tqdm.asyncio import tqdm_asyncio
-    
+
     if smoke_test:
         max_samples = HLE_SMOKE_TEST_MAX_SAMPLES
-    
+
     client = AsyncOpenAI(
         base_url=config.endpoint_url,
         api_key=config.api_key,
         timeout=DEFAULT_TIMEOUT,
         max_retries=1,
     )
-    
+
     logger.info(f"Running HLE benchmark (max_samples={max_samples}, workers={num_workers})")
-    
+
     try:
         # Load dataset
         logger.info(f"Loading HLE dataset from {HLE_DATASET}")
         dataset = load_dataset(HLE_DATASET, split=HLE_SPLIT)
-        
+
         if max_samples:
             dataset = dataset.select(range(min(max_samples, len(dataset))))
-        
+
         # Convert to list for easier handling
         questions = [dict(zip(dataset.column_names, values)) for values in zip(*[dataset[col] for col in dataset.column_names])]
-        
+
         cache_path = _get_cache_path(config)
         predictions: dict[str, dict] = {}
         if use_cache:
@@ -184,18 +182,18 @@ async def _run_hle_async(
             cached_count = len(predictions)
             if cached_count > 0:
                 logger.info(f"Loaded {cached_count} cached predictions from {cache_path}")
-        
+
         # Filter out already-processed questions
         questions_to_process = [
-            q for q in questions 
+            q for q in questions
             if q.get("id", str(questions.index(q))) not in predictions
         ]
-        
+
         logger.info(f"Evaluating {len(questions_to_process)} samples ({len(predictions)} cached)")
-        
+
         # Create semaphore for rate limiting
         semaphore = asyncio.Semaphore(num_workers)
-        
+
         async def evaluate_with_semaphore(question: dict) -> tuple[str, dict]:
             """Evaluate a single question with semaphore-based rate limiting."""
             async with semaphore:
@@ -211,66 +209,66 @@ async def _run_hle_async(
                 except Exception as e:
                     logger.warning(f"Question {question_id} failed: {e}")
                     return question_id, {"correct": False, "error": str(e)}
-        
+
         with timed_execution() as timing:
             if questions_to_process:
                 # Create tasks for all questions
                 tasks = [
-                    asyncio.create_task(evaluate_with_semaphore(q)) 
+                    asyncio.create_task(evaluate_with_semaphore(q))
                     for q in questions_to_process
                 ]
-                
+
                 correct_so_far = sum(1 for r in predictions.values() if r.get("correct", False))
                 total_so_far = len(predictions)
-                
+
                 from tqdm import tqdm
                 pbar = tqdm(
                     total=len(tasks),
                     desc="HLE",
                     unit="sample",
                 )
-                
+
                 # Update initial accuracy from cache
                 if total_so_far > 0:
                     acc_pct = 100 * correct_so_far / total_so_far
                     pbar.set_postfix_str(f"Acc: {acc_pct:.1f}% ({correct_so_far}/{total_so_far})")
-                
+
                 # Process tasks as they complete
                 for coro in asyncio.as_completed(tasks):
                     question_id, result = await coro
                     predictions[question_id] = result
-                    
+
                     # Update accuracy tracking
                     total_so_far += 1
                     if result.get("correct", False):
                         correct_so_far += 1
-                    
+
                     acc_pct = 100 * correct_so_far / total_so_far
                     pbar.set_postfix_str(f"Acc: {acc_pct:.1f}% ({correct_so_far}/{total_so_far})")
                     pbar.update(1)
-                    
+
                     # Save cache periodically (every 50 samples)
                     if use_cache and total_so_far % 50 == 0:
                         _save_cached_predictions(cache_path, predictions)
-                
+
                 pbar.close()
-                
+
                 # Save final cache
                 if use_cache:
                     _save_cached_predictions(cache_path, predictions)
                     logger.info(f"Saved {len(predictions)} predictions to {cache_path}")
-        
+
         # Calculate metrics from all predictions (cached + new)
         all_results = list(predictions.values())
         correct = sum(1 for r in all_results if r.get("correct", False))
         total = len(all_results)
         errors = sum(1 for r in all_results if r.get("error"))
         accuracy = correct / total if total > 0 else 0.0
-        
+
         # Calculate calibration error if confidence scores available
         confidences = [r.get("confidence") for r in all_results if r.get("confidence") is not None]
         calibration_error = _calculate_calibration_error(all_results) if confidences else None
-        
+
         metrics = {
             "correct": correct,
             "total": total,
@@ -281,7 +279,7 @@ async def _run_hle_async(
         }
         if calibration_error is not None:
             metrics["calibration_error"] = calibration_error
-        
+
         return BenchmarkResult(
             benchmark=BenchmarkType.HLE,
             model=config.model,
@@ -289,7 +287,7 @@ async def _run_hle_async(
             metrics=metrics,
             duration_seconds=timing["duration_seconds"],
         )
-        
+
     except Exception as e:
         logger.exception("HLE benchmark failed")
         return BenchmarkResult(
@@ -306,13 +304,13 @@ async def _evaluate_sample_async(
     max_completion_tokens: int,
 ) -> dict:
     """Evaluate a single HLE sample asynchronously.
-    
+
     Args:
         client: AsyncOpenAI client
         model: Model identifier
         sample: HLE dataset sample
         max_completion_tokens: Maximum tokens for response
-        
+
     Returns:
         Dict with 'correct', 'prediction', 'answer', and optionally 'confidence'
     """
@@ -320,7 +318,7 @@ async def _evaluate_sample_async(
     answer = sample.get("answer", "")
     question_type = sample.get("question_type", "short_answer")
     choices = sample.get("choices", [])
-    
+
     # Build the prompt (following official HLE format)
     system_prompt = (
         "Your response should be in the following format:\n"
@@ -328,13 +326,13 @@ async def _evaluate_sample_async(
         "Answer: {your chosen answer}\n"
         "Confidence: {your confidence score between 0% and 100% for your answer}"
     )
-    
+
     if question_type == "multiple_choice" and choices:
         choices_text = "\n".join(f"{i+1}. {c}" for i, c in enumerate(choices))
         user_prompt = f"{question}\n\nChoices:\n{choices_text}"
     else:
         user_prompt = question
-    
+
     # Get model response
     response = await client.chat.completions.create(
         model=model,
@@ -345,19 +343,19 @@ async def _evaluate_sample_async(
         max_tokens=max_completion_tokens,
         temperature=0,
     )
-    
+
     content = response.choices[0].message.content
     prediction = content.strip() if content else ""
-    
+
     # Extract answer from structured response
     extracted_answer = _extract_answer_from_response(prediction)
-    
+
     # Evaluate correctness
     correct = _check_answer(extracted_answer or prediction, answer, question_type)
-    
+
     # Extract confidence if present
     confidence = _extract_confidence(prediction)
-    
+
     result = {
         "correct": correct,
         "prediction": prediction,
@@ -367,16 +365,16 @@ async def _evaluate_sample_async(
     }
     if confidence is not None:
         result["confidence"] = confidence
-    
+
     return result
 
 
 def _extract_answer_from_response(response: str) -> Optional[str]:
     """Extract the answer from a structured response.
-    
+
     Args:
         response: Full model response
-        
+
     Returns:
         Extracted answer or None if not found
     """
@@ -389,10 +387,10 @@ def _extract_answer_from_response(response: str) -> Optional[str]:
 
 def _extract_confidence(response: str) -> Optional[float]:
     """Extract confidence score from response.
-    
+
     Args:
         response: Full model response
-        
+
     Returns:
         Confidence as float (0-1) or None if not found
     """
@@ -408,46 +406,46 @@ def _extract_confidence(response: str) -> Optional[float]:
 
 def _check_answer(prediction: str, answer: str, question_type: str) -> bool:
     """Check if the prediction matches the expected answer.
-    
+
     Args:
         prediction: Model's prediction
         answer: Expected answer
         question_type: Type of question (multiple_choice, short_answer, etc.)
-        
+
     Returns:
         True if correct, False otherwise
     """
     # Normalize both strings
     pred_norm = prediction.lower().strip()
     ans_norm = answer.lower().strip()
-    
+
     # Direct match
     if pred_norm == ans_norm:
         return True
-    
+
     # For multiple choice, check if the answer letter/number is in the prediction
     if question_type == "multiple_choice":
         # Check for number match (1, 2, 3, etc.)
         pred_numbers = re.findall(r'\d+', pred_norm)
         if pred_numbers and pred_numbers[0] == ans_norm:
             return True
-        
+
         # Check for letter match (A, B, C, etc.)
         pred_letters = re.findall(r'[a-d]', pred_norm)
         if pred_letters and pred_letters[0] == ans_norm:
             return True
-    
+
     # For short answer, check if answer is contained in prediction
     if ans_norm in pred_norm:
         return True
-    
+
     # Numerical comparison for math answers
     pred_num = _extract_first_number(pred_norm)
     ans_num = _extract_first_number(ans_norm)
     if pred_num is not None and ans_num is not None:
         if abs(pred_num - ans_num) < 0.01:
             return True
-    
+
     return False
 
 
@@ -464,37 +462,37 @@ def _extract_first_number(text: str) -> Optional[float]:
 
 def _calculate_calibration_error(results: list[dict]) -> Optional[float]:
     """Calculate Expected Calibration Error (ECE).
-    
+
     Args:
         results: List of evaluation results with 'correct' and 'confidence'
-        
+
     Returns:
         ECE score or None if no confidence scores available
     """
     # Filter results with confidence scores
     scored = [(r["correct"], r["confidence"]) for r in results if r.get("confidence") is not None]
-    
+
     if not scored:
         return None
-    
+
     # Bin by confidence
     n_bins = 10
     bins = [[] for _ in range(n_bins)]
-    
+
     for correct, conf in scored:
         bin_idx = min(int(conf * n_bins), n_bins - 1)
         bins[bin_idx].append((correct, conf))
-    
+
     # Calculate ECE
     ece = 0.0
     total = len(scored)
-    
+
     for bin_samples in bins:
         if bin_samples:
             bin_acc = sum(c for c, _ in bin_samples) / len(bin_samples)
             bin_conf = sum(conf for _, conf in bin_samples) / len(bin_samples)
             ece += len(bin_samples) / total * abs(bin_acc - bin_conf)
-    
+
     return ece
 
 

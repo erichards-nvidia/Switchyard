@@ -3,13 +3,8 @@
 import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
-
 from nemo_switchyard.config.routellm import (
-    ModelBackendConfig,
-    ModelConfig,
     NemoSwitchyardRouteLLMStrategyConfig,
-    ReasoningEffortPolicy,
 )
 
 os.environ.setdefault("OPENAI_API_KEY", "sk-test-fake-key")

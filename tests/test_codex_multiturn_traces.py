@@ -13,16 +13,13 @@ across all turns get merged into one giant assistant message.
 """
 
 import json
-import os
 from pathlib import Path
 
 import pytest
 
 from nemo_switchyard.translation.responses_openai import (
-    convert_responses_request_to_chat_completions,
     _convert_input_items_to_messages,
 )
-
 
 TRACE_DIR = Path(__file__).parent.parent / "tmp" / "output" / "logs" / "openai"
 
@@ -101,7 +98,7 @@ class TestTraceStructuralAnalysis:
         t3 = traces[2]
         msgs = t3["request"]["messages"]
 
-        roles = [m["role"] for m in msgs]
+        [m["role"] for m in msgs]
 
         # Count assistant messages in the history
         assistant_msgs = [m for m in msgs if m["role"] == "assistant"]
@@ -136,7 +133,7 @@ class TestTraceStructuralAnalysis:
         msgs = t4["request"]["messages"]
 
         assistant_msgs = [m for m in msgs if m["role"] == "assistant"]
-        tool_msgs = [m for m in msgs if m["role"] == "tool"]
+        [m for m in msgs if m["role"] == "tool"]
 
         # BUG: Still only 1 assistant message
         assert len(assistant_msgs) == 1, (

@@ -1199,7 +1199,6 @@ class TestStreaming:
 # the HTTP server layer.
 # ================================================================== #
 
-import os as _os  # noqa: E402
 
 import pytest  # noqa: E402
 

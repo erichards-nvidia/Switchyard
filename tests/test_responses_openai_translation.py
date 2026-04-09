@@ -1,16 +1,11 @@
 """Tests for nemo_switchyard.translation.responses_openai."""
 
-import json
-import uuid
 from unittest.mock import MagicMock
 
-import pytest
-
 from nemo_switchyard.translation.responses_openai import (
-    convert_responses_request_to_chat_completions,
     convert_chat_response_to_responses,
+    convert_responses_request_to_chat_completions,
 )
-
 
 # ---------------------------------------------------------------------------
 # Request conversion tests

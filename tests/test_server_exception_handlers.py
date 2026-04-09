@@ -9,7 +9,6 @@ from fastapi import FastAPI
 
 from nemo_switchyard.server.server import _build_error_response, _register_exception_handlers
 
-
 # ---------------------------------------------------------------------------
 # Test app fixture
 # ---------------------------------------------------------------------------

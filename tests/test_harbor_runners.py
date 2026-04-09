@@ -8,28 +8,34 @@ planted on disk to simulate Harbor's output.
 import json
 import subprocess
 from pathlib import Path
-from unittest.mock import patch, ANY
+from unittest.mock import patch
 
 import pytest
 
-from benchmark.config import BenchmarkConfig, BenchmarkResult, BenchmarkType
+from benchmark.config import BenchmarkConfig, BenchmarkType
+from benchmark.runners.bfcl_runner import DATASET as BFCL_DATASET
+from benchmark.runners.bfcl_runner import run_bfcl
+from benchmark.runners.gaia_runner import DATASET as GAIA_DATASET
+from benchmark.runners.gaia_runner import run_gaia
 from benchmark.runners.harbor_runner import (
-    HarborRunConfig,
     _find_latest_job_dir,
-    _parse_job_result,
     _parse_harbor_progress,
-    run_harbor,
+    _parse_job_result,
 )
-from benchmark.runners.bfcl_runner import run_bfcl, DATASET as BFCL_DATASET
+from benchmark.runners.swebench_runner import DATASET as SWE_DATASET
+from benchmark.runners.swebench_runner import run_swebench
 from benchmark.runners.terminalbench_runner import (
-    run_terminalbench,
-    DATASET_V2 as TB_DATASET,
-    AGENT_V2 as TB_AGENT_V2,
     AGENT_V1 as TB_AGENT_V1,
 )
-from benchmark.runners.gaia_runner import run_gaia, DATASET as GAIA_DATASET
-from benchmark.runners.swebench_runner import run_swebench, DATASET as SWE_DATASET
-
+from benchmark.runners.terminalbench_runner import (
+    AGENT_V2 as TB_AGENT_V2,
+)
+from benchmark.runners.terminalbench_runner import (
+    DATASET_V2 as TB_DATASET,
+)
+from benchmark.runners.terminalbench_runner import (
+    run_terminalbench,
+)
 
 # ---------------------------------------------------------------------------
 # Fixture data

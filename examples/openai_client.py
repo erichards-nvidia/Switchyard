@@ -21,15 +21,15 @@ from pathlib import Path
 # Add package to path for development (not needed when installed via pip)
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from examples.utils import get_config, print_config, check_api_key
+from examples.utils import check_api_key, get_config, print_config
 from nemo_switchyard import NemoSwitchyard, NemoSwitchyardOpenAIClientStrategyConfig
-from nemo_switchyard.strategy import (
-    NemoSwitchyardOpenAIClientStrategy,
-    NemoSwitchyardRequestBufferStrategy,
-    NemoSwitchyardDebugStrategy,
-)
 from nemo_switchyard.config.debug import (
     NemoSwitchyardDebugStrategyConfig,
+)
+from nemo_switchyard.strategy import (
+    NemoSwitchyardDebugStrategy,
+    NemoSwitchyardOpenAIClientStrategy,
+    NemoSwitchyardRequestBufferStrategy,
 )
 
 

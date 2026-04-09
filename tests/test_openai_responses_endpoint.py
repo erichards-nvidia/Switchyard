@@ -6,16 +6,14 @@ from typing import Any, Optional
 from unittest.mock import MagicMock
 
 import pytest
-import pytest_asyncio
 
 from nemo_switchyard.server.endpoints.openai_responses_endpoint import (
-    _stream_responses_sse,
     OpenAIResponsesEndpoint,
+    _stream_responses_sse,
 )
 from nemo_switchyard.translation.responses_openai import (
     convert_chat_response_to_responses,
 )
-
 
 # ---------------------------------------------------------------------------
 # Test helpers: mock Chat Completions streaming chunks
@@ -168,7 +166,7 @@ class TestStreamingParallelToolCalls:
             MockChunk(choices=[MockChoice(finish_reason="tool_calls")]),
         ]
         events = await _collect_events(chunks)
-        event_types = [e["event"] for e in events]
+        [e["event"] for e in events]
 
         # Should have 3 output_item.added events (one per tool call)
         added_events = [e for e in events if e["event"] == "response.output_item.added"]

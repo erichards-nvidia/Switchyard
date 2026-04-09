@@ -22,21 +22,21 @@ from pathlib import Path
 # Add package to path for development (not needed when installed via pip)
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from examples.utils import get_config, print_config, check_api_key
+from examples.utils import check_api_key, get_config, print_config
 from nemo_switchyard import (
     NemoSwitchyard,
     NemoSwitchyardOpenAIClientStrategyConfig,
     NemoSwitchyardStreamingDataLoggingStrategyConfig,
 )
+from nemo_switchyard.config.debug import (
+    NemoSwitchyardDebugStrategyConfig,
+)
 from nemo_switchyard.strategy import (
+    NemoSwitchyardDebugStrategy,
+    NemoSwitchyardNoOpStrategy,
     NemoSwitchyardOpenAIClientStrategy,
     NemoSwitchyardRequestBufferStrategy,
     NemoSwitchyardStreamingDataLoggingStrategy,
-    NemoSwitchyardDebugStrategy,
-    NemoSwitchyardNoOpStrategy,
-)
-from nemo_switchyard.config.debug import (
-    NemoSwitchyardDebugStrategyConfig,
 )
 
 
@@ -187,7 +187,7 @@ async def run_examples():
         NemoSwitchyardOpenAIClientStrategy(openai_config),
     ])
 
-    print(f"Created proxy with NoOp + OpenAIClient")
+    print("Created proxy with NoOp + OpenAIClient")
     print("NoOp strategy is useful for testing or as a placeholder")
 
     response = await proxy_noop.acompletion(

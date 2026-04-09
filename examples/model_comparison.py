@@ -24,7 +24,7 @@ from pathlib import Path
 # Add package to path for development (not needed when installed via pip)
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from examples.utils import get_config, check_api_key
+from examples.utils import check_api_key, get_config
 from nemo_switchyard import (
     NemoSwitchyard,
     NemoSwitchyardModelComparisonStrategy,
@@ -32,7 +32,6 @@ from nemo_switchyard import (
     NemoSwitchyardOpenAIClientStrategyConfig,
     NemoSwitchyardRequestBufferStrategy,
 )
-
 
 # Model comparison specific defaults
 DEFAULT_BASE_MODEL = "meta/llama-3.1-8b-instruct"

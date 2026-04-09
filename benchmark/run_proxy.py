@@ -149,7 +149,7 @@ class ProxyManager:
                     sys.executable, "-m", "nemo_switchyard.server.run_openai_server",
                     "--host", self.host, "--port", str(self.port),
                 ]
-            
+
             # In verbose mode, let proxy output go to terminal
             # Otherwise, capture to a log file for debugging
             if verbose:
