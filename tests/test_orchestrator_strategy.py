@@ -528,9 +528,8 @@ class TestDynamicInstructions:
         ctx = MagicMock()
         ctx.context = None
         result = strategy._dynamic_instructions(ctx, MagicMock())
-        assert result == (
-            "You are a general-purpose assistant. "
-            "Answer the user's question directly and helpfully."
+        assert result.startswith(
+            "You are an expert software engineer and systems administrator."
         )
 
     def test_system_message_appended(self):
@@ -539,7 +538,7 @@ class TestDynamicInstructions:
         ctx.context = {"system_message": "Be concise."}
         result = strategy._dynamic_instructions(ctx, MagicMock())
         assert "Be concise." in result
-        assert result.startswith("You are a general-purpose assistant.")
+        assert result.startswith("You are an expert software engineer")
 
     def test_delegation_guidance_when_specialists_present(self):
         strategy = NemoSwitchyardOrchestratorStrategy(_make_config(

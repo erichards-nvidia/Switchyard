@@ -14,7 +14,7 @@ Extract these from the user's request. Use defaults if not specified:
 | Parameter | Default | Description |
 |-----------|---------|-------------|
 | `strong_model` | `openai/openai/gpt-5.4` | Strong/expensive model (routed via v1/responses) |
-| `weak_model` | `nvidia/nvidia/nemotron-3-super-preview` | Weak/free model (routed via v1/chat/completions) |
+| `weak_model` | `nvidia/nvidia/nemotron-3-super-v3` | Weak/free model (routed via v1/chat/completions) |
 | `judge_model` | `aws/anthropic/bedrock-claude-opus-4-6` | LLM judge for grading (via v1/chat/completions) |
 | `api_base` | `https://inference-api.nvidia.com/v1` | NVIDIA inference API base URL |
 | `threshold` | `0.0` | Routing threshold (0.0 = 100% strong, 1.0 = 100% weak) |
@@ -261,7 +261,7 @@ logger = logging.getLogger(__name__)
 API_KEY = os.environ["NVIDIA_API_KEY"]
 API_BASE = os.environ.get("NVIDIA_API_BASE", "https://inference-api.nvidia.com/v1")
 STRONG_MODEL = os.environ.get("STRONG_MODEL", "openai/openai/gpt-5.4")
-WEAK_MODEL = os.environ.get("WEAK_MODEL", "openai/nvidia/nvidia/nemotron-3-super-preview")
+WEAK_MODEL = os.environ.get("WEAK_MODEL", "openai/nvidia/nvidia/nemotron-3-super-v3")
 
 _PROXY_KEYS = {"_proxy_session_id", "_proxy_defer_tool_results"}
 _native_routes = APIRouter()

@@ -928,12 +928,20 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     orc.add_argument(
         "--strong-description", type=str,
-        default="High-capability model for complex reasoning, multi-step coding, and hard tasks.",
+        default=(
+            "Expert-level model for complex tasks: multi-step debugging, "
+            "architectural reasoning, intricate algorithms, hard system "
+            "administration, and problems requiring deep analysis."
+        ),
         help="Tool description for the strong specialist",
     )
     orc.add_argument(
         "--weak-description", type=str,
-        default="Faster, cheaper model for simpler subtasks and straightforward queries.",
+        default=(
+            "Fast model for routine tasks: simple shell commands, "
+            "file operations, boilerplate code, straightforward lookups, "
+            "and quick factual answers."
+        ),
         help="Tool description for the weak specialist",
     )
     _re_choices = [p.value for p in _REPolicy]

@@ -56,7 +56,7 @@ class NemoSwitchyardRecipes:
     def default_routellm_recipe(
         *,
         strong_model: str = "openai/openai/openai/gpt-5.2",
-        weak_model: str = "openai/nvidia/nvidia/nemotron-3-super-preview",
+        weak_model: str = "openai/nvidia/nvidia/nemotron-3-super-v3",
         router_type: str = "bert",
         threshold: float = 0.7,
         api_base: str | None = None,

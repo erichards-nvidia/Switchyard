@@ -187,7 +187,7 @@ class NemoSwitchyardRouteLLMStrategyConfig:
     router_type: str = "bert"
     router_checkpoint: str | None = "routellm/bert_mmlu_augmented"
     strong_model: str = "openai/openai/openai/gpt-5.2"
-    weak_model: str = "openai/nvidia/nvidia/nemotron-3-super-preview"
+    weak_model: str = "openai/nvidia/nvidia/nemotron-3-super-v3"
     threshold: float = 0.6
     api_base: str | None = None
     api_key: str | None = None
@@ -234,7 +234,7 @@ class NemoSwitchyardRouteLLMStrategyConfig:
             RouteLLMConfigPreset.TERMINAL_BENCH_OPTIMUM: {
                 "threshold": 0.6,
                 "strong_model": "openai/openai/openai/gpt-5.2",
-                "weak_model": "openai/nvidia/nvidia/nemotron-3-super-preview",
+                "weak_model": "openai/nvidia/nvidia/nemotron-3-super-v3",
                 "router_checkpoint": "routellm/bert_mmlu_augmented",
                 "strong_model_config": ModelConfig(
                     reasoning_effort_policy=ReasoningEffortPolicy.PASSTHROUGH,
@@ -245,7 +245,7 @@ class NemoSwitchyardRouteLLMStrategyConfig:
             RouteLLMConfigPreset.TERMINAL_BENCH_ALL_STRONG: {
                 "threshold": 0.0,
                 "strong_model": "openai/openai/openai/gpt-5.2",
-                "weak_model": "openai/nvidia/nvidia/nemotron-3-super-preview",
+                "weak_model": "openai/nvidia/nvidia/nemotron-3-super-v3",
                 "router_checkpoint": "routellm/bert_mmlu_augmented",
                 "strong_model_config": ModelConfig(
                     reasoning_effort_policy=ReasoningEffortPolicy.PASSTHROUGH,
@@ -256,7 +256,7 @@ class NemoSwitchyardRouteLLMStrategyConfig:
             RouteLLMConfigPreset.TERMINAL_BENCH_ALL_WEAK: {
                 "threshold": 1.0,
                 "strong_model": "openai/openai/openai/gpt-5.2",
-                "weak_model": "openai/nvidia/nvidia/nemotron-3-super-preview",
+                "weak_model": "openai/nvidia/nvidia/nemotron-3-super-v3",
                 "router_checkpoint": "routellm/bert_mmlu_augmented",
                 "strong_model_config": ModelConfig(
                     reasoning_effort_policy=ReasoningEffortPolicy.PASSTHROUGH,
@@ -267,7 +267,7 @@ class NemoSwitchyardRouteLLMStrategyConfig:
             RouteLLMConfigPreset.TERMINAL_BENCH_EXPERIMENT: {
                 "threshold": 0.6,
                 "strong_model": "openai/openai/openai/gpt-5.2",
-                "weak_model": "openai/nvidia/nvidia/nemotron-3-super-preview",
+                "weak_model": "openai/nvidia/nvidia/nemotron-3-super-v3",
                 "router_checkpoint": "routellm/bert_mmlu_augmented",
                 "strong_model_config": ModelConfig(
                     reasoning_effort_policy=ReasoningEffortPolicy.PASSTHROUGH,

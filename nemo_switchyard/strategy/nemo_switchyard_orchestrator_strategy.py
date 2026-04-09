@@ -50,17 +50,34 @@ logger = logging.getLogger(__name__)
 set_tracing_disabled(True)
 
 _DEFAULT_INSTRUCTIONS = (
-    "You are a general-purpose assistant. "
-    "Answer the user's question directly and helpfully."
+    "You are an expert software engineer and systems administrator. "
+    "Follow the user's instructions precisely, including any response format "
+    "requirements (JSON schemas, structured output, etc.). "
+    "Think step by step. Be concise and actionable."
 )
 
 _DELEGATION_GUIDANCE = (
-    "\n\nYou have access to specialist models as tools. "
-    "Answer directly when you can. Only delegate to a specialist "
-    "when the task clearly benefits from that specialist's capabilities."
+    "\n\nYou have access to specialist LLMs as tools, each with different "
+    "capability levels. Choose the right specialist for the job:\n"
+    "- Delegate complex tasks: multi-step debugging, architectural decisions, "
+    "intricate algorithms, hard system administration, or tasks requiring "
+    "deep reasoning.\n"
+    "- Delegate simple tasks: straightforward file operations, routine shell "
+    "commands, simple lookups, boilerplate code generation, or quick factual "
+    "answers.\n"
+    "- Answer directly only for trivial follow-ups or when no specialist "
+    "would add value.\n\n"
+    "When delegating, pass the full task context to the specialist — "
+    "include any response format constraints the user specified."
 )
 
-_DEFAULT_SPECIALIST_INSTRUCTIONS = "You are a helpful assistant. Answer the user's question."
+_DEFAULT_SPECIALIST_INSTRUCTIONS = (
+    "You are an expert software engineer and systems administrator handling "
+    "a delegated subtask. Provide a precise, complete answer. "
+    "If the task includes a required response format (JSON schema, structured "
+    "output, etc.), you MUST follow it exactly. Do not add commentary outside "
+    "the requested format."
+)
 
 
 def _sanitize_tool_name(model_id: str) -> str:

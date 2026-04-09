@@ -5,7 +5,7 @@ a switchyard proxy and send real network requests via RouteLLM's Controller.
 
 RouteLLM routes queries to a strong or weak model based on complexity:
     - Strong model: aws/anthropic/claude-opus-4-5
-    - Weak model:   nvidia/nvidia/nemotron-3-super-preview
+    - Weak model:   nvidia/nvidia/nemotron-3-super-v3
 
 The Controller handles both routing AND the LLM call, so no server
 subprocess is needed — we call the proxy directly.  The default router
@@ -75,7 +75,7 @@ def _rate_limit_delay():
 # OpenAI-compatible provider.
 # ---------------------------------------------------------------------------
 STRONG_MODEL = "openai/aws/anthropic/claude-opus-4-5"
-WEAK_MODEL = "openai/nvidia/nvidia/nemotron-3-super-preview"
+WEAK_MODEL = "openai/nvidia/nvidia/nemotron-3-super-v3"
 
 
 # ---------------------------------------------------------------------------
@@ -236,7 +236,7 @@ def routellm_proxy(nvidia_config, require_routellm):
 
     Routes between:
         - Strong: aws/anthropic/claude-opus-4-5
-        - Weak:   nvidia/nvidia/nemotron-3-super-preview
+        - Weak:   nvidia/nvidia/nemotron-3-super-v3
     """
     logger.info("")
     logger.info(f"[RouteLLM] {'='*60}")
