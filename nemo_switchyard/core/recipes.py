@@ -19,6 +19,10 @@ from nemo_switchyard.strategy.streaming_data_logging import (
 )
 
 if TYPE_CHECKING:
+    from nemo_switchyard.config.orchestrator import (
+        ModelDescriptor,
+        NemoSwitchyardOrchestratorStrategyConfig,
+    )
     from nemo_switchyard.config.routellm import ModelConfig
 
 
@@ -296,7 +300,9 @@ class NemoSwitchyardRecipes:
     @staticmethod
     def orchestrator_recipe(
         *,
-        orchestrator_model: str,
+        preset: str | None = None,
+        config: "NemoSwitchyardOrchestratorStrategyConfig | None" = None,
+        orchestrator_model: str | None = None,
         available_models: list["ModelDescriptor"] | None = None,
         orchestrator_api_key: str | None = None,
         orchestrator_base_url: str | None = None,
@@ -309,34 +315,71 @@ class NemoSwitchyardRecipes:
 
         Chain: Debug -> Orchestrator -> Debug
 
-        The orchestrator uses the OpenAI Agents SDK to run a central agent
-        that can answer directly or delegate to specialist models via
-        ``Agent.as_tool()``.  Each entry in *available_models* is wrapped
-        as a specialist agent-tool at construction time.
+        There are three ways to configure this recipe (checked in order):
+
+        1. **config** — pass a pre-built
+           :class:`NemoSwitchyardOrchestratorStrategyConfig` directly
+           (e.g. from :class:`OrchestratorRecipeFactory`).
+        2. **preset** — a named preset (``"tb2"``, ``"swe_bench"``,
+           ``"general"``).  The factory builds the config using
+           *orchestrator_api_key* and *orchestrator_base_url* for
+           connectivity.  *orchestrator_model* and *max_delegation_depth*
+           override the preset defaults when provided.
+        3. **Individual params** — the original interface.
+           *orchestrator_model* is required in this mode.
 
         Args:
-            orchestrator_model: Model name for the main orchestrator agent.
+            preset: Named preset from :class:`OrchestratorRecipeFactory`.
+            config: Pre-built orchestrator config (highest priority).
+            orchestrator_model: Model for the orchestrator agent.
             available_models: Specialist LLMs to expose as agent-tools.
             orchestrator_api_key: API key for the orchestrator model.
             orchestrator_base_url: Base URL for the orchestrator model.
             max_delegation_depth: Max agent delegation depth (SDK max_turns).
             debug: Enable debug printing of request/response.
-            debug_truncate: Max characters in debug output (None = no truncation).
+            debug_truncate: Max characters in debug output.
         """
         from nemo_switchyard.config.orchestrator import (
             NemoSwitchyardOrchestratorStrategyConfig,
+        )
+        from nemo_switchyard.config.orchestrator_recipes import (
+            OrchestratorRecipeFactory,
         )
         from nemo_switchyard.strategy.orchestrator import (
             NemoSwitchyardOrchestratorStrategy,
         )
 
-        orchestrator_config = NemoSwitchyardOrchestratorStrategyConfig(
-            orchestrator_model=orchestrator_model,
-            available_models=available_models or [],
-            orchestrator_api_key=orchestrator_api_key,
-            orchestrator_base_url=orchestrator_base_url,
-            max_delegation_depth=max_delegation_depth,
-        )
+        if config is not None:
+            orchestrator_config = config
+        elif preset is not None:
+            factory_method = getattr(OrchestratorRecipeFactory, preset, None)
+            if factory_method is None:
+                available = ["tb2", "swe_bench", "general"]
+                raise ValueError(
+                    f"Unknown orchestrator preset {preset!r}. "
+                    f"Available: {available}"
+                )
+            factory_kwargs: dict[str, Any] = {
+                "api_key": orchestrator_api_key,
+                "api_base": orchestrator_base_url,
+                "max_delegation_depth": max_delegation_depth,
+            }
+            if orchestrator_model is not None:
+                factory_kwargs["orchestrator_model"] = orchestrator_model
+            orchestrator_config = factory_method(**factory_kwargs)
+        else:
+            if orchestrator_model is None:
+                raise ValueError(
+                    "orchestrator_model is required when neither "
+                    "preset nor config is provided."
+                )
+            orchestrator_config = NemoSwitchyardOrchestratorStrategyConfig(
+                orchestrator_model=orchestrator_model,
+                available_models=available_models or [],
+                orchestrator_api_key=orchestrator_api_key,
+                orchestrator_base_url=orchestrator_base_url,
+                max_delegation_depth=max_delegation_depth,
+            )
 
         debug_config = NemoSwitchyardDebugStrategyConfig(
             enabled=debug,

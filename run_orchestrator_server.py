@@ -293,6 +293,11 @@ def main() -> int:
         epilog=__doc__,
     )
     parser.add_argument(
+        "--preset", type=str, default=None,
+        choices=["tb2", "swe_bench", "general"],
+        help="Named recipe preset (tb2, swe_bench, general). Overrides specialist/prompt defaults.",
+    )
+    parser.add_argument(
         "--orchestrator-model", type=str, default=DEFAULT_ORCHESTRATOR_MODEL,
         help=f"Model id for the central orchestrator agent (default: {DEFAULT_ORCHESTRATOR_MODEL})",
     )

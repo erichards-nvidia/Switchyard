@@ -1,5 +1,7 @@
 """Configuration for the Orchestrator strategy."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -115,6 +117,13 @@ class NemoSwitchyardOrchestratorStrategyConfig:
             auto-generated agent-tools.
         max_delegation_depth: Maximum agent delegation depth.
         max_tool_calls: Maximum tool calls per run.  ``None`` = unlimited.
+        orchestrator_instructions: Custom orchestrator system prompt.
+            ``None`` uses the strategy's built-in default.
+        delegation_guidance: Custom delegation guidance appended when
+            specialists are present.  ``None`` uses the built-in default.
+        default_specialist_instructions: Default system prompt for
+            specialist agents.  Per-specialist ``ModelDescriptor.instructions``
+            takes precedence.  ``None`` uses the built-in default.
     """
 
     orchestrator_model: str
@@ -125,3 +134,6 @@ class NemoSwitchyardOrchestratorStrategyConfig:
     specialist_overrides: list[SpecialistAgentSpec] = field(default_factory=list)
     max_delegation_depth: int = 3
     max_tool_calls: int | None = None
+    orchestrator_instructions: str | None = None
+    delegation_guidance: str | None = None
+    default_specialist_instructions: str | None = None

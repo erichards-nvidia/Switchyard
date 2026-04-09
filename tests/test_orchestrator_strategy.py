@@ -1190,6 +1190,185 @@ class TestStreaming:
         assert MockRunner.run_streamed.call_args.kwargs["max_turns"] == 4
 
 
+# ------------------------------------------------------------------ #
+# OrchestratorRecipeFactory
+# ------------------------------------------------------------------ #
+
+
+from nemo_switchyard.config.orchestrator_recipes import (  # noqa: E402
+    OrchestratorRecipeFactory,
+)
+
+
+class TestRecipeFactory:
+    """Verify OrchestratorRecipeFactory produces valid configs."""
+
+    def test_tb2_returns_config(self):
+        config = OrchestratorRecipeFactory.tb2()
+        assert config.orchestrator_model == "openai/openai/gpt-5.2"
+        assert config.orchestrator_instructions is not None
+        assert config.delegation_guidance is not None
+        assert config.default_specialist_instructions is not None
+
+    def test_tb2_has_one_specialist(self):
+        config = OrchestratorRecipeFactory.tb2()
+        assert len(config.available_models) == 1
+        assert config.available_models[0].tool_name == "quick_tasks"
+
+    def test_tb2_specialist_has_description_and_instructions(self):
+        config = OrchestratorRecipeFactory.tb2()
+        specialist = config.available_models[0]
+        assert specialist.description is not None
+        assert specialist.instructions is not None
+        assert "routine" in specialist.description.lower()
+
+    def test_tb2_passes_api_credentials(self):
+        config = OrchestratorRecipeFactory.tb2(
+            api_key="test-key", api_base="http://test:8000/v1",
+        )
+        assert config.orchestrator_api_key == "test-key"
+        assert config.orchestrator_base_url == "http://test:8000/v1"
+        backend = config.available_models[0].config.backend
+        assert backend is not None
+        assert backend.api_key == "test-key"
+        assert backend.api_base == "http://test:8000/v1"
+
+    def test_tb2_custom_specialists_override_defaults(self):
+        custom = [_make_model_descriptor("custom-model", description="Custom")]
+        config = OrchestratorRecipeFactory.tb2(specialists=custom)
+        assert len(config.available_models) == 1
+        assert config.available_models[0].model_id == "custom-model"
+
+    def test_swe_bench_returns_config(self):
+        config = OrchestratorRecipeFactory.swe_bench()
+        assert config.orchestrator_model == "openai/openai/gpt-5.2"
+        assert len(config.available_models) == 1
+        assert config.available_models[0].tool_name == "quick_edits"
+
+    def test_swe_bench_instructions_mention_code(self):
+        config = OrchestratorRecipeFactory.swe_bench()
+        assert "code" in (config.orchestrator_instructions or "").lower()
+        assert "debug" in (config.orchestrator_instructions or "").lower()
+
+    def test_general_returns_config_with_two_specialists(self):
+        config = OrchestratorRecipeFactory.general()
+        assert len(config.available_models) == 2
+        tool_names = {s.tool_name for s in config.available_models}
+        assert tool_names == {"planner", "simple_tasks"}
+
+    def test_general_custom_specialists_override_defaults(self):
+        custom = [_make_model_descriptor("only-one")]
+        config = OrchestratorRecipeFactory.general(specialists=custom)
+        assert len(config.available_models) == 1
+
+    def test_all_presets_set_max_delegation_depth(self):
+        for factory in [
+            OrchestratorRecipeFactory.tb2,
+            OrchestratorRecipeFactory.swe_bench,
+            OrchestratorRecipeFactory.general,
+        ]:
+            config = factory(max_delegation_depth=7)
+            assert config.max_delegation_depth == 7
+
+
+class TestConfigPromptOverride:
+    """Verify strategy reads prompts from config, falling back to defaults."""
+
+    def test_config_instructions_override_default(self):
+        config = _make_config(orchestrator_instructions="Custom instructions.")
+        strategy = NemoSwitchyardOrchestratorStrategy(config)
+        ctx = MagicMock()
+        ctx.context = None
+        result = strategy._dynamic_instructions(ctx, MagicMock())
+        assert result.startswith("Custom instructions.")
+
+    def test_config_delegation_guidance_override(self):
+        config = _make_config(
+            available_models=[_make_model_descriptor("spec-1")],
+            delegation_guidance="\n\nCustom delegation.",
+        )
+        strategy = NemoSwitchyardOrchestratorStrategy(config)
+        ctx = MagicMock()
+        ctx.context = None
+        result = strategy._dynamic_instructions(ctx, MagicMock())
+        assert "Custom delegation." in result
+
+    def test_config_specialist_instructions_fallback(self):
+        config = _make_config(
+            available_models=[_make_model_descriptor("spec-1")],
+            default_specialist_instructions="Config-level specialist prompt.",
+        )
+        strategy = NemoSwitchyardOrchestratorStrategy(config)
+        inner_agent = strategy._agent.tools[0]._agent_instance
+        assert inner_agent.instructions == "Config-level specialist prompt."
+
+    def test_per_specialist_instructions_override_config_default(self):
+        config = _make_config(
+            available_models=[
+                _make_model_descriptor("spec-1", instructions="Per-specialist."),
+            ],
+            default_specialist_instructions="Config-level default.",
+        )
+        strategy = NemoSwitchyardOrchestratorStrategy(config)
+        inner_agent = strategy._agent.tools[0]._agent_instance
+        assert inner_agent.instructions == "Per-specialist."
+
+    def test_none_config_fields_use_module_defaults(self):
+        config = _make_config()
+        strategy = NemoSwitchyardOrchestratorStrategy(config)
+        ctx = MagicMock()
+        ctx.context = None
+        result = strategy._dynamic_instructions(ctx, MagicMock())
+        assert result.startswith("You are an expert software engineer")
+
+
+class TestRecipePresetIntegration:
+    """Verify orchestrator_recipe() accepts preset and config."""
+
+    def test_preset_tb2_creates_valid_chain(self):
+        from nemo_switchyard.core.nemo_switchyard import NemoSwitchyard
+        from nemo_switchyard.core.recipes import NemoSwitchyardRecipes
+
+        proxy = NemoSwitchyardRecipes.orchestrator_recipe(
+            preset="tb2",
+            orchestrator_api_key="test-key",
+            orchestrator_base_url="http://localhost:9999/v1",
+        )
+        assert isinstance(proxy, NemoSwitchyard)
+        assert len(proxy.strategies) == 3
+
+    def test_preset_config_creates_valid_chain(self):
+        from nemo_switchyard.core.nemo_switchyard import NemoSwitchyard
+        from nemo_switchyard.core.recipes import NemoSwitchyardRecipes
+
+        config = OrchestratorRecipeFactory.swe_bench(
+            api_key="test-key", api_base="http://localhost:9999/v1",
+        )
+        proxy = NemoSwitchyardRecipes.orchestrator_recipe(config=config)
+        assert isinstance(proxy, NemoSwitchyard)
+
+    def test_invalid_preset_raises(self):
+        from nemo_switchyard.core.recipes import NemoSwitchyardRecipes
+
+        import pytest as _pytest  # noqa: PT013
+
+        with _pytest.raises(ValueError, match="Unknown orchestrator preset"):
+            NemoSwitchyardRecipes.orchestrator_recipe(
+                preset="nonexistent",
+                orchestrator_api_key="key",
+            )
+
+    def test_no_preset_no_model_raises(self):
+        from nemo_switchyard.core.recipes import NemoSwitchyardRecipes
+
+        import pytest as _pytest  # noqa: PT013
+
+        with _pytest.raises(ValueError, match="orchestrator_model is required"):
+            NemoSwitchyardRecipes.orchestrator_recipe(
+                orchestrator_api_key="key",
+            )
+
+
 # ================================================================== #
 # Live-LLM tests (require NVIDIA_API_KEY)
 #

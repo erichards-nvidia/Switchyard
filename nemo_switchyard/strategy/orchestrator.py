@@ -117,11 +117,16 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
             sdk_model = descriptor.to_sdk_model()
             model_settings = descriptor.to_model_settings()
 
+            specialist_instructions = (
+                descriptor.instructions
+                or config.default_specialist_instructions
+                or _DEFAULT_SPECIALIST_INSTRUCTIONS
+            )
             specialist = Agent(
                 name=descriptor.model_id,
                 model=sdk_model,
                 model_settings=model_settings,
-                instructions=descriptor.instructions or _DEFAULT_SPECIALIST_INSTRUCTIONS,
+                instructions=specialist_instructions,
             )
 
             tool_name = descriptor.tool_name or _sanitize_tool_name(descriptor.model_id)
@@ -156,17 +161,14 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
     def _dynamic_instructions(self, ctx: Any, _agent: Any) -> str:
         """Build orchestrator instructions per-request.
 
+        Prompt precedence: config fields > module-level defaults.
         Delegation guidance is included only when specialist LLMs were
-        registered at construction time (``self._has_specialists``).
-        This distinguishes specialist agent-tools from regular function
-        tools — the guidance is about delegating to other LLMs, not
-        about calling utility functions.
-
+        registered at construction time.
         Caller-provided system messages are appended from the run context.
         """
-        base = _DEFAULT_INSTRUCTIONS
+        base = self._config.orchestrator_instructions or _DEFAULT_INSTRUCTIONS
         if self._has_specialists:
-            base += _DELEGATION_GUIDANCE
+            base += self._config.delegation_guidance or _DELEGATION_GUIDANCE
         if ctx and hasattr(ctx, "context") and isinstance(ctx.context, dict):
             system_msg = ctx.context.get("system_message")
             if system_msg:

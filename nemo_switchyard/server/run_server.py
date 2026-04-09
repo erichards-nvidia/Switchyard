@@ -484,6 +484,9 @@ def _cmd_orchestrator(args: argparse.Namespace) -> None:
     from nemo_switchyard.config.orchestrator import (
         ModelDescriptor,
     )
+    from nemo_switchyard.config.orchestrator_recipes import (
+        OrchestratorRecipeFactory,
+    )
     from nemo_switchyard.config.routellm import (
         ModelBackendConfig,
         ModelConfig,
@@ -527,50 +530,71 @@ def _cmd_orchestrator(args: argparse.Namespace) -> None:
     if api_key and not os.environ.get("OPENAI_API_KEY"):
         os.environ["OPENAI_API_KEY"] = api_key
 
-    specialists: list[ModelDescriptor] = []
-    if args.strong_model:
-        policy = ReasoningEffortPolicy(args.strong_reasoning_policy)
-        specialists.append(ModelDescriptor(
-            model_id=args.strong_model,
-            description=args.strong_description,
-            config=ModelConfig(
-                reasoning_effort_policy=policy,
-                max_output_tokens=args.strong_max_output_tokens,
-                backend=ModelBackendConfig(
-                    api_base=api_base,
-                    api_key=api_key,
-                ) if api_base else None,
-            ),
-        ))
-    if args.weak_model:
-        policy = ReasoningEffortPolicy(args.weak_reasoning_policy)
-        specialists.append(ModelDescriptor(
-            model_id=args.weak_model,
-            description=args.weak_description,
-            config=ModelConfig(
-                reasoning_effort_policy=policy,
-                max_output_tokens=args.weak_max_output_tokens,
-                backend=ModelBackendConfig(
-                    api_base=api_base,
-                    api_key=api_key,
-                ) if api_base else None,
-            ),
-        ))
+    preset = getattr(args, "preset", None)
 
-    switchyard = NemoSwitchyardRecipes.orchestrator_recipe(
-        orchestrator_model=args.orchestrator_model,
-        available_models=specialists or None,
-        orchestrator_api_key=api_key,
-        orchestrator_base_url=api_base,
-        max_delegation_depth=args.max_delegation_depth,
-    )
+    if preset:
+        switchyard = NemoSwitchyardRecipes.orchestrator_recipe(
+            preset=preset,
+            orchestrator_model=args.orchestrator_model,
+            orchestrator_api_key=api_key,
+            orchestrator_base_url=api_base,
+            max_delegation_depth=args.max_delegation_depth,
+        )
+        factory_method = getattr(OrchestratorRecipeFactory, preset)
+        default_config = factory_method(api_key=api_key, api_base=api_base)
+        specialist_names = [s.tool_name or s.model_id for s in default_config.available_models]
+        logger.info(
+            "Orchestrator config: preset=%s, model=%s, specialists=%s, depth=%d",
+            preset,
+            args.orchestrator_model,
+            specialist_names,
+            args.max_delegation_depth,
+        )
+    else:
+        specialists: list[ModelDescriptor] = []
+        if args.strong_model:
+            policy = ReasoningEffortPolicy(args.strong_reasoning_policy)
+            specialists.append(ModelDescriptor(
+                model_id=args.strong_model,
+                description=args.strong_description,
+                config=ModelConfig(
+                    reasoning_effort_policy=policy,
+                    max_output_tokens=args.strong_max_output_tokens,
+                    backend=ModelBackendConfig(
+                        api_base=api_base,
+                        api_key=api_key,
+                    ) if api_base else None,
+                ),
+            ))
+        if args.weak_model:
+            policy = ReasoningEffortPolicy(args.weak_reasoning_policy)
+            specialists.append(ModelDescriptor(
+                model_id=args.weak_model,
+                description=args.weak_description,
+                config=ModelConfig(
+                    reasoning_effort_policy=policy,
+                    max_output_tokens=args.weak_max_output_tokens,
+                    backend=ModelBackendConfig(
+                        api_base=api_base,
+                        api_key=api_key,
+                    ) if api_base else None,
+                ),
+            ))
 
-    logger.info(
-        "Orchestrator config: model=%s, specialists=%s, depth=%d",
-        args.orchestrator_model,
-        [s.model_id for s in specialists] or "(none)",
-        args.max_delegation_depth,
-    )
+        switchyard = NemoSwitchyardRecipes.orchestrator_recipe(
+            orchestrator_model=args.orchestrator_model,
+            available_models=specialists or None,
+            orchestrator_api_key=api_key,
+            orchestrator_base_url=api_base,
+            max_delegation_depth=args.max_delegation_depth,
+        )
+
+        logger.info(
+            "Orchestrator config: model=%s, specialists=%s, depth=%d",
+            args.orchestrator_model,
+            [s.model_id for s in specialists] or "(none)",
+            args.max_delegation_depth,
+        )
 
     _build_and_serve(args, switchyard.strategies, inbound_default="openai")
 
@@ -914,6 +938,15 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     _add_common_args(orc)
+    orc.add_argument(
+        "--preset", type=str, default=None,
+        choices=["tb2", "swe_bench", "general"],
+        help=(
+            "Named recipe preset. Configures specialists, prompts, and "
+            "descriptions automatically. Explicit flags override preset "
+            "defaults. Available: tb2, swe_bench, general."
+        ),
+    )
     orc.add_argument(
         "--orchestrator-model", type=str, default="openai/openai/gpt-5.2",
         help="Model id for the central orchestrator agent",
