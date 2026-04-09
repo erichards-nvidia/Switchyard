@@ -36,6 +36,8 @@ Extract these from the user's request. Use defaults if not specified:
 | `port` | `4000` | Server port |
 | `n_concurrent` | `4` | Concurrent Harbor trials |
 | `smoke` | `false` | If true, run smoke test (hello-world dataset, ~2 min) |
+| `task_name` | _(none)_ | Run a single task by name (e.g., `nginx-request-logging`). Overrides `smoke`. Available tasks are cached at `~/.cache/terminal-bench/terminal-bench-core/0.1.1/`. |
+| `trace_dir` | _(none)_ | Directory to dump per-call request/response JSON traces (e.g., `tmp/traces/my_run`). Set env var `SWITCHYARD_TRACE_DIR` on the server. |
 | `harbor_model` | `openai/gpt-5.2` | Model name for Harbor bookkeeping |
 
 ### Manual override parameters (only needed when NOT using a preset)
@@ -111,6 +113,7 @@ Kill any existing process on the port, then start in the background.
 ```bash
 lsof -ti:${port} | xargs kill -9 2>/dev/null || true
 
+# Add SWITCHYARD_TRACE_DIR=${trace_dir} before the command if trace_dir is set
 nemo-switchyard orchestrator \
     --preset ${preset} \
     --orchestrator-model "${orchestrator_model}" \
@@ -169,8 +172,9 @@ Execute the orchestrator Harbor benchmark script:
 ```
 
 Add `--smoke` for smoke test mode. Add `--model ${harbor_model}` if non-default.
+Add `--task-id ${task_name}` to run a single specific task.
 
-This runs 2-6 hours for a full suite, ~2 min for smoke. Use `run_in_background` for full runs.
+This runs 2-6 hours for a full suite, ~2 min for smoke, 1-6 min for a single task. Use `run_in_background` for full runs.
 
 ### Step 5: Query stats and estimate cost
 

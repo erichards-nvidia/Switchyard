@@ -15,7 +15,9 @@ Output is reconstructed as a ``ChatCompletion`` from ``RunResult``, using
 the SDK-provided ``last_response_id`` and aggregated usage.
 """
 
+import json
 import logging
+import os
 import re
 import threading
 import time
@@ -97,7 +99,13 @@ class _StatsTrackingModel(Model):
 
     This replaces the fragile even/odd index heuristic: each model (orchestrator
     and every specialist) gets its own wrapper, so attribution is always correct.
+
+    Set ``SWITCHYARD_TRACE_DIR`` to a directory path to dump full request/response
+    JSON traces for each model call.
     """
+
+    _call_counter: int = 0
+    _counter_lock = threading.Lock()
 
     def __init__(
         self,
@@ -110,12 +118,17 @@ class _StatsTrackingModel(Model):
         self._model_id = model_id
         self._stats = stats
         self._stats_lock = stats_lock
+        self._trace_dir = os.environ.get("SWITCHYARD_TRACE_DIR")
 
     # --- forwarded Model interface ---
 
     async def get_response(self, *args: Any, **kwargs: Any) -> Any:
+        if self._trace_dir:
+            self._dump_request(args, kwargs)
         response = await self._inner.get_response(*args, **kwargs)
         self._record(response)
+        if self._trace_dir:
+            self._dump_response(response)
         return response
 
     async def stream_response(self, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
@@ -150,6 +163,103 @@ class _StatsTrackingModel(Model):
             self._stats.record_usage(
                 self._model_id, prompt, completion, reasoning, cached,
             )
+
+    # --- trace dumping ---
+
+    def _next_seq(self) -> int:
+        with _StatsTrackingModel._counter_lock:
+            _StatsTrackingModel._call_counter += 1
+            return _StatsTrackingModel._call_counter
+
+    def _dump_request(self, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+        try:
+            seq = self._next_seq()
+            trace_dir = self._trace_dir
+            if not trace_dir:
+                return
+            os.makedirs(trace_dir, exist_ok=True)
+
+            # get_response(system_instructions, input, model_settings, tools, ...)
+            system_instructions = args[0] if len(args) > 0 else kwargs.get("system_instructions")
+            input_items = args[1] if len(args) > 1 else kwargs.get("input")
+            tools = args[3] if len(args) > 3 else kwargs.get("tools")
+
+            def _serialize(obj: Any) -> Any:
+                if obj is None:
+                    return None
+                if isinstance(obj, str):
+                    return obj
+                if isinstance(obj, list):
+                    return [_serialize(i) for i in obj]
+                if isinstance(obj, dict):
+                    return obj
+                if hasattr(obj, "model_dump"):
+                    return obj.model_dump()
+                if hasattr(obj, "__dict__"):
+                    return {k: str(v) for k, v in obj.__dict__.items()
+                            if not k.startswith("_")}
+                return str(obj)
+
+            tool_defs = None
+            if tools:
+                tool_defs = []
+                for t in tools:
+                    td: dict[str, Any] = {"name": getattr(t, "name", str(t))}
+                    if hasattr(t, "description"):
+                        td["description"] = t.description
+                    if hasattr(t, "params_json_schema"):
+                        td["params_schema"] = t.params_json_schema
+                    tool_defs.append(td)
+
+            trace = {
+                "seq": seq,
+                "model_id": self._model_id,
+                "type": "request",
+                "system_instructions": system_instructions,
+                "input": _serialize(input_items),
+                "tools": tool_defs,
+            }
+            path = os.path.join(trace_dir, f"{seq:04d}_req_{_sanitize_tool_name(self._model_id)}.json")
+            with open(path, "w") as f:
+                json.dump(trace, f, indent=2, default=str)
+        except Exception:
+            logger.debug("Failed to dump request trace", exc_info=True)
+
+    def _dump_response(self, response: Any) -> None:
+        try:
+            trace_dir = self._trace_dir
+            if not trace_dir:
+                return
+            seq = _StatsTrackingModel._call_counter  # use current (already incremented)
+
+            output_items = []
+            if hasattr(response, "output"):
+                for item in response.output:
+                    if hasattr(item, "model_dump"):
+                        output_items.append(item.model_dump())
+                    else:
+                        output_items.append(str(item))
+
+            usage_dict = None
+            if hasattr(response, "usage") and response.usage:
+                u = response.usage
+                usage_dict = {
+                    "input_tokens": getattr(u, "input_tokens", 0),
+                    "output_tokens": getattr(u, "output_tokens", 0),
+                }
+
+            trace = {
+                "seq": seq,
+                "model_id": self._model_id,
+                "type": "response",
+                "output": output_items,
+                "usage": usage_dict,
+            }
+            path = os.path.join(trace_dir, f"{seq:04d}_resp_{_sanitize_tool_name(self._model_id)}.json")
+            with open(path, "w") as f:
+                json.dump(trace, f, indent=2, default=str)
+        except Exception:
+            logger.debug("Failed to dump response trace", exc_info=True)
 
 
 # ---------------------------------------------------------------------------
