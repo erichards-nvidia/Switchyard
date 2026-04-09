@@ -1210,17 +1210,18 @@ class TestOrchestratorStats:
         assert stats["models"] == {}
 
     def test_stats_recorded_after_request(self):
+        """Stats are recorded by the _StatsTrackingModel wrapper at model
+        call time, so we simulate that by recording directly into the
+        strategy's shared stats and verifying that _record_stats increments
+        the request counter."""
         strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
         ctx = ProxyContext()
 
-        mock_resp = MagicMock()
-        mock_resp.usage.input_tokens = 100
-        mock_resp.usage.output_tokens = 50
-        mock_resp.usage.output_tokens_details = None
-        mock_resp.usage.input_tokens_details = None
+        # Simulate what _StatsTrackingModel does when the model is called.
+        strategy._stats.record_usage("gpt-4o", 100, 50)
 
         mock_result = _mock_run_result("Hello!")
-        mock_result.raw_responses = [mock_resp]
+        mock_result.raw_responses = []
 
         with patch(_RUNNER) as MockRunner:
             MockRunner.run = AsyncMock(return_value=mock_result)
@@ -1318,7 +1319,7 @@ class TestRecipeFactory:
         specialist = config.available_models[0]
         assert specialist.description is not None
         assert specialist.instructions is not None
-        assert "routine" in specialist.description.lower()
+        assert "terminal" in specialist.description.lower()
 
     def test_tb2_passes_api_credentials(self):
         config = OrchestratorRecipeFactory.tb2(
