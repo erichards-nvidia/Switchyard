@@ -352,13 +352,7 @@ class NemoSwitchyardRecipes:
         if config is not None:
             orchestrator_config = config
         elif preset is not None:
-            factory_method = getattr(OrchestratorRecipeFactory, preset, None)
-            if factory_method is None:
-                available = ["tb2", "swe_bench", "general"]
-                raise ValueError(
-                    f"Unknown orchestrator preset {preset!r}. "
-                    f"Available: {available}"
-                )
+            factory_method = OrchestratorRecipeFactory.get(preset)
             factory_kwargs: dict[str, Any] = {
                 "api_key": orchestrator_api_key,
                 "api_base": orchestrator_base_url,

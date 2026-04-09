@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from nemo_switchyard.config.orchestrator import (
     ModelDescriptor,
     NemoSwitchyardOrchestratorStrategyConfig,
@@ -9,6 +11,7 @@ from nemo_switchyard.config.orchestrator import (
 from nemo_switchyard.config.routellm import (
     ModelBackendConfig,
     ModelConfig,
+    ReasoningEffortPolicy,
 )
 
 
@@ -28,15 +31,30 @@ class OrchestratorRecipeFactory:
     described by capability.  The orchestrator picks the right specialist
     based on the task, not based on cost tier.
 
+    Use :attr:`RECIPES` for the canonical list of recipe IDs, or call
+    :meth:`get` to look one up by name.
+
     Example::
 
-        config = OrchestratorRecipeFactory.tb2(
+        config = OrchestratorRecipeFactory.get("tb2")(
             api_key="sk-...",
             api_base="https://inference-api.nvidia.com/v1",
         )
         from nemo_switchyard.core.recipes import NemoSwitchyardRecipes
         proxy = NemoSwitchyardRecipes.orchestrator_recipe(config=config)
     """
+
+    RECIPES: list[str] = ["tb2", "swe_bench", "evaluator_optimizer", "general"]
+
+    @classmethod
+    def get(cls, recipe_id: str) -> Callable[..., NemoSwitchyardOrchestratorStrategyConfig]:
+        """Return the factory method for *recipe_id*, or raise ``ValueError``."""
+        if recipe_id not in cls.RECIPES:
+            raise ValueError(
+                f"Unknown orchestrator recipe {recipe_id!r}. "
+                f"Available: {cls.RECIPES}"
+            )
+        return getattr(cls, recipe_id)
 
     @staticmethod
     def tb2(
@@ -46,6 +64,7 @@ class OrchestratorRecipeFactory:
         orchestrator_model: str = "openai/openai/gpt-5.2",
         specialists: list[ModelDescriptor] | None = None,
         max_delegation_depth: int = 3,
+        orchestrator_reasoning_effort: str | None = "medium",
     ) -> NemoSwitchyardOrchestratorStrategyConfig:
         """TerminalBench 2.0 — systems / terminal workload.
 
@@ -93,6 +112,7 @@ class OrchestratorRecipeFactory:
             orchestrator_api_key=api_key,
             orchestrator_base_url=api_base,
             max_delegation_depth=max_delegation_depth,
+            orchestrator_reasoning_effort=orchestrator_reasoning_effort,
             orchestrator_instructions=(
                 "You are an expert software engineer and systems "
                 "administrator. Follow the user's instructions precisely, "
@@ -147,6 +167,7 @@ class OrchestratorRecipeFactory:
         orchestrator_model: str = "openai/openai/gpt-5.2",
         specialists: list[ModelDescriptor] | None = None,
         max_delegation_depth: int = 3,
+        orchestrator_reasoning_effort: str | None = "medium",
     ) -> NemoSwitchyardOrchestratorStrategyConfig:
         """SWE-bench — code repair / debugging workload.
 
@@ -188,6 +209,7 @@ class OrchestratorRecipeFactory:
             orchestrator_api_key=api_key,
             orchestrator_base_url=api_base,
             max_delegation_depth=max_delegation_depth,
+            orchestrator_reasoning_effort=orchestrator_reasoning_effort,
             orchestrator_instructions=(
                 "You are an expert software engineer specializing in "
                 "debugging and code repair. Read diffs and code carefully. "
@@ -231,11 +253,12 @@ class OrchestratorRecipeFactory:
         api_base: str | None = None,
         orchestrator_model: str = "openai/openai/gpt-5.2",
         planner_model: str = "openai/openai/gpt-5.2",
-        generator_model: str = "nvidia/nvidia/nemotron-3-super-v3",
+        generator_model: str = "openai/openai/gpt-5.2",
         evaluator_model: str = "openai/openai/gpt-5.2",
         specialists: list[ModelDescriptor] | None = None,
         max_delegation_depth: int = 10,
         parallel_tool_calls: bool = False,
+        orchestrator_reasoning_effort: str | None = "medium",
     ) -> NemoSwitchyardOrchestratorStrategyConfig:
         """Evaluator-Optimizer loop — plan, generate, evaluate, refine.
 
@@ -317,7 +340,9 @@ class OrchestratorRecipeFactory:
                         "follow it exactly."
                     ),
                     config=ModelConfig(
-                        max_output_tokens=32_000, backend=backend,
+                        max_output_tokens=32_000,
+                        backend=backend,
+                        reasoning_effort_policy=ReasoningEffortPolicy.FORCE_MEDIUM,
                     ),
                 ),
                 ModelDescriptor(
@@ -362,6 +387,7 @@ class OrchestratorRecipeFactory:
             orchestrator_base_url=api_base,
             max_delegation_depth=max_delegation_depth,
             parallel_tool_calls=parallel_tool_calls,
+            orchestrator_reasoning_effort=orchestrator_reasoning_effort,
             orchestrator_instructions=(
                 "You are an orchestrator that drives a structured "
                 "plan-generate-evaluate loop to produce high-quality "
@@ -412,6 +438,7 @@ class OrchestratorRecipeFactory:
         orchestrator_model: str = "openai/openai/gpt-5.2",
         specialists: list[ModelDescriptor] | None = None,
         max_delegation_depth: int = 3,
+        orchestrator_reasoning_effort: str | None = None,
     ) -> NemoSwitchyardOrchestratorStrategyConfig:
         """General-purpose — planner + simple_tasks specialists.
 
@@ -468,6 +495,7 @@ class OrchestratorRecipeFactory:
             orchestrator_api_key=api_key,
             orchestrator_base_url=api_base,
             max_delegation_depth=max_delegation_depth,
+            orchestrator_reasoning_effort=orchestrator_reasoning_effort,
             orchestrator_instructions=(
                 "You are a helpful, general-purpose assistant. "
                 "Answer the user's question directly and helpfully."

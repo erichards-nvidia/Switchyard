@@ -540,7 +540,7 @@ def _cmd_orchestrator(args: argparse.Namespace) -> None:
             orchestrator_base_url=api_base,
             max_delegation_depth=args.max_delegation_depth,
         )
-        factory_method = getattr(OrchestratorRecipeFactory, preset)
+        factory_method = OrchestratorRecipeFactory.get(preset)
         default_config = factory_method(api_key=api_key, api_base=api_base)
         specialist_names = [s.tool_name or s.model_id for s in default_config.available_models]
         logger.info(
@@ -938,13 +938,14 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     _add_common_args(orc)
+    from nemo_switchyard.config.orchestrator_recipes import OrchestratorRecipeFactory
     orc.add_argument(
         "--preset", type=str, default=None,
-        choices=["tb2", "swe_bench", "general"],
+        choices=OrchestratorRecipeFactory.RECIPES,
         help=(
             "Named recipe preset. Configures specialists, prompts, and "
             "descriptions automatically. Explicit flags override preset "
-            "defaults. Available: tb2, swe_bench, general."
+            "defaults."
         ),
     )
     orc.add_argument(

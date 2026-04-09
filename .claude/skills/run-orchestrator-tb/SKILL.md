@@ -17,9 +17,10 @@ The orchestrator uses `OrchestratorRecipeFactory` (in `nemo_switchyard/config/or
 |--------|-------------------|------------|----------|
 | `tb2` | 1x Nemotron-v3 | `quick_tasks` | TerminalBench 2.0 / systems workload |
 | `swe_bench` | 1x Nemotron-v3 | `quick_edits` | SWE-bench / code repair workload |
+| `evaluator_optimizer` | 1x GPT-5.2 + 1x GPT-5.2 + 1x GPT-5.2 | `planner`, `generator`, `evaluator` | Plan-generate-evaluate loop |
 | `general` | 1x GPT-5.2 + 1x Nemotron-v3 | `planner`, `simple_tasks` | General-purpose workload |
 
-All presets accept: `api_key`, `api_base`, `orchestrator_model`, `specialists` (custom override), `max_delegation_depth`.
+All presets accept: `api_key`, `api_base`, `orchestrator_model`, `specialists` (custom override), `max_delegation_depth`. The canonical list lives in `OrchestratorRecipeFactory.RECIPES`.
 
 ## Parameters
 

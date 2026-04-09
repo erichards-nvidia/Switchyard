@@ -292,10 +292,11 @@ def main() -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
+    from nemo_switchyard.config.orchestrator_recipes import OrchestratorRecipeFactory
     parser.add_argument(
         "--preset", type=str, default=None,
-        choices=["tb2", "swe_bench", "general"],
-        help="Named recipe preset (tb2, swe_bench, general). Overrides specialist/prompt defaults.",
+        choices=OrchestratorRecipeFactory.RECIPES,
+        help="Named recipe preset. Overrides specialist/prompt defaults.",
     )
     parser.add_argument(
         "--orchestrator-model", type=str, default=DEFAULT_ORCHESTRATOR_MODEL,
