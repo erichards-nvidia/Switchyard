@@ -71,8 +71,13 @@ _DELEGATION_GUIDANCE = (
     "answers.\n"
     "- Answer directly only for trivial follow-ups or when no specialist "
     "would add value.\n\n"
-    "When delegating, pass the full task context to the specialist — "
-    "include any response format constraints the user specified."
+    "CRITICAL — the specialist can ONLY see the text you pass in the tool "
+    "call. It has NO access to the conversation history, system prompt, or "
+    "any prior messages. You MUST include in your tool call:\n"
+    "1. The complete task description.\n"
+    "2. ALL response format requirements VERBATIM (JSON schemas, field "
+    "names, structural constraints). Do NOT summarize — copy them exactly.\n"
+    "3. Any relevant context from prior messages the specialist needs."
 )
 
 _DEFAULT_SPECIALIST_INSTRUCTIONS = (
@@ -409,9 +414,16 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
 
         self._has_specialists = len(tools) > 0
 
-        orchestrator_settings = ModelSettings(
-            parallel_tool_calls=config.parallel_tool_calls,
-        )
+        orch_settings_kwargs: dict[str, Any] = {
+            "parallel_tool_calls": config.parallel_tool_calls,
+        }
+        if config.orchestrator_reasoning_effort:
+            from agents.model_settings import Reasoning
+            orch_settings_kwargs["reasoning"] = Reasoning(
+                effort=config.orchestrator_reasoning_effort,
+            )
+
+        orchestrator_settings = ModelSettings(**orch_settings_kwargs)
 
         self._agent = Agent(
             name="orchestrator",
