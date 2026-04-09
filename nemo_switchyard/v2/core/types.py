@@ -24,11 +24,77 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass
 
+from openai.pagination import AsyncPage
+from openai.types import Model
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from pydantic import BaseModel, ConfigDict, model_validator
 
 log = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# RouteDecision — returned by RouteMiddleware.aroute_only()
+# ---------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class ChainContext:
+    """Typed per-request state shared across the chain.
+
+    Replaces the untyped ``ProxyContext.metadata: dict[str, Any]``.
+    Each field is ``None`` until the responsible middleware sets it.
+    """
+
+    original_request: ChatRequest | None = None
+    """Snapshot of the request before any forwards mutated it.
+    Set by RequestBuffer (or equivalent forward)."""
+
+    route_decision: RouteDecision | None = None
+    """Routing decision, if a Router ran."""
+
+
+@dataclass(frozen=True, slots=True)
+class RouteDecision:
+    """The outcome of a routing decision.
+
+    Only ``routed_model`` is universal. Everything else is router-specific
+    and goes in ``extras``.
+    """
+
+    routed_model: str
+    """The model selected by the router."""
+
+    extras: dict[str, object] | None = None
+    """Router-specific metadata (tier, scores, thresholds, timing, etc.)."""
+
+
+# ---------------------------------------------------------------------------
+# ClientInfo — returned by BackendMiddleware.get_client_info()
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class ClientInfo:
+    """Description of an LLM client used by a backend."""
+
+    client_type: str
+    """Client type (e.g. "openai", "anthropic", "litellm")."""
+
+    base_url: str
+    """Base URL of the LLM API."""
+
+    model: str
+    """Model name, or "<routed>" / "<from request>" if dynamic."""
+
+
+# ---------------------------------------------------------------------------
+# ModelList — returned by BackendMiddleware.alist_models()
+# ---------------------------------------------------------------------------
+
+ModelList = AsyncPage[Model]
+"""Type alias for the paginated model listing from the OpenAI SDK."""
 
 
 # ---------------------------------------------------------------------------
