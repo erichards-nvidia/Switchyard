@@ -17,6 +17,9 @@ from nemo_switchyard.config.orchestrator import (
     NemoSwitchyardOrchestratorStrategyConfig,
     SpecialistAgentSpec,
 )
+from nemo_switchyard.config.orchestrator_recipes import (
+    OrchestratorRoles,
+)
 from nemo_switchyard.config.plugin_router import (
     PluginRouterStrategyConfig,
 )
@@ -46,6 +49,7 @@ __all__ = [
     "ModelDescriptor",
     "NemoSwitchyardOrchestratorStrategyConfig",
     "SpecialistAgentSpec",
+    "OrchestratorRoles",
     "PluginRouterStrategyConfig",
     "ModelBackendConfig",
     "ModelConfig",

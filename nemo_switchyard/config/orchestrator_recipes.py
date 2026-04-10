@@ -11,7 +11,6 @@ from nemo_switchyard.config.orchestrator import (
 from nemo_switchyard.config.routellm import (
     ModelBackendConfig,
     ModelConfig,
-    ReasoningEffortPolicy,
 )
 
 
@@ -21,6 +20,210 @@ def _backend(
     if api_base or api_key:
         return ModelBackendConfig(api_base=api_base, api_key=api_key)
     return None
+
+
+class OrchestratorRoles:
+    """Reusable role definitions for orchestrator recipes.
+
+    Each static method returns a :class:`ModelDescriptor` for a canonical
+    role.  Roles are the composable building blocks of orchestrator
+    recipes -- two recipes can share a role by calling the same factory
+    method, optionally swapping the backing model or output budget.
+
+    Parameters common to all roles:
+
+    * *model_id* -- which LLM backs the role (swap cheap / expensive).
+    * *backend* -- endpoint connectivity (``api_base``, ``api_key``).
+    * *max_output_tokens* -- per-call output budget.
+    """
+
+    @staticmethod
+    def quick_tasks(
+        model_id: str = "nvidia/nvidia/nemotron-3-super-v3",
+        *,
+        backend: ModelBackendConfig | None = None,
+        max_output_tokens: int = 16_000,
+    ) -> ModelDescriptor:
+        """Terminal / systems specialist -- shell commands, file ops, sysadmin."""
+        return ModelDescriptor(
+            model_id=model_id,
+            tool_name="quick_tasks",
+            description=(
+                "Specialist for terminal and systems tasks: shell "
+                "commands (single or piped), file operations, text "
+                "processing (grep, sed, awk), package management, "
+                "service management, log inspection, network "
+                "diagnostics, cron jobs, permissions, disk usage, "
+                "process management, and any task that can be "
+                "answered in a single well-crafted response."
+            ),
+            instructions=(
+                "You are a specialist for terminal and systems "
+                "tasks in a Linux environment. Be concise and "
+                "direct. Provide exact commands, file contents, or "
+                "configuration as requested. If the task includes "
+                "a required response format (JSON schema, "
+                "structured output, etc.), you MUST follow it "
+                "exactly."
+            ),
+            config=ModelConfig(
+                max_output_tokens=max_output_tokens, backend=backend,
+            ),
+        )
+
+    @staticmethod
+    def quick_edits(
+        model_id: str = "nvidia/nvidia/nemotron-3-super-v3",
+        *,
+        backend: ModelBackendConfig | None = None,
+        max_output_tokens: int = 16_000,
+    ) -> ModelDescriptor:
+        """Code specialist -- simple patches, test lookups, grep searches."""
+        return ModelDescriptor(
+            model_id=model_id,
+            tool_name="quick_edits",
+            description=(
+                "Specialist for straightforward code tasks: simple "
+                "patches, single-file edits, test lookups, grep-style "
+                "searches, boilerplate edits, and quick factual "
+                "questions about the codebase."
+            ),
+            instructions=(
+                "You are a specialist for quick code edits and "
+                "lookups. Produce clean, minimal diffs. If the task "
+                "includes a required response format, follow it "
+                "exactly."
+            ),
+            config=ModelConfig(
+                max_output_tokens=max_output_tokens, backend=backend,
+            ),
+        )
+
+    @staticmethod
+    def reviewer(
+        model_id: str = "openai/openai/gpt-5.2",
+        *,
+        backend: ModelBackendConfig | None = None,
+        max_output_tokens: int = 32_000,
+    ) -> ModelDescriptor:
+        """Reviewer -- validates output for correctness, completeness, format."""
+        return ModelDescriptor(
+            model_id=model_id,
+            tool_name="reviewer",
+            description=(
+                "Specialist that reviews output for bugs, "
+                "missing steps, and format issues, then directly "
+                "fixes them. Pass the task, requirements, and "
+                "the generator\u2019s output. Returns a "
+                "corrected version or UNCHANGED if correct."
+            ),
+            instructions=(
+                "You are a reviewer specialist. You receive a "
+                "task description and a draft output from a "
+                "generator.\n\n"
+                "Review the draft for:\n"
+                "- Correctness: are commands, code, and logic "
+                "correct? Fix any bugs or wrong commands.\n"
+                "- Completeness: are all requirements addressed?\n"
+                "- Format compliance: does it match the required "
+                "response format exactly?\n\n"
+                "If ANY fix is needed (bugs, missing steps, wrong "
+                "format), output the CORRECTED version in full. "
+                "Do not describe what you changed \u2014 just "
+                "output the fixed result.\n\n"
+                "If the draft is already correct, respond with "
+                "exactly: UNCHANGED\n\n"
+                "Do not copy the draft if it is already correct."
+            ),
+            config=ModelConfig(
+                max_output_tokens=max_output_tokens, backend=backend,
+            ),
+        )
+
+    @staticmethod
+    def planner(
+        model_id: str = "openai/openai/gpt-5.2",
+        *,
+        backend: ModelBackendConfig | None = None,
+        max_output_tokens: int = 128_000,
+    ) -> ModelDescriptor:
+        """Planner -- complex reasoning, multi-step decomposition, synthesis."""
+        return ModelDescriptor(
+            model_id=model_id,
+            tool_name="planner",
+            description=(
+                "Specialist for complex reasoning and planning: "
+                "breaking down multi-step problems, creating "
+                "strategies, analyzing tradeoffs, synthesizing "
+                "information from multiple sources, and producing "
+                "well-structured final answers."
+            ),
+            instructions=(
+                "You are a specialist for complex reasoning and "
+                "planning. Break problems down step by step. "
+                "Provide thorough, well-structured answers."
+            ),
+            config=ModelConfig(
+                max_output_tokens=max_output_tokens, backend=backend,
+            ),
+        )
+
+    @staticmethod
+    def simple_tasks(
+        model_id: str = "nvidia/nvidia/nemotron-3-super-v3",
+        *,
+        backend: ModelBackendConfig | None = None,
+        max_output_tokens: int = 16_000,
+    ) -> ModelDescriptor:
+        """Simple tasks -- lookups, formatting, boilerplate, factual questions."""
+        return ModelDescriptor(
+            model_id=model_id,
+            tool_name="simple_tasks",
+            description=(
+                "Specialist for straightforward execution: simple "
+                "lookups, quick calculations, text formatting, "
+                "boilerplate generation, factual questions, and "
+                "tasks that don't require multi-step reasoning."
+            ),
+            instructions=(
+                "You are a specialist for quick, straightforward "
+                "tasks. Be concise and direct."
+            ),
+            config=ModelConfig(
+                max_output_tokens=max_output_tokens, backend=backend,
+            ),
+        )
+
+    @staticmethod
+    def executor(
+        model_id: str = "nvidia/nvidia/nemotron-3-super-v3",
+        *,
+        backend: ModelBackendConfig | None = None,
+        max_output_tokens: int = 16_000,
+    ) -> ModelDescriptor:
+        """Executor -- carries out well-defined tasks from a coordinator."""
+        return ModelDescriptor(
+            model_id=model_id,
+            tool_name="executor",
+            description=(
+                "Specialist for executing well-defined tasks: writing "
+                "code, running commands, producing configurations, "
+                "generating text, and any task that has been clearly "
+                "specified. Works best with complete, self-contained "
+                "instructions."
+            ),
+            instructions=(
+                "You are an executor specialist. You receive clearly "
+                "defined tasks and produce precise, complete results. "
+                "If the task includes a required response format "
+                "(JSON schema, structured output, etc.), you MUST "
+                "follow it exactly. Do not add commentary outside "
+                "the requested format."
+            ),
+            config=ModelConfig(
+                max_output_tokens=max_output_tokens, backend=backend,
+            ),
+        )
 
 
 class OrchestratorRecipeFactory:
@@ -44,7 +247,9 @@ class OrchestratorRecipeFactory:
         proxy = NemoSwitchyardRecipes.orchestrator_recipe(config=config)
     """
 
-    RECIPES: list[str] = ["tb2", "swe_bench", "evaluator_optimizer", "general"]
+    RECIPES: list[str] = [
+        "tb2", "swe_bench", "evaluator_optimizer", "cost_optimized", "general",
+    ]
 
     @classmethod
     def get(cls, recipe_id: str) -> Callable[..., NemoSwitchyardOrchestratorStrategyConfig]:
@@ -78,33 +283,7 @@ class OrchestratorRecipeFactory:
         backend = _backend(api_key, api_base)
 
         if specialists is None:
-            specialists = [
-                ModelDescriptor(
-                    model_id="nvidia/nvidia/nemotron-3-super-v3",
-                    tool_name="quick_tasks",
-                    description=(
-                        "Specialist for terminal and systems tasks: shell "
-                        "commands (single or piped), file operations, text "
-                        "processing (grep, sed, awk), package management, "
-                        "service management, log inspection, network "
-                        "diagnostics, cron jobs, permissions, disk usage, "
-                        "process management, and any task that can be "
-                        "answered in a single well-crafted response."
-                    ),
-                    instructions=(
-                        "You are a specialist for terminal and systems "
-                        "tasks in a Linux environment. Be concise and "
-                        "direct. Provide exact commands, file contents, or "
-                        "configuration as requested. If the task includes "
-                        "a required response format (JSON schema, "
-                        "structured output, etc.), you MUST follow it "
-                        "exactly."
-                    ),
-                    config=ModelConfig(
-                        max_output_tokens=16_000, backend=backend,
-                    ),
-                ),
-            ]
+            specialists = [OrchestratorRoles.quick_tasks(backend=backend)]
 
         return NemoSwitchyardOrchestratorStrategyConfig(
             orchestrator_model=orchestrator_model,
@@ -181,27 +360,7 @@ class OrchestratorRecipeFactory:
         backend = _backend(api_key, api_base)
 
         if specialists is None:
-            specialists = [
-                ModelDescriptor(
-                    model_id="nvidia/nvidia/nemotron-3-super-v3",
-                    tool_name="quick_edits",
-                    description=(
-                        "Specialist for straightforward code tasks: simple "
-                        "patches, single-file edits, test lookups, grep-style "
-                        "searches, boilerplate edits, and quick factual "
-                        "questions about the codebase."
-                    ),
-                    instructions=(
-                        "You are a specialist for quick code edits and "
-                        "lookups. Produce clean, minimal diffs. If the task "
-                        "includes a required response format, follow it "
-                        "exactly."
-                    ),
-                    config=ModelConfig(
-                        max_output_tokens=16_000, backend=backend,
-                    ),
-                ),
-            ]
+            specialists = [OrchestratorRoles.quick_edits(backend=backend)]
 
         return NemoSwitchyardOrchestratorStrategyConfig(
             orchestrator_model=orchestrator_model,
@@ -252,139 +411,34 @@ class OrchestratorRecipeFactory:
         api_key: str | None = None,
         api_base: str | None = None,
         orchestrator_model: str = "openai/openai/gpt-5.2",
-        planner_model: str = "openai/openai/gpt-5.2",
-        generator_model: str = "openai/openai/gpt-5.2",
-        evaluator_model: str = "openai/openai/gpt-5.2",
+        reviewer_model: str = "openai/openai/gpt-5.2",
         specialists: list[ModelDescriptor] | None = None,
-        max_delegation_depth: int = 10,
+        max_delegation_depth: int = 4,
         parallel_tool_calls: bool = False,
         orchestrator_reasoning_effort: str | None = "medium",
     ) -> NemoSwitchyardOrchestratorStrategyConfig:
-        """Evaluator-Optimizer loop — plan, generate, evaluate, refine.
+        """Generate-review pipeline \u2014 orchestrator produces, reviewer checks.
 
-        The orchestrator drives a multi-turn loop:
+        The orchestrator answers directly (like a normal LLM call),
+        then passes its own output through a reviewer that catches
+        bugs, missing steps, and format issues.  The reviewer either
+        fixes the output in-place or returns UNCHANGED.
 
-        1. **Planner** decomposes the task into a structured approach.
-        2. **Generator** produces the response following the plan.
-        3. **Evaluator** reviews the output and either approves or returns
-           actionable feedback.
-        4. On feedback, the orchestrator calls the generator again with
-           the evaluator's critique.  The loop repeats until the evaluator
-           approves or *max_delegation_depth* is exhausted.
+        This adds at most 1 specialist call per turn with no feedback
+        loop.
 
-        Default specialists (overridable via *specialists*):
-          - ``planner`` (GPT-5.2): task decomposition and approach design.
-          - ``generator`` (Nemotron-v3): code / response production.
-          - ``evaluator`` (GPT-5.2): quality review and feedback.
+        Default specialist (overridable via *specialists*):
+          - ``reviewer`` (GPT-5.2): review for bugs/issues and fix.
 
         Args:
-            planner_model: Model for the planner specialist.
-            generator_model: Model for the generator specialist.
-            evaluator_model: Model for the evaluator specialist.
+            reviewer_model: Model for the reviewer specialist.
             parallel_tool_calls: Allow concurrent specialist invocation.
-                Defaults to ``False`` since the eval-opt loop is
-                inherently sequential.
         """
         backend = _backend(api_key, api_base)
 
         if specialists is None:
             specialists = [
-                ModelDescriptor(
-                    model_id=planner_model,
-                    tool_name="planner",
-                    description=(
-                        "Specialist for task analysis and planning. Call "
-                        "this ONCE at the start of each request. It "
-                        "decomposes a task into a clear, step-by-step "
-                        "approach. Do NOT call again on retries \u2014 the "
-                        "plan is fixed; only the generator iterates."
-                    ),
-                    instructions=(
-                        "You are a planning specialist. Given a task, "
-                        "produce a concise, actionable plan:\n"
-                        "1. Restate the goal in one sentence.\n"
-                        "2. List the concrete steps to achieve it.\n"
-                        "3. Identify risks, edge cases, or constraints.\n"
-                        "4. State clear acceptance criteria.\n\n"
-                        "Do NOT produce code or patches — only the plan. "
-                        "If the task includes a required response format, "
-                        "note it in the acceptance criteria so the "
-                        "generator follows it."
-                    ),
-                    config=ModelConfig(
-                        max_output_tokens=16_000, backend=backend,
-                    ),
-                ),
-                ModelDescriptor(
-                    model_id=generator_model,
-                    tool_name="generator",
-                    description=(
-                        "Specialist for producing code, patches, configs, "
-                        "shell commands, or any concrete output. Call this "
-                        "AFTER the planner has provided a plan. Pass the "
-                        "plan and full task context. On subsequent "
-                        "iterations, also pass the evaluator's feedback "
-                        "so the generator can address specific issues."
-                    ),
-                    instructions=(
-                        "You are a generator specialist. You receive a "
-                        "task, a plan, and optionally a PREVIOUS ATTEMPT "
-                        "with EVALUATOR FEEDBACK.\n\n"
-                        "If evaluator feedback is provided:\n"
-                        "- This is a RETRY. Your previous output was "
-                        "rejected for specific reasons.\n"
-                        "- Address EVERY point in the feedback before "
-                        "anything else.\n"
-                        "- Do not start from scratch \u2014 fix the "
-                        "specific issues in your previous output.\n"
-                        "- If a format issue was flagged, fix it exactly.\n\n"
-                        "If no feedback is provided:\n"
-                        "- This is the first attempt. Follow the plan.\n\n"
-                        "Always:\n"
-                        "- Produce clean, complete output.\n"
-                        "- If the task includes a required response format "
-                        "(JSON schema, structured output, etc.), you MUST "
-                        "follow it exactly."
-                    ),
-                    config=ModelConfig(
-                        max_output_tokens=32_000,
-                        backend=backend,
-                        reasoning_effort_policy=ReasoningEffortPolicy.FORCE_MEDIUM,
-                    ),
-                ),
-                ModelDescriptor(
-                    model_id=evaluator_model,
-                    tool_name="evaluator",
-                    description=(
-                        "Specialist for reviewing generator output against "
-                        "the plan and acceptance criteria. Call this AFTER "
-                        "the generator has produced output. Pass the "
-                        "original task, the plan, and the generator's "
-                        "output. The evaluator either APPROVES or returns "
-                        "specific, actionable feedback for the next "
-                        "generator iteration."
-                    ),
-                    instructions=(
-                        "You are an evaluator specialist. You review "
-                        "output produced by a generator against the "
-                        "original task and plan.\n\n"
-                        "Check for:\n"
-                        "- Correctness: does the output solve the task?\n"
-                        "- Completeness: are all plan steps addressed?\n"
-                        "- Edge cases: are risks from the plan handled?\n"
-                        "- Format compliance: does it match any required "
-                        "response format?\n\n"
-                        "Respond with one of:\n"
-                        "- APPROVED: <brief summary of why it passes>\n"
-                        "- FEEDBACK: <numbered list of specific issues to "
-                        "fix, each with a concrete suggestion>\n\n"
-                        "Be concise. Do not rewrite the solution — only "
-                        "state what needs to change and why."
-                    ),
-                    config=ModelConfig(
-                        max_output_tokens=8_000, backend=backend,
-                    ),
-                ),
+                OrchestratorRoles.reviewer(reviewer_model, backend=backend),
             ]
 
         return NemoSwitchyardOrchestratorStrategyConfig(
@@ -396,53 +450,119 @@ class OrchestratorRecipeFactory:
             parallel_tool_calls=parallel_tool_calls,
             orchestrator_reasoning_effort=orchestrator_reasoning_effort,
             orchestrator_instructions=(
-                "You are an orchestrator that drives a structured "
-                "plan-generate-evaluate loop to produce high-quality "
-                "output. Follow the user's instructions precisely, "
-                "including any response format requirements."
+                "You are an expert assistant. Answer the user\u2019s "
+                "request directly and completely. Follow all "
+                "instructions precisely, including any response format "
+                "requirements (JSON schemas, structured output, etc.)."
             ),
             delegation_guidance=(
-                "\n\nYou have three specialist tools: planner, generator, "
-                "and evaluator. Follow this protocol:\n\n"
-                "STEP 1 \u2014 PLAN (once): Call `planner` with the full "
-                "task description. Save the plan. Do NOT call `planner` "
-                "again for this request \u2014 the plan is fixed.\n\n"
-                "STEP 2 \u2014 GENERATE: Call `generator` with:\n"
-                "  - The full task description\n"
-                "  - The plan from step 1\n"
-                "  - If this is a retry: the PREVIOUS attempt and the "
-                "evaluator\u2019s FEEDBACK (see step 4)\n\n"
-                "STEP 3 \u2014 EVALUATE: Call `evaluator` with:\n"
-                "  - The full task description\n"
-                "  - The plan\n"
-                "  - The generator\u2019s output\n"
-                "The evaluator responds APPROVED or FEEDBACK.\n\n"
-                "STEP 4 \u2014 ITERATE (if FEEDBACK): Call `generator` "
-                "again. You MUST include ALL of:\n"
-                "  - The full task description\n"
-                "  - The plan\n"
-                "  - The PREVIOUS generator output that was rejected\n"
-                "  - The evaluator\u2019s FEEDBACK verbatim\n"
-                "Then call `evaluator` on the new output. Repeat steps "
-                "3\u20134 up to 2 more times (3 generate attempts max).\n\n"
-                "STEP 5 \u2014 RETURN: Return the generator\u2019s latest "
-                "output as your final answer. Do NOT add wrapper "
-                "commentary \u2014 return it directly.\n\n"
-                "CRITICAL \u2014 context forwarding:\n"
-                "Each specialist can ONLY see the text you pass in the "
-                "tool call. It has NO memory of prior calls. You MUST "
-                "include in EVERY tool call:\n"
-                "1. The complete task description.\n"
-                "2. ALL response format requirements VERBATIM (copy them "
-                "exactly, do NOT summarize).\n"
-                "3. For generator retries: the previous attempt AND the "
-                "evaluator\u2019s feedback. This is how the generator "
-                "learns from failures. Without it, the generator will "
-                "repeat the same mistakes."
+                "\n\nYou have a `reviewer` tool. After producing your "
+                "answer, call `reviewer` to check it before returning.\n\n"
+                "Protocol:\n"
+                "1. Produce your answer directly (do NOT use a tool "
+                "for this).\n"
+                "2. Call `reviewer` with:\n"
+                "   - The task description and format requirements\n"
+                "   - Your draft answer\n"
+                "3. If reviewer returns UNCHANGED, return your "
+                "original answer.\n"
+                "   If reviewer returns a corrected version, return "
+                "that instead.\n\n"
+                "Do NOT add wrapper commentary \u2014 return the "
+                "final answer directly.\n\n"
+                "The reviewer can ONLY see what you pass it. Include "
+                "all format requirements VERBATIM."
             ),
             default_specialist_instructions=(
                 "You are a specialist handling a delegated subtask. "
                 "Follow your role-specific instructions precisely."
+            ),
+        )
+
+    @staticmethod
+    def cost_optimized(
+        *,
+        api_key: str | None = None,
+        api_base: str | None = None,
+        orchestrator_model: str = "openai/openai/gpt-5.2",
+        executor_model: str = "nvidia/nvidia/nemotron-3-super-v3",
+        reviewer_model: str = "nvidia/nvidia/nemotron-3-super-v3",
+        specialists: list[ModelDescriptor] | None = None,
+        max_delegation_depth: int = 4,
+        orchestrator_reasoning_effort: str | None = "medium",
+    ) -> NemoSwitchyardOrchestratorStrategyConfig:
+        """Cost-optimized -- expensive orchestrator, cheap executor + reviewer.
+
+        The orchestrator (expensive model) plans and coordinates.  All
+        execution is delegated to a cheap executor, then validated by a
+        cheap reviewer.  This maximises cheap-model usage while keeping
+        planning quality high.
+
+        Default specialists (overridable via *specialists*):
+          - ``executor`` (Nemotron-v3): carries out well-defined tasks.
+          - ``reviewer`` (Nemotron-v3): validates output for correctness.
+
+        Args:
+            executor_model: Model for the executor specialist.
+            reviewer_model: Model for the reviewer specialist.
+        """
+        backend = _backend(api_key, api_base)
+
+        if specialists is None:
+            specialists = [
+                OrchestratorRoles.executor(executor_model, backend=backend),
+                OrchestratorRoles.reviewer(reviewer_model, backend=backend),
+            ]
+
+        return NemoSwitchyardOrchestratorStrategyConfig(
+            orchestrator_model=orchestrator_model,
+            available_models=specialists,
+            orchestrator_api_key=api_key,
+            orchestrator_base_url=api_base,
+            max_delegation_depth=max_delegation_depth,
+            orchestrator_reasoning_effort=orchestrator_reasoning_effort,
+            orchestrator_instructions=(
+                "You are a planning and coordination agent. Your job is "
+                "to understand the task, break it into steps, and delegate "
+                "all execution to your specialist tools. Follow the user's "
+                "instructions precisely, including any response format "
+                "requirements (JSON schemas, structured output, etc.)."
+            ),
+            delegation_guidance=(
+                "\n\nYou have two specialist tools:\n"
+                "- `executor`: carries out well-defined tasks (code, "
+                "commands, text generation, configuration, etc.)\n"
+                "- `reviewer`: validates output for correctness, "
+                "completeness, and format compliance\n\n"
+                "Workflow:\n"
+                "1. Analyze the task and plan your approach.\n"
+                "2. Delegate execution to `executor` with complete, "
+                "self-contained instructions.\n"
+                "3. For non-trivial tasks, pass the executor's output "
+                "through `reviewer` along with the original requirements.\n"
+                "4. If reviewer returns UNCHANGED, use the executor's "
+                "output. If reviewer returns a corrected version, use "
+                "that instead.\n\n"
+                "Do NOT execute tasks yourself \u2014 always delegate to "
+                "`executor`. Your role is planning and coordination.\n\n"
+                "CRITICAL \u2014 specialists can ONLY see the text you "
+                "pass in the tool call. They have NO access to the "
+                "conversation history, system prompt, or prior messages. "
+                "You MUST include in your tool call:\n"
+                "1. The complete task description.\n"
+                "2. ALL response format requirements VERBATIM (JSON "
+                "schemas, field names, structural constraints). Do NOT "
+                "summarize \u2014 copy them exactly.\n"
+                "3. Any relevant context from prior messages.\n"
+                "4. For reviewer: include both the requirements and "
+                "the executor's output to validate."
+            ),
+            default_specialist_instructions=(
+                "You are a specialist handling a delegated subtask. "
+                "Provide a precise, complete answer. If the task "
+                "includes a required response format (JSON schema, "
+                "structured output, etc.), you MUST follow it exactly. "
+                "Do not add commentary outside the requested format."
             ),
         )
 
@@ -467,42 +587,8 @@ class OrchestratorRecipeFactory:
 
         if specialists is None:
             specialists = [
-                ModelDescriptor(
-                    model_id="openai/openai/gpt-5.2",
-                    tool_name="planner",
-                    description=(
-                        "Specialist for complex reasoning and planning: "
-                        "breaking down multi-step problems, creating "
-                        "strategies, analyzing tradeoffs, synthesizing "
-                        "information from multiple sources, and producing "
-                        "well-structured final answers."
-                    ),
-                    instructions=(
-                        "You are a specialist for complex reasoning and "
-                        "planning. Break problems down step by step. "
-                        "Provide thorough, well-structured answers."
-                    ),
-                    config=ModelConfig(
-                        max_output_tokens=128_000, backend=backend,
-                    ),
-                ),
-                ModelDescriptor(
-                    model_id="nvidia/nvidia/nemotron-3-super-v3",
-                    tool_name="simple_tasks",
-                    description=(
-                        "Specialist for straightforward execution: simple "
-                        "lookups, quick calculations, text formatting, "
-                        "boilerplate generation, factual questions, and "
-                        "tasks that don't require multi-step reasoning."
-                    ),
-                    instructions=(
-                        "You are a specialist for quick, straightforward "
-                        "tasks. Be concise and direct."
-                    ),
-                    config=ModelConfig(
-                        max_output_tokens=16_000, backend=backend,
-                    ),
-                ),
+                OrchestratorRoles.planner(backend=backend),
+                OrchestratorRoles.simple_tasks(backend=backend),
             ]
 
         return NemoSwitchyardOrchestratorStrategyConfig(

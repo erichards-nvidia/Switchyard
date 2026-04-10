@@ -21,6 +21,7 @@ from nemo_switchyard.config.orchestrator import (
 )
 from nemo_switchyard.config.orchestrator_recipes import (
     OrchestratorRecipeFactory,
+    OrchestratorRoles,
 )
 from nemo_switchyard.config.routellm import (
     ModelBackendConfig,
@@ -101,6 +102,7 @@ __all__ = [
     "NemoSwitchyardOrchestratorStrategyConfig",
     "ModelDescriptor",
     "OrchestratorRecipeFactory",
+    "OrchestratorRoles",
     "SpecialistAgentSpec",
     # Exceptions
     "NemoSwitchyardError",
