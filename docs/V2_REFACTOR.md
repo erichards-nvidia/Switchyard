@@ -109,7 +109,6 @@ exist.
 | Current Strategy                    | Becomes                  | Reason                                                     |
 |-------------------------------------|--------------------------|------------------------------------------------------------|
 | `RequestBufferStrategy`             | `RequestProcessor`      | Stores original request, passes through                    |
-| `DebugStrategy`                     | `DebugRequestProcessor` + `DebugResponseProcessor` | Two classes sharing config (see Bidirectional Middleware below) |
 | `AnthropicToOpenAIStrategy`         | `RequestProcessor`      | Translates request format before backend                   |
 | `OpenAIToAnthropicStrategy`         | `ResponseProcessor`     | Translates response format after backend                   |
 | `StreamingDataLoggingStrategy`      | `ResponseProcessor`     | Logs response data                                         |
@@ -139,49 +138,6 @@ switchyard = (
 ```
 
 Instead of RouteLLM owning its own LiteLLM/OpenAI client internally.
-
-**Bidirectional middleware pattern:**
-
-Some middleware naturally brackets the backend call — observability, tracing, timing.
-DebugStrategy is the first example, but any future metrics/tracing middleware will
-need this too. The solution is two classes sharing config, not a fourth ABC:
-
-```python
-@dataclass
-class DebugConfig:
-    verbose: bool = False
-
-class DebugRequestProcessor(RequestProcessor):
-    def __init__(self, config: DebugConfig) -> None:
-        self._config = config
-
-    async def process(self, ctx: ProxyContext, request: ChatRequest) -> ChatRequest:
-        log.info("Request: model=%s stream=%s", request.model, request.stream)
-        return request
-
-class DebugResponseProcessor(ResponseProcessor):
-    def __init__(self, config: DebugConfig) -> None:
-        self._config = config
-
-    async def process(self, ctx: ProxyContext, response: ChatResponse) -> ChatResponse:
-        log.info("Response: streaming=%s", isinstance(response, ResponseStream))
-        return response
-```
-
-The builder gets `.observe()` sugar that registers both halves:
-
-```python
-debug_config = DebugConfig(verbose=True)
-switchyard = (
-    Switchyard.builder(OpenAILLMBackend(config))
-    .observe(DebugRequestProcessor(debug_config), DebugResponseProcessor(debug_config))
-    .build()
-)
-```
-
-`.observe(fwd, bwd)` is just `.request_processor(fwd).response_processor(bwd)` — pure convenience.
-Don't add a `BidirectionalMiddleware` ABC. A fifth category undermines the
-role-based split that makes the architecture valuable.
 
 **Strategies that cannot split:**
 - `LatencyRoutingStrategy` — the routing decision depends on measuring
@@ -314,79 +270,6 @@ typed fields (`response.choices`, `response.usage`, `response.model`).
 For streaming, `ResponseStream` wraps `AsyncIterator[ChatCompletionChunk]`
 with composable taps and maps. Response processors `isinstance` check
 to handle both variants.
-
-### ResponseStream: composable response processing over streams
-
-The key design consideration for response processors is that multiple
-processors may need access to the same stream. A logging response processor
-and a translation response processor both need to see every chunk. A raw
-`AsyncIterator` can only be consumed once — two consumers fight.
-
-```python
-class ResponseStream:
-    """
-    Wraps an async chunk iterator with composable taps and transforms.
-
-    Backward middlewares don't consume the stream directly. They register
-    taps (observe chunks) or maps (transform chunks). The stream is
-    consumed once, at the server layer, and all registered callbacks fire
-    in order.
-    """
-
-    def __init__(self, source: AsyncIterator[ChatCompletionChunk]) -> None:
-        self._source = source
-        self._taps: list[Callable[[ChatCompletionChunk], Awaitable[None]]] = []
-        self._maps: list[Callable[[ChatCompletionChunk], Awaitable[ChatCompletionChunk]]] = []
-
-    def tap(self, callback: Callable[[ChatCompletionChunk], Awaitable[None]]) -> ResponseStream:
-        """Register a callback that observes every chunk (logging, metrics)."""
-        self._taps.append(callback)
-        return self
-
-    def map(self, fn: Callable[[ChatCompletionChunk], Awaitable[ChatCompletionChunk]]) -> ResponseStream:
-        """Register a transform applied to every chunk (translation, filtering)."""
-        self._maps.append(fn)
-        return self
-
-    async def __aiter__(self) -> AsyncIterator[ChatCompletionChunk]:
-        async for chunk in self._source:
-            # Taps observe (side effects only, can't modify)
-            for tap in self._taps:
-                await tap(chunk)
-            # Maps transform in sequence
-            for map_fn in self._maps:
-                chunk = await map_fn(chunk)
-            yield chunk
-```
-
-This means response processors compose cleanly:
-
-```python
-class LoggingResponseProcessor(ResponseProcessor):
-    async def process(self, ctx: ProxyContext, response: ChatResponse) -> ChatResponse:
-        if isinstance(response, ResponseStream):
-            response.tap(self._log_chunk)  # observe, don't consume
-        return response
-
-class TranslationResponseProcessor(ResponseProcessor):
-    async def process(self, ctx: ProxyContext, response: ChatResponse) -> ChatResponse:
-        if isinstance(response, ResponseStream):
-            response.map(self._translate_chunk)  # transform in place
-        return response
-```
-
-The stream is consumed once at the server layer when chunks are sent to
-the client. All taps and maps fire in registration order. No consumer
-fights.
-
-The `isinstance` check is the natural Python pattern for a union type.
-In the common non-streaming case, `response` is a `ChatCompletion` and
-processors access its fields directly (`response.choices`,
-`response.usage`). In the current code, strategies `isinstance()` check
-whether they got a ChatCompletion or an async iterator — and several
-get it wrong (silently passing through a stream they should have
-wrapped). The taps/maps composition model gives Python an explicit
-way to share a single-consumption stream across multiple processors.
 
 ---
 
@@ -560,10 +443,6 @@ class SwitchyardBuilder:
             raise TypeError(f"Expected ResponseProcessor, got {type(b).__name__}")
         ...  # timeout_s overrides ChainConfig.response_processor_timeout_s for this middleware
 
-    def observe(self, fwd: RequestProcessor, bwd: ResponseProcessor) -> SwitchyardBuilder:
-        """Sugar for bidirectional middleware. Just calls .request_processor(fwd).response_processor(bwd)."""
-        return self.request_processor(fwd).response_processor(bwd)
-
     def config(self, c: ChainConfig) -> SwitchyardBuilder: ...
     def build(self) -> Switchyard: ...
 ```
@@ -588,7 +467,6 @@ switchyard = (
     Switchyard.builder(OpenAILLMBackend(config))
     .request_processor(RequestBuffer())
     .request_processor(RouteLLMRouter(routellm_config), timeout_s=0.5)
-    .observe(DebugRequestProcessor(debug_cfg), DebugResponseProcessor(debug_cfg))
     .response_processor(Stats(stats_config))
     .config(ChainConfig(backend_timeout_s=600))
     .build()  # OpenAIResponseTranslator is the default
@@ -719,76 +597,7 @@ where Python makes HTTP calls to backends. Workers are the answer.
 
 ---
 
-## 7. GPU Strategy Scaling
-
-### Existing (future concern)
-
-When `--workers 64` is enabled, each uvicorn worker process loads its own
-copy of everything — including GPU models. A ModernBERT semantic router
-loaded 64 times would exhaust GPU memory instantly.
-
-### What the benchmarks taught us
-
-Experiment 08 showed that the transport between the routing layer and
-backends doesn't matter when backends take 5ms+ — localhost HTTP is
-indistinguishable from SHM at that scale. Experiment 03 confirmed SHM
-adds <0.1ms, but localhost HTTP adds ~0.1-0.5ms, which is equally
-invisible for real workloads.
-
-SHM+eventfd is Linux-only (`eventfd` doesn't exist on macOS/Windows).
-Localhost HTTP works everywhere and gives you health checks, independent
-deployment, and observability for free.
-
-### Next
-
-GPU-bound strategies (semantic routers, embedding models) should run as
-their own FastAPI/uvicorn apps — separate processes, separate ports:
-
-```
-uvicorn worker 1 ─┐
-uvicorn worker 2 ─┼── POST http://localhost:8080/route ──→ GPU router app (1 process, 1 GPU)
-uvicorn worker N ─┘
-```
-
-The GPU app is a normal FastAPI service. The main switchyard workers
-call it over localhost HTTP via a `RequestProcessor` that does
-`await httpx_client.post(gpu_router_url)`.
-
-Scaling options for the GPU app:
-- **Multiple workers per GPU** — small models (ModernBERT ~400MB) can
-  fit many instances on one GPU. `--workers N` just works if each
-  worker loads its own copy and the GPU has headroom.
-- **Single worker + dynamic batching** — one process collects requests
-  over a short time window (e.g. 5ms), runs one batched forward pass,
-  fans out results. Higher throughput per GPU, lower per-request
-  overhead, but adds p50 latency equal to the batch window.
-- **Hybrid** — few workers (2-4) each doing batched inference. Best of
-  both: parallelism across workers, efficiency within each batch.
-
-The right choice depends on model size vs GPU memory and latency
-requirements. All three are standard patterns — no custom transport
-needed.
-
-Benefits over SHM+eventfd:
-- **Cross-platform** — works on Linux, macOS, Windows
-- **Independent scaling** — GPU app scales with GPUs, HTTP app scales
-  with `--workers`
-- **Independent deployment** — GPU app can be on a different machine,
-  updated independently, health-checked separately
-- **No custom transport** — standard HTTP, standard tooling (curl,
-  load balancers, metrics)
-- **Same latency** — localhost HTTP round-trip (~0.3ms) is invisible
-  next to GPU inference time (1-10ms for ModernBERT)
-
-This is a future concern — implement only when a GPU strategy is added.
-
-**Why from Experiments 03 + 08:** SHM's <0.1ms advantage over localhost
-HTTP is unmeasurable in any workload where the worker does real compute.
-The complexity cost of a custom Linux-only transport isn't justified.
-
----
-
-## 8. Config-Driven Server
+## 7. Config-Driven Server
 
 ### Existing
 
@@ -954,7 +763,7 @@ not line count.
 
 ---
 
-## 9. Canonical Format for Responses API
+## 8. Canonical Format for Responses API
 
 ### Existing
 
@@ -1051,11 +860,11 @@ already exist as Chat Completions fields in the current OpenAI SDK.
 
 ---
 
-## 10. Centralized Translation Engine
+## 9. Centralized Translation Engine
 
 ### Existing
 
-The canonical format decision (section 9) means every inbound endpoint
+The canonical format decision (section 8) means every inbound endpoint
 must translate requests to Chat Completions, and every outbound path
 must translate responses back. Today, the translation functions are
 standalone functions spread across two modules:
@@ -1210,7 +1019,7 @@ inbound format. No processor, backend, or endpoint changes.
 
 ---
 
-## 11. Sync Path and Auxiliary Methods
+## 10. Sync Path and Auxiliary Methods
 
 ### Sync path: drop it
 
@@ -1310,6 +1119,65 @@ for a transition period before full removal.
 - **Sync `process()` methods** — async-only ABCs. `asyncio.run()` if you need sync.
 - **`get_endpoint()` on strategies** — endpoints are server concerns, not middleware concerns.
 - **Six compat wrapper scripts** — replaced by entry-point aliases in `pyproject.toml` (Phase 12).
+
+---
+
+## Future Work
+
+### GPU Strategy Scaling
+
+When `--workers 64` is enabled, each uvicorn worker process loads its own
+copy of everything — including GPU models. A ModernBERT semantic router
+loaded 64 times would exhaust GPU memory instantly.
+
+**What the benchmarks taught us:**
+
+Experiment 08 showed that the transport between the routing layer and
+backends doesn't matter when backends take 5ms+ — localhost HTTP is
+indistinguishable from SHM at that scale. Experiment 03 confirmed SHM
+adds <0.1ms, but localhost HTTP adds ~0.1-0.5ms, which is equally
+invisible for real workloads.
+
+SHM+eventfd is Linux-only (`eventfd` doesn't exist on macOS/Windows).
+Localhost HTTP works everywhere and gives you health checks, independent
+deployment, and observability for free.
+
+**Approach:**
+
+GPU-bound strategies (semantic routers, embedding models) should run as
+their own FastAPI/uvicorn apps — separate processes, separate ports:
+
+```
+uvicorn worker 1 ─┐
+uvicorn worker 2 ─┼── POST http://localhost:8080/route ──→ GPU router app (1 process, 1 GPU)
+uvicorn worker N ─┘
+```
+
+The GPU app is a normal FastAPI service. The main switchyard workers
+call it over localhost HTTP via a `RequestProcessor` that does
+`await httpx_client.post(gpu_router_url)`.
+
+Scaling options for the GPU app:
+- **Multiple workers per GPU** — small models (ModernBERT ~400MB) can
+  fit many instances on one GPU. `--workers N` just works if each
+  worker loads its own copy and the GPU has headroom.
+- **Single worker + dynamic batching** — one process collects requests
+  over a short time window (e.g. 5ms), runs one batched forward pass,
+  fans out results. Higher throughput per GPU, lower per-request
+  overhead, but adds p50 latency equal to the batch window.
+- **Hybrid** — few workers (2-4) each doing batched inference. Best of
+  both: parallelism across workers, efficiency within each batch.
+
+Benefits over SHM+eventfd:
+- **Cross-platform** — works on Linux, macOS, Windows
+- **Independent scaling** — GPU app scales with GPUs, HTTP app scales
+  with `--workers`
+- **Independent deployment** — GPU app can be on a different machine,
+  updated independently, health-checked separately
+- **Same latency** — localhost HTTP round-trip (~0.3ms) is invisible
+  next to GPU inference time (1-10ms for ModernBERT)
+
+Implement only when a GPU strategy is added.
 
 ---
 
