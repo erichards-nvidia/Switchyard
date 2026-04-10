@@ -10,7 +10,7 @@ from openai.types.chat.chat_completion_chunk import ChoiceDelta
 from openai.types.chat.chat_completion_message import ChatCompletionMessage
 from openai.types.completion_usage import CompletionUsage
 
-from nemo_switchyard.v2 import ChatRequest, ChatResponse, ResponseStream
+from nemo_switchyard.v2 import ChatRequest, ChatResponse, InboundFormat, ResponseStream
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -67,6 +67,8 @@ class TestChatRequest:
         assert req.model == "gpt-4o"
         assert req.stream is True
         assert req.body == body
+        assert req.translated_from == InboundFormat.CHAT_COMPLETIONS
+        assert req.original_body is None
 
     def test_from_dict_defaults(self):
         req = ChatRequest.from_dict({})
@@ -78,18 +80,20 @@ class TestChatRequest:
         assert req.model == "123"
 
     def test_model_is_mutable(self):
-        """Forwards must be able to change the model (routing)."""
+        """Request processors must be able to change the model (routing)."""
         req = ChatRequest.from_dict({"model": "gpt-4o-mini"})
         req.model = "gpt-4o"
         assert req.model == "gpt-4o"
 
-    def test_only_two_fields_required(self):
-        """body and model are required; stream defaults to False."""
-        req = ChatRequest(body={"model": "gpt-4o"}, model="gpt-4o")
+    def test_defaults(self):
+        """body and model are required; other fields have defaults."""
+        req = ChatRequest(body={"model": "gpt-4o"}, model="gpt-4o")  # type: ignore[arg-type]
         assert req.stream is False
+        assert req.translated_from == InboundFormat.CHAT_COMPLETIONS
+        assert req.original_body is None
 
-    def test_body_is_dict_of_object(self):
-        """body accepts heterogeneous values without Any."""
+    def test_body_is_completions_typed_dict(self):
+        """body accepts Chat Completions params and supports dict access."""
         body: dict[str, object] = {
             "model": "gpt-4o",
             "messages": [{"role": "user", "content": "hi"}],
@@ -98,6 +102,27 @@ class TestChatRequest:
         }
         req = ChatRequest.from_dict(body)
         assert req.body["temperature"] == 0.7
+
+    def test_translated_from_anthropic(self):
+        """from_dict accepts translated_from for non-OpenAI inbound formats."""
+        original = {"model": "claude-3", "messages": [{"role": "user", "content": "hi"}]}
+        translated = {"model": "claude-3", "messages": [{"role": "user", "content": "hi"}]}
+        req = ChatRequest.from_dict(
+            translated,
+            translated_from=InboundFormat.ANTHROPIC,
+            original_body=original,
+        )
+        assert req.translated_from == InboundFormat.ANTHROPIC
+        assert req.original_body == original
+
+    def test_translated_from_responses(self):
+        req = ChatRequest.from_dict(
+            {"model": "gpt-4o", "messages": []},
+            translated_from=InboundFormat.RESPONSES,
+            original_body={"model": "gpt-4o", "input": "hi"},
+        )
+        assert req.translated_from == InboundFormat.RESPONSES
+        assert req.original_body["input"] == "hi"
 
 
 # ---------------------------------------------------------------------------
