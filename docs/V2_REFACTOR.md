@@ -862,6 +862,8 @@ already exist as Chat Completions fields in the current OpenAI SDK.
 
 ## 9. Centralized Translation Engine
 
+**Ideal owner:** Eric Liu
+
 ### Existing
 
 The canonical format decision (section 8) means every inbound endpoint
