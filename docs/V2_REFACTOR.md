@@ -1,15 +1,13 @@
 # Nemo Switchyard Refactor Plan: Typed Chain Architecture
 
-**Origin:** Lessons from the Rust rewrite (nemo-switchyard-rs) and Experiments 06–08.
+**Origin:** Lessons from Experiments 06–08 and production usage.
 
-The Rust rewrite proved that Python with `--workers N` handles production
-LLM traffic fine (~35k req/s with 64 workers vs 53k for Rust). The rewrite
-is being shelved — but its architecture exposed real problems in the Python
-codebase that are worth fixing independent of language.
+Python with `--workers N` handles production LLM traffic fine (~35k
+req/s with 64 workers). The current architecture works but has real
+abstraction problems worth fixing.
 
-This plan brings the Rust design back to Python as a refactor, not a
-rewrite. The goal is surgical: change the abstractions, keep the working
-strategy implementations.
+This is a refactor, not a rewrite. The goal is surgical: change the
+abstractions, keep the working strategy implementations.
 
 ---
 
@@ -34,24 +32,15 @@ This means:
   inside individual strategies (LatencyRoutingStrategy, RouteLLMStrategy),
   duplicated and inconsistent.
 
-### What Rust taught us
-
-The Rust codebase splits the pipeline into three traits:
-
-```rust
-trait Forward  { async fn process(&self, request) -> Result<Request>; }
-trait Backend  { async fn call(&self, request) -> Result<Response>; }
-trait Backward { async fn process(&self, response) -> Result<Response>; }
-```
-
-The chain executor (`Switchyard.call`) enforces the shape:
-`[Forward*] → Backend → [Backward*]`. Exactly one backend. Request type
-flows in, response type flows out. The executor owns retries and timeouts
-at each stage boundary.
-
 ### What to do
 
-Replace the single `NemoSwitchyardStrategy` ABC with three:
+The fix is to split the pipeline into four distinct roles. The chain
+executor enforces the shape: `[RequestProcessor*] → LLMBackend →
+ResponseTranslator → [ResponseProcessor*]`. Exactly one backend,
+exactly one translator. Request type flows in, response type flows
+out. The executor owns retries and timeouts at each stage boundary.
+
+Replace the single `NemoSwitchyardStrategy` ABC with four:
 
 ```python
 class RequestProcessor(ABC):
@@ -62,7 +51,16 @@ class RequestProcessor(ABC):
 class LLMBackend(ABC):
     """Makes the actual LLM call. Exactly one per chain."""
     @abstractmethod
-    async def call(self, ctx: ProxyContext, request: ChatRequest) -> ChatResponse: ...
+    async def call(self, ctx: ProxyContext, request: ChatRequest) -> Any: ...
+
+class ResponseTranslator(ABC):
+    """Translates raw backend output into ChatResponse.
+
+    Bridges the untyped LLMBackend return with the typed
+    ResponseProcessor chain. Swap translators when swapping backends.
+    """
+    @abstractmethod
+    async def translate(self, ctx: ProxyContext, raw: Any) -> ChatResponse: ...
 
 class ResponseProcessor(ABC):
     """Post-processes responses after the LLM call."""
@@ -70,10 +68,40 @@ class ResponseProcessor(ABC):
     async def process(self, ctx: ProxyContext, response: ChatResponse) -> ChatResponse: ...
 ```
 
-**Why from Rust:** The trait split wasn't just aesthetic. It made illegal
-states unrepresentable — you couldn't build a Switchyard without a backend,
-and you couldn't accidentally put a logger where a backend should go. Every
-bug we caught in Rust around "wrong strategy order" simply couldn't exist.
+**Why `LLMBackend.call()` returns `Any` with a separate translator:**
+
+Backends produce whatever their underlying SDK gives them — a
+`ChatCompletion`, an `AsyncStream[ChatCompletionChunk]`, or something
+entirely different (the Agents SDK `Runner` returns its own result
+type). Forcing every backend to also handle response normalization
+couples the SDK call to the chain's type system. Separating these
+concerns gives two benefits:
+
+1. **Backends stay thin.** `OpenAILLMBackend.call()` is a one-liner
+   that returns whatever the SDK gives it. No wrapping logic.
+2. **Translation is pluggable.** An `AnthropicLLMBackend` that returns
+   Anthropic `Message` objects pairs with an
+   `AnthropicResponseTranslator` that converts them to `ChatResponse`.
+   A custom backend with a proprietary response format gets its own
+   translator. The response processors downstream don't change — they
+   always see `ChatResponse`.
+
+The default `OpenAIResponseTranslator` handles the common case:
+
+```python
+class OpenAIResponseTranslator(ResponseTranslator):
+    async def translate(self, ctx: ProxyContext, raw: Any) -> ChatResponse:
+        if isinstance(raw, ChatCompletion):
+            return raw                          # already a valid ChatResponse
+        if isinstance(raw, AsyncStream):
+            return ResponseStream(raw)          # wrap for tap/map composition
+        raise TypeError(f"Expected ChatCompletion or AsyncStream, got {type(raw).__name__}")
+```
+
+The four-way split makes illegal states unrepresentable — you can't
+build a Switchyard without a backend, and you can't accidentally put a
+logger where a backend should go. "Wrong strategy order" bugs can't
+exist.
 
 ### Migration path
 
@@ -135,7 +163,7 @@ class DebugResponseProcessor(ResponseProcessor):
         self._config = config
 
     async def process(self, ctx: ProxyContext, response: ChatResponse) -> ChatResponse:
-        log.info("Response: streaming=%s", response.is_streaming)
+        log.info("Response: streaming=%s", isinstance(response, ResponseStream))
         return response
 ```
 
@@ -151,8 +179,8 @@ switchyard = (
 ```
 
 `.observe(fwd, bwd)` is just `.request_processor(fwd).response_processor(bwd)` — pure convenience.
-Don't add a `BidirectionalMiddleware` ABC. A fourth category undermines the
-three-way split that makes the architecture valuable.
+Don't add a `BidirectionalMiddleware` ABC. A fifth category undermines the
+role-based split that makes the architecture valuable.
 
 **Strategies that cannot split:**
 - `LatencyRoutingStrategy` — the routing decision depends on measuring
@@ -175,13 +203,6 @@ something else entirely.
 In practice: request processors always receive `dict` (the raw request JSON), and
 LLM backends always return either `ChatCompletion` or
 `AsyncIterator[ChatCompletionChunk]`. But this is convention, not contract.
-
-### What Rust taught us
-
-Rust used `CreateChatCompletionRequest` as the forward type and
-`Response` (enum of Complete | Stream) as the backward type. The compiler
-enforced that forwards couldn't return responses and backends couldn't
-return requests.
 
 ### What to do
 
@@ -283,16 +304,15 @@ is acceptable because:
   already exist as Chat Completions fields in the current SDK
 
 ```python
-@dataclass
-class ChatResponse:
-    """Typed wrapper for the response flowing back through the chain."""
-    body: ChatCompletion | None = None
-    stream: ResponseStream | None = None
-
-    @property
-    def is_streaming(self) -> bool:
-        return self.stream is not None
+ChatResponse = ChatCompletion | ResponseStream
 ```
+
+In the common case (non-streaming), the response IS a `ChatCompletion`
+— no wrapper, no `.body` indirection, full access to the OpenAI SDK's
+typed fields (`response.choices`, `response.usage`, `response.model`).
+For streaming, `ResponseStream` wraps `AsyncIterator[ChatCompletionChunk]`
+with composable taps and maps. Response processors `isinstance` check
+to handle both variants.
 
 ### ResponseStream: composable response processing over streams
 
@@ -343,14 +363,14 @@ This means response processors compose cleanly:
 ```python
 class LoggingResponseProcessor(ResponseProcessor):
     async def process(self, ctx: ProxyContext, response: ChatResponse) -> ChatResponse:
-        if response.is_streaming:
-            response.stream.tap(self._log_chunk)  # observe, don't consume
+        if isinstance(response, ResponseStream):
+            response.tap(self._log_chunk)  # observe, don't consume
         return response
 
 class TranslationResponseProcessor(ResponseProcessor):
     async def process(self, ctx: ProxyContext, response: ChatResponse) -> ChatResponse:
-        if response.is_streaming:
-            response.stream.map(self._translate_chunk)  # transform in place
+        if isinstance(response, ResponseStream):
+            response.map(self._translate_chunk)  # transform in place
         return response
 ```
 
@@ -358,16 +378,14 @@ The stream is consumed once at the server layer when chunks are sent to
 the client. All taps and maps fire in registration order. No consumer
 fights.
 
-**Why from Rust:** The `Response` enum (Complete | Stream) was one of the
-best decisions in the Rust codebase. Backward middleware could
-pattern-match on response type and handle streaming correctly. In the
-current Python code, strategies have to `isinstance()` check whether
-they got a ChatCompletion or an async iterator — and several get it wrong
-(silently passing through a stream they should have wrapped).
-
-The `ResponseStream` wrapper goes further than Rust — Rust used
-ownership transfer between stages. Python doesn't have ownership, so we
-need an explicit composition model. Taps and maps give us that.
+The `isinstance` check is the natural Python pattern for a union type.
+In the common non-streaming case, `response` is a `ChatCompletion` and
+processors access its fields directly (`response.choices`,
+`response.usage`). In the current code, strategies `isinstance()` check
+whether they got a ChatCompletion or an async iterator — and several
+get it wrong (silently passing through a stream they should have
+wrapped). The taps/maps composition model gives Python an explicit
+way to share a single-consumption stream across multiple processors.
 
 ---
 
@@ -389,24 +407,15 @@ async def acompletion(self, **kwargs):
 No timeouts. No retries. If a strategy hangs, the whole request hangs.
 If the backend fails, it's up to the backend strategy to retry internally.
 
-The `Switchyard.builder()` in Rust had:
-- `forward_timeout: 100ms` — any forward middleware that takes >100ms is
-  a bug (it shouldn't be doing I/O)
-- `backend_timeout: 300s` — LLM calls can be slow, but not infinite
-- `backward_timeout: 5s` — post-processing shouldn't be slow
-- `backend_retries: 3` with exponential backoff (100ms, 200ms, 400ms)
+Per-stage timeouts catch real bugs: a request processor accidentally
+making a slow HTTP call, a response processor blocking on a full log
+buffer. Timeouts make these failures fast and obvious instead of
+silent hangs.
 
-### What Rust taught us
-
-Per-stage timeouts caught real bugs: a forward middleware accidentally
-making an HTTP call (should have been in a backend), a backward middleware
-blocking on a full log buffer. The timeouts made these failures fast and
-obvious instead of silent hangs.
-
-The retry logic in the chain executor (not in individual backends) meant
-every backend got retries for free — including ones that didn't implement
-their own. And the retry excluded the forward chain — no point re-running
-logging and translation on a retry.
+Retry logic in the chain executor (not in individual backends) means
+every backend gets retries for free. The retry excludes the request
+processing chain — no point re-running logging and translation on a
+retry.
 
 ### What to do
 
@@ -422,8 +431,8 @@ class ChainConfig:
     retry_base_delay_s: float = 0.1    # 100ms, doubles each retry
 ```
 
-**Why 5s, not 100ms for request processors:** The 100ms timeout from the Rust
-codebase assumed request processors never do I/O. In practice, Python request processors
+**Why 5s, not 100ms for request processors:** A tighter timeout assumes
+request processors never do I/O. In practice, request processors
 may call lightweight HTTP services (routing classifiers, feature flags,
 auth). 100ms is too aggressive for real deployments. Individual
 middlewares can specify tighter timeouts via per-middleware overrides
@@ -463,7 +472,7 @@ async def call(self, request: ChatRequest) -> ChatResponse:
     last_error = None
     for attempt in range(self._config.backend_retries + 1):
         try:
-            response = await asyncio.wait_for(
+            raw = await asyncio.wait_for(
                 self._backend.call(ctx, request),
                 timeout=self._config.backend_timeout_s,
             )
@@ -477,6 +486,9 @@ async def call(self, request: ChatRequest) -> ChatResponse:
     else:
         raise RetriesExhausted(attempts=attempt + 1, source=last_error)
 
+    # Response translator — converts raw backend output to ChatResponse
+    response = await self._response_translator.translate(ctx, raw)
+
     # Response processors — each gets response_processor_timeout
     for proc in self._response_processors:
         response = await asyncio.wait_for(
@@ -487,10 +499,9 @@ async def call(self, request: ChatRequest) -> ChatResponse:
     return response
 ```
 
-**Why from Rust:** We benchmarked the Rust chain executor at 53k req/s.
-The per-stage timeout overhead was unmeasurable (<0.01ms). The retries
-with backoff saved us from transient backend failures in every benchmark
-run. This is free reliability.
+The per-stage timeout overhead is unmeasurable (<0.01ms). The retries
+with backoff save us from transient backend failures. This is free
+reliability.
 
 ---
 
@@ -513,24 +524,12 @@ switchyard = NemoSwitchyard([
 Nothing prevents you from putting the translator after the client, or
 omitting the client entirely. The orchestrator accepts whatever you give it.
 
-### What Rust taught us
-
-The builder pattern made chain construction self-documenting and validated:
-
-```rust
-let switchyard = Switchyard::builder(backend)     // backend is required
-    .forward(LoggingForward)                      // optional forwards
-    .forward(AnthropicToOpenAI)
-    .backward(LoggingBackward)                    // optional backwards
-    .backward_timeout(Duration::from_secs(10))    // per-stage config
-    .build();
-```
-
-The backend is a required constructor argument — you can't forget it.
-Forwards and backwards are explicitly ordered. The type system prevents
-mixing them up.
-
 ### What to do
+
+The builder pattern makes chain construction self-documenting and
+validated. The backend is a required constructor argument — you can't
+forget it. Request processors and response processors are explicitly
+ordered. The type system prevents mixing them up.
 
 ```python
 class Switchyard:
@@ -541,6 +540,13 @@ class SwitchyardBuilder:
     def __init__(self, backend: LLMBackend) -> None:
         if not isinstance(backend, LLMBackend):
             raise TypeError(f"Expected LLMBackend, got {type(backend).__name__}")
+        ...
+
+    def response_translator(self, t: ResponseTranslator) -> SwitchyardBuilder:
+        """Set the translator that converts raw backend output to ChatResponse.
+
+        Optional — defaults to OpenAIResponseTranslator if not set.
+        """
         ...
 
     def request_processor(self, f: RequestProcessor, *, timeout_s: float | None = None) -> SwitchyardBuilder:
@@ -561,6 +567,10 @@ class SwitchyardBuilder:
     def build(self) -> Switchyard: ...
 ```
 
+`build()` defaults the translator to `OpenAIResponseTranslator()` if
+none was set — the common case (OpenAI-compatible backends) needs zero
+extra configuration.
+
 **Runtime isinstance checks are essential.** Python's type system is
 advisory — mypy catches `builder.request_processor(some_response_processor)` but not
 everyone runs mypy, and the YAML config path bypasses types entirely.
@@ -570,24 +580,33 @@ construction time, not request time.
 Per-middleware `timeout_s` overrides let a routing classifier request processor
 use 500ms while a request buffer uses the default 5s.
 
-Usage:
+Usage — common case (OpenAI-compatible backend, default translator):
 
 ```python
 switchyard = (
     Switchyard.builder(OpenAILLMBackend(config))
     .request_processor(RequestBuffer())
-    .request_processor(RouteLLMRouter(routellm_config), timeout_s=0.5)  # classifier may do HTTP
+    .request_processor(RouteLLMRouter(routellm_config), timeout_s=0.5)
     .observe(DebugRequestProcessor(debug_cfg), DebugResponseProcessor(debug_cfg))
     .response_processor(Stats(stats_config))
     .config(ChainConfig(backend_timeout_s=600))
+    .build()  # OpenAIResponseTranslator is the default
+)
+```
+
+Usage — custom backend with its own translator:
+
+```python
+switchyard = (
+    Switchyard.builder(AnthropicLLMBackend(config))
+    .response_translator(AnthropicResponseTranslator())
+    .request_processor(RequestBuffer())
+    .response_processor(Stats(stats_config))
     .build()
 )
 ```
 
-**Why from Rust:** The builder caught two bugs during development: a
-benchmark binary that forgot to add a backend (caught at compile time),
-and a test that put a request processor in the response processor slot (type
-error). In Python we don't get compile-time guarantees — "illegal states
+In Python we don't get compile-time guarantees — "illegal states
 unrepresentable" becomes "illegal states caught at construction time."
 That's still a massive improvement over the current "illegal states
 discovered at request time."
@@ -603,25 +622,11 @@ and ValueError, mapping each to HTTP status codes in a long
 `try/except` chain in the server layer. Strategies raise whatever they
 want — there's no common error type.
 
-### What Rust taught us
-
-A single `SwitchyardError` enum with variants for each failure mode:
-
-```rust
-enum SwitchyardError {
-    Provider(String),          // upstream LLM error
-    Routing(String),           // routing decision failed
-    Translation(String),       // format conversion failed
-    NoBackend,                 // chain misconfiguration
-    Timeout { stage, timeout }, // per-stage timeout
-    RetriesExhausted { attempts, source }, // all retries failed
-}
-```
-
-The server mapped error variants to HTTP status codes in one place. Every
-middleware returned `Result<T, SwitchyardError>` — no mystery exceptions.
-
 ### What to do
+
+Define a single error hierarchy with variants for each failure mode.
+The server maps error types to HTTP status codes in one place — no
+mystery exceptions.
 
 ```python
 class SwitchyardError(Exception):
@@ -658,11 +663,10 @@ ERROR_STATUS_MAP = {
 }
 ```
 
-**Why from Rust:** The Rust error enum made the server's error handler 20
-lines instead of 60. More importantly, it made errors self-documenting —
-when a test failed with `RetriesExhausted { attempts: 3, source: Timeout
-{ stage: "backend", timeout: 300s } }`, you knew exactly what happened
-without reading logs.
+This makes the server's error handler ~20 lines instead of ~60. More
+importantly, errors are self-documenting — when a test fails with
+`RetriesExhausted(attempts=3, source=TimeoutError(stage="backend",
+timeout_s=300))`, you know exactly what happened without reading logs.
 
 ---
 
@@ -674,14 +678,11 @@ without reading logs.
 08 showed that 64 uvicorn workers reach 35k req/s — but there's no way
 to configure this through the existing API.
 
-### What Rust taught us
-
-This isn't a Rust lesson per se — it's an Experiment 08 lesson. The
-benchmark proved that multi-worker uvicorn is the simplest path to
-production throughput. No Rust, no SHM, no custom transport. Just
-`--workers 64`.
-
 ### What to do
+
+Experiment 08 proved that multi-worker uvicorn is the simplest path
+to production throughput. No SHM, no custom transport. Just
+`--workers 64`.
 
 Add `workers` to `NemoSwitchyardServerConfig`:
 
@@ -711,10 +712,9 @@ def serve(self):
 
 Add `--workers` to the CLI.
 
-**Why from Experiment 08:** 64 uvicorn workers matched 600 SHM Python
-workers in throughput. The entire Rust SHM transport gave zero advantage
-for workloads where Python makes HTTP calls to backends. Workers are the
-answer.
+**Why from Experiment 08:** 64 uvicorn workers matched 600 SHM workers
+in throughput. Custom transports give zero advantage for workloads
+where Python makes HTTP calls to backends. Workers are the answer.
 
 ---
 
@@ -814,13 +814,10 @@ monkey-patching.
 Six compat wrappers exist just to rewrite `sys.argv` and forward to
 the unified CLI. They add nothing except legacy entry points.
 
-### What the Rust codebase showed
-
-The Rust `main.rs` was 20 lines: read env → pick backend → build chain
-→ serve. The builder pattern made wiring self-documenting. There was no
-argparse because the chain composition was the configuration.
-
 ### What to do
+
+The builder pattern makes wiring self-documenting (see Problem 4). The
+config file should be the composition — argparse shouldn't replicate it.
 
 **1. Config file is the primary interface.** The config file declares
 the full chain — middleware types, backend, timeouts, server settings.
@@ -864,7 +861,7 @@ retries:
 The loader maps `type:` strings to middleware classes via a registry:
 
 ```python
-MIDDLEWARE_REGISTRY: dict[str, type[RequestProcessor | LLMBackend | ResponseProcessor]] = {
+MIDDLEWARE_REGISTRY: dict[str, type[RequestProcessor | LLMBackend | ResponseTranslator | ResponseProcessor]] = {
     "request_buffer": RequestBuffer,
     "routellm": RouteLLMRouter,
     "anthropic_to_openai": AnthropicToOpenAI,
@@ -1002,18 +999,21 @@ This means:
    `request.body["model"]` and moves on.
 
 3. **In LLMBackend:** Always calls `chat.completions.create(**request.body)`.
-   No format dispatch:
+   No format dispatch, no wrapping — just returns the SDK result:
    ```python
    class OpenAILLMBackend(LLMBackend):
-       async def call(self, ctx: ProxyContext, request: ChatRequest) -> ChatResponse:
-           result = await self._client.chat.completions.create(**request.body)
-           if isinstance(result, AsyncStream):
-               return ChatResponse(stream=ResponseStream(result))
-           return ChatResponse(body=result)
+       async def call(self, ctx: ProxyContext, request: ChatRequest):
+           return await self._client.chat.completions.create(**request.body)
    ```
-   If a future `AnthropicLLMBackend` needs to send Anthropic-format
-   requests to Claude's API, it translates internally — the chain
-   still sees Chat Completions in and Chat Completions out.
+   The `ResponseTranslator` (default: `OpenAIResponseTranslator`)
+   converts the raw `ChatCompletion` or `AsyncStream` into a
+   `ChatResponse`. Backends stay thin — they call their SDK and
+   return whatever it gives them.
+
+   A future `AnthropicLLMBackend` that calls Claude's API directly
+   would pair with an `AnthropicResponseTranslator` to convert
+   Anthropic `Message` objects into `ChatResponse`. The response
+   processors downstream don't change.
 
 4. **In ResponseProcessor:** Every response processor sees
    `ChatCompletion` or `ResponseStream` of `ChatCompletionChunk`. No
@@ -1024,9 +1024,11 @@ This means:
    `request.translated_from` and translates the response back:
    ```python
    # In the Anthropic endpoint handler
-   chat_response = await switchyard.call(chat_request)
-   anthropic_response = convert_openai_response_to_anthropic(chat_response.body)
-   return JSONResponse(anthropic_response)
+   chat_response = await switchyard.call(chat_request)  # ChatCompletion | ResponseStream
+   if isinstance(chat_response, ChatCompletion):
+       anthropic_response = convert_openai_response_to_anthropic(chat_response)
+       return JSONResponse(anthropic_response)
+   # streaming: translate_stream wraps the ResponseStream
    ```
 
 **Why not format-aware dispatch?** The previous version of this doc
@@ -1048,7 +1050,166 @@ already exist as Chat Completions fields in the current OpenAI SDK.
 
 ---
 
-## Problem 10: Sync Path and Auxiliary Methods
+## Problem 10: Translation Is Scattered Across Endpoints
+
+### What's wrong
+
+The canonical format decision (Problem 9) means every inbound endpoint
+must translate requests to Chat Completions, and every outbound path
+must translate responses back. Today, the translation functions are
+standalone functions scattered across two modules:
+
+```
+translation/
+├── anthropic_openai.py    # 4 functions: request/response × 2 directions
+└── responses_openai.py    # 2 functions: request in, response out
+```
+
+Each endpoint imports and calls these functions directly. This means:
+- Adding a new format requires touching every endpoint that needs it
+- The mapping from `InboundFormat` enum to translation function is
+  implicit — scattered across endpoint handler code
+- There's no single place to add cross-cutting concerns like logging
+  the original body, validating the translated result, or measuring
+  translation latency
+- `ChatRequest` construction (extracting `model`, `stream`, storing
+  `original_body`) is duplicated in every endpoint
+
+### What to do
+
+Centralize all format conversion behind a `TranslationEngine` class
+that owns the complete translate-in / translate-out lifecycle:
+
+```python
+class TranslationEngine:
+    """Centralizes all format translation to/from ChatRequest.
+
+    Endpoints call translate_request() on the way in and
+    translate_response() on the way out. The engine handles format
+    dispatch, ChatRequest construction, and original body preservation.
+    """
+
+    def translate_request(
+        self, body: dict[str, Any], inbound_format: InboundFormat,
+    ) -> ChatRequest:
+        """Translate any inbound format to a ChatRequest (Chat Completions).
+
+        1. Stores the raw body as original_body
+        2. Dispatches to the right translation function
+        3. Extracts model/stream into top-level fields
+        4. Returns a fully constructed ChatRequest
+        """
+        original_body = body.copy()
+
+        match inbound_format:
+            case InboundFormat.CHAT_COMPLETIONS:
+                translated = body
+            case InboundFormat.ANTHROPIC:
+                translated = convert_anthropic_request_to_openai(**body)
+            case InboundFormat.RESPONSES:
+                translated = convert_responses_request_to_chat_completions(body)
+
+        return ChatRequest(
+            translated_from=inbound_format,
+            body=translated,
+            model=translated.get("model", ""),
+            stream=bool(translated.get("stream", False)),
+            original_body=original_body,
+        )
+
+    def translate_response(
+        self,
+        request: ChatRequest,
+        response: ChatCompletion,
+    ) -> dict[str, Any] | ChatCompletion:
+        """Translate a non-streaming response back to the client's original format.
+
+        Uses request.translated_from to pick the right conversion.
+        For Chat Completions inbound, returns the ChatCompletion as-is.
+        """
+        match request.translated_from:
+            case InboundFormat.CHAT_COMPLETIONS:
+                return response
+            case InboundFormat.ANTHROPIC:
+                return convert_openai_response_to_anthropic(response)
+            case InboundFormat.RESPONSES:
+                return convert_chat_response_to_responses(
+                    response, request.original_body or {},
+                )
+```
+
+**Why a class, not just functions?**
+
+A class gives us a single dispatch point with room to grow:
+- Add a new format (e.g., Google Gemini) by adding one `case` to each
+  method — no endpoint changes needed
+- Add translation metrics (latency, error counts) in one place
+- Add request validation after translation in one place
+- The engine can be injected into the server, making it testable
+  without spinning up HTTP
+
+Endpoints become thin:
+
+```python
+# Before: endpoint does translation + ChatRequest construction
+@router.post("/v1/messages")
+async def anthropic_messages(body: dict[str, Any]):
+    openai_body = convert_anthropic_request_to_openai(**body)
+    request = ChatRequest(
+        translated_from=InboundFormat.ANTHROPIC,
+        body=openai_body,
+        model=openai_body.get("model", ""),
+        stream=bool(openai_body.get("stream")),
+        original_body=body,
+    )
+    response = await switchyard.call(request)
+    return convert_openai_response_to_anthropic(response)
+
+# After: endpoint delegates to TranslationEngine
+@router.post("/v1/messages")
+async def anthropic_messages(body: dict[str, Any]):
+    request = engine.translate_request(body, InboundFormat.ANTHROPIC)
+    response = await switchyard.call(request)
+    return engine.translate_response(request, response)
+```
+
+**Streaming responses** need special handling — the engine can provide
+a streaming translation method that wraps the `ResponseStream`:
+
+```python
+def translate_stream(
+    self,
+    request: ChatRequest,
+    response: ResponseStream,
+) -> AsyncIterator[str]:
+    """Translate a streaming response back to the client's format.
+
+    For Chat Completions: yields SSE chunks as-is.
+    For Anthropic: wraps chunks in Anthropic streaming event format.
+    For Responses: wraps chunks in Responses API event format.
+    """
+    ...
+```
+
+**Where this lives:** `nemo_switchyard/translation/engine.py`. The
+existing pure functions in `anthropic_openai.py` and
+`responses_openai.py` stay as-is — the engine calls them. It's a
+facade, not a rewrite.
+
+**Supported format matrix:**
+
+| Inbound format | Request translation | Response translation | Streaming translation |
+|---|---|---|---|
+| Chat Completions | passthrough | passthrough | passthrough |
+| Anthropic Messages | `convert_anthropic_request_to_openai` | `convert_openai_response_to_anthropic` | `convert_openai_stream_to_anthropic` (exists) |
+| Responses API | `convert_responses_request_to_chat_completions` | `convert_chat_response_to_responses` | needs implementation |
+
+Adding a new row to this table is the only work needed for a new
+inbound format. No processor, backend, or endpoint changes.
+
+---
+
+## Problem 11: Sync Path and Auxiliary Methods
 
 ### Sync path: drop it
 
@@ -1090,43 +1251,45 @@ public state — the middleware doesn't know about HTTP.
 
 | Phase | What                                    | Risk   | Depends on |
 |-------|-----------------------------------------|--------|------------|
-| 1     | Define `ChatRequest`, `ChatResponse`, `ResponseStream` | Low | —     |
-| 2     | Define `RequestProcessor`, `LLMBackend`, `ResponseProcessor` ABCs | Low | Phase 1   |
+| 1     | Define `ChatRequest`, `ChatResponse`, `ResponseStream`, `InboundFormat` | Low | —     |
+| 2     | Define `RequestProcessor`, `LLMBackend`, `ResponseTranslator`, `ResponseProcessor` ABCs | Low | Phase 1   |
 | 3     | Define `SwitchyardError` hierarchy + `is_retriable()` | Low | —   |
-| 4     | Build chain executor with timeouts/retries | Medium | 1, 2, 3 |
-| 5     | Build `SwitchyardBuilder` with runtime checks | Low | 4       |
-| 6     | Migrate strategies one at a time        | Medium | 2, 4      |
-| 7     | Add `--workers` to server               | Low    | — **(done)** |
-| 8     | Update server error handling            | Low    | 3          |
-| 9a    | Recipe functions using builder (additive) | Low  | 5, 6       |
-| 9b    | New CLI (`--config`) alongside old subcommands | Medium | 9a  |
-| 9c    | Deprecation warnings on old subcommands | Low    | 9b (separate PR, after soak) |
-| 10    | Config file loader + `from_config()` methods | Medium | 9a    |
-| 11    | Drop compat wrappers                    | Low    | 9b         |
-| 12    | Remove old `NemoSwitchyardStrategy`     | High   | 6 complete |
+| 4     | Build `TranslationEngine` (wraps existing translation functions) | Low | 1 |
+| 5     | Build chain executor with timeouts/retries | Medium | 1, 2, 3 |
+| 6     | Build `SwitchyardBuilder` with runtime checks | Low | 5       |
+| 7     | Migrate strategies one at a time        | Medium | 2, 5      |
+| 8     | Add `--workers` to server               | Low    | — **(done)** |
+| 9     | Update server error handling            | Low    | 3          |
+| 10a   | Recipe functions using builder (additive) | Low  | 6, 7       |
+| 10b   | New CLI (`--config`) alongside old subcommands | Medium | 10a  |
+| 10c   | Deprecation warnings on old subcommands | Low    | 10b (separate PR, after soak) |
+| 11    | Config file loader + `from_config()` methods | Medium | 10a    |
+| 12    | Drop compat wrappers                    | Low    | 10b        |
+| 13    | Remove old `NemoSwitchyardStrategy`     | High   | 7 complete |
 
-Phase 7 (`--workers`) is done — shipped in this session.
+Phase 8 (`--workers`) is done — shipped in this session.
 
-Phases 1–5 are the foundation — can be built and tested without
-touching existing strategies.
+Phases 1–6 are the foundation — can be built and tested without
+touching existing strategies. Phase 4 (`TranslationEngine`) is low
+risk since it wraps existing, tested translation functions.
 
-Phase 6 is the migration — one strategy at a time, keeping the old
-interface working until all are ported. **Depends on Phase 4** (not
+Phase 7 is the migration — one strategy at a time, keeping the old
+interface working until all are ported. **Depends on Phase 5** (not
 just Phase 2) because migrated strategies need the executor for
 integration tests. Unit tests can run with Phase 2 alone, but you
 can't verify the chain works end-to-end without the executor.
 
-Phase 9 is split into three sub-phases to avoid a big-bang server
+Phase 10 is split into three sub-phases to avoid a big-bang server
 change:
-- **9a:** Implement recipe functions using the builder API. Additive —
+- **10a:** Implement recipe functions using the builder API. Additive —
   nothing breaks, old server code still works.
-- **9b:** Wire the new `nemo-switchyard --config` CLI alongside the
+- **10b:** Wire the new `nemo-switchyard --config` CLI alongside the
   old subcommands. Both work simultaneously. Users can migrate at their
   own pace.
-- **9c:** Add deprecation warnings to old subcommands. This is a
+- **10c:** Add deprecation warnings to old subcommands. This is a
   separate PR, merged after a soak period. Don't rush it.
 
-Phase 12 is the cleanup — only after everything is migrated and tested.
+Phase 13 is the cleanup — only after everything is migrated and tested.
 The old `NemoSwitchyardStrategy` ABC should be a thin deprecated wrapper
 for a transition period before full removal.
 
@@ -1145,16 +1308,12 @@ for a transition period before full removal.
 
 - **Sync `process()` methods** — async-only ABCs. `asyncio.run()` if you need sync.
 - **`get_endpoint()` on strategies** — endpoints are server concerns, not middleware concerns.
-- **Six compat wrapper scripts** — replaced by entry-point aliases in `pyproject.toml` (Phase 11).
+- **Six compat wrapper scripts** — replaced by entry-point aliases in `pyproject.toml` (Phase 12).
 
 ---
 
 ## Reference
 
-- Rust chain executor: `nemo-switchyard-rs/src/chain.rs`
-- Rust traits: `nemo-switchyard-rs/src/traits.rs`
-- Rust error types: `nemo-switchyard-rs/src/error.rs`
-- Rust latency router: `nemo-switchyard-rs/src/middleware/backends/latency_router.rs`
-- Experiment 06: single-worker Python vs Rust baseline
+- Experiment 06: single-worker Python baseline
 - Experiment 07: SHM Python worker scaling (600 workers = 34k req/s)
 - Experiment 08: uvicorn scaling (64 workers = 35k req/s, SHM unnecessary)
