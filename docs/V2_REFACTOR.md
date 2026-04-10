@@ -185,17 +185,104 @@ return requests.
 
 ### What to do
 
-Define typed containers:
+Define typed containers. All inbound request formats (Anthropic Messages,
+OpenAI Responses API, OpenAI Chat Completions) are translated to Chat
+Completions at the endpoint layer before entering the chain. The chain
+only ever sees one format.
 
 ```python
+from openai.types.chat.completion_create_params import CompletionCreateParamsBase
+
+class InboundFormat(Enum):
+    """Which API format the original client request used."""
+    CHAT_COMPLETIONS = "chat_completions"
+    RESPONSES = "responses"
+    ANTHROPIC = "anthropic"
+
 @dataclass
 class ChatRequest:
-    """Typed wrapper for the request flowing through the chain."""
-    body: dict[str, Any]           # raw JSON body
-    model: str                     # extracted for routing convenience
-    stream: bool                   # extracted for response handling
-    format: Literal["completions", "responses"] = "completions"
+    """Typed request flowing through the chain. Always Chat Completions format.
 
+    All inbound formats are translated to Chat Completions at the endpoint
+    layer. The body is the OpenAI SDK's own TypedDict — a plain dict at
+    runtime, but with full field-level type annotations for static analysis.
+
+    Fields fall into three categories:
+    1. translated_from — which inbound format produced this request
+    2. body — strongly typed Chat Completions params (the core payload)
+    3. extra fields — request-related metadata extracted for convenience
+
+    Switchyard-internal state (routing decisions, retry counts, timing)
+    belongs on ProxyContext.metadata, not here. ChatRequest is the
+    *client's request*, ProxyContext is the *chain's state*.
+    """
+
+    # --- 1. Origin tracking ---
+    translated_from: InboundFormat
+
+    # --- 2. Strongly typed Chat Completions body ---
+    body: CompletionCreateParamsBase    # OpenAI SDK TypedDict — zero runtime cost,
+                                        # full autocomplete + type checking.
+                                        # At runtime this is just a dict, so
+                                        # **request.body unpacks directly into
+                                        # client.chat.completions.create().
+
+    # --- 3. Extra fields (request-related, not switchyard-related) ---
+    model: str                          # extracted from body for routing convenience
+    stream: bool = False                # extracted from body for response handling
+    original_body: dict[str, Any] | None = None  # raw pre-translation body for logging
+```
+
+**Why `CompletionCreateParamsBase` instead of `dict[str, Any]`:**
+
+`CompletionCreateParamsBase` is a `TypedDict` from the OpenAI SDK. At
+runtime it IS a `dict` — no serialization cost, no Pydantic overhead,
+no impedance mismatch. But at development time:
+- `request.body["temperature"]` — editor knows this is `float | None`
+- `request.body["temprature"]` — typo caught by mypy/pyright
+- `request.body["messages"]` — autocomplete shows the full field list
+- `**request.body` unpacks directly into the SDK's `create()` call
+
+The SDK already defines every Chat Completions field with proper types.
+We get strong typing for free by reusing their `TypedDict` instead of
+maintaining our own `dict[str, Any]`.
+
+**Why `translated_from` instead of a `format` field:**
+
+The old design carried `format` so the LLMBackend could dispatch to
+different SDK methods. With canonical format, the body is always Chat
+Completions — the backend always calls `chat.completions.create()`.
+The `translated_from` field exists for two reasons:
+1. The endpoint layer needs it to translate the *response* back to
+   whatever format the client expects (Anthropic, Responses, etc.)
+2. Logging processors can record which API the client used
+
+It does NOT affect how request processors or the LLM backend handle
+the request — they always see Chat Completions.
+
+**Why `original_body` lives on ChatRequest, not ProxyContext:**
+
+`original_body` is a property of the client's request — "what did the
+client actually send?" It's not chain execution state. A logging
+response processor that writes RL training data wants the raw Anthropic
+request alongside the response. Putting it on `ChatRequest` keeps
+request data together; `ProxyContext.metadata` is for cross-processor
+coordination (routing decisions, timing, retry state).
+
+**What about fields lost in translation?**
+
+Responses API fields like `previous_response_id`, `conversation`, and
+`truncation` have no Chat Completions equivalent. They are preserved
+in `original_body` for logging but do not flow through the chain. This
+is acceptable because:
+- Backend targets (vLLM, NIM) only support Chat Completions anyway
+- If a client needs full Responses API fidelity, they call OpenAI
+  directly — Switchyard's value is routing and observability, not
+  Responses API passthrough
+- The few Responses-specific features that matter (`reasoning_effort`)
+  already exist as Chat Completions fields in the current SDK
+
+```python
 @dataclass
 class ChatResponse:
     """Typed wrapper for the response flowing back through the chain."""
@@ -206,20 +293,6 @@ class ChatResponse:
     def is_streaming(self) -> bool:
         return self.stream is not None
 ```
-
-**Note on `body: dict[str, Any]`:** This is a deliberate half-measure.
-The wrapper gives type safety at the chain boundary (request processors receive
-`ChatRequest`, not `Any`) but not within the body. A fully typed Pydantic
-model would add serialization cost and impedance mismatch with the OpenAI
-SDK's own types. Not worth it today — but a validation `RequestProcessor`
-should set `request.validated = True` after checking the body, giving
-downstream strategies a runtime contract.
-
-**Note on `format`:** The Responses API has different semantics than Chat
-Completions. The `format` field lets the chain know which protocol path
-it's on, so `LLMBackend` can dispatch to `acompletion()` vs
-`aresponses()` and response processors can handle the response correctly.
-See Problem 9 below.
 
 ### ResponseStream: composable response processing over streams
 
@@ -896,39 +969,82 @@ format.
 The new ABCs only show `process()` / `call()`. Where does the Responses
 API go?
 
-### Decision: same chain, format-aware dispatch
+### Decision: canonical format — translate at the edges, not in the chain
 
-The Responses API is not a separate chain. It flows through the same
-RequestProcessor → LLMBackend → ResponseProcessor pipeline. The difference is:
+All inbound formats are translated to Chat Completions at the endpoint
+layer. The chain only ever sees Chat Completions. Translation back to
+the client's format happens at the endpoint layer on the response path.
 
-1. **At the inbound endpoint:** The Responses API endpoint converts the
-   request into a `ChatRequest` with `format="responses"`. The request
-   body is still `dict[str, Any]` — the raw JSON from the Responses API.
+```
+Anthropic /v1/messages ──→ anthropic_to_openai() ──┐
+                                                    │
+Responses /v1/responses ─→ responses_to_completions() ──→ ChatRequest ──→ [chain] ──→ ChatResponse
+                                                    │
+Completions /v1/chat/completions ─→ passthrough ───┘
+                                                        ↓
+                                          endpoint translates response back
+                                          using request.translated_from
+```
 
-2. **In RequestProcessor:** Most request processors don't care about the format.
-   They operate on `request.model`, `request.stream`, etc. A
-   translation request processor (Anthropic → OpenAI) would skip itself if
-   `request.format == "responses"` since the Responses API is already
-   OpenAI-native.
+This means:
 
-3. **In LLMBackend:** The backend dispatches based on
-   `request.format`:
+1. **At the inbound endpoint:** Each endpoint translates its format to
+   Chat Completions using the existing translation functions
+   (`convert_anthropic_request_to_openai`,
+   `convert_responses_request_to_chat_completions`). The Chat
+   Completions endpoint passes through. The raw original body is
+   stored in `request.original_body` for logging.
+
+2. **In RequestProcessor:** Every request processor sees the same
+   format — `CompletionCreateParamsBase`. No format checks needed.
+   `request.body["messages"]` always exists. `request.body["tools"]`
+   is always OpenAI format. A routing processor just sets
+   `request.body["model"]` and moves on.
+
+3. **In LLMBackend:** Always calls `chat.completions.create(**request.body)`.
+   No format dispatch:
    ```python
    class OpenAILLMBackend(LLMBackend):
        async def call(self, ctx: ProxyContext, request: ChatRequest) -> ChatResponse:
-           if request.format == "responses":
-               return await self._call_responses(ctx, request)
-           return await self._call_completions(ctx, request)
+           result = await self._client.chat.completions.create(**request.body)
+           if isinstance(result, AsyncStream):
+               return ChatResponse(stream=ResponseStream(result))
+           return ChatResponse(body=result)
+   ```
+   If a future `AnthropicLLMBackend` needs to send Anthropic-format
+   requests to Claude's API, it translates internally — the chain
+   still sees Chat Completions in and Chat Completions out.
+
+4. **In ResponseProcessor:** Every response processor sees
+   `ChatCompletion` or `ResponseStream` of `ChatCompletionChunk`. No
+   format-conditional parsing. Logging, stats, translation — all work
+   with one response type.
+
+5. **At the outbound endpoint:** The endpoint checks
+   `request.translated_from` and translates the response back:
+   ```python
+   # In the Anthropic endpoint handler
+   chat_response = await switchyard.call(chat_request)
+   anthropic_response = convert_openai_response_to_anthropic(chat_response.body)
+   return JSONResponse(anthropic_response)
    ```
 
-4. **In ResponseProcessor:** Response processors that need to parse response
-   content (logging, stats) check `ctx.metadata["format"]` to know
-   the response shape. Response processors that just pass through (most of them)
-   don't need to care.
+**Why not format-aware dispatch?** The previous version of this doc
+proposed carrying `format` on `ChatRequest` and having every processor
+and the backend check it. This creates N code paths per processor,
+where N is the number of supported formats. With canonical format,
+every processor has exactly one code path. Adding a new inbound format
+(e.g., Google Gemini) requires one translation function — zero changes
+to any processor or backend.
 
-This avoids duplicating the entire chain for a second API format. The
-`format` field on `ChatRequest` is the only new concept — everything
-else follows naturally.
+**Why this works despite information loss:** The Responses API has
+~15 fields with no Chat Completions equivalent (`previous_response_id`,
+`conversation`, `truncation`, etc.). These are preserved in
+`request.original_body` for logging, but don't flow through the chain.
+This is acceptable because backend targets (vLLM, NIM, OpenAI-
+compatible endpoints) only support Chat Completions. The few
+Responses-specific features that matter (like `reasoning_effort`)
+already exist as Chat Completions fields in the current OpenAI SDK.
 
 ---
 
