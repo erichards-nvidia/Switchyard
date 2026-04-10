@@ -6,7 +6,6 @@ from nemo_switchyard.server.endpoints.health_endpoint import HealthEndpoint
 from nemo_switchyard.server.endpoints.models_endpoint import ModelsEndpoint
 from nemo_switchyard.server.endpoints.openai_endpoint import OpenAIChatEndpoint
 from nemo_switchyard.server.endpoints.openai_responses_endpoint import OpenAIResponsesEndpoint
-from nemo_switchyard.server.endpoints.route_endpoint import RouteEndpoint
 
 
 class TestBuildEndpoints:
@@ -14,7 +13,7 @@ class TestBuildEndpoints:
         eps = build_endpoints(InboundFormat.OPENAI)
         types = [type(e) for e in eps]
         assert types == [
-            HealthEndpoint, ModelsEndpoint, RouteEndpoint,
+            HealthEndpoint, ModelsEndpoint,
             OpenAIChatEndpoint, OpenAIResponsesEndpoint,
         ]
 
@@ -22,7 +21,7 @@ class TestBuildEndpoints:
         eps = build_endpoints(InboundFormat.ANTHROPIC)
         types = [type(e) for e in eps]
         assert types == [
-            HealthEndpoint, ModelsEndpoint, RouteEndpoint,
+            HealthEndpoint, ModelsEndpoint,
             AnthropicMessagesEndpoint,
         ]
 
@@ -32,18 +31,16 @@ class TestBuildEndpoints:
         assert types == [
             HealthEndpoint,
             ModelsEndpoint,
-            RouteEndpoint,
             OpenAIChatEndpoint,
             OpenAIResponsesEndpoint,
             AnthropicMessagesEndpoint,
         ]
 
-    def test_models_and_route_always_present(self):
+    def test_models_always_present(self):
         for fmt in InboundFormat:
             eps = build_endpoints(fmt)
             types = [type(e) for e in eps]
             assert ModelsEndpoint in types
-            assert RouteEndpoint in types
 
     def test_disable_backend_streaming_passed_through(self):
         eps = build_endpoints(InboundFormat.OPENAI, disable_backend_streaming=True)

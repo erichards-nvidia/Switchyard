@@ -5,15 +5,15 @@ import dataclasses
 import pytest
 
 from nemo_switchyard.v2 import (
-    Backend,
-    Backward,
     ChainContext,
     ChatRequest,
     ChatResponse,
     ClientInfo,
-    Forward,
+    LLMBackend,
     MiddlewareError,
     ProviderError,
+    RequestProcessor,
+    ResponseProcessor,
     RouteDecision,
     Router,
     SwitchyardError,
@@ -28,7 +28,7 @@ from tests.v2.test_types import fake_stream, make_chunk, make_completion
 # ---------------------------------------------------------------------------
 
 
-class _MinimalBackend(Backend):
+class _MinimalBackend(LLMBackend):
     """Concrete backend stub — just returns a canned completion."""
 
     async def call(self, ctx: ChainContext, request: ChatRequest) -> ChatResponse:
@@ -99,17 +99,17 @@ class TestClientInfo:
 
 
 # ---------------------------------------------------------------------------
-# Forward ABC
+# RequestProcessor ABC
 # ---------------------------------------------------------------------------
 
 
-class TestForward:
+class TestRequestProcessor:
     def test_cannot_instantiate(self):
         with pytest.raises(TypeError):
-            Forward()  # type: ignore[abstract]
+            RequestProcessor()  # type: ignore[abstract]
 
     def test_concrete_subclass(self):
-        class PassthroughForward(Forward):
+        class PassthroughForward(RequestProcessor):
             async def process(self, ctx: ChainContext, request: ChatRequest) -> ChatRequest:
                 return request
 
@@ -117,7 +117,7 @@ class TestForward:
         assert fwd.is_ready() is True
 
     async def test_process_called(self):
-        class UpperModel(Forward):
+        class UpperModel(RequestProcessor):
             async def process(self, ctx: ChainContext, request: ChatRequest) -> ChatRequest:
                 request.model = request.model.upper()
                 return request
@@ -128,7 +128,7 @@ class TestForward:
         assert result.model == "GPT-4O"
 
     def test_is_ready_overridable(self):
-        class NotReady(Forward):
+        class NotReady(RequestProcessor):
             async def process(self, ctx: ChainContext, request: ChatRequest) -> ChatRequest:
                 return request
 
@@ -138,7 +138,7 @@ class TestForward:
         assert NotReady().is_ready() is False
 
     async def test_safe_process_passes_through_switchyard_errors(self):
-        class RaisesProvider(Forward):
+        class RaisesProvider(RequestProcessor):
             async def process(self, ctx: ChainContext, request: ChatRequest) -> ChatRequest:
                 raise ProviderError("bad gateway", status_code=502)
 
@@ -146,7 +146,7 @@ class TestForward:
             await RaisesProvider().safe_process(ChainContext(), ChatRequest.from_dict({"model": "m"}))
 
     async def test_safe_process_wraps_unexpected_errors(self):
-        class RaisesKeyError(Forward):
+        class RaisesKeyError(RequestProcessor):
             async def process(self, ctx: ChainContext, request: ChatRequest) -> ChatRequest:
                 raise KeyError("missing_field")
 
@@ -155,7 +155,7 @@ class TestForward:
                 ChainContext(), ChatRequest.from_dict({"model": "m"})
             )
         e = exc_info.value
-        assert e.stage == "forward"
+        assert e.stage == "request_processor"
         assert e.middleware == "RaisesKeyError"
         assert isinstance(e.source, KeyError)
         assert "missing_field" in str(e)
@@ -221,22 +221,22 @@ class TestRouter:
         assert decision.routed_model == "gpt-4o"
 
     def test_is_forward(self):
-        """Router is a Forward."""
-        assert issubclass(Router, Forward)
+        """Router is a RequestProcessor."""
+        assert issubclass(Router, RequestProcessor)
 
 
 # ---------------------------------------------------------------------------
-# Backend ABC
+# LLMBackend ABC
 # ---------------------------------------------------------------------------
 
 
-class TestBackend:
+class TestLLMBackend:
     def test_cannot_instantiate(self):
         with pytest.raises(TypeError):
-            Backend()  # type: ignore[abstract]
+            LLMBackend()  # type: ignore[abstract]
 
     async def test_concrete_backend(self):
-        class EchoBackend(Backend):
+        class EchoBackend(LLMBackend):
             async def call(self, ctx: ChainContext, request: ChatRequest) -> ChatResponse:
                 return ChatResponse.from_completion(make_completion(model=request.model))
 
@@ -248,7 +248,7 @@ class TestBackend:
         assert resp.body.model == "gpt-4o"
 
     async def test_streaming_backend(self):
-        class StreamBackend(Backend):
+        class StreamBackend(LLMBackend):
             async def call(self, ctx: ChainContext, request: ChatRequest) -> ChatResponse:
                 chunks = [make_chunk(content="a"), make_chunk(content="b")]
                 return ChatResponse.from_stream(fake_stream(chunks))
@@ -296,7 +296,7 @@ class TestBackend:
         assert NeverRetry().is_retriable(Exception("anything")) is False
 
     async def test_safe_call_passes_through_switchyard_errors(self):
-        class RaisesTimeout(Backend):
+        class RaisesTimeout(LLMBackend):
             async def call(self, ctx: ChainContext, request: ChatRequest) -> ChatResponse:
                 raise TimeoutError("backend", 300.0)
 
@@ -304,7 +304,7 @@ class TestBackend:
             await RaisesTimeout().safe_call(ChainContext(), ChatRequest.from_dict({"model": "m"}))
 
     async def test_safe_call_wraps_unexpected_errors(self):
-        class RaisesRuntime(Backend):
+        class RaisesRuntime(LLMBackend):
             async def call(self, ctx: ChainContext, request: ChatRequest) -> ChatResponse:
                 raise RuntimeError("connection pool exhausted")
 
@@ -313,23 +313,23 @@ class TestBackend:
                 ChainContext(), ChatRequest.from_dict({"model": "m"})
             )
         e = exc_info.value
-        assert e.stage == "backend"
+        assert e.stage == "llm_backend"
         assert e.middleware == "RaisesRuntime"
         assert isinstance(e.source, RuntimeError)
 
 
 # ---------------------------------------------------------------------------
-# Backward ABC
+# ResponseProcessor ABC
 # ---------------------------------------------------------------------------
 
 
-class TestBackward:
+class TestResponseProcessor:
     def test_cannot_instantiate(self):
         with pytest.raises(TypeError):
-            Backward()  # type: ignore[abstract]
+            ResponseProcessor()  # type: ignore[abstract]
 
     async def test_concrete_backward(self):
-        class LoggingBackward(Backward):
+        class LoggingResponseProcessor(ResponseProcessor):
             def __init__(self) -> None:
                 self.seen: list[str] = []
 
@@ -338,17 +338,17 @@ class TestBackward:
                     self.seen.append(response.body.model)
                 return response
 
-        bwd = LoggingBackward()
+        bwd = LoggingResponseProcessor()
         resp = ChatResponse.from_completion(make_completion(model="gpt-4o"))
         result = await bwd.process(ChainContext(), resp)
         assert result is resp
         assert bwd.seen == ["gpt-4o"]
 
     async def test_streaming_backward_uses_tap(self):
-        """Backward middleware should tap streams, not consume them."""
+        """ResponseProcessor middleware should tap streams, not consume them."""
         observed: list[str] = []
 
-        class TapBackward(Backward):
+        class TapResponseProcessor(ResponseProcessor):
             async def process(self, ctx: ChainContext, response: ChatResponse) -> ChatResponse:
                 if response.is_streaming and response.stream is not None:
                     async def _tap(chunk):
@@ -356,7 +356,7 @@ class TestBackward:
                     response.stream.tap(_tap)
                 return response
 
-        bwd = TapBackward()
+        bwd = TapResponseProcessor()
         chunks = [make_chunk(content="a"), make_chunk(content="b")]
         resp = ChatResponse.from_stream(fake_stream(chunks))
 
@@ -371,14 +371,14 @@ class TestBackward:
         assert observed == ["a", "b"]
 
     def test_is_ready_default(self):
-        class MinimalBackward(Backward):
+        class MinimalResponseProcessor(ResponseProcessor):
             async def process(self, ctx: ChainContext, response: ChatResponse) -> ChatResponse:
                 return response
 
-        assert MinimalBackward().is_ready() is True
+        assert MinimalResponseProcessor().is_ready() is True
 
     async def test_safe_process_passes_through_switchyard_errors(self):
-        class RaisesTranslation(Backward):
+        class RaisesTranslation(ResponseProcessor):
             async def process(self, ctx: ChainContext, response: ChatResponse) -> ChatResponse:
                 from nemo_switchyard.v2 import TranslationError
                 raise TranslationError("bad chunk format")
@@ -388,7 +388,7 @@ class TestBackward:
             await RaisesTranslation().safe_process(ChainContext(), resp)
 
     async def test_safe_process_wraps_unexpected_errors(self):
-        class RaisesIndex(Backward):
+        class RaisesIndex(ResponseProcessor):
             async def process(self, ctx: ChainContext, response: ChatResponse) -> ChatResponse:
                 raise IndexError("out of range")
 
@@ -396,6 +396,6 @@ class TestBackward:
         with pytest.raises(MiddlewareError) as exc_info:
             await RaisesIndex().safe_process(ChainContext(), resp)
         e = exc_info.value
-        assert e.stage == "backward"
+        assert e.stage == "response_processor"
         assert e.middleware == "RaisesIndex"
         assert isinstance(e.source, IndexError)

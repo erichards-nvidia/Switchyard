@@ -1,4 +1,4 @@
-"""Tests for the GET /v1/models and POST /v1/route/ endpoints."""
+"""Tests for the GET /v1/models endpoint."""
 
 from typing import Any
 
@@ -6,9 +6,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from nemo_switchyard.core.nemo_switchyard import NemoSwitchyard
-from nemo_switchyard.core.proxy_context import ProxyContext
 from nemo_switchyard.server.endpoints.models_endpoint import ModelsEndpoint
-from nemo_switchyard.server.endpoints.route_endpoint import RouteEndpoint
 from nemo_switchyard.strategy.base import NemoSwitchyardStrategy
 
 
@@ -30,22 +28,6 @@ class ClientStrategy(NemoSwitchyardStrategy):
 
     def get_client_info(self) -> list[dict[str, Any]]:
         return self._clients
-
-    def process(self, ctx: Any, data: Any) -> Any:
-        return data
-
-    async def aprocess(self, ctx: Any, data: Any) -> Any:
-        return data
-
-
-class RoutingDecisionStrategy(NemoSwitchyardStrategy):
-    """Strategy that returns a fixed routing decision."""
-
-    def __init__(self, decision: dict[str, Any]) -> None:
-        self._decision = decision
-
-    async def aroute_only(self, ctx: ProxyContext, data: Any) -> dict[str, Any] | None:
-        return self._decision
 
     def process(self, ctx: Any, data: Any) -> Any:
         return data
@@ -114,53 +96,6 @@ class TestModelsEndpoint:
         ModelsEndpoint().register(app)
         data = TestClient(app).get("/v1/models").json()["data"]
         assert len(data) == 2
-
-
-# -----------------------------------------------------------------------
-# POST /v1/route/
-# -----------------------------------------------------------------------
-
-_SAMPLE_BODY = {"messages": [{"role": "user", "content": "Hello"}], "model": "gpt-4o"}
-
-
-class TestRouteEndpoint:
-    def test_no_routing_strategy_returns_404(self):
-        app = _make_app([])
-        RouteEndpoint().register(app)
-        resp = TestClient(app).post("/v1/route/", json=_SAMPLE_BODY)
-        assert resp.status_code == 404
-        assert "error" in resp.json()
-
-    def test_non_routing_strategy_returns_404(self):
-        app = _make_app([StubStrategy()])
-        RouteEndpoint().register(app)
-        resp = TestClient(app).post("/v1/route/", json=_SAMPLE_BODY)
-        assert resp.status_code == 404
-
-    def test_routing_strategy_returns_decision(self):
-        decision = {
-            "routed_model": "gpt-4o",
-            "tier": "strong",
-            "classifier_score": 0.85,
-            "threshold": 0.3,
-        }
-        app = _make_app([RoutingDecisionStrategy(decision)])
-        RouteEndpoint().register(app)
-        resp = TestClient(app).post("/v1/route/", json=_SAMPLE_BODY)
-        assert resp.status_code == 200
-        body = resp.json()
-        assert body["routed_model"] == "gpt-4o"
-        assert body["tier"] == "strong"
-        assert body["classifier_score"] == 0.85
-
-    def test_first_routing_strategy_wins(self):
-        """When multiple strategies can route, the first one wins."""
-        d1 = {"routed_model": "gpt-4o", "tier": "strong"}
-        d2 = {"routed_model": "gpt-4o-mini", "tier": "weak"}
-        app = _make_app([StubStrategy(), RoutingDecisionStrategy(d1), RoutingDecisionStrategy(d2)])
-        RouteEndpoint().register(app)
-        body = TestClient(app).post("/v1/route/", json=_SAMPLE_BODY).json()
-        assert body["routed_model"] == "gpt-4o"
 
 
 # -----------------------------------------------------------------------

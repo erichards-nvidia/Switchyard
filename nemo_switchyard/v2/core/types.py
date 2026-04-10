@@ -35,7 +35,7 @@ log = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
-# RouteDecision — returned by RouteMiddleware.aroute_only()
+# RouteDecision — returned by Router.route()
 # ---------------------------------------------------------------------------
 
 

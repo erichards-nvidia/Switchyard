@@ -1245,46 +1245,6 @@ class NemoSwitchyardRouteLLMStrategy(RequestPreparationMixin, NemoSwitchyardStra
         }
         ctx.metadata["_proxy_actual_model"] = routed_model
 
-    async def aroute_only(self, ctx: "ProxyContext", data: Any) -> dict[str, Any] | None:
-        """Return the routing decision without calling the LLM backend."""
-        import time
-
-        t0 = time.perf_counter()
-        request_data = self.strip_proxy_keys(dict(data))
-        threshold_override = self._pop_threshold_override(request_data)
-
-        messages = request_data.get("messages", [])
-        input_data = request_data.get("input")
-
-        if input_data is not None:
-            routed_model, classifier_score = self._route_model_for_responses(
-                input_data, threshold_override,
-            )
-        else:
-            routed_model, classifier_score = self._route_model(
-                messages, threshold_override,
-            )
-
-        overhead_ms = (time.perf_counter() - t0) * 1000
-        self._record_overhead(overhead_ms)
-
-        return {
-            "routed_model": routed_model,
-            "tier": "strong" if self._is_strong(routed_model) else "weak",
-            "classifier_score": (
-                round(classifier_score, 4) if classifier_score is not None else None
-            ),
-            "threshold": (
-                threshold_override
-                if threshold_override is not None
-                else self.config.threshold
-            ),
-            "overhead_ms": round(overhead_ms, 2),
-            "router_type": self.config.router_type,
-            "strong_model": self.config.strong_model,
-            "weak_model": self.config.weak_model,
-        }
-
     def process(self, ctx: "ProxyContext", data: Any) -> Any:
         """
         Route and complete the request using RouteLLM (sync).

@@ -198,25 +198,6 @@ class NemoSwitchyardPluginRouterStrategy(RequestPreparationMixin, NemoSwitchyard
     # Strategy interface
     # ------------------------------------------------------------------
 
-    async def aroute_only(self, ctx: "ProxyContext", data: Any) -> dict[str, Any] | None:
-        """Return the routing decision without calling the LLM backend."""
-        request_data = self.strip_proxy_keys(dict(data))
-        messages = request_data.get("messages", [])
-        input_data = request_data.get("input")
-
-        if input_data is not None:
-            prompt = self.extract_user_prompt_from_input(input_data)
-        else:
-            prompt = self.extract_user_prompt(messages)
-
-        decision = await self._ado_route(prompt, messages)
-
-        return {
-            "routed_model": decision.model,
-            "router": self.router.name,
-            "metadata": decision.metadata,
-        }
-
     def process(self, ctx: "ProxyContext", data: Any) -> Any:
         request_data = self.strip_proxy_keys(dict(data))
         messages = request_data.get("messages", [])
