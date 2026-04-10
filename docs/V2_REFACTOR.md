@@ -785,11 +785,13 @@ the client's format happens at the endpoint layer on the response path.
 ```
 Anthropic /v1/messages ──→ anthropic_to_openai() ──┐
                                                     │
-Responses /v1/responses ─→ responses_to_completions() ──→ ChatRequest ──→ [chain] ──→ ChatResponse
+Responses /v1/responses ─→ responses_to_completions() ──→ ChatRequest ──→ [chain] ──→ Any
                                                     │
 Completions /v1/chat/completions ─→ passthrough ───┘
                                                         ↓
-                                          endpoint translates response back
+                                          ResponseTranslator normalizes for
+                                          downstream ResponseProcessors,
+                                          then endpoint translates back
                                           using request.translated_from
 ```
 
@@ -808,33 +810,44 @@ This means:
    is always OpenAI format. A routing processor just sets
    `request.body["model"]` and moves on.
 
-3. **In LLMBackend:** Always calls `chat.completions.create(**request.body)`.
-   No format dispatch, no wrapping — just returns the SDK result:
+3. **In LLMBackend:** Returns `Any` — whatever the underlying SDK
+   produces. The backend does not assume Chat Completions output.
+   Different backends return different types:
    ```python
    class OpenAILLMBackend(LLMBackend):
        async def call(self, ctx: ProxyContext, request: ChatRequest):
            return await self._client.chat.completions.create(**request.body)
+
+   class AnthropicLLMBackend(LLMBackend):
+       async def call(self, ctx: ProxyContext, request: ChatRequest):
+           return await self._client.messages.create(...)  # Anthropic Message
    ```
-   The `ResponseTranslator` (default: `OpenAIResponseTranslator`)
-   converts the raw `ChatCompletion` or `AsyncStream` into a
-   `ChatResponse`. Backends stay thin — they call their SDK and
-   return whatever it gives them.
+   Backends stay thin — they call their SDK and return whatever it
+   gives them. No wrapping, no normalization.
 
-   A future `AnthropicLLMBackend` that calls Claude's API directly
-   would pair with an `AnthropicResponseTranslator` to convert
-   Anthropic `Message` objects into `ChatResponse`. The response
-   processors downstream don't change.
+4. **In ResponseTranslator:** The user inserts a `ResponseTranslator`
+   into the stack to convert the raw backend output into the format
+   that downstream response processors expect. If the chain has
+   response processors, the translator must produce `ChatResponse`
+   for them to work. If the chain has no response processors, the
+   translator can produce any format the endpoint layer knows how to
+   handle.
 
-4. **In ResponseProcessor:** Every response processor sees
-   `ChatCompletion` or `ResponseStream` of `ChatCompletionChunk`. No
+   This is explicit and user-controlled — the builder defaults to
+   `OpenAIResponseTranslator` (which handles `ChatCompletion` /
+   `AsyncStream`), but users swap it when using a non-OpenAI backend.
+
+5. **In ResponseProcessor:** Every response processor sees
+   `ChatResponse` (`ChatCompletion` or `ResponseStream`). No
    format-conditional parsing. Logging, stats, translation — all work
-   with one response type.
+   with one response type. This contract is guaranteed by the
+   `ResponseTranslator` that runs before them.
 
-5. **At the outbound endpoint:** The endpoint checks
+6. **At the outbound endpoint:** The endpoint checks
    `request.translated_from` and translates the response back:
    ```python
    # In the Anthropic endpoint handler
-   chat_response = await switchyard.call(chat_request)  # ChatCompletion | ResponseStream
+   chat_response = await switchyard.call(chat_request)
    if isinstance(chat_response, ChatCompletion):
        anthropic_response = convert_openai_response_to_anthropic(chat_response)
        return JSONResponse(anthropic_response)
