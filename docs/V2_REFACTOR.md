@@ -3,17 +3,17 @@
 **Origin:** Lessons from Experiments 06–08 and production usage.
 
 Python with `--workers N` handles production LLM traffic fine (~35k
-req/s with 64 workers). The current architecture works but has real
-abstraction problems worth fixing.
+req/s with 64 workers). The current architecture works — the next
+step is tightening the abstractions.
 
-This is a refactor, not a rewrite. The goal is surgical: change the
+This is a refactor, not a rewrite. The goal is surgical: improve the
 abstractions, keep the working strategy implementations.
 
 ---
 
-## Problem 1: Everything Is a "Strategy"
+## 1. Typed Role System
 
-### What's wrong
+### Existing
 
 Every strategy implements the same `process(ctx, data) -> Any` interface.
 A logging strategy and an OpenAI backend strategy have the same type
@@ -32,9 +32,9 @@ This means:
   inside individual strategies (LatencyRoutingStrategy, RouteLLMStrategy),
   duplicated and inconsistent.
 
-### What to do
+### Next
 
-The fix is to split the pipeline into four distinct roles. The chain
+Split the pipeline into four distinct roles. The chain
 executor enforces the shape: `[RequestProcessor*] → LLMBackend →
 ResponseTranslator → [ResponseProcessor*]`. Exactly one backend,
 exactly one translator. Request type flows in, response type flows
@@ -191,9 +191,9 @@ role-based split that makes the architecture valuable.
 
 ---
 
-## Problem 2: `Any` In, `Any` Out
+## 2. Typed Request and Response Containers
 
-### What's wrong
+### Existing
 
 `process(ctx, data) -> Any` means every strategy must defensively check
 what it received. There's no way to know from the signature whether `data`
@@ -204,7 +204,7 @@ In practice: request processors always receive `dict` (the raw request JSON), an
 LLM backends always return either `ChatCompletion` or
 `AsyncIterator[ChatCompletionChunk]`. But this is convention, not contract.
 
-### What to do
+### Next
 
 Define typed containers. All inbound request formats (Anthropic Messages,
 OpenAI Responses API, OpenAI Chat Completions) are translated to Chat
@@ -316,7 +316,7 @@ to handle both variants.
 
 ### ResponseStream: composable response processing over streams
 
-The key design problem with response processors is that multiple
+The key design consideration for response processors is that multiple
 processors may need access to the same stream. A logging response processor
 and a translation response processor both need to see every chunk. A raw
 `AsyncIterator` can only be consumed once — two consumers fight.
@@ -389,9 +389,9 @@ way to share a single-consumption stream across multiple processors.
 
 ---
 
-## Problem 3: No Per-Stage Timeouts or Retries
+## 3. Per-Stage Timeouts and Retries
 
-### What's wrong
+### Existing
 
 The current `NemoSwitchyard.acompletion()` is:
 
@@ -417,7 +417,7 @@ every backend gets retries for free. The retry excludes the request
 processing chain — no point re-running logging and translation on a
 retry.
 
-### What to do
+### Next
 
 Add a `ChainConfig` and put timeout/retry logic in the executor:
 
@@ -436,7 +436,7 @@ request processors never do I/O. In practice, request processors
 may call lightweight HTTP services (routing classifiers, feature flags,
 auth). 100ms is too aggressive for real deployments. Individual
 middlewares can specify tighter timeouts via per-middleware overrides
-on the builder (see Problem 4).
+on the builder (see section 4).
 
 ### Retriability
 
@@ -505,9 +505,9 @@ reliability.
 
 ---
 
-## Problem 4: Builder Pattern for Chain Construction
+## 4. Builder Pattern for Chain Construction
 
-### What's wrong
+### Existing
 
 Currently chains are built as flat lists:
 
@@ -524,7 +524,7 @@ switchyard = NemoSwitchyard([
 Nothing prevents you from putting the translator after the client, or
 omitting the client entirely. The orchestrator accepts whatever you give it.
 
-### What to do
+### Next
 
 The builder pattern makes chain construction self-documenting and
 validated. The backend is a required constructor argument — you can't
@@ -613,16 +613,16 @@ discovered at request time."
 
 ---
 
-## Problem 5: Error Handling Is Ad-Hoc
+## 5. Structured Error Hierarchy
 
-### What's wrong
+### Existing
 
 The current server catches exceptions from the OpenAI SDK, httpx, asyncio,
 and ValueError, mapping each to HTTP status codes in a long
 `try/except` chain in the server layer. Strategies raise whatever they
 want — there's no common error type.
 
-### What to do
+### Next
 
 Define a single error hierarchy with variants for each failure mode.
 The server maps error types to HTTP status codes in one place — no
@@ -670,15 +670,15 @@ timeout_s=300))`, you know exactly what happened without reading logs.
 
 ---
 
-## Problem 6: No Multi-Worker Support
+## 6. Multi-Worker Support
 
-### What's wrong
+### Existing
 
 `server.serve()` calls `uvicorn.run()` with a single worker. Experiment
 08 showed that 64 uvicorn workers reach 35k req/s — but there's no way
 to configure this through the existing API.
 
-### What to do
+### Next
 
 Experiment 08 proved that multi-worker uvicorn is the simplest path
 to production throughput. No SHM, no custom transport. Just
@@ -718,9 +718,9 @@ where Python makes HTTP calls to backends. Workers are the answer.
 
 ---
 
-## Problem 7: GPU Strategies Don't Scale with Workers
+## 7. GPU Strategy Scaling
 
-### What's wrong (future problem)
+### Existing (future concern)
 
 When `--workers 64` is enabled, each uvicorn worker process loads its own
 copy of everything — including GPU models. A ModernBERT semantic router
@@ -738,7 +738,7 @@ SHM+eventfd is Linux-only (`eventfd` doesn't exist on macOS/Windows).
 Localhost HTTP works everywhere and gives you health checks, independent
 deployment, and observability for free.
 
-### What to do
+### Next
 
 GPU-bound strategies (semantic routers, embedding models) should run as
 their own FastAPI/uvicorn apps — separate processes, separate ports:
@@ -787,9 +787,9 @@ The complexity cost of a custom Linux-only transport isn't justified.
 
 ---
 
-## Problem 8: Server Code Is Fragmented and Bloated
+## 8. Config-Driven Server
 
-### What's wrong
+### Existing
 
 The server layer is 1,245 lines across 9 files:
 
@@ -814,9 +814,9 @@ monkey-patching.
 Six compat wrappers exist just to rewrite `sys.argv` and forward to
 the unified CLI. They add nothing except legacy entry points.
 
-### What to do
+### Next
 
-The builder pattern makes wiring self-documenting (see Problem 4). The
+The builder pattern makes wiring self-documenting (see section 4). The
 config file should be the composition — argparse shouldn't replicate it.
 
 **1. Config file is the primary interface.** The config file declares
@@ -953,9 +953,9 @@ not line count.
 
 ---
 
-## Problem 9: Responses API Has No Path Through the New Architecture
+## 9. Canonical Format for Responses API
 
-### What's wrong
+### Existing
 
 The current codebase has `aprocess_responses()` as a separate method on
 every strategy, and `aresponses()` on the orchestrator. The Responses
@@ -1050,14 +1050,14 @@ already exist as Chat Completions fields in the current OpenAI SDK.
 
 ---
 
-## Problem 10: Translation Is Scattered Across Endpoints
+## 10. Centralized Translation Engine
 
-### What's wrong
+### Existing
 
-The canonical format decision (Problem 9) means every inbound endpoint
+The canonical format decision (section 9) means every inbound endpoint
 must translate requests to Chat Completions, and every outbound path
 must translate responses back. Today, the translation functions are
-standalone functions scattered across two modules:
+standalone functions spread across two modules:
 
 ```
 translation/
@@ -1068,14 +1068,14 @@ translation/
 Each endpoint imports and calls these functions directly. This means:
 - Adding a new format requires touching every endpoint that needs it
 - The mapping from `InboundFormat` enum to translation function is
-  implicit — scattered across endpoint handler code
+  implicit — spread across endpoint handler code
 - There's no single place to add cross-cutting concerns like logging
   the original body, validating the translated result, or measuring
   translation latency
 - `ChatRequest` construction (extracting `model`, `stream`, storing
   `original_body`) is duplicated in every endpoint
 
-### What to do
+### Next
 
 Centralize all format conversion behind a `TranslationEngine` class
 that owns the complete translate-in / translate-out lifecycle:
@@ -1209,7 +1209,7 @@ inbound format. No processor, backend, or endpoint changes.
 
 ---
 
-## Problem 11: Sync Path and Auxiliary Methods
+## 11. Sync Path and Auxiliary Methods
 
 ### Sync path: drop it
 
