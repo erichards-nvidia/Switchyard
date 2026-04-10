@@ -54,13 +54,13 @@ class LLMBackend(ABC):
     async def call(self, ctx: ProxyContext, request: ChatRequest) -> Any: ...
 
 class ResponseTranslator(ABC):
-    """Translates raw backend output into ChatResponse.
+    """Translates raw backend output for downstream consumption.
 
-    Bridges the untyped LLMBackend return with the typed
-    ResponseProcessor chain. Swap translators when swapping backends.
+    Bridges the LLMBackend return with the ResponseProcessor chain.
+    Swap translators when swapping backends.
     """
     @abstractmethod
-    async def translate(self, ctx: ProxyContext, raw: Any) -> ChatResponse: ...
+    async def translate(self, ctx: ProxyContext, raw: Any) -> Any: ...
 
 class ResponseProcessor(ABC):
     """Post-processes responses after the LLM call."""
@@ -83,14 +83,15 @@ concerns gives two benefits:
    Anthropic `Message` objects pairs with an
    `AnthropicResponseTranslator` that converts them to `ChatResponse`.
    A custom backend with a proprietary response format gets its own
-   translator. The response processors downstream don't change — they
-   always see `ChatResponse`.
+   translator that can produce whatever shape the downstream processors
+   expect — `ChatResponse` for the common case, or something else
+   entirely for specialized chains.
 
 The default `OpenAIResponseTranslator` handles the common case:
 
 ```python
 class OpenAIResponseTranslator(ResponseTranslator):
-    async def translate(self, ctx: ProxyContext, raw: Any) -> ChatResponse:
+    async def translate(self, ctx: ProxyContext, raw: Any) -> ChatResponse:  # narrows Any
         if isinstance(raw, ChatCompletion):
             return raw                          # already a valid ChatResponse
         if isinstance(raw, AsyncStream):
