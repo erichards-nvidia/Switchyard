@@ -94,18 +94,6 @@ class NemoSwitchyardStrategy(ABC):
         """
         return None
 
-    async def aroute_only(self, ctx: "ProxyContext", data: Any) -> dict[str, Any] | None:
-        """Return a routing decision without calling the LLM backend.
-
-        Override in routing strategies to run the classifier and return
-        a dict describing the routing outcome.  The default returns
-        ``None``, meaning this strategy does not perform routing.
-
-        Returns:
-            A dict with at least ``routed_model`` and ``tier`` keys,
-            or ``None`` if this strategy has no routing logic.
-        """
-        return None
 
     def get_client_info(self) -> list[dict[str, Any]] | None:
         """Return information about LLM clients used by this strategy.

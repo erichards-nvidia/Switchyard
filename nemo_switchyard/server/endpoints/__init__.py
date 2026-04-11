@@ -18,7 +18,6 @@ from nemo_switchyard.server.endpoints.health_endpoint import HealthEndpoint
 from nemo_switchyard.server.endpoints.models_endpoint import ModelsEndpoint
 from nemo_switchyard.server.endpoints.openai_endpoint import OpenAIChatEndpoint
 from nemo_switchyard.server.endpoints.openai_responses_endpoint import OpenAIResponsesEndpoint
-from nemo_switchyard.server.endpoints.route_endpoint import RouteEndpoint
 from nemo_switchyard.server.endpoints.routing_stats_endpoint import RoutingStatsEndpoint
 
 
@@ -45,6 +44,5 @@ __all__ = [
     "AnthropicMessagesEndpoint",
     "HealthEndpoint",
     "ModelsEndpoint",
-    "RouteEndpoint",
     "RoutingStatsEndpoint",
 ]

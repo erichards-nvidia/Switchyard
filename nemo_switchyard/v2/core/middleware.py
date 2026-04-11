@@ -1,15 +1,17 @@
 """
 Abstract base classes for the v2 chain architecture.
 
-Three roles, three ABCs:
-- Forward: pre-processes requests before the backend call.
-- Backend: makes the actual LLM call. Exactly one per chain.
-- Backward: post-processes responses after the backend call.
+Four roles, four ABCs:
+- RequestProcessor: pre-processes requests before the backend call.
+- LLMBackend: makes the actual LLM call. Exactly one per chain.
+- ResponseTranslator: translates raw backend output for downstream consumption.
+- ResponseProcessor: post-processes responses after the backend call.
 
-Router extends Forward for middlewares that make routing decisions
+Router extends RequestProcessor for middlewares that make routing decisions
 and support dry-run routing via ``route()``.
 
-The chain executor enforces the shape: [Forward*] → Backend → [Backward*].
+The chain executor enforces the shape:
+[RequestProcessor*] → LLMBackend → ResponseTranslator → [ResponseProcessor*].
 
 All methods are async-only. If you need sync, use ``asyncio.run()``.
 
@@ -21,6 +23,7 @@ catches non-SwitchyardError exceptions and wraps them in
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from typing import Any
 
 from nemo_switchyard.v2.core.errors import (
     MiddlewareError,
@@ -39,7 +42,7 @@ from nemo_switchyard.v2.core.types import (
 )
 
 
-class Forward(ABC):
+class RequestProcessor(ABC):
     """Pre-processes requests before the backend call.
 
     Receives a ``ChatRequest``, transforms it (routing decisions, translation,
@@ -62,7 +65,7 @@ class Forward(ABC):
         except SwitchyardError:
             raise
         except Exception as e:
-            raise MiddlewareError("forward", type(self).__name__, e) from e
+            raise MiddlewareError("request_processor", type(self).__name__, e) from e
 
     def is_ready(self) -> bool:
         """Whether this middleware is ready to handle requests.
@@ -73,10 +76,10 @@ class Forward(ABC):
         return True
 
 
-class Router(Forward):
-    """A forward middleware that makes routing decisions.
+class Router(RequestProcessor):
+    """A request processor that makes routing decisions.
 
-    Subclass this instead of ``Forward`` when the middleware picks
+    Subclass this instead of ``RequestProcessor`` when the middleware picks
     which model or endpoint to use. Implementors only need to provide
     ``route()`` — ``process()`` is handled: it calls ``route()``, stashes
     the decision on ``ctx.route_decision``, and updates ``request.model``.
@@ -100,19 +103,21 @@ class Router(Forward):
         ...
 
 
-class Backend(ABC):
+class LLMBackend(ABC):
     """Makes the actual LLM call. Exactly one per chain.
 
-    Receives a ``ChatRequest`` and returns a ``ChatResponse``. The chain
-    executor owns retries and timeouts around this call.
+    Receives a ``ChatRequest`` and returns a raw result (``Any``). The
+    ``ResponseTranslator`` normalizes the raw output for downstream
+    ``ResponseProcessor`` consumption. The chain executor owns retries
+    and timeouts around this call.
     """
 
     @abstractmethod
-    async def call(self, ctx: ChainContext, request: ChatRequest) -> ChatResponse:
-        """Execute the LLM call. Must return a ``ChatResponse``."""
+    async def call(self, ctx: ChainContext, request: ChatRequest) -> Any:
+        """Execute the LLM call. Returns the raw SDK result."""
         ...
 
-    async def safe_call(self, ctx: ChainContext, request: ChatRequest) -> ChatResponse:
+    async def safe_call(self, ctx: ChainContext, request: ChatRequest) -> Any:
         """Call ``call()`` with automatic error wrapping.
 
         SwitchyardErrors pass through. All other exceptions are wrapped
@@ -123,7 +128,7 @@ class Backend(ABC):
         except SwitchyardError:
             raise
         except Exception as e:
-            raise MiddlewareError("backend", type(self).__name__, e) from e
+            raise MiddlewareError("llm_backend", type(self).__name__, e) from e
 
     async def alist_models(self) -> ModelList | None:
         """Return model information from this backend.
@@ -161,13 +166,49 @@ class Backend(ABC):
         return True
 
 
-class Backward(ABC):
+class ResponseTranslator(ABC):
+    """Translates raw backend output for downstream consumption.
+
+    Bridges the ``LLMBackend`` return with the ``ResponseProcessor`` chain.
+    Swap translators when swapping backends.
+
+    The default ``OpenAIResponseTranslator`` handles the common case
+    (``ChatCompletion`` / ``AsyncStream`` → ``ChatResponse``). Custom
+    backends pair with custom translators.
+    """
+
+    @abstractmethod
+    async def translate(self, ctx: ChainContext, raw: Any) -> Any:
+        """Translate raw backend output. Return type is unconstrained."""
+        ...
+
+    async def safe_translate(self, ctx: ChainContext, raw: Any) -> Any:
+        """Call ``translate()`` with automatic error wrapping.
+
+        SwitchyardErrors pass through. All other exceptions are wrapped
+        in ``MiddlewareError`` with the class name and stage.
+        """
+        try:
+            return await self.translate(ctx, raw)
+        except SwitchyardError:
+            raise
+        except Exception as e:
+            raise MiddlewareError("response_translator", type(self).__name__, e) from e
+
+    def is_ready(self) -> bool:
+        """Whether this translator is ready to handle responses.
+
+        Override if initialization is required before serving traffic.
+        Default is ``True``.
+        """
+        return True
+
+
+class ResponseProcessor(ABC):
     """Post-processes responses after the backend call.
 
     Receives a ``ChatResponse``, transforms it (logging, stats, translation),
-    and returns a ``ChatResponse``. For streaming responses, use
-    ``response.stream.tap()`` to observe or ``response.stream.map()`` to
-    transform — do not consume the stream.
+    and returns a ``ChatResponse``.
     """
 
     @abstractmethod
@@ -186,7 +227,7 @@ class Backward(ABC):
         except SwitchyardError:
             raise
         except Exception as e:
-            raise MiddlewareError("backward", type(self).__name__, e) from e
+            raise MiddlewareError("response_processor", type(self).__name__, e) from e
 
     def is_ready(self) -> bool:
         """Whether this middleware is ready to handle requests.

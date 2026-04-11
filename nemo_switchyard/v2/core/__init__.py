@@ -14,9 +14,10 @@ from nemo_switchyard.v2.core.errors import (
     is_retriable,
 )
 from nemo_switchyard.v2.core.middleware import (
-    Backend,
-    Backward,
-    Forward,
+    LLMBackend,
+    RequestProcessor,
+    ResponseProcessor,
+    ResponseTranslator,
     Router,
 )
 from nemo_switchyard.v2.core.types import (
@@ -24,24 +25,27 @@ from nemo_switchyard.v2.core.types import (
     ChatRequest,
     ChatResponse,
     ClientInfo,
+    InboundFormat,
     ModelList,
     ResponseStream,
     RouteDecision,
 )
 
 __all__ = [
-    "Backend",
-    "Backward",
     "ChainContext",
     "ChatRequest",
     "ChatResponse",
     "ClientInfo",
     "ConfigError",
-    "Forward",
+    "InboundFormat",
+    "LLMBackend",
     "MiddlewareError",
     "ModelList",
     "ProviderError",
+    "RequestProcessor",
+    "ResponseProcessor",
     "ResponseStream",
+    "ResponseTranslator",
     "RetriesExhausted",
     "RouteDecision",
     "Router",

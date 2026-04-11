@@ -106,20 +106,6 @@ class NemoSwitchyard:
 
         return data
 
-    async def aroute(self, **kwargs: Any) -> dict[str, Any] | None:
-        """Return the routing decision without calling any LLM backend.
-
-        Iterates the strategy chain and returns the first non-``None``
-        result from ``aroute_only()``.  Returns ``None`` when no strategy
-        in the chain performs routing.
-        """
-        ctx = ProxyContext()
-        for strategy in self.strategies:
-            result = await strategy.aroute_only(ctx, kwargs)
-            if result is not None:
-                return result
-        return None
-
     def list_models(self) -> Any:
         """
         Query strategies for available models.

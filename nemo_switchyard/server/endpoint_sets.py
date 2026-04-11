@@ -11,7 +11,6 @@ from nemo_switchyard.server.endpoints.health_endpoint import HealthEndpoint
 from nemo_switchyard.server.endpoints.models_endpoint import ModelsEndpoint
 from nemo_switchyard.server.endpoints.openai_endpoint import OpenAIChatEndpoint
 from nemo_switchyard.server.endpoints.openai_responses_endpoint import OpenAIResponsesEndpoint
-from nemo_switchyard.server.endpoints.route_endpoint import RouteEndpoint
 
 
 class InboundFormat(str, Enum):
@@ -29,8 +28,8 @@ def build_endpoints(
 ) -> list[NemoSwitchyardEndpoint]:
     """Build the endpoint list for a given inbound format.
 
-    ``GET /v1/models`` and ``GET /v1/route/`` are always included so that
-    operators can introspect configured clients and routing state.
+    ``GET /v1/models`` is always included so that operators can
+    introspect configured clients.
 
     Args:
         inbound: Which API format(s) to expose.
@@ -43,7 +42,6 @@ def build_endpoints(
     endpoints: list[NemoSwitchyardEndpoint] = [HealthEndpoint()]
 
     endpoints.append(ModelsEndpoint())
-    endpoints.append(RouteEndpoint())
 
     if inbound in (InboundFormat.OPENAI, InboundFormat.BOTH):
         endpoints.append(OpenAIChatEndpoint())

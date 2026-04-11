@@ -1,23 +1,24 @@
 """
 Typed containers for the v2 chain architecture.
 
-These replace the `Any` in/`Any` out pattern from v1. Forwards receive and
-return `ChatRequest`. Backends receive `ChatRequest` and return `ChatResponse`.
-Backwards receive and return `ChatResponse`.
+These replace the ``Any`` in / ``Any`` out pattern from v1:
+- ``RequestProcessor`` receives and returns ``ChatRequest``.
+- ``LLMBackend`` receives ``ChatRequest`` and returns raw SDK output.
+- ``ResponseTranslator`` normalizes raw output for downstream consumption.
+- ``ResponseProcessor`` receives and returns ``ChatResponse``.
 
 Design notes:
-- The chain always operates in chat completions format. Translation between
-  wire formats (Anthropic, Responses API, legacy Completions) happens at
-  two boundaries: server endpoints (inbound/outbound) and backend internals
-  (provider-specific API calls). The chain never sees non-OpenAI types.
-- `ChatRequest.body` is `dict[str, object]` (not fully typed Pydantic model)
-  because the OpenAI SDK already validates on the way out. A validation
-  ForwardMiddleware can set `request.validated = True` for downstream trust.
-- `ChatResponse` uses a discriminated union via `body` vs `stream` presence.
-  Exactly one is set; the other is None.
-- `ResponseStream` is a plain class (not Pydantic) because it's mutable by
-  design — taps and maps accumulate over time, which fights validation-on-
-  construction.
+- The chain always operates in Chat Completions format. Translation between
+  wire formats (Anthropic, Responses API) happens at the server endpoints
+  (inbound/outbound). The chain never sees non-OpenAI types.
+- ``ChatRequest.body`` is typed as ``CompletionCreateParamsBase`` — the
+  OpenAI SDK's own ``TypedDict``. At runtime it IS a plain ``dict``, so
+  ``**request.body`` unpacks directly into ``client.chat.completions.create()``.
+  At development time, editors provide autocomplete and type checking.
+- ``ChatResponse`` uses a discriminated union via ``body`` vs ``stream``
+  presence. Exactly one is set; the other is None.
+- ``ResponseStream`` is a plain class (not Pydantic) because it's mutable
+  by design — taps and maps accumulate over time.
 """
 
 from __future__ import annotations
@@ -25,17 +26,44 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
+from enum import Enum
+from typing import Any
 
 from openai.pagination import AsyncPage
 from openai.types import Model
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from pydantic import BaseModel, ConfigDict, model_validator
 
+# CompletionCreateParamsBase is the OpenAI SDK's TypedDict for Chat
+# Completions params. We import it for documentation and type aliases;
+# the runtime body type is dict[str, Any] so Pydantic doesn't enforce
+# TypedDict required fields on partially-constructed requests.
+from openai.types.chat.completion_create_params import (  # noqa: F401
+    CompletionCreateParamsBase,
+)
+
 log = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
-# RouteDecision — returned by RouteMiddleware.aroute_only()
+# InboundFormat — which API format the original client request used
+# ---------------------------------------------------------------------------
+
+
+class InboundFormat(str, Enum):
+    """Which API format the original client request used.
+
+    Stored on ``ChatRequest.translated_from`` so the endpoint layer can
+    translate the response back to the client's expected format.
+    """
+
+    CHAT_COMPLETIONS = "chat_completions"
+    RESPONSES = "responses"
+    ANTHROPIC = "anthropic"
+
+
+# ---------------------------------------------------------------------------
+# RouteDecision — returned by Router.route()
 # ---------------------------------------------------------------------------
 
 
@@ -71,7 +99,7 @@ class RouteDecision:
 
 
 # ---------------------------------------------------------------------------
-# ClientInfo — returned by BackendMiddleware.get_client_info()
+# ClientInfo — returned by LLMBackend.get_client_info()
 # ---------------------------------------------------------------------------
 
 
@@ -90,7 +118,7 @@ class ClientInfo:
 
 
 # ---------------------------------------------------------------------------
-# ModelList — returned by BackendMiddleware.alist_models()
+# ModelList — returned by LLMBackend.alist_models()
 # ---------------------------------------------------------------------------
 
 ModelList = AsyncPage[Model]
@@ -103,26 +131,66 @@ ModelList = AsyncPage[Model]
 
 
 class ChatRequest(BaseModel):  # type: ignore[explicit-any]
-    """Typed wrapper for the request flowing through the forward chain.
+    """Typed request flowing through the chain. Always Chat Completions format.
 
-    Every ForwardMiddleware receives this, transforms it, and returns it.
-    The BackendMiddleware receives the final version and produces a ChatResponse.
+    All inbound formats are translated to Chat Completions at the endpoint
+    layer. The ``body`` is the OpenAI SDK's ``CompletionCreateParamsBase``
+    TypedDict — a plain dict at runtime with full type annotations for
+    static analysis.
+
+    Fields fall into three categories:
+
+    1. ``translated_from`` — which inbound format produced this request.
+    2. ``body`` — strongly typed Chat Completions params (the core payload).
+    3. Extra fields — request-related metadata extracted for convenience.
+
+    Switchyard-internal state (routing decisions, retry counts, timing)
+    belongs on ``ChainContext``, not here. ``ChatRequest`` is the
+    *client's request*; ``ChainContext`` is the *chain's state*.
     """
 
     model_config = ConfigDict(frozen=False)
 
-    body: dict[str, object]
-    """Raw JSON body passed to the OpenAI SDK. Always chat completions format."""
+    # --- 1. Origin tracking ---
+    translated_from: InboundFormat = InboundFormat.CHAT_COMPLETIONS
+    """Which inbound format produced this request.
 
+    Used by the endpoint layer to translate the response back to the
+    client's expected format. Does NOT affect how request processors or
+    the LLM backend handle the request — they always see Chat Completions.
+    """
+
+    # --- 2. Chat Completions body ---
+    body: dict[str, Any]
+    """Chat Completions params passed to the OpenAI SDK.
+
+    Conforms to ``CompletionCreateParamsBase`` (the SDK's TypedDict).
+    At runtime this is a plain ``dict``, so ``**request.body`` unpacks
+    directly into ``client.chat.completions.create()``.
+    """
+
+    # --- 3. Extra fields (request-related, not switchyard-related) ---
     model: str
-    """Extracted for routing convenience. Authoritative — overrides body["model"]."""
+    """Extracted from body for routing convenience. Authoritative — overrides body["model"]."""
 
     stream: bool = False
     """Whether the client requested streaming."""
 
+    original_body: dict[str, Any] | None = None
+    """Raw pre-translation body for logging.
+
+    Preserved so logging response processors can record what the client
+    actually sent (e.g. raw Anthropic request alongside the response).
+    ``None`` when the inbound format is Chat Completions (no translation).
+    """
 
     @staticmethod
-    def from_dict(body: dict[str, object]) -> ChatRequest:
+    def from_dict(
+        body: dict[str, object],
+        *,
+        translated_from: InboundFormat = InboundFormat.CHAT_COMPLETIONS,
+        original_body: dict[str, Any] | None = None,
+    ) -> ChatRequest:
         """Construct from a raw request body, extracting common fields."""
         model = body.get("model", "")
         if not isinstance(model, str):
@@ -130,7 +198,13 @@ class ChatRequest(BaseModel):  # type: ignore[explicit-any]
         stream = body.get("stream", False)
         if not isinstance(stream, bool):
             stream = bool(stream)
-        return ChatRequest(body=body, model=model, stream=stream)
+        return ChatRequest(
+            translated_from=translated_from,
+            body=body,
+            model=model,
+            stream=stream,
+            original_body=original_body,
+        )
 
 
 # ---------------------------------------------------------------------------
