@@ -187,7 +187,7 @@ class NemoSwitchyardRouteLLMStrategyConfig:
     router_type: str = "bert"
     router_checkpoint: str | None = "routellm/bert_mmlu_augmented"
     strong_model: str = "openai/openai/openai/gpt-5.2"
-    weak_model: str = "openai/nvidia/nvidia/nemotron-3-super-preview"
+    weak_model: str = "openai/nvidia/nvidia/nemotron-3-super-v3"
     threshold: float = 0.6
     api_base: str | None = None
     api_key: str | None = None
@@ -204,7 +204,7 @@ class NemoSwitchyardRouteLLMStrategyConfig:
         )
     )
     weak_model_config: ModelConfig = field(
-        default_factory=lambda: ModelConfig(max_output_tokens=128_000)
+        default_factory=lambda: ModelConfig(max_output_tokens=16_000)
     )
     routellm_config: dict[str, Any] | None = None
     """Optional RouteLLM router config dict passed directly to the Controller.
@@ -234,46 +234,46 @@ class NemoSwitchyardRouteLLMStrategyConfig:
             RouteLLMConfigPreset.TERMINAL_BENCH_OPTIMUM: {
                 "threshold": 0.6,
                 "strong_model": "openai/openai/openai/gpt-5.2",
-                "weak_model": "openai/nvidia/nvidia/nemotron-3-super-preview",
+                "weak_model": "openai/nvidia/nvidia/nemotron-3-super-v3",
                 "router_checkpoint": "routellm/bert_mmlu_augmented",
                 "strong_model_config": ModelConfig(
                     reasoning_effort_policy=ReasoningEffortPolicy.PASSTHROUGH,
                     max_output_tokens=128_000,
                 ),
-                "weak_model_config": ModelConfig(max_output_tokens=128_000),
+                "weak_model_config": ModelConfig(max_output_tokens=16_000),
             },
             RouteLLMConfigPreset.TERMINAL_BENCH_ALL_STRONG: {
                 "threshold": 0.0,
                 "strong_model": "openai/openai/openai/gpt-5.2",
-                "weak_model": "openai/nvidia/nvidia/nemotron-3-super-preview",
+                "weak_model": "openai/nvidia/nvidia/nemotron-3-super-v3",
                 "router_checkpoint": "routellm/bert_mmlu_augmented",
                 "strong_model_config": ModelConfig(
                     reasoning_effort_policy=ReasoningEffortPolicy.PASSTHROUGH,
                     max_output_tokens=128_000,
                 ),
-                "weak_model_config": ModelConfig(max_output_tokens=128_000),
+                "weak_model_config": ModelConfig(max_output_tokens=16_000),
             },
             RouteLLMConfigPreset.TERMINAL_BENCH_ALL_WEAK: {
                 "threshold": 1.0,
                 "strong_model": "openai/openai/openai/gpt-5.2",
-                "weak_model": "openai/nvidia/nvidia/nemotron-3-super-preview",
+                "weak_model": "openai/nvidia/nvidia/nemotron-3-super-v3",
                 "router_checkpoint": "routellm/bert_mmlu_augmented",
                 "strong_model_config": ModelConfig(
                     reasoning_effort_policy=ReasoningEffortPolicy.PASSTHROUGH,
                     max_output_tokens=128_000,
                 ),
-                "weak_model_config": ModelConfig(max_output_tokens=128_000),
+                "weak_model_config": ModelConfig(max_output_tokens=16_000),
             },
             RouteLLMConfigPreset.TERMINAL_BENCH_EXPERIMENT: {
                 "threshold": 0.6,
                 "strong_model": "openai/openai/openai/gpt-5.2",
-                "weak_model": "openai/nvidia/nvidia/nemotron-3-super-preview",
+                "weak_model": "openai/nvidia/nvidia/nemotron-3-super-v3",
                 "router_checkpoint": "routellm/bert_mmlu_augmented",
                 "strong_model_config": ModelConfig(
                     reasoning_effort_policy=ReasoningEffortPolicy.PASSTHROUGH,
                     max_output_tokens=128_000,
                 ),
-                "weak_model_config": ModelConfig(max_output_tokens=128_000),
+                "weak_model_config": ModelConfig(max_output_tokens=16_000),
             },
         }
 

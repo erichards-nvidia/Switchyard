@@ -136,3 +136,4 @@ scratch/
 # Benchmark result directories
 bench_results*/
 jobs/**/*.*
+pytest-of-*/

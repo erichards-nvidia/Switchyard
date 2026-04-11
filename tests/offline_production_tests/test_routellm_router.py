@@ -8,7 +8,7 @@ These tests validate the router server itself:
 
 The router server routes queries to a strong or weak model based on complexity:
     - Strong model: openai/aws/anthropic/claude-opus-4-5
-    - Weak model:   openai/nvidia/nvidia/nemotron-3-super-preview
+    - Weak model:   openai/nvidia/nvidia/nemotron-3-super-v3
 
 The NVIDIA inference backend at inference-api.nvidia.com is used for the
 actual LLM calls, with credentials loaded from the secrets file or
@@ -67,7 +67,7 @@ logger = logging.getLogger("offline_tests.terminalbench_router")
 # OpenAI-compatible provider.
 # ---------------------------------------------------------------------------
 STRONG_MODEL = "openai/aws/anthropic/claude-opus-4-5"
-WEAK_MODEL = "openai/nvidia/nvidia/nemotron-3-super-preview"
+WEAK_MODEL = "openai/nvidia/nvidia/nemotron-3-super-v3"
 
 # Router configuration
 DEFAULT_ROUTER_TYPE = "bert"

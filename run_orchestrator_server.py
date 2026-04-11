@@ -16,7 +16,7 @@ Usage:
     python run_orchestrator_server.py \\
         --orchestrator-model openai/openai/gpt-5.2 \\
         --strong-model openai/openai/gpt-5.2 \\
-        --weak-model nvidia/nvidia/nemotron-3-super-preview \\
+        --weak-model nvidia/nvidia/nemotron-3-super-v3 \\
         --port 4001
 
 Pair with ``run_terminal_bench_harbor_orchestration.sh``. See
@@ -70,7 +70,7 @@ DEFAULT_ORCHESTRATOR_MODEL = os.environ.get(
 DEFAULT_STRONG_MODEL = os.environ.get("ORCHESTRATOR_STRONG_MODEL", DEFAULT_ORCHESTRATOR_MODEL)
 DEFAULT_WEAK_MODEL = os.environ.get(
     "ORCHESTRATOR_WEAK_MODEL",
-    "nvidia/nvidia/nemotron-3-super-preview",
+    "nvidia/nvidia/nemotron-3-super-v3",
 )
 DEFAULT_DATASET = "terminal-bench@2.0"
 
@@ -293,6 +293,12 @@ def main() -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
+    from nemo_switchyard.config.orchestrator_recipes import OrchestratorRecipeFactory
+    parser.add_argument(
+        "--preset", type=str, default=None,
+        choices=OrchestratorRecipeFactory.RECIPES,
+        help="Named recipe preset. Overrides specialist/prompt defaults.",
+    )
     parser.add_argument(
         "--orchestrator-model", type=str, default=DEFAULT_ORCHESTRATOR_MODEL,
         help=f"Model id for the central orchestrator agent (default: {DEFAULT_ORCHESTRATOR_MODEL})",
@@ -307,11 +313,19 @@ def main() -> int:
     )
     parser.add_argument(
         "--strong-description", type=str,
-        default="High-capability model for complex reasoning, multi-step coding, and hard tasks.",
+        default=(
+            "Expert-level model for complex tasks: multi-step debugging, "
+            "architectural reasoning, intricate algorithms, hard system "
+            "administration, and problems requiring deep analysis."
+        ),
     )
     parser.add_argument(
         "--weak-description", type=str,
-        default="Faster, cheaper model for simpler subtasks and straightforward queries.",
+        default=(
+            "Fast model for routine tasks: simple shell commands, "
+            "file operations, boilerplate code, straightforward lookups, "
+            "and quick factual answers."
+        ),
     )
     parser.add_argument(
         "--strong-reasoning-policy",

@@ -34,7 +34,7 @@ pytestmark = pytest.mark.integration
 logger = logging.getLogger("offline_tests.routellm_models")
 
 STRONG_MODEL = "openai/aws/anthropic/claude-opus-4-5"
-WEAK_MODEL = "openai/nvidia/nvidia/nemotron-3-super-preview"
+WEAK_MODEL = "openai/nvidia/nvidia/nemotron-3-super-v3"
 
 DEFAULT_ROUTER_TYPE = "bert"
 DEFAULT_THRESHOLD = 0.3

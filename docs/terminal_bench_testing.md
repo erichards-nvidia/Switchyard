@@ -154,7 +154,7 @@ Example output:
         "cached_tokens": 42000
     },
     "weak": {
-        "model": "openai/nvidia/nvidia/nemotron-3-super-preview",
+        "model": "openai/nvidia/nvidia/nemotron-3-super-v3",
         "request_count": 44,
         "request_pct": 30.99,
         "prompt_tokens": 95200,
@@ -192,7 +192,7 @@ Press `Ctrl+C` in Terminal 1.
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--strong-model` | `openai/openai/openai/gpt-5.2` | Model for complex queries |
-| `--weak-model` | `openai/nvidia/nvidia/nemotron-3-super-preview` | Model for simple queries |
+| `--weak-model` | `openai/nvidia/nvidia/nemotron-3-super-v3` | Model for simple queries |
 | `--router-type` | `bert` | Router algorithm: `bert`, `causal_llm`, `mf`, `sw_ranking` |
 | `--threshold` | `0.5` | Routing threshold (0.0 = always strong, 1.0 = always weak) |
 | `--port` | `4000` | Server port |

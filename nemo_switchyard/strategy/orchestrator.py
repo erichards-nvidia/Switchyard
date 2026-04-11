@@ -15,19 +15,26 @@ Output is reconstructed as a ``ChatCompletion`` from ``RunResult``, using
 the SDK-provided ``last_response_id`` and aggregated usage.
 """
 
+import json
 import logging
+import os
 import re
+import threading
 import time
 import uuid
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from agents import (
     Agent,
+    ModelSettings,
     OpenAIChatCompletionsModel,
     Runner,
     set_default_openai_api,
     set_tracing_disabled,
 )
+from agents.models.interface import Model
 from openai import AsyncOpenAI
 from openai.types import CompletionUsage
 from openai.types.chat import ChatCompletion, ChatCompletionChunk, ChatCompletionMessage
@@ -42,26 +49,299 @@ from nemo_switchyard.strategy.base import NemoSwitchyardStrategy
 
 if TYPE_CHECKING:
     from nemo_switchyard.core.proxy_context import ProxyContext
+    from nemo_switchyard.server.endpoints.endpoint_base import NemoSwitchyardEndpoint
 
 logger = logging.getLogger(__name__)
 
 _DEFAULT_INSTRUCTIONS = (
-    "You are a general-purpose assistant. "
-    "Answer the user's question directly and helpfully."
+    "You are an expert software engineer and systems administrator. "
+    "Follow the user's instructions precisely, including any response format "
+    "requirements (JSON schemas, structured output, etc.). "
+    "Think step by step. Be concise and actionable."
 )
 
 _DELEGATION_GUIDANCE = (
-    "\n\nYou have access to specialist models as tools. "
-    "Answer directly when you can. Only delegate to a specialist "
-    "when the task clearly benefits from that specialist's capabilities."
+    "\n\nYou have access to specialist LLMs as tools, each with different "
+    "capability levels. Choose the right specialist for the job:\n"
+    "- Delegate complex tasks: multi-step debugging, architectural decisions, "
+    "intricate algorithms, hard system administration, or tasks requiring "
+    "deep reasoning.\n"
+    "- Delegate simple tasks: straightforward file operations, routine shell "
+    "commands, simple lookups, boilerplate code generation, or quick factual "
+    "answers.\n"
+    "- Answer directly only for trivial follow-ups or when no specialist "
+    "would add value.\n\n"
+    "CRITICAL — the specialist can ONLY see the text you pass in the tool "
+    "call. It has NO access to the conversation history, system prompt, or "
+    "any prior messages. You MUST include in your tool call:\n"
+    "1. The complete task description.\n"
+    "2. ALL response format requirements VERBATIM (JSON schemas, field "
+    "names, structural constraints). Do NOT summarize — copy them exactly.\n"
+    "3. Any relevant context from prior messages the specialist needs."
 )
 
-_DEFAULT_SPECIALIST_INSTRUCTIONS = "You are a helpful assistant. Answer the user's question."
+_DEFAULT_SPECIALIST_INSTRUCTIONS = (
+    "You are an expert software engineer and systems administrator handling "
+    "a delegated subtask. Provide a precise, complete answer. "
+    "If the task includes a required response format (JSON schema, structured "
+    "output, etc.), you MUST follow it exactly. Do not add commentary outside "
+    "the requested format."
+)
 
 
 def _sanitize_tool_name(model_id: str) -> str:
     """Convert a model ID to a valid function-style tool name."""
     return re.sub(r"[^a-zA-Z0-9_]", "_", model_id)
+
+
+# ---------------------------------------------------------------------------
+# Stats-tracking model wrapper
+# ---------------------------------------------------------------------------
+
+
+class _StatsTrackingModel(Model):
+    """Thin wrapper that delegates to an inner ``Model`` and records per-call
+    token usage into an ``OrchestratorStats`` bucket under *model_id*.
+
+    This replaces the fragile even/odd index heuristic: each model (orchestrator
+    and every specialist) gets its own wrapper, so attribution is always correct.
+
+    Set ``SWITCHYARD_TRACE_DIR`` to a directory path to dump full request/response
+    JSON traces for each model call.
+    """
+
+    _call_counter: int = 0
+    _counter_lock = threading.Lock()
+
+    def __init__(
+        self,
+        inner: Model,
+        model_id: str,
+        stats: "OrchestratorStats",
+        stats_lock: threading.Lock,
+    ) -> None:
+        self._inner = inner
+        self._model_id = model_id
+        self._stats = stats
+        self._stats_lock = stats_lock
+        self._trace_dir = os.environ.get("SWITCHYARD_TRACE_DIR")
+
+    # --- forwarded Model interface ---
+
+    async def get_response(self, *args: Any, **kwargs: Any) -> Any:
+        if self._trace_dir:
+            self._dump_request(args, kwargs)
+        response = await self._inner.get_response(*args, **kwargs)
+        self._record(response)
+        if self._trace_dir:
+            self._dump_response(response)
+        return response
+
+    async def stream_response(self, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        async for event in self._inner.stream_response(*args, **kwargs):
+            yield event
+        # Stream responses don't carry per-call usage in the same way;
+        # stats for streamed runs are recorded from RunResult in _record_stats.
+
+    def get_retry_advice(self, request: Any) -> Any:
+        return self._inner.get_retry_advice(request)
+
+    async def close(self) -> None:
+        await self._inner.close()
+
+    # --- stats recording ---
+
+    def _record(self, response: Any) -> None:
+        usage = getattr(response, "usage", None)
+        if not usage:
+            return
+        prompt = getattr(usage, "input_tokens", 0) or 0
+        completion = getattr(usage, "output_tokens", 0) or 0
+        reasoning = 0
+        output_details = getattr(usage, "output_tokens_details", None)
+        if output_details:
+            reasoning = getattr(output_details, "reasoning_tokens", 0) or 0
+        cached = 0
+        input_details = getattr(usage, "input_tokens_details", None)
+        if input_details:
+            cached = getattr(input_details, "cached_tokens", 0) or 0
+        with self._stats_lock:
+            self._stats.record_usage(
+                self._model_id, prompt, completion, reasoning, cached,
+            )
+
+    # --- trace dumping ---
+
+    def _next_seq(self) -> int:
+        with _StatsTrackingModel._counter_lock:
+            _StatsTrackingModel._call_counter += 1
+            return _StatsTrackingModel._call_counter
+
+    def _dump_request(self, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+        try:
+            seq = self._next_seq()
+            trace_dir = self._trace_dir
+            if not trace_dir:
+                return
+            os.makedirs(trace_dir, exist_ok=True)
+
+            # get_response(system_instructions, input, model_settings, tools, ...)
+            system_instructions = args[0] if len(args) > 0 else kwargs.get("system_instructions")
+            input_items = args[1] if len(args) > 1 else kwargs.get("input")
+            tools = args[3] if len(args) > 3 else kwargs.get("tools")
+
+            def _serialize(obj: Any) -> Any:
+                if obj is None:
+                    return None
+                if isinstance(obj, str):
+                    return obj
+                if isinstance(obj, list):
+                    return [_serialize(i) for i in obj]
+                if isinstance(obj, dict):
+                    return obj
+                if hasattr(obj, "model_dump"):
+                    return obj.model_dump()
+                if hasattr(obj, "__dict__"):
+                    return {k: str(v) for k, v in obj.__dict__.items()
+                            if not k.startswith("_")}
+                return str(obj)
+
+            tool_defs = None
+            if tools:
+                tool_defs = []
+                for t in tools:
+                    td: dict[str, Any] = {"name": getattr(t, "name", str(t))}
+                    if hasattr(t, "description"):
+                        td["description"] = t.description
+                    if hasattr(t, "params_json_schema"):
+                        td["params_schema"] = t.params_json_schema
+                    tool_defs.append(td)
+
+            trace = {
+                "seq": seq,
+                "model_id": self._model_id,
+                "type": "request",
+                "system_instructions": system_instructions,
+                "input": _serialize(input_items),
+                "tools": tool_defs,
+            }
+            path = os.path.join(trace_dir, f"{seq:04d}_req_{_sanitize_tool_name(self._model_id)}.json")
+            with open(path, "w") as f:
+                json.dump(trace, f, indent=2, default=str)
+        except Exception:
+            logger.debug("Failed to dump request trace", exc_info=True)
+
+    def _dump_response(self, response: Any) -> None:
+        try:
+            trace_dir = self._trace_dir
+            if not trace_dir:
+                return
+            seq = _StatsTrackingModel._call_counter  # use current (already incremented)
+
+            output_items = []
+            if hasattr(response, "output"):
+                for item in response.output:
+                    if hasattr(item, "model_dump"):
+                        output_items.append(item.model_dump())
+                    else:
+                        output_items.append(str(item))
+
+            usage_dict = None
+            if hasattr(response, "usage") and response.usage:
+                u = response.usage
+                usage_dict = {
+                    "input_tokens": getattr(u, "input_tokens", 0),
+                    "output_tokens": getattr(u, "output_tokens", 0),
+                }
+
+            trace = {
+                "seq": seq,
+                "model_id": self._model_id,
+                "type": "response",
+                "output": output_items,
+                "usage": usage_dict,
+            }
+            path = os.path.join(trace_dir, f"{seq:04d}_resp_{_sanitize_tool_name(self._model_id)}.json")
+            with open(path, "w") as f:
+                json.dump(trace, f, indent=2, default=str)
+        except Exception:
+            logger.debug("Failed to dump response trace", exc_info=True)
+
+
+# ---------------------------------------------------------------------------
+# Stats tracking
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _ModelStats:
+    """Accumulated token stats for a single model."""
+
+    calls: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    reasoning_tokens: int = 0
+    cached_tokens: int = 0
+
+
+@dataclass
+class OrchestratorStats:
+    """Per-model token and request stats for the orchestrator strategy.
+
+    Each model (orchestrator + specialists) gets its own bucket.
+    Thread-safe via an external lock held by the strategy.
+    """
+
+    models: dict[str, _ModelStats] = field(default_factory=dict)
+    total_requests: int = 0
+
+    def record_request(self) -> None:
+        self.total_requests += 1
+
+    def record_usage(
+        self, model: str, prompt: int, completion: int,
+        reasoning: int = 0, cached: int = 0,
+    ) -> None:
+        if model not in self.models:
+            self.models[model] = _ModelStats()
+        bucket = self.models[model]
+        bucket.calls += 1
+        bucket.prompt_tokens += prompt
+        bucket.completion_tokens += completion
+        bucket.total_tokens += prompt + completion
+        bucket.reasoning_tokens += reasoning
+        bucket.cached_tokens += cached
+
+    def to_dict(self) -> dict[str, Any]:
+        total_prompt = sum(m.prompt_tokens for m in self.models.values())
+        total_completion = sum(m.completion_tokens for m in self.models.values())
+        total_tokens = total_prompt + total_completion
+        result: dict[str, Any] = {
+            "total_requests": self.total_requests,
+            "total_tokens": {
+                "prompt": total_prompt,
+                "completion": total_completion,
+                "total": total_tokens,
+            },
+            "models": {},
+        }
+        for model, stats in self.models.items():
+            pct = (stats.total_tokens / total_tokens * 100) if total_tokens else 0.0
+            result["models"][model] = {
+                "calls": stats.calls,
+                "prompt_tokens": stats.prompt_tokens,
+                "completion_tokens": stats.completion_tokens,
+                "total_tokens": stats.total_tokens,
+                "token_pct": round(pct, 2),
+                "reasoning_tokens": stats.reasoning_tokens,
+                "cached_tokens": stats.cached_tokens,
+            }
+        return result
+
+    def reset(self) -> None:
+        self.models.clear()
+        self.total_requests = 0
 
 
 class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
@@ -83,6 +363,9 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
         set_default_openai_api("chat_completions")
         set_tracing_disabled(True)
 
+        self._stats = OrchestratorStats()
+        self._stats_lock = threading.Lock()
+
         client_kwargs: dict[str, Any] = {}
         if config.orchestrator_api_key:
             client_kwargs["api_key"] = config.orchestrator_api_key
@@ -90,22 +373,35 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
             client_kwargs["base_url"] = config.orchestrator_base_url
 
         client = AsyncOpenAI(**client_kwargs)
-        orchestrator_model = OpenAIChatCompletionsModel(
+        raw_orchestrator_model = OpenAIChatCompletionsModel(
             model=config.orchestrator_model,
             openai_client=client,
+        )
+        orchestrator_model = _StatsTrackingModel(
+            raw_orchestrator_model, config.orchestrator_model,
+            self._stats, self._stats_lock,
         )
 
         # --- Build specialist agent-tools from available_models ---
         tools = []
         for descriptor in config.available_models:
             sdk_model = descriptor.to_sdk_model()
+            tracked_model = _StatsTrackingModel(
+                sdk_model, descriptor.model_id,
+                self._stats, self._stats_lock,
+            )
             model_settings = descriptor.to_model_settings()
 
+            specialist_instructions = (
+                descriptor.instructions
+                or config.default_specialist_instructions
+                or _DEFAULT_SPECIALIST_INSTRUCTIONS
+            )
             specialist = Agent(
                 name=descriptor.model_id,
-                model=sdk_model,
+                model=tracked_model,
                 model_settings=model_settings,
-                instructions=descriptor.instructions or _DEFAULT_SPECIALIST_INSTRUCTIONS,
+                instructions=specialist_instructions,
             )
 
             tool_name = descriptor.tool_name or _sanitize_tool_name(descriptor.model_id)
@@ -118,9 +414,21 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
 
         self._has_specialists = len(tools) > 0
 
+        orch_settings_kwargs: dict[str, Any] = {
+            "parallel_tool_calls": config.parallel_tool_calls,
+        }
+        if config.orchestrator_reasoning_effort:
+            from agents.model_settings import Reasoning
+            orch_settings_kwargs["reasoning"] = Reasoning(
+                effort=config.orchestrator_reasoning_effort,
+            )
+
+        orchestrator_settings = ModelSettings(**orch_settings_kwargs)
+
         self._agent = Agent(
             name="orchestrator",
             model=orchestrator_model,
+            model_settings=orchestrator_settings,
             instructions=self._dynamic_instructions,
             tools=tools,
         )
@@ -140,17 +448,14 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
     def _dynamic_instructions(self, ctx: Any, _agent: Any) -> str:
         """Build orchestrator instructions per-request.
 
+        Prompt precedence: config fields > module-level defaults.
         Delegation guidance is included only when specialist LLMs were
-        registered at construction time (``self._has_specialists``).
-        This distinguishes specialist agent-tools from regular function
-        tools — the guidance is about delegating to other LLMs, not
-        about calling utility functions.
-
+        registered at construction time.
         Caller-provided system messages are appended from the run context.
         """
-        base = _DEFAULT_INSTRUCTIONS
+        base = self._config.orchestrator_instructions or _DEFAULT_INSTRUCTIONS
         if self._has_specialists:
-            base += _DELEGATION_GUIDANCE
+            base += self._config.delegation_guidance or _DELEGATION_GUIDANCE
         if ctx and hasattr(ctx, "context") and isinstance(ctx.context, dict):
             system_msg = ctx.context.get("system_message")
             if system_msg:
@@ -273,6 +578,39 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
             logger.debug("Could not extract usage from RunResult", exc_info=True)
         return None
 
+    def _record_stats(self, result: Any) -> None:
+        """Record request count for a completed ``RunResult``.
+
+        Per-model token usage is recorded automatically by the
+        ``_StatsTrackingModel`` wrappers around each model (orchestrator
+        and specialists).  This method only increments the top-level
+        request counter.
+        """
+        with self._stats_lock:
+            self._stats.record_request()
+
+    # ------------------------------------------------------------------
+    # Stats API (RoutingStatsProvider protocol)
+    # ------------------------------------------------------------------
+
+    def get_routing_stats(self) -> dict[str, Any]:
+        """Return a snapshot of per-model token and request stats."""
+        with self._stats_lock:
+            return self._stats.to_dict()
+
+    def reset_routing_stats(self) -> None:
+        """Reset all stats counters to zero."""
+        with self._stats_lock:
+            self._stats.reset()
+        logger.info("Orchestrator stats reset")
+
+    def get_endpoint(self) -> "NemoSwitchyardEndpoint | None":
+        """Contribute the ``/v1/routing/stats`` endpoint."""
+        from nemo_switchyard.server.endpoints.routing_stats_endpoint import (
+            RoutingStatsEndpoint,
+        )
+        return RoutingStatsEndpoint(self)
+
     # ------------------------------------------------------------------
     # Strategy interface
     # ------------------------------------------------------------------
@@ -280,6 +618,7 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
     def _run_and_build(self, ctx: "ProxyContext", result: Any) -> ChatCompletion:
         """Common post-processing for both sync and async paths."""
         usage = self._extract_usage(result)
+        self._record_stats(result)
         response_id = getattr(result, "last_response_id", None)
         response = self._build_response(
             final_output=str(result.final_output) if result.final_output is not None else "",
@@ -364,6 +703,7 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
                 )
 
         usage = self._extract_usage(result)
+        self._record_stats(result)
         ctx.metadata["_proxy_actual_model"] = model
         yield ChatCompletionChunk(
             id=stream_id,

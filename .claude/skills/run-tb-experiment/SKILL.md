@@ -16,7 +16,7 @@ Extract these from the user's request. Use defaults if not specified:
 | `router_type` | `random` | Router algorithm: `bert`, `causal_llm`, `mf`, `sw_ranking`, `random` |
 | `threshold` | `0.6` | Routing threshold 0.0-1.0 (higher = more weak model traffic) |
 | `strong_model` | `openai/openai/openai/gpt-5.2` | Strong/expensive model |
-| `weak_model` | `openai/nvidia/nvidia/nemotron-3-super-preview` | Weak/cheap model |
+| `weak_model` | `openai/nvidia/nvidia/nemotron-3-super-v3` | Weak/cheap model |
 | `strong_reasoning_policy` | `passthrough` | Policy: `passthrough`, `strip`, `force_high`, `force_medium`, `force_low` |
 | `weak_reasoning_policy` | `strip` | Policy: `passthrough`, `strip`, `force_high`, `force_medium`, `force_low` |
 | `reasoning_effort` | `medium` | Client-side reasoning effort sent to Harbor: `high`, `medium`, `low` |

@@ -434,7 +434,7 @@ class TestOrchestratorServerWithSpecialists:
             api_key=nvidia_config["api_key"],
             api_base=nvidia_config["base_url"],
             strong_model=ORCHESTRATOR_MODEL,
-            weak_model="nvidia/nvidia/nemotron-3-super-preview",
+            weak_model="nvidia/nvidia/nemotron-3-super-v3",
         )
 
         server_ready = wait_for_server(

@@ -1,10 +1,13 @@
 """Configuration for the Orchestrator strategy."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass, field
 from typing import Any
 
 from nemo_switchyard.config.routellm import (
     ModelConfig,
+    ReasoningEffortPolicy,
 )
 
 
@@ -64,14 +67,27 @@ class ModelDescriptor:
     def to_model_settings(self) -> Any:
         """Convert model config fields to SDK ``ModelSettings``.
 
-        Currently maps *max_output_tokens* → ``max_tokens``.
-        Reasoning-effort mapping is deferred to a later phase.
+        Maps *max_output_tokens* → ``max_tokens`` and
+        *reasoning_effort_policy* ``FORCE_*`` → ``Reasoning(effort=...)``.
+        ``STRIP`` and ``PASSTHROUGH`` leave reasoning unset (the SDK
+        default — no ``reasoning`` param sent to the backend).
         """
         from agents import ModelSettings
+        from agents.model_settings import Reasoning
 
         kwargs: dict[str, Any] = {}
         if self.config.max_output_tokens is not None:
             kwargs["max_tokens"] = self.config.max_output_tokens
+
+        policy = self.config.reasoning_effort_policy
+        _FORCE_MAP = {
+            ReasoningEffortPolicy.FORCE_HIGH: "high",
+            ReasoningEffortPolicy.FORCE_MEDIUM: "medium",
+            ReasoningEffortPolicy.FORCE_LOW: "low",
+        }
+        if policy in _FORCE_MAP:
+            kwargs["reasoning"] = Reasoning(effort=_FORCE_MAP[policy])
+
         return ModelSettings(**kwargs)
 
 
@@ -113,8 +129,22 @@ class NemoSwitchyardOrchestratorStrategyConfig:
             from *available_models* are wrapped as agent-tools.
         specialist_overrides: Custom specialist definitions that override
             auto-generated agent-tools.
-        max_delegation_depth: Maximum agent delegation depth.
+        max_delegation_depth: Maximum agent delegation depth (maps to
+            ``max_turns`` in the SDK Runner).
         max_tool_calls: Maximum tool calls per run.  ``None`` = unlimited.
+        parallel_tool_calls: Allow the orchestrator to invoke multiple
+            specialist tools in a single turn.  When ``True``, the SDK
+            executes concurrent ``Agent.as_tool()`` calls via asyncio.
+        orchestrator_reasoning_effort: Reasoning effort level for the
+            orchestrator model (``"low"``, ``"medium"``, or ``"high"``).
+            ``None`` leaves it unset (backend default).
+        orchestrator_instructions: Custom orchestrator system prompt.
+            ``None`` uses the strategy's built-in default.
+        delegation_guidance: Custom delegation guidance appended when
+            specialists are present.  ``None`` uses the built-in default.
+        default_specialist_instructions: Default system prompt for
+            specialist agents.  Per-specialist ``ModelDescriptor.instructions``
+            takes precedence.  ``None`` uses the built-in default.
     """
 
     orchestrator_model: str
@@ -125,3 +155,8 @@ class NemoSwitchyardOrchestratorStrategyConfig:
     specialist_overrides: list[SpecialistAgentSpec] = field(default_factory=list)
     max_delegation_depth: int = 3
     max_tool_calls: int | None = None
+    parallel_tool_calls: bool = False
+    orchestrator_reasoning_effort: str | None = None
+    orchestrator_instructions: str | None = None
+    delegation_guidance: str | None = None
+    default_specialist_instructions: str | None = None
