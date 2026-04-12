@@ -615,10 +615,10 @@ class OrchestratorRecipeFactory:
                 "including any response format requirements (JSON schemas, "
                 "structured output, etc.). Think step by step.\n\n"
                 "You have an `executor` tool — another capable LLM. "
-                "For complex tasks, plan first, then delegate the "
-                "heavy-lifting steps to the executor. For simple tasks, "
-                "just do them yourself. Delegation is optional — you "
-                "are fully capable of doing everything on your own."
+                "For complex tasks, plan first, then delegate steps "
+                "to the executor. For simple tasks, just do them "
+                "yourself. Delegation is optional — you are fully "
+                "capable of doing everything on your own."
             ),
             delegation_guidance=(
                 "\n\n## How to work\n\n"
