@@ -11,6 +11,9 @@ from nemo_switchyard.config.latency_routing import (
 from nemo_switchyard.config.model_comparison import (
     NemoSwitchyardModelComparisonStrategyConfig,
 )
+from nemo_switchyard.config.nemo_switchyard_latency_service_routing_strategy_config import (
+    NemoSwitchyardLatencyServiceRoutingStrategyConfig,
+)
 from nemo_switchyard.config.openai_client import (
     NemoSwitchyardOpenAIClientStrategyConfig,
 )
@@ -55,6 +58,7 @@ from nemo_switchyard.log_format import (
 from nemo_switchyard.strategy import (
     NemoSwitchyardAnthropicToOpenAIStrategy,
     NemoSwitchyardLatencyRoutingStrategy,
+    NemoSwitchyardLatencyServiceRoutingStrategy,
     NemoSwitchyardModelComparisonStrategy,
     NemoSwitchyardNoOpStrategy,
     NemoSwitchyardOpenAIToAnthropicStrategy,
@@ -83,6 +87,7 @@ __all__ = [
     "NemoSwitchyardOrchestratorStrategy",
     "NemoSwitchyardRequestBufferStrategy",
     "NemoSwitchyardLatencyRoutingStrategy",
+    "NemoSwitchyardLatencyServiceRoutingStrategy",
     # Log format classes
     "LogFormatter",
     "LogFormatterInput",
@@ -99,6 +104,7 @@ __all__ = [
     "NemoSwitchyardModelComparisonStrategyConfig",
     "NemoSwitchyardOpenAIClientStrategyConfig",
     "NemoSwitchyardLatencyRoutingStrategyConfig",
+    "NemoSwitchyardLatencyServiceRoutingStrategyConfig",
     "NemoSwitchyardOrchestratorStrategyConfig",
     "ModelDescriptor",
     "OrchestratorRecipeFactory",

@@ -11,6 +11,9 @@ from nemo_switchyard.strategy.latency_routing import (
 from nemo_switchyard.strategy.model_comparison import (
     NemoSwitchyardModelComparisonStrategy,
 )
+from nemo_switchyard.strategy.nemo_switchyard_latency_service_routing_strategy import (
+    NemoSwitchyardLatencyServiceRoutingStrategy,
+)
 from nemo_switchyard.strategy.noop import NemoSwitchyardNoOpStrategy
 from nemo_switchyard.strategy.openai_client import (
     NemoSwitchyardOpenAIClientStrategy,
@@ -51,5 +54,6 @@ __all__ = [
     "NemoSwitchyardPluginRouterStrategy",
     "NemoSwitchyardOrchestratorStrategy",
     "NemoSwitchyardLatencyRoutingStrategy",
+    "NemoSwitchyardLatencyServiceRoutingStrategy",
     "RequestPreparationMixin",
 ]
