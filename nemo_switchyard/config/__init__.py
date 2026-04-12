@@ -9,6 +9,9 @@ from nemo_switchyard.config.latency_routing import (
 from nemo_switchyard.config.model_comparison import (
     NemoSwitchyardModelComparisonStrategyConfig,
 )
+from nemo_switchyard.config.nemo_switchyard_latency_service_routing_strategy_config import (
+    NemoSwitchyardLatencyServiceRoutingStrategyConfig,
+)
 from nemo_switchyard.config.openai_client import (
     NemoSwitchyardOpenAIClientStrategyConfig,
 )
@@ -60,5 +63,6 @@ __all__ = [
     "LogFormatterType",
     "NemoSwitchyardStreamingDataLoggingStrategyConfig",
     "NemoSwitchyardLatencyRoutingStrategyConfig",
+    "NemoSwitchyardLatencyServiceRoutingStrategyConfig",
     "NemoSwitchyardTranslatorStrategyConfig",
 ]

@@ -235,8 +235,12 @@ class _HealthPoller(threading.Thread):
                             self._health_cache[eid] = EndpointHealthStatus(info["status"])
                 self._poll_count += 1
             except Exception:
-                logger.warning("Health poller: failed to reach Latency Service, keeping last-known state")
-                # On failure, keep existing cache — last-known health is the safest fallback.
+                logger.warning("Health poller: failed to reach Latency Service, resetting to UNKNOWN")
+                # On failure, reset all endpoints to UNKNOWN so the strategy
+                # falls back to random routing rather than acting on stale data.
+                with self._cache_lock:
+                    for eid in self._health_cache:
+                        self._health_cache[eid] = EndpointHealthStatus.UNKNOWN
             self._stop_event.wait(timeout=self._poll_interval_s)
 
     @property
@@ -349,7 +353,7 @@ class NemoSwitchyardLatencyServiceRoutingStrategy(NemoSwitchyardStrategy):
 - **Zero request-path overhead from health polling.** `aprocess()` / `process()` read `_health_cache` behind a lock — no network call, no await, no blocking. The background thread writes to the same dict on its own schedule.
 - **Shared mutable state via `_health_cache` + `_cache_lock`.** The poller and the strategy hold references to the same dict and lock. The lock is held only for the duration of a dict read or write — microseconds.
 - **Daemon thread lifecycle.** Starts in `__init__` and is automatically killed when the process exits. No explicit shutdown is needed, though `_stop_event` is available for graceful teardown in tests.
-- **Fallback on poll failure.** If the Latency Service is unreachable, the poller keeps the last-known state. This is the safest default — the request path is unaffected and continues routing based on the most recent successful poll.
+- **Fallback on poll failure.** If the Latency Service is unreachable, the poller resets all endpoints to UNKNOWN. This causes the strategy to fall back to random routing rather than acting on stale health data that may no longer reflect reality.
 - **`is_ready()` gates on first successful poll.** The `/ready` endpoint returns 503 until the poller has fetched health at least once, preventing traffic from arriving before any health data exists.
 
 **Deliverables:** Strategy with background `_HealthPoller` thread, tiered selection, retry with dedup, `is_ready()`, metadata propagation.
@@ -362,7 +366,7 @@ Unit tests with mocked Latency Service responses using `respx`.
 - Health polling updates the cache correctly.
 - Tiered endpoint selection: HEALTHY is preferred over UNKNOWN, over DEGRADED.
 - Retry avoids re-selecting the same endpoint.
-- Last-known fallback when the Latency Service is unreachable.
+- Reset to UNKNOWN (random routing) when the Latency Service is unreachable.
 - `is_ready()` returns `False` before the first poll and `True` after.
 - Config validation: empty endpoints raises `ValueError`.
 
@@ -564,7 +568,7 @@ The **health map** (`dict[str, EndpointHealthStatus]`) and **profile store** (`d
 
 | Failure | Impact | Mitigation |
 |---------|--------|------------|
-| Latency Service is down | No fresh health data | Poller keeps last-known cache; request path is unaffected |
+| Latency Service is down | No fresh health data | Poller resets all endpoints to UNKNOWN; strategy falls back to random routing |
 | All endpoints degraded | No healthy target | Strategy falls through priority tiers: HEALTHY > UNKNOWN > DEGRADED; always routes somewhere |
 | Profile contaminated by outliers | Threshold drift, reduced sensitivity | Outlier exclusion by construction — samples > p95 are never recorded into the ring buffer |
 | Remote disk unavailable on init | No pre-loaded profiles | Cold-start warmup activates; profiles are built from scratch |
