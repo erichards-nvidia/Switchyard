@@ -1349,22 +1349,21 @@ class TestRecipeFactory:
         assert "code" in (config.orchestrator_instructions or "").lower()
         assert "debug" in (config.orchestrator_instructions or "").lower()
 
-    def test_general_returns_config_with_two_specialists(self):
-        config = OrchestratorRecipeFactory.general()
-        assert len(config.available_models) == 2
-        tool_names = {s.tool_name for s in config.available_models}
-        assert tool_names == {"planner", "simple_tasks"}
+    def test_plan_execution_returns_config_with_executor(self):
+        config = OrchestratorRecipeFactory.plan_execution()
+        assert len(config.available_models) == 1
+        assert config.available_models[0].tool_name == "executor"
 
-    def test_general_custom_specialists_override_defaults(self):
+    def test_plan_execution_custom_specialists_override_defaults(self):
         custom = [_make_model_descriptor("only-one")]
-        config = OrchestratorRecipeFactory.general(specialists=custom)
+        config = OrchestratorRecipeFactory.plan_execution(specialists=custom)
         assert len(config.available_models) == 1
 
     def test_all_presets_set_max_delegation_depth(self):
         for factory in [
             OrchestratorRecipeFactory.tb2,
             OrchestratorRecipeFactory.swe_bench,
-            OrchestratorRecipeFactory.general,
+            OrchestratorRecipeFactory.plan_execution,
         ]:
             config = factory(max_delegation_depth=7)
             assert config.max_delegation_depth == 7

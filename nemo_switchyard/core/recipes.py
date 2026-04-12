@@ -322,7 +322,7 @@ class NemoSwitchyardRecipes:
            :class:`NemoSwitchyardOrchestratorStrategyConfig` directly
            (e.g. from :class:`OrchestratorRecipeFactory`).
         2. **preset** — a named preset (``"tb2"``, ``"swe_bench"``,
-           ``"general"``).  The factory builds the config using
+           ``"plan_execution"``).  The factory builds the config using
            *orchestrator_api_key* and *orchestrator_base_url* for
            connectivity.  *orchestrator_model* and *max_delegation_depth*
            override the preset defaults when provided.
