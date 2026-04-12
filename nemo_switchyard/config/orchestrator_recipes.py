@@ -577,7 +577,7 @@ class OrchestratorRecipeFactory:
         api_key: str | None = None,
         api_base: str | None = None,
         orchestrator_model: str = "openai/openai/gpt-5.2",
-        executor_model: str = "nvidia/nvidia/nemotron-3-super-v3",
+        executor_model: str = "openai/openai/gpt-5.2",
         specialists: list[ModelDescriptor] | None = None,
         max_delegation_depth: int = 5,
         orchestrator_reasoning_effort: str | None = None,
@@ -589,7 +589,7 @@ class OrchestratorRecipeFactory:
         the final result from the individual step outputs.
 
         Default specialist (overridable via *specialists*):
-          - ``executor`` (Nemotron-v3): carries out well-defined,
+          - ``executor`` (GPT-5.2): carries out well-defined,
             self-contained steps from the plan.
 
         Args:
@@ -610,42 +610,36 @@ class OrchestratorRecipeFactory:
             max_delegation_depth=max_delegation_depth,
             orchestrator_reasoning_effort=orchestrator_reasoning_effort,
             orchestrator_instructions=(
-                "You are a planning and coordination agent. Your job is "
-                "to understand the task, create a step-by-step plan, "
-                "delegate each step to your executor tool, and assemble "
-                "the final result from the step outputs. Your plan MUST "
-                f"NOT exceed {max_delegation_depth} steps — consolidate "
-                "related work into fewer, coarser steps when needed. "
-                "Follow the user's instructions precisely, including any "
-                "response format requirements (JSON schemas, structured "
-                "output, etc.). Think step by step."
+                "You are an expert software engineer and systems "
+                "administrator. Follow the user's instructions precisely, "
+                "including any response format requirements (JSON schemas, "
+                "structured output, etc.). Think step by step.\n\n"
+                "You have an `executor` tool — another capable LLM. "
+                "For complex tasks, plan first, then delegate the "
+                "heavy-lifting steps to the executor. For simple tasks, "
+                "just do them yourself. Delegation is optional — you "
+                "are fully capable of doing everything on your own."
             ),
             delegation_guidance=(
-                "\n\nYou have an `executor` tool that carries out "
-                "well-defined tasks.\n\n"
-                "Workflow:\n"
-                "1. Analyze the task and create a numbered step-by-step "
-                f"plan (max {max_delegation_depth} steps).\n"
-                "2. For each step, call `executor` with complete, "
-                "self-contained instructions for that step.\n"
-                "3. After all steps complete, assemble the final result "
-                "from the step outputs.\n\n"
-                "Do NOT execute steps yourself — always delegate to "
-                "`executor`. Your role is planning, coordination, and "
-                "final assembly.\n\n"
-                "CRITICAL — the executor can ONLY see the text you "
-                "pass in the tool call. It has NO access to the "
-                "conversation history, system prompt, or prior messages. "
-                "You MUST include in each tool call:\n"
-                "1. The complete step description.\n"
-                "2. ALL response format requirements VERBATIM (JSON "
-                "schemas, field names, structural constraints). Do NOT "
-                "summarize — copy them exactly.\n"
-                "3. Any relevant context or outputs from prior steps "
-                "that this step depends on."
+                "\n\n## How to work\n\n"
+                "1. Explore and understand the problem first.\n"
+                "2. For complex tasks, make a plan.\n"
+                "3. Delegate steps that benefit from focused attention "
+                "(writing substantial code, deep analysis). Do simple "
+                "steps yourself.\n"
+                "4. If the executor gives a poor answer, do it "
+                "yourself — never get stuck.\n\n"
+                "## When delegating\n\n"
+                "The executor can ONLY see the text you pass in the "
+                "tool call. It has no conversation history. Include:\n"
+                "1. ALL response format requirements VERBATIM.\n"
+                "2. The specific task or step instructions.\n"
+                "3. Any relevant context or prior observations.\n\n"
+                "Frame delegations as direct commands. Never say "
+                "'consider if possible' — say 'do this.'"
             ),
             default_specialist_instructions=(
-                "You are a specialist handling a delegated subtask. "
+                "You are an expert handling a delegated subtask. "
                 "Provide a precise, complete answer. If the task "
                 "includes a required response format (JSON schema, "
                 "structured output, etc.), you MUST follow it exactly. "

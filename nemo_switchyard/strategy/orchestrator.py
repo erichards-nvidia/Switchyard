@@ -22,7 +22,7 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -392,7 +392,7 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
             )
             model_settings = descriptor.to_model_settings()
 
-            specialist_instructions = (
+            specialist_base_instructions = (
                 descriptor.instructions
                 or config.default_specialist_instructions
                 or _DEFAULT_SPECIALIST_INSTRUCTIONS
@@ -401,7 +401,9 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
                 name=descriptor.model_id,
                 model=tracked_model,
                 model_settings=model_settings,
-                instructions=specialist_instructions,
+                instructions=self._make_specialist_instructions(
+                    specialist_base_instructions
+                ),
             )
 
             tool_name = descriptor.tool_name or _sanitize_tool_name(descriptor.model_id)
@@ -444,6 +446,33 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
     # ------------------------------------------------------------------
     # Instructions
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def _make_specialist_instructions(
+        base_instructions: str,
+    ) -> Callable[[Any, Any], str]:
+        """Return a dynamic-instructions callback for a specialist agent.
+
+        The callback appends any system/developer message from the run
+        context.  For everything else (task descriptions, format specs,
+        terminal observations) the orchestrator is responsible for
+        including the relevant context in its tool-call text.
+        """
+
+        def _instructions(ctx: Any, _agent: Any) -> str:
+            if ctx and hasattr(ctx, "context"):
+                raw = ctx.context if isinstance(ctx.context, dict) else None
+                if isinstance(raw, dict):
+                    system_msg = raw.get("system_message")
+                    if system_msg:
+                        return (
+                            f"{base_instructions}\n\n"
+                            f"--- Task context ---\n"
+                            f"{system_msg}"
+                        )
+            return base_instructions
+
+        return _instructions
 
     def _dynamic_instructions(self, ctx: Any, _agent: Any) -> str:
         """Build orchestrator instructions per-request.
