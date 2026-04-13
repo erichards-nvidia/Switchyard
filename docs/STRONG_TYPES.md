@@ -960,3 +960,126 @@ metrics, validation, or caching can be done independently per engine.
 One new `ChatRequest` subclass + direct translation functions to/from
 OpenAI Chat (the hub format) + one row in each matrix. No processor
 or backend changes.
+
+---
+
+## 6. Migration Plan
+
+The migration is incremental — V1 (`NemoSwitchyard`) and V2
+(`SwitchyardV2`) coexist until all features are ported. Each phase
+produces working, testable code. No big-bang rewrite.
+
+### Phase 1: Translation Engines
+
+Implement the two engine classes that wrap existing pure functions.
+These have **zero dependencies** on V2 core classes — they just
+centralize the translation functions that are already scattered across
+endpoints.
+
+1. **`ChatRequestTranslationEngine`** (`translation/request_engine.py`)
+   - `to_openai_chat()`: passthrough + Anthropic → Chat Completions +
+     Responses → Chat Completions
+   - `to_anthropic()` / `to_responses()`: passthrough only, else
+     `NotImplementedError`
+   - Unit tests against existing test fixtures in
+     `test_responses_openai_translation.py` and
+     `test_anthropic_openai_translation.py`
+
+2. **`ChatResponseTranslationEngine`** (`translation/response_engine.py`)
+   - `translate()`: passthrough + Chat Completions → Responses +
+     Chat Completions → Anthropic
+   - `translate_stream()`: passthrough + Chat Completions stream →
+     Responses SSE + Chat Completions stream → Anthropic SSE
+   - Extract `_stream_responses_sse` from `openai_responses_endpoint.py`
+     into a reusable pure function
+
+Both engines are usable standalone — existing V1 endpoints can
+adopt them immediately to reduce code duplication, even before V2
+exists.
+
+### Phase 2: Core Classes
+
+Implement the type system and role ABCs. These are leaf classes with
+no dependency on the V2 executor.
+
+1. **`ChatRequest` hierarchy** (`core/chat_request.py`)
+   - `ChatRequestType` enum
+   - `ChatRequest` ABC
+   - `OpenAIChatRequest`, `ResponsesChatRequest`, `AnthropicChatRequest`
+
+2. **`ChatResponse` hierarchy** (`core/chat_response.py`)
+   - `ChatResponseType` enum
+   - `ChatResponse` ABC
+   - `CompletionChatResponse`, `StreamingChatResponse`
+   - `ResponseStream` composable wrapper
+
+3. **Role ABCs** (`core/roles.py`)
+   - `RequestProcessor`, `LLMBackend`, `ResponseProcessor`,
+     `ResponseTranslator`
+
+4. **`ChainContext`** — replaces `ProxyContext` (or extends it for
+   backward compatibility)
+
+Unit tests for each: construction, `isinstance` dispatch,
+`request_type` / `response_type` enums, `ResponseStream` tap/map.
+
+### Phase 3: SwitchyardV2 Executor
+
+Implement the chain executor that enforces the
+`[RequestProcessor*] → LLMBackend → [ResponseProcessor*] → ResponseTranslator`
+shape.
+
+1. **`SwitchyardV2`** (`core/switchyard_v2.py`)
+   - Constructor validates chain shape (processors, exactly one backend,
+     exactly one translator)
+   - `async call(request: ChatRequest) -> Any` — runs the chain
+   - Injects `ChatRequestTranslationEngine` into strategies that need it
+   - Injects `LLMClientPool` into backends (same as V1)
+
+2. **`DefaultResponseTranslator`** — uses `ChatResponseTranslationEngine`
+
+3. **`OpenAILLMBackend`** — wraps `OpenAILLMClient` / `LLMClientPool`,
+   returns `ChatResponse`
+
+At this point V2 can run the simplest possible chain:
+`OpenAILLMBackend → DefaultResponseTranslator` (passthrough, no
+processors). Integration test: spin up V2 with this chain and hit
+`/v1/chat/completions`.
+
+### Phase 4: Migrate Features One at a Time
+
+Port existing V1 strategies to V2 roles, one feature per PR. Each
+PR adds the V2 role implementation, wires it into recipes, and adds
+tests. V1 strategies remain untouched — V1 and V2 coexist.
+
+Suggested order (simplest / most-used first):
+
+| Order | Feature | V1 Strategy | V2 Role | Why this order |
+|-------|---------|-------------|---------|----------------|
+| 4a | **Passthrough** | `OpenAIClientStrategy` | `OpenAILLMBackend` (from Phase 3) | Simplest chain, validates the executor end-to-end |
+| 4b | **Request buffering** | `RequestBufferStrategy` | `RequestProcessor` | Trivial — stores request in context, passes through |
+| 4c | **Trace logging** | `StreamingDataLoggingStrategy` | `ResponseProcessor` | Core feature for OpenCode; exercises `ResponseStream.tap()` |
+| 4d | **Anthropic inbound** | `AnthropicToOpenAIStrategy` + endpoint translation | `RequestProcessor` using `ChatRequestTranslationEngine` | Replaces scattered endpoint translation with centralized engine |
+| 4e | **Responses API inbound** | endpoint translation in `openai_responses_endpoint.py` | `RequestProcessor` using `ChatRequestTranslationEngine` | Same pattern as 4d, completes the inbound translation story |
+| 4f | **RouteLLM routing** | `RouteLLMStrategy` | `RequestProcessor` (routing decision) + `OpenAILLMBackend` | Splits routing from LLM call — the key architectural win |
+| 4g | **Stats** | `StatsStrategy` | `ResponseProcessor` | Token counting from response |
+| 4h | **Plugin router** | `PluginRouterStrategy` | `RequestProcessor` | Same pattern as RouteLLM — routing decision only |
+| 4i | **Model comparison** | `ModelComparisonStrategy` | `RequestProcessor` | A/B model selection |
+| 4j | **Orchestrator** | `OrchestratorStrategy` | `LLMBackend` | Cannot split — the agent loop is the backend |
+| 4k | **Latency routing** | `LatencyServiceRoutingStrategy` | `LLMBackend` | Cannot split — must measure the call |
+
+**After each step**, the corresponding CLI subcommand and recipe can
+optionally switch to V2. For example, after 4a + 4b + 4c, the
+`opencode` subcommand can use V2 (`OpenAILLMBackend` +
+`RequestBufferProcessor` + `StreamingDataLoggingProcessor` +
+`DefaultResponseTranslator`).
+
+### Phase 5: Thin Endpoints and V1 Removal
+
+Once all features are on V2:
+
+1. Replace endpoint-level translation with `ChatRequest` construction +
+   `switchyard.call(request)` — endpoints become paper-thin
+2. Remove V1 `NemoSwitchyard`, `NemoSwitchyardStrategy` base class,
+   and V1 strategy implementations
+3. Rename `SwitchyardV2` → `Switchyard`
