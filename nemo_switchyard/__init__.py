@@ -5,6 +5,27 @@ This library provides an extensible LLM proxy with support for
 intelligent model routing via RouteLLM and extensible strategy chains.
 """
 
+from nemo_switchyard.chat_request import (
+    AnthropicChatRequest,
+    ChatRequest,
+    ChatRequestType,
+    OpenAIChatRequest,
+    ResponsesChatRequest,
+)
+from nemo_switchyard.chat_response import (
+    AnyResponseStream,
+    AnthropicChatResponse,
+    AnthropicResponseStream,
+    AnthropicStreamingChatResponse,
+    ChatResponse,
+    ChatResponseType,
+    CompletionChatResponse,
+    ResponsesApiChatResponse,
+    ResponsesApiStream,
+    ResponsesApiStreamingChatResponse,
+    ResponseStream,
+    StreamingChatResponse,
+)
 from nemo_switchyard.config.latency_routing import (
     NemoSwitchyardLatencyRoutingStrategyConfig,
 )
@@ -71,6 +92,25 @@ from nemo_switchyard.strategy import (
 )
 
 __all__ = [
+    # ChatRequest types (V2)
+    "ChatRequest",
+    "ChatRequestType",
+    "OpenAIChatRequest",
+    "ResponsesChatRequest",
+    "AnthropicChatRequest",
+    # ChatResponse types (V2)
+    "ChatResponse",
+    "ChatResponseType",
+    "CompletionChatResponse",
+    "StreamingChatResponse",
+    "ResponsesApiChatResponse",
+    "ResponsesApiStreamingChatResponse",
+    "AnthropicChatResponse",
+    "AnthropicStreamingChatResponse",
+    "ResponseStream",
+    "ResponsesApiStream",
+    "AnthropicResponseStream",
+    "AnyResponseStream",
     # Main classes
     "NemoSwitchyard",
     "NemoSwitchyardRecipes",

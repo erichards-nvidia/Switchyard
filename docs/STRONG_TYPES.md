@@ -1,9 +1,8 @@
-# Strong Types: ChatRequest, ChatResponse, Strategy Roles, and Translation
+# Strong Types: Phased Implementation Plan
 
-**Extracted from:** [V2_REFACTOR.md](V2_REFACTOR.md) (Sections 1, 2, 8, 9)
+**Origin:** [V2_REFACTOR.md](V2_REFACTOR.md) (Sections 1, 2, 8, 9)
 
-This document defines the typed data contracts for Nemo Switchyard's
-refactored chain architecture. Five pieces:
+Five building blocks, implemented incrementally across 14 phases:
 
 1. **ChatRequest** — abstract base with SDK-typed native-format subclasses
 2. **ChatResponse** — abstract base with completion and streaming subclasses
@@ -11,8 +10,33 @@ refactored chain architecture. Five pieces:
 4. **ChatRequestTranslationEngine** — on-demand conversion between request formats
 5. **ChatResponseTranslationEngine** — outbound response format conversion
 
-These are Phases 1, 2, and 4 in the [execution order](V2_REFACTOR.md#execution-order)
-— the foundation that every other phase depends on.
+V1 (`NemoSwitchyard`) and V2 (`SwitchyardV2`) coexist until all features
+are ported. Each phase produces working, testable code. No big-bang rewrite.
+
+### Phase overview
+
+| Phase | What | Builds on | Deliverable |
+|-------|------|-----------|-------------|
+| 1 | ChatRequest types | — | `core/chat_request.py` |
+| 2 | ChatRequestTranslationEngine | Phase 1 | `translation/request_engine.py` |
+| 3 | ChatResponse + ResponseStream | — | `core/chat_response.py` |
+| 4 | ChatResponseTranslationEngine | Phases 1, 3 | `translation/response_engine.py` |
+| 5 | Role ABCs + ChainContext | Phases 1, 3 | `core/roles.py`, `core/chain_context.py` |
+| 6 | V2 executor + backend + translator | Phases 2, 4, 5 | First working V2 chain |
+| 7 | Request buffering processor | Phase 6 | `RequestBufferProcessor` |
+| 8 | Trace logging processor | Phase 6 | `StreamingDataLoggingProcessor` |
+| 9 | Anthropic inbound processor | Phase 6 | `AnthropicTranslationProcessor` |
+| 10 | Responses API inbound processor | Phase 6 | `ResponsesTranslationProcessor` |
+| 11 | RouteLLM routing processor | Phase 6 | `RouteLLMProcessor` |
+| 12 | Stats + Plugin router + Model comparison | Phase 6 | Three simple processors |
+| 13 | Orchestrator + Latency routing backends | Phase 6 | Two `LLMBackend` implementations |
+| 14 | Thin endpoints + V1 removal | All above | Clean codebase, no V1 |
+
+### CLI switchover milestones
+
+- **After Phase 8:** `opencode` subcommand can use V2
+- **After Phase 10:** `passthrough --inbound both` can use V2
+- **After Phase 11:** `routellm` subcommand can use V2
 
 ---
 
@@ -56,86 +80,53 @@ request params — `CompletionCreateParamsBase` (OpenAI Chat),
 `ResponseCreateParamsBase` (OpenAI Responses),
 `MessageCreateParamsBase` (Anthropic). These give full IDE autocomplete,
 type-checked field access, and direct SDK `**unpack` with zero runtime
-cost. Defining our own `model`, `stream`, `body` abstractions on the
-base class would:
-1. Duplicate what the SDK types already provide
-2. Create synchronization problems (is `request.model` or
-   `request.body["model"]` authoritative?)
-3. Produce a half-baked abstraction that doesn't cover format-specific
-   fields anyway
-
-Instead, the base class is minimal — just `request_type` for
-introspection. All field access goes through the SDK-typed `body`
-property on each subclass, which IS the source of truth.
+cost. The base class is minimal — just `request_type` for introspection.
+All field access goes through the SDK-typed `body` property on each
+subclass, which IS the source of truth.
 
 ---
 
-## 1. ChatRequest
+## Phase 1: ChatRequest Types
 
-### Type Enum
+**Goal:** Define the typed request hierarchy — the data contracts that
+every subsequent phase depends on.
+
+**File:** `nemo_switchyard/core/chat_request.py`
+
+**Depends on:** nothing
 
 ```python
 class ChatRequestType(Enum):
-    """Identifies the wire format of a ChatRequest subclass."""
     OPENAI_CHAT = "openai_chat"
     OPENAI_RESPONSES = "openai_responses"
     ANTHROPIC = "anthropic"
 ```
 
-### Abstract Base
-
 ```python
 class ChatRequest(ABC):
     """Abstract base for all request formats flowing through the chain.
 
-    The base class is intentionally minimal — it carries no format-specific
-    fields and does not enforce a common field interface (no model, stream,
-    or body). Each subclass wraps its SDK's native TypedDict and exposes
-    a strongly typed ``body`` property with full autocomplete.
-
-    Strategies interact with requests in one of two ways:
-    1. Accept a specific subclass (isinstance narrowing) when they need
-       format-specific field access.
-    2. Call ChatRequestTranslationEngine to convert to the format they need.
+    Intentionally minimal — no format-specific fields, no common field
+    interface. Each subclass wraps its SDK's native TypedDict and
+    exposes a strongly typed body property with full autocomplete.
 
     Switchyard-internal state (routing decisions, retry counts, timing)
-    belongs on ProxyContext/ChainContext, not here. ChatRequest is the
-    *client's request*; ChainContext is the *chain's state*.
+    belongs on ProxyContext/ChainContext, not here.
     """
 
     @property
     @abstractmethod
-    def request_type(self) -> ChatRequestType:
-        """Identifies this request's wire format.
-
-        Useful for logging, serialization, match statements, and metrics
-        labels. For dispatch logic in strategies and translation engines,
-        prefer isinstance checks — they're what the type system understands.
-        """
-        ...
+    def request_type(self) -> ChatRequestType: ...
 ```
 
-### Concrete Subclasses
+Three concrete subclasses, each wrapping an SDK `TypedDict`:
 
-Each subclass wraps the official SDK `TypedDict` for its format. At
-runtime the body is a plain `dict` — zero serialization cost, direct
-`**unpack` into SDK `create()` calls. At development time the
-`TypedDict` gives full autocomplete, field-level types, and typo
-detection.
-
-#### `OpenAIChatRequest`
+**`OpenAIChatRequest`** — wraps `CompletionCreateParamsBase`
 
 ```python
 from openai.types.chat.completion_create_params import CompletionCreateParamsBase
 
 class OpenAIChatRequest(ChatRequest):
-    """OpenAI Chat Completions format request.
-
-    body is CompletionCreateParamsBase — the OpenAI SDK's TypedDict.
-    At runtime it's a plain dict, so **request.body unpacks directly
-    into client.chat.completions.create().
-    """
-
     def __init__(self, body: CompletionCreateParamsBase):
         self._body = body
 
@@ -148,27 +139,16 @@ class OpenAIChatRequest(ChatRequest):
         return self._body
 ```
 
-Field access through the SDK type:
-- `request.body["model"]` — editor knows this is `str | ChatModel`
-- `request.body["messages"]` — `Iterable[ChatCompletionMessageParam]`
-- `request.body["temperature"]` — `float | None`
-- `request.body["temprature"]` — typo caught by mypy/pyright
-- `**request.body` unpacks directly into `client.chat.completions.create()`
+Field access: `request.body["model"]` → `str | ChatModel`,
+`request.body["messages"]` → `Iterable[ChatCompletionMessageParam]`,
+`**request.body` unpacks into `client.chat.completions.create()`.
 
-#### `ResponsesChatRequest`
+**`ResponsesChatRequest`** — wraps `ResponseCreateParamsBase`
 
 ```python
 from openai.types.responses.response_create_params import ResponseCreateParamsBase
 
 class ResponsesChatRequest(ChatRequest):
-    """OpenAI Responses API format request.
-
-    body is ResponseCreateParamsBase — the OpenAI SDK's TypedDict for
-    the Responses API. All Responses-specific fields (previous_response_id,
-    conversation, truncation, reasoning, etc.) are first-class typed
-    fields on the body.
-    """
-
     def __init__(self, body: ResponseCreateParamsBase):
         self._body = body
 
@@ -181,20 +161,11 @@ class ResponsesChatRequest(ChatRequest):
         return self._body
 ```
 
-Field access through the SDK type:
-- `request.body["model"]` — `ResponsesModel`
-- `request.body["input"]` — `str | ResponseInputParam`
-- `request.body["instructions"]` — `str | None`
-- `request.body["previous_response_id"]` — `str | None`
-- `request.body["truncation"]` — `Literal["auto", "disabled"] | None`
-- `request.body["reasoning"]` — `Reasoning | None`
-- `**request.body` unpacks directly into `client.responses.create()`
+Field access: `request.body["input"]` → `str | ResponseInputParam`,
+`request.body["previous_response_id"]` → `str | None`,
+`**request.body` unpacks into `client.responses.create()`.
 
-Fields like `previous_response_id`, `conversation`, and `truncation`
-that had no Chat Completions equivalent are now first-class SDK-typed
-fields — not stashed in an `original_body` dict.
-
-#### `AnthropicChatRequest`
+**`AnthropicChatRequest`** — wraps `MessageCreateParamsBase`
 
 ```python
 from typing import TYPE_CHECKING
@@ -203,14 +174,6 @@ if TYPE_CHECKING:
     from anthropic.types.message_create_params import MessageCreateParamsBase
 
 class AnthropicChatRequest(ChatRequest):
-    """Anthropic Messages API format request.
-
-    body is MessageCreateParamsBase — the Anthropic SDK's TypedDict.
-    Imported under TYPE_CHECKING since anthropic is not a runtime
-    dependency (the project uses AnthropicHTTPClient, not the SDK
-    client). At runtime the body is a plain dict.
-    """
-
     def __init__(self, body: MessageCreateParamsBase):
         self._body = body
 
@@ -223,439 +186,37 @@ class AnthropicChatRequest(ChatRequest):
         return self._body
 ```
 
-Field access through the SDK type (when anthropic SDK is available
-for type checking):
-- `request.body["model"]` — `str`
-- `request.body["messages"]` — `Iterable[MessageParam]` (content blocks)
-- `request.body["system"]` — `str | Iterable[TextBlockParam]`
-- `request.body["max_tokens"]` — `int` (required in Anthropic format)
-- `request.body["stream"]` — `bool`
-
 The `TYPE_CHECKING` guard means the Anthropic SDK is only needed for
-static analysis, not at runtime. The project already uses a raw HTTP
-client (`AnthropicHTTPClient`) for Anthropic API calls — the SDK is
-not a runtime dependency.
+static analysis, not at runtime.
 
-### Why no common interface on the base class
+**Why no common interface on the base class:**
+1. SDK types already provide typed field access via `body`.
+2. `body` has different `TypedDict` types per subclass — a common
+   `dict[str, Any]` would throw away all typing benefits.
+3. `stream` has different semantics per format.
+4. Strategies that need field access should be explicit about which
+   format they handle via `isinstance` or the translation engine.
 
-The base class does **not** define abstract properties for `model`,
-`stream`, or `body`. Reasons:
-
-1. **SDK types already provide typed field access.** `request.body["model"]`
-   is type-checked on each subclass through the SDK's `TypedDict`. Adding
-   `request.model` creates a second path to the same data with
-   synchronization questions.
-
-2. **`body` has different types per subclass.** `CompletionCreateParamsBase`,
-   `ResponseCreateParamsBase`, and `MessageCreateParamsBase` are three
-   different `TypedDicts` with different field sets. A common
-   `body: dict[str, Any]` on the base would throw away all the SDK
-   typing benefits.
-
-3. **`stream` has different semantics.** In Chat Completions it's
-   `bool`. In Responses API it's `Literal[True] | Literal[False] | None`
-   with different streaming behavior. Forcing a common `bool` property
-   hides these differences.
-
-4. **Strategies that need field access should be explicit about which
-   format they handle.** An `isinstance` check or a `ChatRequestTranslationEngine`
-   call is more honest than pretending all formats have the same shape.
-
-### How strategies access request data
-
-**Pattern 1: Format-agnostic via ChatRequestTranslationEngine.** Strategy converts
-to the format it knows, accesses fields through the SDK type:
-
-```python
-class RouteLLMRouter(RequestProcessor):
-    async def process(self, ctx, request: ChatRequest) -> ChatRequest:
-        openai_req = self._engine.to_openai_chat(request)
-        original_model = openai_req.body["model"]
-        routed_model = self._pick_model(original_model)
-        openai_req.body["model"] = routed_model
-        return openai_req
-```
-
-**Pattern 2: Format-specific via isinstance.** Strategy handles each
-format it supports directly:
-
-```python
-class RequestBuffer(RequestProcessor):
-    async def process(self, ctx, request: ChatRequest) -> ChatRequest:
-        ctx.metadata["original_request"] = request  # store as-is, any format
-        return request
-```
-
-**Pattern 3: Backend with passthrough.** Backend checks if the request
-is already its native format — no-op passthrough if so:
-
-```python
-class OpenAILLMBackend(LLMBackend):
-    async def call(self, ctx, request: ChatRequest):
-        openai_req = self._engine.to_openai_chat(request)
-        return await self._client.chat.completions.create(**openai_req.body)
-
-class ResponsesLLMBackend(LLMBackend):
-    async def call(self, ctx, request: ChatRequest):
-        resp_req = self._engine.to_responses(request)
-        return await self._client.responses.create(**resp_req.body)
-```
+**Tests:** Construction, `isinstance` dispatch, `request_type` enums.
 
 ---
 
-## 2. ChatResponse
+## Phase 2: ChatRequestTranslationEngine
 
-### Type Enum
+**Goal:** Centralize inbound request translation behind a single
+dispatch interface. Wraps existing pure functions — no new translation
+logic needed.
 
-```python
-class ChatResponseType(Enum):
-    """Identifies whether a ChatResponse is streaming or non-streaming."""
-    COMPLETION = "completion"
-    STREAM = "stream"
-```
+**File:** `nemo_switchyard/translation/request_engine.py`
 
-### Abstract Base
-
-```python
-class ChatResponse(ABC):
-    """Abstract base for all response formats flowing through the chain.
-
-    Mirrors the ChatRequest pattern — minimal base class with a
-    response_type enum for introspection. Two concrete subclasses handle
-    the fundamentally different consumption patterns of non-streaming
-    (random access) vs streaming (single-pass iteration) responses.
-
-    Response processors dispatch via isinstance to handle each variant.
-    """
-
-    @property
-    @abstractmethod
-    def response_type(self) -> ChatResponseType:
-        """Identifies whether this is a completion or streaming response.
-
-        Useful for logging, serialization, and match statements. For
-        dispatch logic in response processors, prefer isinstance checks.
-        """
-        ...
-```
-
-### Concrete Subclasses
-
-#### `CompletionChatResponse`
-
-```python
-from openai.types.chat import ChatCompletion
-
-class CompletionChatResponse(ChatResponse):
-    """Non-streaming response wrapping the OpenAI SDK's ChatCompletion.
-
-    Direct access to SDK-typed fields — response.body.choices,
-    response.body.usage, response.body.model — with full autocomplete
-    and type checking.
-    """
-
-    def __init__(self, body: ChatCompletion):
-        self._body = body
-
-    @property
-    def response_type(self) -> ChatResponseType:
-        return ChatResponseType.COMPLETION
-
-    @property
-    def body(self) -> ChatCompletion:
-        return self._body
-```
-
-Field access through the SDK type:
-- `response.body.choices` — `list[Choice]`
-- `response.body.usage` — `CompletionUsage | None`
-- `response.body.model` — `str`
-- `response.body.id` — `str`
-
-#### `StreamingChatResponse`
-
-```python
-class StreamingChatResponse(ChatResponse):
-    """Streaming response wrapping a ResponseStream.
-
-    The ResponseStream provides composable tap (observe) and map
-    (transform) operations that execute lazily as chunks flow through.
-    Single-consume — the stream can only be iterated once.
-    """
-
-    def __init__(self, stream: ResponseStream):
-        self._stream = stream
-
-    @property
-    def response_type(self) -> ChatResponseType:
-        return ChatResponseType.STREAM
-
-    @property
-    def stream(self) -> ResponseStream:
-        return self._stream
-```
-
-### ResponseStream
-
-`ResponseStream` is the composable wrapper used internally by
-`StreamingChatResponse`. It wraps `AsyncIterator[ChatCompletionChunk]`
-from the OpenAI SDK.
-
-```python
-class ResponseStream:
-    """Composable wrapper around AsyncIterator[ChatCompletionChunk].
-
-    Supports tap (observe) and map (transform) operations that execute
-    lazily as chunks flow through. Multiple processors can attach their
-    taps without buffering the entire stream. Single-consume — iterating
-    a second time raises RuntimeError.
-    """
-
-    def __init__(self, stream: AsyncIterator[ChatCompletionChunk]): ...
-
-    def tap(self, fn: Callable[[ChatCompletionChunk], Awaitable[None]]) -> ResponseStream:
-        """Observe each chunk (logging, stats). Does not modify the chunk."""
-        ...
-
-    def map(self, fn: Callable[[ChatCompletionChunk], Awaitable[ChatCompletionChunk]]) -> ResponseStream:
-        """Transform each chunk. Returns a new ResponseStream."""
-        ...
-
-    def __aiter__(self) -> AsyncIterator[ChatCompletionChunk]: ...
-```
-
-### How response processors use ChatResponse
-
-Response processors dispatch on the subclass via `isinstance`:
-
-```python
-class StatsProcessor(ResponseProcessor):
-    async def process(self, ctx, response: ChatResponse) -> ChatResponse:
-        match response:
-            case CompletionChatResponse():
-                self._record(response.body.usage)
-                return response
-            case StreamingChatResponse():
-                response.stream.tap(self._count_tokens)  # lazy — no buffering
-                return response
-```
-
-### How ChatResponse flows through the chain
-
-See Part 3 (Strategy Roles) for the full chain shape and role
-definitions. In summary:
-
-1. **LLMBackend** wraps SDK output into `CompletionChatResponse` or
-   `StreamingChatResponse` and returns `ChatResponse`.
-2. **ResponseProcessors** dispatch via `isinstance` for variant-specific
-   handling (logging, stats, etc.).
-3. **ResponseTranslator** converts `ChatResponse` to the format the
-   client expects, using the original `ChatRequest` subclass type to
-   determine the target format.
-
----
-
-## 3. Strategy Roles
-
-The current `NemoSwitchyardStrategy` ABC uses a single
-`process(ctx, data) -> Any` interface for everything — logging,
-routing, backend calls, format translation. The type system can't
-distinguish them, so the chain executor can't enforce structure, own
-retries, or catch misconfiguration.
-
-### Chain Shape
-
-The refactored pipeline has four distinct roles:
-
-```
-[RequestProcessor*] → LLMBackend → [ResponseProcessor*] → ResponseTranslator
-```
-
-- **RequestProcessor** — zero or more, pre-process the request
-- **LLMBackend** — exactly one, makes the LLM call, returns `ChatResponse`
-- **ResponseProcessor** — zero or more, post-process the response
-- **ResponseTranslator** — exactly one, translates `ChatResponse` to
-  the format the client expects (Anthropic, Responses API, etc.)
-
-The executor owns retries and timeouts at each stage boundary.
-
-### Role ABCs
-
-```python
-class RequestProcessor(ABC):
-    """Pre-processes requests before the LLM call.
-
-    Receives and returns ChatRequest (any subclass). Format-agnostic
-    processors work with the abstract base; format-specific ones use
-    isinstance or ChatRequestTranslationEngine.
-    """
-    @abstractmethod
-    async def process(self, ctx: ChainContext, request: ChatRequest) -> ChatRequest: ...
-
-class LLMBackend(ABC):
-    """Makes the actual LLM call. Exactly one per chain.
-
-    Receives ChatRequest, returns ChatResponse. The backend wraps its
-    SDK output into CompletionChatResponse or StreamingChatResponse.
-    Uses ChatRequestTranslationEngine to convert the request to its native format
-    if needed.
-    """
-    @abstractmethod
-    async def call(self, ctx: ChainContext, request: ChatRequest) -> ChatResponse: ...
-
-class ResponseProcessor(ABC):
-    """Post-processes responses after the LLM call.
-
-    Receives and returns ChatResponse. Dispatches via isinstance to
-    CompletionChatResponse or StreamingChatResponse for variant-specific
-    handling (logging, stats, etc.).
-    """
-    @abstractmethod
-    async def process(self, ctx: ChainContext, response: ChatResponse) -> ChatResponse: ...
-
-class ResponseTranslator(ABC):
-    """Translates ChatResponse to the format the client expects.
-
-    Sits at the end of the chain. Uses the original ChatRequest to
-    determine the target format — if the request was an
-    AnthropicChatRequest, translate the response to Anthropic format.
-    If OpenAIChatRequest, pass through. This makes the endpoint layer
-    paper-thin: construct ChatRequest, call chain, return result.
-    """
-    @abstractmethod
-    async def translate(
-        self, ctx: ChainContext, request: ChatRequest, response: ChatResponse,
-    ) -> Any: ...
-```
-
-### Why `LLMBackend.call()` returns `ChatResponse`
-
-With the universal `ChatResponse` base class (`CompletionChatResponse`
-and `StreamingChatResponse`), backends can wrap their SDK output
-directly — no intermediate `Any` type needed:
-
-```python
-class OpenAILLMBackend(LLMBackend):
-    async def call(self, ctx: ChainContext, request: ChatRequest) -> ChatResponse:
-        openai_req = self._engine.to_openai_chat(request)
-        result = await self._client.chat.completions.create(**openai_req.body)
-        if isinstance(result, AsyncStream):
-            return StreamingChatResponse(ResponseStream(result))
-        return CompletionChatResponse(result)
-```
-
-Backends are still thin (3 lines). The wrapping is trivial because
-the backend already knows which SDK it called. This gives the entire
-chain — from `RequestProcessor` through `ResponseProcessor` — fully
-typed contracts with no `Any` in the pipeline until the final
-`ResponseTranslator` output.
-
-### Why `ResponseTranslator` takes the original request
-
-The translator needs to know **what format the client expects**. That
-information lives on the `ChatRequest` subclass — if the client sent
-an `AnthropicChatRequest`, they expect an Anthropic response. The
-translator dispatches on the request type:
-
-```python
-class DefaultResponseTranslator(ResponseTranslator):
-    async def translate(
-        self, ctx: ChainContext, request: ChatRequest, response: ChatResponse,
-    ) -> Any:
-        match request:
-            case OpenAIChatRequest():
-                # Passthrough — client expects Chat Completions format
-                if isinstance(response, CompletionChatResponse):
-                    return response.body
-                return response  # streaming handled by endpoint
-            case AnthropicChatRequest():
-                if isinstance(response, CompletionChatResponse):
-                    return convert_openai_response_to_anthropic(response.body)
-                # streaming: wrap chunks in Anthropic event format
-                ...
-            case ResponsesChatRequest():
-                if isinstance(response, CompletionChatResponse):
-                    return convert_chat_response_to_responses(
-                        response.body, request.body,
-                    )
-                ...
-```
-
-This moves all outbound format logic from the endpoint handlers into
-the chain, making endpoints paper-thin:
-
-```python
-@router.post("/v1/messages")
-async def anthropic_messages(body: dict[str, Any]):
-    request = AnthropicChatRequest(body)
-    return await switchyard.call(request)  # chain handles everything
-```
-
-### Migration Path
-
-Every existing strategy maps to exactly one role:
-
-| Current Strategy                    | Becomes                  | Reason                                                     |
-|-------------------------------------|--------------------------|------------------------------------------------------------|
-| `RequestBufferStrategy`             | `RequestProcessor`      | Stores original request, passes through                    |
-| `AnthropicToOpenAIStrategy`         | `RequestProcessor`      | Translates request format before backend                   |
-| `OpenAIToAnthropicStrategy`         | `ResponseTranslator`    | Translates response to client format (now at end of chain) |
-| `StreamingDataLoggingStrategy`      | `ResponseProcessor`     | Logs response data                                         |
-| `StatsStrategy`                     | `ResponseProcessor`     | Counts tokens from response                                |
-| `OpenAIClientStrategy`              | `LLMBackend`            | Makes the LLM call — the universal backend                 |
-| `RouteLLMStrategy`                  | `RequestProcessor`      | Routing decision only — picks model, sets model on body    |
-| `PluginRouterStrategy`              | `RequestProcessor`      | Routing decision only — plugin picks model/endpoint        |
-| `ModelComparisonStrategy`           | `RequestProcessor`      | A/B assignment only — picks which model to use             |
-| `LatencyRoutingStrategy`            | `LLMBackend`            | **Cannot split** — must measure the call to track latency  |
-| `OrchestratorStrategy`              | `LLMBackend`            | **Cannot split** — multi-turn agent loop is the call       |
-
-**Key insight:** Most "routing" strategies don't need to own the LLM
-call. They make a decision (which model? which endpoint?) and mutate
-the model field on the request body. The actual call is always
-`OpenAILLMBackend`.
-
-**Strategies that cannot split:**
-- `LatencyRoutingStrategy` — the routing decision depends on measuring
-  the backend call's latency. The select-call-record cycle is atomic.
-- `OrchestratorStrategy` — the Agents SDK `Runner` makes multiple LLM
-  calls in a loop (tool use, delegation). The entire loop is the backend.
-
----
-
-## 4. ChatRequestTranslationEngine
-
-On-demand conversion between `ChatRequest` subclasses. Injected into
-strategies (backends, routers) that need a specific request format.
-
-### Existing
-
-Translation functions are standalone functions spread across two modules:
-
-```
-translation/
-├── anthropic_openai.py    # 4 functions: request/response × 2 directions
-└── responses_openai.py    # 2 functions: request in, response out
-```
-
-Each endpoint and strategy imports and calls these functions directly.
-
-### Scope: translate inbound to Chat Completions only
+**Depends on:** Phase 1 (ChatRequest types)
 
 The backend is always an OpenAI Chat Completions endpoint. Every
 inbound request — regardless of wire format — must be converted to
 Chat Completions before the `LLMBackend` can call the upstream LLM.
-This means the engine only needs **to_openai_chat()**. We do not need
-`to_anthropic()` or `to_responses()` — no strategy today converts a
-request *into* those formats.
-
-Phase 1 implements the two inbound translations that exist today and
-raises `NotImplementedError` for everything else:
-
-- **Responses API → Chat Completions**: `convert_responses_request_to_chat_completions` (exists)
-- **Anthropic Messages → Chat Completions**: `convert_anthropic_request_to_openai` (exists)
-- **Chat Completions → Chat Completions**: passthrough (no-op)
-
-### Next
+This phase implements only `to_openai_chat()`. `to_anthropic()` and
+`to_responses()` return passthrough or raise `NotImplementedError` —
+no strategy today converts a request *into* those formats.
 
 ```python
 class ChatRequestTranslationEngine:
@@ -664,21 +225,9 @@ class ChatRequestTranslationEngine:
     The backend always speaks Chat Completions, so every inbound
     request must be converted before the LLM call. Strategies call
     to_openai_chat() and the engine dispatches on the request subclass.
-
-    Phase 1 supports:
-    - OpenAIChatRequest: passthrough
-    - ResponsesChatRequest → OpenAIChatRequest: direct translation
-    - AnthropicChatRequest → OpenAIChatRequest: direct translation
-
-    to_anthropic() and to_responses() raise NotImplementedError — no
-    strategy needs to convert *into* those formats today.
     """
 
     def to_openai_chat(self, request: ChatRequest) -> OpenAIChatRequest:
-        """Convert any ChatRequest to OpenAI Chat Completions format.
-
-        No-op if request is already OpenAIChatRequest.
-        """
         if isinstance(request, OpenAIChatRequest):
             return request
         if isinstance(request, AnthropicChatRequest):
@@ -692,11 +241,6 @@ class ChatRequestTranslationEngine:
         )
 
     def to_anthropic(self, request: ChatRequest) -> AnthropicChatRequest:
-        """Convert any ChatRequest to Anthropic Messages format.
-
-        Not implemented in Phase 1 — no strategy needs to produce
-        Anthropic-format requests today.
-        """
         if isinstance(request, AnthropicChatRequest):
             return request
         raise NotImplementedError(
@@ -705,11 +249,6 @@ class ChatRequestTranslationEngine:
         )
 
     def to_responses(self, request: ChatRequest) -> ResponsesChatRequest:
-        """Convert any ChatRequest to OpenAI Responses API format.
-
-        Not implemented in Phase 1 — no strategy needs to produce
-        Responses-format requests today.
-        """
         if isinstance(request, ResponsesChatRequest):
             return request
         raise NotImplementedError(
@@ -718,26 +257,7 @@ class ChatRequestTranslationEngine:
         )
 ```
 
-### No-op passthrough pattern
-
-Every `to_*` method checks `isinstance` first and returns the request
-unchanged if it's already the target type. Strategies can always call
-the engine without checking the type themselves:
-
-```python
-class OpenAILLMBackend(LLMBackend):
-    async def call(self, ctx, request: ChatRequest) -> ChatResponse:
-        openai_req = self._req_engine.to_openai_chat(request)
-        result = await self._client.chat.completions.create(**openai_req.body)
-        if isinstance(result, AsyncStream):
-            return StreamingChatResponse(ResponseStream(result))
-        return CompletionChatResponse(result)
-```
-
-### Request format matrix
-
-The backend always speaks Chat Completions. Only the `to_openai_chat()`
-column is implemented in Phase 1:
+**Request format matrix** (only the `to_openai_chat()` column is implemented):
 
 | From \ To | OpenAI Chat | Anthropic | Responses |
 |---|---|---|---|
@@ -745,91 +265,114 @@ column is implemented in Phase 1:
 | **Anthropic** | `convert_anthropic_request_to_openai` (exists) | passthrough | `NotImplementedError` |
 | **Responses** | `convert_responses_request_to_chat_completions` (exists) | `NotImplementedError` | passthrough |
 
-Two-step translations (e.g. Anthropic → Responses via Chat Completions
-as hub) can be added later if a non-Chat-Completions backend is
-introduced. For now, only the conversions we actually need are
-implemented.
-
-### Where this lives
-
-`nemo_switchyard/translation/request_engine.py`. Wraps the existing
-pure functions in `anthropic_openai.py` and `responses_openai.py`.
+**Tests:** Unit tests against existing fixtures in
+`test_responses_openai_translation.py` and
+`test_anthropic_openai_translation.py`. Test no-op passthrough for
+each same-format call.
 
 ---
 
-## 5. ChatResponseTranslationEngine
+## Phase 3: ChatResponse + ResponseStream
 
-Converts `ChatResponse` to the format the client expects. Injected
-into (or used by) the `ResponseTranslator` at the end of the chain.
+**Goal:** Define the typed response hierarchy and the composable
+stream wrapper.
 
-### Why a centralized response translator?
+**File:** `nemo_switchyard/core/chat_response.py`
 
-Today each endpoint owns its own outbound conversion: `anthropic_endpoint.py`
-calls `convert_openai_response_to_anthropic`, `openai_responses_endpoint.py`
-calls `convert_chat_response_to_responses`, and `openai_endpoint.py` passes
-through. This means format-translation logic is scattered across three
-endpoint files, duplicated between streaming and non-streaming paths, and
-impossible to test in isolation from HTTP concerns.
+**Depends on:** nothing (can be done in parallel with Phases 1-2)
 
-The `ChatResponseTranslationEngine` centralizes all outbound format
-conversion into one place. Every response — streaming or non-streaming —
-flows through the same engine, dispatched by the original `ChatRequest`
-subclass type. This gives us:
+```python
+class ChatResponseType(Enum):
+    COMPLETION = "completion"
+    STREAM = "stream"
 
-- **One place** to add, test, and audit format translations
-- **Consistent error handling** — unsupported translations raise
-  `NotImplementedError` instead of silently producing malformed output
-- **Decoupled from HTTP** — the engine is a pure function layer;
-  endpoints just call `chain.call(request)` and return the result
+class ChatResponse(ABC):
+    @property
+    @abstractmethod
+    def response_type(self) -> ChatResponseType: ...
+```
 
-### Scope: same-mode translation only
+**`CompletionChatResponse`** — wraps `ChatCompletion`:
 
-The engine translates between **wire formats** (Chat Completions,
-Responses API, Anthropic Messages) but does **not** convert between
-**delivery modes** (non-streaming ↔ streaming). A non-streaming
-`CompletionChatResponse` is translated to a non-streaming response in
-the target format. A `StreamingChatResponse` is translated to a
-streaming response in the target format. Cross-mode conversion
-(e.g. synthesizing SSE from a non-streaming response) is out of scope
-for the engine — that belongs in the endpoint layer if needed at all.
+```python
+class CompletionChatResponse(ChatResponse):
+    def __init__(self, body: ChatCompletion):
+        self._body = body
 
-### Implementation: Chat Completions as hub format
+    @property
+    def response_type(self) -> ChatResponseType:
+        return ChatResponseType.COMPLETION
 
-The backend always returns Chat Completions format (`ChatCompletion` or
-`AsyncIterator[ChatCompletionChunk]`). The engine translates **from**
-Chat Completions **to** the client's format. This means we need:
+    @property
+    def body(self) -> ChatCompletion:
+        return self._body
+```
 
-- **Chat Completions → Chat Completions**: passthrough (no-op)
-- **Chat Completions → Responses API**: translate
-- **Chat Completions → Anthropic Messages**: translate
+Field access: `response.body.choices` → `list[Choice]`,
+`response.body.usage` → `CompletionUsage | None`,
+`response.body.model` → `str`.
 
-We do **not** need Responses → Anthropic, Anthropic → Responses, or
-any other cross-format response translation — the backend always
-produces Chat Completions.
+**`StreamingChatResponse`** — wraps `ResponseStream`:
 
-### Phase 1 implementation
+```python
+class StreamingChatResponse(ChatResponse):
+    def __init__(self, stream: ResponseStream):
+        self._stream = stream
 
-Start with the two translations we need today, and raise
-`NotImplementedError` for anything else:
+    @property
+    def response_type(self) -> ChatResponseType:
+        return ChatResponseType.STREAM
+
+    @property
+    def stream(self) -> ResponseStream:
+        return self._stream
+```
+
+**`ResponseStream`** — composable `AsyncIterator[ChatCompletionChunk]` wrapper:
+
+```python
+class ResponseStream:
+    """Supports tap (observe) and map (transform) operations that execute
+    lazily as chunks flow through. Single-consume — iterating a second
+    time raises RuntimeError.
+    """
+
+    def __init__(self, stream: AsyncIterator[ChatCompletionChunk]): ...
+    def tap(self, fn: Callable[[ChatCompletionChunk], Awaitable[None]]) -> ResponseStream: ...
+    def map(self, fn: Callable[[ChatCompletionChunk], Awaitable[ChatCompletionChunk]]) -> ResponseStream: ...
+    def __aiter__(self) -> AsyncIterator[ChatCompletionChunk]: ...
+```
+
+**Tests:** Construction, `isinstance` dispatch, `response_type` enums,
+`ResponseStream` tap/map composition, single-consume guard.
+
+---
+
+## Phase 4: ChatResponseTranslationEngine
+
+**Goal:** Centralize outbound response translation. Today each endpoint
+owns its own conversion — this engine gives us one place to add, test,
+and audit format translations.
+
+**File:** `nemo_switchyard/translation/response_engine.py`
+
+**Depends on:** Phase 1 (ChatRequest types), Phase 3 (ChatResponse types)
+
+The backend always returns Chat Completions format. The engine
+translates **from** Chat Completions **to** the client's format.
+Same-mode only — non-streaming in, non-streaming out; streaming in,
+streaming out. Cross-mode conversion is out of scope.
 
 ```python
 class ChatResponseTranslationEngine:
     """Converts ChatResponse from Chat Completions format to the client's expected format.
 
-    Dispatches on the ChatRequest subclass type to determine the target
-    format. The backend always produces Chat Completions format, so
-    this engine only needs to translate *from* Chat Completions.
-
-    Phase 1 supports:
-    - OpenAIChatRequest: passthrough (both streaming and non-streaming)
-    - ResponsesChatRequest: Chat Completions → Responses API (both modes)
-    - AnthropicChatRequest: Chat Completions → Anthropic Messages (both modes)
+    Dispatches on the ChatRequest subclass type to determine the target format.
     """
 
     def translate(
         self, request: ChatRequest, response: CompletionChatResponse,
     ) -> dict[str, Any] | ChatCompletion:
-        """Translate a non-streaming Chat Completions response to the client's format."""
         if isinstance(request, OpenAIChatRequest):
             return response.body
         if isinstance(request, ResponsesChatRequest):
@@ -843,7 +386,6 @@ class ChatResponseTranslationEngine:
     def translate_stream(
         self, request: ChatRequest, response: StreamingChatResponse,
     ) -> AsyncIterator[str]:
-        """Translate a streaming Chat Completions response to the client's format."""
         if isinstance(request, OpenAIChatRequest):
             return _passthrough_openai_stream(response.stream)
         if isinstance(request, ResponsesChatRequest):
@@ -855,9 +397,115 @@ class ChatResponseTranslationEngine:
         )
 ```
 
-### How `ResponseTranslator` uses it
+**Response format matrix:**
 
-`DefaultResponseTranslator` delegates to the engine:
+| ChatRequest type | Non-streaming | Streaming |
+|---|---|---|
+| `OpenAIChatRequest` | passthrough | passthrough |
+| `ResponsesChatRequest` | `convert_chat_response_to_responses` | `_stream_chat_completions_to_responses` (extract from endpoint) |
+| `AnthropicChatRequest` | `convert_openai_response_to_anthropic` | `stream_openai_to_anthropic` (exists) |
+
+**Action items:**
+- Extract `_stream_responses_sse` from `openai_responses_endpoint.py`
+  into a reusable pure function
+- Unit tests for non-streaming and streaming paths, all three formats
+
+---
+
+## Phase 5: Role ABCs + ChainContext
+
+**Goal:** Define the four strategy roles that replace the single
+`NemoSwitchyardStrategy` ABC, plus the shared chain context.
+
+**Files:** `nemo_switchyard/core/roles.py`, `nemo_switchyard/core/chain_context.py`
+
+**Depends on:** Phase 1 (ChatRequest), Phase 3 (ChatResponse)
+
+The refactored pipeline has four distinct roles:
+
+```
+[RequestProcessor*] → LLMBackend → [ResponseProcessor*] → ResponseTranslator
+```
+
+```python
+class RequestProcessor(ABC):
+    """Pre-processes requests before the LLM call.
+    Receives and returns ChatRequest (any subclass).
+    """
+    @abstractmethod
+    async def process(self, ctx: ChainContext, request: ChatRequest) -> ChatRequest: ...
+
+class LLMBackend(ABC):
+    """Makes the actual LLM call. Exactly one per chain.
+    Receives ChatRequest, returns ChatResponse.
+    """
+    @abstractmethod
+    async def call(self, ctx: ChainContext, request: ChatRequest) -> ChatResponse: ...
+
+class ResponseProcessor(ABC):
+    """Post-processes responses after the LLM call.
+    Dispatches via isinstance to CompletionChatResponse or StreamingChatResponse.
+    """
+    @abstractmethod
+    async def process(self, ctx: ChainContext, response: ChatResponse) -> ChatResponse: ...
+
+class ResponseTranslator(ABC):
+    """Translates ChatResponse to the format the client expects.
+    Uses the original ChatRequest to determine the target format.
+    """
+    @abstractmethod
+    async def translate(
+        self, ctx: ChainContext, request: ChatRequest, response: ChatResponse,
+    ) -> Any: ...
+```
+
+**`ChainContext`** replaces `ProxyContext` (or extends it for backward
+compatibility). Shared dataclass with `metadata: dict` for
+cross-strategy state.
+
+**Tests:** Verify ABCs cannot be instantiated directly, verify
+`ChainContext` metadata storage.
+
+---
+
+## Phase 6: V2 Executor + OpenAILLMBackend + DefaultResponseTranslator
+
+**Goal:** Wire everything together into the first working V2 chain.
+This is the "hello world" — passthrough OpenAI Chat Completions with
+no pre/post-processors.
+
+**Files:**
+- `nemo_switchyard/core/switchyard_v2.py`
+- `nemo_switchyard/strategy/openai_llm_backend.py`
+- `nemo_switchyard/strategy/default_response_translator.py`
+
+**Depends on:** Phases 2, 4, 5
+
+### `SwitchyardV2`
+
+- Constructor validates chain shape (processors, exactly one backend,
+  exactly one translator)
+- `async call(request: ChatRequest) -> Any` — runs the chain
+- Injects `ChatRequestTranslationEngine` into strategies that need it
+- Injects `LLMClientPool` into backends (same as V1)
+
+### `OpenAILLMBackend`
+
+Wraps `OpenAILLMClient` / `LLMClientPool`, returns `ChatResponse`:
+
+```python
+class OpenAILLMBackend(LLMBackend):
+    async def call(self, ctx: ChainContext, request: ChatRequest) -> ChatResponse:
+        openai_req = self._req_engine.to_openai_chat(request)
+        result = await self._client.chat.completions.create(**openai_req.body)
+        if isinstance(result, AsyncStream):
+            return StreamingChatResponse(ResponseStream(result))
+        return CompletionChatResponse(result)
+```
+
+### `DefaultResponseTranslator`
+
+Delegates to `ChatResponseTranslationEngine`:
 
 ```python
 class DefaultResponseTranslator(ResponseTranslator):
@@ -874,29 +522,293 @@ class DefaultResponseTranslator(ResponseTranslator):
                 return self._resp_engine.translate_stream(request, response)
 ```
 
-### Response format matrix
-
-The backend always produces Chat Completions format. The engine
-translates outbound to the client's format:
-
-| ChatRequest type | Non-streaming | Streaming |
-|---|---|---|
-| `OpenAIChatRequest` | passthrough | passthrough |
-| `ResponsesChatRequest` | `convert_chat_response_to_responses` | `_stream_chat_completions_to_responses` (exists in endpoint, needs extraction) |
-| `AnthropicChatRequest` | `convert_openai_response_to_anthropic` | `stream_openai_to_anthropic` (exists) |
-
-All other combinations (e.g. Anthropic backend response → Responses
-client) raise `NotImplementedError`. These can be added later if
-we introduce non-Chat-Completions backends.
-
-### Where this lives
-
-`nemo_switchyard/translation/response_engine.py`. Wraps the existing
-pure functions in `anthropic_openai.py` and `responses_openai.py`.
+**Tests:**
+- Unit: executor validates chain shape (rejects missing backend, etc.)
+- Integration: spin up V2 with `OpenAILLMBackend → DefaultResponseTranslator`,
+  hit `/v1/chat/completions`
 
 ---
 
-## End-to-End Flows
+## Phase 7: Request Buffering Processor
+
+**Goal:** Port `RequestBufferStrategy` to V2. Trivial first processor
+that validates the `RequestProcessor` → `LLMBackend` contract.
+
+**File:** `nemo_switchyard/strategy/request_buffer_processor.py`
+
+**Depends on:** Phase 6
+
+**V1:** `RequestBufferStrategy` → **V2:** `RequestProcessor`
+
+Stores the original request in context, passes through unchanged:
+
+```python
+class RequestBufferProcessor(RequestProcessor):
+    async def process(self, ctx: ChainContext, request: ChatRequest) -> ChatRequest:
+        ctx.metadata["original_request"] = request
+        return request
+```
+
+**Tests:** Verify request stored in context, verify passthrough.
+
+---
+
+## Phase 8: Trace Logging Processor
+
+**Goal:** Port `StreamingDataLoggingStrategy` to V2. Core feature for
+OpenCode — exercises `ResponseStream.tap()`.
+
+**File:** `nemo_switchyard/strategy/streaming_data_logging_processor.py`
+
+**Depends on:** Phase 6
+
+**V1:** `StreamingDataLoggingStrategy` → **V2:** `ResponseProcessor`
+
+Dispatches on response type:
+
+```python
+class StreamingDataLoggingProcessor(ResponseProcessor):
+    async def process(self, ctx: ChainContext, response: ChatResponse) -> ChatResponse:
+        match response:
+            case CompletionChatResponse():
+                self._log_completion(response.body)
+                return response
+            case StreamingChatResponse():
+                response.stream.tap(self._log_chunk)
+                return response
+```
+
+**Tests:** Verify logging for both streaming and non-streaming responses.
+
+### Milestone: `opencode` on V2
+
+After this phase, the `opencode` subcommand can optionally switch to V2:
+`RequestBufferProcessor → OpenAILLMBackend → StreamingDataLoggingProcessor → DefaultResponseTranslator`
+
+---
+
+## Phase 9: Anthropic Inbound Processor
+
+**Goal:** Port `AnthropicToOpenAIStrategy` + scattered endpoint
+translation to a V2 `RequestProcessor` using the centralized
+`ChatRequestTranslationEngine`.
+
+**File:** `nemo_switchyard/strategy/anthropic_translation_processor.py`
+
+**Depends on:** Phase 6
+
+**V1:** `AnthropicToOpenAIStrategy` + endpoint translation → **V2:** `RequestProcessor`
+
+```python
+class AnthropicTranslationProcessor(RequestProcessor):
+    def __init__(self, req_engine: ChatRequestTranslationEngine):
+        self._req_engine = req_engine
+
+    async def process(self, ctx: ChainContext, request: ChatRequest) -> ChatRequest:
+        return self._req_engine.to_openai_chat(request)
+```
+
+**Tests:** Verify Anthropic → OpenAI Chat translation via the engine,
+verify OpenAI Chat passthrough (no-op).
+
+---
+
+## Phase 10: Responses API Inbound Processor
+
+**Goal:** Port Responses API endpoint translation to a V2
+`RequestProcessor`. Same pattern as Phase 9, completes the inbound
+translation story.
+
+**File:** `nemo_switchyard/strategy/responses_translation_processor.py`
+
+**Depends on:** Phase 6
+
+**V1:** endpoint translation in `openai_responses_endpoint.py` → **V2:** `RequestProcessor`
+
+Same implementation as Phase 9 — both just delegate to
+`ChatRequestTranslationEngine.to_openai_chat()`. These are separate
+processors because they may diverge (e.g., Responses-specific
+preprocessing like handling `previous_response_id` before translation).
+
+**Tests:** Verify Responses → OpenAI Chat translation via the engine,
+verify OpenAI Chat passthrough (no-op).
+
+### Milestone: `passthrough --inbound both` on V2
+
+After this phase, both Anthropic and Responses API inbound paths are
+on V2.
+
+---
+
+## Phase 11: RouteLLM Routing Processor
+
+**Goal:** Port `RouteLLMStrategy` to V2. This is the key architectural
+win — splitting the routing decision from the LLM call.
+
+**File:** `nemo_switchyard/strategy/routellm_processor.py`
+
+**Depends on:** Phase 6
+
+**V1:** `RouteLLMStrategy` (routing + LLM call combined) → **V2:**
+`RequestProcessor` (routing decision only) + `OpenAILLMBackend`
+(LLM call)
+
+The processor only makes the routing decision — which model to use —
+then mutates the model field on the request body. The actual LLM call
+stays in `OpenAILLMBackend`:
+
+```python
+class RouteLLMProcessor(RequestProcessor):
+    async def process(self, ctx: ChainContext, request: ChatRequest) -> ChatRequest:
+        openai_req = self._req_engine.to_openai_chat(request)
+        original_model = openai_req.body["model"]
+        routed_model = self._pick_model(original_model)
+        openai_req.body["model"] = routed_model
+        ctx.metadata["routed_from"] = original_model
+        ctx.metadata["routed_to"] = routed_model
+        return openai_req
+```
+
+**Tests:** Verify routing decision, verify model field mutation,
+verify context metadata.
+
+### Milestone: `routellm` on V2
+
+After this phase, the `routellm` subcommand can use V2:
+`RouteLLMProcessor → OpenAILLMBackend → DefaultResponseTranslator`
+
+---
+
+## Phase 12: Stats + Plugin Router + Model Comparison Processors
+
+**Goal:** Port the remaining simple processors. All three follow the
+same pattern — they're `RequestProcessor` or `ResponseProcessor`
+implementations with straightforward logic.
+
+**Depends on:** Phase 6
+
+### StatsProcessor
+
+**V1:** `StatsStrategy` → **V2:** `ResponseProcessor`
+
+Token counting from response. Dispatches via `isinstance` —
+`CompletionChatResponse` reads `response.body.usage`,
+`StreamingChatResponse` uses `response.stream.tap()` to count tokens
+from chunks.
+
+```python
+class StatsProcessor(ResponseProcessor):
+    async def process(self, ctx: ChainContext, response: ChatResponse) -> ChatResponse:
+        match response:
+            case CompletionChatResponse():
+                self._record(response.body.usage)
+                return response
+            case StreamingChatResponse():
+                response.stream.tap(self._count_tokens)
+                return response
+```
+
+### PluginRouterProcessor
+
+**V1:** `PluginRouterStrategy` → **V2:** `RequestProcessor`
+
+Same pattern as RouteLLM — routing decision only. The plugin picks
+the model/endpoint, the processor sets it on the request body.
+
+### ModelComparisonProcessor
+
+**V1:** `ModelComparisonStrategy` → **V2:** `RequestProcessor`
+
+A/B model selection. Picks which model variant to use and sets it on
+the request body.
+
+**Tests:** Unit tests for each processor independently.
+
+---
+
+## Phase 13: Orchestrator + Latency Routing Backends
+
+**Goal:** Port the two strategies that **cannot split** into routing +
+backend — they must own the LLM call.
+
+**Depends on:** Phase 6
+
+### OrchestratorBackend
+
+**V1:** `OrchestratorStrategy` → **V2:** `LLMBackend`
+
+Cannot split — the Agents SDK `Runner` makes multiple LLM calls in a
+loop (tool use, delegation). The entire agent loop is the backend call.
+
+### LatencyRoutingBackend
+
+**V1:** `LatencyServiceRoutingStrategy` → **V2:** `LLMBackend`
+
+Cannot split — the select-call-record cycle is atomic. The routing
+decision depends on measuring the backend call's latency, so it must
+own the LLM call to produce accurate measurements.
+
+**Tests:** Unit tests with mocked LLM clients.
+
+---
+
+## Phase 14: Thin Endpoints + V1 Removal
+
+**Goal:** Slim down endpoints and remove all V1 code.
+
+**Depends on:** all above
+
+### Thin endpoints
+
+Replace endpoint-level translation with `ChatRequest` construction +
+`switchyard.call(request)` — endpoints become paper-thin:
+
+```python
+@router.post("/v1/messages")
+async def anthropic_messages(body: dict[str, Any]):
+    request = AnthropicChatRequest(body)
+    return await switchyard.call(request)
+
+@router.post("/v1/chat/completions")
+async def chat_completions(body: dict[str, Any]):
+    request = OpenAIChatRequest(body)
+    return await switchyard.call(request)
+
+@router.post("/v1/responses")
+async def responses(body: dict[str, Any]):
+    request = ResponsesChatRequest(body)
+    return await switchyard.call(request)
+```
+
+### V1 removal
+
+- Remove `NemoSwitchyard`, `NemoSwitchyardStrategy` base class, and
+  all V1 strategy implementations
+- Rename `SwitchyardV2` → `Switchyard`
+
+**Tests:** Full regression — all existing tests pass against V2.
+
+---
+
+## Reference
+
+### Strategy → Role mapping (complete)
+
+| Current Strategy                    | Becomes                  | Phase | Reason                                                     |
+|-------------------------------------|--------------------------|---------|------------------------------------------------------------|
+| `OpenAIClientStrategy`              | `LLMBackend`            | 6 | Makes the LLM call — the universal backend                 |
+| `RequestBufferStrategy`             | `RequestProcessor`      | 7 | Stores original request, passes through                    |
+| `StreamingDataLoggingStrategy`      | `ResponseProcessor`     | 8 | Logs response data                                         |
+| `AnthropicToOpenAIStrategy`         | `RequestProcessor`      | 9 | Translates request format before backend                   |
+| `OpenAIToAnthropicStrategy`         | `ResponseTranslator`    | 9 | Translates response to client format (now at end of chain) |
+| `RouteLLMStrategy`                  | `RequestProcessor`      | 11 | Routing decision only — picks model, sets model on body    |
+| `StatsStrategy`                     | `ResponseProcessor`     | 12 | Counts tokens from response                                |
+| `PluginRouterStrategy`              | `RequestProcessor`      | 12 | Routing decision only — plugin picks model/endpoint        |
+| `ModelComparisonStrategy`           | `RequestProcessor`      | 12 | A/B assignment only — picks which model to use             |
+| `OrchestratorStrategy`              | `LLMBackend`            | 13 | **Cannot split** — multi-turn agent loop is the call       |
+| `LatencyRoutingStrategy`            | `LLMBackend`            | 13 | **Cannot split** — must measure the call to track latency  |
+
+### End-to-end flows
 
 **Zero-translation passthrough** (Responses client, Responses-capable backend):
 
@@ -921,26 +833,39 @@ Client (Anthropic)
   → response returned to client
 ```
 
-### Thin endpoints
+### How strategies access request data
 
-With the full chain handling both request and response translation,
-endpoints are paper-thin:
+**Pattern 1: Format-agnostic via ChatRequestTranslationEngine.** Strategy converts
+to the format it knows, accesses fields through the SDK type:
 
 ```python
-@router.post("/v1/messages")
-async def anthropic_messages(body: dict[str, Any]):
-    request = AnthropicChatRequest(body)
-    return await switchyard.call(request)  # chain handles everything
+class RouteLLMRouter(RequestProcessor):
+    async def process(self, ctx, request: ChatRequest) -> ChatRequest:
+        openai_req = self._engine.to_openai_chat(request)
+        original_model = openai_req.body["model"]
+        routed_model = self._pick_model(original_model)
+        openai_req.body["model"] = routed_model
+        return openai_req
+```
 
-@router.post("/v1/chat/completions")
-async def chat_completions(body: dict[str, Any]):
-    request = OpenAIChatRequest(body)
-    return await switchyard.call(request)
+**Pattern 2: Format-specific via isinstance.** Strategy handles each
+format it supports directly:
 
-@router.post("/v1/responses")
-async def responses(body: dict[str, Any]):
-    request = ResponsesChatRequest(body)
-    return await switchyard.call(request)
+```python
+class RequestBuffer(RequestProcessor):
+    async def process(self, ctx, request: ChatRequest) -> ChatRequest:
+        ctx.metadata["original_request"] = request
+        return request
+```
+
+**Pattern 3: Backend with passthrough.** Backend checks if the request
+is already its native format — no-op passthrough if so:
+
+```python
+class OpenAILLMBackend(LLMBackend):
+    async def call(self, ctx, request: ChatRequest):
+        openai_req = self._engine.to_openai_chat(request)
+        return await self._client.chat.completions.create(**openai_req.body)
 ```
 
 ### Why two engines, not one?
@@ -952,134 +877,8 @@ Different consumers, different lifecycles:
   **ResponseTranslator** — used at the end of the chain for outbound
   format conversion
 
-Splitting them keeps each engine focused on one job. Adding translation
-metrics, validation, or caching can be done independently per engine.
-
 ### Adding a new format
 
 One new `ChatRequest` subclass + direct translation functions to/from
 OpenAI Chat (the hub format) + one row in each matrix. No processor
 or backend changes.
-
----
-
-## 6. Migration Plan
-
-The migration is incremental — V1 (`NemoSwitchyard`) and V2
-(`SwitchyardV2`) coexist until all features are ported. Each phase
-produces working, testable code. No big-bang rewrite.
-
-### Phase 1: Translation Engines
-
-Implement the two engine classes that wrap existing pure functions.
-These have **zero dependencies** on V2 core classes — they just
-centralize the translation functions that are already scattered across
-endpoints.
-
-1. **`ChatRequestTranslationEngine`** (`translation/request_engine.py`)
-   - `to_openai_chat()`: passthrough + Anthropic → Chat Completions +
-     Responses → Chat Completions
-   - `to_anthropic()` / `to_responses()`: passthrough only, else
-     `NotImplementedError`
-   - Unit tests against existing test fixtures in
-     `test_responses_openai_translation.py` and
-     `test_anthropic_openai_translation.py`
-
-2. **`ChatResponseTranslationEngine`** (`translation/response_engine.py`)
-   - `translate()`: passthrough + Chat Completions → Responses +
-     Chat Completions → Anthropic
-   - `translate_stream()`: passthrough + Chat Completions stream →
-     Responses SSE + Chat Completions stream → Anthropic SSE
-   - Extract `_stream_responses_sse` from `openai_responses_endpoint.py`
-     into a reusable pure function
-
-Both engines are usable standalone — existing V1 endpoints can
-adopt them immediately to reduce code duplication, even before V2
-exists.
-
-### Phase 2: Core Classes
-
-Implement the type system and role ABCs. These are leaf classes with
-no dependency on the V2 executor.
-
-1. **`ChatRequest` hierarchy** (`core/chat_request.py`)
-   - `ChatRequestType` enum
-   - `ChatRequest` ABC
-   - `OpenAIChatRequest`, `ResponsesChatRequest`, `AnthropicChatRequest`
-
-2. **`ChatResponse` hierarchy** (`core/chat_response.py`)
-   - `ChatResponseType` enum
-   - `ChatResponse` ABC
-   - `CompletionChatResponse`, `StreamingChatResponse`
-   - `ResponseStream` composable wrapper
-
-3. **Role ABCs** (`core/roles.py`)
-   - `RequestProcessor`, `LLMBackend`, `ResponseProcessor`,
-     `ResponseTranslator`
-
-4. **`ChainContext`** — replaces `ProxyContext` (or extends it for
-   backward compatibility)
-
-Unit tests for each: construction, `isinstance` dispatch,
-`request_type` / `response_type` enums, `ResponseStream` tap/map.
-
-### Phase 3: SwitchyardV2 Executor
-
-Implement the chain executor that enforces the
-`[RequestProcessor*] → LLMBackend → [ResponseProcessor*] → ResponseTranslator`
-shape.
-
-1. **`SwitchyardV2`** (`core/switchyard_v2.py`)
-   - Constructor validates chain shape (processors, exactly one backend,
-     exactly one translator)
-   - `async call(request: ChatRequest) -> Any` — runs the chain
-   - Injects `ChatRequestTranslationEngine` into strategies that need it
-   - Injects `LLMClientPool` into backends (same as V1)
-
-2. **`DefaultResponseTranslator`** — uses `ChatResponseTranslationEngine`
-
-3. **`OpenAILLMBackend`** — wraps `OpenAILLMClient` / `LLMClientPool`,
-   returns `ChatResponse`
-
-At this point V2 can run the simplest possible chain:
-`OpenAILLMBackend → DefaultResponseTranslator` (passthrough, no
-processors). Integration test: spin up V2 with this chain and hit
-`/v1/chat/completions`.
-
-### Phase 4: Migrate Features One at a Time
-
-Port existing V1 strategies to V2 roles, one feature per PR. Each
-PR adds the V2 role implementation, wires it into recipes, and adds
-tests. V1 strategies remain untouched — V1 and V2 coexist.
-
-Suggested order (simplest / most-used first):
-
-| Order | Feature | V1 Strategy | V2 Role | Why this order |
-|-------|---------|-------------|---------|----------------|
-| 4a | **Passthrough** | `OpenAIClientStrategy` | `OpenAILLMBackend` (from Phase 3) | Simplest chain, validates the executor end-to-end |
-| 4b | **Request buffering** | `RequestBufferStrategy` | `RequestProcessor` | Trivial — stores request in context, passes through |
-| 4c | **Trace logging** | `StreamingDataLoggingStrategy` | `ResponseProcessor` | Core feature for OpenCode; exercises `ResponseStream.tap()` |
-| 4d | **Anthropic inbound** | `AnthropicToOpenAIStrategy` + endpoint translation | `RequestProcessor` using `ChatRequestTranslationEngine` | Replaces scattered endpoint translation with centralized engine |
-| 4e | **Responses API inbound** | endpoint translation in `openai_responses_endpoint.py` | `RequestProcessor` using `ChatRequestTranslationEngine` | Same pattern as 4d, completes the inbound translation story |
-| 4f | **RouteLLM routing** | `RouteLLMStrategy` | `RequestProcessor` (routing decision) + `OpenAILLMBackend` | Splits routing from LLM call — the key architectural win |
-| 4g | **Stats** | `StatsStrategy` | `ResponseProcessor` | Token counting from response |
-| 4h | **Plugin router** | `PluginRouterStrategy` | `RequestProcessor` | Same pattern as RouteLLM — routing decision only |
-| 4i | **Model comparison** | `ModelComparisonStrategy` | `RequestProcessor` | A/B model selection |
-| 4j | **Orchestrator** | `OrchestratorStrategy` | `LLMBackend` | Cannot split — the agent loop is the backend |
-| 4k | **Latency routing** | `LatencyServiceRoutingStrategy` | `LLMBackend` | Cannot split — must measure the call |
-
-**After each step**, the corresponding CLI subcommand and recipe can
-optionally switch to V2. For example, after 4a + 4b + 4c, the
-`opencode` subcommand can use V2 (`OpenAILLMBackend` +
-`RequestBufferProcessor` + `StreamingDataLoggingProcessor` +
-`DefaultResponseTranslator`).
-
-### Phase 5: Thin Endpoints and V1 Removal
-
-Once all features are on V2:
-
-1. Replace endpoint-level translation with `ChatRequest` construction +
-   `switchyard.call(request)` — endpoints become paper-thin
-2. Remove V1 `NemoSwitchyard`, `NemoSwitchyardStrategy` base class,
-   and V1 strategy implementations
-3. Rename `SwitchyardV2` → `Switchyard`
