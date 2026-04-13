@@ -13,138 +13,23 @@ abstractions, keep the working strategy implementations.
 
 ## 1. Typed Role System
 
-### Existing
+> **Full specification:** [STRONG_TYPES.md](STRONG_TYPES.md) — Part 3 (Strategy Roles)
 
-Every strategy implements the same `process(ctx, data) -> Any` interface.
-A logging strategy and an OpenAI backend strategy have the same type
-signature, but they do fundamentally different things. The chain executor
-(`NemoSwitchyard.acompletion`) treats them identically — iterate and call.
+### Summary
 
-This means:
-- **No compile-time or lint-time guarantee** that a chain has exactly one
-  backend. You can build a chain with zero backends (silent no-op) or two
-  backends (second one processes the first's response as if it's a request).
-- **`data: Any` everywhere.** Request processors receive a request dict and return a
-  request dict. LLM backends receive a request dict and return a response. But
-  the type system doesn't know this — it's all `Any → Any`.
-- **No place to put retries.** The chain executor doesn't know which
-  strategy is the backend, so it can't retry just that step. Retries live
-  inside individual strategies (LatencyRoutingStrategy, RouteLLMStrategy),
-  duplicated and inconsistent.
-
-### Next
-
-Split the pipeline into four distinct roles. The chain
-executor enforces the shape: `[RequestProcessor*] → LLMBackend →
-ResponseTranslator → [ResponseProcessor*]`. Exactly one backend,
-exactly one translator. Request type flows in, response type flows
-out. The executor owns retries and timeouts at each stage boundary.
-
-Replace the single `NemoSwitchyardStrategy` ABC with four:
-
-```python
-class RequestProcessor(ABC):
-    """Pre-processes requests before the LLM call."""
-    @abstractmethod
-    async def process(self, ctx: ProxyContext, request: ChatRequest) -> ChatRequest: ...
-
-class LLMBackend(ABC):
-    """Makes the actual LLM call. Exactly one per chain."""
-    @abstractmethod
-    async def call(self, ctx: ProxyContext, request: ChatRequest) -> Any: ...
-
-class ResponseTranslator(ABC):
-    """Translates raw backend output for downstream consumption.
-
-    Bridges the LLMBackend return with the ResponseProcessor chain.
-    Swap translators when swapping backends.
-    """
-    @abstractmethod
-    async def translate(self, ctx: ProxyContext, raw: Any) -> Any: ...
-
-class ResponseProcessor(ABC):
-    """Post-processes responses after the LLM call."""
-    @abstractmethod
-    async def process(self, ctx: ProxyContext, response: ChatResponse) -> ChatResponse: ...
-```
-
-**Why `LLMBackend.call()` returns `Any` with a separate translator:**
-
-Backends produce whatever their underlying SDK gives them — a
-`ChatCompletion`, an `AsyncStream[ChatCompletionChunk]`, or something
-entirely different (the Agents SDK `Runner` returns its own result
-type). Forcing every backend to also handle response normalization
-couples the SDK call to the chain's type system. Separating these
-concerns gives two benefits:
-
-1. **Backends stay thin.** `OpenAILLMBackend.call()` is a one-liner
-   that returns whatever the SDK gives it. No wrapping logic.
-2. **Translation is pluggable.** An `AnthropicLLMBackend` that returns
-   Anthropic `Message` objects pairs with an
-   `AnthropicResponseTranslator` that converts them to `ChatResponse`.
-   A custom backend with a proprietary response format gets its own
-   translator that can produce whatever shape the downstream processors
-   expect — `ChatResponse` for the common case, or something else
-   entirely for specialized chains.
-
-The default `OpenAIResponseTranslator` handles the common case:
-
-```python
-class OpenAIResponseTranslator(ResponseTranslator):
-    async def translate(self, ctx: ProxyContext, raw: Any) -> ChatResponse:  # narrows Any
-        if isinstance(raw, ChatCompletion):
-            return raw                          # already a valid ChatResponse
-        if isinstance(raw, AsyncStream):
-            return ResponseStream(raw)          # wrap for tap/map composition
-        raise TypeError(f"Expected ChatCompletion or AsyncStream, got {type(raw).__name__}")
-```
+Replace the single `NemoSwitchyardStrategy` ABC with four distinct
+roles: `RequestProcessor`, `LLMBackend`, `ResponseTranslator`,
+`ResponseProcessor`. The chain executor enforces the shape:
+`[RequestProcessor*] → LLMBackend → ResponseTranslator → [ResponseProcessor*]`.
 
 The four-way split makes illegal states unrepresentable — you can't
 build a Switchyard without a backend, and you can't accidentally put a
-logger where a backend should go. "Wrong strategy order" bugs can't
-exist.
+logger where a backend should go. The executor owns retries and
+timeouts at each stage boundary.
 
-### Migration path
-
-| Current Strategy                    | Becomes                  | Reason                                                     |
-|-------------------------------------|--------------------------|------------------------------------------------------------|
-| `RequestBufferStrategy`             | `RequestProcessor`      | Stores original request, passes through                    |
-| `AnthropicToOpenAIStrategy`         | `RequestProcessor`      | Translates request format before backend                   |
-| `OpenAIToAnthropicStrategy`         | `ResponseProcessor`     | Translates response format after backend                   |
-| `StreamingDataLoggingStrategy`      | `ResponseProcessor`     | Logs response data                                         |
-| `StatsStrategy`                     | `ResponseProcessor`     | Counts tokens from response                                |
-| `OpenAIClientStrategy`              | `LLMBackend`      | Makes the LLM call — the universal backend                 |
-| `RouteLLMStrategy`                  | `RequestProcessor`      | Routing decision only — picks model, sets `request.model`  |
-| `PluginRouterStrategy`              | `RequestProcessor`      | Routing decision only — plugin picks model/endpoint        |
-| `ModelComparisonStrategy`           | `RequestProcessor`      | A/B assignment only — picks which model to use             |
-| `LatencyRoutingStrategy`            | `LLMBackend`      | **Cannot split** — must measure the call to track latency  |
-| `OrchestratorStrategy`              | `LLMBackend`      | **Cannot split** — multi-turn agent loop is the call       |
-
-**Key insight:** Most "routing" strategies don't need to own the LLM
-call. They make a decision (which model? which endpoint?) and mutate
-`request.model` or `request.body["base_url"]`. The actual call is always
-`OpenAILLMBackend`.
-
-This means a RouteLLM chain becomes:
-
-```python
-switchyard = (
-    Switchyard.builder(OpenAILLMBackend(config))
-    .request_processor(RequestBuffer())
-    .request_processor(RouteLLMRouter(routellm_config))   # sets request.model
-    .response_processor(Stats(stats_config))
-    .build()
-)
-```
-
-Instead of RouteLLM owning its own LiteLLM/OpenAI client internally.
-
-**Strategies that cannot split:**
-- `LatencyRoutingStrategy` — the routing decision depends on measuring
-  the backend call's latency. The select → call → record cycle is
-  atomic. Splitting would require a round-trip to report latency back.
-- `OrchestratorStrategy` — the Agents SDK `Runner` makes multiple LLM
-  calls in a loop (tool use, delegation). The entire loop is the backend.
+See STRONG_TYPES.md for the ABC definitions, the migration table
+mapping every existing strategy to its new role, and the rationale for
+`LLMBackend.call()` returning `Any` with a separate `ResponseTranslator`.
 
 ---
 
@@ -163,8 +48,8 @@ the chain in their native format — translation happens on demand via
 Key decisions (see STRONG_TYPES.md for full rationale):
 - **Native format in body** — avoids double translation when client and backend formats match
 - **SDK types as body** — each subclass wraps its provider's `TypedDict` (`CompletionCreateParamsBase`, `ResponseCreateParamsBase`, `MessageCreateParamsBase`) for full autocomplete and type checking
-- **Minimal abstract base** — only `request_type` on the ABC; no forced `model`/`stream`/`body` convention, avoiding synchronization issues and half-baked abstractions
-- **`ResponseStream`** wraps `AsyncIterator[ChatCompletionChunk]` with composable tap/map
+- **Minimal abstract base** — only `request_type`/`response_type` on each ABC; no forced common field conventions
+- **`ChatResponse`** follows the same pattern — abstract base with `CompletionChatResponse` (wraps `ChatCompletion`) and `StreamingChatResponse` (wraps `ResponseStream` with composable tap/map)
 
 ---
 

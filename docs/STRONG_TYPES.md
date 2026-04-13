@@ -1,15 +1,16 @@
-# Strong Types: ChatRequest, ChatResponse, and Translation
+# Strong Types: ChatRequest, ChatResponse, Strategy Roles, and Translation
 
-**Extracted from:** [V2_REFACTOR.md](V2_REFACTOR.md) (Sections 2, 8, 9)
+**Extracted from:** [V2_REFACTOR.md](V2_REFACTOR.md) (Sections 1, 2, 8, 9)
 
 This document defines the typed data contracts for Nemo Switchyard's
-refactored chain architecture. Three tightly coupled pieces:
+refactored chain architecture. Four tightly coupled pieces:
 
 1. **ChatRequest** — abstract base with SDK-typed native-format subclasses
-2. **ChatResponse** — universal response container (non-streaming and streaming)
-3. **TranslationEngine** — on-demand conversion between request formats
+2. **ChatResponse** — abstract base with completion and streaming subclasses
+3. **Strategy Roles** — the four ABCs that every strategy transforms into
+4. **TranslationEngine** — on-demand conversion between request formats
 
-These are Phases 1 and 4 in the [execution order](V2_REFACTOR.md#execution-order)
+These are Phases 1, 2, and 4 in the [execution order](V2_REFACTOR.md#execution-order)
 — the foundation that every other phase depends on.
 
 ---
@@ -303,29 +304,101 @@ class ResponsesLLMBackend(LLMBackend):
 
 ## 2. ChatResponse
 
-### Definition
+### Type Enum
 
 ```python
-ChatResponse = ChatCompletion | ResponseStream
+class ChatResponseType(Enum):
+    """Identifies whether a ChatResponse is streaming or non-streaming."""
+    COMPLETION = "completion"
+    STREAM = "stream"
 ```
 
-In the common case (non-streaming), the response IS a `ChatCompletion`
-— no wrapper, no `.body` indirection, full access to the OpenAI SDK's
-typed fields (`response.choices`, `response.usage`, `response.model`).
+### Abstract Base
 
-For streaming, `ResponseStream` wraps `AsyncIterator[ChatCompletionChunk]`
-with composable taps and maps. Response processors `isinstance` check
-to handle both variants.
+```python
+class ChatResponse(ABC):
+    """Abstract base for all response formats flowing through the chain.
+
+    Mirrors the ChatRequest pattern — minimal base class with a
+    response_type enum for introspection. Two concrete subclasses handle
+    the fundamentally different consumption patterns of non-streaming
+    (random access) vs streaming (single-pass iteration) responses.
+
+    Response processors dispatch via isinstance to handle each variant.
+    """
+
+    @property
+    @abstractmethod
+    def response_type(self) -> ChatResponseType:
+        """Identifies whether this is a completion or streaming response.
+
+        Useful for logging, serialization, and match statements. For
+        dispatch logic in response processors, prefer isinstance checks.
+        """
+        ...
+```
+
+### Concrete Subclasses
+
+#### `CompletionChatResponse`
+
+```python
+from openai.types.chat import ChatCompletion
+
+class CompletionChatResponse(ChatResponse):
+    """Non-streaming response wrapping the OpenAI SDK's ChatCompletion.
+
+    Direct access to SDK-typed fields — response.body.choices,
+    response.body.usage, response.body.model — with full autocomplete
+    and type checking.
+    """
+
+    def __init__(self, body: ChatCompletion):
+        self._body = body
+
+    @property
+    def response_type(self) -> ChatResponseType:
+        return ChatResponseType.COMPLETION
+
+    @property
+    def body(self) -> ChatCompletion:
+        return self._body
+```
+
+Field access through the SDK type:
+- `response.body.choices` — `list[Choice]`
+- `response.body.usage` — `CompletionUsage | None`
+- `response.body.model` — `str`
+- `response.body.id` — `str`
+
+#### `StreamingChatResponse`
+
+```python
+class StreamingChatResponse(ChatResponse):
+    """Streaming response wrapping a ResponseStream.
+
+    The ResponseStream provides composable tap (observe) and map
+    (transform) operations that execute lazily as chunks flow through.
+    Single-consume — the stream can only be iterated once.
+    """
+
+    def __init__(self, stream: ResponseStream):
+        self._stream = stream
+
+    @property
+    def response_type(self) -> ChatResponseType:
+        return ChatResponseType.STREAM
+
+    @property
+    def stream(self) -> ResponseStream:
+        return self._stream
+```
 
 ### ResponseStream
 
-Streaming LLM responses are `AsyncIterator[ChatCompletionChunk]` from
-the SDK. `ResponseStream` wraps this iterator to enable:
-- **Tap:** observe each chunk without consuming the stream (logging,
-  stats, token counting)
-- **Map:** transform chunks (format translation, field injection)
-- **Composition:** chain multiple taps/maps before the stream reaches
-  the HTTP response layer
+`ResponseStream` is the composable wrapper used internally by
+`StreamingChatResponse`. It wraps `AsyncIterator[ChatCompletionChunk]`
+from the OpenAI SDK.
 
 ```python
 class ResponseStream:
@@ -333,7 +406,8 @@ class ResponseStream:
 
     Supports tap (observe) and map (transform) operations that execute
     lazily as chunks flow through. Multiple processors can attach their
-    taps without buffering the entire stream.
+    taps without buffering the entire stream. Single-consume — iterating
+    a second time raises RuntimeError.
     """
 
     def __init__(self, stream: AsyncIterator[ChatCompletionChunk]): ...
@@ -349,80 +423,161 @@ class ResponseStream:
     def __aiter__(self) -> AsyncIterator[ChatCompletionChunk]: ...
 ```
 
-This lets response processors work with streaming without buffering:
+### How response processors use ChatResponse
+
+Response processors dispatch on the subclass via `isinstance`:
 
 ```python
 class StatsProcessor(ResponseProcessor):
-    async def process(self, ctx: ProxyContext, response: ChatResponse) -> ChatResponse:
-        if isinstance(response, ResponseStream):
-            return response.tap(self._count_tokens)  # lazy — no buffering
-        # Non-streaming: count directly from ChatCompletion.usage
-        self._record(response.usage)
-        return response
+    async def process(self, ctx, response: ChatResponse) -> ChatResponse:
+        match response:
+            case CompletionChatResponse():
+                self._record(response.body.usage)
+                return response
+            case StreamingChatResponse():
+                response.stream.tap(self._count_tokens)  # lazy — no buffering
+                return response
 ```
 
-### ResponseTranslator
+### How ChatResponse flows through the chain
 
-The `LLMBackend.call()` returns `Any` — whatever the underlying SDK
-produces (`ChatCompletion`, `AsyncStream[ChatCompletionChunk]`,
-Anthropic `Message`, etc.). The `ResponseTranslator` narrows this to
-`ChatResponse` for downstream response processors.
+See Part 3 (Strategy Roles) for the full chain shape and role
+definitions. In summary:
 
-**Why a separate translator instead of having backends normalize their
-own output:**
+1. **LLMBackend** returns raw SDK output (`Any`).
+2. **ResponseTranslator** narrows it to a `ChatResponse` subclass.
+3. **ResponseProcessors** dispatch via `isinstance` to
+   `CompletionChatResponse` or `StreamingChatResponse`.
+4. **Outbound endpoint** uses `TranslationEngine.translate_response()`
+   to convert back to the client's expected format.
 
-1. **Backends stay thin.** `OpenAILLMBackend.call()` is a one-liner
-   that returns whatever the SDK gives it. No wrapping logic.
-2. **Translation is pluggable.** An `AnthropicLLMBackend` that returns
-   Anthropic `Message` objects pairs with an
-   `AnthropicResponseTranslator` that converts them to `ChatResponse`.
-   A custom backend with a proprietary response format gets its own
-   translator.
+---
+
+## 3. Strategy Roles
+
+The current `NemoSwitchyardStrategy` ABC uses a single
+`process(ctx, data) -> Any` interface for everything — logging,
+routing, backend calls, format translation. The type system can't
+distinguish them, so the chain executor can't enforce structure, own
+retries, or catch misconfiguration.
+
+### Chain Shape
+
+The refactored pipeline has four distinct roles. The chain executor
+enforces the shape:
+
+```
+[RequestProcessor*] → LLMBackend → ResponseTranslator → [ResponseProcessor*]
+```
+
+Exactly one backend, exactly one translator. Zero or more request/
+response processors. The executor owns retries and timeouts at each
+stage boundary.
+
+### Role ABCs
 
 ```python
+class RequestProcessor(ABC):
+    """Pre-processes requests before the LLM call.
+
+    Receives and returns ChatRequest (any subclass). Format-agnostic
+    processors work with the abstract base; format-specific ones use
+    isinstance or TranslationEngine.
+    """
+    @abstractmethod
+    async def process(self, ctx: ChainContext, request: ChatRequest) -> ChatRequest: ...
+
+class LLMBackend(ABC):
+    """Makes the actual LLM call. Exactly one per chain.
+
+    Receives ChatRequest, returns Any — whatever the underlying SDK
+    produces. The backend does not normalize its output; that's the
+    ResponseTranslator's job.
+    """
+    @abstractmethod
+    async def call(self, ctx: ChainContext, request: ChatRequest) -> Any: ...
+
 class ResponseTranslator(ABC):
-    """Translates raw backend output for downstream consumption.
+    """Translates raw backend output into a ChatResponse subclass.
 
     Bridges the LLMBackend return with the ResponseProcessor chain.
     Swap translators when swapping backends.
     """
     @abstractmethod
-    async def translate(self, ctx: ProxyContext, raw: Any) -> Any: ...
+    async def translate(self, ctx: ChainContext, raw: Any) -> ChatResponse: ...
+
+class ResponseProcessor(ABC):
+    """Post-processes responses after the LLM call.
+
+    Receives and returns ChatResponse. Dispatches via isinstance to
+    CompletionChatResponse or StreamingChatResponse for variant-specific
+    handling.
+    """
+    @abstractmethod
+    async def process(self, ctx: ChainContext, response: ChatResponse) -> ChatResponse: ...
 ```
+
+### Why `LLMBackend.call()` returns `Any` with a separate translator
+
+Backends produce whatever their underlying SDK gives them — a
+`ChatCompletion`, an `AsyncStream[ChatCompletionChunk]`, or something
+entirely different (the Agents SDK `Runner` returns its own result
+type). Forcing every backend to also handle response normalization
+couples the SDK call to the chain's type system. Separating these
+concerns gives two benefits:
+
+1. **Backends stay thin.** `OpenAILLMBackend.call()` is a one-liner
+   that returns whatever the SDK gives it. No wrapping logic.
+2. **Translation is pluggable.** An `AnthropicLLMBackend` that returns
+   Anthropic `Message` objects pairs with an
+   `AnthropicResponseTranslator` that converts them to
+   `CompletionChatResponse`. A custom backend with a proprietary
+   response format gets its own translator.
 
 The default `OpenAIResponseTranslator` handles the common case:
 
 ```python
 class OpenAIResponseTranslator(ResponseTranslator):
-    async def translate(self, ctx: ProxyContext, raw: Any) -> ChatResponse:
+    async def translate(self, ctx: ChainContext, raw: Any) -> ChatResponse:
         if isinstance(raw, ChatCompletion):
-            return raw                          # already a valid ChatResponse
+            return CompletionChatResponse(raw)
         if isinstance(raw, AsyncStream):
-            return ResponseStream(raw)          # wrap for tap/map composition
+            return StreamingChatResponse(ResponseStream(raw))
         raise TypeError(f"Expected ChatCompletion or AsyncStream, got {type(raw).__name__}")
 ```
 
-### How each chain stage sees ChatResponse
+### Migration Path
 
-1. **In LLMBackend:** Returns `Any` — whatever the SDK produces. Does
-   not assume Chat Completions output.
+Every existing strategy maps to exactly one role:
 
-2. **In ResponseTranslator:** Narrows `Any` → `ChatResponse`. The
-   builder defaults to `OpenAIResponseTranslator` for OpenAI-compatible
-   backends. Users swap it for non-OpenAI backends.
+| Current Strategy                    | Becomes                  | Reason                                                     |
+|-------------------------------------|--------------------------|------------------------------------------------------------|
+| `RequestBufferStrategy`             | `RequestProcessor`      | Stores original request, passes through                    |
+| `AnthropicToOpenAIStrategy`         | `RequestProcessor`      | Translates request format before backend                   |
+| `OpenAIToAnthropicStrategy`         | `ResponseProcessor`     | Translates response format after backend                   |
+| `StreamingDataLoggingStrategy`      | `ResponseProcessor`     | Logs response data                                         |
+| `StatsStrategy`                     | `ResponseProcessor`     | Counts tokens from response                                |
+| `OpenAIClientStrategy`              | `LLMBackend`            | Makes the LLM call — the universal backend                 |
+| `RouteLLMStrategy`                  | `RequestProcessor`      | Routing decision only — picks model, sets model on body    |
+| `PluginRouterStrategy`              | `RequestProcessor`      | Routing decision only — plugin picks model/endpoint        |
+| `ModelComparisonStrategy`           | `RequestProcessor`      | A/B assignment only — picks which model to use             |
+| `LatencyRoutingStrategy`            | `LLMBackend`            | **Cannot split** — must measure the call to track latency  |
+| `OrchestratorStrategy`              | `LLMBackend`            | **Cannot split** — multi-turn agent loop is the call       |
 
-3. **In ResponseProcessor:** Every response processor sees
-   `ChatResponse` (`ChatCompletion` or `ResponseStream`). No
-   format-conditional parsing. Logging, stats, translation — all work
-   with one response type.
+**Key insight:** Most "routing" strategies don't need to own the LLM
+call. They make a decision (which model? which endpoint?) and mutate
+the model field on the request body. The actual call is always
+`OpenAILLMBackend`.
 
-4. **At the outbound endpoint:** The endpoint uses
-   `TranslationEngine.translate_response()` to convert back to the
-   client's expected format based on the `ChatRequest` subclass type.
+**Strategies that cannot split:**
+- `LatencyRoutingStrategy` — the routing decision depends on measuring
+  the backend call's latency. The select-call-record cycle is atomic.
+- `OrchestratorStrategy` — the Agents SDK `Runner` makes multiple LLM
+  calls in a loop (tool use, delegation). The entire loop is the backend.
 
 ---
 
-## 3. TranslationEngine
+## 4. TranslationEngine
 
 ### Existing
 
