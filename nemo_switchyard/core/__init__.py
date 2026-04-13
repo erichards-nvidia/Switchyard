@@ -8,9 +8,16 @@ from nemo_switchyard.chat_request import (
     ResponsesChatRequest,
 )
 from nemo_switchyard.chat_response import (
+    AnyResponseStream,
+    AnthropicChatResponse,
+    AnthropicResponseStream,
+    AnthropicStreamingChatResponse,
     ChatResponse,
     ChatResponseType,
     CompletionChatResponse,
+    ResponsesApiChatResponse,
+    ResponsesApiStream,
+    ResponsesApiStreamingChatResponse,
     ResponseStream,
     StreamingChatResponse,
 )
@@ -41,8 +48,12 @@ from nemo_switchyard.core.recipes import NemoSwitchyardRecipes
 from nemo_switchyard.core.router_plugin import NemoSwitchyardRouterPlugin, RoutingDecision
 
 __all__ = [
+    "AnyResponseStream",
     "AnthropicChatRequest",
+    "AnthropicChatResponse",
     "AnthropicHTTPClient",
+    "AnthropicResponseStream",
+    "AnthropicStreamingChatResponse",
     "ChatRequest",
     "ChatRequestType",
     "ChatResponse",
@@ -67,6 +78,9 @@ __all__ = [
     "CTX_ROUTING_DECISION",
     "ProxyContext",
     "ResponseStream",
+    "ResponsesApiChatResponse",
+    "ResponsesApiStream",
+    "ResponsesApiStreamingChatResponse",
     "ResponsesChatRequest",
     "RoutingDecision",
     "StreamingChatResponse",

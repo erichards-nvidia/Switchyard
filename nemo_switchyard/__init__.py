@@ -13,9 +13,16 @@ from nemo_switchyard.chat_request import (
     ResponsesChatRequest,
 )
 from nemo_switchyard.chat_response import (
+    AnyResponseStream,
+    AnthropicChatResponse,
+    AnthropicResponseStream,
+    AnthropicStreamingChatResponse,
     ChatResponse,
     ChatResponseType,
     CompletionChatResponse,
+    ResponsesApiChatResponse,
+    ResponsesApiStream,
+    ResponsesApiStreamingChatResponse,
     ResponseStream,
     StreamingChatResponse,
 )
@@ -96,7 +103,14 @@ __all__ = [
     "ChatResponseType",
     "CompletionChatResponse",
     "StreamingChatResponse",
+    "ResponsesApiChatResponse",
+    "ResponsesApiStreamingChatResponse",
+    "AnthropicChatResponse",
+    "AnthropicStreamingChatResponse",
     "ResponseStream",
+    "ResponsesApiStream",
+    "AnthropicResponseStream",
+    "AnyResponseStream",
     # Main classes
     "NemoSwitchyard",
     "NemoSwitchyardRecipes",

@@ -1,23 +1,42 @@
 """Typed response hierarchy for the V2 strategy chain.
 
-Two concrete subclasses model the fundamentally different consumption
-patterns: ``CompletionChatResponse`` for non-streaming (random access)
-and ``StreamingChatResponse`` for streaming (single-pass iteration via
-``ResponseStream``).
+Six concrete subclasses cover the wire-format x delivery-mode matrix:
+OpenAI Chat Completions, OpenAI Responses API, and Anthropic Messages,
+each with non-streaming and streaming variants.
 """
 
-from nemo_switchyard.chat_response.chat_response import (
-    ChatResponse,
-    ChatResponseType,
+from typing import Union
+
+from nemo_switchyard.chat_response.anthropic import (
+    AnthropicChatResponse,
+    AnthropicResponseStream,
+    AnthropicStreamingChatResponse,
+)
+from nemo_switchyard.chat_response.base import ChatResponse, ChatResponseType
+from nemo_switchyard.chat_response.openai_chat import (
     CompletionChatResponse,
     ResponseStream,
     StreamingChatResponse,
 )
+from nemo_switchyard.chat_response.openai_responses import (
+    ResponsesApiChatResponse,
+    ResponsesApiStream,
+    ResponsesApiStreamingChatResponse,
+)
+
+AnyResponseStream = Union[ResponseStream, ResponsesApiStream, AnthropicResponseStream]
 
 __all__ = [
+    "AnyResponseStream",
+    "AnthropicChatResponse",
+    "AnthropicResponseStream",
+    "AnthropicStreamingChatResponse",
     "ChatResponse",
     "ChatResponseType",
     "CompletionChatResponse",
+    "ResponsesApiChatResponse",
+    "ResponsesApiStream",
+    "ResponsesApiStreamingChatResponse",
     "ResponseStream",
     "StreamingChatResponse",
 ]

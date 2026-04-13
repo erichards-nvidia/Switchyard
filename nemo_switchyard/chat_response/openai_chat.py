@@ -1,54 +1,15 @@
-"""ChatResponse ABC, concrete subclasses, and ResponseStream.
-
-Two fundamentally different consumption patterns — random-access
-(non-streaming) vs single-pass iteration (streaming) — are modelled
-as separate subclasses rather than optional fields on one class.
-Response processors dispatch via ``isinstance`` to handle each variant.
-
-``ResponseStream`` is a composable wrapper around
-``AsyncIterator[ChatCompletionChunk]``.  Processors register taps
-(observe) and maps (transform) that fire lazily as chunks flow through.
-The stream can only be consumed once.
-"""
+"""OpenAI Chat Completions response types and stream wrapper."""
 
 from __future__ import annotations
 
 import logging
-from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Awaitable, Callable
-from enum import Enum
 
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
 
+from nemo_switchyard.chat_response.base import ChatResponse, ChatResponseType
+
 log = logging.getLogger(__name__)
-
-
-class ChatResponseType(Enum):
-    """Identifies whether a ChatResponse is streaming or non-streaming."""
-
-    COMPLETION = "completion"
-    STREAM = "stream"
-
-
-class ChatResponse(ABC):
-    """Abstract base for all response formats flowing through the chain.
-
-    Two concrete subclasses handle the fundamentally different consumption
-    patterns of non-streaming (random access) vs streaming (single-pass
-    iteration) responses.  Response processors dispatch via ``isinstance``
-    to handle each variant.
-    """
-
-    @property
-    @abstractmethod
-    def response_type(self) -> ChatResponseType:
-        """Identifies whether this is a completion or streaming response.
-
-        Useful for logging, serialization, and ``match`` statements.
-        For dispatch logic in response processors, prefer ``isinstance``
-        checks.
-        """
-        ...
 
 
 class CompletionChatResponse(ChatResponse):
