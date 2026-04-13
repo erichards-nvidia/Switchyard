@@ -825,7 +825,10 @@ class TestSpecialistCustomization:
         tool = strategy._agent.tools[0]
         inner_agent = tool._agent_instance
         assert isinstance(inner_agent, SDKAgent)
-        assert inner_agent.instructions == "Focus on clean, tested, idiomatic Python code."
+        # instructions is now a dynamic callable; verify base text without context
+        assert callable(inner_agent.instructions)
+        result = inner_agent.instructions(None, inner_agent)
+        assert result == "Focus on clean, tested, idiomatic Python code."
 
     def test_no_instructions_uses_default(self):
         from nemo_switchyard.strategy.orchestrator import (
@@ -836,7 +839,10 @@ class TestSpecialistCustomization:
             available_models=[_make_model_descriptor("gpt-4o")],
         ))
         inner_agent = strategy._agent.tools[0]._agent_instance
-        assert inner_agent.instructions == _DEFAULT_SPECIALIST_INSTRUCTIONS
+        # instructions is now a dynamic callable; verify base text without context
+        assert callable(inner_agent.instructions)
+        result = inner_agent.instructions(None, inner_agent)
+        assert result == _DEFAULT_SPECIALIST_INSTRUCTIONS
 
     def test_no_tool_name_uses_sanitized_model_id(self):
         strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
@@ -869,7 +875,9 @@ class TestSpecialistCustomization:
 
         assert "b_expert" in tools_by_name
         assert tools_by_name["b_expert"].description == "Custom B"
-        assert tools_by_name["b_expert"]._agent_instance.instructions == "Be brief."
+        b_instructions = tools_by_name["b_expert"]._agent_instance.instructions
+        assert callable(b_instructions)
+        assert b_instructions(None, None) == "Be brief."
 
 
 class TestSanitizeToolName:
@@ -1349,22 +1357,21 @@ class TestRecipeFactory:
         assert "code" in (config.orchestrator_instructions or "").lower()
         assert "debug" in (config.orchestrator_instructions or "").lower()
 
-    def test_general_returns_config_with_two_specialists(self):
-        config = OrchestratorRecipeFactory.general()
-        assert len(config.available_models) == 2
-        tool_names = {s.tool_name for s in config.available_models}
-        assert tool_names == {"planner", "simple_tasks"}
+    def test_plan_execution_returns_config_with_executor(self):
+        config = OrchestratorRecipeFactory.plan_execution()
+        assert len(config.available_models) == 1
+        assert config.available_models[0].tool_name == "executor"
 
-    def test_general_custom_specialists_override_defaults(self):
+    def test_plan_execution_custom_specialists_override_defaults(self):
         custom = [_make_model_descriptor("only-one")]
-        config = OrchestratorRecipeFactory.general(specialists=custom)
+        config = OrchestratorRecipeFactory.plan_execution(specialists=custom)
         assert len(config.available_models) == 1
 
     def test_all_presets_set_max_delegation_depth(self):
         for factory in [
             OrchestratorRecipeFactory.tb2,
             OrchestratorRecipeFactory.swe_bench,
-            OrchestratorRecipeFactory.general,
+            OrchestratorRecipeFactory.plan_execution,
         ]:
             config = factory(max_delegation_depth=7)
             assert config.max_delegation_depth == 7
@@ -1399,7 +1406,8 @@ class TestConfigPromptOverride:
         )
         strategy = NemoSwitchyardOrchestratorStrategy(config)
         inner_agent = strategy._agent.tools[0]._agent_instance
-        assert inner_agent.instructions == "Config-level specialist prompt."
+        assert callable(inner_agent.instructions)
+        assert inner_agent.instructions(None, None) == "Config-level specialist prompt."
 
     def test_per_specialist_instructions_override_config_default(self):
         config = _make_config(
@@ -1410,7 +1418,8 @@ class TestConfigPromptOverride:
         )
         strategy = NemoSwitchyardOrchestratorStrategy(config)
         inner_agent = strategy._agent.tools[0]._agent_instance
-        assert inner_agent.instructions == "Per-specialist."
+        assert callable(inner_agent.instructions)
+        assert inner_agent.instructions(None, None) == "Per-specialist."
 
     def test_none_config_fields_use_module_defaults(self):
         config = _make_config()
@@ -1419,6 +1428,27 @@ class TestConfigPromptOverride:
         ctx.context = None
         result = strategy._dynamic_instructions(ctx, MagicMock())
         assert result.startswith("You are an expert software engineer")
+
+    def test_specialist_dynamic_instructions_appends_system_message(self):
+        """Specialist instructions include system_message from run context."""
+        config = _make_config(
+            available_models=[_make_model_descriptor("spec-1")],
+            default_specialist_instructions="You are a specialist.",
+        )
+        strategy = NemoSwitchyardOrchestratorStrategy(config)
+        instructions_fn = strategy._agent.tools[0]._agent_instance.instructions
+        assert callable(instructions_fn)
+
+        # Without context — returns base instructions only
+        assert instructions_fn(None, None) == "You are a specialist."
+
+        # With system_message context — appends it
+        ctx = MagicMock()
+        ctx.context = {"system_message": "Format: JSON with {commands: [...]}"}
+        result = instructions_fn(ctx, None)
+        assert "You are a specialist." in result
+        assert "Format: JSON with {commands: [...]}" in result
+        assert "Task context" in result
 
 
 class TestRecipePresetIntegration:
@@ -1451,7 +1481,7 @@ class TestRecipePresetIntegration:
 
         import pytest as _pytest  # noqa: PT013
 
-        with _pytest.raises(ValueError, match="Unknown orchestrator preset"):
+        with _pytest.raises(ValueError, match="Unknown orchestrator recipe"):
             NemoSwitchyardRecipes.orchestrator_recipe(
                 preset="nonexistent",
                 orchestrator_api_key="key",

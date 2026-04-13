@@ -253,7 +253,7 @@ class OrchestratorRecipeFactory:
     """
 
     RECIPES: list[str] = [
-        "tb2", "swe_bench", "evaluator_optimizer", "cost_optimized", "general",
+        "tb2", "swe_bench", "evaluator_optimizer", "cost_optimized", "plan_execution",
     ]
 
     @classmethod
@@ -572,28 +572,34 @@ class OrchestratorRecipeFactory:
         )
 
     @staticmethod
-    def general(
+    def plan_execution(
         *,
         api_key: str | None = None,
         api_base: str | None = None,
         orchestrator_model: str = "openai/openai/gpt-5.2",
+        executor_model: str = "openai/openai/gpt-5.2",
         specialists: list[ModelDescriptor] | None = None,
-        max_delegation_depth: int = 3,
+        max_delegation_depth: int = 5,
         orchestrator_reasoning_effort: str | None = None,
     ) -> NemoSwitchyardOrchestratorStrategyConfig:
-        """General-purpose — planner + simple_tasks specialists.
+        """Plan-and-execute — orchestrator plans, executor runs each step.
 
-        Default specialists (overridable via *specialists*):
-          - ``planner`` (GPT-5.2): complex reasoning, planning, synthesis.
-          - ``simple_tasks`` (Nemotron-v3): quick lookups, formatting,
-            boilerplate.
+        The orchestrator decomposes a task into a step-by-step plan,
+        delegates each step to an executor specialist, and assembles
+        the final result from the individual step outputs.
+
+        Default specialist (overridable via *specialists*):
+          - ``executor`` (GPT-5.2): carries out well-defined,
+            self-contained steps from the plan.
+
+        Args:
+            executor_model: Model for the executor specialist.
         """
         backend = _backend(api_key, api_base)
 
         if specialists is None:
             specialists = [
-                OrchestratorRoles.planner(backend=backend),
-                OrchestratorRoles.simple_tasks(backend=backend),
+                OrchestratorRoles.executor(executor_model, backend=backend),
             ]
 
         return NemoSwitchyardOrchestratorStrategyConfig(
@@ -604,28 +610,37 @@ class OrchestratorRecipeFactory:
             max_delegation_depth=max_delegation_depth,
             orchestrator_reasoning_effort=orchestrator_reasoning_effort,
             orchestrator_instructions=(
-                "You are a helpful, general-purpose assistant. "
-                "Answer the user's question directly and helpfully."
+                "You are an expert software engineer and systems "
+                "administrator. Follow the user's instructions precisely, "
+                "including any response format requirements (JSON schemas, "
+                "structured output, etc.). Think step by step.\n\n"
+                "You have an `executor` tool — another capable LLM. "
+                "For simple tasks, just do them yourself. For complex "
+                "tasks, make a plan and delegate the steps to the "
+                "executor. If the executor gives a poor answer, do "
+                "it yourself — never get stuck."
             ),
             delegation_guidance=(
-                "\n\nYou have access to specialist LLMs as tools. "
-                "Read each specialist's description to understand what it "
-                "is good at, and pick the one best suited for the current "
-                "task. Delegate when a specialist's described strengths "
-                "match the task. Answer directly only for trivial "
-                "follow-ups.\n\n"
-                "CRITICAL — the specialist can ONLY see the text you "
-                "pass in the tool call. It has NO access to the "
-                "conversation history, system prompt, or prior messages. "
-                "You MUST include in your tool call:\n"
-                "1. The complete task description.\n"
-                "2. ALL response format requirements VERBATIM (JSON "
-                "schemas, field names, structural constraints). Do NOT "
-                "summarize — copy them exactly.\n"
-                "3. Any relevant context from prior messages."
+                "\n\n## How to work\n\n"
+                "1. Explore and understand the problem first.\n"
+                "2. Simple tasks (ls, inspecting files, quick commands) "
+                "— do them directly.\n"
+                "3. Complex tasks — make a plan, then delegate each "
+                "step to the executor.\n\n"
+                "## When delegating\n\n"
+                "The executor can ONLY see the text you pass in the "
+                "tool call. It has no conversation history. Include:\n"
+                "1. ALL response format requirements VERBATIM.\n"
+                "2. The specific task or step instructions.\n"
+                "3. Any relevant context or prior observations.\n\n"
+                "Frame delegations as direct commands. Never say "
+                "'consider if possible' — say 'do this.'"
             ),
             default_specialist_instructions=(
-                "You are a helpful assistant handling a delegated task. "
-                "Provide a clear, complete answer."
+                "You are an expert handling a delegated subtask. "
+                "Provide a precise, complete answer. If the task "
+                "includes a required response format (JSON schema, "
+                "structured output, etc.), you MUST follow it exactly. "
+                "Do not add commentary outside the requested format."
             ),
         )
