@@ -639,19 +639,39 @@ translation/
 
 Each endpoint and strategy imports and calls these functions directly.
 
+### Scope: translate inbound to Chat Completions only
+
+The backend is always an OpenAI Chat Completions endpoint. Every
+inbound request — regardless of wire format — must be converted to
+Chat Completions before the `LLMBackend` can call the upstream LLM.
+This means the engine only needs **to_openai_chat()**. We do not need
+`to_anthropic()` or `to_responses()` — no strategy today converts a
+request *into* those formats.
+
+Phase 1 implements the two inbound translations that exist today and
+raises `NotImplementedError` for everything else:
+
+- **Responses API → Chat Completions**: `convert_responses_request_to_chat_completions` (exists)
+- **Anthropic Messages → Chat Completions**: `convert_anthropic_request_to_openai` (exists)
+- **Chat Completions → Chat Completions**: passthrough (no-op)
+
 ### Next
 
 ```python
 class ChatRequestTranslationEngine:
-    """On-demand conversion between ChatRequest formats.
+    """Converts any ChatRequest to OpenAI Chat Completions format.
 
-    Strategies call to_openai_chat(), to_anthropic(), or to_responses()
-    when they need a specific format. Each method is a no-op passthrough
-    when the request is already the target type.
+    The backend always speaks Chat Completions, so every inbound
+    request must be converted before the LLM call. Strategies call
+    to_openai_chat() and the engine dispatches on the request subclass.
 
-    Injected into strategies that need request format conversion —
-    backends, routers, or any RequestProcessor that needs to read
-    format-specific fields.
+    Phase 1 supports:
+    - OpenAIChatRequest: passthrough
+    - ResponsesChatRequest → OpenAIChatRequest: direct translation
+    - AnthropicChatRequest → OpenAIChatRequest: direct translation
+
+    to_anthropic() and to_responses() raise NotImplementedError — no
+    strategy needs to convert *into* those formats today.
     """
 
     def to_openai_chat(self, request: ChatRequest) -> OpenAIChatRequest:
@@ -667,39 +687,35 @@ class ChatRequestTranslationEngine:
         if isinstance(request, ResponsesChatRequest):
             body = convert_responses_request_to_chat_completions(request.body)
             return OpenAIChatRequest(body)
-        raise TypeError(f"Unknown ChatRequest type: {type(request).__name__}")
+        raise NotImplementedError(
+            f"Request translation to OpenAI Chat not implemented for {type(request).__name__}"
+        )
 
     def to_anthropic(self, request: ChatRequest) -> AnthropicChatRequest:
         """Convert any ChatRequest to Anthropic Messages format.
 
-        No-op if request is already AnthropicChatRequest.
+        Not implemented in Phase 1 — no strategy needs to produce
+        Anthropic-format requests today.
         """
         if isinstance(request, AnthropicChatRequest):
             return request
-        if isinstance(request, OpenAIChatRequest):
-            body = convert_openai_request_to_anthropic(request.body)
-            return AnthropicChatRequest(body)
-        if isinstance(request, ResponsesChatRequest):
-            openai_body = convert_responses_request_to_chat_completions(request.body)
-            body = convert_openai_request_to_anthropic(openai_body)
-            return AnthropicChatRequest(body)
-        raise TypeError(f"Unknown ChatRequest type: {type(request).__name__}")
+        raise NotImplementedError(
+            f"Request translation to Anthropic not implemented for {type(request).__name__}. "
+            "Add when an Anthropic-native backend is introduced."
+        )
 
     def to_responses(self, request: ChatRequest) -> ResponsesChatRequest:
         """Convert any ChatRequest to OpenAI Responses API format.
 
-        No-op if request is already ResponsesChatRequest.
+        Not implemented in Phase 1 — no strategy needs to produce
+        Responses-format requests today.
         """
         if isinstance(request, ResponsesChatRequest):
             return request
-        if isinstance(request, OpenAIChatRequest):
-            body = convert_chat_completions_to_responses_request(request.body)
-            return ResponsesChatRequest(body)
-        if isinstance(request, AnthropicChatRequest):
-            openai_body = convert_anthropic_request_to_openai(**request.body)
-            body = convert_chat_completions_to_responses_request(openai_body)
-            return ResponsesChatRequest(body)
-        raise TypeError(f"Unknown ChatRequest type: {type(request).__name__}")
+        raise NotImplementedError(
+            f"Request translation to Responses API not implemented for {type(request).__name__}. "
+            "Add when a Responses-native backend is introduced."
+        )
 ```
 
 ### No-op passthrough pattern
@@ -718,27 +734,21 @@ class OpenAILLMBackend(LLMBackend):
         return CompletionChatResponse(result)
 ```
 
-### Two-step translations
-
-Not all format pairs have direct translation functions. When no direct
-path exists, the engine chains through OpenAI Chat Completions as the
-hub format:
-
-```
-Anthropic ←→ OpenAI Chat ←→ Responses
-```
-
-- Anthropic → Responses: Anthropic → OpenAI Chat → Responses (two steps)
-- Responses → Anthropic: Responses → OpenAI Chat → Anthropic (two steps)
-- All other conversions: direct (one step)
-
 ### Request format matrix
+
+The backend always speaks Chat Completions. Only the `to_openai_chat()`
+column is implemented in Phase 1:
 
 | From \ To | OpenAI Chat | Anthropic | Responses |
 |---|---|---|---|
-| **OpenAI Chat** | passthrough | `convert_openai_request_to_anthropic` | `convert_chat_completions_to_responses_request` (needs impl) |
-| **Anthropic** | `convert_anthropic_request_to_openai` | passthrough | two-step via OpenAI Chat |
-| **Responses** | `convert_responses_request_to_chat_completions` | two-step via OpenAI Chat | passthrough |
+| **OpenAI Chat** | passthrough | `NotImplementedError` | `NotImplementedError` |
+| **Anthropic** | `convert_anthropic_request_to_openai` (exists) | passthrough | `NotImplementedError` |
+| **Responses** | `convert_responses_request_to_chat_completions` (exists) | `NotImplementedError` | passthrough |
+
+Two-step translations (e.g. Anthropic → Responses via Chat Completions
+as hub) can be added later if a non-Chat-Completions backend is
+introduced. For now, only the conversions we actually need are
+implemented.
 
 ### Where this lives
 
@@ -752,41 +762,97 @@ pure functions in `anthropic_openai.py` and `responses_openai.py`.
 Converts `ChatResponse` to the format the client expects. Injected
 into (or used by) the `ResponseTranslator` at the end of the chain.
 
+### Why a centralized response translator?
+
+Today each endpoint owns its own outbound conversion: `anthropic_endpoint.py`
+calls `convert_openai_response_to_anthropic`, `openai_responses_endpoint.py`
+calls `convert_chat_response_to_responses`, and `openai_endpoint.py` passes
+through. This means format-translation logic is scattered across three
+endpoint files, duplicated between streaming and non-streaming paths, and
+impossible to test in isolation from HTTP concerns.
+
+The `ChatResponseTranslationEngine` centralizes all outbound format
+conversion into one place. Every response — streaming or non-streaming —
+flows through the same engine, dispatched by the original `ChatRequest`
+subclass type. This gives us:
+
+- **One place** to add, test, and audit format translations
+- **Consistent error handling** — unsupported translations raise
+  `NotImplementedError` instead of silently producing malformed output
+- **Decoupled from HTTP** — the engine is a pure function layer;
+  endpoints just call `chain.call(request)` and return the result
+
+### Scope: same-mode translation only
+
+The engine translates between **wire formats** (Chat Completions,
+Responses API, Anthropic Messages) but does **not** convert between
+**delivery modes** (non-streaming ↔ streaming). A non-streaming
+`CompletionChatResponse` is translated to a non-streaming response in
+the target format. A `StreamingChatResponse` is translated to a
+streaming response in the target format. Cross-mode conversion
+(e.g. synthesizing SSE from a non-streaming response) is out of scope
+for the engine — that belongs in the endpoint layer if needed at all.
+
+### Implementation: Chat Completions as hub format
+
+The backend always returns Chat Completions format (`ChatCompletion` or
+`AsyncIterator[ChatCompletionChunk]`). The engine translates **from**
+Chat Completions **to** the client's format. This means we need:
+
+- **Chat Completions → Chat Completions**: passthrough (no-op)
+- **Chat Completions → Responses API**: translate
+- **Chat Completions → Anthropic Messages**: translate
+
+We do **not** need Responses → Anthropic, Anthropic → Responses, or
+any other cross-format response translation — the backend always
+produces Chat Completions.
+
+### Phase 1 implementation
+
+Start with the two translations we need today, and raise
+`NotImplementedError` for anything else:
+
 ```python
 class ChatResponseTranslationEngine:
-    """Converts ChatResponse to the client's expected format.
+    """Converts ChatResponse from Chat Completions format to the client's expected format.
 
-    Used by ResponseTranslator to translate the universal ChatResponse
-    back to whatever format the original client sent. Dispatches on the
-    ChatRequest subclass type to determine the target format.
+    Dispatches on the ChatRequest subclass type to determine the target
+    format. The backend always produces Chat Completions format, so
+    this engine only needs to translate *from* Chat Completions.
+
+    Phase 1 supports:
+    - OpenAIChatRequest: passthrough (both streaming and non-streaming)
+    - ResponsesChatRequest: Chat Completions → Responses API (both modes)
+    - AnthropicChatRequest: Chat Completions → Anthropic Messages (both modes)
     """
 
     def translate(
         self, request: ChatRequest, response: CompletionChatResponse,
     ) -> dict[str, Any] | ChatCompletion:
-        """Translate a non-streaming response to the client's format.
-
-        Uses the ChatRequest subclass type to pick the right conversion.
-        For OpenAIChatRequest, returns the ChatCompletion as-is.
-        """
+        """Translate a non-streaming Chat Completions response to the client's format."""
         if isinstance(request, OpenAIChatRequest):
             return response.body
-        if isinstance(request, AnthropicChatRequest):
-            return convert_openai_response_to_anthropic(response.body)
         if isinstance(request, ResponsesChatRequest):
             return convert_chat_response_to_responses(response.body, request.body)
-        raise TypeError(f"Unknown ChatRequest type: {type(request).__name__}")
+        if isinstance(request, AnthropicChatRequest):
+            return convert_openai_response_to_anthropic(response.body)
+        raise NotImplementedError(
+            f"Non-streaming response translation not implemented for {type(request).__name__}"
+        )
 
     def translate_stream(
         self, request: ChatRequest, response: StreamingChatResponse,
     ) -> AsyncIterator[str]:
-        """Translate a streaming response to the client's format.
-
-        For OpenAI Chat: yields SSE chunks as-is.
-        For Anthropic: wraps chunks in Anthropic streaming event format.
-        For Responses: wraps chunks in Responses API event format.
-        """
-        ...
+        """Translate a streaming Chat Completions response to the client's format."""
+        if isinstance(request, OpenAIChatRequest):
+            return _passthrough_openai_stream(response.stream)
+        if isinstance(request, ResponsesChatRequest):
+            return _stream_chat_completions_to_responses(response.stream, request.body)
+        if isinstance(request, AnthropicChatRequest):
+            return stream_openai_to_anthropic(response.stream, request.body["model"])
+        raise NotImplementedError(
+            f"Streaming response translation not implemented for {type(request).__name__}"
+        )
 ```
 
 ### How `ResponseTranslator` uses it
@@ -810,11 +876,18 @@ class DefaultResponseTranslator(ResponseTranslator):
 
 ### Response format matrix
 
+The backend always produces Chat Completions format. The engine
+translates outbound to the client's format:
+
 | ChatRequest type | Non-streaming | Streaming |
 |---|---|---|
 | `OpenAIChatRequest` | passthrough | passthrough |
-| `AnthropicChatRequest` | `convert_openai_response_to_anthropic` | `convert_openai_stream_to_anthropic` (exists) |
-| `ResponsesChatRequest` | `convert_chat_response_to_responses` | needs implementation |
+| `ResponsesChatRequest` | `convert_chat_response_to_responses` | `_stream_chat_completions_to_responses` (exists in endpoint, needs extraction) |
+| `AnthropicChatRequest` | `convert_openai_response_to_anthropic` | `stream_openai_to_anthropic` (exists) |
+
+All other combinations (e.g. Anthropic backend response → Responses
+client) raise `NotImplementedError`. These can be added later if
+we introduce non-Chat-Completions backends.
 
 ### Where this lives
 
