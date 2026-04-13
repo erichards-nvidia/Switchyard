@@ -3,12 +3,13 @@
 **Extracted from:** [V2_REFACTOR.md](V2_REFACTOR.md) (Sections 1, 2, 8, 9)
 
 This document defines the typed data contracts for Nemo Switchyard's
-refactored chain architecture. Four tightly coupled pieces:
+refactored chain architecture. Five pieces:
 
 1. **ChatRequest** — abstract base with SDK-typed native-format subclasses
 2. **ChatResponse** — abstract base with completion and streaming subclasses
 3. **Strategy Roles** — the four ABCs that every strategy transforms into
-4. **TranslationEngine** — on-demand conversion between request formats
+4. **ChatRequestTranslationEngine** — on-demand conversion between request formats
+5. **ChatResponseTranslationEngine** — outbound response format conversion
 
 These are Phases 1, 2, and 4 in the [execution order](V2_REFACTOR.md#execution-order)
 — the foundation that every other phase depends on.
@@ -30,7 +31,7 @@ Responses /v1/responses ─────→ ResponsesChatRequest ──┼──�
                                                       │
 Completions /v1/chat/completions → OpenAIChatRequest ─┘
                                                        ↑
-                                         strategies call TranslationEngine
+                                         strategies call ChatRequestTranslationEngine
                                          only when they need a different format
 ```
 
@@ -43,7 +44,7 @@ backend goes Responses → Chat Completions → Responses for zero benefit.
 
 Native format solves this:
 - **Zero translation** when client and backend formats match (passthrough)
-- **Single translation** when they differ (strategy calls TranslationEngine)
+- **Single translation** when they differ (strategy calls `ChatRequestTranslationEngine`)
 - **No information loss** — format-specific fields like Responses API's
   `previous_response_id` are preserved as first-class data, not stashed
   in an `original_body` escape hatch
@@ -95,7 +96,7 @@ class ChatRequest(ABC):
     Strategies interact with requests in one of two ways:
     1. Accept a specific subclass (isinstance narrowing) when they need
        format-specific field access.
-    2. Call TranslationEngine to convert to the format they need.
+    2. Call ChatRequestTranslationEngine to convert to the format they need.
 
     Switchyard-internal state (routing decisions, retry counts, timing)
     belongs on ProxyContext/ChainContext, not here. ChatRequest is the
@@ -108,7 +109,7 @@ class ChatRequest(ABC):
         """Identifies this request's wire format.
 
         Useful for logging, serialization, match statements, and metrics
-        labels. For dispatch logic in strategies and TranslationEngine,
+        labels. For dispatch logic in strategies and translation engines,
         prefer isinstance checks — they're what the type system understands.
         """
         ...
@@ -257,12 +258,12 @@ The base class does **not** define abstract properties for `model`,
    hides these differences.
 
 4. **Strategies that need field access should be explicit about which
-   format they handle.** An `isinstance` check or a TranslationEngine
+   format they handle.** An `isinstance` check or a `ChatRequestTranslationEngine`
    call is more honest than pretending all formats have the same shape.
 
 ### How strategies access request data
 
-**Pattern 1: Format-agnostic via TranslationEngine.** Strategy converts
+**Pattern 1: Format-agnostic via ChatRequestTranslationEngine.** Strategy converts
 to the format it knows, accesses fields through the SDK type:
 
 ```python
@@ -486,7 +487,7 @@ class RequestProcessor(ABC):
 
     Receives and returns ChatRequest (any subclass). Format-agnostic
     processors work with the abstract base; format-specific ones use
-    isinstance or TranslationEngine.
+    isinstance or ChatRequestTranslationEngine.
     """
     @abstractmethod
     async def process(self, ctx: ChainContext, request: ChatRequest) -> ChatRequest: ...
@@ -496,7 +497,7 @@ class LLMBackend(ABC):
 
     Receives ChatRequest, returns ChatResponse. The backend wraps its
     SDK output into CompletionChatResponse or StreamingChatResponse.
-    Uses TranslationEngine to convert the request to its native format
+    Uses ChatRequestTranslationEngine to convert the request to its native format
     if needed.
     """
     @abstractmethod
@@ -621,7 +622,10 @@ the model field on the request body. The actual call is always
 
 ---
 
-## 4. TranslationEngine
+## 4. ChatRequestTranslationEngine
+
+On-demand conversion between `ChatRequest` subclasses. Injected into
+strategies (backends, routers) that need a specific request format.
 
 ### Existing
 
@@ -633,30 +637,22 @@ translation/
 └── responses_openai.py    # 2 functions: request in, response out
 ```
 
-Each endpoint imports and calls these functions directly. Adding a new
-format requires touching every endpoint.
+Each endpoint and strategy imports and calls these functions directly.
 
 ### Next
 
-TranslationEngine provides **on-demand conversion between ChatRequest
-types**. Strategies call it when they need a specific format. The engine
-wraps the existing pure translation functions — it's a facade, not a
-rewrite.
-
 ```python
-class TranslationEngine:
+class ChatRequestTranslationEngine:
     """On-demand conversion between ChatRequest formats.
 
     Strategies call to_openai_chat(), to_anthropic(), or to_responses()
     when they need a specific format. Each method is a no-op passthrough
     when the request is already the target type.
 
-    The engine also handles response translation for the outbound path —
-    converting ChatResponse back to the format the client expects based
-    on the ChatRequest subclass type.
+    Injected into strategies that need request format conversion —
+    backends, routers, or any RequestProcessor that needs to read
+    format-specific fields.
     """
-
-    # --- Request conversion ---
 
     def to_openai_chat(self, request: ChatRequest) -> OpenAIChatRequest:
         """Convert any ChatRequest to OpenAI Chat Completions format.
@@ -704,57 +700,23 @@ class TranslationEngine:
             body = convert_chat_completions_to_responses_request(openai_body)
             return ResponsesChatRequest(body)
         raise TypeError(f"Unknown ChatRequest type: {type(request).__name__}")
-
-    # --- Response translation (outbound path) ---
-
-    def translate_response(
-        self,
-        request: ChatRequest,
-        response: ChatCompletion,
-    ) -> dict[str, Any] | ChatCompletion:
-        """Translate a non-streaming response back to the client's format.
-
-        Uses the ChatRequest subclass type to pick the right conversion.
-        """
-        if isinstance(request, OpenAIChatRequest):
-            return response
-        if isinstance(request, AnthropicChatRequest):
-            return convert_openai_response_to_anthropic(response)
-        if isinstance(request, ResponsesChatRequest):
-            return convert_chat_response_to_responses(response, request.body)
-        raise TypeError(f"Unknown ChatRequest type: {type(request).__name__}")
-
-    def translate_stream(
-        self,
-        request: ChatRequest,
-        response: ResponseStream,
-    ) -> AsyncIterator[str]:
-        """Translate a streaming response back to the client's format.
-
-        For OpenAI Chat: yields SSE chunks as-is.
-        For Anthropic: wraps chunks in Anthropic streaming event format.
-        For Responses: wraps chunks in Responses API event format.
-        """
-        ...
 ```
 
 ### No-op passthrough pattern
 
 Every `to_*` method checks `isinstance` first and returns the request
-unchanged if it's already the target type. This makes it safe (and
-cheap) for strategies to always call the engine without checking the
-type themselves:
+unchanged if it's already the target type. Strategies can always call
+the engine without checking the type themselves:
 
 ```python
 class OpenAILLMBackend(LLMBackend):
-    async def call(self, ctx, request: ChatRequest):
-        openai_req = self._engine.to_openai_chat(request)
-        return await self._client.chat.completions.create(**openai_req.body)
+    async def call(self, ctx, request: ChatRequest) -> ChatResponse:
+        openai_req = self._req_engine.to_openai_chat(request)
+        result = await self._client.chat.completions.create(**openai_req.body)
+        if isinstance(result, AsyncStream):
+            return StreamingChatResponse(ResponseStream(result))
+        return CompletionChatResponse(result)
 ```
-
-The backend doesn't need to know or care what format it received. It
-asks for what it needs, and the engine either passes through or
-translates.
 
 ### Two-step translations
 
@@ -770,19 +732,108 @@ Anthropic ←→ OpenAI Chat ←→ Responses
 - Responses → Anthropic: Responses → OpenAI Chat → Anthropic (two steps)
 - All other conversions: direct (one step)
 
-This keeps the translation function count manageable — N direct
-functions instead of N×(N-1) — while still supporting all format pairs.
+### Request format matrix
 
-### End-to-end flows
+| From \ To | OpenAI Chat | Anthropic | Responses |
+|---|---|---|---|
+| **OpenAI Chat** | passthrough | `convert_openai_request_to_anthropic` | `convert_chat_completions_to_responses_request` (needs impl) |
+| **Anthropic** | `convert_anthropic_request_to_openai` | passthrough | two-step via OpenAI Chat |
+| **Responses** | `convert_responses_request_to_chat_completions` | two-step via OpenAI Chat | passthrough |
+
+### Where this lives
+
+`nemo_switchyard/translation/request_engine.py`. Wraps the existing
+pure functions in `anthropic_openai.py` and `responses_openai.py`.
+
+---
+
+## 5. ChatResponseTranslationEngine
+
+Converts `ChatResponse` to the format the client expects. Injected
+into (or used by) the `ResponseTranslator` at the end of the chain.
+
+```python
+class ChatResponseTranslationEngine:
+    """Converts ChatResponse to the client's expected format.
+
+    Used by ResponseTranslator to translate the universal ChatResponse
+    back to whatever format the original client sent. Dispatches on the
+    ChatRequest subclass type to determine the target format.
+    """
+
+    def translate(
+        self, request: ChatRequest, response: CompletionChatResponse,
+    ) -> dict[str, Any] | ChatCompletion:
+        """Translate a non-streaming response to the client's format.
+
+        Uses the ChatRequest subclass type to pick the right conversion.
+        For OpenAIChatRequest, returns the ChatCompletion as-is.
+        """
+        if isinstance(request, OpenAIChatRequest):
+            return response.body
+        if isinstance(request, AnthropicChatRequest):
+            return convert_openai_response_to_anthropic(response.body)
+        if isinstance(request, ResponsesChatRequest):
+            return convert_chat_response_to_responses(response.body, request.body)
+        raise TypeError(f"Unknown ChatRequest type: {type(request).__name__}")
+
+    def translate_stream(
+        self, request: ChatRequest, response: StreamingChatResponse,
+    ) -> AsyncIterator[str]:
+        """Translate a streaming response to the client's format.
+
+        For OpenAI Chat: yields SSE chunks as-is.
+        For Anthropic: wraps chunks in Anthropic streaming event format.
+        For Responses: wraps chunks in Responses API event format.
+        """
+        ...
+```
+
+### How `ResponseTranslator` uses it
+
+`DefaultResponseTranslator` delegates to the engine:
+
+```python
+class DefaultResponseTranslator(ResponseTranslator):
+    def __init__(self, resp_engine: ChatResponseTranslationEngine):
+        self._resp_engine = resp_engine
+
+    async def translate(
+        self, ctx: ChainContext, request: ChatRequest, response: ChatResponse,
+    ) -> Any:
+        match response:
+            case CompletionChatResponse():
+                return self._resp_engine.translate(request, response)
+            case StreamingChatResponse():
+                return self._resp_engine.translate_stream(request, response)
+```
+
+### Response format matrix
+
+| ChatRequest type | Non-streaming | Streaming |
+|---|---|---|
+| `OpenAIChatRequest` | passthrough | passthrough |
+| `AnthropicChatRequest` | `convert_openai_response_to_anthropic` | `convert_openai_stream_to_anthropic` (exists) |
+| `ResponsesChatRequest` | `convert_chat_response_to_responses` | needs implementation |
+
+### Where this lives
+
+`nemo_switchyard/translation/response_engine.py`. Wraps the existing
+pure functions in `anthropic_openai.py` and `responses_openai.py`.
+
+---
+
+## End-to-End Flows
 
 **Zero-translation passthrough** (Responses client, Responses-capable backend):
 
 ```
 Client (Responses API)
   → endpoint creates ResponsesChatRequest(body)
-  → RouteLLMRouter: engine.to_openai_chat(), reads model, sets model, returns OpenAIChatRequest
-  → ResponsesLLMBackend: engine.to_responses() — no-op if still ResponsesChatRequest,
-                          or translates back if router changed it
+  → RouteLLMRouter: req_engine.to_openai_chat(), reads model, sets model
+  → ResponsesLLMBackend: req_engine.to_responses() — no-op if still
+    ResponsesChatRequest, or translates back if router changed it
+  → ResponseTranslator: resp_engine.translate() — passthrough
   → response returned as-is to client
 ```
 
@@ -791,68 +842,48 @@ Client (Responses API)
 ```
 Client (Anthropic)
   → endpoint creates AnthropicChatRequest(body)
-  → RouteLLMRouter: engine.to_openai_chat(), translates once
-  → OpenAILLMBackend: engine.to_openai_chat() — no-op, already translated
-  → response returned
-  → endpoint: engine.translate_response() converts back to Anthropic
+  → RouteLLMRouter: req_engine.to_openai_chat(), translates once
+  → OpenAILLMBackend: req_engine.to_openai_chat() — no-op, already translated
+  → ResponseTranslator: resp_engine.translate() converts to Anthropic format
+  → response returned to client
 ```
-
-### Why a class, not just functions?
-
-A class gives a single dispatch point with room to grow:
-- Add translation metrics (latency, error counts) in one place
-- Add request validation after translation in one place
-- The engine can be injected into strategies, making them testable
-  without spinning up HTTP
-- Stateful optimizations (caching, memoization) if needed later
 
 ### Thin endpoints
 
-With native format, the inbound side needs no engine at all — just
-construct the subclass. The engine is only needed on the outbound path:
+With the full chain handling both request and response translation,
+endpoints are paper-thin:
 
 ```python
 @router.post("/v1/messages")
 async def anthropic_messages(body: dict[str, Any]):
     request = AnthropicChatRequest(body)
-    response = await switchyard.call(request)
-    return engine.translate_response(request, response)
+    return await switchyard.call(request)  # chain handles everything
 
 @router.post("/v1/chat/completions")
 async def chat_completions(body: dict[str, Any]):
     request = OpenAIChatRequest(body)
-    response = await switchyard.call(request)
-    return response  # no translation needed
+    return await switchyard.call(request)
 
 @router.post("/v1/responses")
 async def responses(body: dict[str, Any]):
     request = ResponsesChatRequest(body)
-    response = await switchyard.call(request)
-    return engine.translate_response(request, response)
+    return await switchyard.call(request)
 ```
 
-### Where this lives
+### Why two engines, not one?
 
-`nemo_switchyard/translation/engine.py`. The existing pure functions
-in `anthropic_openai.py` and `responses_openai.py` stay as-is — the
-engine calls them.
+Different consumers, different lifecycles:
+- `ChatRequestTranslationEngine` is injected into **strategies**
+  (backends, routers) — used during request processing
+- `ChatResponseTranslationEngine` is injected into the
+  **ResponseTranslator** — used at the end of the chain for outbound
+  format conversion
 
-### Supported format matrix
+Splitting them keeps each engine focused on one job. Adding translation
+metrics, validation, or caching can be done independently per engine.
 
-| From \ To | OpenAI Chat | Anthropic | Responses |
-|---|---|---|---|
-| **OpenAI Chat** | passthrough | `convert_openai_request_to_anthropic` | `convert_chat_completions_to_responses_request` (needs impl) |
-| **Anthropic** | `convert_anthropic_request_to_openai` | passthrough | two-step via OpenAI Chat |
-| **Responses** | `convert_responses_request_to_chat_completions` | two-step via OpenAI Chat | passthrough |
+### Adding a new format
 
-Response translation (outbound):
-
-| ChatRequest type | Response translation | Streaming translation |
-|---|---|---|
-| `OpenAIChatRequest` | passthrough | passthrough |
-| `AnthropicChatRequest` | `convert_openai_response_to_anthropic` | `convert_openai_stream_to_anthropic` (exists) |
-| `ResponsesChatRequest` | `convert_chat_response_to_responses` | needs implementation |
-
-Adding a new format means: one new `ChatRequest` subclass, direct
-translation functions to/from OpenAI Chat (the hub), and one row in
-each matrix. No processor or backend changes.
+One new `ChatRequest` subclass + direct translation functions to/from
+OpenAI Chat (the hub format) + one row in each matrix. No processor
+or backend changes.

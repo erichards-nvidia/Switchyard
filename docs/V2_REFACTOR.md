@@ -43,7 +43,8 @@ Replace `data: Any` with typed containers. `ChatRequest` is an abstract
 base class with three native-format subclasses (`OpenAIChatRequest`,
 `AnthropicChatRequest`, `ResponsesChatRequest`). Requests flow through
 the chain in their native format — translation happens on demand via
-`TranslationEngine`, only when a strategy needs a different format.
+`ChatRequestTranslationEngine`, only when a strategy needs a different
+format.
 
 Key decisions (see STRONG_TYPES.md for full rationale):
 - **Native format in body** — avoids double translation when client and backend formats match
@@ -552,7 +553,8 @@ not line count.
 Requests stay in their native format (Anthropic, Chat Completions, or
 Responses API) through the chain. Each endpoint constructs the matching
 `ChatRequest` subclass directly — no up-front translation. Strategies
-that need a specific format call `TranslationEngine` on demand.
+that need a specific format call `ChatRequestTranslationEngine` on
+demand.
 
 This eliminates `aprocess_responses()` as a separate method and avoids
 double translation when inbound and backend formats match. Adding a new
@@ -562,26 +564,30 @@ the full flow diagram, per-stage walkthrough, and format matrix.
 
 ---
 
-## 9. Centralized Translation Engine
+## 9. Translation Engines
 
 **Ideal owner:** Eric Liu
 
-> **Full specification:** [STRONG_TYPES.md](STRONG_TYPES.md) — Part 3 (TranslationEngine)
+> **Full specification:** [STRONG_TYPES.md](STRONG_TYPES.md) — Parts 4 and 5
 
 ### Summary
 
-`TranslationEngine` provides on-demand conversion between `ChatRequest`
-types (`nemo_switchyard/translation/engine.py`). Strategies call
-`to_openai_chat()`, `to_anthropic()`, or `to_responses()` when they
-need a specific format — each is a no-op passthrough when the request
-is already the target type.
+Two translation engines, each with one job:
 
-The existing pure functions in `anthropic_openai.py` and
-`responses_openai.py` stay as-is — the engine calls them. It's a
-facade, not a rewrite. OpenAI Chat Completions serves as the hub format
-for two-step conversions (e.g., Anthropic → OpenAI Chat → Responses).
-See STRONG_TYPES.md for the full class definition, end-to-end flows,
-and the supported format matrix.
+- **`ChatRequestTranslationEngine`** (`translation/request_engine.py`)
+  — on-demand conversion between `ChatRequest` subclasses. Injected
+  into strategies. Methods: `to_openai_chat()`, `to_anthropic()`,
+  `to_responses()` — each a no-op when already the target type.
+
+- **`ChatResponseTranslationEngine`** (`translation/response_engine.py`)
+  — converts `ChatResponse` to the client's expected format. Injected
+  into `ResponseTranslator`. Methods: `translate()`,
+  `translate_stream()`.
+
+Both wrap the existing pure functions in `anthropic_openai.py` and
+`responses_openai.py` — facades, not rewrites. OpenAI Chat Completions
+serves as the hub format for two-step conversions. See STRONG_TYPES.md
+for the full class definitions, end-to-end flows, and format matrices.
 
 ---
 
@@ -630,7 +636,7 @@ public state — the middleware doesn't know about HTTP.
 | 1     | Define `ChatRequest`, `ChatResponse`, `ResponseStream`, `InboundFormat` | Low | —     |
 | 2     | Define `RequestProcessor`, `LLMBackend`, `ResponseTranslator`, `ResponseProcessor` ABCs | Low | Phase 1   |
 | 3     | Define `SwitchyardError` hierarchy + `is_retriable()` | Low | —   |
-| 4     | Build `TranslationEngine` (wraps existing translation functions) | Low | 1 |
+| 4     | Build `ChatRequestTranslationEngine` + `ChatResponseTranslationEngine` | Low | 1 |
 | 5     | Build chain executor with timeouts/retries | Medium | 1, 2, 3 |
 | 6     | Build `SwitchyardBuilder` with runtime checks | Low | 5       |
 | 7     | Migrate strategies one at a time        | Medium | 2, 5      |
@@ -646,8 +652,8 @@ public state — the middleware doesn't know about HTTP.
 Phase 8 (`--workers`) is done — shipped in this session.
 
 Phases 1–6 are the foundation — can be built and tested without
-touching existing strategies. Phase 4 (`TranslationEngine`) is low
-risk since it wraps existing, tested translation functions.
+touching existing strategies. Phase 4 (translation engines) is low risk
+since they wrap existing, tested translation functions.
 
 Phase 7 is the migration — one strategy at a time, keeping the old
 interface working until all are ported. **Depends on Phase 5** (not
