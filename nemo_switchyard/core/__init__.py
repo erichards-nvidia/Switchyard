@@ -7,6 +7,13 @@ from nemo_switchyard.chat_request import (
     OpenAIChatRequest,
     ResponsesChatRequest,
 )
+from nemo_switchyard.chat_response import (
+    ChatResponse,
+    ChatResponseType,
+    CompletionChatResponse,
+    ResponseStream,
+    StreamingChatResponse,
+)
 from nemo_switchyard.core.exceptions import (
     NemoSwitchyardConfigError,
     NemoSwitchyardError,
@@ -38,6 +45,9 @@ __all__ = [
     "AnthropicHTTPClient",
     "ChatRequest",
     "ChatRequestType",
+    "ChatResponse",
+    "ChatResponseType",
+    "CompletionChatResponse",
     "DictAsObj",
     "LiteLLMClient",
     "NemoSwitchyard",
@@ -56,7 +66,9 @@ __all__ = [
     "CTX_ROUTING",
     "CTX_ROUTING_DECISION",
     "ProxyContext",
+    "ResponseStream",
     "ResponsesChatRequest",
     "RoutingDecision",
+    "StreamingChatResponse",
     "mask_api_key",
 ]
