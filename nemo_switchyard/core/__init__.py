@@ -1,5 +1,12 @@
 """Core subpackage — orchestrator, context, plugins, exceptions, recipes, and LLM clients."""
 
+from nemo_switchyard.chat_request import (
+    AnthropicChatRequest,
+    ChatRequest,
+    ChatRequestType,
+    OpenAIChatRequest,
+    ResponsesChatRequest,
+)
 from nemo_switchyard.core.exceptions import (
     NemoSwitchyardConfigError,
     NemoSwitchyardError,
@@ -27,7 +34,10 @@ from nemo_switchyard.core.recipes import NemoSwitchyardRecipes
 from nemo_switchyard.core.router_plugin import NemoSwitchyardRouterPlugin, RoutingDecision
 
 __all__ = [
+    "AnthropicChatRequest",
     "AnthropicHTTPClient",
+    "ChatRequest",
+    "ChatRequestType",
     "DictAsObj",
     "LiteLLMClient",
     "NemoSwitchyard",
@@ -37,6 +47,7 @@ __all__ = [
     "NemoSwitchyardRouterPlugin",
     "NemoSwitchyardStrategyError",
     "NemoSwitchyardStrategyNotFoundError",
+    "OpenAIChatRequest",
     "OpenAILLMClient",
     "CTX_ORIGINAL_FORMAT",
     "CTX_ORIGINAL_MODEL",
@@ -45,6 +56,7 @@ __all__ = [
     "CTX_ROUTING",
     "CTX_ROUTING_DECISION",
     "ProxyContext",
+    "ResponsesChatRequest",
     "RoutingDecision",
     "mask_api_key",
 ]
