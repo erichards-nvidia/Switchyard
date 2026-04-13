@@ -154,15 +154,16 @@ Instead of RouteLLM owning its own LiteLLM/OpenAI client internally.
 
 ### Summary
 
-Replace `data: Any` with typed containers. All inbound formats are
-translated to Chat Completions at the endpoint layer. The chain only
-ever sees `ChatRequest` (body typed as `CompletionCreateParamsBase`)
-and produces `ChatResponse` (`ChatCompletion | ResponseStream`).
+Replace `data: Any` with typed containers. `ChatRequest` is an abstract
+base class with three native-format subclasses (`OpenAIChatRequest`,
+`AnthropicChatRequest`, `ResponsesChatRequest`). Requests flow through
+the chain in their native format — translation happens on demand via
+`TranslationEngine`, only when a strategy needs a different format.
 
 Key decisions (see STRONG_TYPES.md for full rationale):
-- **`CompletionCreateParamsBase`** as the body type — zero runtime cost, full IDE autocomplete
-- **`translated_from`** tracks the original inbound format for response translation
-- **`original_body`** preserves the raw client request for logging
+- **Native format in body** — avoids double translation when client and backend formats match
+- **SDK types as body** — each subclass wraps its provider's `TypedDict` (`CompletionCreateParamsBase`, `ResponseCreateParamsBase`, `MessageCreateParamsBase`) for full autocomplete and type checking
+- **Minimal abstract base** — only `request_type` on the ABC; no forced `model`/`stream`/`body` convention, avoiding synchronization issues and half-baked abstractions
 - **`ResponseStream`** wraps `AsyncIterator[ChatCompletionChunk]` with composable tap/map
 
 ---
@@ -657,21 +658,22 @@ not line count.
 
 ---
 
-## 8. Canonical Format for Responses API
+## 8. Native Format for All Inbound APIs
 
 > **Full specification:** [STRONG_TYPES.md](STRONG_TYPES.md) — Design Principle + Part 1 (ChatRequest, "How each chain stage sees ChatRequest")
 
 ### Summary
 
-All inbound formats are translated to Chat Completions at the endpoint
-layer. The chain only ever sees Chat Completions. Translation back to
-the client's format happens at the endpoint layer on the response path.
+Requests stay in their native format (Anthropic, Chat Completions, or
+Responses API) through the chain. Each endpoint constructs the matching
+`ChatRequest` subclass directly — no up-front translation. Strategies
+that need a specific format call `TranslationEngine` on demand.
 
-This eliminates `aprocess_responses()` as a separate method — there is
-no format-conditional dispatch in the chain. Adding a new inbound format
-(e.g., Google Gemini) requires one translation function — zero changes
-to any processor or backend. See STRONG_TYPES.md for the full flow
-diagram and per-stage walkthrough.
+This eliminates `aprocess_responses()` as a separate method and avoids
+double translation when inbound and backend formats match. Adding a new
+inbound format requires one new `ChatRequest` subclass and translation
+functions to/from the OpenAI Chat hub format. See STRONG_TYPES.md for
+the full flow diagram, per-stage walkthrough, and format matrix.
 
 ---
 
@@ -683,16 +685,18 @@ diagram and per-stage walkthrough.
 
 ### Summary
 
-Centralize all format conversion behind a `TranslationEngine` class
-(`nemo_switchyard/translation/engine.py`) that owns the complete
-translate-in / translate-out lifecycle. The existing pure functions in
-`anthropic_openai.py` and `responses_openai.py` stay as-is — the
-engine calls them. It's a facade, not a rewrite.
+`TranslationEngine` provides on-demand conversion between `ChatRequest`
+types (`nemo_switchyard/translation/engine.py`). Strategies call
+`to_openai_chat()`, `to_anthropic()`, or `to_responses()` when they
+need a specific format — each is a no-op passthrough when the request
+is already the target type.
 
-Endpoints go from ~10 lines of manual translation + `ChatRequest`
-construction to three lines: `translate_request()` → `switchyard.call()`
-→ `translate_response()`. See STRONG_TYPES.md for the full class
-definition, streaming translation, and the supported format matrix.
+The existing pure functions in `anthropic_openai.py` and
+`responses_openai.py` stay as-is — the engine calls them. It's a
+facade, not a rewrite. OpenAI Chat Completions serves as the hub format
+for two-step conversions (e.g., Anthropic → OpenAI Chat → Responses).
+See STRONG_TYPES.md for the full class definition, end-to-end flows,
+and the supported format matrix.
 
 ---
 
