@@ -18,18 +18,18 @@ abstractions, keep the working strategy implementations.
 ### Summary
 
 Replace the single `NemoSwitchyardStrategy` ABC with four distinct
-roles: `RequestProcessor`, `LLMBackend`, `ResponseTranslator`,
-`ResponseProcessor`. The chain executor enforces the shape:
-`[RequestProcessor*] → LLMBackend → ResponseTranslator → [ResponseProcessor*]`.
+roles: `RequestProcessor`, `LLMBackend`, `ResponseProcessor`,
+`ResponseTranslator`. The chain executor enforces the shape:
+`[RequestProcessor*] → LLMBackend → [ResponseProcessor*] → ResponseTranslator`.
 
-The four-way split makes illegal states unrepresentable — you can't
-build a Switchyard without a backend, and you can't accidentally put a
-logger where a backend should go. The executor owns retries and
-timeouts at each stage boundary.
+`LLMBackend.call()` returns `ChatResponse` (not `Any`) — the universal
+response type. `ResponseTranslator` sits at the end and converts
+`ChatResponse` to whatever format the client expects (Anthropic,
+Responses API, etc.), making endpoints paper-thin.
 
 See STRONG_TYPES.md for the ABC definitions, the migration table
-mapping every existing strategy to its new role, and the rationale for
-`LLMBackend.call()` returning `Any` with a separate `ResponseTranslator`.
+mapping every existing strategy to its new role, and the
+`DefaultResponseTranslator` example.
 
 ---
 

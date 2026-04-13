@@ -444,12 +444,13 @@ class StatsProcessor(ResponseProcessor):
 See Part 3 (Strategy Roles) for the full chain shape and role
 definitions. In summary:
 
-1. **LLMBackend** returns raw SDK output (`Any`).
-2. **ResponseTranslator** narrows it to a `ChatResponse` subclass.
-3. **ResponseProcessors** dispatch via `isinstance` to
-   `CompletionChatResponse` or `StreamingChatResponse`.
-4. **Outbound endpoint** uses `TranslationEngine.translate_response()`
-   to convert back to the client's expected format.
+1. **LLMBackend** wraps SDK output into `CompletionChatResponse` or
+   `StreamingChatResponse` and returns `ChatResponse`.
+2. **ResponseProcessors** dispatch via `isinstance` for variant-specific
+   handling (logging, stats, etc.).
+3. **ResponseTranslator** converts `ChatResponse` to the format the
+   client expects, using the original `ChatRequest` subclass type to
+   determine the target format.
 
 ---
 
@@ -463,16 +464,19 @@ retries, or catch misconfiguration.
 
 ### Chain Shape
 
-The refactored pipeline has four distinct roles. The chain executor
-enforces the shape:
+The refactored pipeline has four distinct roles:
 
 ```
-[RequestProcessor*] → LLMBackend → ResponseTranslator → [ResponseProcessor*]
+[RequestProcessor*] → LLMBackend → [ResponseProcessor*] → ResponseTranslator
 ```
 
-Exactly one backend, exactly one translator. Zero or more request/
-response processors. The executor owns retries and timeouts at each
-stage boundary.
+- **RequestProcessor** — zero or more, pre-process the request
+- **LLMBackend** — exactly one, makes the LLM call, returns `ChatResponse`
+- **ResponseProcessor** — zero or more, post-process the response
+- **ResponseTranslator** — exactly one, translates `ChatResponse` to
+  the format the client expects (Anthropic, Responses API, etc.)
+
+The executor owns retries and timeouts at each stage boundary.
 
 ### Role ABCs
 
@@ -490,60 +494,100 @@ class RequestProcessor(ABC):
 class LLMBackend(ABC):
     """Makes the actual LLM call. Exactly one per chain.
 
-    Receives ChatRequest, returns Any — whatever the underlying SDK
-    produces. The backend does not normalize its output; that's the
-    ResponseTranslator's job.
+    Receives ChatRequest, returns ChatResponse. The backend wraps its
+    SDK output into CompletionChatResponse or StreamingChatResponse.
+    Uses TranslationEngine to convert the request to its native format
+    if needed.
     """
     @abstractmethod
-    async def call(self, ctx: ChainContext, request: ChatRequest) -> Any: ...
-
-class ResponseTranslator(ABC):
-    """Translates raw backend output into a ChatResponse subclass.
-
-    Bridges the LLMBackend return with the ResponseProcessor chain.
-    Swap translators when swapping backends.
-    """
-    @abstractmethod
-    async def translate(self, ctx: ChainContext, raw: Any) -> ChatResponse: ...
+    async def call(self, ctx: ChainContext, request: ChatRequest) -> ChatResponse: ...
 
 class ResponseProcessor(ABC):
     """Post-processes responses after the LLM call.
 
     Receives and returns ChatResponse. Dispatches via isinstance to
     CompletionChatResponse or StreamingChatResponse for variant-specific
-    handling.
+    handling (logging, stats, etc.).
     """
     @abstractmethod
     async def process(self, ctx: ChainContext, response: ChatResponse) -> ChatResponse: ...
+
+class ResponseTranslator(ABC):
+    """Translates ChatResponse to the format the client expects.
+
+    Sits at the end of the chain. Uses the original ChatRequest to
+    determine the target format — if the request was an
+    AnthropicChatRequest, translate the response to Anthropic format.
+    If OpenAIChatRequest, pass through. This makes the endpoint layer
+    paper-thin: construct ChatRequest, call chain, return result.
+    """
+    @abstractmethod
+    async def translate(
+        self, ctx: ChainContext, request: ChatRequest, response: ChatResponse,
+    ) -> Any: ...
 ```
 
-### Why `LLMBackend.call()` returns `Any` with a separate translator
+### Why `LLMBackend.call()` returns `ChatResponse`
 
-Backends produce whatever their underlying SDK gives them — a
-`ChatCompletion`, an `AsyncStream[ChatCompletionChunk]`, or something
-entirely different (the Agents SDK `Runner` returns its own result
-type). Forcing every backend to also handle response normalization
-couples the SDK call to the chain's type system. Separating these
-concerns gives two benefits:
-
-1. **Backends stay thin.** `OpenAILLMBackend.call()` is a one-liner
-   that returns whatever the SDK gives it. No wrapping logic.
-2. **Translation is pluggable.** An `AnthropicLLMBackend` that returns
-   Anthropic `Message` objects pairs with an
-   `AnthropicResponseTranslator` that converts them to
-   `CompletionChatResponse`. A custom backend with a proprietary
-   response format gets its own translator.
-
-The default `OpenAIResponseTranslator` handles the common case:
+With the universal `ChatResponse` base class (`CompletionChatResponse`
+and `StreamingChatResponse`), backends can wrap their SDK output
+directly — no intermediate `Any` type needed:
 
 ```python
-class OpenAIResponseTranslator(ResponseTranslator):
-    async def translate(self, ctx: ChainContext, raw: Any) -> ChatResponse:
-        if isinstance(raw, ChatCompletion):
-            return CompletionChatResponse(raw)
-        if isinstance(raw, AsyncStream):
-            return StreamingChatResponse(ResponseStream(raw))
-        raise TypeError(f"Expected ChatCompletion or AsyncStream, got {type(raw).__name__}")
+class OpenAILLMBackend(LLMBackend):
+    async def call(self, ctx: ChainContext, request: ChatRequest) -> ChatResponse:
+        openai_req = self._engine.to_openai_chat(request)
+        result = await self._client.chat.completions.create(**openai_req.body)
+        if isinstance(result, AsyncStream):
+            return StreamingChatResponse(ResponseStream(result))
+        return CompletionChatResponse(result)
+```
+
+Backends are still thin (3 lines). The wrapping is trivial because
+the backend already knows which SDK it called. This gives the entire
+chain — from `RequestProcessor` through `ResponseProcessor` — fully
+typed contracts with no `Any` in the pipeline until the final
+`ResponseTranslator` output.
+
+### Why `ResponseTranslator` takes the original request
+
+The translator needs to know **what format the client expects**. That
+information lives on the `ChatRequest` subclass — if the client sent
+an `AnthropicChatRequest`, they expect an Anthropic response. The
+translator dispatches on the request type:
+
+```python
+class DefaultResponseTranslator(ResponseTranslator):
+    async def translate(
+        self, ctx: ChainContext, request: ChatRequest, response: ChatResponse,
+    ) -> Any:
+        match request:
+            case OpenAIChatRequest():
+                # Passthrough — client expects Chat Completions format
+                if isinstance(response, CompletionChatResponse):
+                    return response.body
+                return response  # streaming handled by endpoint
+            case AnthropicChatRequest():
+                if isinstance(response, CompletionChatResponse):
+                    return convert_openai_response_to_anthropic(response.body)
+                # streaming: wrap chunks in Anthropic event format
+                ...
+            case ResponsesChatRequest():
+                if isinstance(response, CompletionChatResponse):
+                    return convert_chat_response_to_responses(
+                        response.body, request.body,
+                    )
+                ...
+```
+
+This moves all outbound format logic from the endpoint handlers into
+the chain, making endpoints paper-thin:
+
+```python
+@router.post("/v1/messages")
+async def anthropic_messages(body: dict[str, Any]):
+    request = AnthropicChatRequest(body)
+    return await switchyard.call(request)  # chain handles everything
 ```
 
 ### Migration Path
@@ -554,7 +598,7 @@ Every existing strategy maps to exactly one role:
 |-------------------------------------|--------------------------|------------------------------------------------------------|
 | `RequestBufferStrategy`             | `RequestProcessor`      | Stores original request, passes through                    |
 | `AnthropicToOpenAIStrategy`         | `RequestProcessor`      | Translates request format before backend                   |
-| `OpenAIToAnthropicStrategy`         | `ResponseProcessor`     | Translates response format after backend                   |
+| `OpenAIToAnthropicStrategy`         | `ResponseTranslator`    | Translates response to client format (now at end of chain) |
 | `StreamingDataLoggingStrategy`      | `ResponseProcessor`     | Logs response data                                         |
 | `StatsStrategy`                     | `ResponseProcessor`     | Counts tokens from response                                |
 | `OpenAIClientStrategy`              | `LLMBackend`            | Makes the LLM call — the universal backend                 |
