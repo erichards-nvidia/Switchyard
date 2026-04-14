@@ -21,7 +21,7 @@ are ported. Each phase produces working, testable code. No big-bang rewrite.
 | 2 | ChatRequestTranslationEngine | Phase 1 | `translation/request_engine.py` |
 | 3 | ChatResponse + ResponseStream | — | `core/chat_response.py` |
 | 4 | ChatResponseTranslationEngine | Phases 1, 3 | `translation/response_engine.py` |
-| 5 | Role ABCs + ChainContext | Phases 1, 3 | `core/roles.py`, `core/chain_context.py` |
+| 5 | Role ABCs | Phases 1, 3 | `infra/roles.py` (reuses V1 `ProxyContext`) |
 | 6 | V2 executor + backend + translator | Phases 2, 4, 5 | First working V2 chain |
 | 7 | Request buffering processor | Phase 6 | `RequestBufferProcessor` |
 | 8 | Trace logging processor | Phase 6 | `StreamingDataLoggingProcessor` |
@@ -111,7 +111,7 @@ class ChatRequest(ABC):
     exposes a strongly typed body property with full autocomplete.
 
     Switchyard-internal state (routing decisions, retry counts, timing)
-    belongs on ProxyContext/ChainContext, not here.
+    belongs on ProxyContext, not here.
     """
 
     @property
@@ -412,14 +412,17 @@ class ChatResponseTranslationEngine:
 
 ---
 
-## Phase 5: Role ABCs + ChainContext
+## Phase 5: Role ABCs
 
 **Goal:** Define the four strategy roles that replace the single
-`NemoSwitchyardStrategy` ABC, plus the shared chain context.
+`NemoSwitchyardStrategy` ABC.
 
-**Files:** `nemo_switchyard/core/roles.py`, `nemo_switchyard/core/chain_context.py`
+**Files:** `nemo_switchyard/infra/roles.py`
 
 **Depends on:** Phase 1 (ChatRequest), Phase 3 (ChatResponse)
+
+**Context:** Reuses V1's `ProxyContext` (shared dataclass with
+`metadata: dict`) — no new context class needed.
 
 The refactored pipeline has four distinct roles:
 
@@ -433,21 +436,21 @@ class RequestProcessor(ABC):
     Receives and returns ChatRequest (any subclass).
     """
     @abstractmethod
-    async def process(self, ctx: ChainContext, request: ChatRequest) -> ChatRequest: ...
+    async def process(self, ctx: ProxyContext, request: ChatRequest) -> ChatRequest: ...
 
 class LLMBackend(ABC):
     """Makes the actual LLM call. Exactly one per chain.
     Receives ChatRequest, returns ChatResponse.
     """
     @abstractmethod
-    async def call(self, ctx: ChainContext, request: ChatRequest) -> ChatResponse: ...
+    async def call(self, ctx: ProxyContext, request: ChatRequest) -> ChatResponse: ...
 
 class ResponseProcessor(ABC):
     """Post-processes responses after the LLM call.
     Dispatches via isinstance to CompletionChatResponse or StreamingChatResponse.
     """
     @abstractmethod
-    async def process(self, ctx: ChainContext, response: ChatResponse) -> ChatResponse: ...
+    async def process(self, ctx: ProxyContext, response: ChatResponse) -> ChatResponse: ...
 
 class ResponseTranslator(ABC):
     """Translates ChatResponse to the format the client expects.
@@ -455,16 +458,12 @@ class ResponseTranslator(ABC):
     """
     @abstractmethod
     async def translate(
-        self, ctx: ChainContext, request: ChatRequest, response: ChatResponse,
+        self, ctx: ProxyContext, request: ChatRequest, response: ChatResponse,
     ) -> Any: ...
 ```
 
-**`ChainContext`** replaces `ProxyContext` (or extends it for backward
-compatibility). Shared dataclass with `metadata: dict` for
-cross-strategy state.
-
 **Tests:** Verify ABCs cannot be instantiated directly, verify
-`ChainContext` metadata storage.
+`safe_*` error wrapping, verify `Router` stashes `RouteDecision`.
 
 ---
 
@@ -495,7 +494,7 @@ Wraps `OpenAILLMClient` / `LLMClientPool`, returns `ChatResponse`:
 
 ```python
 class OpenAILLMBackend(LLMBackend):
-    async def call(self, ctx: ChainContext, request: ChatRequest) -> ChatResponse:
+    async def call(self, ctx: ProxyContext, request: ChatRequest) -> ChatResponse:
         openai_req = self._req_engine.to_openai_chat(request)
         result = await self._client.chat.completions.create(**openai_req.body)
         if isinstance(result, AsyncStream):
@@ -513,7 +512,7 @@ class DefaultResponseTranslator(ResponseTranslator):
         self._resp_engine = resp_engine
 
     async def translate(
-        self, ctx: ChainContext, request: ChatRequest, response: ChatResponse,
+        self, ctx: ProxyContext, request: ChatRequest, response: ChatResponse,
     ) -> Any:
         match response:
             case CompletionChatResponse():
@@ -544,7 +543,7 @@ Stores the original request in context, passes through unchanged:
 
 ```python
 class RequestBufferProcessor(RequestProcessor):
-    async def process(self, ctx: ChainContext, request: ChatRequest) -> ChatRequest:
+    async def process(self, ctx: ProxyContext, request: ChatRequest) -> ChatRequest:
         ctx.metadata["original_request"] = request
         return request
 ```
@@ -568,7 +567,7 @@ Dispatches on response type:
 
 ```python
 class StreamingDataLoggingProcessor(ResponseProcessor):
-    async def process(self, ctx: ChainContext, response: ChatResponse) -> ChatResponse:
+    async def process(self, ctx: ProxyContext, response: ChatResponse) -> ChatResponse:
         match response:
             case CompletionChatResponse():
                 self._log_completion(response.body)
@@ -604,7 +603,7 @@ class AnthropicTranslationProcessor(RequestProcessor):
     def __init__(self, req_engine: ChatRequestTranslationEngine):
         self._req_engine = req_engine
 
-    async def process(self, ctx: ChainContext, request: ChatRequest) -> ChatRequest:
+    async def process(self, ctx: ProxyContext, request: ChatRequest) -> ChatRequest:
         return self._req_engine.to_openai_chat(request)
 ```
 
@@ -659,7 +658,7 @@ stays in `OpenAILLMBackend`:
 
 ```python
 class RouteLLMProcessor(RequestProcessor):
-    async def process(self, ctx: ChainContext, request: ChatRequest) -> ChatRequest:
+    async def process(self, ctx: ProxyContext, request: ChatRequest) -> ChatRequest:
         openai_req = self._req_engine.to_openai_chat(request)
         original_model = openai_req.body["model"]
         routed_model = self._pick_model(original_model)
@@ -698,7 +697,7 @@ from chunks.
 
 ```python
 class StatsProcessor(ResponseProcessor):
-    async def process(self, ctx: ChainContext, response: ChatResponse) -> ChatResponse:
+    async def process(self, ctx: ProxyContext, response: ChatResponse) -> ChatResponse:
         match response:
             case CompletionChatResponse():
                 self._record(response.body.usage)
