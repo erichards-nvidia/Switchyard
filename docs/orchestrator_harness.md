@@ -1,7 +1,7 @@
 # Orchestrator Harness: Tool-Equipped Specialist Agents
 
 Extending the orchestrator strategy to support specialist agents with
-**real tools** — web search, file operations, code execution — that work
+**real tools** — web search, git analysis, code execution — that work
 with **any model backend** (Qwen, Nemotron, Llama, GPT, etc.).
 
 ## Background
@@ -43,6 +43,69 @@ We choose **MCP** as the primary tool layer because:
    `MCPServerStdio`, `MCPServerStreamableHttp`, `MCPServerSse`, and
    `MCPServerManager` with tool filtering, caching, approval flows, and
    tracing.
+
+## Design choice: centralized executor, not distributed specialists
+
+Two competing patterns exist for tool-equipped agents:
+
+| | Centralized executor | Distributed specialists |
+|---|---|---|
+| **Structure** | One agent with all MCP servers attached | Many agents, each with one MCP server |
+| **Tool count per agent** | ~15–20 (all servers combined) | 2–4 per specialist |
+| **Context** | Full conversation context preserved | Orchestrator must re-describe the task to each specialist |
+| **Coordination overhead** | None | Orchestrator↔specialist round trip per delegation |
+| **Tool selection** | Model picks from full toolset | Orchestrator picks the right specialist, then specialist picks tool |
+
+We choose the **centralized executor** pattern.
+
+### Why centralized wins here
+
+**1. Our tool count is small.**  The 6 MCP servers we identified expose
+~15–20 tools total.  Research shows tool selection accuracy stays high
+below ~25–30 tools (TaskBench/NeurIPS 2024: 96% accuracy at 1 tool,
+degrades to 39% at 6, but that's 6 *semantically confusable* tools —
+our tools are categorically distinct: search vs git vs execute vs docker).
+The degradation threshold that matters is ~83–91 tools (2026 phase
+transition study).  We're nowhere near that.
+
+**2. No information loss.**  When the orchestrator delegates to a
+specialist via `Agent.as_tool()`, the specialist sees *only* the text
+the orchestrator passes — no conversation history, no system prompt, no
+prior context.  The orchestrator must re-describe everything.  This is
+the single biggest source of errors in our existing orchestrator recipes.
+A centralized executor sees the full context natively.
+
+**3. Sequential reasoning dominates our workloads.**  Google/MIT's late
+2025 study across 180 agent configurations found that multi-agent
+variants degrade performance by 39–70% on sequential reasoning tasks.
+TB2 and SWE-bench tasks are fundamentally sequential: read → understand
+→ plan → act → verify.  Distributing this across specialists fragments
+the reasoning chain.
+
+**4. Multi-agent SWE-bench wins come from best-of-N, not specialization.**
+The top multi-agent results (Verdent AI 76.1%, Agyn 72.2%) achieve their
+edge through parallel diverse *attempts* with majority voting — running
+the same task N times with different strategies and picking the best
+result.  This is a cost-scaling strategy, not an architectural one.  We
+can do best-of-N at the switchyard level (multiple `Runner.run` calls)
+without distributed specialists.  Specialization-based multi-agent
+architectures do not show the same advantage.
+
+**5. Lower latency.**  Each specialist delegation adds a round trip:
+orchestrator LLM call → serialize task → specialist LLM call → deserialize
+result.  With centralized execution, the model calls MCP tools directly
+in its own execution loop — one fewer LLM call per tool use.
+
+### When to reconsider
+
+Distributed specialists become worthwhile when:
+- Tool count exceeds ~30 and semantic overlap causes confusion
+- The backing model is weaker and struggles with tool selection from the
+  full set (splitting tools across specialists simplifies each agent's job)
+- Tools require conflicting system prompts or personas
+
+The `ToolAgentDescriptor` config supports both patterns — a recipe can
+declare one centralized executor or many focused specialists.
 
 ## MCP server ecosystem
 
@@ -108,7 +171,6 @@ provides additional servers via `npx`:
 |--------|---------|-----------|----------|
 | **Brave Search** | `@modelcontextprotocol/server-brave-search` | Web search via Brave | Yes (free tier) |
 | **Filesystem** | `@modelcontextprotocol/server-filesystem` | Read/write/search files in a directory | No |
-| **Git** | `@modelcontextprotocol/server-git` | Git log, diff, blame, branch ops | No |
 | **Memory** | `@modelcontextprotocol/server-memory` | Persistent knowledge graph | No |
 
 ## How MCP integrates with the Agents SDK
@@ -151,15 +213,13 @@ This works because:
 Orchestrator (Chat Completions, any model)
 │
 │  Pure LLM specialists (existing)
-├── quick_tasks     → Agent(model=Nemotron)                            → .as_tool()
-├── planner         → Agent(model=GPT-5.2)                            → .as_tool()
+├── quick_tasks    → Agent(model=Nemotron)                      → .as_tool()
+├── planner        → Agent(model=GPT-5.2)                       → .as_tool()
 │
-│  MCP-equipped specialists (new)
-├── web_researcher  → Agent(model=Qwen, mcp=[search, fetch])          → .as_tool()
-├── git_analyst     → Agent(model=Qwen, mcp=[git])                    → .as_tool()
-├── code_runner     → Agent(model=Qwen, mcp=[python-sandbox])         → .as_tool()
-├── docker_ops      → Agent(model=Qwen, mcp=[docker])                 → .as_tool()
-└── db_analyst      → Agent(model=Qwen, mcp=[database])               → .as_tool()
+│  Centralized tool executor (new)
+└── toolbox        → Agent(model=Qwen, mcp=[all servers])       → .as_tool()
+                     search + fetch + git + python-sandbox
+                     + docker + database
 
         ┌──────────────────────────────────────────────────────┐
         │              MCP Server Layer (all Python-native)     │
@@ -173,8 +233,10 @@ Orchestrator (Chat Completions, any model)
         └──────────────────────────────────────────────────────┘
 ```
 
-The MCP servers are managed as async context managers.  They start when the
-strategy initializes and shut down when it's torn down.
+A single toolbox executor has all MCP servers attached.  The orchestrator
+delegates tasks that need tool access to it.  The executor sees the full
+context the orchestrator passes, picks the right tool(s) from its ~15–20
+available functions, and returns the result.
 
 ## Implementation plan
 
@@ -182,7 +244,7 @@ Four changes, each building on the last:
 
 1. New `ToolAgentDescriptor` config dataclass
 2. Builder loop + MCP lifecycle in the strategy
-3. `OrchestratorRoles` factory methods for tool-equipped roles
+3. `OrchestratorRoles` factory methods for centralized executors
 4. Recipe integration
 
 ### Step 1 — `ToolAgentDescriptor` config
@@ -278,7 +340,7 @@ for spec in config.tool_agents:
     ))
 ```
 
-Helpers:
+Helper:
 
 ```python
 def _build_mcp_servers(spec: ToolAgentDescriptor) -> list:
@@ -333,8 +395,6 @@ def _build_mcp_servers(spec: ToolAgentDescriptor) -> list:
             raise ValueError(f"Unknown MCP transport: {mcp.transport!r}")
 
     return servers
-
-
 ```
 
 MCP lifecycle — servers need `connect()` / `cleanup()`:
@@ -360,108 +420,73 @@ should call `_connect_mcp_servers()` at startup and
 
 ### Step 3 — `OrchestratorRoles` factory methods
 
+Each factory returns a single `ToolAgentDescriptor` with *all* relevant
+MCP servers attached — the centralized executor pattern.
+
 In `config/orchestrator_recipes.py`:
 
 ```python
 class OrchestratorRoles:
 
-    # ... existing roles (quick_tasks, planner, reviewer, etc.) ...
+    # ... existing pure-LLM roles (quick_tasks, planner, reviewer, etc.) ...
 
     @staticmethod
-    def web_researcher(
-        model_id: str = "gpt-4o",
-        *,
-        backend: ModelBackendConfig | None = None,
-        max_output_tokens: int = 16_000,
-    ) -> ToolAgentDescriptor:
-        """Web research specialist — searches the web via MCP.
-
-        Uses duckduckgo-mcp-server (983 stars, zero API keys, Python-native)
-        for search and mcp-server-fetch for full page extraction.
-        """
-        return ToolAgentDescriptor(
-            model_id=model_id,
-            tool_name="web_search",
-            description=(
-                "Search the web for current information: documentation, "
-                "API references, release notes, news, Stack Overflow "
-                "answers, and any publicly available data.  Use when "
-                "the task requires information beyond the model's "
-                "training data."
-            ),
-            mcp_servers=[
-                MCPServerSpec(
-                    name="web-search",
-                    transport="stdio",
-                    command="uvx",
-                    args=["duckduckgo-mcp-server"],
-                ),
-                MCPServerSpec(
-                    name="fetch",
-                    transport="stdio",
-                    command="uvx",
-                    args=["mcp-server-fetch"],
-                ),
-            ],
-            instructions=(
-                "You are a web research specialist.  Use the search "
-                "tool to find relevant pages, then use the fetch tool "
-                "to extract full content when needed.  Cite URLs.  "
-                "Be concise and factual."
-            ),
-            config=ModelConfig(
-                max_output_tokens=max_output_tokens, backend=backend,
-            ),
-        )
-
-    @staticmethod
-    def code_runner(
+    def tb2_toolbox(
         model_id: str = "gpt-4o",
         *,
         backend: ModelBackendConfig | None = None,
         max_output_tokens: int = 32_000,
         sandbox_backend: str | None = None,
-        default_timeout: int = 30,
     ) -> ToolAgentDescriptor:
-        """Code execution specialist — runs Python in a sandbox via MCP.
+        """Centralized executor for TB2 — all systems tools in one agent.
 
-        Uses mcp-python-exec-sandbox (Docker on macOS, bubblewrap on Linux).
-        Each execution is ephemeral: dependencies resolved via uv per-run,
-        zero host pollution.
+        MCP servers: web search, page fetch, Python sandbox, Docker,
+        database.  The single agent picks the right tool for each
+        subtask without orchestrator re-description overhead.
         """
-        args = ["mcp-python-exec-sandbox"]
+        sandbox_args = ["mcp-python-exec-sandbox"]
         if sandbox_backend:
-            args.extend(["--sandbox-backend", sandbox_backend])
-        if default_timeout != 30:
-            args.extend(["--default-timeout", str(default_timeout)])
+            sandbox_args.extend(["--sandbox-backend", sandbox_backend])
 
         return ToolAgentDescriptor(
             model_id=model_id,
-            tool_name="code_runner",
+            tool_name="toolbox",
             description=(
-                "Execute Python code in a sandboxed environment.  Use "
-                "for calculations, data analysis, testing snippets, "
-                "verifying outputs, or any task that benefits from "
-                "running actual code.  Dependencies are installed "
-                "automatically — declare them inline via PEP 723 "
-                "or pass them in the dependencies parameter."
+                "A tool-equipped executor for systems tasks.  Has "
+                "access to web search, page fetching, Python code "
+                "execution (sandboxed), Docker container management, "
+                "and database queries.  Delegate any task that needs "
+                "real tool access — looking up docs, running code, "
+                "inspecting containers, querying databases."
             ),
             mcp_servers=[
                 MCPServerSpec(
-                    name="python-sandbox",
-                    transport="stdio",
-                    command="uvx",
-                    args=args,
+                    name="web-search", command="uvx",
+                    args=["duckduckgo-mcp-server"],
+                ),
+                MCPServerSpec(
+                    name="fetch", command="uvx",
+                    args=["mcp-server-fetch"],
+                ),
+                MCPServerSpec(
+                    name="python-sandbox", command="uvx",
+                    args=sandbox_args,
+                ),
+                MCPServerSpec(
+                    name="docker", command="uvx",
+                    args=["mcp-server-docker"],
+                ),
+                MCPServerSpec(
+                    name="database", command="uvx",
+                    args=["database-mcp-server"],
                 ),
             ],
             instructions=(
-                "You are a code execution specialist.  Write and run "
-                "Python code to solve the task.  Declare any pip "
-                "dependencies using PEP 723 inline metadata:\n"
-                "  # /// script\n"
-                "  # dependencies = [\"pandas\", \"requests\"]\n"
-                "  # ///\n"
-                "Return the output and interpret the results."
+                "You are a tool-equipped executor.  You have access "
+                "to web search, page fetching, sandboxed Python "
+                "execution, Docker management, and database queries.  "
+                "Pick the right tool for the job.  Be precise and "
+                "return actionable results."
             ),
             config=ModelConfig(
                 max_output_tokens=max_output_tokens, backend=backend,
@@ -469,128 +494,62 @@ class OrchestratorRoles:
         )
 
     @staticmethod
-    def git_analyst(
+    def swe_bench_toolbox(
         model_id: str = "gpt-4o",
         *,
         backend: ModelBackendConfig | None = None,
         max_output_tokens: int = 32_000,
         repo_path: str = ".",
+        sandbox_backend: str | None = None,
     ) -> ToolAgentDescriptor:
-        """Git analyst specialist — reads repo history, diffs, blame via MCP.
+        """Centralized executor for SWE-bench — all code repair tools in one agent.
 
-        Uses mcp-server-git (official, maintained by Anthropic).
-        Critical for SWE-bench: understanding commit history and blame
-        reveals original intent, which is the key to fixing regressions.
+        MCP servers: git, web search, page fetch, Python sandbox.
+        Git analysis is the biggest unlock — understanding commit
+        history and blame reveals original intent.
         """
+        sandbox_args = ["mcp-python-exec-sandbox"]
+        if sandbox_backend:
+            sandbox_args.extend(["--sandbox-backend", sandbox_backend])
+
         return ToolAgentDescriptor(
             model_id=model_id,
-            tool_name="git_analyst",
+            tool_name="toolbox",
             description=(
-                "Analyze a Git repository: read commit history, view "
-                "diffs between branches or commits, blame specific "
-                "lines to find when and why they changed, inspect "
-                "individual commits, and check working tree status.  "
-                "Use when you need to understand the history of a "
-                "codebase or trace a regression."
+                "A tool-equipped executor for code repair tasks.  Has "
+                "access to Git repository analysis (log, diff, blame, "
+                "show), web search, page fetching, and Python code "
+                "execution (sandboxed).  Delegate any task that needs "
+                "tool access — tracing regressions, looking up docs, "
+                "testing fixes."
             ),
             mcp_servers=[
                 MCPServerSpec(
-                    name="git",
-                    transport="stdio",
-                    command="uvx",
+                    name="git", command="uvx",
                     args=["mcp-server-git", "--repository", repo_path],
                 ),
-            ],
-            instructions=(
-                "You are a Git analyst specialist.  Use git tools to "
-                "understand repository history.  When investigating a "
-                "bug, use git_log to find relevant commits, git_show "
-                "to read commit contents, git_diff to compare versions, "
-                "and git_blame to trace line authorship.  Summarize "
-                "your findings clearly."
-            ),
-            config=ModelConfig(
-                max_output_tokens=max_output_tokens, backend=backend,
-            ),
-        )
-
-    @staticmethod
-    def docker_ops(
-        model_id: str = "gpt-4o",
-        *,
-        backend: ModelBackendConfig | None = None,
-        max_output_tokens: int = 16_000,
-    ) -> ToolAgentDescriptor:
-        """Docker operations specialist — container management via MCP.
-
-        Uses mcp-server-docker (693 stars).  Useful for TB2 tasks
-        involving containerized services.
-        """
-        return ToolAgentDescriptor(
-            model_id=model_id,
-            tool_name="docker_ops",
-            description=(
-                "Manage Docker containers: list running containers, "
-                "inspect container details, view logs, manage compose "
-                "stacks, handle volumes and networks.  Use for tasks "
-                "involving containerized services or Docker debugging."
-            ),
-            mcp_servers=[
                 MCPServerSpec(
-                    name="docker",
-                    transport="stdio",
-                    command="uvx",
-                    args=["mcp-server-docker"],
+                    name="web-search", command="uvx",
+                    args=["duckduckgo-mcp-server"],
+                ),
+                MCPServerSpec(
+                    name="fetch", command="uvx",
+                    args=["mcp-server-fetch"],
+                ),
+                MCPServerSpec(
+                    name="python-sandbox", command="uvx",
+                    args=sandbox_args,
                 ),
             ],
             instructions=(
-                "You are a Docker operations specialist.  Use the "
-                "Docker tools to inspect, manage, and debug containers "
-                "and compose stacks.  Be precise with container IDs "
-                "and service names."
-            ),
-            config=ModelConfig(
-                max_output_tokens=max_output_tokens, backend=backend,
-            ),
-        )
-
-    @staticmethod
-    def db_analyst(
-        model_id: str = "gpt-4o",
-        *,
-        backend: ModelBackendConfig | None = None,
-        max_output_tokens: int = 16_000,
-        db_url: str = "sqlite:///data.db",
-    ) -> ToolAgentDescriptor:
-        """Database analyst specialist — SQL queries via MCP.
-
-        Uses database-mcp-server (SQLite/PostgreSQL/MySQL).
-        Read-only by default with parameterized queries.
-        """
-        return ToolAgentDescriptor(
-            model_id=model_id,
-            tool_name="db_analyst",
-            description=(
-                "Query and inspect databases: run SQL queries, "
-                "inspect table schemas, list tables, and analyze "
-                "data.  Supports SQLite, PostgreSQL, and MySQL.  "
-                "Use for database administration tasks or when the "
-                "task involves understanding data in a database."
-            ),
-            mcp_servers=[
-                MCPServerSpec(
-                    name="database",
-                    transport="stdio",
-                    command="uvx",
-                    args=["database-mcp-server", "--db-url", db_url],
-                ),
-            ],
-            instructions=(
-                "You are a database analyst specialist.  Use SQL "
-                "queries to inspect schemas, explore data, and "
-                "answer questions about database contents.  Prefer "
-                "SELECT queries; avoid mutations unless explicitly "
-                "asked."
+                "You are a tool-equipped executor for code repair.  "
+                "You have access to Git analysis (log, diff, blame, "
+                "show), web search, page fetching, and sandboxed "
+                "Python execution.  When investigating a bug, use "
+                "git_log and git_blame to understand history, web "
+                "search to look up library docs, and the Python "
+                "sandbox to test fixes.  Be precise and return "
+                "actionable results."
             ),
             config=ModelConfig(
                 max_output_tokens=max_output_tokens, backend=backend,
@@ -615,22 +574,14 @@ class OrchestratorRecipeFactory:
         max_delegation_depth: int = 5,
         orchestrator_reasoning_effort: str | None = "medium",
     ) -> NemoSwitchyardOrchestratorStrategyConfig:
-        """TerminalBench 2.0 with tool-equipped specialists.
-
-        Default tool agents:
-          - web_researcher: look up docs, error messages, how-to guides
-          - code_runner: verify regex, parse logs, test snippets
-          - docker_ops: inspect/manage containers for Docker-related tasks
-        """
+        """TerminalBench 2.0 with centralized tool executor."""
         backend = _backend(api_key, api_base)
 
         if specialists is None:
             specialists = [OrchestratorRoles.quick_tasks(backend=backend)]
         if tool_agents is None:
             tool_agents = [
-                OrchestratorRoles.web_researcher(tool_model, backend=backend),
-                OrchestratorRoles.code_runner(tool_model, backend=backend),
-                OrchestratorRoles.docker_ops(tool_model, backend=backend),
+                OrchestratorRoles.tb2_toolbox(tool_model, backend=backend),
             ]
 
         return NemoSwitchyardOrchestratorStrategyConfig(
@@ -657,24 +608,16 @@ class OrchestratorRecipeFactory:
         max_delegation_depth: int = 5,
         orchestrator_reasoning_effort: str | None = "medium",
     ) -> NemoSwitchyardOrchestratorStrategyConfig:
-        """SWE-bench with tool-equipped specialists.
-
-        Default tool agents:
-          - git_analyst: trace regressions via log/diff/blame/show
-          - web_researcher: look up library docs, changelogs, similar issues
-          - code_runner: test fixes in isolation before committing
-        """
+        """SWE-bench with centralized tool executor."""
         backend = _backend(api_key, api_base)
 
         if specialists is None:
             specialists = [OrchestratorRoles.quick_edits(backend=backend)]
         if tool_agents is None:
             tool_agents = [
-                OrchestratorRoles.git_analyst(
+                OrchestratorRoles.swe_bench_toolbox(
                     tool_model, backend=backend, repo_path=repo_path,
                 ),
-                OrchestratorRoles.web_researcher(tool_model, backend=backend),
-                OrchestratorRoles.code_runner(tool_model, backend=backend),
             ]
 
         return NemoSwitchyardOrchestratorStrategyConfig(
@@ -699,37 +642,28 @@ tracing.
 
 ## Delegation guidance updates
 
-When tool-equipped specialists are present, the orchestrator's delegation
-guidance should mention them.  Example addition:
+With a centralized toolbox executor, the orchestrator's delegation
+guidance is simpler — one tool to describe instead of five:
 
 ```
-You have tool-equipped specialists.  Use the right one for the job:
+You have a `toolbox` tool — an executor with access to web search,
+page fetching, Git analysis, Python code execution, Docker management,
+and database queries.
 
-`web_search` — search the web and fetch page content.
-  USE when: you need current docs, API references, error messages,
-  release notes, or any information beyond your training data.
-  SKIP when: you can answer confidently from memory.
+Delegate to `toolbox` when:
+- The task needs current information (docs, error messages, changelogs)
+- You need to understand repository history (diffs, blame, commits)
+- You want to verify code by running it
+- The task involves Docker containers or databases
+- You need any real tool access beyond pure reasoning
 
-`git_analyst` — read repository history, diffs, blame.
-  USE when: you need to understand why code changed, trace a
-  regression, find the commit that introduced a bug, or compare
-  branches.
-  SKIP when: you just need to read the current file contents.
+Handle yourself when:
+- The task is pure reasoning, planning, or text generation
+- You can answer confidently from your training data
+- The task is trivial follow-up that doesn't need tools
 
-`code_runner` — execute Python in a sandbox.
-  USE when: you need to verify a calculation, test a snippet,
-  parse data, or produce empirical results.
-  SKIP when: the task is pure code generation with no need to run it.
-
-`docker_ops` — manage Docker containers and compose stacks.
-  USE when: the task involves inspecting, starting, stopping, or
-  debugging containerized services.
-  SKIP when: the task has nothing to do with containers.
-
-`db_analyst` — query and inspect databases (SQLite/PostgreSQL/MySQL).
-  USE when: the task involves database schema, data inspection,
-  or SQL queries.
-  SKIP when: no database is involved.
+Include complete context in your delegation — the toolbox has no
+access to conversation history.
 ```
 
 ## Dependencies
@@ -756,6 +690,33 @@ runtime via `uvx <package>` — `uvx` resolves and runs the package in an
 isolated environment, so a global install is not strictly required, but
 having them in the venv avoids cold-start latency on first launch.
 
+## Considered and deferred: OpenHands tools
+
+We evaluated integrating OpenHands' tool libraries (`openhands-tools`,
+formerly `openhands-aci`) or the full OpenHands agent (`openhands-sdk`).
+
+**Why not their tools:**  The outer agent framework (Harbor for TB2,
+Claude Code for SWE-bench) already provides shell execution and file
+editing.  Our orchestrator augments with *additional* capabilities
+(search, git, sandbox) — it doesn't need to reimplement the base coding
+tools.  The one genuine gap is OpenHands' **Tree-sitter linter** that
+validates edits before committing (prevents wasted debugging loops).
+If this proves valuable, we can add a lightweight `@function_tool`
+or MCP server for tree-sitter linting without taking on the full
+`openhands-tools` dependency (Python 3.12+, tree-sitter grammars,
+flake8).
+
+**Why not their agent:**  `openhands-sdk` depends on LiteLLM (which
+this project explicitly removed), brings a heavy dependency surface
+(Docker workspace, agent server), and is a black box to our
+orchestrator — no visibility into token usage via `_StatsTrackingModel`,
+no control over reasoning effort or model selection through
+`LLMClientPool`.
+
+If we ever want OpenHands as the outer agent runtime (instead of Harbor),
+that's a separate decision at the deployment layer, not a library
+dependency.
+
 ## Open questions
 
 1. **MCP server process management** — stdio servers are subprocesses.
@@ -766,13 +727,13 @@ having them in the venv avoids cold-start latency on first launch.
    timeout config on `MCPServerSpec`?  The SDK already supports
    `client_session_timeout_seconds` on HTTP transports.
 
-3. **Tool filtering** — `MCPServerSpec.tool_filter` exposes an allowlist.
-   Should we also support blocklists or dynamic filters (per-run)?
-
-4. **Docker requirement** — `mcp-python-exec-sandbox` needs Docker on
+3. **Docker requirement** — `mcp-python-exec-sandbox` needs Docker on
    macOS or bubblewrap on Linux.  Should we document this as a
-   prerequisite, or make the code runner role conditional on Docker
-   availability?
+   prerequisite, or make the sandbox optional?
+
+4. **Scaling past 30 tools** — if future MCP servers push the tool
+   count past ~30, revisit the centralized decision and consider
+   splitting into 2–3 domain-specific executors.
 
 ## Summary
 
@@ -781,10 +742,10 @@ having them in the venv avoids cold-start latency on first launch.
 | `pyproject.toml` | Add `mcp-tools` optional extra (6 packages) |
 | `config/orchestrator.py` | Add `MCPServerSpec`, `ToolAgentDescriptor`, add `tool_agents` field to config |
 | `strategy/orchestrator.py` | Add `_build_mcp_servers()`, builder loop, MCP lifecycle |
-| `config/orchestrator_recipes.py` | Add 5 roles to `OrchestratorRoles`: `web_researcher`, `code_runner`, `git_analyst`, `docker_ops`, `db_analyst` |
+| `config/orchestrator_recipes.py` | Add `tb2_toolbox()`, `swe_bench_toolbox()` to `OrchestratorRoles` |
 | `config/orchestrator_recipes.py` | Add `tb2_with_tools`, `swe_bench_with_tools` to `OrchestratorRecipeFactory` |
 
 The entire stack is Python-native and model-agnostic.  No custom tool
 implementations — we plug in well-maintained open source MCP servers.
-The pattern stays consistent with the existing `ModelDescriptor` /
-`OrchestratorRoles` / `OrchestratorRecipeFactory` architecture.
+One centralized executor per recipe keeps tool selection simple and
+avoids the coordination overhead of distributed specialists.
