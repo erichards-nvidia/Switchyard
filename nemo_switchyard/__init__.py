@@ -26,6 +26,15 @@ from nemo_switchyard.chat_response import (
     ResponseStream,
     StreamingChatResponse,
 )
+from nemo_switchyard.infra import (
+    DefaultResponseTranslator,
+    LLMBackend,
+    OpenAILLMBackend,
+    RequestProcessor,
+    ResponseProcessor,
+    ResponseTranslator,
+    SwitchyardV2,
+)
 from nemo_switchyard.config.latency_routing import (
     NemoSwitchyardLatencyRoutingStrategyConfig,
 )
@@ -98,6 +107,14 @@ __all__ = [
     "OpenAIChatRequest",
     "ResponsesChatRequest",
     "AnthropicChatRequest",
+    # Chain infrastructure (V2)
+    "SwitchyardV2",
+    "RequestProcessor",
+    "LLMBackend",
+    "ResponseProcessor",
+    "ResponseTranslator",
+    "OpenAILLMBackend",
+    "DefaultResponseTranslator",
     # ChatResponse types (V2)
     "ChatResponse",
     "ChatResponseType",
