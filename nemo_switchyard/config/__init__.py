@@ -20,6 +20,12 @@ from nemo_switchyard.config.orchestrator.agents_sdk import (
     NemoSwitchyardAgentsSdkOrchestratorStrategyConfig,
     SpecialistAgentSpec,
 )
+from nemo_switchyard.config.orchestrator.langgraph import (
+    LangGraphCheckpointerConfig,
+    LangGraphNodeConfig,
+    MCPServerSpec,
+    NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+)
 from nemo_switchyard.config.orchestrator.recipes import (
     OrchestratorRoles,
 )
@@ -52,6 +58,10 @@ __all__ = [
     "ModelDescriptor",
     "NemoSwitchyardAgentsSdkOrchestratorStrategyConfig",
     "SpecialistAgentSpec",
+    "LangGraphCheckpointerConfig",
+    "LangGraphNodeConfig",
+    "MCPServerSpec",
+    "NemoSwitchyardLangGraphOrchestratorStrategyConfig",
     "OrchestratorRoles",
     "PluginRouterStrategyConfig",
     "ModelBackendConfig",

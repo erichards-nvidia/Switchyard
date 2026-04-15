@@ -24,6 +24,9 @@ from nemo_switchyard.strategy.openai_to_anthropic import (
 from nemo_switchyard.strategy.orchestrator.agents_sdk import (
     NemoSwitchyardAgentsSdkOrchestratorStrategy,
 )
+from nemo_switchyard.strategy.orchestrator.langgraph import (
+    NemoSwitchyardLangGraphOrchestratorStrategy,
+)
 from nemo_switchyard.strategy.plugin_router import (
     NemoSwitchyardPluginRouterStrategy,
 )
@@ -53,6 +56,7 @@ __all__ = [
     "NemoSwitchyardModelComparisonStrategy",
     "NemoSwitchyardPluginRouterStrategy",
     "NemoSwitchyardAgentsSdkOrchestratorStrategy",
+    "NemoSwitchyardLangGraphOrchestratorStrategy",
     "NemoSwitchyardLatencyRoutingStrategy",
     "NemoSwitchyardLatencyServiceRoutingStrategy",
     "RequestPreparationMixin",

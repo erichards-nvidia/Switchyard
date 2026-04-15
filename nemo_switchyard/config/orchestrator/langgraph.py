@@ -1,0 +1,135 @@
+"""Configuration for the LangGraph orchestrator strategy."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+
+@dataclass
+class MCPServerSpec:
+    """Describes an MCP server to attach to the orchestrator.
+
+    Supports stdio (local subprocess) and HTTP (remote) transports.
+
+    Attributes:
+        name: Human-readable name for the server (used in logs and tool
+            namespacing).
+        transport: Transport protocol: ``"stdio"`` for local subprocess,
+            ``"streamable_http"`` or ``"sse"`` for remote servers.
+        command: Executable to launch (stdio only), e.g. ``"uvx"``.
+        args: Command-line arguments (stdio only),
+            e.g. ``["duckduckgo-mcp-server"]``.
+        env: Extra environment variables for the subprocess (stdio only).
+        url: Server URL (HTTP transports only).
+        headers: Extra HTTP headers (HTTP transports only).
+        cache_tools_list: Cache the tool schema from ``list_tools()``.
+            Saves a round trip on every graph invocation.
+        tool_filter: Allowlist of tool names to expose.  ``None`` exposes
+            all tools from the server.
+    """
+
+    name: str
+    transport: str = "stdio"
+
+    # stdio transport
+    command: str | None = None
+    args: list[str] = field(default_factory=list)
+    env: dict[str, str] | None = None
+
+    # HTTP transports
+    url: str | None = None
+    headers: dict[str, str] | None = None
+
+    cache_tools_list: bool = True
+    tool_filter: list[str] | None = None
+
+
+@dataclass
+class LangGraphNodeConfig:
+    """Describes a node in the orchestrator graph.
+
+    Each node wraps an LLM call.  The graph builder uses these to
+    create ``ChatOpenAI`` instances and bind them to graph nodes.
+
+    Attributes:
+        name: Node identifier in the graph (e.g. ``"executor"``).
+        model_id: Model name for the LLM backing this node.
+        instructions: System prompt for this node.  ``None`` uses the
+            strategy's default.
+        api_key: API key override for this node's LLM.  ``None`` falls
+            back to the strategy-level key.
+        base_url: Base URL override for this node's LLM.  ``None`` falls
+            back to the strategy-level URL.
+        max_output_tokens: Maximum output tokens for this node's LLM.
+            ``None`` uses the model default.
+        reasoning_effort: Reasoning effort level (``"low"``, ``"medium"``,
+            ``"high"``).  ``None`` leaves it unset.
+    """
+
+    name: str
+    model_id: str
+    instructions: str | None = None
+    api_key: str | None = None
+    base_url: str | None = None
+    max_output_tokens: int | None = None
+    reasoning_effort: str | None = None
+
+
+@dataclass
+class LangGraphCheckpointerConfig:
+    """Checkpointer settings for graph state persistence.
+
+    The checkpointer enables ``interrupt()`` / ``Command(resume=...)``
+    by saving the graph state between HTTP round trips.
+
+    Attributes:
+        backend: Storage backend: ``"memory"`` (default, in-process),
+            ``"sqlite"``, or ``"postgres"``.
+        connection_string: Database URL for sqlite/postgres backends.
+            Ignored for ``"memory"``.
+        ttl_seconds: Time-to-live for suspended graph states.  After
+            this period, the state is eligible for eviction.
+    """
+
+    backend: str = "memory"
+    connection_string: str | None = None
+    ttl_seconds: int = 3600
+
+
+@dataclass
+class NemoSwitchyardLangGraphOrchestratorStrategyConfig:
+    """Configuration for the LangGraph-based orchestrator strategy.
+
+    Attributes:
+        graph_type: Which graph topology to build.  ``"executor"`` is a
+            single executor with tool loop (default).  ``"evaluator"``
+            adds a reviewer node after the executor.  ``"plan_execute"``
+            adds a planner node before the executor.
+        nodes: LLM-backed nodes in the orchestrator graph.  At minimum,
+            one node named ``"executor"`` is required.
+        mcp_servers: MCP servers providing internal tools (web search,
+            git, code sandbox, etc.).
+        checkpointer: Graph state persistence config for interrupt/resume.
+        orchestrator_instructions: System prompt for the orchestrator.
+            ``None`` uses the strategy's built-in default.
+        delegation_guidance: Guidance text appended to the orchestrator
+            prompt describing when to use tools vs. reason directly.
+        max_iterations: Hard limit on graph execution steps (prevents
+            infinite loops).
+        api_key: Default API key for LLM nodes.  Individual
+            ``LangGraphNodeConfig.api_key`` overrides take precedence.
+        base_url: Default base URL for LLM nodes.  Individual
+            ``LangGraphNodeConfig.base_url`` overrides take precedence.
+    """
+
+    graph_type: str = "executor"
+    nodes: list[LangGraphNodeConfig] = field(default_factory=list)
+    mcp_servers: list[MCPServerSpec] = field(default_factory=list)
+    checkpointer: LangGraphCheckpointerConfig = field(
+        default_factory=LangGraphCheckpointerConfig,
+    )
+    orchestrator_instructions: str | None = None
+    delegation_guidance: str | None = None
+    max_iterations: int = 25
+    api_key: str | None = None
+    base_url: str | None = None

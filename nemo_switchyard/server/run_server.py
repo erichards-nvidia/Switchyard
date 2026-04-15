@@ -530,8 +530,28 @@ def _cmd_orchestrator(args: argparse.Namespace) -> None:
     if api_key and not os.environ.get("OPENAI_API_KEY"):
         os.environ["OPENAI_API_KEY"] = api_key
 
+    engine = getattr(args, "engine", "agents-sdk")
     preset = getattr(args, "preset", None)
 
+    # ----- LangGraph engine -----
+    if engine == "langgraph":
+        switchyard = NemoSwitchyardRecipes.orchestrator_langgraph_recipe(
+            preset=preset,
+            executor_model=args.orchestrator_model,
+            api_key=api_key,
+            base_url=api_base,
+            max_iterations=getattr(args, "max_iterations", 25),
+        )
+        logger.info(
+            "LangGraph orchestrator: model=%s, preset=%s, max_iterations=%d",
+            args.orchestrator_model,
+            preset or "(none)",
+            getattr(args, "max_iterations", 25),
+        )
+        _build_and_serve(args, switchyard.strategies, inbound_default="openai")
+        return
+
+    # ----- Agents SDK engine (default) -----
     if preset:
         switchyard = NemoSwitchyardRecipes.orchestrator_recipe(
             preset=preset,
@@ -938,6 +958,15 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     _add_common_args(orc)
+    orc.add_argument(
+        "--engine", type=str, default="agents-sdk",
+        choices=["agents-sdk", "langgraph"],
+        help="Orchestration engine (default: agents-sdk)",
+    )
+    orc.add_argument(
+        "--max-iterations", type=int, default=25,
+        help="LangGraph graph execution step limit (default: 25)",
+    )
     from nemo_switchyard.config.orchestrator.recipes import OrchestratorRecipeFactory
     orc.add_argument(
         "--preset", type=str, default=None,

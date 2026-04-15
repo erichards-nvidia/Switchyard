@@ -41,6 +41,11 @@ dependencies = [
 benchmark = [
     "harbor @ git+https://github.com/laude-institute/harbor.git@edff2f966ad398a5b2bf9d97f2f17c59c54c4065 ; python_version >= '3.12'",
 ]
+langgraph = [
+    "langgraph>=0.3",
+    "langchain-mcp-adapters>=0.1",
+    "langchain-openai>=0.3",
+]
 dev = [
     "pytest>=7.4.0",
     "pytest-asyncio>=0.21.0",
