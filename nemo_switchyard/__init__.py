@@ -93,15 +93,12 @@ from nemo_switchyard.strategy import (
     NemoSwitchyardModelComparisonStrategy,
     NemoSwitchyardNoOpStrategy,
     NemoSwitchyardOpenAIToAnthropicStrategy,
-    NemoSwitchyardOrchestratorStrategy,
     NemoSwitchyardRequestBufferStrategy,
     NemoSwitchyardRouteLLMStrategy,
     NemoSwitchyardStatsStrategy,
     NemoSwitchyardStrategy,
     NemoSwitchyardStreamingDataLoggingStrategy,
 )
-
-NemoSwitchyardOrchestratorStrategyConfig = NemoSwitchyardAgentsSdkOrchestratorStrategyConfig
 
 __all__ = [
     # ChatRequest types (V2)
@@ -145,7 +142,6 @@ __all__ = [
     "NemoSwitchyardNoOpStrategy",
     "NemoSwitchyardModelComparisonStrategy",
     "NemoSwitchyardAgentsSdkOrchestratorStrategy",
-    "NemoSwitchyardOrchestratorStrategy",
     "NemoSwitchyardRequestBufferStrategy",
     "NemoSwitchyardLatencyRoutingStrategy",
     "NemoSwitchyardLatencyServiceRoutingStrategy",
@@ -167,7 +163,6 @@ __all__ = [
     "NemoSwitchyardLatencyRoutingStrategyConfig",
     "NemoSwitchyardLatencyServiceRoutingStrategyConfig",
     "NemoSwitchyardAgentsSdkOrchestratorStrategyConfig",
-    "NemoSwitchyardOrchestratorStrategyConfig",
     "ModelDescriptor",
     "OrchestratorRecipeFactory",
     "OrchestratorRoles",

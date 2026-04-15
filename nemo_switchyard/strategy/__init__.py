@@ -39,8 +39,6 @@ from nemo_switchyard.strategy.streaming_data_logging import (
     NemoSwitchyardStreamingDataLoggingStrategy,
 )
 
-NemoSwitchyardOrchestratorStrategy = NemoSwitchyardAgentsSdkOrchestratorStrategy
-
 __all__ = [
     "NemoSwitchyardStrategy",
     "NemoSwitchyardRouteLLMStrategy",
@@ -55,7 +53,6 @@ __all__ = [
     "NemoSwitchyardModelComparisonStrategy",
     "NemoSwitchyardPluginRouterStrategy",
     "NemoSwitchyardAgentsSdkOrchestratorStrategy",
-    "NemoSwitchyardOrchestratorStrategy",
     "NemoSwitchyardLatencyRoutingStrategy",
     "NemoSwitchyardLatencyServiceRoutingStrategy",
     "RequestPreparationMixin",

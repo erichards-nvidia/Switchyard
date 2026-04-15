@@ -44,8 +44,6 @@ from nemo_switchyard.config.translator import (
     NemoSwitchyardTranslatorStrategyConfig,
 )
 
-NemoSwitchyardOrchestratorStrategyConfig = NemoSwitchyardAgentsSdkOrchestratorStrategyConfig
-
 __all__ = [
     "NemoSwitchyardDebugStrategyConfig",
     "NemoSwitchyardLatencyRoutingStrategyConfig",
@@ -53,7 +51,6 @@ __all__ = [
     "NemoSwitchyardOpenAIClientStrategyConfig",
     "ModelDescriptor",
     "NemoSwitchyardAgentsSdkOrchestratorStrategyConfig",
-    "NemoSwitchyardOrchestratorStrategyConfig",
     "SpecialistAgentSpec",
     "OrchestratorRoles",
     "PluginRouterStrategyConfig",
