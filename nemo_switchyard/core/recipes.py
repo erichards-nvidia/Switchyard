@@ -19,7 +19,7 @@ from nemo_switchyard.strategy.streaming_data_logging import (
 )
 
 if TYPE_CHECKING:
-    from nemo_switchyard.config.orchestrator import (
+    from nemo_switchyard.config.orchestrator.agents_sdk import (
         ModelDescriptor,
         NemoSwitchyardOrchestratorStrategyConfig,
     )
@@ -340,13 +340,13 @@ class NemoSwitchyardRecipes:
             debug: Enable debug printing of request/response.
             debug_truncate: Max characters in debug output.
         """
-        from nemo_switchyard.config.orchestrator import (
+        from nemo_switchyard.config.orchestrator.agents_sdk import (
             NemoSwitchyardOrchestratorStrategyConfig,
         )
-        from nemo_switchyard.config.orchestrator_recipes import (
+        from nemo_switchyard.config.orchestrator.recipes import (
             OrchestratorRecipeFactory,
         )
-        from nemo_switchyard.strategy.orchestrator import (
+        from nemo_switchyard.strategy.orchestrator.agents_sdk import (
             NemoSwitchyardOrchestratorStrategy,
         )
 

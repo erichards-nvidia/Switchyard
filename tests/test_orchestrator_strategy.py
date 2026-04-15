@@ -19,7 +19,7 @@ from nemo_switchyard.strategy.orchestrator import (
     NemoSwitchyardOrchestratorStrategy,
 )
 
-_RUNNER = "nemo_switchyard.strategy.orchestrator.Runner"
+_RUNNER = "nemo_switchyard.strategy.orchestrator.agents_sdk.Runner"
 
 
 def _make_config(**overrides) -> NemoSwitchyardOrchestratorStrategyConfig:
@@ -831,7 +831,7 @@ class TestSpecialistCustomization:
         assert result == "Focus on clean, tested, idiomatic Python code."
 
     def test_no_instructions_uses_default(self):
-        from nemo_switchyard.strategy.orchestrator import (
+        from nemo_switchyard.strategy.orchestrator.agents_sdk import (
             _DEFAULT_SPECIALIST_INSTRUCTIONS,
         )
 
@@ -884,28 +884,28 @@ class TestSanitizeToolName:
     """Verify _sanitize_tool_name handles various model ID patterns."""
 
     def test_slashes_replaced(self):
-        from nemo_switchyard.strategy.orchestrator import (
+        from nemo_switchyard.strategy.orchestrator.agents_sdk import (
             _sanitize_tool_name,
         )
 
         assert _sanitize_tool_name("openai/gpt-4o") == "openai_gpt_4o"
 
     def test_hyphens_replaced(self):
-        from nemo_switchyard.strategy.orchestrator import (
+        from nemo_switchyard.strategy.orchestrator.agents_sdk import (
             _sanitize_tool_name,
         )
 
         assert _sanitize_tool_name("nemotron-3-super") == "nemotron_3_super"
 
     def test_dots_replaced(self):
-        from nemo_switchyard.strategy.orchestrator import (
+        from nemo_switchyard.strategy.orchestrator.agents_sdk import (
             _sanitize_tool_name,
         )
 
         assert _sanitize_tool_name("gpt-5.2") == "gpt_5_2"
 
     def test_already_clean(self):
-        from nemo_switchyard.strategy.orchestrator import (
+        from nemo_switchyard.strategy.orchestrator.agents_sdk import (
             _sanitize_tool_name,
         )
 
@@ -1203,7 +1203,7 @@ class TestStreaming:
 # ------------------------------------------------------------------ #
 
 
-from nemo_switchyard.strategy.orchestrator import (  # noqa: E402
+from nemo_switchyard.strategy.orchestrator.agents_sdk import (  # noqa: E402
     OrchestratorStats as _OrchestratorStats,
 )
 
@@ -1302,7 +1302,7 @@ class TestOrchestratorStats:
 # ------------------------------------------------------------------ #
 
 
-from nemo_switchyard.config.orchestrator_recipes import (  # noqa: E402
+from nemo_switchyard.config.orchestrator.recipes import (  # noqa: E402
     OrchestratorRecipeFactory,
 )
 
@@ -1477,9 +1477,9 @@ class TestRecipePresetIntegration:
         assert isinstance(proxy, NemoSwitchyard)
 
     def test_invalid_preset_raises(self):
-        from nemo_switchyard.core.recipes import NemoSwitchyardRecipes
-
         import pytest as _pytest  # noqa: PT013
+
+        from nemo_switchyard.core.recipes import NemoSwitchyardRecipes
 
         with _pytest.raises(ValueError, match="Unknown orchestrator recipe"):
             NemoSwitchyardRecipes.orchestrator_recipe(
@@ -1488,9 +1488,9 @@ class TestRecipePresetIntegration:
             )
 
     def test_no_preset_no_model_raises(self):
-        from nemo_switchyard.core.recipes import NemoSwitchyardRecipes
-
         import pytest as _pytest  # noqa: PT013
+
+        from nemo_switchyard.core.recipes import NemoSwitchyardRecipes
 
         with _pytest.raises(ValueError, match="orchestrator_model is required"):
             NemoSwitchyardRecipes.orchestrator_recipe(

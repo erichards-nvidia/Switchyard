@@ -21,7 +21,7 @@ from nemo_switchyard.strategy.openai_client import (
 from nemo_switchyard.strategy.openai_to_anthropic import (
     NemoSwitchyardOpenAIToAnthropicStrategy,
 )
-from nemo_switchyard.strategy.orchestrator import (
+from nemo_switchyard.strategy.orchestrator.agents_sdk import (
     NemoSwitchyardOrchestratorStrategy,
 )
 from nemo_switchyard.strategy.plugin_router import (

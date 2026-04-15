@@ -481,10 +481,10 @@ def _cmd_routellm(args: argparse.Namespace) -> None:
 
 def _cmd_orchestrator(args: argparse.Namespace) -> None:
     """Central orchestrator with specialist LLMs as agent-tools."""
-    from nemo_switchyard.config.orchestrator import (
+    from nemo_switchyard.config.orchestrator.agents_sdk import (
         ModelDescriptor,
     )
-    from nemo_switchyard.config.orchestrator_recipes import (
+    from nemo_switchyard.config.orchestrator.recipes import (
         OrchestratorRecipeFactory,
     )
     from nemo_switchyard.config.routellm import (
@@ -938,7 +938,7 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     _add_common_args(orc)
-    from nemo_switchyard.config.orchestrator_recipes import OrchestratorRecipeFactory
+    from nemo_switchyard.config.orchestrator.recipes import OrchestratorRecipeFactory
     orc.add_argument(
         "--preset", type=str, default=None,
         choices=OrchestratorRecipeFactory.RECIPES,
