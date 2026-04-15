@@ -4,8 +4,6 @@ from dataclasses import dataclass
 from typing import Any
 from unittest.mock import MagicMock
 
-import pytest
-
 from nemo_switchyard.chat_request.anthropic import AnthropicChatRequest
 from nemo_switchyard.chat_request.openai_chat import OpenAIChatRequest
 from nemo_switchyard.chat_request.openai_responses import ResponsesChatRequest
@@ -16,10 +14,7 @@ from nemo_switchyard.chat_response.openai_chat import (
 )
 from nemo_switchyard.translation.response_engine import ChatResponseTranslationEngine
 
-
-@pytest.fixture
-def engine():
-    return ChatResponseTranslationEngine()
+E = ChatResponseTranslationEngine
 
 
 def _make_completion(content: str = "Hello!", model: str = "gpt-4o") -> MagicMock:
@@ -104,16 +99,16 @@ def _make_tool_completion(model: str = "gpt-4o") -> MagicMock:
 
 
 class TestTranslate:
-    def test_openai_passthrough(self, engine):
+    def test_openai_passthrough(self):
         """OpenAI request → passthrough (returns ChatCompletion body)."""
         completion = _make_completion()
         resp = CompletionChatResponse(completion)
         req = OpenAIChatRequest({"model": "gpt-4o", "messages": []})
 
-        result = engine.translate(req, resp)
+        result = E.translate(req, resp)
         assert result is completion
 
-    def test_anthropic_translation(self, engine):
+    def test_anthropic_translation(self):
         """Anthropic request → translates to Anthropic Messages format."""
         completion = _make_completion(content="Hi there", model="claude-sonnet-4-20250514")
         resp = CompletionChatResponse(completion)
@@ -123,14 +118,14 @@ class TestTranslate:
             "max_tokens": 1024,
         })
 
-        result = engine.translate(req, resp)
+        result = E.translate(req, resp)
         assert isinstance(result, dict)
         assert result["type"] == "message"
         assert result["role"] == "assistant"
         assert result["content"][0]["type"] == "text"
         assert result["content"][0]["text"] == "Hi there"
 
-    def test_anthropic_tool_call_translation(self, engine):
+    def test_anthropic_tool_call_translation(self):
         """Anthropic request with tool calls → Anthropic tool_use blocks."""
         completion = _make_tool_completion(model="claude-sonnet-4-20250514")
         resp = CompletionChatResponse(completion)
@@ -140,7 +135,7 @@ class TestTranslate:
             "max_tokens": 1024,
         })
 
-        result = engine.translate(req, resp)
+        result = E.translate(req, resp)
         assert isinstance(result, dict)
         assert result["stop_reason"] == "tool_use"
         tool_use_blocks = [
@@ -149,7 +144,7 @@ class TestTranslate:
         assert len(tool_use_blocks) == 1
         assert tool_use_blocks[0]["name"] == "get_weather"
 
-    def test_responses_translation(self, engine):
+    def test_responses_translation(self):
         """Responses request → translates to Responses API format."""
         completion = _make_completion(content="Hello!", model="gpt-4o")
         resp = CompletionChatResponse(completion)
@@ -158,7 +153,7 @@ class TestTranslate:
             "input": "Hi",
         })
 
-        result = engine.translate(req, resp)
+        result = E.translate(req, resp)
         assert isinstance(result, dict)
         assert result["object"] == "response"
         assert result["status"] == "completed"
@@ -196,16 +191,16 @@ async def _async_chunks(*chunks):
 
 
 class TestTranslateStream:
-    def test_openai_stream_passthrough(self, engine):
+    def test_openai_stream_passthrough(self):
         """OpenAI request → returns the ResponseStream directly."""
         mock_stream = MagicMock(spec=ResponseStream)
         resp = StreamingChatResponse(mock_stream)
         req = OpenAIChatRequest({"model": "gpt-4o", "messages": []})
 
-        result = engine.translate_stream(req, resp)
+        result = E.translate_stream(req, resp)
         assert result is mock_stream
 
-    async def test_anthropic_stream_translation(self, engine):
+    async def test_anthropic_stream_translation(self):
         """Anthropic request → returns async iterator of Anthropic SSE dicts."""
         chunks = [
             MockChunk(choices=[MockChoice(delta=MockDelta(content="Hi"))]),
@@ -219,14 +214,14 @@ class TestTranslateStream:
             "max_tokens": 1024,
         })
 
-        result = engine.translate_stream(req, resp)
+        result = E.translate_stream(req, resp)
         events = [e async for e in result]
 
         event_types = [e["type"] for e in events]
         assert "message_start" in event_types
         assert "message_stop" in event_types
 
-    async def test_responses_stream_translation(self, engine):
+    async def test_responses_stream_translation(self):
         """Responses request → returns async iterator of SSE strings."""
         chunks = [
             MockChunk(choices=[MockChoice(delta=MockDelta(content="Hello"))]),
@@ -239,7 +234,7 @@ class TestTranslateStream:
             "input": "Hi",
         })
 
-        result = engine.translate_stream(req, resp)
+        result = E.translate_stream(req, resp)
         events = [e async for e in result]
 
         # SSE strings should contain lifecycle events

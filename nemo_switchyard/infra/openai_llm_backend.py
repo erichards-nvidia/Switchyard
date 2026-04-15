@@ -29,17 +29,11 @@ class OpenAILLMBackend(LLMBackend):
     requests to Chat Completions format via ``ChatRequestTranslationEngine``.
     """
 
-    def __init__(
-        self,
-        client: OpenAILLMClient,
-        *,
-        request_engine: ChatRequestTranslationEngine | None = None,
-    ) -> None:
+    def __init__(self, client: OpenAILLMClient) -> None:
         self._client = client
-        self._request_engine = request_engine or ChatRequestTranslationEngine()
 
     async def call(self, ctx: ProxyContext, request: ChatRequest) -> ChatResponse:
-        openai_request = self._request_engine.to_openai_chat(request)
+        openai_request = ChatRequestTranslationEngine.to_openai_chat(request)
 
         model = openai_request.body.get("model", "<unknown>")
         ctx.metadata["_proxy_actual_model"] = model

@@ -48,7 +48,8 @@ class ChatRequestTranslationEngine:
     # to_openai_chat
     # ------------------------------------------------------------------
 
-    def to_openai_chat(self, request: ChatRequest) -> OpenAIChatRequest:
+    @staticmethod
+    def to_openai_chat(request: ChatRequest) -> OpenAIChatRequest:
         """Convert any ``ChatRequest`` to OpenAI Chat Completions format.
 
         No-op if the request is already an ``OpenAIChatRequest``.
@@ -75,7 +76,8 @@ class ChatRequestTranslationEngine:
     # to_anthropic
     # ------------------------------------------------------------------
 
-    def to_anthropic(self, request: ChatRequest) -> AnthropicChatRequest:
+    @staticmethod
+    def to_anthropic(request: ChatRequest) -> AnthropicChatRequest:
         """Convert any ``ChatRequest`` to Anthropic Messages format.
 
         No-op if the request is already an ``AnthropicChatRequest``.
@@ -98,7 +100,8 @@ class ChatRequestTranslationEngine:
     # to_responses
     # ------------------------------------------------------------------
 
-    def to_responses(self, request: ChatRequest) -> ResponsesChatRequest:
+    @staticmethod
+    def to_responses(request: ChatRequest) -> ResponsesChatRequest:
         """Convert any ``ChatRequest`` to OpenAI Responses API format.
 
         No-op if the request is already a ``ResponsesChatRequest``.

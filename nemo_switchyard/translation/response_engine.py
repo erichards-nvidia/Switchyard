@@ -54,8 +54,8 @@ class ChatResponseTranslationEngine:
     # Non-streaming
     # ------------------------------------------------------------------
 
+    @staticmethod
     def translate(
-        self,
         request: ChatRequest,
         response: CompletionChatResponse,
     ) -> dict[str, Any] | ChatCompletion:
@@ -89,8 +89,8 @@ class ChatResponseTranslationEngine:
     # Streaming
     # ------------------------------------------------------------------
 
+    @staticmethod
     def translate_stream(
-        self,
         request: ChatRequest,
         response: StreamingChatResponse,
     ) -> ResponseStream | AsyncIterator[dict[str, Any]] | AsyncIterator[str]:

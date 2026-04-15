@@ -9,10 +9,7 @@ from nemo_switchyard.chat_request.openai_chat import OpenAIChatRequest
 from nemo_switchyard.chat_request.openai_responses import ResponsesChatRequest
 from nemo_switchyard.translation.request_engine import ChatRequestTranslationEngine
 
-
-@pytest.fixture
-def engine():
-    return ChatRequestTranslationEngine()
+E = ChatRequestTranslationEngine
 
 
 # =========================================================================
@@ -21,14 +18,14 @@ def engine():
 
 
 class TestToOpenAIChat:
-    def test_openai_passthrough(self, engine):
+    def test_openai_passthrough(self):
         """OpenAIChatRequest passes through unchanged (same object)."""
         body = {"model": "gpt-4o", "messages": [{"role": "user", "content": "Hi"}]}
         req = OpenAIChatRequest(body)
-        result = engine.to_openai_chat(req)
+        result = E.to_openai_chat(req)
         assert result is req
 
-    def test_anthropic_to_openai_basic(self, engine):
+    def test_anthropic_to_openai_basic(self):
         """AnthropicChatRequest is converted to OpenAIChatRequest."""
         body = {
             "model": "claude-sonnet-4-20250514",
@@ -37,7 +34,7 @@ class TestToOpenAIChat:
             "system": "Be helpful.",
         }
         req = AnthropicChatRequest(body)
-        result = engine.to_openai_chat(req)
+        result = E.to_openai_chat(req)
 
         assert isinstance(result, OpenAIChatRequest)
         msgs = result.body["messages"]
@@ -49,7 +46,7 @@ class TestToOpenAIChat:
         assert msgs[1]["content"] == "Hello"
         assert result.body["model"] == "claude-sonnet-4-20250514"
 
-    def test_anthropic_to_openai_with_tools(self, engine):
+    def test_anthropic_to_openai_with_tools(self):
         """Anthropic tools are converted to OpenAI tool format."""
         body = {
             "model": "claude-sonnet-4-20250514",
@@ -67,14 +64,14 @@ class TestToOpenAIChat:
             ],
         }
         req = AnthropicChatRequest(body)
-        result = engine.to_openai_chat(req)
+        result = E.to_openai_chat(req)
 
         assert isinstance(result, OpenAIChatRequest)
         tools = result.body.get("tools", [])
         assert len(tools) == 1
         assert tools[0]["function"]["name"] == "get_weather"
 
-    def test_anthropic_to_openai_does_not_mutate_original(self, engine):
+    def test_anthropic_to_openai_does_not_mutate_original(self):
         """The original AnthropicChatRequest body is not modified."""
         body = {
             "model": "claude-sonnet-4-20250514",
@@ -83,10 +80,10 @@ class TestToOpenAIChat:
         }
         original = copy.deepcopy(body)
         req = AnthropicChatRequest(body)
-        engine.to_openai_chat(req)
+        E.to_openai_chat(req)
         assert req.body == original
 
-    def test_responses_to_openai_basic(self, engine):
+    def test_responses_to_openai_basic(self):
         """ResponsesChatRequest is converted to OpenAIChatRequest."""
         body = {
             "model": "gpt-4o",
@@ -94,7 +91,7 @@ class TestToOpenAIChat:
             "instructions": "Be brief.",
         }
         req = ResponsesChatRequest(body)
-        result = engine.to_openai_chat(req)
+        result = E.to_openai_chat(req)
 
         assert isinstance(result, OpenAIChatRequest)
         msgs = result.body["messages"]
@@ -103,7 +100,7 @@ class TestToOpenAIChat:
         assert msgs[1]["role"] == "user"
         assert msgs[1]["content"] == "Hello world"
 
-    def test_responses_to_openai_with_tools(self, engine):
+    def test_responses_to_openai_with_tools(self):
         """Responses API tools are converted to OpenAI tool format."""
         body = {
             "model": "gpt-4o",
@@ -120,18 +117,18 @@ class TestToOpenAIChat:
             ],
         }
         req = ResponsesChatRequest(body)
-        result = engine.to_openai_chat(req)
+        result = E.to_openai_chat(req)
 
         tools = result.body.get("tools", [])
         assert len(tools) == 1
         assert tools[0]["function"]["name"] == "get_weather"
 
-    def test_responses_to_openai_does_not_mutate_original(self, engine):
+    def test_responses_to_openai_does_not_mutate_original(self):
         """The original ResponsesChatRequest body is not modified."""
         body = {"model": "gpt-4o", "input": "Hi"}
         original = copy.deepcopy(body)
         req = ResponsesChatRequest(body)
-        engine.to_openai_chat(req)
+        E.to_openai_chat(req)
         assert req.body == original
 
 
@@ -141,7 +138,7 @@ class TestToOpenAIChat:
 
 
 class TestToAnthropic:
-    def test_anthropic_passthrough(self, engine):
+    def test_anthropic_passthrough(self):
         """AnthropicChatRequest passes through unchanged."""
         body = {
             "model": "claude-sonnet-4-20250514",
@@ -149,10 +146,10 @@ class TestToAnthropic:
             "max_tokens": 1024,
         }
         req = AnthropicChatRequest(body)
-        result = engine.to_anthropic(req)
+        result = E.to_anthropic(req)
         assert result is req
 
-    def test_openai_to_anthropic(self, engine):
+    def test_openai_to_anthropic(self):
         """OpenAIChatRequest is converted to AnthropicChatRequest."""
         body = {
             "model": "gpt-4o",
@@ -163,18 +160,18 @@ class TestToAnthropic:
             "max_tokens": 1024,
         }
         req = OpenAIChatRequest(body)
-        result = engine.to_anthropic(req)
+        result = E.to_anthropic(req)
 
         assert isinstance(result, AnthropicChatRequest)
         assert result.body["system"] == "Be helpful."
         assert result.body["model"] == "gpt-4o"
 
-    def test_responses_to_anthropic_not_implemented(self, engine):
+    def test_responses_to_anthropic_not_implemented(self):
         """Responses → Anthropic is not implemented in Phase 1."""
         body = {"model": "gpt-4o", "input": "Hi"}
         req = ResponsesChatRequest(body)
         with pytest.raises(NotImplementedError):
-            engine.to_anthropic(req)
+            E.to_anthropic(req)
 
 
 # =========================================================================
@@ -183,21 +180,21 @@ class TestToAnthropic:
 
 
 class TestToResponses:
-    def test_responses_passthrough(self, engine):
+    def test_responses_passthrough(self):
         """ResponsesChatRequest passes through unchanged."""
         body = {"model": "gpt-4o", "input": "Hi"}
         req = ResponsesChatRequest(body)
-        result = engine.to_responses(req)
+        result = E.to_responses(req)
         assert result is req
 
-    def test_openai_to_responses_not_implemented(self, engine):
+    def test_openai_to_responses_not_implemented(self):
         """OpenAI → Responses is not implemented in Phase 1."""
         body = {"model": "gpt-4o", "messages": [{"role": "user", "content": "Hi"}]}
         req = OpenAIChatRequest(body)
         with pytest.raises(NotImplementedError):
-            engine.to_responses(req)
+            E.to_responses(req)
 
-    def test_anthropic_to_responses_not_implemented(self, engine):
+    def test_anthropic_to_responses_not_implemented(self):
         """Anthropic → Responses is not implemented in Phase 1."""
         body = {
             "model": "claude-sonnet-4-20250514",
@@ -206,4 +203,4 @@ class TestToResponses:
         }
         req = AnthropicChatRequest(body)
         with pytest.raises(NotImplementedError):
-            engine.to_responses(req)
+            E.to_responses(req)
