@@ -769,6 +769,29 @@ their own tools, and must speak the standard `tool_calls` protocol
 back to them.  This is a fundamentally different execution model
 that the SDK's nested Runner architecture doesn't support.
 
+## MCP integration via langchain-mcp-adapters
+
+For the LangGraph orchestrator strategy, MCP servers connect via
+`langchain-mcp-adapters`, which converts MCP tool schemas into
+LangChain-compatible `BaseTool` objects.  These tools are assigned to
+graph nodes and executed within Switchyard — the same Python-native MCP
+servers from the earlier design (DuckDuckGo, Fetch, Git, Python sandbox,
+Docker, Database).
+
+```python
+from langchain_mcp_adapters.client import MultiServerMCPClient
+
+async with MultiServerMCPClient({
+    "web-search": {"url": "http://localhost:8001/sse", "transport": "sse"},
+    "git":        {"url": "http://localhost:8002/sse", "transport": "sse"},
+}) as client:
+    internal_tools = await client.get_tools()
+```
+
+MCP servers can use stdio transport (subprocesses, like the current
+design) or HTTP/SSE transport (remote, for shared infrastructure).
+The adapter handles both.
+
 ## LangGraph as an alternative orchestration engine
 
 See [Orchestrator_langgraph.md](Orchestrator_langgraph.md) for the
