@@ -1,244 +1,176 @@
 """Tests for ChatResponseTranslationEngine."""
 
-from dataclasses import dataclass
-from typing import Any
 from unittest.mock import MagicMock
 
-from nemo_switchyard.chat_request.anthropic import AnthropicChatRequest
-from nemo_switchyard.chat_request.openai_chat import OpenAIChatRequest
-from nemo_switchyard.chat_request.openai_responses import ResponsesChatRequest
+import pytest
+from openai.types.chat import ChatCompletion
+from openai.types.chat.chat_completion import Choice
+from openai.types.chat.chat_completion_message import ChatCompletionMessage
+from openai.types.completion_usage import CompletionUsage
+
+from nemo_switchyard.chat_response.anthropic import (
+    AnthropicChatResponse,
+    AnthropicStreamingChatResponse,
+)
 from nemo_switchyard.chat_response.openai_chat import (
     CompletionChatResponse,
     ResponseStream,
     StreamingChatResponse,
+)
+from nemo_switchyard.chat_response.openai_responses import (
+    ResponsesApiChatResponse,
+    ResponsesApiStreamingChatResponse,
 )
 from nemo_switchyard.translation.response_engine import ChatResponseTranslationEngine
 
 E = ChatResponseTranslationEngine
 
 
-def _make_completion(content: str = "Hello!", model: str = "gpt-4o") -> MagicMock:
-    """Build a mock ChatCompletion object."""
-    completion = MagicMock()
-    completion.choices = [
-        MagicMock(
-            message=MagicMock(content=content, tool_calls=None, refusal=None),
-            finish_reason="stop",
-        )
-    ]
-    completion.usage = MagicMock(prompt_tokens=10, completion_tokens=5, total_tokens=15)
-    completion.model = model
-    completion.id = "chatcmpl-test123"
-    completion.model_dump = lambda: {
-        "id": "chatcmpl-test123",
-        "model": model,
-        "choices": [
-            {
-                "message": {"role": "assistant", "content": content, "tool_calls": None},
-                "finish_reason": "stop",
-            }
+def _make_completion(content: str = "Hello!", model: str = "gpt-4o") -> ChatCompletion:
+    return ChatCompletion(
+        id="chatcmpl-test",
+        object="chat.completion",
+        created=1700000000,
+        model=model,
+        choices=[
+            Choice(
+                index=0,
+                message=ChatCompletionMessage(role="assistant", content=content),
+                finish_reason="stop",
+            )
         ],
-        "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
-    }
-    return completion
+        usage=CompletionUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+    )
 
 
-def _make_tool_completion(model: str = "gpt-4o") -> MagicMock:
-    """Build a mock ChatCompletion with a tool call."""
-    completion = MagicMock()
-    completion.choices = [
-        MagicMock(
-            message=MagicMock(
-                content=None,
-                tool_calls=[
-                    MagicMock(
-                        id="call_abc123",
-                        function=MagicMock(
-                            name="get_weather",
-                            arguments='{"location":"SF"}',
-                        ),
-                    )
-                ],
-                refusal=None,
-            ),
-            finish_reason="tool_calls",
-        )
-    ]
-    completion.usage = MagicMock(prompt_tokens=10, completion_tokens=5, total_tokens=15)
-    completion.model = model
-    completion.id = "chatcmpl-tool123"
-    completion.model_dump = lambda: {
-        "id": "chatcmpl-tool123",
-        "model": model,
-        "choices": [
-            {
-                "message": {
-                    "role": "assistant",
-                    "content": None,
-                    "tool_calls": [
-                        {
-                            "id": "call_abc123",
-                            "function": {
-                                "name": "get_weather",
-                                "arguments": '{"location":"SF"}',
-                            },
-                        }
-                    ],
-                },
-                "finish_reason": "tool_calls",
-            }
-        ],
-        "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
-    }
-    return completion
+def _make_anthropic_message(content: str = "Hi there", model: str = "claude-sonnet-4-20250514"):
+    from anthropic.types import Message, TextBlock, Usage
+
+    return Message(
+        id="msg_test123",
+        type="message",
+        role="assistant",
+        content=[TextBlock(type="text", text=content)],
+        model=model,
+        stop_reason="end_turn",
+        stop_sequence=None,
+        usage=Usage(input_tokens=10, output_tokens=5),
+    )
 
 
 # =========================================================================
-# translate (non-streaming)
+# to_openai_chat
 # =========================================================================
 
 
-class TestTranslate:
-    def test_openai_passthrough(self):
-        """OpenAI request → passthrough (returns ChatCompletion body)."""
-        completion = _make_completion()
-        resp = CompletionChatResponse(completion)
-        req = OpenAIChatRequest({"model": "gpt-4o", "messages": []})
+class TestToOpenAIChat:
+    def test_completion_passthrough(self):
+        """CompletionChatResponse passes through unchanged (same object)."""
+        resp = CompletionChatResponse(_make_completion())
+        result = E.to_openai_chat(resp)
+        assert result is resp
 
-        result = E.translate(req, resp)
-        assert result is completion
-
-    def test_anthropic_translation(self):
-        """Anthropic request → translates to Anthropic Messages format."""
-        completion = _make_completion(content="Hi there", model="claude-sonnet-4-20250514")
-        resp = CompletionChatResponse(completion)
-        req = AnthropicChatRequest({
-            "model": "claude-sonnet-4-20250514",
-            "messages": [{"role": "user", "content": "Hi"}],
-            "max_tokens": 1024,
-        })
-
-        result = E.translate(req, resp)
-        assert isinstance(result, dict)
-        assert result["type"] == "message"
-        assert result["role"] == "assistant"
-        assert result["content"][0]["type"] == "text"
-        assert result["content"][0]["text"] == "Hi there"
-
-    def test_anthropic_tool_call_translation(self):
-        """Anthropic request with tool calls → Anthropic tool_use blocks."""
-        completion = _make_tool_completion(model="claude-sonnet-4-20250514")
-        resp = CompletionChatResponse(completion)
-        req = AnthropicChatRequest({
-            "model": "claude-sonnet-4-20250514",
-            "messages": [{"role": "user", "content": "Weather?"}],
-            "max_tokens": 1024,
-        })
-
-        result = E.translate(req, resp)
-        assert isinstance(result, dict)
-        assert result["stop_reason"] == "tool_use"
-        tool_use_blocks = [
-            b for b in result["content"] if b["type"] == "tool_use"
-        ]
-        assert len(tool_use_blocks) == 1
-        assert tool_use_blocks[0]["name"] == "get_weather"
-
-    def test_responses_translation(self):
-        """Responses request → translates to Responses API format."""
-        completion = _make_completion(content="Hello!", model="gpt-4o")
-        resp = CompletionChatResponse(completion)
-        req = ResponsesChatRequest({
-            "model": "gpt-4o",
-            "input": "Hi",
-        })
-
-        result = E.translate(req, resp)
-        assert isinstance(result, dict)
-        assert result["object"] == "response"
-        assert result["status"] == "completed"
-        assert len(result["output"]) == 1
-        assert result["output"][0]["type"] == "message"
-
-
-# =========================================================================
-# translate_stream (streaming)
-# =========================================================================
-
-
-@dataclass
-class MockDelta:
-    content: str | None = None
-    tool_calls: Any = None
-
-
-@dataclass
-class MockChoice:
-    delta: MockDelta | None = None
-    finish_reason: str | None = None
-
-
-@dataclass
-class MockChunk:
-    choices: list[MockChoice] | None = None
-    usage: Any = None
-
-
-async def _async_chunks(*chunks):
-    """Create an async iterator from a list of chunks."""
-    for c in chunks:
-        yield c
-
-
-class TestTranslateStream:
-    def test_openai_stream_passthrough(self):
-        """OpenAI request → returns the ResponseStream directly."""
-        mock_stream = MagicMock(spec=ResponseStream)
-        resp = StreamingChatResponse(mock_stream)
-        req = OpenAIChatRequest({"model": "gpt-4o", "messages": []})
-
-        result = E.translate_stream(req, resp)
-        assert result is mock_stream
-
-    async def test_anthropic_stream_translation(self):
-        """Anthropic request → returns async iterator of Anthropic SSE dicts."""
-        chunks = [
-            MockChunk(choices=[MockChoice(delta=MockDelta(content="Hi"))]),
-            MockChunk(choices=[MockChoice(delta=MockDelta(), finish_reason="stop")]),
-        ]
-        stream = ResponseStream(_async_chunks(*chunks))
+    def test_streaming_passthrough(self):
+        """StreamingChatResponse passes through unchanged (same object)."""
+        stream = MagicMock(spec=ResponseStream)
         resp = StreamingChatResponse(stream)
-        req = AnthropicChatRequest({
-            "model": "claude-sonnet-4-20250514",
-            "messages": [{"role": "user", "content": "Hi"}],
-            "max_tokens": 1024,
-        })
+        result = E.to_openai_chat(resp)
+        assert result is resp
 
-        result = E.translate_stream(req, resp)
-        events = [e async for e in result]
+    def test_anthropic_to_openai(self):
+        """AnthropicChatResponse is converted to CompletionChatResponse."""
+        resp = AnthropicChatResponse(_make_anthropic_message(content="Hello world"))
+        result = E.to_openai_chat(resp)
 
-        event_types = [e["type"] for e in events]
-        assert "message_start" in event_types
-        assert "message_stop" in event_types
+        assert isinstance(result, CompletionChatResponse)
+        assert isinstance(result.body, ChatCompletion)
+        assert result.body.choices[0].message.content == "Hello world"
+        assert result.body.choices[0].finish_reason == "stop"
 
-    async def test_responses_stream_translation(self):
-        """Responses request → returns async iterator of SSE strings."""
-        chunks = [
-            MockChunk(choices=[MockChoice(delta=MockDelta(content="Hello"))]),
-            MockChunk(choices=[MockChoice(delta=MockDelta(), finish_reason="stop")]),
-        ]
-        stream = ResponseStream(_async_chunks(*chunks))
-        resp = StreamingChatResponse(stream)
-        req = ResponsesChatRequest({
-            "model": "gpt-4o",
-            "input": "Hi",
-        })
+    def test_responses_api_not_implemented(self):
+        """ResponsesApiChatResponse → OpenAI is not implemented."""
+        resp = MagicMock(spec=ResponsesApiChatResponse)
+        type(resp).response_type = property(lambda self: None)
+        with pytest.raises(NotImplementedError):
+            E.to_openai_chat(resp)
 
-        result = E.translate_stream(req, resp)
-        events = [e async for e in result]
 
-        # SSE strings should contain lifecycle events
-        all_text = "".join(events)
-        assert "response.created" in all_text
-        assert "response.completed" in all_text
-        assert "Hello" in all_text
+# =========================================================================
+# to_anthropic
+# =========================================================================
+
+
+class TestToAnthropic:
+    def test_anthropic_passthrough(self):
+        """AnthropicChatResponse passes through unchanged."""
+        resp = AnthropicChatResponse(_make_anthropic_message())
+        result = E.to_anthropic(resp)
+        assert result is resp
+
+    def test_anthropic_streaming_passthrough(self):
+        """AnthropicStreamingChatResponse passes through unchanged."""
+        from nemo_switchyard.chat_response.anthropic import AnthropicResponseStream
+
+        stream = MagicMock(spec=AnthropicResponseStream)
+        resp = AnthropicStreamingChatResponse(stream)
+        result = E.to_anthropic(resp)
+        assert result is resp
+
+    def test_openai_to_anthropic(self):
+        """CompletionChatResponse is converted to AnthropicChatResponse."""
+        resp = CompletionChatResponse(_make_completion(content="Hello world"))
+        result = E.to_anthropic(resp)
+
+        assert isinstance(result, AnthropicChatResponse)
+        body = result.body
+        assert body.role == "assistant"
+        assert body.stop_reason == "end_turn"
+        assert len(body.content) == 1
+        assert body.content[0].text == "Hello world"
+
+    def test_responses_api_not_implemented(self):
+        """ResponsesApiChatResponse → Anthropic is not implemented."""
+        resp = MagicMock(spec=ResponsesApiChatResponse)
+        type(resp).response_type = property(lambda self: None)
+        with pytest.raises(NotImplementedError):
+            E.to_anthropic(resp)
+
+
+# =========================================================================
+# to_responses
+# =========================================================================
+
+
+class TestToResponses:
+    def test_responses_passthrough(self):
+        """ResponsesApiChatResponse passes through unchanged."""
+        resp = MagicMock(spec=ResponsesApiChatResponse)
+        type(resp).response_type = property(lambda self: None)
+        result = E.to_responses(resp, original_body={"model": "gpt-4o"})
+        assert result is resp
+
+    def test_responses_streaming_passthrough(self):
+        """ResponsesApiStreamingChatResponse passes through unchanged."""
+        resp = MagicMock(spec=ResponsesApiStreamingChatResponse)
+        type(resp).response_type = property(lambda self: None)
+        result = E.to_responses(resp, original_body={"model": "gpt-4o"})
+        assert result is resp
+
+    def test_openai_to_responses(self):
+        """CompletionChatResponse is converted to ResponsesApiChatResponse."""
+        resp = CompletionChatResponse(_make_completion(content="Hello!"))
+        result = E.to_responses(resp, original_body={"model": "gpt-4o", "input": "Hi"})
+
+        assert isinstance(result, ResponsesApiChatResponse)
+        body = result.body
+        assert isinstance(body, dict)
+        assert body["object"] == "response"
+        assert body["status"] == "completed"
+        assert len(body["output"]) == 1
+        assert body["output"][0]["type"] == "message"
+
+    def test_anthropic_not_implemented(self):
+        """AnthropicChatResponse → Responses is not implemented."""
+        resp = AnthropicChatResponse(_make_anthropic_message())
+        with pytest.raises(NotImplementedError):
+            E.to_responses(resp, original_body={"model": "gpt-4o"})

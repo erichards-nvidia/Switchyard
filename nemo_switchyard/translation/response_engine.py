@@ -1,8 +1,9 @@
-"""ChatResponse translation engine — on-demand response format conversion.
+"""ChatResponse translation engine — on-demand format conversion.
 
-Dispatches on the *original request type* to determine the target format:
-if the client sent an ``AnthropicChatRequest``, translate the
-OpenAI-format response to Anthropic format, etc.
+Wraps existing pure functions in ``anthropic_openai`` and
+``responses_openai`` to convert between ``ChatResponse`` subclasses.
+Every ``to_*`` method checks ``isinstance`` first (passthrough if
+already the target type), then delegates to the matching pure function.
 
 Stateless — safe to share across chains and threads.
 """
@@ -10,113 +11,129 @@ Stateless — safe to share across chains and threads.
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator
 from typing import Any
 
+from anthropic.types import Message as AnthropicMessage
 from openai.types.chat import ChatCompletion
 
-from nemo_switchyard.chat_request.anthropic import AnthropicChatRequest
-from nemo_switchyard.chat_request.base import ChatRequest
-from nemo_switchyard.chat_request.openai_chat import OpenAIChatRequest
-from nemo_switchyard.chat_request.openai_responses import ResponsesChatRequest
+from nemo_switchyard.chat_response.anthropic import (
+    AnthropicChatResponse,
+    AnthropicStreamingChatResponse,
+)
+from nemo_switchyard.chat_response.base import ChatResponse
 from nemo_switchyard.chat_response.openai_chat import (
     CompletionChatResponse,
-    ResponseStream,
     StreamingChatResponse,
 )
+from nemo_switchyard.chat_response.openai_responses import (
+    ResponsesApiChatResponse,
+    ResponsesApiStreamingChatResponse,
+)
 from nemo_switchyard.translation.anthropic_openai import (
+    convert_anthropic_response_to_openai,
     convert_openai_response_to_anthropic,
-    stream_openai_to_anthropic,
 )
-from nemo_switchyard.translation.responses_openai import (
-    convert_chat_response_to_responses,
-    stream_chat_to_responses_sse,
-)
+from nemo_switchyard.translation.responses_openai import convert_chat_response_to_responses
 
 log = logging.getLogger(__name__)
 
 
 class ChatResponseTranslationEngine:
-    """Converts ``ChatResponse`` objects to the format the client expects.
+    """Converts between ``ChatResponse`` subclasses on demand.
 
-    The backend always produces Chat Completions format, so this engine
-    only translates *from* Chat Completions.  Dispatches on the
-    ``ChatRequest`` subclass type to decide the target format.
+    The backend typically produces Chat Completions format, so
+    ``to_anthropic`` and ``to_responses`` are the primary conversion
+    paths.  Other directions are implemented as needed — passthrough
+    is always a no-op.
 
-    Phase 1 supports:
+    Supported conversions (non-streaming):
 
-    - ``OpenAIChatRequest``    → passthrough (both streaming and non-streaming)
-    - ``AnthropicChatRequest`` → Chat Completions → Anthropic Messages
-    - ``ResponsesChatRequest`` → Chat Completions → Responses API
+    - ``CompletionChatResponse``  → ``AnthropicChatResponse``  (direct)
+    - ``CompletionChatResponse``  → ``ResponsesApiChatResponse`` (direct)
+    - ``AnthropicChatResponse``   → ``CompletionChatResponse``  (direct)
+
+    All other combinations raise ``NotImplementedError``.
     """
 
     # ------------------------------------------------------------------
-    # Non-streaming
+    # to_openai_chat
     # ------------------------------------------------------------------
 
     @staticmethod
-    def translate(
-        request: ChatRequest,
-        response: CompletionChatResponse,
-    ) -> dict[str, Any] | ChatCompletion:
-        """Translate a non-streaming response to the client's expected format.
+    def to_openai_chat(
+        response: ChatResponse,
+    ) -> CompletionChatResponse | StreamingChatResponse:
+        """Convert any ``ChatResponse`` to OpenAI Chat Completions format.
 
-        Returns:
-            ``ChatCompletion`` (passthrough) for OpenAI Chat clients,
-            ``dict`` (Anthropic Messages format) for Anthropic clients,
-            ``dict`` (Responses API format) for Responses API clients.
+        No-op if the response is already OpenAI Chat format.
         """
-        if isinstance(request, OpenAIChatRequest):
-            return response.body
+        if isinstance(response, (CompletionChatResponse, StreamingChatResponse)):
+            return response
 
-        if isinstance(request, AnthropicChatRequest):
-            model = request.body.get("model")
-            return convert_openai_response_to_anthropic(
-                response.body, model=model,
+        if isinstance(response, AnthropicChatResponse):
+            body = response.body
+            openai_dict = convert_anthropic_response_to_openai(
+                body.model_dump(), model=body.model,
             )
-
-        if isinstance(request, ResponsesChatRequest):
-            return convert_chat_response_to_responses(
-                response.body, original_body=dict(request.body),
-            )
+            return CompletionChatResponse(ChatCompletion.model_validate(openai_dict))
 
         raise NotImplementedError(
-            f"Non-streaming response translation not implemented "
-            f"for {type(request).__name__}"
+            f"Response translation to OpenAI Chat not implemented "
+            f"for {type(response).__name__}"
         )
 
     # ------------------------------------------------------------------
-    # Streaming
+    # to_anthropic
     # ------------------------------------------------------------------
 
     @staticmethod
-    def translate_stream(
-        request: ChatRequest,
-        response: StreamingChatResponse,
-    ) -> ResponseStream | AsyncIterator[dict[str, Any]] | AsyncIterator[str]:
-        """Translate a streaming response to the client's expected format.
+    def to_anthropic(
+        response: ChatResponse,
+    ) -> AnthropicChatResponse | AnthropicStreamingChatResponse:
+        """Convert any ``ChatResponse`` to Anthropic Messages format.
 
-        Returns:
-            ``ResponseStream`` (passthrough) for OpenAI Chat clients,
-            ``AsyncIterator[dict]`` (Anthropic SSE events) for Anthropic
-            clients, ``AsyncIterator[str]`` (Responses API SSE strings)
-            for Responses API clients.
+        No-op if the response is already Anthropic format.
         """
-        if isinstance(request, OpenAIChatRequest):
-            return response.stream
+        if isinstance(response, (AnthropicChatResponse, AnthropicStreamingChatResponse)):
+            return response
 
-        if isinstance(request, AnthropicChatRequest):
-            model = request.body.get("model", "unknown")
-            return stream_openai_to_anthropic(
-                response.stream, model=model,
+        if isinstance(response, CompletionChatResponse):
+            anthropic_dict = convert_openai_response_to_anthropic(
+                response.body, model=response.body.model,
             )
-
-        if isinstance(request, ResponsesChatRequest):
-            return stream_chat_to_responses_sse(
-                response.stream, original_body=dict(request.body),
-            )
+            return AnthropicChatResponse(AnthropicMessage.model_validate(anthropic_dict))
 
         raise NotImplementedError(
-            f"Streaming response translation not implemented "
-            f"for {type(request).__name__}"
+            f"Response translation to Anthropic not implemented "
+            f"for {type(response).__name__}"
+        )
+
+    # ------------------------------------------------------------------
+    # to_responses
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def to_responses(
+        response: ChatResponse,
+        *,
+        original_body: dict[str, Any],
+    ) -> ResponsesApiChatResponse | ResponsesApiStreamingChatResponse:
+        """Convert any ``ChatResponse`` to OpenAI Responses API format.
+
+        No-op if the response is already Responses API format.
+        ``original_body`` is the original Responses API request body,
+        used to populate the model name in the output.
+        """
+        if isinstance(response, (ResponsesApiChatResponse, ResponsesApiStreamingChatResponse)):
+            return response
+
+        if isinstance(response, CompletionChatResponse):
+            responses_dict = convert_chat_response_to_responses(
+                response.body, original_body=original_body,
+            )
+            return ResponsesApiChatResponse(responses_dict)
+
+        raise NotImplementedError(
+            f"Response translation to Responses API not implemented "
+            f"for {type(response).__name__}"
         )
