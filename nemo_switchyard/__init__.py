@@ -35,6 +35,10 @@ from nemo_switchyard.infra import (
     ResponseTranslator,
     SwitchyardV2,
 )
+from nemo_switchyard.translation import (
+    ChatRequestTranslationEngine,
+    ChatResponseTranslationEngine,
+)
 from nemo_switchyard.config.latency_routing import (
     NemoSwitchyardLatencyRoutingStrategyConfig,
 )
@@ -115,6 +119,9 @@ __all__ = [
     "ResponseTranslator",
     "OpenAILLMBackend",
     "DefaultResponseTranslator",
+    # Translation engines (V2)
+    "ChatRequestTranslationEngine",
+    "ChatResponseTranslationEngine",
     # ChatResponse types (V2)
     "ChatResponse",
     "ChatResponseType",

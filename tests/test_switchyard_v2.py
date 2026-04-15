@@ -143,14 +143,21 @@ class TestOpenAILLMBackend:
         resp = await backend.call(ProxyContext(), make_request())
         assert isinstance(resp, StreamingChatResponse)
 
-    async def test_rejects_non_openai_request(self):
+    async def test_auto_translates_non_openai_request(self):
         mock_client = MagicMock()
+        mock_client.acompletion = AsyncMock(return_value=make_completion())
         backend = OpenAILLMBackend(mock_client)
         anthropic_req = AnthropicChatRequest({
-            "model": "claude-sonnet-4-20250514", "messages": [], "max_tokens": 1024,
+            "model": "claude-sonnet-4-20250514",
+            "messages": [{"role": "user", "content": "Hi"}],
+            "max_tokens": 1024,
         })
-        with pytest.raises(TypeError, match="OpenAILLMBackend expects OpenAIChatRequest"):
-            await backend.call(ProxyContext(), anthropic_req)
+        resp = await backend.call(ProxyContext(), anthropic_req)
+        assert isinstance(resp, CompletionChatResponse)
+        # Verify the client was called with OpenAI-format kwargs
+        call_kwargs = mock_client.acompletion.call_args.kwargs
+        assert "messages" in call_kwargs
+        assert call_kwargs["model"] == "claude-sonnet-4-20250514"
 
     async def test_stores_actual_model_in_context(self):
         mock_client = MagicMock()
@@ -186,14 +193,18 @@ class TestDefaultResponseTranslator:
         result = await translator.translate(ProxyContext(), make_request(), resp)
         assert result is stream
 
-    async def test_unsupported_format_raises(self):
-        resp = CompletionChatResponse(make_completion())
+    async def test_anthropic_format_translation(self):
+        resp = CompletionChatResponse(make_completion(content="Hi there"))
         translator = DefaultResponseTranslator()
         anthropic_req = AnthropicChatRequest({
-            "model": "claude-sonnet-4-20250514", "messages": [], "max_tokens": 1024,
+            "model": "claude-sonnet-4-20250514",
+            "messages": [{"role": "user", "content": "Hi"}],
+            "max_tokens": 1024,
         })
-        with pytest.raises(NotImplementedError, match="not yet implemented"):
-            await translator.translate(ProxyContext(), anthropic_req, resp)
+        result = await translator.translate(ProxyContext(), anthropic_req, resp)
+        assert isinstance(result, dict)
+        assert result["type"] == "message"
+        assert result["role"] == "assistant"
 
 
 # ---------------------------------------------------------------------------
