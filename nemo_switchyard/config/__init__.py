@@ -17,7 +17,7 @@ from nemo_switchyard.config.openai_client import (
 )
 from nemo_switchyard.config.orchestrator.agents_sdk import (
     ModelDescriptor,
-    NemoSwitchyardOrchestratorStrategyConfig,
+    NemoSwitchyardAgentsSdkOrchestratorStrategyConfig,
     SpecialistAgentSpec,
 )
 from nemo_switchyard.config.orchestrator.recipes import (
@@ -44,12 +44,15 @@ from nemo_switchyard.config.translator import (
     NemoSwitchyardTranslatorStrategyConfig,
 )
 
+NemoSwitchyardOrchestratorStrategyConfig = NemoSwitchyardAgentsSdkOrchestratorStrategyConfig
+
 __all__ = [
     "NemoSwitchyardDebugStrategyConfig",
     "NemoSwitchyardLatencyRoutingStrategyConfig",
     "NemoSwitchyardModelComparisonStrategyConfig",
     "NemoSwitchyardOpenAIClientStrategyConfig",
     "ModelDescriptor",
+    "NemoSwitchyardAgentsSdkOrchestratorStrategyConfig",
     "NemoSwitchyardOrchestratorStrategyConfig",
     "SpecialistAgentSpec",
     "OrchestratorRoles",

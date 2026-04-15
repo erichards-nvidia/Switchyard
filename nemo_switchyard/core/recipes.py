@@ -21,7 +21,7 @@ from nemo_switchyard.strategy.streaming_data_logging import (
 if TYPE_CHECKING:
     from nemo_switchyard.config.orchestrator.agents_sdk import (
         ModelDescriptor,
-        NemoSwitchyardOrchestratorStrategyConfig,
+        NemoSwitchyardAgentsSdkOrchestratorStrategyConfig,
     )
     from nemo_switchyard.config.routellm import ModelConfig
 
@@ -302,7 +302,7 @@ class NemoSwitchyardRecipes:
     def orchestrator_recipe(
         *,
         preset: str | None = None,
-        config: "NemoSwitchyardOrchestratorStrategyConfig | None" = None,
+        config: "NemoSwitchyardAgentsSdkOrchestratorStrategyConfig | None" = None,
         orchestrator_model: str | None = None,
         available_models: list["ModelDescriptor"] | None = None,
         orchestrator_api_key: str | None = None,
@@ -319,7 +319,7 @@ class NemoSwitchyardRecipes:
         There are three ways to configure this recipe (checked in order):
 
         1. **config** — pass a pre-built
-           :class:`NemoSwitchyardOrchestratorStrategyConfig` directly
+           :class:`NemoSwitchyardAgentsSdkOrchestratorStrategyConfig` directly
            (e.g. from :class:`OrchestratorRecipeFactory`).
         2. **preset** — a named preset (``"tb2"``, ``"swe_bench"``,
            ``"plan_execution"``).  The factory builds the config using
@@ -341,13 +341,13 @@ class NemoSwitchyardRecipes:
             debug_truncate: Max characters in debug output.
         """
         from nemo_switchyard.config.orchestrator.agents_sdk import (
-            NemoSwitchyardOrchestratorStrategyConfig,
+            NemoSwitchyardAgentsSdkOrchestratorStrategyConfig,
         )
         from nemo_switchyard.config.orchestrator.recipes import (
             OrchestratorRecipeFactory,
         )
         from nemo_switchyard.strategy.orchestrator.agents_sdk import (
-            NemoSwitchyardOrchestratorStrategy,
+            NemoSwitchyardAgentsSdkOrchestratorStrategy,
         )
 
         if config is not None:
@@ -368,7 +368,7 @@ class NemoSwitchyardRecipes:
                     "orchestrator_model is required when neither "
                     "preset nor config is provided."
                 )
-            orchestrator_config = NemoSwitchyardOrchestratorStrategyConfig(
+            orchestrator_config = NemoSwitchyardAgentsSdkOrchestratorStrategyConfig(
                 orchestrator_model=orchestrator_model,
                 available_models=available_models or [],
                 orchestrator_api_key=orchestrator_api_key,
@@ -383,7 +383,7 @@ class NemoSwitchyardRecipes:
 
         return NemoSwitchyard([
             NemoSwitchyardDebugStrategy(debug_config),
-            NemoSwitchyardOrchestratorStrategy(orchestrator_config),
+            NemoSwitchyardAgentsSdkOrchestratorStrategy(orchestrator_config),
             NemoSwitchyardDebugStrategy(debug_config),
         ])
 

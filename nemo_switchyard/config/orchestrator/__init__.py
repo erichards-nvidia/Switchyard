@@ -5,11 +5,14 @@ compatibility.  All existing import paths continue to work:
 
     from nemo_switchyard.config.orchestrator import ModelDescriptor
     from nemo_switchyard.config.orchestrator import OrchestratorRecipeFactory
+
+Backward-compatible alias:
+    ``NemoSwitchyardOrchestratorStrategyConfig`` → ``NemoSwitchyardAgentsSdkOrchestratorStrategyConfig``
 """
 
 from nemo_switchyard.config.orchestrator.agents_sdk import (
     ModelDescriptor,
-    NemoSwitchyardOrchestratorStrategyConfig,
+    NemoSwitchyardAgentsSdkOrchestratorStrategyConfig,
     SpecialistAgentSpec,
 )
 from nemo_switchyard.config.orchestrator.recipes import (
@@ -17,8 +20,11 @@ from nemo_switchyard.config.orchestrator.recipes import (
     OrchestratorRoles,
 )
 
+NemoSwitchyardOrchestratorStrategyConfig = NemoSwitchyardAgentsSdkOrchestratorStrategyConfig
+
 __all__ = [
     "ModelDescriptor",
+    "NemoSwitchyardAgentsSdkOrchestratorStrategyConfig",
     "NemoSwitchyardOrchestratorStrategyConfig",
     "SpecialistAgentSpec",
     "OrchestratorRecipeFactory",

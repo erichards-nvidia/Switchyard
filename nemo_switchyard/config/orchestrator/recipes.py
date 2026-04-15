@@ -6,7 +6,7 @@ from collections.abc import Callable
 
 from nemo_switchyard.config.orchestrator import (
     ModelDescriptor,
-    NemoSwitchyardOrchestratorStrategyConfig,
+    NemoSwitchyardAgentsSdkOrchestratorStrategyConfig,
 )
 from nemo_switchyard.config.routellm import (
     ModelBackendConfig,
@@ -235,7 +235,7 @@ class OrchestratorRecipeFactory:
     """Factory for pre-built orchestrator configurations.
 
     Each static method returns a fully populated
-    :class:`NemoSwitchyardOrchestratorStrategyConfig` with specialists
+    :class:`NemoSwitchyardAgentsSdkOrchestratorStrategyConfig` with specialists
     described by capability.  The orchestrator picks the right specialist
     based on the task, not based on cost tier.
 
@@ -257,7 +257,7 @@ class OrchestratorRecipeFactory:
     ]
 
     @classmethod
-    def get(cls, recipe_id: str) -> Callable[..., NemoSwitchyardOrchestratorStrategyConfig]:
+    def get(cls, recipe_id: str) -> Callable[..., NemoSwitchyardAgentsSdkOrchestratorStrategyConfig]:
         """Return the factory method for *recipe_id*, or raise ``ValueError``."""
         if recipe_id not in cls.RECIPES:
             raise ValueError(
@@ -275,7 +275,7 @@ class OrchestratorRecipeFactory:
         specialists: list[ModelDescriptor] | None = None,
         max_delegation_depth: int = 3,
         orchestrator_reasoning_effort: str | None = "medium",
-    ) -> NemoSwitchyardOrchestratorStrategyConfig:
+    ) -> NemoSwitchyardAgentsSdkOrchestratorStrategyConfig:
         """TerminalBench 2.0 — systems / terminal workload.
 
         The orchestrator handles complex tasks directly.  One specialist
@@ -290,7 +290,7 @@ class OrchestratorRecipeFactory:
         if specialists is None:
             specialists = [OrchestratorRoles.quick_tasks(backend=backend)]
 
-        return NemoSwitchyardOrchestratorStrategyConfig(
+        return NemoSwitchyardAgentsSdkOrchestratorStrategyConfig(
             orchestrator_model=orchestrator_model,
             available_models=specialists,
             orchestrator_api_key=api_key,
@@ -352,7 +352,7 @@ class OrchestratorRecipeFactory:
         specialists: list[ModelDescriptor] | None = None,
         max_delegation_depth: int = 3,
         orchestrator_reasoning_effort: str | None = "medium",
-    ) -> NemoSwitchyardOrchestratorStrategyConfig:
+    ) -> NemoSwitchyardAgentsSdkOrchestratorStrategyConfig:
         """SWE-bench — code repair / debugging workload.
 
         The orchestrator handles complex bug analysis directly.  One
@@ -367,7 +367,7 @@ class OrchestratorRecipeFactory:
         if specialists is None:
             specialists = [OrchestratorRoles.quick_edits(backend=backend)]
 
-        return NemoSwitchyardOrchestratorStrategyConfig(
+        return NemoSwitchyardAgentsSdkOrchestratorStrategyConfig(
             orchestrator_model=orchestrator_model,
             available_models=specialists,
             orchestrator_api_key=api_key,
@@ -421,7 +421,7 @@ class OrchestratorRecipeFactory:
         max_delegation_depth: int = 4,
         parallel_tool_calls: bool = False,
         orchestrator_reasoning_effort: str | None = "medium",
-    ) -> NemoSwitchyardOrchestratorStrategyConfig:
+    ) -> NemoSwitchyardAgentsSdkOrchestratorStrategyConfig:
         """Generate-review pipeline \u2014 orchestrator produces, reviewer checks.
 
         The orchestrator answers directly (like a normal LLM call),
@@ -446,7 +446,7 @@ class OrchestratorRecipeFactory:
                 OrchestratorRoles.reviewer(reviewer_model, backend=backend),
             ]
 
-        return NemoSwitchyardOrchestratorStrategyConfig(
+        return NemoSwitchyardAgentsSdkOrchestratorStrategyConfig(
             orchestrator_model=orchestrator_model,
             available_models=specialists,
             orchestrator_api_key=api_key,
@@ -495,7 +495,7 @@ class OrchestratorRecipeFactory:
         specialists: list[ModelDescriptor] | None = None,
         max_delegation_depth: int = 4,
         orchestrator_reasoning_effort: str | None = "medium",
-    ) -> NemoSwitchyardOrchestratorStrategyConfig:
+    ) -> NemoSwitchyardAgentsSdkOrchestratorStrategyConfig:
         """Cost-optimized -- expensive orchestrator, cheap executor + reviewer.
 
         The orchestrator (expensive model) plans and coordinates.  All
@@ -519,7 +519,7 @@ class OrchestratorRecipeFactory:
                 OrchestratorRoles.reviewer(reviewer_model, backend=backend),
             ]
 
-        return NemoSwitchyardOrchestratorStrategyConfig(
+        return NemoSwitchyardAgentsSdkOrchestratorStrategyConfig(
             orchestrator_model=orchestrator_model,
             available_models=specialists,
             orchestrator_api_key=api_key,
@@ -581,7 +581,7 @@ class OrchestratorRecipeFactory:
         specialists: list[ModelDescriptor] | None = None,
         max_delegation_depth: int = 5,
         orchestrator_reasoning_effort: str | None = None,
-    ) -> NemoSwitchyardOrchestratorStrategyConfig:
+    ) -> NemoSwitchyardAgentsSdkOrchestratorStrategyConfig:
         """Plan-and-execute — orchestrator plans, executor runs each step.
 
         The orchestrator decomposes a task into a step-by-step plan,
@@ -602,7 +602,7 @@ class OrchestratorRecipeFactory:
                 OrchestratorRoles.executor(executor_model, backend=backend),
             ]
 
-        return NemoSwitchyardOrchestratorStrategyConfig(
+        return NemoSwitchyardAgentsSdkOrchestratorStrategyConfig(
             orchestrator_model=orchestrator_model,
             available_models=specialists,
             orchestrator_api_key=api_key,

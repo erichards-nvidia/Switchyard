@@ -40,7 +40,7 @@ from nemo_switchyard.config.openai_client import (
 )
 from nemo_switchyard.config.orchestrator.agents_sdk import (
     ModelDescriptor,
-    NemoSwitchyardOrchestratorStrategyConfig,
+    NemoSwitchyardAgentsSdkOrchestratorStrategyConfig,
     SpecialistAgentSpec,
 )
 from nemo_switchyard.config.orchestrator.recipes import (
@@ -86,6 +86,7 @@ from nemo_switchyard.log_format import (
     PairFormatter,
 )
 from nemo_switchyard.strategy import (
+    NemoSwitchyardAgentsSdkOrchestratorStrategy,
     NemoSwitchyardAnthropicToOpenAIStrategy,
     NemoSwitchyardLatencyRoutingStrategy,
     NemoSwitchyardLatencyServiceRoutingStrategy,
@@ -99,6 +100,8 @@ from nemo_switchyard.strategy import (
     NemoSwitchyardStrategy,
     NemoSwitchyardStreamingDataLoggingStrategy,
 )
+
+NemoSwitchyardOrchestratorStrategyConfig = NemoSwitchyardAgentsSdkOrchestratorStrategyConfig
 
 __all__ = [
     # ChatRequest types (V2)
@@ -141,6 +144,7 @@ __all__ = [
     "NemoSwitchyardStreamingDataLoggingStrategy",
     "NemoSwitchyardNoOpStrategy",
     "NemoSwitchyardModelComparisonStrategy",
+    "NemoSwitchyardAgentsSdkOrchestratorStrategy",
     "NemoSwitchyardOrchestratorStrategy",
     "NemoSwitchyardRequestBufferStrategy",
     "NemoSwitchyardLatencyRoutingStrategy",
@@ -162,6 +166,7 @@ __all__ = [
     "NemoSwitchyardOpenAIClientStrategyConfig",
     "NemoSwitchyardLatencyRoutingStrategyConfig",
     "NemoSwitchyardLatencyServiceRoutingStrategyConfig",
+    "NemoSwitchyardAgentsSdkOrchestratorStrategyConfig",
     "NemoSwitchyardOrchestratorStrategyConfig",
     "ModelDescriptor",
     "OrchestratorRecipeFactory",
