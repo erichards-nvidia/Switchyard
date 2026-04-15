@@ -53,9 +53,14 @@ def _make_config(
 class TestLangGraphConfig:
     def test_config_minimal(self):
         config = NemoSwitchyardLangGraphOrchestratorStrategyConfig()
+        assert config.graph_type == "executor"
         assert config.nodes == []
         assert config.mcp_servers == []
         assert config.max_iterations == 25
+
+    def test_config_graph_type(self):
+        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(graph_type="evaluator")
+        assert config.graph_type == "evaluator"
 
     def test_config_with_nodes(self):
         nodes = [
@@ -278,6 +283,21 @@ class TestStrategyConstruction:
         )
         strategy = NemoSwitchyardLangGraphOrchestratorStrategy(config)
         with pytest.raises(ValueError, match="(?i)at least one node"):
+            strategy._ensure_graph()
+
+    def test_unknown_graph_type_raises(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph import (
+            NemoSwitchyardLangGraphOrchestratorStrategy,
+        )
+
+        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+            graph_type="nonexistent",
+            nodes=[LangGraphNodeConfig(name="executor", model_id="gpt-4o")],
+            api_key="test-key",
+            base_url="http://localhost:9999/v1",
+        )
+        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(config)
+        with pytest.raises(ValueError, match="Unknown graph_type"):
             strategy._ensure_graph()
 
     @pytest.mark.skipif(
@@ -737,11 +757,40 @@ class TestAsyncProcess:
 # ---------------------------------------------------------------------------
 
 
+class TestGraphBuilder:
+    """Test the GraphBuilder dispatcher directly."""
+
+    def test_graph_types_list(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+
+        assert "executor" in GraphBuilder.GRAPH_TYPES
+        assert "evaluator" in GraphBuilder.GRAPH_TYPES
+        assert "plan_execute" in GraphBuilder.GRAPH_TYPES
+
+    def test_unknown_graph_type_raises(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+
+        config = _make_config(graph_type="nonexistent")
+        with pytest.raises(ValueError, match="Unknown graph_type"):
+            GraphBuilder.build(config)
+
+    def test_empty_nodes_raises(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+
+        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+            graph_type="executor",
+            api_key="test-key",
+        )
+        with pytest.raises(ValueError, match="(?i)at least one node"):
+            GraphBuilder.build(config)
+
+
 class TestLangGraphRecipeFactory:
     def test_tb2_returns_config(self):
         from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
 
         config = LangGraphRecipeFactory.tb2()
+        assert config.graph_type == "executor"
         assert len(config.nodes) == 1
         assert config.nodes[0].name == "executor"
         assert len(config.mcp_servers) == 2
@@ -765,8 +814,49 @@ class TestLangGraphRecipeFactory:
         from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
 
         config = LangGraphRecipeFactory.swe_bench()
+        assert config.graph_type == "executor"
         assert len(config.nodes) == 1
         assert len(config.mcp_servers) == 1
+
+    def test_evaluator_optimizer_returns_config(self):
+        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+
+        config = LangGraphRecipeFactory.evaluator_optimizer()
+        assert config.graph_type == "evaluator"
+        assert len(config.nodes) == 2
+        node_names = {n.name for n in config.nodes}
+        assert "executor" in node_names
+        assert "reviewer" in node_names
+
+    def test_evaluator_optimizer_custom_models(self):
+        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+
+        config = LangGraphRecipeFactory.evaluator_optimizer(
+            executor_model="model-a", reviewer_model="model-b",
+        )
+        by_name = {n.name: n for n in config.nodes}
+        assert by_name["executor"].model_id == "model-a"
+        assert by_name["reviewer"].model_id == "model-b"
+
+    def test_plan_execution_returns_config(self):
+        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+
+        config = LangGraphRecipeFactory.plan_execution()
+        assert config.graph_type == "plan_execute"
+        assert len(config.nodes) == 2
+        node_names = {n.name for n in config.nodes}
+        assert "planner" in node_names
+        assert "executor" in node_names
+
+    def test_plan_execution_custom_models(self):
+        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+
+        config = LangGraphRecipeFactory.plan_execution(
+            planner_model="plan-llm", executor_model="exec-llm",
+        )
+        by_name = {n.name: n for n in config.nodes}
+        assert by_name["planner"].model_id == "plan-llm"
+        assert by_name["executor"].model_id == "exec-llm"
 
     def test_get_valid_preset(self):
         from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
@@ -774,6 +864,18 @@ class TestLangGraphRecipeFactory:
         factory = LangGraphRecipeFactory.get("tb2")
         config = factory()
         assert len(config.nodes) == 1
+
+    def test_get_all_presets(self):
+        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+            GraphBuilder,
+        )
+
+        for recipe_id in LangGraphRecipeFactory.RECIPES:
+            factory = LangGraphRecipeFactory.get(recipe_id)
+            config = factory()
+            assert config.graph_type in GraphBuilder.GRAPH_TYPES
+            assert len(config.nodes) >= 1
 
     def test_get_invalid_preset_raises(self):
         from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory

@@ -101,6 +101,10 @@ class NemoSwitchyardLangGraphOrchestratorStrategyConfig:
     """Configuration for the LangGraph-based orchestrator strategy.
 
     Attributes:
+        graph_type: Which graph topology to build.  ``"executor"`` is a
+            single executor with tool loop (default).  ``"evaluator"``
+            adds a reviewer node after the executor.  ``"plan_execute"``
+            adds a planner node before the executor.
         nodes: LLM-backed nodes in the orchestrator graph.  At minimum,
             one node named ``"executor"`` is required.
         mcp_servers: MCP servers providing internal tools (web search,
@@ -118,6 +122,7 @@ class NemoSwitchyardLangGraphOrchestratorStrategyConfig:
             ``LangGraphNodeConfig.base_url`` overrides take precedence.
     """
 
+    graph_type: str = "executor"
     nodes: list[LangGraphNodeConfig] = field(default_factory=list)
     mcp_servers: list[MCPServerSpec] = field(default_factory=list)
     checkpointer: LangGraphCheckpointerConfig = field(

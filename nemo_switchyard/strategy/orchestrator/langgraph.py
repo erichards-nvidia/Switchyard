@@ -48,8 +48,8 @@ from nemo_switchyard.config.orchestrator.langgraph import (
 )
 from nemo_switchyard.strategy.base import NemoSwitchyardStrategy
 from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+    GraphBuilder,
     build_checkpointer,
-    build_graph,
     connect_mcp,
 )
 from nemo_switchyard.strategy.orchestrator.langgraph_stats import (
@@ -106,7 +106,7 @@ class NemoSwitchyardLangGraphOrchestratorStrategy(NemoSwitchyardStrategy):
     def _ensure_graph(self) -> Any:
         """Lazily build the graph (without MCP — use connect_mcp for that)."""
         if not self._graph_built:
-            self._graph = build_graph(
+            self._graph = GraphBuilder.build(
                 self._config,
                 internal_tools=self._internal_tools,
                 checkpointer=self._checkpointer,
@@ -126,7 +126,7 @@ class NemoSwitchyardLangGraphOrchestratorStrategy(NemoSwitchyardStrategy):
             await connect_mcp(self._config)
         )
         self._mcp_connected = True
-        self._graph = build_graph(
+        self._graph = GraphBuilder.build(
             self._config,
             internal_tools=self._internal_tools,
             checkpointer=self._checkpointer,
