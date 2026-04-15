@@ -27,7 +27,6 @@ from nemo_switchyard.chat_response import (
     StreamingChatResponse,
 )
 from nemo_switchyard.infra import (
-    DefaultResponseTranslator,
     LLMBackend,
     OpenAILLMBackend,
     RequestProcessor,
@@ -118,7 +117,6 @@ __all__ = [
     "ResponseProcessor",
     "ResponseTranslator",
     "OpenAILLMBackend",
-    "DefaultResponseTranslator",
     # Translation engines (V2)
     "ChatRequestTranslationEngine",
     "ChatResponseTranslationEngine",

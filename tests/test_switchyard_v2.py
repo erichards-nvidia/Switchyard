@@ -1,9 +1,8 @@
-"""Tests for SwitchyardV2 executor, OpenAILLMBackend, and DefaultResponseTranslator."""
+"""Tests for SwitchyardV2 executor and OpenAILLMBackend."""
 
 from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock, MagicMock
 
-import pytest
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from openai.types.chat.chat_completion import Choice
 from openai.types.chat.chat_completion_chunk import Choice as ChunkChoice
@@ -14,15 +13,14 @@ from openai.types.completion_usage import CompletionUsage
 from nemo_switchyard.chat_request import AnthropicChatRequest, OpenAIChatRequest
 from nemo_switchyard.chat_response import (
     CompletionChatResponse,
-    ResponseStream,
     StreamingChatResponse,
 )
 from nemo_switchyard.core.proxy_context import ProxyContext
 from nemo_switchyard.infra import (
-    DefaultResponseTranslator,
     OpenAILLMBackend,
     RequestProcessor,
     ResponseProcessor,
+    ResponseTranslator,
     SwitchyardV2,
 )
 
@@ -91,6 +89,13 @@ class ContentUpperProcessor(ResponseProcessor):
                 response.body.choices[0].message.content or ""
             ).upper()
         return response
+
+
+class PassthroughTranslator(ResponseTranslator):
+    """Returns the response body as-is (completion object or stream)."""
+
+    async def translate(self, ctx, request, response):
+        return response.body
 
 
 # ---------------------------------------------------------------------------
@@ -170,44 +175,6 @@ class TestOpenAILLMBackend:
 
 
 # ---------------------------------------------------------------------------
-# DefaultResponseTranslator
-# ---------------------------------------------------------------------------
-
-
-class TestDefaultResponseTranslator:
-    async def test_openai_completion_passthrough(self):
-        completion = make_completion(content="hi")
-        resp = CompletionChatResponse(completion)
-        translator = DefaultResponseTranslator()
-        result = await translator.translate(ProxyContext(), make_request(), resp)
-        assert result is completion
-
-    async def test_openai_streaming_passthrough(self):
-        async def empty() -> AsyncIterator[ChatCompletionChunk]:
-            return
-            yield  # make it an async generator
-
-        stream = ResponseStream(empty())
-        resp = StreamingChatResponse(stream)
-        translator = DefaultResponseTranslator()
-        result = await translator.translate(ProxyContext(), make_request(), resp)
-        assert result is stream
-
-    async def test_anthropic_format_translation(self):
-        resp = CompletionChatResponse(make_completion(content="Hi there"))
-        translator = DefaultResponseTranslator()
-        anthropic_req = AnthropicChatRequest({
-            "model": "claude-sonnet-4-20250514",
-            "messages": [{"role": "user", "content": "Hi"}],
-            "max_tokens": 1024,
-        })
-        result = await translator.translate(ProxyContext(), anthropic_req, resp)
-        assert isinstance(result, dict)
-        assert result["type"] == "message"
-        assert result["role"] == "assistant"
-
-
-# ---------------------------------------------------------------------------
 # SwitchyardV2 executor
 # ---------------------------------------------------------------------------
 
@@ -218,7 +185,7 @@ class TestSwitchyardV2:
         mock_client.acompletion = AsyncMock(return_value=make_completion(content="base"))
         defaults = {
             "backend": OpenAILLMBackend(mock_client),
-            "translator": DefaultResponseTranslator(),
+            "translator": PassthroughTranslator(),
         }
         defaults.update(overrides)
         return SwitchyardV2(**defaults)
