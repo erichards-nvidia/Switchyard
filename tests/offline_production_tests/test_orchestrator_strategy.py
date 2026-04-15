@@ -1,4 +1,4 @@
-"""Integration tests for NemoSwitchyardOrchestratorStrategy.
+"""Integration tests for NemoSwitchyardAgentsSdkOrchestratorStrategy.
 
 These tests make real LLM calls through the OpenAI Agents SDK.  They
 validate that the orchestrator strategy works end-to-end with a live
@@ -23,7 +23,7 @@ import pytest
 
 from nemo_switchyard.config.orchestrator import (
     ModelDescriptor,
-    NemoSwitchyardOrchestratorStrategyConfig,
+    NemoSwitchyardAgentsSdkOrchestratorStrategyConfig,
 )
 from nemo_switchyard.config.routellm import (
     ModelBackendConfig,
@@ -31,7 +31,7 @@ from nemo_switchyard.config.routellm import (
 )
 from nemo_switchyard.core.proxy_context import ProxyContext
 from nemo_switchyard.strategy.orchestrator import (
-    NemoSwitchyardOrchestratorStrategy,
+    NemoSwitchyardAgentsSdkOrchestratorStrategy,
 )
 from tests.offline_production_tests.conftest import get_nvidia_config
 
@@ -60,10 +60,10 @@ def _nvidia_model_descriptor(
 
 def _make_strategy(
     available_models: list[ModelDescriptor] | None = None,
-) -> NemoSwitchyardOrchestratorStrategy:
+) -> NemoSwitchyardAgentsSdkOrchestratorStrategy:
     """Create an orchestrator strategy pointed at the NVIDIA backend."""
-    return NemoSwitchyardOrchestratorStrategy(
-        NemoSwitchyardOrchestratorStrategyConfig(
+    return NemoSwitchyardAgentsSdkOrchestratorStrategy(
+        NemoSwitchyardAgentsSdkOrchestratorStrategyConfig(
             orchestrator_model=_nvidia["model"],
             orchestrator_api_key=_nvidia["api_key"],
             orchestrator_base_url=_nvidia["base_url"],
@@ -267,8 +267,8 @@ class TestOrchestratorSpecialistOverrides:
                 ),
             ),
         )
-        strategy = NemoSwitchyardOrchestratorStrategy(
-            NemoSwitchyardOrchestratorStrategyConfig(
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(
+            NemoSwitchyardAgentsSdkOrchestratorStrategyConfig(
                 orchestrator_model=_nvidia["model"],
                 orchestrator_api_key=_nvidia["api_key"],
                 orchestrator_base_url=_nvidia["base_url"],
@@ -296,8 +296,8 @@ class TestOrchestratorSpecialistOverrides:
                 ),
             ),
         )
-        strategy = NemoSwitchyardOrchestratorStrategy(
-            NemoSwitchyardOrchestratorStrategyConfig(
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(
+            NemoSwitchyardAgentsSdkOrchestratorStrategyConfig(
                 orchestrator_model=_nvidia["model"],
                 orchestrator_api_key=_nvidia["api_key"],
                 orchestrator_base_url=_nvidia["base_url"],

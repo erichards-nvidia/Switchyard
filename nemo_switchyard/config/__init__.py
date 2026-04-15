@@ -15,12 +15,12 @@ from nemo_switchyard.config.nemo_switchyard_latency_service_routing_strategy_con
 from nemo_switchyard.config.openai_client import (
     NemoSwitchyardOpenAIClientStrategyConfig,
 )
-from nemo_switchyard.config.orchestrator import (
+from nemo_switchyard.config.orchestrator.agents_sdk import (
     ModelDescriptor,
-    NemoSwitchyardOrchestratorStrategyConfig,
+    NemoSwitchyardAgentsSdkOrchestratorStrategyConfig,
     SpecialistAgentSpec,
 )
-from nemo_switchyard.config.orchestrator_recipes import (
+from nemo_switchyard.config.orchestrator.recipes import (
     OrchestratorRoles,
 )
 from nemo_switchyard.config.plugin_router import (
@@ -50,7 +50,7 @@ __all__ = [
     "NemoSwitchyardModelComparisonStrategyConfig",
     "NemoSwitchyardOpenAIClientStrategyConfig",
     "ModelDescriptor",
-    "NemoSwitchyardOrchestratorStrategyConfig",
+    "NemoSwitchyardAgentsSdkOrchestratorStrategyConfig",
     "SpecialistAgentSpec",
     "OrchestratorRoles",
     "PluginRouterStrategyConfig",

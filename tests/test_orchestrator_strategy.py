@@ -1,4 +1,4 @@
-"""Unit tests for NemoSwitchyardOrchestratorStrategy."""
+"""Unit tests for NemoSwitchyardAgentsSdkOrchestratorStrategy."""
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -6,7 +6,7 @@ from agents import OpenAIChatCompletionsModel
 
 from nemo_switchyard.config.orchestrator import (
     ModelDescriptor,
-    NemoSwitchyardOrchestratorStrategyConfig,
+    NemoSwitchyardAgentsSdkOrchestratorStrategyConfig,
     SpecialistAgentSpec,
 )
 from nemo_switchyard.config.routellm import (
@@ -16,20 +16,20 @@ from nemo_switchyard.config.routellm import (
 )
 from nemo_switchyard.core.proxy_context import ProxyContext
 from nemo_switchyard.strategy.orchestrator import (
-    NemoSwitchyardOrchestratorStrategy,
+    NemoSwitchyardAgentsSdkOrchestratorStrategy,
 )
 
-_RUNNER = "nemo_switchyard.strategy.orchestrator.Runner"
+_RUNNER = "nemo_switchyard.strategy.orchestrator.agents_sdk.Runner"
 
 
-def _make_config(**overrides) -> NemoSwitchyardOrchestratorStrategyConfig:
+def _make_config(**overrides) -> NemoSwitchyardAgentsSdkOrchestratorStrategyConfig:
     defaults: dict = {
         "orchestrator_model": "gpt-4o",
         "orchestrator_api_key": "test-key",
         "orchestrator_base_url": "http://localhost:9999/v1",
     }
     defaults.update(overrides)
-    return NemoSwitchyardOrchestratorStrategyConfig(**defaults)
+    return NemoSwitchyardAgentsSdkOrchestratorStrategyConfig(**defaults)
 
 
 def _mock_run_result(
@@ -57,7 +57,7 @@ def _mock_run_result(
 
 class TestConfig:
     def test_config_minimal(self):
-        config = NemoSwitchyardOrchestratorStrategyConfig(orchestrator_model="gpt-4o")
+        config = NemoSwitchyardAgentsSdkOrchestratorStrategyConfig(orchestrator_model="gpt-4o")
         assert config.orchestrator_model == "gpt-4o"
         assert config.available_models == []
         assert config.max_delegation_depth == 3
@@ -67,7 +67,7 @@ class TestConfig:
             ModelDescriptor(model_id="gpt-4o"),
             ModelDescriptor(model_id="qwen-72b", description="Fast coding model"),
         ]
-        config = NemoSwitchyardOrchestratorStrategyConfig(
+        config = NemoSwitchyardAgentsSdkOrchestratorStrategyConfig(
             orchestrator_model="gpt-4o",
             available_models=models,
         )
@@ -148,16 +148,16 @@ class TestModelDescriptor:
 
 class TestStrategyConstruction:
     def test_constructs_with_minimal_config(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config())
         assert strategy._agent is not None
         assert strategy._agent.name == "orchestrator"
 
     def test_constructs_with_empty_available_models(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(available_models=[]))
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config(available_models=[]))
         assert strategy._agent is not None
 
     def test_agent_uses_dynamic_instructions(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config())
         assert callable(strategy._agent.instructions)
 
 
@@ -168,7 +168,7 @@ class TestStrategyConstruction:
 
 class TestPrepareInput:
     def test_simple_messages_pass_through(self):
-        _, items = NemoSwitchyardOrchestratorStrategy._prepare_input({
+        _, items = NemoSwitchyardAgentsSdkOrchestratorStrategy._prepare_input({
             "messages": [
                 {"role": "user", "content": "Hello"},
                 {"role": "assistant", "content": "Hi"},
@@ -182,7 +182,7 @@ class TestPrepareInput:
         assert items[2] == {"role": "user", "content": "How are you?"}
 
     def test_system_message_extracted(self):
-        sys_msg, items = NemoSwitchyardOrchestratorStrategy._prepare_input({
+        sys_msg, items = NemoSwitchyardAgentsSdkOrchestratorStrategy._prepare_input({
             "messages": [
                 {"role": "system", "content": "Be concise."},
                 {"role": "user", "content": "Hello"},
@@ -193,7 +193,7 @@ class TestPrepareInput:
         assert items[0] == {"role": "user", "content": "Hello"}
 
     def test_developer_message_extracted(self):
-        sys_msg, items = NemoSwitchyardOrchestratorStrategy._prepare_input({
+        sys_msg, items = NemoSwitchyardAgentsSdkOrchestratorStrategy._prepare_input({
             "messages": [
                 {"role": "developer", "content": "Respond in JSON."},
                 {"role": "user", "content": "List colors"},
@@ -203,7 +203,7 @@ class TestPrepareInput:
         assert len(items) == 1
 
     def test_multiple_system_messages_merged(self):
-        sys_msg, _ = NemoSwitchyardOrchestratorStrategy._prepare_input({
+        sys_msg, _ = NemoSwitchyardAgentsSdkOrchestratorStrategy._prepare_input({
             "messages": [
                 {"role": "system", "content": "Be concise."},
                 {"role": "developer", "content": "Respond in JSON."},
@@ -213,13 +213,13 @@ class TestPrepareInput:
         assert sys_msg == "Be concise.\n\nRespond in JSON."
 
     def test_no_system_message_returns_none(self):
-        sys_msg, _ = NemoSwitchyardOrchestratorStrategy._prepare_input({
+        sys_msg, _ = NemoSwitchyardAgentsSdkOrchestratorStrategy._prepare_input({
             "messages": [{"role": "user", "content": "Hello"}],
         })
         assert sys_msg is None
 
     def test_tool_calls_converted_to_function_call(self):
-        _, items = NemoSwitchyardOrchestratorStrategy._prepare_input({
+        _, items = NemoSwitchyardAgentsSdkOrchestratorStrategy._prepare_input({
             "messages": [
                 {"role": "user", "content": "Weather?"},
                 {
@@ -251,7 +251,7 @@ class TestPrepareInput:
         assert items[3] == {"role": "assistant", "content": "It's sunny and 72F."}
 
     def test_assistant_tool_calls_with_text_preserves_both(self):
-        _, items = NemoSwitchyardOrchestratorStrategy._prepare_input({
+        _, items = NemoSwitchyardAgentsSdkOrchestratorStrategy._prepare_input({
             "messages": [{
                 "role": "assistant",
                 "content": "Let me check.",
@@ -267,21 +267,21 @@ class TestPrepareInput:
         assert items[1] == {"role": "assistant", "content": "Let me check."}
 
     def test_empty_messages_returns_empty_string(self):
-        sys_msg, items = NemoSwitchyardOrchestratorStrategy._prepare_input({
+        sys_msg, items = NemoSwitchyardAgentsSdkOrchestratorStrategy._prepare_input({
             "messages": [],
         })
         assert sys_msg is None
         assert items == ""
 
     def test_only_system_message_returns_empty_string(self):
-        sys_msg, items = NemoSwitchyardOrchestratorStrategy._prepare_input({
+        sys_msg, items = NemoSwitchyardAgentsSdkOrchestratorStrategy._prepare_input({
             "messages": [{"role": "system", "content": "Be helpful."}],
         })
         assert sys_msg == "Be helpful."
         assert items == ""
 
     def test_multimodal_content_passes_through(self):
-        _, items = NemoSwitchyardOrchestratorStrategy._prepare_input({
+        _, items = NemoSwitchyardAgentsSdkOrchestratorStrategy._prepare_input({
             "messages": [{
                 "role": "user",
                 "content": [
@@ -302,7 +302,7 @@ class TestPrepareInput:
 
 class TestDirectResponse:
     async def test_simple_prompt_direct_response(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config())
         ctx = ProxyContext()
         mock_result = _mock_run_result("Hello! How can I help you?")
 
@@ -316,7 +316,7 @@ class TestDirectResponse:
         assert response.choices[0].message.content == "Hello! How can I help you?"
 
     async def test_response_format_is_chat_completions(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config())
         ctx = ProxyContext()
         mock_result = _mock_run_result("Test response")
 
@@ -336,7 +336,7 @@ class TestDirectResponse:
         assert response.created > 0
 
     async def test_response_uses_sdk_response_id(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config())
         ctx = ProxyContext()
         mock_result = _mock_run_result("Hi", response_id="resp_abc123")
 
@@ -350,7 +350,7 @@ class TestDirectResponse:
         assert response.id == "resp_abc123"
 
     async def test_response_fallback_id_when_sdk_returns_none(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config())
         ctx = ProxyContext()
         mock_result = _mock_run_result("Hi", response_id=None)
 
@@ -364,7 +364,7 @@ class TestDirectResponse:
         assert response.id.startswith("chatcmpl-orch-")
 
     async def test_response_includes_usage(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config())
         ctx = ProxyContext()
         mock_result = _mock_run_result(
             "Response",
@@ -384,7 +384,7 @@ class TestDirectResponse:
         assert response.usage.total_tokens == 30
 
     async def test_no_usage_when_raw_responses_empty(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config())
         ctx = ProxyContext()
 
         with patch(_RUNNER) as MockRunner:
@@ -397,7 +397,7 @@ class TestDirectResponse:
         assert response.usage is None
 
     async def test_sets_actual_model_in_context(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config())
         ctx = ProxyContext()
 
         with patch(_RUNNER) as MockRunner:
@@ -417,7 +417,7 @@ class TestDirectResponse:
 
 class TestMessagePassthrough:
     async def test_full_conversation_passed_to_runner(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config())
         ctx = ProxyContext()
         mock_run = AsyncMock(return_value=_mock_run_result("Answer"))
 
@@ -440,7 +440,7 @@ class TestMessagePassthrough:
         assert input_items[2] == {"role": "user", "content": "Second question"}
 
     async def test_system_message_passed_via_context(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config())
         ctx = ProxyContext()
         mock_run = AsyncMock(return_value=_mock_run_result("Answer"))
 
@@ -461,7 +461,7 @@ class TestMessagePassthrough:
         assert input_items[0] == {"role": "user", "content": "Hello"}
 
     async def test_no_system_message_passes_none_context(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config())
         ctx = ProxyContext()
         mock_run = AsyncMock(return_value=_mock_run_result("Answer"))
 
@@ -475,7 +475,7 @@ class TestMessagePassthrough:
         assert mock_run.call_args.kwargs["context"] is None
 
     async def test_tool_call_history_converted_and_passed(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config())
         ctx = ProxyContext()
         mock_run = AsyncMock(return_value=_mock_run_result("Result"))
 
@@ -506,7 +506,7 @@ class TestMessagePassthrough:
         assert input_items[2]["output"] == "Sunny"
 
     async def test_empty_messages_passes_empty_string(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config())
         ctx = ProxyContext()
         mock_run = AsyncMock(return_value=_mock_run_result("Fallback"))
 
@@ -524,7 +524,7 @@ class TestMessagePassthrough:
 
 class TestDynamicInstructions:
     def test_base_instructions_without_system_message(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config())
         ctx = MagicMock()
         ctx.context = None
         result = strategy._dynamic_instructions(ctx, MagicMock())
@@ -533,7 +533,7 @@ class TestDynamicInstructions:
         )
 
     def test_system_message_appended(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config())
         ctx = MagicMock()
         ctx.context = {"system_message": "Be concise."}
         result = strategy._dynamic_instructions(ctx, MagicMock())
@@ -541,7 +541,7 @@ class TestDynamicInstructions:
         assert result.startswith("You are an expert software engineer")
 
     def test_delegation_guidance_when_specialists_present(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config(
             available_models=[_make_model_descriptor("spec-1")],
         ))
         ctx = MagicMock()
@@ -551,7 +551,7 @@ class TestDynamicInstructions:
         assert "delegate" in result.lower()
 
     def test_no_delegation_guidance_when_no_specialists(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config())
         ctx = MagicMock()
         ctx.context = None
         result = strategy._dynamic_instructions(ctx, MagicMock())
@@ -566,7 +566,7 @@ class TestDynamicInstructions:
 
 class TestSyncProcess:
     def test_sync_returns_valid_response(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config())
         ctx = ProxyContext()
 
         with patch(_RUNNER) as MockRunner:
@@ -581,7 +581,7 @@ class TestSyncProcess:
         assert ctx.metadata["_proxy_actual_model"] == "gpt-4o"
 
     def test_sync_passes_full_messages_and_context(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config())
         ctx = ProxyContext()
         mock_run_sync = MagicMock(return_value=_mock_run_result("OK"))
 
@@ -609,11 +609,11 @@ class TestSyncProcess:
 class TestEdgeCases:
     def test_empty_available_models_constructs(self):
         config = _make_config(available_models=[])
-        strategy = NemoSwitchyardOrchestratorStrategy(config)
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(config)
         assert strategy._agent is not None
 
     async def test_none_final_output_returns_empty_string(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config())
         ctx = ProxyContext()
         mock_result = _mock_run_result("placeholder")
         mock_result.final_output = None
@@ -656,7 +656,7 @@ class TestAgentToolConstruction:
     """Verify specialist agents are registered as tools on the orchestrator."""
 
     def test_specialists_registered_as_tools(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config(
             available_models=[
                 _make_model_descriptor("model-a", description="Specialist A"),
                 _make_model_descriptor("model-b", description="Specialist B"),
@@ -665,11 +665,11 @@ class TestAgentToolConstruction:
         assert len(strategy._agent.tools) == 2
 
     def test_no_specialists_means_no_tools(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(available_models=[]))
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config(available_models=[]))
         assert len(strategy._agent.tools) == 0
 
     def test_tool_names_sanitized(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config(
             available_models=[
                 _make_model_descriptor("openai/gpt-4o"),
                 _make_model_descriptor("nvidia/nemotron-3"),
@@ -680,7 +680,7 @@ class TestAgentToolConstruction:
         assert "nvidia_nemotron_3" in tool_names
 
     def test_tool_descriptions_from_descriptor(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config(
             available_models=[
                 _make_model_descriptor("model-a", description="Expert coder"),
                 _make_model_descriptor("model-b"),
@@ -693,7 +693,7 @@ class TestAgentToolConstruction:
     def test_tool_is_function_tool(self):
         from agents import FunctionTool
 
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config(
             available_models=[_make_model_descriptor("test-model")],
         ))
         assert isinstance(strategy._agent.tools[0], FunctionTool)
@@ -703,7 +703,7 @@ class TestAgentToolDelegation:
     """Verify that delegation through agent-tools produces valid output."""
 
     async def test_delegation_produces_final_output(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config(
             available_models=[_make_model_descriptor("specialist-1", "Code expert")],
         ))
         ctx = ProxyContext()
@@ -720,7 +720,7 @@ class TestAgentToolDelegation:
         assert response.object == "chat.completion"
 
     def test_instructions_include_delegation_when_specialists_configured(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config(
             available_models=[_make_model_descriptor("specialist-1")],
         ))
         ctx = MagicMock()
@@ -729,14 +729,14 @@ class TestAgentToolDelegation:
         assert "specialist" in result.lower()
 
     def test_instructions_no_delegation_without_specialists(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(available_models=[]))
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config(available_models=[]))
         ctx = MagicMock()
         ctx.context = None
         result = strategy._dynamic_instructions(ctx, strategy._agent)
         assert "specialist" not in result.lower()
 
     async def test_max_turns_passed_to_runner(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config(
             max_delegation_depth=5,
         ))
         ctx = ProxyContext()
@@ -752,7 +752,7 @@ class TestAgentToolDelegation:
         assert mock_run.call_args.kwargs["max_turns"] == 5
 
     def test_max_turns_passed_to_runner_sync(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config(
             max_delegation_depth=7,
         ))
         ctx = ProxyContext()
@@ -777,7 +777,7 @@ class TestSpecialistCustomization:
     """Verify tool_name, description, and instructions on ModelDescriptor."""
 
     def test_custom_tool_name(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config(
             available_models=[
                 _make_model_descriptor("gpt-4o", description="General", tool_name="coding_expert"),
             ],
@@ -786,7 +786,7 @@ class TestSpecialistCustomization:
         assert strategy._agent.tools[0].name == "coding_expert"
 
     def test_custom_description(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config(
             available_models=[
                 _make_model_descriptor(
                     "gpt-4o",
@@ -797,7 +797,7 @@ class TestSpecialistCustomization:
         assert strategy._agent.tools[0].description == "Expert at writing production-quality code"
 
     def test_custom_name_and_description_together(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config(
             available_models=[
                 _make_model_descriptor(
                     "gpt-4o",
@@ -814,7 +814,7 @@ class TestSpecialistCustomization:
         """Custom instructions should propagate to the underlying specialist Agent."""
         from agents import Agent as SDKAgent
 
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config(
             available_models=[
                 _make_model_descriptor(
                     "gpt-4o",
@@ -831,11 +831,11 @@ class TestSpecialistCustomization:
         assert result == "Focus on clean, tested, idiomatic Python code."
 
     def test_no_instructions_uses_default(self):
-        from nemo_switchyard.strategy.orchestrator import (
+        from nemo_switchyard.strategy.orchestrator.agents_sdk import (
             _DEFAULT_SPECIALIST_INSTRUCTIONS,
         )
 
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config(
             available_models=[_make_model_descriptor("gpt-4o")],
         ))
         inner_agent = strategy._agent.tools[0]._agent_instance
@@ -845,20 +845,20 @@ class TestSpecialistCustomization:
         assert result == _DEFAULT_SPECIALIST_INSTRUCTIONS
 
     def test_no_tool_name_uses_sanitized_model_id(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config(
             available_models=[_make_model_descriptor("openai/gpt-4o")],
         ))
         assert strategy._agent.tools[0].name == "openai_gpt_4o"
 
     def test_no_description_uses_default(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config(
             available_models=[_make_model_descriptor("gpt-4o")],
         ))
         assert "gpt-4o" in strategy._agent.tools[0].description
 
     def test_mixed_customization_across_specialists(self):
         """One specialist customized, the other uses defaults."""
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config(
             available_models=[
                 _make_model_descriptor("model-a", description="Model A"),
                 _make_model_descriptor(
@@ -884,28 +884,28 @@ class TestSanitizeToolName:
     """Verify _sanitize_tool_name handles various model ID patterns."""
 
     def test_slashes_replaced(self):
-        from nemo_switchyard.strategy.orchestrator import (
+        from nemo_switchyard.strategy.orchestrator.agents_sdk import (
             _sanitize_tool_name,
         )
 
         assert _sanitize_tool_name("openai/gpt-4o") == "openai_gpt_4o"
 
     def test_hyphens_replaced(self):
-        from nemo_switchyard.strategy.orchestrator import (
+        from nemo_switchyard.strategy.orchestrator.agents_sdk import (
             _sanitize_tool_name,
         )
 
         assert _sanitize_tool_name("nemotron-3-super") == "nemotron_3_super"
 
     def test_dots_replaced(self):
-        from nemo_switchyard.strategy.orchestrator import (
+        from nemo_switchyard.strategy.orchestrator.agents_sdk import (
             _sanitize_tool_name,
         )
 
         assert _sanitize_tool_name("gpt-5.2") == "gpt_5_2"
 
     def test_already_clean(self):
-        from nemo_switchyard.strategy.orchestrator import (
+        from nemo_switchyard.strategy.orchestrator.agents_sdk import (
             _sanitize_tool_name,
         )
 
@@ -976,7 +976,7 @@ class TestStreaming:
     """Verify streaming path: aprocess returns async iterable of ChatCompletionChunks."""
 
     async def test_streaming_returns_async_iterable(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config())
         ctx = ProxyContext()
 
         with patch(_RUNNER) as MockRunner:
@@ -991,7 +991,7 @@ class TestStreaming:
         assert len(chunks) > 0
 
     async def test_streaming_uses_run_streamed(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config())
         ctx = ProxyContext()
 
         with patch(_RUNNER) as MockRunner:
@@ -1006,7 +1006,7 @@ class TestStreaming:
         MockRunner.run.assert_not_called()
 
     async def test_non_streaming_uses_run(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config())
         ctx = ProxyContext()
 
         with patch(_RUNNER) as MockRunner:
@@ -1022,7 +1022,7 @@ class TestStreaming:
     async def test_streaming_chunks_are_chat_completion_chunks(self):
         from openai.types.chat import ChatCompletionChunk
 
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config())
         ctx = ProxyContext()
 
         with patch(_RUNNER) as MockRunner:
@@ -1040,7 +1040,7 @@ class TestStreaming:
             assert chunk.model == "gpt-4o"
 
     async def test_streaming_text_deltas_in_order(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config())
         ctx = ProxyContext()
         events = [
             _mock_stream_event("Hello"),
@@ -1065,7 +1065,7 @@ class TestStreaming:
         assert full_text == "Hello, world!"
 
     async def test_streaming_final_chunk_has_stop(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config())
         ctx = ProxyContext()
 
         with patch(_RUNNER) as MockRunner:
@@ -1081,7 +1081,7 @@ class TestStreaming:
         assert last.choices[0].finish_reason == "stop"
 
     async def test_streaming_non_text_events_skipped(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config())
         ctx = ProxyContext()
         events = [
             _mock_non_text_event(),
@@ -1106,7 +1106,7 @@ class TestStreaming:
         assert text_chunks[0].choices[0].delta.content == "Hello"
 
     async def test_streaming_consistent_id_across_chunks(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config())
         ctx = ProxyContext()
         events = [_mock_stream_event("A"), _mock_stream_event("B")]
 
@@ -1125,7 +1125,7 @@ class TestStreaming:
         assert len(ids) == 1, f"All chunks should share one ID, got {ids}"
 
     async def test_streaming_includes_usage_in_final_chunk(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config())
         ctx = ProxyContext()
 
         with patch(_RUNNER) as MockRunner:
@@ -1148,7 +1148,7 @@ class TestStreaming:
         assert last.usage.total_tokens == 40
 
     async def test_streaming_sets_model_in_context(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config())
         ctx = ProxyContext()
 
         with patch(_RUNNER) as MockRunner:
@@ -1164,7 +1164,7 @@ class TestStreaming:
         assert ctx.metadata["_proxy_actual_model"] == "gpt-4o"
 
     async def test_streaming_passes_input_and_context_to_runner(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config())
         ctx = ProxyContext()
 
         with patch(_RUNNER) as MockRunner:
@@ -1184,7 +1184,7 @@ class TestStreaming:
         assert call_kwargs["input"][0] == {"role": "user", "content": "Hello"}
 
     async def test_streaming_max_turns_passed(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config(max_delegation_depth=4))
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config(max_delegation_depth=4))
         ctx = ProxyContext()
 
         with patch(_RUNNER) as MockRunner:
@@ -1203,7 +1203,7 @@ class TestStreaming:
 # ------------------------------------------------------------------ #
 
 
-from nemo_switchyard.strategy.orchestrator import (  # noqa: E402
+from nemo_switchyard.strategy.orchestrator.agents_sdk import (  # noqa: E402
     OrchestratorStats as _OrchestratorStats,
 )
 
@@ -1212,7 +1212,7 @@ class TestOrchestratorStats:
     """Verify per-model stats tracking."""
 
     def test_stats_initialized_on_strategy(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config())
         stats = strategy.get_routing_stats()
         assert stats["total_requests"] == 0
         assert stats["models"] == {}
@@ -1222,7 +1222,7 @@ class TestOrchestratorStats:
         call time, so we simulate that by recording directly into the
         strategy's shared stats and verifying that _record_stats increments
         the request counter."""
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config())
         ctx = ProxyContext()
 
         # Simulate what _StatsTrackingModel does when the model is called.
@@ -1282,13 +1282,13 @@ class TestOrchestratorStats:
         assert result["models"]["model-b"]["token_pct"] == 0.0
 
     def test_get_endpoint_returns_routing_stats_endpoint(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config())
         endpoint = strategy.get_endpoint()
         assert endpoint is not None
         assert hasattr(endpoint, "register")
 
     def test_reset_routing_stats(self):
-        strategy = NemoSwitchyardOrchestratorStrategy(_make_config())
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(_make_config())
         strategy._stats.record_request()
         strategy._stats.record_usage("gpt-4o", 100, 50)
         assert strategy.get_routing_stats()["total_requests"] == 1
@@ -1302,7 +1302,7 @@ class TestOrchestratorStats:
 # ------------------------------------------------------------------ #
 
 
-from nemo_switchyard.config.orchestrator_recipes import (  # noqa: E402
+from nemo_switchyard.config.orchestrator.recipes import (  # noqa: E402
     OrchestratorRecipeFactory,
 )
 
@@ -1382,7 +1382,7 @@ class TestConfigPromptOverride:
 
     def test_config_instructions_override_default(self):
         config = _make_config(orchestrator_instructions="Custom instructions.")
-        strategy = NemoSwitchyardOrchestratorStrategy(config)
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(config)
         ctx = MagicMock()
         ctx.context = None
         result = strategy._dynamic_instructions(ctx, MagicMock())
@@ -1393,7 +1393,7 @@ class TestConfigPromptOverride:
             available_models=[_make_model_descriptor("spec-1")],
             delegation_guidance="\n\nCustom delegation.",
         )
-        strategy = NemoSwitchyardOrchestratorStrategy(config)
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(config)
         ctx = MagicMock()
         ctx.context = None
         result = strategy._dynamic_instructions(ctx, MagicMock())
@@ -1404,7 +1404,7 @@ class TestConfigPromptOverride:
             available_models=[_make_model_descriptor("spec-1")],
             default_specialist_instructions="Config-level specialist prompt.",
         )
-        strategy = NemoSwitchyardOrchestratorStrategy(config)
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(config)
         inner_agent = strategy._agent.tools[0]._agent_instance
         assert callable(inner_agent.instructions)
         assert inner_agent.instructions(None, None) == "Config-level specialist prompt."
@@ -1416,14 +1416,14 @@ class TestConfigPromptOverride:
             ],
             default_specialist_instructions="Config-level default.",
         )
-        strategy = NemoSwitchyardOrchestratorStrategy(config)
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(config)
         inner_agent = strategy._agent.tools[0]._agent_instance
         assert callable(inner_agent.instructions)
         assert inner_agent.instructions(None, None) == "Per-specialist."
 
     def test_none_config_fields_use_module_defaults(self):
         config = _make_config()
-        strategy = NemoSwitchyardOrchestratorStrategy(config)
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(config)
         ctx = MagicMock()
         ctx.context = None
         result = strategy._dynamic_instructions(ctx, MagicMock())
@@ -1435,7 +1435,7 @@ class TestConfigPromptOverride:
             available_models=[_make_model_descriptor("spec-1")],
             default_specialist_instructions="You are a specialist.",
         )
-        strategy = NemoSwitchyardOrchestratorStrategy(config)
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(config)
         instructions_fn = strategy._agent.tools[0]._agent_instance.instructions
         assert callable(instructions_fn)
 
@@ -1477,9 +1477,9 @@ class TestRecipePresetIntegration:
         assert isinstance(proxy, NemoSwitchyard)
 
     def test_invalid_preset_raises(self):
-        from nemo_switchyard.core.recipes import NemoSwitchyardRecipes
-
         import pytest as _pytest  # noqa: PT013
+
+        from nemo_switchyard.core.recipes import NemoSwitchyardRecipes
 
         with _pytest.raises(ValueError, match="Unknown orchestrator recipe"):
             NemoSwitchyardRecipes.orchestrator_recipe(
@@ -1488,9 +1488,9 @@ class TestRecipePresetIntegration:
             )
 
     def test_no_preset_no_model_raises(self):
-        from nemo_switchyard.core.recipes import NemoSwitchyardRecipes
-
         import pytest as _pytest  # noqa: PT013
+
+        from nemo_switchyard.core.recipes import NemoSwitchyardRecipes
 
         with _pytest.raises(ValueError, match="orchestrator_model is required"):
             NemoSwitchyardRecipes.orchestrator_recipe(
@@ -1542,9 +1542,9 @@ def _nvidia_descriptor(
 
 def _live_strategy(
     available_models: list[ModelDescriptor] | None = None,
-) -> NemoSwitchyardOrchestratorStrategy:
-    return NemoSwitchyardOrchestratorStrategy(
-        NemoSwitchyardOrchestratorStrategyConfig(
+) -> NemoSwitchyardAgentsSdkOrchestratorStrategy:
+    return NemoSwitchyardAgentsSdkOrchestratorStrategy(
+        NemoSwitchyardAgentsSdkOrchestratorStrategyConfig(
             orchestrator_model=_nvidia["model"],
             orchestrator_api_key=_nvidia["api_key"],
             orchestrator_base_url=_nvidia["base_url"],
@@ -1712,8 +1712,8 @@ class TestLiveSpecialistOverrides:
                 ),
             ),
         )
-        strategy = NemoSwitchyardOrchestratorStrategy(
-            NemoSwitchyardOrchestratorStrategyConfig(
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(
+            NemoSwitchyardAgentsSdkOrchestratorStrategyConfig(
                 orchestrator_model=_nvidia["model"],
                 orchestrator_api_key=_nvidia["api_key"],
                 orchestrator_base_url=_nvidia["base_url"],
@@ -1739,8 +1739,8 @@ class TestLiveSpecialistOverrides:
                 ),
             ),
         )
-        strategy = NemoSwitchyardOrchestratorStrategy(
-            NemoSwitchyardOrchestratorStrategyConfig(
+        strategy = NemoSwitchyardAgentsSdkOrchestratorStrategy(
+            NemoSwitchyardAgentsSdkOrchestratorStrategyConfig(
                 orchestrator_model=_nvidia["model"],
                 orchestrator_api_key=_nvidia["api_key"],
                 orchestrator_base_url=_nvidia["base_url"],
