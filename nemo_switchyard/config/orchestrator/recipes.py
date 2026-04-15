@@ -8,6 +8,11 @@ from nemo_switchyard.config.orchestrator import (
     ModelDescriptor,
     NemoSwitchyardAgentsSdkOrchestratorStrategyConfig,
 )
+from nemo_switchyard.config.orchestrator.langgraph import (
+    LangGraphNodeConfig,
+    MCPServerSpec,
+    NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+)
 from nemo_switchyard.config.routellm import (
     ModelBackendConfig,
     ModelConfig,
@@ -642,5 +647,112 @@ class OrchestratorRecipeFactory:
                 "includes a required response format (JSON schema, "
                 "structured output, etc.), you MUST follow it exactly. "
                 "Do not add commentary outside the requested format."
+            ),
+        )
+
+
+class LangGraphRecipeFactory:
+    """Factory for pre-built LangGraph orchestrator configurations.
+
+    Each static method returns a fully populated
+    :class:`NemoSwitchyardLangGraphOrchestratorStrategyConfig`.
+
+    Use :attr:`RECIPES` for the canonical list of recipe IDs.
+    """
+
+    RECIPES: list[str] = ["tb2", "swe_bench"]
+
+    @classmethod
+    def get(
+        cls, recipe_id: str,
+    ) -> Callable[..., NemoSwitchyardLangGraphOrchestratorStrategyConfig]:
+        """Return the factory method for *recipe_id*, or raise ``ValueError``."""
+        if recipe_id not in cls.RECIPES:
+            raise ValueError(
+                f"Unknown LangGraph orchestrator recipe {recipe_id!r}. "
+                f"Available: {cls.RECIPES}"
+            )
+        return getattr(cls, recipe_id)
+
+    @staticmethod
+    def tb2(
+        *,
+        api_key: str | None = None,
+        api_base: str | None = None,
+        executor_model: str = "openai/openai/gpt-5.2",
+        mcp_servers: list[MCPServerSpec] | None = None,
+        max_iterations: int = 25,
+    ) -> NemoSwitchyardLangGraphOrchestratorStrategyConfig:
+        """TB2 with LangGraph orchestrator + MCP tools.
+
+        Default MCP servers (overridable via *mcp_servers*):
+          - ``web-search`` (DuckDuckGo)
+          - ``fetch`` (web page fetcher)
+        """
+        if mcp_servers is None:
+            mcp_servers = [
+                MCPServerSpec(
+                    name="web-search", command="uvx",
+                    args=["duckduckgo-mcp-server"],
+                ),
+                MCPServerSpec(
+                    name="fetch", command="uvx",
+                    args=["mcp-server-fetch"],
+                ),
+            ]
+
+        return NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+            nodes=[
+                LangGraphNodeConfig(name="executor", model_id=executor_model),
+            ],
+            mcp_servers=mcp_servers,
+            max_iterations=max_iterations,
+            api_key=api_key,
+            base_url=api_base,
+            orchestrator_instructions=(
+                "You are an expert software engineer and systems "
+                "administrator. Follow the user's instructions precisely, "
+                "including any response format requirements (JSON schemas, "
+                "structured output, etc.). Think step by step. "
+                "Be concise and actionable."
+            ),
+        )
+
+    @staticmethod
+    def swe_bench(
+        *,
+        api_key: str | None = None,
+        api_base: str | None = None,
+        executor_model: str = "openai/openai/gpt-5.2",
+        mcp_servers: list[MCPServerSpec] | None = None,
+        max_iterations: int = 25,
+    ) -> NemoSwitchyardLangGraphOrchestratorStrategyConfig:
+        """SWE-bench with LangGraph orchestrator + git MCP tools.
+
+        Default MCP servers (overridable via *mcp_servers*):
+          - ``fetch`` (web page fetcher for reading docs / issues)
+        """
+        if mcp_servers is None:
+            mcp_servers = [
+                MCPServerSpec(
+                    name="fetch", command="uvx",
+                    args=["mcp-server-fetch"],
+                ),
+            ]
+
+        return NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+            nodes=[
+                LangGraphNodeConfig(name="executor", model_id=executor_model),
+            ],
+            mcp_servers=mcp_servers,
+            max_iterations=max_iterations,
+            api_key=api_key,
+            base_url=api_base,
+            orchestrator_instructions=(
+                "You are an expert software engineer specializing in "
+                "debugging and code repair. Read diffs and code carefully. "
+                "Produce minimal, correct patches. Follow the user's "
+                "instructions precisely, including any response format "
+                "requirements. Think step by step."
             ),
         )

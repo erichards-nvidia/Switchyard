@@ -19,6 +19,7 @@ from nemo_switchyard.config.orchestrator.langgraph import (
     NemoSwitchyardLangGraphOrchestratorStrategyConfig,
 )
 from nemo_switchyard.config.orchestrator.recipes import (
+    LangGraphRecipeFactory,
     OrchestratorRecipeFactory,
     OrchestratorRoles,
 )
@@ -31,6 +32,7 @@ __all__ = [
     "LangGraphNodeConfig",
     "MCPServerSpec",
     "NemoSwitchyardLangGraphOrchestratorStrategyConfig",
+    "LangGraphRecipeFactory",
     "OrchestratorRecipeFactory",
     "OrchestratorRoles",
 ]

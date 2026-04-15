@@ -94,6 +94,7 @@ from nemo_switchyard.log_format import (
 from nemo_switchyard.strategy import (
     NemoSwitchyardAgentsSdkOrchestratorStrategy,
     NemoSwitchyardAnthropicToOpenAIStrategy,
+    NemoSwitchyardLangGraphOrchestratorStrategy,
     NemoSwitchyardLatencyRoutingStrategy,
     NemoSwitchyardLatencyServiceRoutingStrategy,
     NemoSwitchyardModelComparisonStrategy,
@@ -148,6 +149,7 @@ __all__ = [
     "NemoSwitchyardNoOpStrategy",
     "NemoSwitchyardModelComparisonStrategy",
     "NemoSwitchyardAgentsSdkOrchestratorStrategy",
+    "NemoSwitchyardLangGraphOrchestratorStrategy",
     "NemoSwitchyardRequestBufferStrategy",
     "NemoSwitchyardLatencyRoutingStrategy",
     "NemoSwitchyardLatencyServiceRoutingStrategy",

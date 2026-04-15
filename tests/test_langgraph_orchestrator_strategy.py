@@ -1,0 +1,838 @@
+"""Unit tests for NemoSwitchyardLangGraphOrchestratorStrategy.
+
+Tests are structured to mirror the Agents SDK orchestrator test file.
+LangGraph imports are guarded so tests skip cleanly when the optional
+``langgraph`` extra is not installed.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from nemo_switchyard.config.orchestrator.langgraph import (
+    LangGraphCheckpointerConfig,
+    LangGraphNodeConfig,
+    MCPServerSpec,
+    NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+)
+from nemo_switchyard.core.proxy_context import ProxyContext
+
+try:
+    import langgraph  # noqa: F401
+    _HAS_LANGGRAPH = True
+except ImportError:
+    _HAS_LANGGRAPH = False
+
+pytestmark = pytest.mark.skipif(
+    not _HAS_LANGGRAPH,
+    reason="langgraph extras not installed",
+)
+
+
+def _make_config(
+    **overrides: Any,
+) -> NemoSwitchyardLangGraphOrchestratorStrategyConfig:
+    defaults: dict[str, Any] = {
+        "nodes": [LangGraphNodeConfig(name="executor", model_id="gpt-4o")],
+        "api_key": "test-key",
+        "base_url": "http://localhost:9999/v1",
+    }
+    defaults.update(overrides)
+    return NemoSwitchyardLangGraphOrchestratorStrategyConfig(**defaults)
+
+
+# ---------------------------------------------------------------------------
+# Config tests
+# ---------------------------------------------------------------------------
+
+
+class TestLangGraphConfig:
+    def test_config_minimal(self):
+        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig()
+        assert config.nodes == []
+        assert config.mcp_servers == []
+        assert config.max_iterations == 25
+
+    def test_config_with_nodes(self):
+        nodes = [
+            LangGraphNodeConfig(name="executor", model_id="gpt-4o"),
+            LangGraphNodeConfig(name="planner", model_id="gpt-5.2"),
+        ]
+        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(nodes=nodes)
+        assert len(config.nodes) == 2
+        assert config.nodes[0].name == "executor"
+        assert config.nodes[1].model_id == "gpt-5.2"
+
+    def test_config_with_mcp_servers(self):
+        servers = [
+            MCPServerSpec(name="web-search", command="uvx", args=["duckduckgo-mcp-server"]),
+        ]
+        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(mcp_servers=servers)
+        assert len(config.mcp_servers) == 1
+        assert config.mcp_servers[0].name == "web-search"
+
+    def test_checkpointer_defaults(self):
+        config = LangGraphCheckpointerConfig()
+        assert config.backend == "memory"
+        assert config.connection_string is None
+        assert config.ttl_seconds == 3600
+
+    def test_node_config_fields(self):
+        node = LangGraphNodeConfig(
+            name="executor",
+            model_id="gpt-4o",
+            instructions="Be concise.",
+            max_output_tokens=4096,
+            reasoning_effort="medium",
+        )
+        assert node.name == "executor"
+        assert node.instructions == "Be concise."
+        assert node.max_output_tokens == 4096
+        assert node.reasoning_effort == "medium"
+
+    def test_mcp_server_spec_stdio(self):
+        spec = MCPServerSpec(
+            name="test",
+            transport="stdio",
+            command="uvx",
+            args=["test-server"],
+            env={"FOO": "bar"},
+        )
+        assert spec.transport == "stdio"
+        assert spec.command == "uvx"
+        assert spec.env == {"FOO": "bar"}
+
+    def test_mcp_server_spec_http(self):
+        spec = MCPServerSpec(
+            name="remote",
+            transport="streamable_http",
+            url="http://example.com/mcp",
+            headers={"Authorization": "Bearer xxx"},
+        )
+        assert spec.transport == "streamable_http"
+        assert spec.url == "http://example.com/mcp"
+
+
+# ---------------------------------------------------------------------------
+# Message conversion tests
+# ---------------------------------------------------------------------------
+
+
+class TestMessageConversion:
+    def test_simple_user_message(self):
+        from langchain_core.messages import HumanMessage, convert_to_messages
+
+        msgs = convert_to_messages([
+            {"role": "user", "content": "Hello"},
+        ])
+        assert len(msgs) == 1
+        assert isinstance(msgs[0], HumanMessage)
+        assert msgs[0].content == "Hello"
+
+    def test_system_message_preserved(self):
+        from langchain_core.messages import HumanMessage, SystemMessage, convert_to_messages
+
+        msgs = convert_to_messages([
+            {"role": "system", "content": "Be concise."},
+            {"role": "user", "content": "Hello"},
+        ])
+        assert len(msgs) == 2
+        assert isinstance(msgs[0], SystemMessage)
+        assert msgs[0].content == "Be concise."
+        assert isinstance(msgs[1], HumanMessage)
+
+    def test_developer_message_treated_as_system(self):
+        from langchain_core.messages import SystemMessage, convert_to_messages
+
+        msgs = convert_to_messages([
+            {"role": "developer", "content": "Respond in JSON."},
+            {"role": "user", "content": "List colors"},
+        ])
+        assert len(msgs) == 2
+        assert isinstance(msgs[0], SystemMessage)
+
+    def test_multiple_system_messages_kept_separate(self):
+        from langchain_core.messages import SystemMessage, convert_to_messages
+
+        msgs = convert_to_messages([
+            {"role": "system", "content": "Be concise."},
+            {"role": "system", "content": "Respond in JSON."},
+            {"role": "user", "content": "Hello"},
+        ])
+        assert isinstance(msgs[0], SystemMessage)
+        assert isinstance(msgs[1], SystemMessage)
+        assert msgs[0].content == "Be concise."
+        assert msgs[1].content == "Respond in JSON."
+
+    def test_assistant_message(self):
+        from langchain_core.messages import AIMessage, convert_to_messages
+
+        msgs = convert_to_messages([
+            {"role": "assistant", "content": "Hi there!"},
+        ])
+        assert len(msgs) == 1
+        assert isinstance(msgs[0], AIMessage)
+        assert msgs[0].content == "Hi there!"
+
+    def test_assistant_with_tool_calls(self):
+        from langchain_core.messages import AIMessage, convert_to_messages
+
+        msgs = convert_to_messages([
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [{
+                    "id": "call_abc",
+                    "type": "function",
+                    "function": {
+                        "name": "get_weather",
+                        "arguments": '{"city": "SF"}',
+                    },
+                }],
+            },
+        ])
+        assert len(msgs) == 1
+        assert isinstance(msgs[0], AIMessage)
+        assert len(msgs[0].tool_calls) == 1
+        assert msgs[0].tool_calls[0]["name"] == "get_weather"
+        assert msgs[0].tool_calls[0]["args"] == {"city": "SF"}
+
+    def test_tool_result_message(self):
+        from langchain_core.messages import ToolMessage, convert_to_messages
+
+        msgs = convert_to_messages([
+            {"role": "tool", "tool_call_id": "call_abc", "content": "Sunny 72F"},
+        ])
+        assert len(msgs) == 1
+        assert isinstance(msgs[0], ToolMessage)
+        assert msgs[0].content == "Sunny 72F"
+        assert msgs[0].tool_call_id == "call_abc"
+
+    def test_full_conversation_round_trip(self):
+        from langchain_core.messages import convert_to_messages
+
+        msgs = convert_to_messages([
+            {"role": "user", "content": "Weather?"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [{
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "weather", "arguments": "{}"},
+                }],
+            },
+            {"role": "tool", "tool_call_id": "call_1", "content": "Sunny"},
+            {"role": "assistant", "content": "It's sunny!"},
+        ])
+        assert len(msgs) == 4
+
+
+class TestClientToolPassthrough:
+    """Client tools are OpenAI-format dicts passed directly to bind_tools."""
+
+    def test_openai_tool_dicts_used_as_is(self):
+        """bind_tools accepts dict[str, Any] — no conversion needed."""
+        tools = [{
+            "type": "function",
+            "function": {
+                "name": "shell_exec",
+                "description": "Execute a shell command",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"command": {"type": "string"}},
+                },
+            },
+        }]
+        assert tools[0]["function"]["name"] == "shell_exec"
+        assert isinstance(tools[0], dict)
+
+
+# ---------------------------------------------------------------------------
+# Strategy construction
+# ---------------------------------------------------------------------------
+
+
+class TestStrategyConstruction:
+    def test_constructs_with_minimal_config(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph import (
+            NemoSwitchyardLangGraphOrchestratorStrategy,
+        )
+
+        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(_make_config())
+        assert strategy._config is not None
+        assert strategy._stats is not None
+
+    def test_constructs_without_nodes_raises_on_graph_build(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph import (
+            NemoSwitchyardLangGraphOrchestratorStrategy,
+        )
+
+        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+            api_key="test-key",
+            base_url="http://localhost:9999/v1",
+        )
+        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(config)
+        with pytest.raises(ValueError, match="(?i)at least one node"):
+            strategy._ensure_graph()
+
+    @pytest.mark.skipif(
+        True,
+        reason="Requires ChatOpenAI import which triggers numpy segfault in CI",
+    )
+    def test_graph_built_lazily(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph import (
+            NemoSwitchyardLangGraphOrchestratorStrategy,
+        )
+
+        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(_make_config())
+        assert not strategy._graph_built
+        strategy._ensure_graph()
+        assert strategy._graph_built
+
+    @pytest.mark.skipif(
+        True,
+        reason="Requires ChatOpenAI import which triggers numpy segfault in CI",
+    )
+    def test_graph_cached_after_first_build(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph import (
+            NemoSwitchyardLangGraphOrchestratorStrategy,
+        )
+
+        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(_make_config())
+        g1 = strategy._ensure_graph()
+        g2 = strategy._ensure_graph()
+        assert g1 is g2
+
+
+# ---------------------------------------------------------------------------
+# Thread ID and resume detection
+# ---------------------------------------------------------------------------
+
+
+class TestThreadIdAndResume:
+    def test_thread_id_deterministic(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph import (
+            NemoSwitchyardLangGraphOrchestratorStrategy,
+        )
+
+        data = {"messages": [{"role": "user", "content": "Hello"}]}
+        id1 = NemoSwitchyardLangGraphOrchestratorStrategy._thread_id_from_request(data)
+        id2 = NemoSwitchyardLangGraphOrchestratorStrategy._thread_id_from_request(data)
+        assert id1 == id2
+        assert len(id1) == 16
+
+    def test_thread_id_different_for_different_messages(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph import (
+            NemoSwitchyardLangGraphOrchestratorStrategy,
+        )
+
+        id1 = NemoSwitchyardLangGraphOrchestratorStrategy._thread_id_from_request(
+            {"messages": [{"role": "user", "content": "Hello"}]},
+        )
+        id2 = NemoSwitchyardLangGraphOrchestratorStrategy._thread_id_from_request(
+            {"messages": [{"role": "user", "content": "World"}]},
+        )
+        assert id1 != id2
+
+    def test_is_resume_true(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph import (
+            NemoSwitchyardLangGraphOrchestratorStrategy,
+        )
+
+        data = {"messages": [
+            {"role": "user", "content": "Hello"},
+            {"role": "tool", "tool_call_id": "call_1", "content": "result"},
+        ]}
+        assert NemoSwitchyardLangGraphOrchestratorStrategy._is_resume(data) is True
+
+    def test_is_resume_false(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph import (
+            NemoSwitchyardLangGraphOrchestratorStrategy,
+        )
+
+        data = {"messages": [{"role": "user", "content": "Hello"}]}
+        assert NemoSwitchyardLangGraphOrchestratorStrategy._is_resume(data) is False
+
+    def test_is_resume_empty_messages(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph import (
+            NemoSwitchyardLangGraphOrchestratorStrategy,
+        )
+
+        assert NemoSwitchyardLangGraphOrchestratorStrategy._is_resume({"messages": []}) is False
+
+
+# ---------------------------------------------------------------------------
+# Response building
+# ---------------------------------------------------------------------------
+
+
+class TestResponseBuilding:
+    def test_build_completion(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph import (
+            NemoSwitchyardLangGraphOrchestratorStrategy,
+        )
+
+        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(_make_config())
+        response = strategy._build_completion(
+            content="Hello!",
+            model="gpt-4o",
+        )
+        assert response.object == "chat.completion"
+        assert response.model == "gpt-4o"
+        assert response.choices[0].message.content == "Hello!"
+        assert response.choices[0].message.role == "assistant"
+        assert response.choices[0].finish_reason == "stop"
+        assert response.id.startswith("chatcmpl-lg-")
+
+    def test_build_completion_with_usage(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph import (
+            NemoSwitchyardLangGraphOrchestratorStrategy,
+        )
+
+        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(_make_config())
+        usage = CompletionUsage(
+            prompt_tokens=10, completion_tokens=20, total_tokens=30,
+        )
+        response = strategy._build_completion(
+            content="Test", model="gpt-4o", usage=usage,
+        )
+        assert response.usage is not None
+        assert response.usage.prompt_tokens == 10
+
+    def test_build_tool_calls_response(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph import (
+            NemoSwitchyardLangGraphOrchestratorStrategy,
+        )
+
+        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(_make_config())
+        interrupt_data = {
+            "tool_calls": [
+                {"id": "call_1", "name": "shell", "args": {"cmd": "ls"}},
+            ],
+        }
+        response = strategy._build_tool_calls_response(
+            interrupt_data, {"model": "gpt-4o"},
+        )
+        assert response.choices[0].finish_reason == "tool_calls"
+        assert len(response.choices[0].message.tool_calls) == 1
+        tc = response.choices[0].message.tool_calls[0]
+        assert tc.function.name == "shell"
+        assert json.loads(tc.function.arguments) == {"cmd": "ls"}
+
+    def test_build_tool_calls_response_multiple(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph import (
+            NemoSwitchyardLangGraphOrchestratorStrategy,
+        )
+
+        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(_make_config())
+        interrupt_data = {
+            "tool_calls": [
+                {"id": "call_1", "name": "shell", "args": {"cmd": "ls"}},
+                {"id": "call_2", "name": "read_file", "args": {"path": "/tmp/x"}},
+            ],
+        }
+        response = strategy._build_tool_calls_response(
+            interrupt_data, {"model": "gpt-4o"},
+        )
+        assert len(response.choices[0].message.tool_calls) == 2
+
+
+# ---------------------------------------------------------------------------
+# Stats
+# ---------------------------------------------------------------------------
+
+from openai.types import CompletionUsage  # noqa: E402
+
+
+class TestLangGraphStats:
+    def test_stats_initialized(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph import (
+            NemoSwitchyardLangGraphOrchestratorStrategy,
+        )
+
+        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(_make_config())
+        stats = strategy.get_routing_stats()
+        assert stats["total_requests"] == 0
+        assert stats["models"] == {}
+
+    def test_stats_record_usage(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph_stats import (
+            LangGraphOrchestratorStats,
+        )
+
+        stats = LangGraphOrchestratorStats()
+        stats.record_request()
+        stats.record_usage("gpt-4o", 100, 50)
+
+        result = stats.to_dict()
+        assert result["total_requests"] == 1
+        assert "gpt-4o" in result["models"]
+        assert result["models"]["gpt-4o"]["prompt_tokens"] == 100
+        assert result["models"]["gpt-4o"]["completion_tokens"] == 50
+        assert result["models"]["gpt-4o"]["total_tokens"] == 150
+
+    def test_stats_multiple_models(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph_stats import (
+            LangGraphOrchestratorStats,
+        )
+
+        stats = LangGraphOrchestratorStats()
+        stats.record_usage("orchestrator", 100, 50)
+        stats.record_usage("specialist", 30, 20)
+
+        result = stats.to_dict()
+        assert result["total_tokens"]["total"] == 200
+        assert "orchestrator" in result["models"]
+        assert "specialist" in result["models"]
+
+    def test_stats_reset(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph_stats import (
+            LangGraphOrchestratorStats,
+        )
+
+        stats = LangGraphOrchestratorStats()
+        stats.record_request()
+        stats.record_usage("model-a", 100, 50)
+        stats.reset()
+        assert stats.total_requests == 0
+        assert stats.models == {}
+
+    def test_strategy_reset_routing_stats(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph import (
+            NemoSwitchyardLangGraphOrchestratorStrategy,
+        )
+
+        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(_make_config())
+        strategy._stats.record_request()
+        strategy._stats.record_usage("gpt-4o", 100, 50)
+        assert strategy.get_routing_stats()["total_requests"] == 1
+        strategy.reset_routing_stats()
+        assert strategy.get_routing_stats()["total_requests"] == 0
+
+    def test_get_endpoint_returns_routing_stats_endpoint(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph import (
+            NemoSwitchyardLangGraphOrchestratorStrategy,
+        )
+
+        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(_make_config())
+        endpoint = strategy.get_endpoint()
+        assert endpoint is not None
+        assert hasattr(endpoint, "register")
+
+    def test_token_pct(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph_stats import (
+            LangGraphOrchestratorStats,
+        )
+
+        stats = LangGraphOrchestratorStats()
+        stats.record_usage("model-a", 75, 25)
+        stats.record_usage("model-b", 0, 0)
+
+        result = stats.to_dict()
+        assert result["models"]["model-a"]["token_pct"] == 100.0
+        assert result["models"]["model-b"]["token_pct"] == 0.0
+
+
+# ---------------------------------------------------------------------------
+# Sync path raises
+# ---------------------------------------------------------------------------
+
+
+class TestSyncRaises:
+    def test_sync_process_raises(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph import (
+            NemoSwitchyardLangGraphOrchestratorStrategy,
+        )
+
+        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(_make_config())
+        ctx = ProxyContext()
+        with pytest.raises(NotImplementedError, match="async-only"):
+            strategy.process(ctx, {"messages": [{"role": "user", "content": "Hi"}]})
+
+
+# ---------------------------------------------------------------------------
+# Graph state builder
+# ---------------------------------------------------------------------------
+
+
+class TestStateBuilder:
+    def test_build_initial_state(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph import (
+            NemoSwitchyardLangGraphOrchestratorStrategy,
+        )
+
+        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(_make_config())
+        state = strategy._build_initial_state({
+            "messages": [
+                {"role": "system", "content": "Be concise."},
+                {"role": "user", "content": "Hello"},
+            ],
+            "tools": [{
+                "type": "function",
+                "function": {
+                    "name": "shell",
+                    "description": "Run a command",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            }],
+        })
+        assert "messages" in state
+        assert len(state["messages"]) == 2
+        assert state["iteration"] == 0
+        assert len(state["client_tools"]) == 1
+
+    def test_extract_tool_results(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph import (
+            NemoSwitchyardLangGraphOrchestratorStrategy,
+        )
+
+        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(_make_config())
+        data = {
+            "messages": [
+                {"role": "user", "content": "Run ls"},
+                {"role": "assistant", "content": None, "tool_calls": []},
+                {"role": "tool", "tool_call_id": "call_1", "content": "file1 file2"},
+                {"role": "tool", "tool_call_id": "call_2", "content": "dir1"},
+            ],
+        }
+        results = strategy._extract_tool_results(data)
+        assert len(results) == 2
+        assert results[0].content == "file1 file2"
+        assert results[1].content == "dir1"
+
+
+# ---------------------------------------------------------------------------
+# End-to-end async with mocked graph
+# ---------------------------------------------------------------------------
+
+
+class TestAsyncProcess:
+    async def test_non_streaming_returns_chat_completion(self):
+        from langchain_core.messages import AIMessage
+
+        from nemo_switchyard.strategy.orchestrator.langgraph import (
+            NemoSwitchyardLangGraphOrchestratorStrategy,
+        )
+
+        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(_make_config())
+
+        mock_result = {
+            "messages": [AIMessage(content="Hello! How can I help?")],
+            "client_tools": [],
+            "internal_tool_names": set(),
+            "iteration": 1,
+        }
+        mock_snapshot = MagicMock()
+        mock_snapshot.next = []
+
+        mock_graph = AsyncMock()
+        mock_graph.ainvoke = AsyncMock(return_value=mock_result)
+        mock_graph.aget_state = AsyncMock(return_value=mock_snapshot)
+
+        strategy._graph = mock_graph
+        strategy._graph_built = True
+
+        ctx = ProxyContext()
+        response = await strategy.aprocess(ctx, {
+            "model": "gpt-4o",
+            "messages": [{"role": "user", "content": "Hello"}],
+        })
+
+        assert response.object == "chat.completion"
+        assert response.choices[0].message.content == "Hello! How can I help?"
+        assert response.choices[0].finish_reason == "stop"
+        assert ctx.metadata["_proxy_actual_model"] == "gpt-4o"
+
+    async def test_interrupt_returns_tool_calls(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph import (
+            NemoSwitchyardLangGraphOrchestratorStrategy,
+        )
+
+        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(_make_config())
+
+        mock_result = {"messages": [], "iteration": 1}
+
+        mock_interrupt = MagicMock()
+        mock_interrupt.value = {
+            "tool_calls": [
+                {"id": "call_1", "name": "shell_exec", "args": {"cmd": "ls"}},
+            ],
+            "pending_internal_results": [],
+        }
+        mock_task = MagicMock()
+        mock_task.interrupts = [mock_interrupt]
+        mock_snapshot = MagicMock()
+        mock_snapshot.next = ["tool_handler"]
+        mock_snapshot.tasks = [mock_task]
+
+        mock_graph = AsyncMock()
+        mock_graph.ainvoke = AsyncMock(return_value=mock_result)
+        mock_graph.aget_state = AsyncMock(return_value=mock_snapshot)
+
+        strategy._graph = mock_graph
+        strategy._graph_built = True
+
+        ctx = ProxyContext()
+        response = await strategy.aprocess(ctx, {
+            "model": "gpt-4o",
+            "messages": [{"role": "user", "content": "Run ls"}],
+            "tools": [{
+                "type": "function",
+                "function": {"name": "shell_exec", "parameters": {}},
+            }],
+        })
+
+        assert response.choices[0].finish_reason == "tool_calls"
+        assert len(response.choices[0].message.tool_calls) == 1
+        tc = response.choices[0].message.tool_calls[0]
+        assert tc.function.name == "shell_exec"
+        assert json.loads(tc.function.arguments) == {"cmd": "ls"}
+
+    async def test_resume_invokes_with_command(self):
+        from langchain_core.messages import AIMessage
+
+        from nemo_switchyard.strategy.orchestrator.langgraph import (
+            NemoSwitchyardLangGraphOrchestratorStrategy,
+        )
+
+        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(_make_config())
+
+        mock_result = {
+            "messages": [AIMessage(content="Done")],
+            "iteration": 2,
+        }
+        mock_snapshot = MagicMock()
+        mock_snapshot.next = []
+
+        mock_graph = AsyncMock()
+        mock_graph.ainvoke = AsyncMock(return_value=mock_result)
+        mock_graph.aget_state = AsyncMock(return_value=mock_snapshot)
+
+        strategy._graph = mock_graph
+        strategy._graph_built = True
+
+        ctx = ProxyContext()
+        response = await strategy.aprocess(ctx, {
+            "model": "gpt-4o",
+            "messages": [
+                {"role": "user", "content": "Run ls"},
+                {"role": "tool", "tool_call_id": "call_1", "content": "file1 file2"},
+            ],
+        })
+
+        assert response.choices[0].message.content == "Done"
+        assert response.choices[0].finish_reason == "stop"
+        call_args = mock_graph.ainvoke.call_args
+        from langgraph.types import Command
+        assert isinstance(call_args[0][0], Command)
+
+
+# ---------------------------------------------------------------------------
+# Recipe factory (LangGraph)
+# ---------------------------------------------------------------------------
+
+
+class TestLangGraphRecipeFactory:
+    def test_tb2_returns_config(self):
+        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+
+        config = LangGraphRecipeFactory.tb2()
+        assert len(config.nodes) == 1
+        assert config.nodes[0].name == "executor"
+        assert len(config.mcp_servers) == 2
+
+    def test_tb2_custom_model(self):
+        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+
+        config = LangGraphRecipeFactory.tb2(executor_model="custom-model")
+        assert config.nodes[0].model_id == "custom-model"
+
+    def test_tb2_passes_credentials(self):
+        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+
+        config = LangGraphRecipeFactory.tb2(
+            api_key="test-key", api_base="http://test:8000/v1",
+        )
+        assert config.api_key == "test-key"
+        assert config.base_url == "http://test:8000/v1"
+
+    def test_swe_bench_returns_config(self):
+        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+
+        config = LangGraphRecipeFactory.swe_bench()
+        assert len(config.nodes) == 1
+        assert len(config.mcp_servers) == 1
+
+    def test_get_valid_preset(self):
+        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+
+        factory = LangGraphRecipeFactory.get("tb2")
+        config = factory()
+        assert len(config.nodes) == 1
+
+    def test_get_invalid_preset_raises(self):
+        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+
+        with pytest.raises(ValueError, match="Unknown LangGraph"):
+            LangGraphRecipeFactory.get("nonexistent")
+
+
+# ---------------------------------------------------------------------------
+# Recipe integration (NemoSwitchyardRecipes.orchestrator_langgraph_recipe)
+# ---------------------------------------------------------------------------
+
+
+class TestRecipeIntegration:
+    def test_preset_creates_valid_chain(self):
+        from nemo_switchyard.core.nemo_switchyard import NemoSwitchyard
+        from nemo_switchyard.core.recipes import NemoSwitchyardRecipes
+
+        proxy = NemoSwitchyardRecipes.orchestrator_langgraph_recipe(
+            preset="tb2",
+            api_key="test-key",
+            base_url="http://localhost:9999/v1",
+        )
+        assert isinstance(proxy, NemoSwitchyard)
+        assert len(proxy.strategies) == 3
+
+    def test_config_creates_valid_chain(self):
+        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+        from nemo_switchyard.core.nemo_switchyard import NemoSwitchyard
+        from nemo_switchyard.core.recipes import NemoSwitchyardRecipes
+
+        config = LangGraphRecipeFactory.swe_bench(
+            api_key="test-key", api_base="http://localhost:9999/v1",
+        )
+        proxy = NemoSwitchyardRecipes.orchestrator_langgraph_recipe(config=config)
+        assert isinstance(proxy, NemoSwitchyard)
+
+    def test_invalid_preset_raises(self):
+        from nemo_switchyard.core.recipes import NemoSwitchyardRecipes
+
+        with pytest.raises(ValueError, match="Unknown LangGraph"):
+            NemoSwitchyardRecipes.orchestrator_langgraph_recipe(
+                preset="nonexistent",
+                api_key="key",
+            )
+
+    def test_no_preset_no_model_raises(self):
+        from nemo_switchyard.core.recipes import NemoSwitchyardRecipes
+
+        with pytest.raises(ValueError, match="executor_model is required"):
+            NemoSwitchyardRecipes.orchestrator_langgraph_recipe(api_key="key")
+
+    def test_individual_params(self):
+        from nemo_switchyard.core.nemo_switchyard import NemoSwitchyard
+        from nemo_switchyard.core.recipes import NemoSwitchyardRecipes
+
+        proxy = NemoSwitchyardRecipes.orchestrator_langgraph_recipe(
+            executor_model="gpt-4o",
+            api_key="test-key",
+            base_url="http://localhost:9999/v1",
+        )
+        assert isinstance(proxy, NemoSwitchyard)
