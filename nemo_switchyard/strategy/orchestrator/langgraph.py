@@ -5,22 +5,19 @@ supports ``interrupt()`` / ``Command(resume=...)`` for external tool
 passthrough at any depth — solving the nested-Runner limitation of the
 Agents SDK.
 
-Graph topology::
+Graph topology (executor loop)::
 
-    START → executor ──→ supervisor ──→ END
-                             │
-                        has tool calls?
-                             │
-                   ┌─────────┴──────────┐
-                   │                    │
-             internal only         has external
-                   │                    │
-             tool_handler          tool_handler
-                   │              (interrupt())
-                   └─→ executor
+    START → executor ─┬─→ END               (no tool_calls, or iter ≥ max)
+                      │
+                      └─→ tool_handler ─→ executor   (loop)
+                                │
+                                ├─ internal tool_calls → invoke inline
+                                └─ external tool_calls → interrupt()
 
-From the client's perspective, Switchyard looks like a regular LLM
-endpoint that sometimes returns ``tool_calls``.
+The arrow out of ``executor`` is a LangGraph conditional edge whose
+routing function (``route_after_executor``) is a pure-Python predicate,
+not an LLM node.  From the client's perspective, Switchyard looks like
+a regular LLM endpoint that sometimes returns ``tool_calls``.
 """
 
 from __future__ import annotations

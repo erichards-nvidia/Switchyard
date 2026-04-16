@@ -2,8 +2,15 @@
 
 The ``GraphBuilder`` class dispatches ``config.graph_type`` to the right
 topology-specific builder.  Shared helpers (``_make_llm``,
-``_make_tool_handler``, ``_make_supervisor``) eliminate duplication across
-builders.
+``_make_tool_handler``, ``_make_route_after_executor``) eliminate
+duplication across builders.
+
+Note on naming: the conditional-edge routing functions (e.g.
+``route_after_executor``) are **not agents or LLM calls** — they are
+pure-Python predicates that LangGraph invokes on the edge out of a node
+to decide the next destination.  In LangGraph / multi-agent literature
+"supervisor" denotes a centralized *LLM* orchestrator, so we avoid that
+term here to prevent confusion.
 
 All ``langgraph`` and ``langchain_*`` imports are deferred inside
 functions so the module can be imported without the optional extras.
@@ -142,13 +149,18 @@ def _make_tool_handler(internal_tools: list[Any]) -> Callable[[dict], dict]:
     return tool_handler
 
 
-def _make_supervisor(max_iterations: int) -> Callable[[dict], str]:
-    """Return a supervisor routing function.
+def _make_route_after_executor(max_iterations: int) -> Callable[[dict], str]:
+    """Build the conditional-edge routing function for the executor node.
 
-    Routes to ``"tool_handler"`` if the last message has tool calls and
-    the iteration limit has not been reached; otherwise routes to END.
+    This is **not an agent or an LLM call** — it is a pure-Python
+    predicate that LangGraph invokes on the edge out of ``executor`` to
+    pick the next destination:
+
+    * ``iteration >= max_iterations`` → ``END`` (runaway guard).
+    * Last message has ``tool_calls`` → ``"tool_handler"``.
+    * Otherwise → ``END`` (LLM returned plain content, conversation done).
     """
-    def supervisor(state: dict) -> str:
+    def route_after_executor(state: dict) -> str:
         from langgraph.graph import END
 
         if state["iteration"] >= max_iterations:
@@ -158,7 +170,7 @@ def _make_supervisor(max_iterations: int) -> Callable[[dict], str]:
             return END
         return "tool_handler"
 
-    return supervisor
+    return route_after_executor
 
 
 def _get_node_config(
@@ -186,7 +198,8 @@ def _compile(graph: Any, checkpointer: Any) -> Any:
 # ---------------------------------------------------------------------------
 # Topology: executor (default)
 #
-#   executor → supervisor → (tool_handler → executor | END)
+#   executor ──[route_after_executor]──┬─→ tool_handler → executor  (loop)
+#                                      └─→ END                      (done)
 # ---------------------------------------------------------------------------
 
 def _build_executor_graph(
@@ -211,9 +224,9 @@ def _build_executor_graph(
     graph.add_node("executor", executor_node)
     graph.add_node("tool_handler", _make_tool_handler(all_tools))
 
-    supervisor = _make_supervisor(config.max_iterations)
+    route_after_executor = _make_route_after_executor(config.max_iterations)
     graph.set_entry_point("executor")
-    graph.add_conditional_edges("executor", supervisor, {
+    graph.add_conditional_edges("executor", route_after_executor, {
         "tool_handler": "tool_handler", END: END,
     })
     graph.add_edge("tool_handler", "executor")
@@ -224,8 +237,8 @@ def _build_executor_graph(
 # ---------------------------------------------------------------------------
 # Topology: evaluator
 #
-#   executor → supervisor → (tool_handler → executor | reviewer)
-#   reviewer → END
+#   executor ──[route_after_executor]──┬─→ tool_handler → executor  (loop)
+#                                      └─→ reviewer → END
 # ---------------------------------------------------------------------------
 
 def _build_evaluator_graph(
@@ -259,7 +272,7 @@ def _build_evaluator_graph(
 
     max_iterations = config.max_iterations
 
-    def executor_supervisor(state: dict) -> str:
+    def route_after_executor(state: dict) -> str:
         if state["iteration"] >= max_iterations:
             return "reviewer"
         last = state["messages"][-1]
@@ -268,7 +281,7 @@ def _build_evaluator_graph(
         return "reviewer"
 
     graph.set_entry_point("executor")
-    graph.add_conditional_edges("executor", executor_supervisor, {
+    graph.add_conditional_edges("executor", route_after_executor, {
         "tool_handler": "tool_handler",
         "reviewer": "reviewer",
     })
@@ -281,7 +294,9 @@ def _build_evaluator_graph(
 # ---------------------------------------------------------------------------
 # Topology: plan_execute
 #
-#   planner → executor → supervisor → (tool_handler → executor | planner | END)
+#   planner → executor ──[route_after_executor]──┬─→ tool_handler → executor
+#                                                ├─→ planner   (more steps)
+#                                                └─→ END       (plan done)
 # ---------------------------------------------------------------------------
 
 def _build_plan_execute_graph(
@@ -326,7 +341,7 @@ def _build_plan_execute_graph(
 
     max_iterations = config.max_iterations
 
-    def executor_supervisor(state: dict) -> str:
+    def route_after_executor(state: dict) -> str:
         if state["iteration"] >= max_iterations:
             return END
         last = state["messages"][-1]
@@ -340,7 +355,7 @@ def _build_plan_execute_graph(
 
     graph.set_entry_point("planner")
     graph.add_edge("planner", "executor")
-    graph.add_conditional_edges("executor", executor_supervisor, {
+    graph.add_conditional_edges("executor", route_after_executor, {
         "tool_handler": "tool_handler",
         "planner": "planner",
         END: END,
