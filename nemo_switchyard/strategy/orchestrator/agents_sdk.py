@@ -43,7 +43,7 @@ from openai.types.chat.chat_completion_chunk import Choice as ChunkChoice
 from openai.types.chat.chat_completion_chunk import ChoiceDelta
 
 from nemo_switchyard.config.orchestrator import (
-    NemoSwitchyardOrchestratorStrategyConfig,
+    NemoSwitchyardAgentsSdkOrchestratorStrategyConfig,
 )
 from nemo_switchyard.strategy.base import NemoSwitchyardStrategy
 
@@ -344,7 +344,7 @@ class OrchestratorStats:
         self.total_requests = 0
 
 
-class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
+class NemoSwitchyardAgentsSdkOrchestratorStrategy(NemoSwitchyardStrategy):
     """Orchestrator strategy backed by the OpenAI Agents SDK.
 
     Replaces ``NemoSwitchyardOpenAIClientStrategy`` in the strategy chain.
@@ -357,7 +357,7 @@ class NemoSwitchyardOrchestratorStrategy(NemoSwitchyardStrategy):
     transparent to the client.
     """
 
-    def __init__(self, config: NemoSwitchyardOrchestratorStrategyConfig) -> None:
+    def __init__(self, config: NemoSwitchyardAgentsSdkOrchestratorStrategyConfig) -> None:
         self._config = config
 
         set_default_openai_api("chat_completions")

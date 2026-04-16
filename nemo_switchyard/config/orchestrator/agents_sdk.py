@@ -114,8 +114,8 @@ class SpecialistAgentSpec:
 
 
 @dataclass
-class NemoSwitchyardOrchestratorStrategyConfig:
-    """Configuration for :class:`NemoSwitchyardOrchestratorStrategy`.
+class NemoSwitchyardAgentsSdkOrchestratorStrategyConfig:
+    """Configuration for :class:`NemoSwitchyardAgentsSdkOrchestratorStrategy`.
 
     Attributes:
         orchestrator_model: Model name for the main orchestrator agent.

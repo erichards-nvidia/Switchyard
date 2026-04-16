@@ -6,7 +6,12 @@ from collections.abc import Callable
 
 from nemo_switchyard.config.orchestrator import (
     ModelDescriptor,
-    NemoSwitchyardOrchestratorStrategyConfig,
+    NemoSwitchyardAgentsSdkOrchestratorStrategyConfig,
+)
+from nemo_switchyard.config.orchestrator.langgraph import (
+    LangGraphNodeConfig,
+    MCPServerSpec,
+    NemoSwitchyardLangGraphOrchestratorStrategyConfig,
 )
 from nemo_switchyard.config.routellm import (
     ModelBackendConfig,
@@ -235,7 +240,7 @@ class OrchestratorRecipeFactory:
     """Factory for pre-built orchestrator configurations.
 
     Each static method returns a fully populated
-    :class:`NemoSwitchyardOrchestratorStrategyConfig` with specialists
+    :class:`NemoSwitchyardAgentsSdkOrchestratorStrategyConfig` with specialists
     described by capability.  The orchestrator picks the right specialist
     based on the task, not based on cost tier.
 
@@ -257,7 +262,7 @@ class OrchestratorRecipeFactory:
     ]
 
     @classmethod
-    def get(cls, recipe_id: str) -> Callable[..., NemoSwitchyardOrchestratorStrategyConfig]:
+    def get(cls, recipe_id: str) -> Callable[..., NemoSwitchyardAgentsSdkOrchestratorStrategyConfig]:
         """Return the factory method for *recipe_id*, or raise ``ValueError``."""
         if recipe_id not in cls.RECIPES:
             raise ValueError(
@@ -275,7 +280,7 @@ class OrchestratorRecipeFactory:
         specialists: list[ModelDescriptor] | None = None,
         max_delegation_depth: int = 3,
         orchestrator_reasoning_effort: str | None = "medium",
-    ) -> NemoSwitchyardOrchestratorStrategyConfig:
+    ) -> NemoSwitchyardAgentsSdkOrchestratorStrategyConfig:
         """TerminalBench 2.0 — systems / terminal workload.
 
         The orchestrator handles complex tasks directly.  One specialist
@@ -290,7 +295,7 @@ class OrchestratorRecipeFactory:
         if specialists is None:
             specialists = [OrchestratorRoles.quick_tasks(backend=backend)]
 
-        return NemoSwitchyardOrchestratorStrategyConfig(
+        return NemoSwitchyardAgentsSdkOrchestratorStrategyConfig(
             orchestrator_model=orchestrator_model,
             available_models=specialists,
             orchestrator_api_key=api_key,
@@ -352,7 +357,7 @@ class OrchestratorRecipeFactory:
         specialists: list[ModelDescriptor] | None = None,
         max_delegation_depth: int = 3,
         orchestrator_reasoning_effort: str | None = "medium",
-    ) -> NemoSwitchyardOrchestratorStrategyConfig:
+    ) -> NemoSwitchyardAgentsSdkOrchestratorStrategyConfig:
         """SWE-bench — code repair / debugging workload.
 
         The orchestrator handles complex bug analysis directly.  One
@@ -367,7 +372,7 @@ class OrchestratorRecipeFactory:
         if specialists is None:
             specialists = [OrchestratorRoles.quick_edits(backend=backend)]
 
-        return NemoSwitchyardOrchestratorStrategyConfig(
+        return NemoSwitchyardAgentsSdkOrchestratorStrategyConfig(
             orchestrator_model=orchestrator_model,
             available_models=specialists,
             orchestrator_api_key=api_key,
@@ -421,7 +426,7 @@ class OrchestratorRecipeFactory:
         max_delegation_depth: int = 4,
         parallel_tool_calls: bool = False,
         orchestrator_reasoning_effort: str | None = "medium",
-    ) -> NemoSwitchyardOrchestratorStrategyConfig:
+    ) -> NemoSwitchyardAgentsSdkOrchestratorStrategyConfig:
         """Generate-review pipeline \u2014 orchestrator produces, reviewer checks.
 
         The orchestrator answers directly (like a normal LLM call),
@@ -446,7 +451,7 @@ class OrchestratorRecipeFactory:
                 OrchestratorRoles.reviewer(reviewer_model, backend=backend),
             ]
 
-        return NemoSwitchyardOrchestratorStrategyConfig(
+        return NemoSwitchyardAgentsSdkOrchestratorStrategyConfig(
             orchestrator_model=orchestrator_model,
             available_models=specialists,
             orchestrator_api_key=api_key,
@@ -495,7 +500,7 @@ class OrchestratorRecipeFactory:
         specialists: list[ModelDescriptor] | None = None,
         max_delegation_depth: int = 4,
         orchestrator_reasoning_effort: str | None = "medium",
-    ) -> NemoSwitchyardOrchestratorStrategyConfig:
+    ) -> NemoSwitchyardAgentsSdkOrchestratorStrategyConfig:
         """Cost-optimized -- expensive orchestrator, cheap executor + reviewer.
 
         The orchestrator (expensive model) plans and coordinates.  All
@@ -519,7 +524,7 @@ class OrchestratorRecipeFactory:
                 OrchestratorRoles.reviewer(reviewer_model, backend=backend),
             ]
 
-        return NemoSwitchyardOrchestratorStrategyConfig(
+        return NemoSwitchyardAgentsSdkOrchestratorStrategyConfig(
             orchestrator_model=orchestrator_model,
             available_models=specialists,
             orchestrator_api_key=api_key,
@@ -581,7 +586,7 @@ class OrchestratorRecipeFactory:
         specialists: list[ModelDescriptor] | None = None,
         max_delegation_depth: int = 5,
         orchestrator_reasoning_effort: str | None = None,
-    ) -> NemoSwitchyardOrchestratorStrategyConfig:
+    ) -> NemoSwitchyardAgentsSdkOrchestratorStrategyConfig:
         """Plan-and-execute — orchestrator plans, executor runs each step.
 
         The orchestrator decomposes a task into a step-by-step plan,
@@ -602,7 +607,7 @@ class OrchestratorRecipeFactory:
                 OrchestratorRoles.executor(executor_model, backend=backend),
             ]
 
-        return NemoSwitchyardOrchestratorStrategyConfig(
+        return NemoSwitchyardAgentsSdkOrchestratorStrategyConfig(
             orchestrator_model=orchestrator_model,
             available_models=specialists,
             orchestrator_api_key=api_key,
@@ -642,5 +647,195 @@ class OrchestratorRecipeFactory:
                 "includes a required response format (JSON schema, "
                 "structured output, etc.), you MUST follow it exactly. "
                 "Do not add commentary outside the requested format."
+            ),
+        )
+
+
+class LangGraphRecipeFactory:
+    """Factory for pre-built LangGraph orchestrator configurations.
+
+    Each static method returns a fully populated
+    :class:`NemoSwitchyardLangGraphOrchestratorStrategyConfig` with the
+    appropriate ``graph_type`` set.
+
+    Use :attr:`RECIPES` for the canonical list of recipe IDs.
+    """
+
+    RECIPES: list[str] = [
+        "tb2", "swe_bench", "evaluator_optimizer", "plan_execution",
+    ]
+
+    @classmethod
+    def get(
+        cls, recipe_id: str,
+    ) -> Callable[..., NemoSwitchyardLangGraphOrchestratorStrategyConfig]:
+        """Return the factory method for *recipe_id*, or raise ``ValueError``."""
+        if recipe_id not in cls.RECIPES:
+            raise ValueError(
+                f"Unknown LangGraph orchestrator recipe {recipe_id!r}. "
+                f"Available: {cls.RECIPES}"
+            )
+        return getattr(cls, recipe_id)
+
+    @staticmethod
+    def tb2(
+        *,
+        api_key: str | None = None,
+        api_base: str | None = None,
+        executor_model: str = "openai/openai/gpt-5.2",
+        mcp_servers: list[MCPServerSpec] | None = None,
+        max_iterations: int = 25,
+    ) -> NemoSwitchyardLangGraphOrchestratorStrategyConfig:
+        """TB2 with LangGraph orchestrator + MCP tools.
+
+        Graph type: ``executor`` (single executor with tool loop).
+        """
+        if mcp_servers is None:
+            mcp_servers = [
+                MCPServerSpec(
+                    name="web-search", command="uvx",
+                    args=["duckduckgo-mcp-server"],
+                ),
+                MCPServerSpec(
+                    name="fetch", command="uvx",
+                    args=["mcp-server-fetch"],
+                ),
+            ]
+
+        return NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+            graph_type="executor",
+            nodes=[
+                LangGraphNodeConfig(name="executor", model_id=executor_model),
+            ],
+            mcp_servers=mcp_servers,
+            max_iterations=max_iterations,
+            api_key=api_key,
+            base_url=api_base,
+            orchestrator_instructions=(
+                "You are an expert software engineer and systems "
+                "administrator. Follow the user's instructions precisely, "
+                "including any response format requirements (JSON schemas, "
+                "structured output, etc.). Think step by step. "
+                "Be concise and actionable."
+            ),
+        )
+
+    @staticmethod
+    def swe_bench(
+        *,
+        api_key: str | None = None,
+        api_base: str | None = None,
+        executor_model: str = "openai/openai/gpt-5.2",
+        mcp_servers: list[MCPServerSpec] | None = None,
+        max_iterations: int = 25,
+    ) -> NemoSwitchyardLangGraphOrchestratorStrategyConfig:
+        """SWE-bench with LangGraph orchestrator + git MCP tools.
+
+        Graph type: ``executor`` (single executor with tool loop).
+        """
+        if mcp_servers is None:
+            mcp_servers = [
+                MCPServerSpec(
+                    name="fetch", command="uvx",
+                    args=["mcp-server-fetch"],
+                ),
+            ]
+
+        return NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+            graph_type="executor",
+            nodes=[
+                LangGraphNodeConfig(name="executor", model_id=executor_model),
+            ],
+            mcp_servers=mcp_servers,
+            max_iterations=max_iterations,
+            api_key=api_key,
+            base_url=api_base,
+            orchestrator_instructions=(
+                "You are an expert software engineer specializing in "
+                "debugging and code repair. Read diffs and code carefully. "
+                "Produce minimal, correct patches. Follow the user's "
+                "instructions precisely, including any response format "
+                "requirements. Think step by step."
+            ),
+        )
+
+    @staticmethod
+    def evaluator_optimizer(
+        *,
+        api_key: str | None = None,
+        api_base: str | None = None,
+        executor_model: str = "openai/openai/gpt-5.2",
+        reviewer_model: str = "openai/openai/gpt-5.2",
+        mcp_servers: list[MCPServerSpec] | None = None,
+        max_iterations: int = 25,
+    ) -> NemoSwitchyardLangGraphOrchestratorStrategyConfig:
+        """Generate-review pipeline — executor produces, reviewer checks.
+
+        Graph type: ``evaluator`` (executor → reviewer → END).
+        The executor answers, then the reviewer validates and fixes.
+        """
+        return NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+            graph_type="evaluator",
+            nodes=[
+                LangGraphNodeConfig(name="executor", model_id=executor_model),
+                LangGraphNodeConfig(
+                    name="reviewer",
+                    model_id=reviewer_model,
+                    instructions=(
+                        "You are a reviewer. Check the previous response "
+                        "for bugs, missing steps, and format issues. If "
+                        "correct, repeat it exactly. If not, output the "
+                        "corrected version."
+                    ),
+                ),
+            ],
+            mcp_servers=mcp_servers or [],
+            max_iterations=max_iterations,
+            api_key=api_key,
+            base_url=api_base,
+            orchestrator_instructions=(
+                "You are an expert assistant. Answer the user's request "
+                "directly and completely. Follow all instructions precisely, "
+                "including any response format requirements."
+            ),
+        )
+
+    @staticmethod
+    def plan_execution(
+        *,
+        api_key: str | None = None,
+        api_base: str | None = None,
+        planner_model: str = "openai/openai/gpt-5.2",
+        executor_model: str = "openai/openai/gpt-5.2",
+        mcp_servers: list[MCPServerSpec] | None = None,
+        max_iterations: int = 30,
+    ) -> NemoSwitchyardLangGraphOrchestratorStrategyConfig:
+        """Plan-and-execute — planner decomposes, executor runs each step.
+
+        Graph type: ``plan_execute`` (planner → executor → loop).
+        The planner generates a step-by-step plan; the executor works
+        through each step with tool access.
+        """
+        return NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+            graph_type="plan_execute",
+            nodes=[
+                LangGraphNodeConfig(
+                    name="planner",
+                    model_id=planner_model,
+                    instructions=(
+                        "You are a planning specialist. Break the task "
+                        "into a numbered step-by-step plan. Output ONLY "
+                        "the plan, one step per line."
+                    ),
+                ),
+                LangGraphNodeConfig(name="executor", model_id=executor_model),
+            ],
+            mcp_servers=mcp_servers or [],
+            max_iterations=max_iterations,
+            api_key=api_key,
+            base_url=api_base,
+            orchestrator_instructions=(
+                "You are an expert software engineer. Follow the plan "
+                "step by step. Execute each step precisely."
             ),
         )

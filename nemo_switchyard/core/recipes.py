@@ -19,9 +19,12 @@ from nemo_switchyard.strategy.streaming_data_logging import (
 )
 
 if TYPE_CHECKING:
-    from nemo_switchyard.config.orchestrator import (
+    from nemo_switchyard.config.orchestrator.agents_sdk import (
         ModelDescriptor,
-        NemoSwitchyardOrchestratorStrategyConfig,
+        NemoSwitchyardAgentsSdkOrchestratorStrategyConfig,
+    )
+    from nemo_switchyard.config.orchestrator.langgraph import (
+        NemoSwitchyardLangGraphOrchestratorStrategyConfig,
     )
     from nemo_switchyard.config.routellm import ModelConfig
 
@@ -302,7 +305,7 @@ class NemoSwitchyardRecipes:
     def orchestrator_recipe(
         *,
         preset: str | None = None,
-        config: "NemoSwitchyardOrchestratorStrategyConfig | None" = None,
+        config: "NemoSwitchyardAgentsSdkOrchestratorStrategyConfig | None" = None,
         orchestrator_model: str | None = None,
         available_models: list["ModelDescriptor"] | None = None,
         orchestrator_api_key: str | None = None,
@@ -319,7 +322,7 @@ class NemoSwitchyardRecipes:
         There are three ways to configure this recipe (checked in order):
 
         1. **config** — pass a pre-built
-           :class:`NemoSwitchyardOrchestratorStrategyConfig` directly
+           :class:`NemoSwitchyardAgentsSdkOrchestratorStrategyConfig` directly
            (e.g. from :class:`OrchestratorRecipeFactory`).
         2. **preset** — a named preset (``"tb2"``, ``"swe_bench"``,
            ``"plan_execution"``).  The factory builds the config using
@@ -340,14 +343,14 @@ class NemoSwitchyardRecipes:
             debug: Enable debug printing of request/response.
             debug_truncate: Max characters in debug output.
         """
-        from nemo_switchyard.config.orchestrator import (
-            NemoSwitchyardOrchestratorStrategyConfig,
+        from nemo_switchyard.config.orchestrator.agents_sdk import (
+            NemoSwitchyardAgentsSdkOrchestratorStrategyConfig,
         )
-        from nemo_switchyard.config.orchestrator_recipes import (
+        from nemo_switchyard.config.orchestrator.recipes import (
             OrchestratorRecipeFactory,
         )
-        from nemo_switchyard.strategy.orchestrator import (
-            NemoSwitchyardOrchestratorStrategy,
+        from nemo_switchyard.strategy.orchestrator.agents_sdk import (
+            NemoSwitchyardAgentsSdkOrchestratorStrategy,
         )
 
         if config is not None:
@@ -368,7 +371,7 @@ class NemoSwitchyardRecipes:
                     "orchestrator_model is required when neither "
                     "preset nor config is provided."
                 )
-            orchestrator_config = NemoSwitchyardOrchestratorStrategyConfig(
+            orchestrator_config = NemoSwitchyardAgentsSdkOrchestratorStrategyConfig(
                 orchestrator_model=orchestrator_model,
                 available_models=available_models or [],
                 orchestrator_api_key=orchestrator_api_key,
@@ -383,7 +386,94 @@ class NemoSwitchyardRecipes:
 
         return NemoSwitchyard([
             NemoSwitchyardDebugStrategy(debug_config),
-            NemoSwitchyardOrchestratorStrategy(orchestrator_config),
+            NemoSwitchyardAgentsSdkOrchestratorStrategy(orchestrator_config),
+            NemoSwitchyardDebugStrategy(debug_config),
+        ])
+
+    # ------------------------------------------------------------------
+    # Orchestrator (LangGraph)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def orchestrator_langgraph_recipe(
+        *,
+        preset: str | None = None,
+        config: "NemoSwitchyardLangGraphOrchestratorStrategyConfig | None" = None,
+        executor_model: str | None = None,
+        api_key: str | None = None,
+        base_url: str | None = None,
+        max_iterations: int = 25,
+        debug: bool = False,
+        debug_truncate: int | None = None,
+    ) -> NemoSwitchyard:
+        """
+        LangGraph orchestrator with MCP tools and interrupt/resume.
+
+        Chain: Debug -> LangGraphOrchestrator -> Debug
+
+        There are three ways to configure this recipe (checked in order):
+
+        1. **config** — pass a pre-built
+           :class:`NemoSwitchyardLangGraphOrchestratorStrategyConfig`.
+        2. **preset** — a named preset (``"tb2"``, ``"swe_bench"``).
+        3. **Individual params** — *executor_model* is required.
+
+        Args:
+            preset: Named preset from :class:`LangGraphRecipeFactory`.
+            config: Pre-built config (highest priority).
+            executor_model: Model for the executor node.
+            api_key: API key for the LLM backend.
+            base_url: Base URL for the LLM backend.
+            max_iterations: Graph execution step limit.
+            debug: Enable debug printing.
+            debug_truncate: Max characters in debug output.
+        """
+        from nemo_switchyard.config.orchestrator.langgraph import (
+            LangGraphNodeConfig,
+        )
+        from nemo_switchyard.config.orchestrator.langgraph import (
+            NemoSwitchyardLangGraphOrchestratorStrategyConfig as LGConfig,
+        )
+        from nemo_switchyard.config.orchestrator.recipes import (
+            LangGraphRecipeFactory,
+        )
+        from nemo_switchyard.strategy.orchestrator.langgraph import (
+            NemoSwitchyardLangGraphOrchestratorStrategy,
+        )
+
+        if config is not None:
+            lg_config = config
+        elif preset is not None:
+            factory_method = LangGraphRecipeFactory.get(preset)
+            factory_kwargs: dict[str, Any] = {
+                "api_key": api_key,
+                "api_base": base_url,
+                "max_iterations": max_iterations,
+            }
+            if executor_model is not None:
+                factory_kwargs["executor_model"] = executor_model
+            lg_config = factory_method(**factory_kwargs)
+        else:
+            if executor_model is None:
+                raise ValueError(
+                    "executor_model is required when neither "
+                    "preset nor config is provided."
+                )
+            lg_config = LGConfig(
+                nodes=[LangGraphNodeConfig(name="executor", model_id=executor_model)],
+                api_key=api_key,
+                base_url=base_url,
+                max_iterations=max_iterations,
+            )
+
+        debug_config = NemoSwitchyardDebugStrategyConfig(
+            enabled=debug,
+            truncate_content=debug_truncate,
+        )
+
+        return NemoSwitchyard([
+            NemoSwitchyardDebugStrategy(debug_config),
+            NemoSwitchyardLangGraphOrchestratorStrategy(lg_config),
             NemoSwitchyardDebugStrategy(debug_config),
         ])
 
