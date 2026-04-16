@@ -38,20 +38,11 @@ from nemo_switchyard.config.nemo_switchyard_latency_service_routing_strategy_con
 from nemo_switchyard.config.openai_client import (
     NemoSwitchyardOpenAIClientStrategyConfig,
 )
-from nemo_switchyard.config.orchestrator.agents_sdk import (
-    ModelDescriptor,
-    NemoSwitchyardAgentsSdkOrchestratorStrategyConfig,
-    SpecialistAgentSpec,
-)
 from nemo_switchyard.config.orchestrator.langgraph import (
     LangGraphCheckpointerConfig,
     LangGraphNodeConfig,
     MCPServerSpec,
     NemoSwitchyardLangGraphOrchestratorStrategyConfig,
-)
-from nemo_switchyard.config.orchestrator.recipes import (
-    OrchestratorRecipeFactory,
-    OrchestratorRoles,
 )
 from nemo_switchyard.config.routellm import (
     ModelBackendConfig,
@@ -76,6 +67,14 @@ from nemo_switchyard.core.exceptions import (
 )
 from nemo_switchyard.core.nemo_switchyard import NemoSwitchyard
 from nemo_switchyard.core.recipes import NemoSwitchyardRecipes, RecipeName
+from nemo_switchyard.deprecated.agents_sdk import (
+    ModelDescriptor,
+    NemoSwitchyardAgentsSdkOrchestratorStrategy,
+    NemoSwitchyardAgentsSdkOrchestratorStrategyConfig,
+    OrchestratorRecipeFactory,
+    OrchestratorRoles,
+    SpecialistAgentSpec,
+)
 from nemo_switchyard.infra import (
     DefaultResponseTranslator,
     LLMBackend,
@@ -92,7 +91,6 @@ from nemo_switchyard.log_format import (
     PairFormatter,
 )
 from nemo_switchyard.strategy import (
-    NemoSwitchyardAgentsSdkOrchestratorStrategy,
     NemoSwitchyardAnthropicToOpenAIStrategy,
     NemoSwitchyardLangGraphOrchestratorStrategy,
     NemoSwitchyardLatencyRoutingStrategy,

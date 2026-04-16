@@ -481,18 +481,16 @@ def _cmd_routellm(args: argparse.Namespace) -> None:
 
 def _cmd_orchestrator(args: argparse.Namespace) -> None:
     """Central orchestrator with specialist LLMs as agent-tools."""
-    from nemo_switchyard.config.orchestrator.agents_sdk import (
-        ModelDescriptor,
-    )
-    from nemo_switchyard.config.orchestrator.recipes import (
-        OrchestratorRecipeFactory,
-    )
     from nemo_switchyard.config.routellm import (
         ModelBackendConfig,
         ModelConfig,
         ReasoningEffortPolicy,
     )
     from nemo_switchyard.core.recipes import NemoSwitchyardRecipes
+    from nemo_switchyard.deprecated.agents_sdk import (
+        ModelDescriptor,
+        OrchestratorRecipeFactory,
+    )
 
     secrets = _load_secrets()
     secrets_api_key = None
@@ -967,7 +965,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--max-iterations", type=int, default=25,
         help="LangGraph graph execution step limit (default: 25)",
     )
-    from nemo_switchyard.config.orchestrator.recipes import OrchestratorRecipeFactory
+    from nemo_switchyard.deprecated.agents_sdk import OrchestratorRecipeFactory
     orc.add_argument(
         "--preset", type=str, default=None,
         choices=OrchestratorRecipeFactory.RECIPES,

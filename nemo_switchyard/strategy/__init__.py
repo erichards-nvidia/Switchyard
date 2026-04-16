@@ -1,4 +1,10 @@
-"""Strategy subpackage for NemoSwitchyard."""
+"""Strategy subpackage for NemoSwitchyard.
+
+The deprecated Agents SDK orchestrator strategy lives in
+:mod:`nemo_switchyard.deprecated.agents_sdk` and is still re-exported
+from the top-level :mod:`nemo_switchyard` package for backward
+compatibility.
+"""
 
 from nemo_switchyard.strategy.anthropic_to_openai import (
     NemoSwitchyardAnthropicToOpenAIStrategy,
@@ -20,9 +26,6 @@ from nemo_switchyard.strategy.openai_client import (
 )
 from nemo_switchyard.strategy.openai_to_anthropic import (
     NemoSwitchyardOpenAIToAnthropicStrategy,
-)
-from nemo_switchyard.strategy.orchestrator.agents_sdk import (
-    NemoSwitchyardAgentsSdkOrchestratorStrategy,
 )
 from nemo_switchyard.strategy.orchestrator.langgraph import (
     NemoSwitchyardLangGraphOrchestratorStrategy,
@@ -55,7 +58,6 @@ __all__ = [
     "NemoSwitchyardRequestBufferStrategy",
     "NemoSwitchyardModelComparisonStrategy",
     "NemoSwitchyardPluginRouterStrategy",
-    "NemoSwitchyardAgentsSdkOrchestratorStrategy",
     "NemoSwitchyardLangGraphOrchestratorStrategy",
     "NemoSwitchyardLatencyRoutingStrategy",
     "NemoSwitchyardLatencyServiceRoutingStrategy",

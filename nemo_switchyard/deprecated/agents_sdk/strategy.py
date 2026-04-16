@@ -42,7 +42,7 @@ from openai.types.chat.chat_completion import Choice
 from openai.types.chat.chat_completion_chunk import Choice as ChunkChoice
 from openai.types.chat.chat_completion_chunk import ChoiceDelta
 
-from nemo_switchyard.config.orchestrator import (
+from nemo_switchyard.deprecated.agents_sdk.config import (
     NemoSwitchyardAgentsSdkOrchestratorStrategyConfig,
 )
 from nemo_switchyard.strategy.base import NemoSwitchyardStrategy

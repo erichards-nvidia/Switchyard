@@ -1,4 +1,11 @@
-"""Config subpackage — strategy configuration dataclasses."""
+"""Config subpackage — strategy configuration dataclasses.
+
+Deprecated Agents SDK config types (``ModelDescriptor``,
+``NemoSwitchyardAgentsSdkOrchestratorStrategyConfig``, ``SpecialistAgentSpec``,
+``OrchestratorRoles``) live in :mod:`nemo_switchyard.deprecated.agents_sdk`
+and are still re-exported from the top-level :mod:`nemo_switchyard`
+package for backward compatibility.
+"""
 
 from nemo_switchyard.config.debug import (
     NemoSwitchyardDebugStrategyConfig,
@@ -15,19 +22,11 @@ from nemo_switchyard.config.nemo_switchyard_latency_service_routing_strategy_con
 from nemo_switchyard.config.openai_client import (
     NemoSwitchyardOpenAIClientStrategyConfig,
 )
-from nemo_switchyard.config.orchestrator.agents_sdk import (
-    ModelDescriptor,
-    NemoSwitchyardAgentsSdkOrchestratorStrategyConfig,
-    SpecialistAgentSpec,
-)
 from nemo_switchyard.config.orchestrator.langgraph import (
     LangGraphCheckpointerConfig,
     LangGraphNodeConfig,
     MCPServerSpec,
     NemoSwitchyardLangGraphOrchestratorStrategyConfig,
-)
-from nemo_switchyard.config.orchestrator.recipes import (
-    OrchestratorRoles,
 )
 from nemo_switchyard.config.plugin_router import (
     PluginRouterStrategyConfig,
@@ -55,14 +54,10 @@ __all__ = [
     "NemoSwitchyardLatencyRoutingStrategyConfig",
     "NemoSwitchyardModelComparisonStrategyConfig",
     "NemoSwitchyardOpenAIClientStrategyConfig",
-    "ModelDescriptor",
-    "NemoSwitchyardAgentsSdkOrchestratorStrategyConfig",
-    "SpecialistAgentSpec",
     "LangGraphCheckpointerConfig",
     "LangGraphNodeConfig",
     "MCPServerSpec",
     "NemoSwitchyardLangGraphOrchestratorStrategyConfig",
-    "OrchestratorRoles",
     "PluginRouterStrategyConfig",
     "ModelBackendConfig",
     "ModelConfig",
