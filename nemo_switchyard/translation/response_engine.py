@@ -15,6 +15,7 @@ from typing import Any
 
 from anthropic.types import Message as AnthropicMessage
 from openai.types.chat import ChatCompletion
+from openai.types.responses import Response as OpenAIResponse
 
 from nemo_switchyard.chat_response.anthropic import (
     AnthropicChatResponse,
@@ -131,7 +132,9 @@ class ChatResponseTranslationEngine:
             responses_dict = convert_chat_response_to_responses(
                 response.body, original_body=original_body,
             )
-            return ResponsesApiChatResponse(responses_dict)
+            return ResponsesApiChatResponse(
+                OpenAIResponse.model_construct(**responses_dict),
+            )
 
         raise NotImplementedError(
             f"Response translation to Responses API not implemented "

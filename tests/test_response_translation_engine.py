@@ -4,6 +4,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from openai.types.chat import ChatCompletion
+from openai.types.responses import Response as OpenAIResponse
 from openai.types.chat.chat_completion import Choice
 from openai.types.chat.chat_completion_message import ChatCompletionMessage
 from openai.types.completion_usage import CompletionUsage
@@ -163,11 +164,11 @@ class TestToResponses:
 
         assert isinstance(result, ResponsesApiChatResponse)
         body = result.body
-        assert isinstance(body, dict)
-        assert body["object"] == "response"
-        assert body["status"] == "completed"
-        assert len(body["output"]) == 1
-        assert body["output"][0]["type"] == "message"
+        assert isinstance(body, OpenAIResponse)
+        assert body.object == "response"
+        assert body.status == "completed"
+        assert len(body.output) == 1
+        assert body.output[0].type == "message"
 
     def test_anthropic_not_implemented(self):
         """AnthropicChatResponse → Responses is not implemented."""

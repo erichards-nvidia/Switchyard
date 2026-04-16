@@ -23,11 +23,8 @@ Mapping summary (response):
 """
 
 import json
-import logging
 import uuid
 from typing import Any, AsyncGenerator
-
-log = logging.getLogger(__name__)
 
 # -----------------------------------------------------------------------------
 # Responses API -> Chat Completions (Request)
@@ -357,42 +354,23 @@ async def stream_chat_to_responses_sse(
     usage = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
     output_index_offset = 0  # text message takes index 0 if present
 
-    try:
-        # 1. response.created
-        created_event = {
-            "type": "response.created",
-            "response": {
-                "id": resp_id,
-                "object": "response",
-                "status": "in_progress",
-                "model": model,
-                "output": [],
-                "usage": usage,
-            },
-        }
-        yield f"event: response.created\ndata: {json.dumps(created_event)}\n\n"
+    # 1. response.created
+    created_event = {
+        "type": "response.created",
+        "response": {
+            "id": resp_id,
+            "object": "response",
+            "status": "in_progress",
+            "model": model,
+            "output": [],
+            "usage": usage,
+        },
+    }
+    yield f"event: response.created\ndata: {json.dumps(created_event)}\n\n"
 
-        async for chunk in chat_stream:
-            if not hasattr(chunk, "choices") or not chunk.choices:
-                # Capture usage from final chunk
-                chunk_usage = getattr(chunk, "usage", None)
-                if chunk_usage:
-                    usage["input_tokens"] = (
-                        getattr(chunk_usage, "prompt_tokens", 0) or 0
-                    )
-                    usage["output_tokens"] = (
-                        getattr(chunk_usage, "completion_tokens", 0) or 0
-                    )
-                    usage["total_tokens"] = (
-                        getattr(chunk_usage, "total_tokens", 0) or 0
-                    )
-                continue
-
-            choice = chunk.choices[0]
-            delta = getattr(choice, "delta", None)
-            getattr(choice, "finish_reason", None)
-
-            # Capture usage from chunk if present
+    async for chunk in chat_stream:
+        if not hasattr(chunk, "choices") or not chunk.choices:
+            # Capture usage from final chunk
             chunk_usage = getattr(chunk, "usage", None)
             if chunk_usage:
                 usage["input_tokens"] = (
@@ -404,25 +382,120 @@ async def stream_chat_to_responses_sse(
                 usage["total_tokens"] = (
                     getattr(chunk_usage, "total_tokens", 0) or 0
                 )
+            continue
 
-            if delta:
-                # --- Text content ---
-                content = getattr(delta, "content", None)
-                if content:
-                    if not text_started:
-                        text_started = True
-                        output_index_offset = 1
+        choice = chunk.choices[0]
+        delta = getattr(choice, "delta", None)
 
-                        msg_id = f"msg_{uuid.uuid4().hex[:24]}"
+        # Capture usage from chunk if present
+        chunk_usage = getattr(chunk, "usage", None)
+        if chunk_usage:
+            usage["input_tokens"] = (
+                getattr(chunk_usage, "prompt_tokens", 0) or 0
+            )
+            usage["output_tokens"] = (
+                getattr(chunk_usage, "completion_tokens", 0) or 0
+            )
+            usage["total_tokens"] = (
+                getattr(chunk_usage, "total_tokens", 0) or 0
+            )
+
+        if delta:
+            # --- Text content ---
+            content = getattr(delta, "content", None)
+            if content:
+                if not text_started:
+                    text_started = True
+                    output_index_offset = 1
+
+                    msg_id = f"msg_{uuid.uuid4().hex[:24]}"
+                    item_added = {
+                        "type": "response.output_item.added",
+                        "output_index": 0,
+                        "item": {
+                            "type": "message",
+                            "id": msg_id,
+                            "role": "assistant",
+                            "status": "in_progress",
+                            "content": [],
+                        },
+                    }
+                    yield (
+                        f"event: response.output_item.added\n"
+                        f"data: {json.dumps(item_added)}\n\n"
+                    )
+
+                    part_added = {
+                        "type": "response.content_part.added",
+                        "output_index": 0,
+                        "content_index": 0,
+                        "part": {"type": "output_text", "text": ""},
+                    }
+                    yield (
+                        f"event: response.content_part.added\n"
+                        f"data: {json.dumps(part_added)}\n\n"
+                    )
+
+                text_content += content
+                text_delta = {
+                    "type": "response.output_text.delta",
+                    "output_index": 0,
+                    "content_index": 0,
+                    "delta": content,
+                }
+                yield (
+                    f"event: response.output_text.delta\n"
+                    f"data: {json.dumps(text_delta)}\n\n"
+                )
+
+            # --- Tool calls ---
+            tool_calls_delta = getattr(delta, "tool_calls", None)
+            if tool_calls_delta:
+                for tc in tool_calls_delta:
+                    tc_index = getattr(tc, "index", 0)
+                    tc_id = getattr(tc, "id", None)
+                    tc_function = getattr(tc, "function", None)
+
+                    if tc_index not in tool_calls:
+                        tool_calls[tc_index] = {
+                            "name": "",
+                            "call_id": tc_id or f"call_{uuid.uuid4().hex[:24]}",
+                            "arguments": "",
+                            "started": False,
+                        }
+
+                    if tc_id and tc_id != tool_calls[tc_index]["call_id"]:
+                        tool_calls[tc_index]["call_id"] = tc_id
+
+                    if tc_function:
+                        fn_name = getattr(tc_function, "name", None)
+                        fn_args = getattr(tc_function, "arguments", None)
+
+                        if fn_name:
+                            tool_calls[tc_index]["name"] = fn_name
+                        if fn_args:
+                            tool_calls[tc_index]["arguments"] += fn_args
+
+                    # Emit output_item.added once we have the name
+                    if (
+                        tool_calls[tc_index]["name"]
+                        and not tool_calls[tc_index]["started"]
+                    ):
+                        tool_calls[tc_index]["started"] = True
+                        output_idx = output_index_offset + tc_index
+
+                        fc_id = f"fc_{uuid.uuid4().hex[:24]}"
+                        tool_calls[tc_index]["fc_id"] = fc_id
                         item_added = {
                             "type": "response.output_item.added",
-                            "output_index": 0,
+                            "output_index": output_idx,
                             "item": {
-                                "type": "message",
-                                "id": msg_id,
-                                "role": "assistant",
+                                "type": "function_call",
+                                "id": fc_id,
+                                "call_id": tool_calls[tc_index]["call_id"],
+                                "name": tool_calls[tc_index]["name"],
+                                "arguments": "",
                                 "status": "in_progress",
-                                "content": [],
                             },
                         }
                         yield (
@@ -430,216 +503,130 @@ async def stream_chat_to_responses_sse(
                             f"data: {json.dumps(item_added)}\n\n"
                         )
 
-                        part_added = {
-                            "type": "response.content_part.added",
-                            "output_index": 0,
-                            "content_index": 0,
-                            "part": {"type": "output_text", "text": ""},
-                        }
-                        yield (
-                            f"event: response.content_part.added\n"
-                            f"data: {json.dumps(part_added)}\n\n"
-                        )
-
-                    text_content += content
-                    text_delta = {
-                        "type": "response.output_text.delta",
-                        "output_index": 0,
-                        "content_index": 0,
-                        "delta": content,
-                    }
-                    yield (
-                        f"event: response.output_text.delta\n"
-                        f"data: {json.dumps(text_delta)}\n\n"
-                    )
-
-                # --- Tool calls ---
-                tool_calls_delta = getattr(delta, "tool_calls", None)
-                if tool_calls_delta:
-                    for tc in tool_calls_delta:
-                        tc_index = getattr(tc, "index", 0)
-                        tc_id = getattr(tc, "id", None)
-                        tc_function = getattr(tc, "function", None)
-
-                        if tc_index not in tool_calls:
-                            tool_calls[tc_index] = {
-                                "name": "",
-                                "call_id": tc_id or f"call_{uuid.uuid4().hex[:24]}",
-                                "arguments": "",
-                                "started": False,
-                            }
-
-                        if tc_id and tc_id != tool_calls[tc_index]["call_id"]:
-                            tool_calls[tc_index]["call_id"] = tc_id
-
-                        if tc_function:
-                            fn_name = getattr(tc_function, "name", None)
-                            fn_args = getattr(tc_function, "arguments", None)
-
-                            if fn_name:
-                                tool_calls[tc_index]["name"] = fn_name
-                            if fn_args:
-                                tool_calls[tc_index]["arguments"] += fn_args
-
-                        # Emit output_item.added once we have the name
-                        if (
-                            tool_calls[tc_index]["name"]
-                            and not tool_calls[tc_index]["started"]
-                        ):
-                            tool_calls[tc_index]["started"] = True
-                            output_idx = output_index_offset + tc_index
-
-                            fc_id = f"fc_{uuid.uuid4().hex[:24]}"
-                            tool_calls[tc_index]["fc_id"] = fc_id
-                            item_added = {
-                                "type": "response.output_item.added",
+                        # Emit any buffered arguments
+                        if tool_calls[tc_index]["arguments"]:
+                            args_delta = {
+                                "type": "response.function_call_arguments.delta",
                                 "output_index": output_idx,
-                                "item": {
-                                    "type": "function_call",
-                                    "id": fc_id,
-                                    "call_id": tool_calls[tc_index]["call_id"],
-                                    "name": tool_calls[tc_index]["name"],
-                                    "arguments": "",
-                                    "status": "in_progress",
-                                },
+                                "delta": tool_calls[tc_index]["arguments"],
                             }
                             yield (
-                                f"event: response.output_item.added\n"
-                                f"data: {json.dumps(item_added)}\n\n"
+                                f"event: response.function_call_arguments.delta\n"
+                                f"data: {json.dumps(args_delta)}\n\n"
                             )
 
-                            # Emit any buffered arguments
-                            if tool_calls[tc_index]["arguments"]:
-                                args_delta = {
-                                    "type": "response.function_call_arguments.delta",
-                                    "output_index": output_idx,
-                                    "delta": tool_calls[tc_index]["arguments"],
-                                }
-                                yield (
-                                    f"event: response.function_call_arguments.delta\n"
-                                    f"data: {json.dumps(args_delta)}\n\n"
-                                )
+                    elif tool_calls[tc_index]["started"] and tc_function:
+                        fn_args = getattr(tc_function, "arguments", None)
+                        if fn_args:
+                            output_idx = output_index_offset + tc_index
+                            args_delta = {
+                                "type": "response.function_call_arguments.delta",
+                                "output_index": output_idx,
+                                "delta": fn_args,
+                            }
+                            yield (
+                                f"event: response.function_call_arguments.delta\n"
+                                f"data: {json.dumps(args_delta)}\n\n"
+                            )
 
-                        elif tool_calls[tc_index]["started"] and tc_function:
-                            fn_args = getattr(tc_function, "arguments", None)
-                            if fn_args:
-                                output_idx = output_index_offset + tc_index
-                                args_delta = {
-                                    "type": "response.function_call_arguments.delta",
-                                    "output_index": output_idx,
-                                    "delta": fn_args,
-                                }
-                                yield (
-                                    f"event: response.function_call_arguments.delta\n"
-                                    f"data: {json.dumps(args_delta)}\n\n"
-                                )
+    # --- Close lifecycle events ---
 
-        # --- Close lifecycle events ---
+    if text_started:
+        part_done = {
+            "type": "response.content_part.done",
+            "output_index": 0,
+            "content_index": 0,
+            "part": {"type": "output_text", "text": text_content},
+        }
+        yield (
+            f"event: response.content_part.done\n"
+            f"data: {json.dumps(part_done)}\n\n"
+        )
 
-        if text_started:
-            part_done = {
-                "type": "response.content_part.done",
-                "output_index": 0,
-                "content_index": 0,
-                "part": {"type": "output_text", "text": text_content},
-            }
-            yield (
-                f"event: response.content_part.done\n"
-                f"data: {json.dumps(part_done)}\n\n"
-            )
-
-            item_done = {
-                "type": "response.output_item.done",
-                "output_index": 0,
-                "item": {
-                    "type": "message",
-                    "role": "assistant",
-                    "status": "completed",
-                    "content": [{"type": "output_text", "text": text_content}],
-                },
-            }
-            yield (
-                f"event: response.output_item.done\n"
-                f"data: {json.dumps(item_done)}\n\n"
-            )
-
-        for tc_index in sorted(tool_calls.keys()):
-            tc_info = tool_calls[tc_index]
-            if not tc_info.get("started"):
-                continue
-            output_idx = output_index_offset + tc_index
-
-            args_done = {
-                "type": "response.function_call_arguments.done",
-                "output_index": output_idx,
-                "arguments": tc_info["arguments"],
-            }
-            yield (
-                f"event: response.function_call_arguments.done\n"
-                f"data: {json.dumps(args_done)}\n\n"
-            )
-
-            item_done = {
-                "type": "response.output_item.done",
-                "output_index": output_idx,
-                "item": {
-                    "type": "function_call",
-                    "id": tc_info.get("fc_id", f"fc_{uuid.uuid4().hex[:24]}"),
-                    "call_id": tc_info["call_id"],
-                    "name": tc_info["name"],
-                    "arguments": tc_info["arguments"],
-                    "status": "completed",
-                },
-            }
-            yield (
-                f"event: response.output_item.done\n"
-                f"data: {json.dumps(item_done)}\n\n"
-            )
-
-        # Build final output array
-        final_output: list[dict[str, Any]] = []
-        if text_started:
-            final_output.append({
+        item_done = {
+            "type": "response.output_item.done",
+            "output_index": 0,
+            "item": {
                 "type": "message",
                 "role": "assistant",
                 "status": "completed",
                 "content": [{"type": "output_text", "text": text_content}],
-            })
-        for tc_index in sorted(tool_calls.keys()):
-            tc_info = tool_calls[tc_index]
-            if tc_info.get("started"):
-                final_output.append({
-                    "type": "function_call",
-                    "id": tc_info.get("fc_id", f"fc_{uuid.uuid4().hex[:24]}"),
-                    "call_id": tc_info["call_id"],
-                    "name": tc_info["name"],
-                    "arguments": tc_info["arguments"],
-                    "status": "completed",
-                })
-
-        completed_event = {
-            "type": "response.completed",
-            "response": {
-                "id": resp_id,
-                "object": "response",
-                "status": "completed",
-                "model": model,
-                "output": final_output,
-                "usage": usage,
             },
         }
         yield (
-            f"event: response.completed\n"
-            f"data: {json.dumps(completed_event)}\n\n"
+            f"event: response.output_item.done\n"
+            f"data: {json.dumps(item_done)}\n\n"
         )
 
-    except Exception as e:
-        log.error(
-            "Error during Responses API streaming: %s: %s",
-            type(e).__name__, e,
+    for tc_index in sorted(tool_calls.keys()):
+        tc_info = tool_calls[tc_index]
+        if not tc_info.get("started"):
+            continue
+        output_idx = output_index_offset + tc_index
+
+        args_done = {
+            "type": "response.function_call_arguments.done",
+            "output_index": output_idx,
+            "arguments": tc_info["arguments"],
+        }
+        yield (
+            f"event: response.function_call_arguments.done\n"
+            f"data: {json.dumps(args_done)}\n\n"
         )
-        error_data = {"type": "error", "message": str(e)}
-        yield f"event: error\ndata: {json.dumps(error_data)}\n\n"
+
+        item_done = {
+            "type": "response.output_item.done",
+            "output_index": output_idx,
+            "item": {
+                "type": "function_call",
+                "id": tc_info.get("fc_id", f"fc_{uuid.uuid4().hex[:24]}"),
+                "call_id": tc_info["call_id"],
+                "name": tc_info["name"],
+                "arguments": tc_info["arguments"],
+                "status": "completed",
+            },
+        }
+        yield (
+            f"event: response.output_item.done\n"
+            f"data: {json.dumps(item_done)}\n\n"
+        )
+
+    # Build final output array
+    final_output: list[dict[str, Any]] = []
+    if text_started:
+        final_output.append({
+            "type": "message",
+            "role": "assistant",
+            "status": "completed",
+            "content": [{"type": "output_text", "text": text_content}],
+        })
+    for tc_index in sorted(tool_calls.keys()):
+        tc_info = tool_calls[tc_index]
+        if tc_info.get("started"):
+            final_output.append({
+                "type": "function_call",
+                "id": tc_info.get("fc_id", f"fc_{uuid.uuid4().hex[:24]}"),
+                "call_id": tc_info["call_id"],
+                "name": tc_info["name"],
+                "arguments": tc_info["arguments"],
+                "status": "completed",
+            })
+
+    completed_event = {
+        "type": "response.completed",
+        "response": {
+            "id": resp_id,
+            "object": "response",
+            "status": "completed",
+            "model": model,
+            "output": final_output,
+            "usage": usage,
+        },
+    }
+    yield (
+        f"event: response.completed\n"
+        f"data: {json.dumps(completed_event)}\n\n"
+    )
 
 
 async def synthesize_responses_sse(

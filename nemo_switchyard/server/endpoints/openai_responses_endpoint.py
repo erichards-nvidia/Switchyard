@@ -9,7 +9,9 @@ translate at the edge, use the standard Chat Completions pipeline
 internally.
 """
 
+import json
 import logging
+from collections.abc import AsyncGenerator
 from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, Request
@@ -29,6 +31,27 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _api_routes = APIRouter()
+
+
+async def _sse_with_error_event(
+    source: AsyncGenerator[str, None],
+) -> AsyncGenerator[str, None]:
+    """Emit an SSE ``error`` event if the source generator raises.
+
+    Translation generators are pure and propagate exceptions; the endpoint
+    is responsible for turning them into an SSE error frame so the client
+    sees a well-formed stream instead of a truncated connection.
+    """
+    try:
+        async for event in source:
+            yield event
+    except Exception as e:
+        logger.error(
+            "Error during Responses API streaming: %s: %s",
+            type(e).__name__, e,
+        )
+        error_data = {"type": "error", "message": str(e)}
+        yield f"event: error\ndata: {json.dumps(error_data)}\n\n"
 
 
 @_api_routes.post("/v1/responses", response_model=None)
@@ -77,14 +100,14 @@ async def responses(request: Request):
             chat_request.pop("stream", None)
             response = await proxy.acompletion(**chat_request)
             return StreamingResponse(
-                synthesize_responses_sse(response, body),
+                _sse_with_error_event(synthesize_responses_sse(response, body)),
                 media_type="text/event-stream",
             )
 
         chat_request["stream"] = True
         response = await proxy.acompletion(**chat_request)
         return StreamingResponse(
-            stream_chat_to_responses_sse(response, body),
+            _sse_with_error_event(stream_chat_to_responses_sse(response, body)),
             media_type="text/event-stream",
         )
 
