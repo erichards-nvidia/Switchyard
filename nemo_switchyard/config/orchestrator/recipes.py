@@ -29,13 +29,19 @@ _REVIEWER_STRUCTURED_INSTRUCTIONS = (
     'output {"status": "pass", "issues": [], "patch": null}.'
 )
 
-_PLANNER_LIGHTWEIGHT_INSTRUCTIONS = (
-    "You are a lightweight planning specialist. Break the task into a "
-    "minimal number of self-contained, actionable steps that an "
-    "executor can follow without asking clarifying questions.  Do not "
-    "execute the steps yourself.  Your output MUST be a JSON object "
-    'with the exact schema {"steps": ["<description>", ...]} and '
-    "nothing else — no prose, no code fences, no trailing commentary."
+_PLANNER_DECOMPOSITION_INSTRUCTIONS = (
+    "You are a strong planning specialist.  A weaker executor model "
+    "will carry out each step you produce, so decomposition quality "
+    "directly caps the run's success.  Break the task into a minimal "
+    "number of steps that are: (a) self-contained — each step must be "
+    "understandable without reading the others, (b) unambiguous — no "
+    "interpretation required, (c) small — each step should be simple "
+    "enough that a less-capable model can execute it with confidence, "
+    "and (d) tool-friendly — if a step requires a tool, name the tool "
+    "and its arguments explicitly.  Do not execute the steps yourself. "
+    "Your output MUST be a JSON object with the exact schema "
+    '{"steps": ["<description>", ...]} and nothing else — no prose, '
+    "no code fences, no trailing commentary."
 )
 
 _PLANNER_DEFAULT_INSTRUCTIONS = (
@@ -238,25 +244,41 @@ class LangGraphRecipeFactory:
         *,
         api_key: str | None = None,
         api_base: str | None = None,
-        planner_model: str = "nvidia/nvidia/nemotron-3-super-v3",
-        executor_model: str = "openai/openai/gpt-5.2",
+        planner_model: str = "openai/openai/gpt-5.2",
+        executor_model: str = "nvidia/nvidia/nemotron-3-super-v3",
         mcp_servers: list[MCPServerSpec] | None = None,
         max_iterations: int = 30,
         max_plan_revisions: int = 2,
     ) -> NemoSwitchyardLangGraphOrchestratorStrategyConfig:
-        """Cost-optimized plan-execute — cheap planner, expensive executor.
+        """Cost-optimized plan-execute — strong planner, weak executor.
 
-        Graph type: ``plan_execute``.  The cheap planner emits a
-        strongly typed ``{"steps": [...]}`` JSON plan; the expensive
-        executor runs one step at a time with a compact per-step
-        context (original task + completed-step scratchpad + current
-        step messages).  The executor signals completion via
-        structured output (``{"status": "complete" | "replan_needed"
-        | "done_early", ...}``) and can trigger bounded replans
-        through the cheap planner.
+        Graph type: ``plan_execute``.  The rationale for this model
+        pairing: planning is the high-leverage cognitive task — a bad
+        plan poisons the whole run and no downstream executor can
+        recover from "step 1: do the impossible".  Decomposition is
+        therefore worth paying a strong model for.  By contrast, each
+        step in a well-decomposed plan is small, self-contained, and
+        mostly mechanical, so a weaker/cheaper model can drive it.
 
-        Defaults pair Nemotron (planner) with GPT-5.2 (executor);
-        override either via ``planner_model`` / ``executor_model``.
+        Cost shape: the strong planner runs exactly once per initial
+        plan plus up to ``max_plan_revisions`` times on replan
+        signals; the weak executor runs once per plan step (plus any
+        tool rounds it needs within the step).  For plans with more
+        than a handful of steps the executor cost dominates, and
+        running that dominant term on the cheap model is the whole
+        point.
+
+        Defaults pair GPT-5.2 (planner) with NVIDIA Nemotron
+        (executor); override either via ``planner_model`` /
+        ``executor_model``.
+
+        The executor still emits the structured completion schema
+        (``{"status": "complete" | "replan_needed" | "done_early",
+        ...}``); a weak model that fails to produce valid JSON
+        gracefully degrades to ``status == "complete"`` via the
+        tolerant parser, but loses the adaptive replan / early-exit
+        levers.  Pair weak executors with well-decomposed plans that
+        don't rely on those signals.
         """
         return NemoSwitchyardLangGraphOrchestratorStrategyConfig(
             graph_type="plan_execute",
@@ -264,7 +286,7 @@ class LangGraphRecipeFactory:
                 LangGraphNodeConfig(
                     name="planner",
                     model_id=planner_model,
-                    instructions=_PLANNER_LIGHTWEIGHT_INSTRUCTIONS,
+                    instructions=_PLANNER_DECOMPOSITION_INSTRUCTIONS,
                 ),
                 LangGraphNodeConfig(name="executor", model_id=executor_model),
             ],

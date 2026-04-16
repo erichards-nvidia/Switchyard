@@ -2864,14 +2864,40 @@ class TestLangGraphRecipeFactory:
         assert "executor" in by_name
         assert config.mcp_servers == []
 
-    def test_cost_optimized_default_pattern_is_cheap_planner(self):
-        """Defaults should pair a cheap planner with an expensive executor."""
+    def test_cost_optimized_default_pattern_is_strong_planner_weak_executor(self):
+        """Defaults pair a strong planner with a weak executor.
+
+        Rationale: planning is the high-leverage task (a bad plan
+        poisons the run), so it gets the strong model; each step in
+        a well-decomposed plan is small enough for a weaker/cheaper
+        model to execute.  If this default ever flips again, update
+        the ``cost_optimized`` docstring's cost-shape discussion too.
+        """
         from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
 
         config = LangGraphRecipeFactory.cost_optimized()
         by_name = {n.name: n for n in config.nodes}
-        assert "nemotron" in by_name["planner"].model_id.lower()
-        assert "gpt" in by_name["executor"].model_id.lower()
+        planner_id = by_name["planner"].model_id.lower()
+        executor_id = by_name["executor"].model_id.lower()
+        assert "gpt" in planner_id, (
+            f"planner must be the strong model by default; got {planner_id!r}"
+        )
+        assert "nemotron" in executor_id, (
+            f"executor must be the weak model by default; got {executor_id!r}"
+        )
+
+    def test_cost_optimized_planner_prompt_primes_for_weak_executor(self):
+        """The planner's system prompt should frame decomposition for a weaker executor."""
+        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+
+        config = LangGraphRecipeFactory.cost_optimized()
+        planner = next(n for n in config.nodes if n.name == "planner")
+        instructions = planner.instructions or ""
+        assert "weaker executor" in instructions.lower() or "less-capable" in instructions.lower(), (
+            "planner prompt should explicitly acknowledge the weak-executor pairing"
+        )
+        # Still must require JSON output
+        assert '"steps"' in instructions
 
     def test_cost_optimized_custom_models(self):
         from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
