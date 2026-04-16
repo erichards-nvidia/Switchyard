@@ -35,7 +35,17 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 def _state_schema() -> type:
-    """Build and cache the base TypedDict for graph state."""
+    """Build and cache the base TypedDict for graph state.
+
+    Uses the functional ``TypedDict(name, fields)`` syntax instead of a
+    class body so types are resolved eagerly at creation time.  This is
+    required because ``from __future__ import annotations`` (top of the
+    module) makes class-body annotations lazy strings, and LangGraph's
+    ``get_type_hints()`` call would then fail to resolve the
+    ``add_messages`` name — it's imported inside this function and is
+    therefore absent from the module globals that ``get_type_hints``
+    uses as the evaluation namespace.
+    """
     if hasattr(_state_schema, "_cached"):
         return _state_schema._cached  # type: ignore[attr-defined]
 
@@ -43,18 +53,23 @@ def _state_schema() -> type:
 
     from langgraph.graph import add_messages
 
-    class _OrchestratorState(TypedDict):
-        messages: Annotated[list, add_messages]
-        client_tools: list[dict]
-        internal_tool_names: set[str]
-        iteration: int
+    _OrchestratorState = TypedDict("_OrchestratorState", {
+        "messages": Annotated[list, add_messages],
+        "client_tools": list[dict],
+        "internal_tool_names": set[str],
+        "iteration": int,
+    })
 
     _state_schema._cached = _OrchestratorState  # type: ignore[attr-defined]
     return _OrchestratorState
 
 
 def _plan_execute_state_schema() -> type:
-    """State schema with an extra ``plan`` field for plan-execute topology."""
+    """State schema with an extra ``plan`` field for plan-execute topology.
+
+    Uses the functional ``TypedDict`` syntax for the same reason as
+    :func:`_state_schema` — see that function's docstring for details.
+    """
     if hasattr(_plan_execute_state_schema, "_cached"):
         return _plan_execute_state_schema._cached  # type: ignore[attr-defined]
 
@@ -62,13 +77,14 @@ def _plan_execute_state_schema() -> type:
 
     from langgraph.graph import add_messages
 
-    class _PlanExecuteState(TypedDict):
-        messages: Annotated[list, add_messages]
-        client_tools: list[dict]
-        internal_tool_names: set[str]
-        iteration: int
-        plan: list[str]
-        current_step: int
+    _PlanExecuteState = TypedDict("_PlanExecuteState", {
+        "messages": Annotated[list, add_messages],
+        "client_tools": list[dict],
+        "internal_tool_names": set[str],
+        "iteration": int,
+        "plan": list[str],
+        "current_step": int,
+    })
 
     _plan_execute_state_schema._cached = _PlanExecuteState  # type: ignore[attr-defined]
     return _PlanExecuteState
@@ -97,6 +113,38 @@ def _make_llm(
     if node_cfg.reasoning_effort:
         kwargs["model_kwargs"] = {"reasoning_effort": node_cfg.reasoning_effort}
     return ChatOpenAI(**kwargs)
+
+
+def _prepend_system(
+    state_messages: list[Any],
+    instructions: str | None,
+) -> list[Any]:
+    """Return ``state_messages`` with a ``SystemMessage`` prepended.
+
+    If ``instructions`` is falsy the input is returned unchanged.  The
+    input list is never mutated — callers pass the returned list to
+    ``llm.invoke`` without touching graph state, so the shared
+    ``messages`` field (which uses the ``add_messages`` reducer) isn't
+    polluted with per-node system prompts.
+    """
+    if not instructions:
+        return state_messages
+    from langchain_core.messages import SystemMessage
+    return [SystemMessage(content=instructions), *state_messages]
+
+
+def _resolve_instructions(
+    node_cfg: LangGraphNodeConfig,
+    config: NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+) -> str | None:
+    """Pick the system prompt for a node.
+
+    Node-specific ``instructions`` take precedence (used by specialised
+    roles such as ``reviewer`` and ``planner``).  If unset, fall back
+    to the strategy-level ``orchestrator_instructions`` so the generic
+    executor still gets its persona.
+    """
+    return node_cfg.instructions or config.orchestrator_instructions
 
 
 def _make_tool_handler(internal_tools: list[Any]) -> Callable[[dict], dict]:
@@ -211,6 +259,7 @@ def _build_executor_graph(
 
     executor_cfg = _get_node_config("executor", config)
     executor_llm = _make_llm(executor_cfg, config)
+    executor_instr = _resolve_instructions(executor_cfg, config)
     all_tools = list(internal_tools or [])
 
     graph = StateGraph(_state_schema())
@@ -218,7 +267,7 @@ def _build_executor_graph(
     def executor_node(state: dict) -> dict:
         bind_schemas = all_tools + state.get("client_tools", [])
         llm = executor_llm.bind_tools(bind_schemas) if bind_schemas else executor_llm
-        response = llm.invoke(state["messages"])
+        response = llm.invoke(_prepend_system(state["messages"], executor_instr))
         return {"messages": [response], "iteration": state["iteration"] + 1}
 
     graph.add_node("executor", executor_node)
@@ -252,6 +301,8 @@ def _build_evaluator_graph(
     reviewer_cfg = _get_node_config("reviewer", config)
     executor_llm = _make_llm(executor_cfg, config)
     reviewer_llm = _make_llm(reviewer_cfg, config)
+    executor_instr = _resolve_instructions(executor_cfg, config)
+    reviewer_instr = _resolve_instructions(reviewer_cfg, config)
     all_tools = list(internal_tools or [])
 
     graph = StateGraph(_state_schema())
@@ -259,11 +310,11 @@ def _build_evaluator_graph(
     def executor_node(state: dict) -> dict:
         bind_schemas = all_tools + state.get("client_tools", [])
         llm = executor_llm.bind_tools(bind_schemas) if bind_schemas else executor_llm
-        response = llm.invoke(state["messages"])
+        response = llm.invoke(_prepend_system(state["messages"], executor_instr))
         return {"messages": [response], "iteration": state["iteration"] + 1}
 
     def reviewer_node(state: dict) -> dict:
-        response = reviewer_llm.invoke(state["messages"])
+        response = reviewer_llm.invoke(_prepend_system(state["messages"], reviewer_instr))
         return {"messages": [response], "iteration": state["iteration"] + 1}
 
     graph.add_node("executor", executor_node)
@@ -310,12 +361,14 @@ def _build_plan_execute_graph(
     executor_cfg = _get_node_config("executor", config)
     planner_llm = _make_llm(planner_cfg, config)
     executor_llm = _make_llm(executor_cfg, config)
+    planner_instr = _resolve_instructions(planner_cfg, config)
+    executor_instr = _resolve_instructions(executor_cfg, config)
     all_tools = list(internal_tools or [])
 
     graph = StateGraph(_plan_execute_state_schema())
 
     def planner_node(state: dict) -> dict:
-        response = planner_llm.invoke(state["messages"])
+        response = planner_llm.invoke(_prepend_system(state["messages"], planner_instr))
         plan_text = getattr(response, "content", "") or ""
         steps = [s.strip() for s in plan_text.split("\n") if s.strip()]
         return {
@@ -328,7 +381,7 @@ def _build_plan_execute_graph(
     def executor_node(state: dict) -> dict:
         bind_schemas = all_tools + state.get("client_tools", [])
         llm = executor_llm.bind_tools(bind_schemas) if bind_schemas else executor_llm
-        response = llm.invoke(state["messages"])
+        response = llm.invoke(_prepend_system(state["messages"], executor_instr))
         return {
             "messages": [response],
             "current_step": state.get("current_step", 0) + 1,

@@ -785,6 +785,293 @@ class TestGraphBuilder:
             GraphBuilder.build(config)
 
 
+# ---------------------------------------------------------------------------
+# Instructions propagation (node_cfg.instructions, orchestrator_instructions)
+# ---------------------------------------------------------------------------
+
+
+class TestPrependSystemHelper:
+    """Unit tests for the ``_prepend_system`` helper."""
+
+    def test_prepends_system_message_when_instructions_set(self):
+        from langchain_core.messages import HumanMessage, SystemMessage
+
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+            _prepend_system,
+        )
+
+        msgs = [HumanMessage(content="hello")]
+        result = _prepend_system(msgs, "Be concise.")
+
+        assert len(result) == 2
+        assert isinstance(result[0], SystemMessage)
+        assert result[0].content == "Be concise."
+        assert result[1] is msgs[0]
+
+    def test_returns_input_unchanged_when_no_instructions(self):
+        from langchain_core.messages import HumanMessage
+
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+            _prepend_system,
+        )
+
+        msgs = [HumanMessage(content="hi")]
+        assert _prepend_system(msgs, None) is msgs
+        assert _prepend_system(msgs, "") is msgs
+
+    def test_does_not_mutate_input_list(self):
+        from langchain_core.messages import HumanMessage
+
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+            _prepend_system,
+        )
+
+        msgs = [HumanMessage(content="hi")]
+        _prepend_system(msgs, "Sys prompt")
+        assert len(msgs) == 1  # original untouched
+
+
+class TestResolveInstructions:
+    """Unit tests for the instructions precedence rule."""
+
+    def test_node_specific_wins_over_orchestrator(self):
+        from nemo_switchyard.config.orchestrator.langgraph import (
+            LangGraphNodeConfig,
+            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+        )
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+            _resolve_instructions,
+        )
+
+        node = LangGraphNodeConfig(name="x", model_id="m", instructions="Node says.")
+        cfg = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+            orchestrator_instructions="Orchestrator says.",
+        )
+        assert _resolve_instructions(node, cfg) == "Node says."
+
+    def test_falls_back_to_orchestrator_when_node_unset(self):
+        from nemo_switchyard.config.orchestrator.langgraph import (
+            LangGraphNodeConfig,
+            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+        )
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+            _resolve_instructions,
+        )
+
+        node = LangGraphNodeConfig(name="x", model_id="m")
+        cfg = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+            orchestrator_instructions="Orchestrator says.",
+        )
+        assert _resolve_instructions(node, cfg) == "Orchestrator says."
+
+    def test_returns_none_when_neither_set(self):
+        from nemo_switchyard.config.orchestrator.langgraph import (
+            LangGraphNodeConfig,
+            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+        )
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+            _resolve_instructions,
+        )
+
+        node = LangGraphNodeConfig(name="x", model_id="m")
+        cfg = NemoSwitchyardLangGraphOrchestratorStrategyConfig()
+        assert _resolve_instructions(node, cfg) is None
+
+
+class TestInstructionsFlowToLLM:
+    """Integration: verify instructions reach the LLM invocation as a SystemMessage."""
+
+    @staticmethod
+    def _make_recording_llm(content: str, capture: list):
+        """Build a mock LLM whose ``invoke`` records its input and returns an AIMessage."""
+        from unittest.mock import MagicMock
+
+        from langchain_core.messages import AIMessage
+
+        mock = MagicMock()
+        mock.bind_tools = MagicMock(return_value=mock)
+
+        def _invoke(msgs):
+            capture.append(list(msgs))
+            return AIMessage(content=content)
+
+        mock.invoke = _invoke
+        return mock
+
+    def test_executor_topology_applies_orchestrator_instructions(self):
+        """When the node has no instructions, orchestrator_instructions flows to the LLM."""
+        from unittest.mock import patch
+
+        from langchain_core.messages import HumanMessage, SystemMessage
+
+        from nemo_switchyard.config.orchestrator.langgraph import (
+            LangGraphNodeConfig,
+            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+        )
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+
+        captured: list = []
+        executor_llm = self._make_recording_llm("final answer", captured)
+
+        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+            graph_type="executor",
+            nodes=[LangGraphNodeConfig(name="executor", model_id="exec")],
+            orchestrator_instructions="You are an expert.",
+        )
+        with patch(
+            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            return_value=executor_llm,
+        ):
+            graph = GraphBuilder.build(config)
+
+        graph.invoke({
+            "messages": [HumanMessage(content="solve this")],
+            "client_tools": [],
+            "internal_tool_names": set(),
+            "iteration": 0,
+        })
+
+        assert len(captured) == 1
+        first_call = captured[0]
+        assert isinstance(first_call[0], SystemMessage)
+        assert first_call[0].content == "You are an expert."
+
+    def test_evaluator_topology_reviewer_gets_its_own_instructions(self):
+        """Reviewer uses node-specific instructions; executor falls back to orchestrator."""
+        from unittest.mock import patch
+
+        from langchain_core.messages import HumanMessage, SystemMessage
+
+        from nemo_switchyard.config.orchestrator.langgraph import (
+            LangGraphNodeConfig,
+            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+        )
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+
+        executor_capture: list = []
+        reviewer_capture: list = []
+        executor_llm = self._make_recording_llm("draft", executor_capture)
+        reviewer_llm = self._make_recording_llm("reviewed", reviewer_capture)
+
+        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+            graph_type="evaluator",
+            nodes=[
+                LangGraphNodeConfig(name="executor", model_id="exec"),
+                LangGraphNodeConfig(
+                    name="reviewer", model_id="rev",
+                    instructions="You are a reviewer.",
+                ),
+            ],
+            orchestrator_instructions="You are an expert assistant.",
+        )
+        with patch(
+            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            side_effect=[executor_llm, reviewer_llm],
+        ):
+            graph = GraphBuilder.build(config)
+
+        graph.invoke({
+            "messages": [HumanMessage(content="solve this")],
+            "client_tools": [],
+            "internal_tool_names": set(),
+            "iteration": 0,
+        })
+
+        assert len(executor_capture) == 1
+        assert isinstance(executor_capture[0][0], SystemMessage)
+        assert executor_capture[0][0].content == "You are an expert assistant."
+
+        assert len(reviewer_capture) == 1
+        assert isinstance(reviewer_capture[0][0], SystemMessage)
+        assert reviewer_capture[0][0].content == "You are a reviewer."
+
+    def test_plan_execute_topology_planner_and_executor_get_distinct_prompts(self):
+        """Planner uses its own instructions; executor falls back to orchestrator."""
+        from unittest.mock import patch
+
+        from langchain_core.messages import HumanMessage, SystemMessage
+
+        from nemo_switchyard.config.orchestrator.langgraph import (
+            LangGraphNodeConfig,
+            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+        )
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+
+        planner_capture: list = []
+        executor_capture: list = []
+        planner_llm = self._make_recording_llm("1. step one\n2. step two", planner_capture)
+        executor_llm = self._make_recording_llm("final", executor_capture)
+
+        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+            graph_type="plan_execute",
+            nodes=[
+                LangGraphNodeConfig(
+                    name="planner", model_id="plan",
+                    instructions="You plan, not execute.",
+                ),
+                LangGraphNodeConfig(name="executor", model_id="exec"),
+            ],
+            orchestrator_instructions="Follow the plan precisely.",
+        )
+        with patch(
+            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            side_effect=[planner_llm, executor_llm],
+        ):
+            graph = GraphBuilder.build(config)
+
+        graph.invoke({
+            "messages": [HumanMessage(content="build a cron job")],
+            "client_tools": [],
+            "internal_tool_names": set(),
+            "iteration": 0,
+            "plan": [],
+            "current_step": 0,
+        })
+
+        assert planner_capture, "planner LLM should have been invoked"
+        assert isinstance(planner_capture[0][0], SystemMessage)
+        assert planner_capture[0][0].content == "You plan, not execute."
+
+        assert executor_capture, "executor LLM should have been invoked"
+        assert isinstance(executor_capture[0][0], SystemMessage)
+        assert executor_capture[0][0].content == "Follow the plan precisely."
+
+    def test_no_system_message_prepended_when_neither_set(self):
+        """Graph still works if the recipe provides no instructions at all."""
+        from unittest.mock import patch
+
+        from langchain_core.messages import HumanMessage, SystemMessage
+
+        from nemo_switchyard.config.orchestrator.langgraph import (
+            LangGraphNodeConfig,
+            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+        )
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+
+        captured: list = []
+        executor_llm = self._make_recording_llm("ok", captured)
+
+        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+            graph_type="executor",
+            nodes=[LangGraphNodeConfig(name="executor", model_id="exec")],
+        )
+        with patch(
+            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            return_value=executor_llm,
+        ):
+            graph = GraphBuilder.build(config)
+
+        graph.invoke({
+            "messages": [HumanMessage(content="hi")],
+            "client_tools": [],
+            "internal_tool_names": set(),
+            "iteration": 0,
+        })
+
+        assert len(captured) == 1
+        assert not any(isinstance(m, SystemMessage) for m in captured[0])
+
+
 class TestLangGraphRecipeFactory:
     def test_single_agent_returns_config(self):
         from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
