@@ -846,6 +846,36 @@ class TestLangGraphRecipeFactory:
         assert by_name["executor"].model_id == "model-a"
         assert by_name["reviewer"].model_id == "model-b"
 
+    def test_cost_optimized_returns_config(self):
+        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+
+        config = LangGraphRecipeFactory.cost_optimized()
+        assert config.graph_type == "plan_execute"
+        assert len(config.nodes) == 2
+        by_name = {n.name: n for n in config.nodes}
+        assert "planner" in by_name
+        assert "executor" in by_name
+        assert config.mcp_servers == []
+
+    def test_cost_optimized_default_pattern_is_cheap_planner(self):
+        """Defaults should pair a cheap planner with an expensive executor."""
+        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+
+        config = LangGraphRecipeFactory.cost_optimized()
+        by_name = {n.name: n for n in config.nodes}
+        assert "nemotron" in by_name["planner"].model_id.lower()
+        assert "gpt" in by_name["executor"].model_id.lower()
+
+    def test_cost_optimized_custom_models(self):
+        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+
+        config = LangGraphRecipeFactory.cost_optimized(
+            planner_model="cheap-llm", executor_model="expensive-llm",
+        )
+        by_name = {n.name: n for n in config.nodes}
+        assert by_name["planner"].model_id == "cheap-llm"
+        assert by_name["executor"].model_id == "expensive-llm"
+
     def test_plan_execution_returns_config(self):
         from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
 

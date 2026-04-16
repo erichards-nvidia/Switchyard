@@ -109,11 +109,154 @@ def wait_for_server(port: int, timeout: float = 30.0, server_name: str = "server
     return False
 
 
+# ---------------------------------------------------------------------------
+# Shared HTTP retry + subprocess helpers
+# ---------------------------------------------------------------------------
+# These helpers were originally local to ``test_orchestrator_e2e.py``.
+# They are promoted here so multiple integration-test files (e.g. the
+# LangGraph orchestrator e2e tests) can share the same retry policy,
+# rate-limit cadence, and subprocess teardown without copy-pasting.
+
+HTTP_TIMEOUT = 120
+HTTP_MAX_RETRIES = 3
+HTTP_RETRY_BACKOFF = 10
+SERVER_STARTUP_TIMEOUT = 120.0
+RATE_LIMIT_DELAY_SECONDS = 5.0
+
+
+def post_with_retry(
+    url: str,
+    json_body: dict,
+    headers: dict | None = None,
+    timeout: int = HTTP_TIMEOUT,
+    max_retries: int = HTTP_MAX_RETRIES,
+    backoff: int = HTTP_RETRY_BACKOFF,
+):
+    """Send a POST request with retry on 429 / 5xx / timeouts.
+
+    Lives in ``conftest.py`` so every integration test file can reuse
+    the same retry cadence.  Imported by both
+    ``test_orchestrator_e2e.py`` and
+    ``test_langgraph_orchestrator_e2e.py``.
+    """
+    import requests
+
+    last_exc: Exception | None = None
+    response = None
+    for attempt in range(1, max_retries + 1):
+        try:
+            response = requests.post(url, json=json_body, headers=headers, timeout=timeout)
+            if response.status_code == 429 or response.status_code >= 500:
+                logger.warning(
+                    f"  [Retry] Attempt {attempt}/{max_retries}: "
+                    f"HTTP {response.status_code}, retrying in {backoff}s..."
+                )
+                time.sleep(backoff)
+                continue
+            return response
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as exc:
+            last_exc = exc
+            logger.warning(
+                f"  [Retry] Attempt {attempt}/{max_retries}: "
+                f"{type(exc).__name__}, retrying in {backoff}s..."
+            )
+            time.sleep(backoff)
+
+    if last_exc is not None:
+        raise last_exc
+    return response
+
+
+def stop_server_subprocess(proc: subprocess.Popen, kill_timeout: float = 5.0) -> None:
+    """Gracefully terminate a subprocess, force-killing if it hangs."""
+    if proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=kill_timeout)
+    except subprocess.TimeoutExpired:
+        logger.warning("[Subprocess] Did not stop gracefully, killing...")
+        proc.kill()
+        proc.wait()
+
+
+@pytest.fixture
+def rate_limit_between_tests():
+    """Opt-in rate-limit fixture.
+
+    Usage::
+
+        @pytest.fixture(autouse=True)
+        def _rate_limit(rate_limit_between_tests):
+            yield
+
+    Sleeps ``RATE_LIMIT_DELAY_SECONDS`` AFTER each test to stay inside
+    the NVIDIA inference-hub quota.  Kept opt-in so fast unit-style
+    integration tests don't pay the cost.
+    """
+    yield
+    logger.debug(f"  [RateLimit] Sleeping {RATE_LIMIT_DELAY_SECONDS}s between tests...")
+    time.sleep(RATE_LIMIT_DELAY_SECONDS)
+
+
 # Default port that matches OpenCode's configuration
 DEFAULT_PROXY_PORT = 4000
 
 # Default port for Claude Code proxy (Anthropic format)
 DEFAULT_CLAUDE_PROXY_PORT = 8080
+
+# Path to the streamable-HTTP MCP test server
+MCP_HTTP_SERVER_PATH = Path(__file__).parent / "mcp_http_server.py"
+
+
+@pytest.fixture(scope="module")
+def mcp_http_server() -> Generator[dict, None, None]:
+    """Boot a streamable-HTTP MCP test server on a free port.
+
+    Yields ``{"url", "port", "process"}``.  The URL is ready to paste
+    into an :class:`MCPServerSpec`::
+
+        MCPServerSpec(
+            name="test-tools",
+            transport="streamable_http",
+            url=mcp_http_server["url"],
+        )
+
+    Tools available on the server are ``calculate``, ``get_weather``,
+    and ``echo`` (see ``mcp_http_server.py``).
+    """
+    port = find_free_port()
+    env = os.environ.copy()
+    env["MCP_HOST"] = "127.0.0.1"
+    env["MCP_PORT"] = str(port)
+
+    logger.info(f"[MCP-HTTP] Starting test MCP server on port {port}...")
+    proc = subprocess.Popen(
+        [sys.executable, str(MCP_HTTP_SERVER_PATH)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+    )
+
+    server_ready = wait_for_server(port, timeout=15.0, server_name="MCP-HTTP")
+    if not server_ready:
+        proc.terminate()
+        proc.wait()
+        stdout = proc.stdout.read().decode() if proc.stdout else ""
+        stderr = proc.stderr.read().decode() if proc.stderr else ""
+        pytest.fail(
+            f"MCP HTTP test server failed to start on port {port}.\n"
+            f"stdout: {stdout[:1000]}\nstderr: {stderr[:1000]}"
+        )
+
+    url = f"http://127.0.0.1:{port}/mcp"
+    logger.info(f"[MCP-HTTP] Ready at {url}")
+
+    yield {"url": url, "port": port, "process": proc}
+
+    logger.info("[MCP-HTTP] Shutting down test MCP server...")
+    stop_server_subprocess(proc)
+    logger.info("[MCP-HTTP] Test MCP server stopped")
 
 
 @pytest.fixture(scope="module")

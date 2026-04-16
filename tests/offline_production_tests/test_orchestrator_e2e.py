@@ -24,16 +24,19 @@ import logging
 import os
 import subprocess
 import sys
-import time
 from typing import Generator
 
 import pytest
 import requests
 
 from tests.offline_production_tests.conftest import (
+    HTTP_TIMEOUT,
     REPO_ROOT,
+    SERVER_STARTUP_TIMEOUT,
     find_free_port,
     get_nvidia_config,
+    post_with_retry,
+    stop_server_subprocess,
     wait_for_server,
 )
 
@@ -43,49 +46,10 @@ logger = logging.getLogger("offline_tests.orchestrator_server")
 
 ORCHESTRATOR_MODEL = "openai/openai/gpt-5.2"
 
-SERVER_STARTUP_TIMEOUT = 120.0
-RATE_LIMIT_DELAY_SECONDS = 5.0
-HTTP_TIMEOUT = 120
-HTTP_MAX_RETRIES = 3
-HTTP_RETRY_BACKOFF = 10
-
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-def _post_with_retry(
-    url: str,
-    json_body: dict,
-    headers: dict | None = None,
-    timeout: int = HTTP_TIMEOUT,
-    max_retries: int = HTTP_MAX_RETRIES,
-    backoff: int = HTTP_RETRY_BACKOFF,
-) -> requests.Response:
-    last_exc: Exception | None = None
-    for attempt in range(1, max_retries + 1):
-        try:
-            response = requests.post(url, json=json_body, headers=headers, timeout=timeout)
-            if response.status_code == 429 or response.status_code >= 500:
-                logger.warning(
-                    f"  [Retry] Attempt {attempt}/{max_retries}: "
-                    f"HTTP {response.status_code}, retrying in {backoff}s..."
-                )
-                time.sleep(backoff)
-                continue
-            return response
-        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as exc:
-            last_exc = exc
-            logger.warning(
-                f"  [Retry] Attempt {attempt}/{max_retries}: "
-                f"{type(exc).__name__}, retrying in {backoff}s..."
-            )
-            time.sleep(backoff)
-
-    if last_exc is not None:
-        raise last_exc
-    return response  # type: ignore[possibly-undefined]
 
 
 def _start_orchestrator_server(
@@ -125,28 +89,15 @@ def _start_orchestrator_server(
     return proc
 
 
-def _stop_server(proc: subprocess.Popen) -> None:
-    if proc.poll() is not None:
-        return
-    proc.terminate()
-    try:
-        proc.wait(timeout=5.0)
-    except subprocess.TimeoutExpired:
-        logger.warning("[OrchestratorServer] Server did not stop gracefully, killing...")
-        proc.kill()
-        proc.wait()
-
-
 # ---------------------------------------------------------------------------
-# Rate-limit fixture
+# Rate-limit fixture (uses the promoted ``rate_limit_between_tests`` helper)
 # ---------------------------------------------------------------------------
 
 
 @pytest.fixture(autouse=True)
-def _rate_limit_delay():
+def _rate_limit_delay(rate_limit_between_tests):
+    """Apply the shared rate-limit delay after each test in this module."""
     yield
-    logger.debug(f"  [RateLimit] Sleeping {RATE_LIMIT_DELAY_SECONDS}s between tests...")
-    time.sleep(RATE_LIMIT_DELAY_SECONDS)
 
 
 # ---------------------------------------------------------------------------
@@ -192,7 +143,7 @@ def orchestrator_server(nvidia_config) -> Generator[dict, None, None]:
         server_name="OrchestratorServer",
     )
     if not server_ready:
-        _stop_server(proc)
+        stop_server_subprocess(proc)
         stdout = proc.stdout.read().decode() if proc.stdout else ""
         stderr = proc.stderr.read().decode() if proc.stderr else ""
         pytest.fail(
@@ -214,7 +165,7 @@ def orchestrator_server(nvidia_config) -> Generator[dict, None, None]:
     }
 
     logger.info("[OrchestratorServer] Shutting down module orchestrator server...")
-    _stop_server(proc)
+    stop_server_subprocess(proc)
     logger.info("[OrchestratorServer] Module orchestrator server stopped")
 
 
@@ -262,7 +213,7 @@ class TestOrchestratorServerChatCompletion:
     """Verify chat completions work end-to-end through the orchestrator server."""
 
     def test_simple_completion(self, orchestrator_server: dict) -> None:
-        response = _post_with_retry(
+        response = post_with_retry(
             orchestrator_server["api_url"],
             json_body={
                 "model": orchestrator_server["model"],
@@ -281,7 +232,7 @@ class TestOrchestratorServerChatCompletion:
         logger.info(f"  [Simple] model={data.get('model')}, content={content!r}")
 
     def test_completion_with_system_message(self, orchestrator_server: dict) -> None:
-        response = _post_with_retry(
+        response = post_with_retry(
             orchestrator_server["api_url"],
             json_body={
                 "model": orchestrator_server["model"],
@@ -301,7 +252,7 @@ class TestOrchestratorServerChatCompletion:
         logger.info(f"  [System] content={content!r}")
 
     def test_completion_returns_usage(self, orchestrator_server: dict) -> None:
-        response = _post_with_retry(
+        response = post_with_retry(
             orchestrator_server["api_url"],
             json_body={
                 "model": orchestrator_server["model"],
@@ -323,7 +274,7 @@ class TestOrchestratorServerChatCompletion:
 
     def test_response_structure(self, orchestrator_server: dict) -> None:
         """Verify the Chat Completions response has all required top-level fields."""
-        response = _post_with_retry(
+        response = post_with_retry(
             orchestrator_server["api_url"],
             json_body={
                 "model": orchestrator_server["model"],
@@ -441,7 +392,7 @@ class TestOrchestratorServerWithSpecialists:
             port, timeout=SERVER_STARTUP_TIMEOUT, server_name="SpecialistServer",
         )
         if not server_ready:
-            _stop_server(proc)
+            stop_server_subprocess(proc)
             stdout = proc.stdout.read().decode() if proc.stdout else ""
             stderr = proc.stderr.read().decode() if proc.stderr else ""
             pytest.fail(
@@ -461,10 +412,10 @@ class TestOrchestratorServerWithSpecialists:
         }
 
         logger.info("[SpecialistServer] Shutting down...")
-        _stop_server(proc)
+        stop_server_subprocess(proc)
 
     def test_completion_with_specialists(self, specialist_server: dict) -> None:
-        response = _post_with_retry(
+        response = post_with_retry(
             specialist_server["api_url"],
             json_body={
                 "model": specialist_server["model"],
