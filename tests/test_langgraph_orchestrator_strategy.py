@@ -786,37 +786,45 @@ class TestGraphBuilder:
 
 
 class TestLangGraphRecipeFactory:
-    def test_tb2_returns_config(self):
+    def test_single_agent_returns_config(self):
         from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
 
-        config = LangGraphRecipeFactory.tb2()
+        config = LangGraphRecipeFactory.single_agent()
         assert config.graph_type == "executor"
         assert len(config.nodes) == 1
         assert config.nodes[0].name == "executor"
-        assert len(config.mcp_servers) == 2
+        assert config.mcp_servers == []
 
-    def test_tb2_custom_model(self):
+    def test_single_agent_custom_model(self):
         from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
 
-        config = LangGraphRecipeFactory.tb2(executor_model="custom-model")
+        config = LangGraphRecipeFactory.single_agent(executor_model="custom-model")
         assert config.nodes[0].model_id == "custom-model"
 
-    def test_tb2_passes_credentials(self):
+    def test_single_agent_passes_credentials(self):
         from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
 
-        config = LangGraphRecipeFactory.tb2(
+        config = LangGraphRecipeFactory.single_agent(
             api_key="test-key", api_base="http://test:8000/v1",
         )
         assert config.api_key == "test-key"
         assert config.base_url == "http://test:8000/v1"
 
-    def test_swe_bench_returns_config(self):
+    def test_single_agent_accepts_mcp_servers(self):
+        from nemo_switchyard.config.orchestrator.langgraph import MCPServerSpec
         from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
 
-        config = LangGraphRecipeFactory.swe_bench()
+        servers = [MCPServerSpec(name="fetch", command="uvx", args=["mcp-server-fetch"])]
+        config = LangGraphRecipeFactory.single_agent(mcp_servers=servers)
+        assert config.mcp_servers == servers
+
+    def test_coder_returns_config(self):
+        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+
+        config = LangGraphRecipeFactory.coder()
         assert config.graph_type == "executor"
         assert len(config.nodes) == 1
-        assert len(config.mcp_servers) == 1
+        assert config.mcp_servers == []
 
     def test_evaluator_optimizer_returns_config(self):
         from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
@@ -861,7 +869,7 @@ class TestLangGraphRecipeFactory:
     def test_get_valid_preset(self):
         from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
 
-        factory = LangGraphRecipeFactory.get("tb2")
+        factory = LangGraphRecipeFactory.get("single_agent")
         config = factory()
         assert len(config.nodes) == 1
 
@@ -895,7 +903,7 @@ class TestRecipeIntegration:
         from nemo_switchyard.core.recipes import NemoSwitchyardRecipes
 
         proxy = NemoSwitchyardRecipes.orchestrator_langgraph_recipe(
-            preset="tb2",
+            preset="single_agent",
             api_key="test-key",
             base_url="http://localhost:9999/v1",
         )
@@ -907,7 +915,7 @@ class TestRecipeIntegration:
         from nemo_switchyard.core.nemo_switchyard import NemoSwitchyard
         from nemo_switchyard.core.recipes import NemoSwitchyardRecipes
 
-        config = LangGraphRecipeFactory.swe_bench(
+        config = LangGraphRecipeFactory.coder(
             api_key="test-key", api_base="http://localhost:9999/v1",
         )
         proxy = NemoSwitchyardRecipes.orchestrator_langgraph_recipe(config=config)

@@ -662,7 +662,7 @@ class LangGraphRecipeFactory:
     """
 
     RECIPES: list[str] = [
-        "tb2", "swe_bench", "evaluator_optimizer", "plan_execution",
+        "single_agent", "coder", "evaluator_optimizer", "plan_execution",
     ]
 
     @classmethod
@@ -678,7 +678,7 @@ class LangGraphRecipeFactory:
         return getattr(cls, recipe_id)
 
     @staticmethod
-    def tb2(
+    def single_agent(
         *,
         api_key: str | None = None,
         api_base: str | None = None,
@@ -686,28 +686,19 @@ class LangGraphRecipeFactory:
         mcp_servers: list[MCPServerSpec] | None = None,
         max_iterations: int = 25,
     ) -> NemoSwitchyardLangGraphOrchestratorStrategyConfig:
-        """TB2 with LangGraph orchestrator + MCP tools.
+        """Single-agent executor loop, no built-in tools.
 
-        Graph type: ``executor`` (single executor with tool loop).
+        Graph type: ``executor`` (one executor node looping with the
+        tool handler).  Ships with no MCP servers by default — pass
+        ``mcp_servers`` to add internal tools, otherwise the graph runs
+        purely on client-supplied (external) tools.
         """
-        if mcp_servers is None:
-            mcp_servers = [
-                MCPServerSpec(
-                    name="web-search", command="uvx",
-                    args=["duckduckgo-mcp-server"],
-                ),
-                MCPServerSpec(
-                    name="fetch", command="uvx",
-                    args=["mcp-server-fetch"],
-                ),
-            ]
-
         return NemoSwitchyardLangGraphOrchestratorStrategyConfig(
             graph_type="executor",
             nodes=[
                 LangGraphNodeConfig(name="executor", model_id=executor_model),
             ],
-            mcp_servers=mcp_servers,
+            mcp_servers=mcp_servers or [],
             max_iterations=max_iterations,
             api_key=api_key,
             base_url=api_base,
@@ -721,7 +712,7 @@ class LangGraphRecipeFactory:
         )
 
     @staticmethod
-    def swe_bench(
+    def coder(
         *,
         api_key: str | None = None,
         api_base: str | None = None,
@@ -729,24 +720,21 @@ class LangGraphRecipeFactory:
         mcp_servers: list[MCPServerSpec] | None = None,
         max_iterations: int = 25,
     ) -> NemoSwitchyardLangGraphOrchestratorStrategyConfig:
-        """SWE-bench with LangGraph orchestrator + git MCP tools.
+        """Code-repair / debugging persona, no built-in tools.
 
         Graph type: ``executor`` (single executor with tool loop).
+        Same topology as :meth:`single_agent` but with a system prompt
+        tuned for debugging and minimal-diff patches.  Ships with no
+        MCP servers by default — pass ``mcp_servers`` to add internal
+        tools, otherwise the graph runs purely on client-supplied
+        (external) tools.
         """
-        if mcp_servers is None:
-            mcp_servers = [
-                MCPServerSpec(
-                    name="fetch", command="uvx",
-                    args=["mcp-server-fetch"],
-                ),
-            ]
-
         return NemoSwitchyardLangGraphOrchestratorStrategyConfig(
             graph_type="executor",
             nodes=[
                 LangGraphNodeConfig(name="executor", model_id=executor_model),
             ],
-            mcp_servers=mcp_servers,
+            mcp_servers=mcp_servers or [],
             max_iterations=max_iterations,
             api_key=api_key,
             base_url=api_base,

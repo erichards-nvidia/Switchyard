@@ -415,7 +415,8 @@ class NemoSwitchyardRecipes:
 
         1. **config** — pass a pre-built
            :class:`NemoSwitchyardLangGraphOrchestratorStrategyConfig`.
-        2. **preset** — a named preset (``"tb2"``, ``"swe_bench"``).
+        2. **preset** — a named preset (``"single_agent"``, ``"coder"``,
+           ``"evaluator_optimizer"``, ``"plan_execution"``).
         3. **Individual params** — *executor_model* is required.
 
         Args:
