@@ -110,10 +110,10 @@ class NemoSwitchyardLangGraphOrchestratorStrategyConfig:
         mcp_servers: MCP servers providing internal tools (web search,
             git, code sandbox, etc.).
         checkpointer: Graph state persistence config for interrupt/resume.
-        orchestrator_instructions: System prompt for the orchestrator.
-            ``None`` uses the strategy's built-in default.
-        delegation_guidance: Guidance text appended to the orchestrator
-            prompt describing when to use tools vs. reason directly.
+        orchestrator_instructions: System prompt prepended to every
+            LLM call in the graph (executor, planner, reviewer, …)
+            unless the node supplies its own ``instructions``.  ``None``
+            means no system prompt is added at the strategy level.
         max_iterations: Hard limit on graph execution steps (prevents
             infinite loops).
         api_key: Default API key for LLM nodes.  Individual
@@ -129,7 +129,6 @@ class NemoSwitchyardLangGraphOrchestratorStrategyConfig:
         default_factory=LangGraphCheckpointerConfig,
     )
     orchestrator_instructions: str | None = None
-    delegation_guidance: str | None = None
     max_iterations: int = 25
     api_key: str | None = None
     base_url: str | None = None

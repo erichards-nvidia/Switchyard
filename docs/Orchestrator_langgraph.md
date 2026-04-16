@@ -121,7 +121,6 @@ class NemoSwitchyardLangGraphOrchestratorStrategyConfig:
         default_factory=LangGraphCheckpointerConfig,
     )
     orchestrator_instructions: str | None = None
-    delegation_guidance: str | None = None
     max_iterations: int = 25        # graph execution step limit
 ```
 
