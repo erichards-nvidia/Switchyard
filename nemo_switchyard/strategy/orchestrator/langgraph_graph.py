@@ -22,6 +22,7 @@ import json
 import logging
 import re
 from collections.abc import Callable
+from dataclasses import dataclass, replace
 from typing import Annotated, Any
 
 from nemo_switchyard.config.orchestrator.langgraph import (
@@ -30,6 +31,37 @@ from nemo_switchyard.config.orchestrator.langgraph import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Plan data types
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class PlanStep:
+    """A single step produced by the planner in the ``plan_execute`` topology.
+
+    Strongly typed so the plan's lifecycle is auditable: the state
+    records not just which step is "current" but also which have
+    completed and what their executor output was.  Frozen so node
+    functions must use ``dataclasses.replace`` to mark progress — no
+    accidental in-place mutation of the shared state value.
+
+    Attributes:
+        description: Instruction emitted by the planner for this step,
+            injected into the executor's context by the ``step_setup``
+            node as a ``HumanMessage``.
+        completed: ``True`` once the executor has emitted a non-tool
+            final message for this step.
+        result: Executor's final content for this step.  Empty string
+            until the step completes; on completion this is the
+            ``messages[-1].content`` snapshot from the executor's final
+            reply for the step.
+    """
+
+    description: str
+    completed: bool = False
+    result: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -67,7 +99,40 @@ def _state_schema() -> type:
 
 
 def _plan_execute_state_schema() -> type:
-    """State schema with an extra ``plan`` field for plan-execute topology.
+    """State schema with strongly typed plan for the plan_execute topology.
+
+    Strong-typing rationale: the planner's output is normalised into
+    :class:`PlanStep` dataclasses at plan time, so every downstream node
+    *reads state* rather than re-parsing messages.  This removes the
+    executor's guesswork about "which step am I on?" and "what was
+    produced before?" — both are directly readable from ``plan`` and
+    ``current_step_index``.
+
+    Fields:
+        messages: Full audit trail (append-only via ``add_messages``).
+            The executor does **not** feed this whole list to the LLM;
+            see ``executor_node`` for the compact-context build.
+        client_tools / internal_tool_names: tool plumbing (shared
+            across topologies).
+        iteration: LLM-call budget counter (shared across topologies).
+        plan: Ordered list of :class:`PlanStep`, source of truth for
+            the decomposed task.  On replan, completed steps stay at
+            the front and the planner's new steps are appended after
+            the current index; see ``planner_node``.
+        current_step_index: Index of the step currently being executed.
+            Equals ``len(plan)`` exactly when every step is done.
+        task_message_count: Snapshot of ``len(messages)`` at the moment
+            the planner first ran.  Used by ``executor_node`` to slice
+            out the user's original task (the "original context") from
+            ``messages`` — everything before this index.
+        step_start_message_index: Index in ``messages`` at which the
+            current step's messages begin.  Set by ``step_setup`` each
+            time a new step starts.  Used by ``executor_node`` to
+            include only the current step's tool-loop chatter in the
+            LLM context, not all prior steps' chatter.
+        plan_revisions: Number of times the planner has been re-invoked
+            mid-plan in response to a ``replan_needed`` executor
+            verdict.  Capped by ``config.max_plan_revisions``.
 
     Uses the functional ``TypedDict`` syntax for the same reason as
     :func:`_state_schema` — see that function's docstring for details.
@@ -84,8 +149,11 @@ def _plan_execute_state_schema() -> type:
         "client_tools": list[dict],
         "internal_tool_names": set[str],
         "iteration": int,
-        "plan": list[str],
-        "current_step": int,
+        "plan": list[PlanStep],
+        "current_step_index": int,
+        "task_message_count": int,
+        "step_start_message_index": int,
+        "plan_revisions": int,
     })
 
     _plan_execute_state_schema._cached = _PlanExecuteState  # type: ignore[attr-defined]
@@ -170,6 +238,115 @@ def _parse_structured_verdict(text: str) -> dict[str, Any]:
     if patch is not None and not isinstance(patch, str):
         patch = None
     return {"status": status, "issues": issues, "patch": patch}
+
+
+def _parse_structured_plan(text: str) -> list[PlanStep]:
+    """Parse a planner LLM response into a ``list[PlanStep]``.
+
+    The expected schema is
+    ``{"steps": [<str> | {"description": <str>, ...}, ...]}``.
+
+    Accepts either plain strings in the ``steps`` array (treated as
+    step descriptions) or objects with a ``description`` field.
+
+    Lenient parsing with the same pattern as
+    :func:`_parse_structured_verdict`: try direct ``json.loads``, fall
+    back to a regex ``{...}`` extraction for models that wrap JSON in
+    prose or code fences, and return an **empty list** on any failure.
+
+    Returning empty rather than raising is the fail-safe: the plan
+    router short-circuits to ``END`` on an empty plan, letting the
+    planner's own (unparseable) response become the final reply to
+    the user — far better than a 500 error or a nonsense plan.
+    """
+    fallback: list[PlanStep] = []
+    if not text:
+        return fallback
+
+    try:
+        parsed = json.loads(text.strip())
+    except (ValueError, TypeError):
+        match = re.search(r"\{.*\}", text, re.DOTALL)
+        if not match:
+            return fallback
+        try:
+            parsed = json.loads(match.group(0))
+        except (ValueError, TypeError):
+            return fallback
+
+    if not isinstance(parsed, dict):
+        return fallback
+
+    steps_data = parsed.get("steps", [])
+    if not isinstance(steps_data, list):
+        return fallback
+
+    steps: list[PlanStep] = []
+    for item in steps_data:
+        if isinstance(item, str):
+            desc = item.strip()
+            if desc:
+                steps.append(PlanStep(description=desc))
+        elif isinstance(item, dict):
+            desc_raw = item.get("description", "")
+            if isinstance(desc_raw, str):
+                desc = desc_raw.strip()
+                if desc:
+                    steps.append(PlanStep(description=desc))
+    return steps
+
+
+def _parse_executor_verdict(text: str) -> dict[str, Any]:
+    """Parse an executor LLM response into a structured step verdict.
+
+    The expected schema is ``{"status": "complete" | "replan_needed"
+    | "done_early", "answer": str, "reason": str}``.
+
+    Lenient parsing:
+
+    * Tries direct ``json.loads``, then regex fallback.
+    * On any parse failure treats the input as ``status == "complete"``
+      with ``answer`` set to the raw text.  This means a model that
+      "forgets" to emit JSON and writes a plain final answer still
+      completes the step gracefully — the replan/early-exit paths are
+      only available to models that produce valid JSON, but the core
+      pipeline never breaks.
+
+    Unknown ``status`` values are coerced to ``"complete"`` (fail-safe).
+    """
+    raw = text or ""
+    fallback = {"status": "complete", "answer": raw, "reason": ""}
+
+    if not raw.strip():
+        return fallback
+
+    try:
+        parsed = json.loads(raw.strip())
+    except (ValueError, TypeError):
+        match = re.search(r"\{.*\}", raw, re.DOTALL)
+        if not match:
+            return fallback
+        try:
+            parsed = json.loads(match.group(0))
+        except (ValueError, TypeError):
+            return fallback
+
+    if not isinstance(parsed, dict):
+        return fallback
+
+    status = parsed.get("status", "complete")
+    if status not in ("complete", "replan_needed", "done_early"):
+        status = "complete"
+
+    answer = parsed.get("answer", "")
+    if not isinstance(answer, str):
+        answer = str(answer)
+
+    reason = parsed.get("reason", "")
+    if not isinstance(reason, str):
+        reason = str(reason)
+
+    return {"status": status, "answer": answer, "reason": reason}
 
 def _make_llm(
     node_cfg: LangGraphNodeConfig,
@@ -465,11 +642,68 @@ def _build_evaluator_graph(
 
 
 # ---------------------------------------------------------------------------
-# Topology: plan_execute
+# Topology: plan_execute (classical plan-once / execute-each-step, with
+# adaptive replan, structured completion, and O(N) executor context)
 #
-#   planner → executor ──[route_after_executor]──┬─→ tool_handler → executor
-#                                                ├─→ planner   (more steps)
-#                                                └─→ END       (plan done)
+#   START → planner ──[route_after_planner]──┬─→ END       (empty plan:
+#                                            │              planner message
+#                                            │              is the reply)
+#                                            │
+#                                            └─→ step_setup → executor
+#                                                    ▲           │
+#                                                    │    route_after_executor
+#                                                    │           │
+#                                                    │  ┌────────┼─────────┬────────────┐
+#                                                    │  │        │         │            │
+#                                                    │  tool_    complete  replan_      done_
+#                                                    │  calls              needed       early
+#                                                    │  │        │         │            │
+#                                                    │  ▼        ▼         ▼            ▼
+#                                                    │ tool_   step_done  planner      END
+#                                                    │ handler             │
+#                                                    │  │        │         ▼
+#                                                    │  └→ exec  │        (revised plan;
+#                                                    │           │         new steps appended)
+#                                                    │    route_after_step_done
+#                                                    │           │
+#                                                    └── more ───┤
+#                                                                │
+#                                                           all done
+#                                                                ▼
+#                                                               END
+#
+# Key invariants (the things that make this honest about its name):
+#
+# 1. **Planner emits strict state**: its LLM response is parsed as
+#    JSON ``{"steps": [...]}`` into a typed ``list[PlanStep]``.  Every
+#    downstream node reads ``state["plan"]`` directly — the executor
+#    never re-parses the planner's message to figure out what to do.
+#
+# 2. **Executor context is compact** (O(N) over N steps, not O(N²)).
+#    ``executor_node`` builds its LLM input from:
+#      * the user's original messages (``messages[:task_message_count]``)
+#      * a scratchpad summary of completed steps (from ``state.plan``)
+#      * the current step's messages only
+#        (``messages[step_start_message_index:]``)
+#    The full history is still retained in state for audit, but is not
+#    fed to the LLM.
+#
+# 3. **Executor emits structured completion**: each final message is
+#    expected as ``{"status": "complete" | "replan_needed" |
+#    "done_early", "answer": ..., "reason": ...}``.  Plain text is
+#    gracefully accepted as ``status == "complete"``.
+#
+# 4. **Adaptive replan**: when the executor emits ``replan_needed``,
+#    control routes back to ``planner`` (bounded by
+#    ``config.max_plan_revisions``).  Completed steps stay at the front
+#    of ``plan``; the planner appends new steps for the remaining work.
+#
+# 5. **Tool calls don't advance the step**: ``tool_handler`` loops back
+#    to the same executor; only a non-tool executor response advances.
+#
+# 6. **Graceful error handling**: both LLM nodes wrap ``invoke`` in a
+#    try/except and emit an error ``AIMessage`` so the graph degrades
+#    instead of raising.
 # ---------------------------------------------------------------------------
 
 def _build_plan_execute_graph(
@@ -477,6 +711,7 @@ def _build_plan_execute_graph(
     internal_tools: list[Any] | None,
     checkpointer: Any,
 ) -> Any:
+    from langchain_core.messages import AIMessage, HumanMessage
     from langgraph.graph import END, StateGraph
 
     planner_cfg = _get_node_config("planner", config)
@@ -486,56 +721,273 @@ def _build_plan_execute_graph(
     planner_instr = _resolve_instructions(planner_cfg, config)
     executor_instr = _resolve_instructions(executor_cfg, config)
     all_tools = list(internal_tools or [])
+    max_iterations = config.max_iterations
+    max_plan_revisions = config.max_plan_revisions
 
     graph = StateGraph(_plan_execute_state_schema())
 
+    # ------------------------------------------------------------------
+    # Prompt builders (kept as closures so tests can inspect them via
+    # the captured LLM invocations, and so a future optimisation can
+    # compose them without ripping apart node bodies)
+    # ------------------------------------------------------------------
+
+    def _build_planner_system(state: dict) -> str:
+        """Compose the planner's system prompt.
+
+        On the initial call, just asks for a JSON plan.  On replan,
+        prepends a scratchpad of completed steps and asks for the
+        REMAINING work only.
+        """
+        parts: list[str] = []
+        if planner_instr:
+            parts.append(planner_instr)
+
+        completed = [s for s in state.get("plan", []) if s.completed]
+        if completed:
+            scratchpad = "\n".join(
+                f"  [Step {i + 1}] {s.description}\n    Result: {s.result}"
+                for i, s in enumerate(completed)
+            )
+            parts.append(
+                "The following steps have already been completed:\n"
+                f"{scratchpad}\n\n"
+                "Emit a plan for the REMAINING work only. If the task is "
+                'already complete, emit {"steps": []}.'
+            )
+
+        parts.append(
+            "Output ONLY a JSON object (no prose, no code fences) with "
+            "this exact schema:\n"
+            '  {"steps": ["<step 1 description>", "<step 2 description>", ...]}\n'
+            "Each step should be self-contained and actionable."
+        )
+        return "\n\n".join(parts)
+
+    def _build_step_prompt(idx: int, total: int, description: str) -> str:
+        """Prompt injected into the conversation by step_setup."""
+        return (
+            f"Step {idx + 1}/{total}: {description}\n\n"
+            "Focus on this step only.  Use tools as needed.  When you "
+            "have a final answer for this step, respond with a JSON "
+            "object (and nothing else) matching exactly one of:\n"
+            '  {"status": "complete",       "answer": "<your answer for this step>"}\n'
+            '  {"status": "replan_needed",  "reason": "<why the remaining plan needs revision>"}\n'
+            '  {"status": "done_early",     "answer": "<the final answer for the overall task>"}\n'
+        )
+
+    def _build_executor_context(state: dict) -> list[Any]:
+        """Compose the compact message list the executor LLM actually sees.
+
+        Shape: [original-task messages] + [scratchpad] + [current-step messages].
+        This is O(original-task-size) + O(completed-steps) + O(current-step-chatter),
+        independent of prior steps' chatter.
+        """
+        task_end = state.get("task_message_count") or 0
+        step_start = state.get(
+            "step_start_message_index", len(state["messages"])
+        )
+        messages: list[Any] = list(state["messages"][:task_end])
+
+        completed = [
+            s for s in state["plan"][: state["current_step_index"]] if s.completed
+        ]
+        if completed:
+            scratchpad_lines = [
+                f"- Completed step {i + 1}: {s.description}\n  Result: {s.result}"
+                for i, s in enumerate(completed)
+            ]
+            messages.append(HumanMessage(content=(
+                "Context from prior completed steps:\n"
+                + "\n".join(scratchpad_lines)
+            )))
+
+        messages.extend(state["messages"][step_start:])
+        return messages
+
+    # ------------------------------------------------------------------
+    # Nodes
+    # ------------------------------------------------------------------
+
     def planner_node(state: dict) -> dict:
-        response = planner_llm.invoke(_prepend_system(state["messages"], planner_instr))
+        """Initial plan OR replan.  Emits JSON ``{"steps": [...]}``."""
+        system_prompt = _build_planner_system(state)
+
+        try:
+            response = planner_llm.invoke(
+                _prepend_system(state["messages"], system_prompt),
+            )
+        except Exception as exc:
+            logger.exception("Planner LLM invocation failed")
+            return {
+                "messages": [AIMessage(
+                    content=f"Planner error: {exc}. No plan produced.",
+                )],
+                "plan": list(state.get("plan", [])),
+                "iteration": state["iteration"] + 1,
+            }
+
         plan_text = getattr(response, "content", "") or ""
-        steps = [s.strip() for s in plan_text.split("\n") if s.strip()]
-        return {
+        new_steps = _parse_structured_plan(plan_text)
+
+        prior_plan = list(state.get("plan", []))
+        prior_index = state.get("current_step_index", 0)
+        # A replan is any call where the planner has already run once —
+        # i.e. ``state.plan`` already holds steps from a prior invocation.
+        # This is the one signal that works regardless of whether
+        # ``current_step_index`` has advanced yet (a replan triggered
+        # *during* step 1 has ``current_step_index == 0``).
+        is_replan = len(prior_plan) > 0
+        completed = prior_plan[:prior_index]
+        new_plan = completed + new_steps
+
+        task_message_count = state.get("task_message_count")
+        if task_message_count is None:
+            task_message_count = len(state["messages"])
+
+        update: dict[str, Any] = {
             "messages": [response],
-            "plan": steps,
-            "current_step": 0,
+            "plan": new_plan,
+            "current_step_index": prior_index,
+            "task_message_count": task_message_count,
             "iteration": state["iteration"] + 1,
+        }
+        if is_replan:
+            update["plan_revisions"] = state.get("plan_revisions", 0) + 1
+        return update
+
+    def step_setup_node(state: dict) -> dict:
+        """Inject a HumanMessage naming the current step and mark the step boundary."""
+        idx = state["current_step_index"]
+        total = len(state["plan"])
+        step = state["plan"][idx]
+        return {
+            "messages": [HumanMessage(
+                content=_build_step_prompt(idx, total, step.description),
+            )],
+            "step_start_message_index": len(state["messages"]),
         }
 
     def executor_node(state: dict) -> dict:
+        """Invoke the executor with a compact per-step context."""
         bind_schemas = all_tools + state.get("client_tools", [])
         llm = executor_llm.bind_tools(bind_schemas) if bind_schemas else executor_llm
-        response = llm.invoke(_prepend_system(state["messages"], executor_instr))
+        context = _build_executor_context(state)
+
+        try:
+            response = llm.invoke(_prepend_system(context, executor_instr))
+        except Exception as exc:
+            logger.exception("Executor LLM invocation failed")
+            response = AIMessage(
+                content=json.dumps({
+                    "status": "complete",
+                    "answer": f"Executor error: {exc}",
+                    "reason": "",
+                }),
+            )
+        return {"messages": [response], "iteration": state["iteration"] + 1}
+
+    def step_done_node(state: dict) -> dict:
+        """Record the executor's verdict, append a clean answer, advance.
+
+        Reads the last assistant message, parses the structured verdict,
+        stores the ``answer`` field in ``plan[idx].result``, and
+        appends a plain ``AIMessage`` so ``messages[-1].content`` is
+        always the human-readable answer (not the raw JSON).
+        """
+        idx = state["current_step_index"]
+        plan = list(state["plan"])
+        last = state["messages"][-1] if state["messages"] else None
+        raw = getattr(last, "content", "") or ""
+        verdict = _parse_executor_verdict(raw)
+
+        answer = verdict["answer"] or raw
+        plan[idx] = replace(plan[idx], completed=True, result=answer)
         return {
-            "messages": [response],
-            "current_step": state.get("current_step", 0) + 1,
-            "iteration": state["iteration"] + 1,
+            "messages": [AIMessage(content=answer)],
+            "plan": plan,
+            "current_step_index": idx + 1,
         }
 
     graph.add_node("planner", planner_node)
+    graph.add_node("step_setup", step_setup_node)
     graph.add_node("executor", executor_node)
     graph.add_node("tool_handler", _make_tool_handler(all_tools))
+    graph.add_node("step_done", step_done_node)
 
-    max_iterations = config.max_iterations
+    # ------------------------------------------------------------------
+    # Routing
+    # ------------------------------------------------------------------
+
+    def route_after_planner(state: dict) -> str:
+        """Empty plan / all steps already complete → END.  Otherwise → step_setup."""
+        plan = state.get("plan", [])
+        if not plan:
+            return END
+        if state.get("current_step_index", 0) >= len(plan):
+            return END
+        return "step_setup"
 
     def route_after_executor(state: dict) -> str:
+        """Tool-loop, step_done, replan, or done_early — based on last message."""
         if state["iteration"] >= max_iterations:
             return END
         last = state["messages"][-1]
         if getattr(last, "tool_calls", None):
             return "tool_handler"
-        plan = state.get("plan", [])
-        current = state.get("current_step", 0)
-        if plan and current < len(plan):
+
+        raw = getattr(last, "content", "") or ""
+        verdict = _parse_executor_verdict(raw)
+
+        if verdict["status"] == "done_early":
+            return "step_done"  # capture the answer and then route to END
+        if verdict["status"] == "replan_needed":
+            if state.get("plan_revisions", 0) >= max_plan_revisions:
+                return "step_done"
             return "planner"
-        return END
+        return "step_done"
+
+    def route_after_step_done(state: dict) -> str:
+        """Advance to next step, or END when the plan is exhausted.
+
+        Also handles the ``done_early`` path: if the last executor
+        verdict was ``done_early`` we end now rather than continuing
+        to the next step.  We read the verdict from the PRE-clean
+        message, which ``step_done`` preserves in ``messages[-2]`` (the
+        clean AIMessage it appended is at ``messages[-1]``).
+        """
+        if state["iteration"] >= max_iterations:
+            return END
+        # done_early override
+        msgs = state["messages"]
+        if len(msgs) >= 2:
+            pre_clean = msgs[-2]
+            raw = getattr(pre_clean, "content", "") or ""
+            verdict = _parse_executor_verdict(raw)
+            if verdict["status"] == "done_early":
+                return END
+
+        if state["current_step_index"] >= len(state["plan"]):
+            return END
+        return "step_setup"
 
     graph.set_entry_point("planner")
-    graph.add_edge("planner", "executor")
+    graph.add_conditional_edges("planner", route_after_planner, {
+        "step_setup": "step_setup",
+        END: END,
+    })
+    graph.add_edge("step_setup", "executor")
     graph.add_conditional_edges("executor", route_after_executor, {
         "tool_handler": "tool_handler",
+        "step_done": "step_done",
         "planner": "planner",
         END: END,
     })
     graph.add_edge("tool_handler", "executor")
+    graph.add_conditional_edges("step_done", route_after_step_done, {
+        "step_setup": "step_setup",
+        END: END,
+    })
 
     return _compile(graph, checkpointer)
 

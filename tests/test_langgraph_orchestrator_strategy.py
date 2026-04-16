@@ -1084,8 +1084,12 @@ class TestInstructionsFlowToLLM:
 
         planner_capture: list = []
         executor_capture: list = []
-        planner_llm = self._make_recording_llm("1. step one\n2. step two", planner_capture)
-        executor_llm = self._make_recording_llm("final", executor_capture)
+        planner_llm = self._make_recording_llm(
+            '{"steps": ["step one", "step two"]}', planner_capture,
+        )
+        executor_llm = self._make_recording_llm(
+            '{"status": "complete", "answer": "final"}', executor_capture,
+        )
 
         config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
             graph_type="plan_execute",
@@ -1110,12 +1114,14 @@ class TestInstructionsFlowToLLM:
             "internal_tool_names": set(),
             "iteration": 0,
             "plan": [],
-            "current_step": 0,
+            "current_step_index": 0,
         })
 
         assert planner_capture, "planner LLM should have been invoked"
+        # The planner's SystemMessage is composed by _build_planner_system —
+        # it starts with the node-specific instructions.
         assert isinstance(planner_capture[0][0], SystemMessage)
-        assert planner_capture[0][0].content == "You plan, not execute."
+        assert "You plan, not execute." in planner_capture[0][0].content
 
         assert executor_capture, "executor LLM should have been invoked"
         assert isinstance(executor_capture[0][0], SystemMessage)
@@ -1557,6 +1563,935 @@ class TestEvaluatorTopologyFixes:
         })
 
         assert final_state["messages"][-1].content == "The answer is 42."
+
+
+class TestPlanStep:
+    """Unit tests for the frozen PlanStep dataclass."""
+
+    def test_defaults(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import PlanStep
+
+        step = PlanStep(description="do the thing")
+        assert step.description == "do the thing"
+        assert step.completed is False
+        assert step.result == ""
+
+    def test_is_frozen(self):
+        from dataclasses import FrozenInstanceError
+
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import PlanStep
+
+        step = PlanStep(description="x")
+        with pytest.raises(FrozenInstanceError):
+            step.completed = True  # type: ignore[misc]
+
+    def test_replace_produces_new_instance(self):
+        from dataclasses import replace
+
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import PlanStep
+
+        step = PlanStep(description="x")
+        updated = replace(step, completed=True, result="done")
+        assert step.completed is False, "original must be unchanged"
+        assert updated.completed is True
+        assert updated.result == "done"
+
+
+class TestPlanExecuteTopology:
+    """Classical plan-execute: planner runs once, executor works each step in sequence."""
+
+    @staticmethod
+    def _scripted_llm(responses: list, capture: list):
+        """Mock LLM that yields the scripted AIMessages in order.
+
+        Each element of ``responses`` can be either a string (plain
+        content) or an AIMessage (e.g. for tool_calls).
+        """
+        from unittest.mock import MagicMock
+
+        from langchain_core.messages import AIMessage
+
+        mock = MagicMock()
+        mock.bind_tools = MagicMock(return_value=mock)
+
+        it = iter(responses)
+
+        def _invoke(msgs):
+            capture.append(list(msgs))
+            try:
+                r = next(it)
+            except StopIteration:
+                return AIMessage(content="")
+            if isinstance(r, str):
+                return AIMessage(content=r)
+            return r
+
+        mock.invoke = _invoke
+        return mock
+
+    @staticmethod
+    def _dummy_tool():
+        from unittest.mock import MagicMock
+
+        tool = MagicMock()
+        tool.name = "dummy_tool"
+        tool.invoke = MagicMock(return_value="tool-ok")
+        return tool
+
+    @staticmethod
+    def _make_config():
+        from nemo_switchyard.config.orchestrator.langgraph import (
+            LangGraphNodeConfig,
+            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+        )
+
+        return NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+            graph_type="plan_execute",
+            nodes=[
+                LangGraphNodeConfig(name="planner", model_id="plan"),
+                LangGraphNodeConfig(name="executor", model_id="exec"),
+            ],
+            max_iterations=50,
+        )
+
+    @staticmethod
+    def _plan_json(steps: list[str]) -> str:
+        import json
+        return json.dumps({"steps": steps})
+
+    @staticmethod
+    def _complete(answer: str) -> str:
+        import json
+        return json.dumps({"status": "complete", "answer": answer})
+
+    def test_planner_runs_exactly_once(self):
+        """The classical pattern plans once, not per step."""
+        from unittest.mock import patch
+
+        from langchain_core.messages import HumanMessage
+
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+
+        planner_capture: list = []
+        executor_capture: list = []
+        planner_llm = self._scripted_llm(
+            [self._plan_json(["first", "second", "third"])], planner_capture,
+        )
+        executor_llm = self._scripted_llm(
+            [
+                self._complete("answer for step 1"),
+                self._complete("answer for step 2"),
+                self._complete("answer for step 3"),
+            ],
+            executor_capture,
+        )
+
+        with patch(
+            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            side_effect=[planner_llm, executor_llm],
+        ):
+            graph = GraphBuilder.build(self._make_config())
+
+        final_state = graph.invoke({
+            "messages": [HumanMessage(content="do 3 things")],
+            "client_tools": [],
+            "internal_tool_names": set(),
+            "iteration": 0,
+        })
+
+        assert len(planner_capture) == 1, (
+            "planner must run exactly once — not re-invoked per step"
+        )
+        assert len(executor_capture) == 3, "executor runs once per step"
+        assert final_state["current_step_index"] == 3
+        assert len(final_state["plan"]) == 3
+        assert all(step.completed for step in final_state["plan"])
+
+    def test_step_results_are_recorded_in_plan(self):
+        """Each step's structured ``answer`` is stored in ``PlanStep.result``."""
+        from unittest.mock import patch
+
+        from langchain_core.messages import HumanMessage
+
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+
+        planner_llm = self._scripted_llm([self._plan_json(["step A", "step B"])], [])
+        executor_llm = self._scripted_llm(
+            [self._complete("did A"), self._complete("did B")], [],
+        )
+
+        with patch(
+            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            side_effect=[planner_llm, executor_llm],
+        ):
+            graph = GraphBuilder.build(self._make_config())
+
+        final_state = graph.invoke({
+            "messages": [HumanMessage(content="two things")],
+            "client_tools": [],
+            "internal_tool_names": set(),
+            "iteration": 0,
+        })
+
+        assert [s.description for s in final_state["plan"]] == ["step A", "step B"]
+        assert [s.result for s in final_state["plan"]] == ["did A", "did B"]
+        assert [s.completed for s in final_state["plan"]] == [True, True]
+
+    def test_plain_text_executor_output_falls_back_to_complete(self):
+        """A non-JSON executor response is treated as ``status="complete"``.
+
+        This is the graceful-degradation contract: weaker models that
+        don't emit JSON reliably still get their step's work captured.
+        """
+        from unittest.mock import patch
+
+        from langchain_core.messages import HumanMessage
+
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+
+        planner_llm = self._scripted_llm([self._plan_json(["only step"])], [])
+        executor_llm = self._scripted_llm(["just a plain text answer"], [])
+
+        with patch(
+            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            side_effect=[planner_llm, executor_llm],
+        ):
+            graph = GraphBuilder.build(self._make_config())
+
+        final_state = graph.invoke({
+            "messages": [HumanMessage(content="just one thing")],
+            "client_tools": [],
+            "internal_tool_names": set(),
+            "iteration": 0,
+        })
+
+        assert final_state["plan"][0].completed is True
+        assert final_state["plan"][0].result == "just a plain text answer"
+
+    def test_step_setup_injects_step_prompt_before_executor(self):
+        """The step_setup node must add a HumanMessage naming the current step."""
+        from unittest.mock import patch
+
+        from langchain_core.messages import HumanMessage
+
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+
+        planner_llm = self._scripted_llm([self._plan_json(["alpha", "beta"])], [])
+        exec_capture: list = []
+        executor_llm = self._scripted_llm(
+            [self._complete("A-done"), self._complete("B-done")], exec_capture,
+        )
+
+        with patch(
+            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            side_effect=[planner_llm, executor_llm],
+        ):
+            graph = GraphBuilder.build(self._make_config())
+
+        graph.invoke({
+            "messages": [HumanMessage(content="go")],
+            "client_tools": [],
+            "internal_tool_names": set(),
+            "iteration": 0,
+        })
+
+        first_msgs = exec_capture[0]
+        human_msgs = [m for m in first_msgs if isinstance(m, HumanMessage)]
+        assert any("Step 1/2" in (m.content or "") for m in human_msgs)
+        assert any("alpha" in (m.content or "") for m in human_msgs)
+        second_msgs = exec_capture[1]
+        human_msgs_2 = [m for m in second_msgs if isinstance(m, HumanMessage)]
+        assert any("Step 2/2" in (m.content or "") for m in human_msgs_2)
+        assert any("beta" in (m.content or "") for m in human_msgs_2)
+
+    def test_tool_calls_do_not_advance_to_next_step(self):
+        """Tool rounds inside a step must loop back to the same step's executor."""
+        from unittest.mock import patch
+
+        from langchain_core.messages import HumanMessage
+
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+
+        planner_llm = self._scripted_llm([self._plan_json(["step 1", "step 2"])], [])
+        executor_llm = self._scripted_llm(
+            [
+                self._make_tool_call_msg("call_1"),
+                self._complete("step 1 done"),
+                self._complete("step 2 done"),
+            ],
+            [],
+        )
+        tool = self._dummy_tool()
+
+        with patch(
+            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            side_effect=[planner_llm, executor_llm],
+        ):
+            graph = GraphBuilder.build(self._make_config(), internal_tools=[tool])
+
+        final_state = graph.invoke({
+            "messages": [HumanMessage(content="two steps with tools")],
+            "client_tools": [],
+            "internal_tool_names": {"dummy_tool"},
+            "iteration": 0,
+        })
+
+        assert tool.invoke.call_count == 1, "tool should have been called once"
+        assert [s.result for s in final_state["plan"]] == ["step 1 done", "step 2 done"]
+        assert final_state["current_step_index"] == 2
+
+    @staticmethod
+    def _make_tool_call_msg(call_id: str):
+        from langchain_core.messages import AIMessage
+
+        return AIMessage(
+            content="",
+            tool_calls=[{
+                "name": "dummy_tool",
+                "args": {"round": call_id},
+                "id": call_id,
+                "type": "tool_call",
+            }],
+        )
+
+    def test_many_tool_rounds_in_a_single_step(self):
+        """A step can use tools multiple times before producing final content."""
+        from unittest.mock import patch
+
+        from langchain_core.messages import HumanMessage
+
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+
+        planner_llm = self._scripted_llm([self._plan_json(["only step"])], [])
+        executor_llm = self._scripted_llm([
+            self._make_tool_call_msg("c1"),
+            self._make_tool_call_msg("c2"),
+            self._make_tool_call_msg("c3"),
+            self._complete("finally done"),
+        ], [])
+        tool = self._dummy_tool()
+
+        with patch(
+            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            side_effect=[planner_llm, executor_llm],
+        ):
+            graph = GraphBuilder.build(self._make_config(), internal_tools=[tool])
+
+        final_state = graph.invoke({
+            "messages": [HumanMessage(content="tool-heavy step")],
+            "client_tools": [],
+            "internal_tool_names": {"dummy_tool"},
+            "iteration": 0,
+        })
+
+        assert tool.invoke.call_count == 3
+        assert final_state["plan"][0].result == "finally done"
+        assert final_state["plan"][0].completed is True
+        assert final_state["current_step_index"] == 1
+
+    def test_empty_plan_short_circuits_to_end(self):
+        """If the planner emits nothing, its own message is the final answer."""
+        from unittest.mock import patch
+
+        from langchain_core.messages import HumanMessage
+
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+
+        planner_llm = self._scripted_llm([""], [])
+        exec_capture: list = []
+        executor_llm = self._scripted_llm(["should not run"], exec_capture)
+
+        with patch(
+            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            side_effect=[planner_llm, executor_llm],
+        ):
+            graph = GraphBuilder.build(self._make_config())
+
+        final_state = graph.invoke({
+            "messages": [HumanMessage(content="nothing to do")],
+            "client_tools": [],
+            "internal_tool_names": set(),
+            "iteration": 0,
+        })
+
+        assert exec_capture == [], (
+            "executor must not run when the plan is empty — planner's "
+            "message is the final response"
+        )
+        assert final_state["plan"] == []
+
+    def test_step_done_counts_as_non_llm_node(self):
+        """step_setup and step_done must not increment the LLM call counter."""
+        from unittest.mock import patch
+
+        from langchain_core.messages import HumanMessage
+
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+
+        planner_llm = self._scripted_llm([self._plan_json(["a", "b", "c"])], [])
+        executor_llm = self._scripted_llm(
+            [self._complete("x"), self._complete("y"), self._complete("z")], [],
+        )
+
+        with patch(
+            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            side_effect=[planner_llm, executor_llm],
+        ):
+            graph = GraphBuilder.build(self._make_config())
+
+        final_state = graph.invoke({
+            "messages": [HumanMessage(content="3 steps")],
+            "client_tools": [],
+            "internal_tool_names": set(),
+            "iteration": 0,
+        })
+
+        # 1 planner + 3 executor = 4 LLM calls; step_setup/step_done don't count
+        assert final_state["iteration"] == 4
+
+    def test_max_iterations_caps_mid_plan(self):
+        """Hitting max_iterations during the plan ends the graph gracefully."""
+        from unittest.mock import patch
+
+        from langchain_core.messages import HumanMessage
+
+        from nemo_switchyard.config.orchestrator.langgraph import (
+            LangGraphNodeConfig,
+            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+        )
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+
+        planner_llm = self._scripted_llm(
+            [self._plan_json(["a", "b", "c", "d", "e"])], [],
+        )
+        exec_capture: list = []
+        executor_llm = self._scripted_llm(
+            [self._complete(r) for r in ("r1", "r2", "r3", "r4", "r5")],
+            exec_capture,
+        )
+
+        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+            graph_type="plan_execute",
+            nodes=[
+                LangGraphNodeConfig(name="planner", model_id="plan"),
+                LangGraphNodeConfig(name="executor", model_id="exec"),
+            ],
+            max_iterations=3,
+        )
+
+        with patch(
+            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            side_effect=[planner_llm, executor_llm],
+        ):
+            graph = GraphBuilder.build(config)
+
+        final_state = graph.invoke({
+            "messages": [HumanMessage(content="5 steps but budget is 3")],
+            "client_tools": [],
+            "internal_tool_names": set(),
+            "iteration": 0,
+        })
+
+        # Budget = 3 LLM calls: planner (1) + two executor calls (2 + 3)
+        assert len(exec_capture) == 2
+        assert final_state["iteration"] == 3
+        assert final_state["current_step_index"] < 5
+
+
+class TestStructuredPlanParser:
+    """Unit tests for ``_parse_structured_plan``."""
+
+    def test_parses_list_of_strings(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+            _parse_structured_plan,
+        )
+
+        plan = _parse_structured_plan('{"steps": ["first", "second"]}')
+        assert [p.description for p in plan] == ["first", "second"]
+        assert all(not p.completed for p in plan)
+
+    def test_parses_list_of_objects(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+            _parse_structured_plan,
+        )
+
+        plan = _parse_structured_plan(
+            '{"steps": [{"description": "A"}, {"description": "B"}]}',
+        )
+        assert [p.description for p in plan] == ["A", "B"]
+
+    def test_extracts_from_prose(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+            _parse_structured_plan,
+        )
+
+        plan = _parse_structured_plan(
+            'Here is the plan:\n{"steps": ["x"]}\nLet me know!',
+        )
+        assert [p.description for p in plan] == ["x"]
+
+    def test_empty_on_unparseable(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+            _parse_structured_plan,
+        )
+
+        assert _parse_structured_plan("absolutely not json") == []
+        assert _parse_structured_plan("") == []
+
+    def test_skips_empty_descriptions(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+            _parse_structured_plan,
+        )
+
+        plan = _parse_structured_plan('{"steps": ["", "real", "   "]}')
+        assert [p.description for p in plan] == ["real"]
+
+
+class TestExecutorVerdictParser:
+    """Unit tests for ``_parse_executor_verdict``."""
+
+    def test_parses_complete(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+            _parse_executor_verdict,
+        )
+
+        v = _parse_executor_verdict('{"status": "complete", "answer": "done"}')
+        assert v == {"status": "complete", "answer": "done", "reason": ""}
+
+    def test_parses_replan_needed_with_reason(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+            _parse_executor_verdict,
+        )
+
+        v = _parse_executor_verdict(
+            '{"status": "replan_needed", "reason": "missing info"}',
+        )
+        assert v["status"] == "replan_needed"
+        assert v["reason"] == "missing info"
+
+    def test_parses_done_early(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+            _parse_executor_verdict,
+        )
+
+        v = _parse_executor_verdict(
+            '{"status": "done_early", "answer": "task done"}',
+        )
+        assert v["status"] == "done_early"
+        assert v["answer"] == "task done"
+
+    def test_plain_text_falls_back_to_complete(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+            _parse_executor_verdict,
+        )
+
+        v = _parse_executor_verdict("just a plain answer")
+        assert v["status"] == "complete"
+        assert v["answer"] == "just a plain answer"
+
+    def test_unknown_status_coerced_to_complete(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+            _parse_executor_verdict,
+        )
+
+        v = _parse_executor_verdict('{"status": "mystery", "answer": "x"}')
+        assert v["status"] == "complete"
+
+
+class TestPlanExecuteAdaptivePattern:
+    """Tests for the enhanced plan_execute topology: scratchpad, replan, done_early."""
+
+    @staticmethod
+    def _scripted_llm(responses: list, capture: list):
+        from unittest.mock import MagicMock
+
+        from langchain_core.messages import AIMessage
+
+        mock = MagicMock()
+        mock.bind_tools = MagicMock(return_value=mock)
+
+        it = iter(responses)
+
+        def _invoke(msgs):
+            capture.append(list(msgs))
+            try:
+                r = next(it)
+            except StopIteration:
+                return AIMessage(content="")
+            if isinstance(r, str):
+                return AIMessage(content=r)
+            return r
+
+        mock.invoke = _invoke
+        return mock
+
+    @staticmethod
+    def _plan_json(steps: list[str]) -> str:
+        import json
+        return json.dumps({"steps": steps})
+
+    @staticmethod
+    def _complete(answer: str) -> str:
+        import json
+        return json.dumps({"status": "complete", "answer": answer})
+
+    @staticmethod
+    def _replan(reason: str) -> str:
+        import json
+        return json.dumps({"status": "replan_needed", "reason": reason})
+
+    @staticmethod
+    def _done_early(answer: str) -> str:
+        import json
+        return json.dumps({"status": "done_early", "answer": answer})
+
+    @staticmethod
+    def _make_config(max_plan_revisions: int = 2):
+        from nemo_switchyard.config.orchestrator.langgraph import (
+            LangGraphNodeConfig,
+            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+        )
+
+        return NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+            graph_type="plan_execute",
+            nodes=[
+                LangGraphNodeConfig(name="planner", model_id="plan"),
+                LangGraphNodeConfig(name="executor", model_id="exec"),
+            ],
+            max_iterations=50,
+            max_plan_revisions=max_plan_revisions,
+        )
+
+    def test_executor_context_excludes_prior_step_chatter(self):
+        """Executor on step 2 must not see step 1's raw tool-loop chatter.
+
+        Prior step output comes in via a compact scratchpad instead.
+        This is what caps context growth at O(N) rather than O(N²).
+        """
+        from unittest.mock import patch
+
+        from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+
+        planner_llm = self._scripted_llm(
+            [self._plan_json(["step 1", "step 2"])], [],
+        )
+        # step 1 does a tool call; step 2 is asked to produce a final answer
+        exec_capture: list = []
+        executor_llm = self._scripted_llm([
+            AIMessage(
+                content="",
+                tool_calls=[{
+                    "name": "dummy_tool",
+                    "args": {},
+                    "id": "tc_step1",
+                    "type": "tool_call",
+                }],
+            ),
+            self._complete("step 1 done"),
+            self._complete("step 2 done"),
+        ], exec_capture)
+
+        from unittest.mock import MagicMock
+        tool = MagicMock()
+        tool.name = "dummy_tool"
+        tool.invoke = MagicMock(return_value="tool-ok")
+
+        with patch(
+            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            side_effect=[planner_llm, executor_llm],
+        ):
+            graph = GraphBuilder.build(self._make_config(), internal_tools=[tool])
+
+        graph.invoke({
+            "messages": [HumanMessage(content="task")],
+            "client_tools": [],
+            "internal_tool_names": {"dummy_tool"},
+            "iteration": 0,
+        })
+
+        # Step 2's executor invocation is exec_capture[2] (first=step1 tool_call,
+        # second=step1 final after tool result, third=step2).
+        step2_msgs = exec_capture[2]
+        # The tool call message from step 1 must NOT appear in step 2's context
+        has_step1_toolcall = any(
+            isinstance(m, AIMessage) and getattr(m, "tool_calls", None)
+            and any(tc.get("id") == "tc_step1" for tc in (m.tool_calls or []))
+            for m in step2_msgs
+        )
+        has_step1_toolresult = any(isinstance(m, ToolMessage) for m in step2_msgs)
+        assert not has_step1_toolcall, (
+            "step 2's executor must not see step 1's raw tool call"
+        )
+        assert not has_step1_toolresult, (
+            "step 2's executor must not see step 1's raw tool result"
+        )
+        # But it SHOULD see a compact scratchpad referencing step 1's result
+        humans = [m for m in step2_msgs if isinstance(m, HumanMessage)]
+        assert any(
+            "Completed step 1" in (m.content or "")
+            and "step 1 done" in (m.content or "")
+            for m in humans
+        ), "step 2 must see a scratchpad with step 1's compact result"
+
+    def test_replan_needed_re_invokes_planner_and_appends_new_steps(self):
+        """On ``replan_needed`` the planner runs again and new steps are appended."""
+        from unittest.mock import patch
+
+        from langchain_core.messages import HumanMessage
+
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+
+        planner_capture: list = []
+        planner_llm = self._scripted_llm([
+            self._plan_json(["step A", "step B"]),   # initial
+            self._plan_json(["revised B prime", "extra C"]),  # replan
+        ], planner_capture)
+        executor_capture: list = []
+        executor_llm = self._scripted_llm([
+            self._complete("A done"),                          # step 1
+            self._replan("mid-plan realised we need C"),       # step 2 asks for replan
+            self._complete("B prime done"),                    # resumed plan[1] -> replan
+            self._complete("C done"),                          # replan plan[2]
+        ], executor_capture)
+
+        with patch(
+            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            side_effect=[planner_llm, executor_llm],
+        ):
+            graph = GraphBuilder.build(self._make_config())
+
+        final_state = graph.invoke({
+            "messages": [HumanMessage(content="do it")],
+            "client_tools": [],
+            "internal_tool_names": set(),
+            "iteration": 0,
+        })
+
+        assert len(planner_capture) == 2, "planner must run twice: initial + 1 replan"
+        assert final_state["plan_revisions"] == 1
+        descriptions = [s.description for s in final_state["plan"]]
+        # Completed step A stays; B was replanned so step 2 is the replan's first step
+        assert descriptions[0] == "step A"
+        assert "revised B prime" in descriptions
+        assert "extra C" in descriptions
+
+    def test_replan_cap_prevents_infinite_replan_loop(self):
+        """``max_plan_revisions`` bounds how many times the executor can force a replan."""
+        from unittest.mock import patch
+
+        from langchain_core.messages import HumanMessage
+
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+
+        planner_capture: list = []
+        planner_llm = self._scripted_llm(
+            [self._plan_json(["a"]) for _ in range(5)], planner_capture,
+        )
+        executor_capture: list = []
+        # Executor always asks for replan
+        executor_llm = self._scripted_llm(
+            [self._replan("nope") for _ in range(10)], executor_capture,
+        )
+
+        with patch(
+            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            side_effect=[planner_llm, executor_llm],
+        ):
+            graph = GraphBuilder.build(self._make_config(max_plan_revisions=2))
+
+        final_state = graph.invoke({
+            "messages": [HumanMessage(content="loop forever?")],
+            "client_tools": [],
+            "internal_tool_names": set(),
+            "iteration": 0,
+        })
+
+        # initial plan + up to 2 replans = at most 3 planner calls
+        assert len(planner_capture) <= 3
+        assert final_state["plan_revisions"] <= 2
+
+    def test_done_early_short_circuits_remaining_steps(self):
+        """``done_early`` must end the graph without running remaining steps."""
+        from unittest.mock import patch
+
+        from langchain_core.messages import HumanMessage
+
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+
+        planner_llm = self._scripted_llm(
+            [self._plan_json(["a", "b", "c", "d"])], [],
+        )
+        exec_capture: list = []
+        executor_llm = self._scripted_llm([
+            self._done_early("I already solved the whole thing"),
+            self._complete("should never run"),
+        ], exec_capture)
+
+        with patch(
+            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            side_effect=[planner_llm, executor_llm],
+        ):
+            graph = GraphBuilder.build(self._make_config())
+
+        final_state = graph.invoke({
+            "messages": [HumanMessage(content="big task")],
+            "client_tools": [],
+            "internal_tool_names": set(),
+            "iteration": 0,
+        })
+
+        assert len(exec_capture) == 1, "executor must run at most once on done_early"
+        last_content = getattr(final_state["messages"][-1], "content", "")
+        assert last_content == "I already solved the whole thing"
+
+    def test_final_message_is_clean_answer_not_json(self):
+        """``messages[-1].content`` must be the parsed answer, not the raw JSON."""
+        from unittest.mock import patch
+
+        from langchain_core.messages import HumanMessage
+
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+
+        planner_llm = self._scripted_llm([self._plan_json(["one"])], [])
+        executor_llm = self._scripted_llm([self._complete("42")], [])
+
+        with patch(
+            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            side_effect=[planner_llm, executor_llm],
+        ):
+            graph = GraphBuilder.build(self._make_config())
+
+        final_state = graph.invoke({
+            "messages": [HumanMessage(content="what is the answer?")],
+            "client_tools": [],
+            "internal_tool_names": set(),
+            "iteration": 0,
+        })
+
+        last = final_state["messages"][-1]
+        assert last.content == "42"
+        assert "status" not in last.content, (
+            "the clean final message must not contain the raw structured JSON"
+        )
+
+    def test_planner_error_yields_empty_plan_and_graceful_end(self):
+        """A planner LLM exception must not crash the graph."""
+        from unittest.mock import MagicMock, patch
+
+        from langchain_core.messages import HumanMessage
+
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+
+        broken_planner = MagicMock()
+        broken_planner.bind_tools = MagicMock(return_value=broken_planner)
+        broken_planner.invoke = MagicMock(side_effect=RuntimeError("boom"))
+
+        exec_capture: list = []
+        executor_llm = self._scripted_llm(
+            [self._complete("never reached")], exec_capture,
+        )
+
+        with patch(
+            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            side_effect=[broken_planner, executor_llm],
+        ):
+            graph = GraphBuilder.build(self._make_config())
+
+        final_state = graph.invoke({
+            "messages": [HumanMessage(content="go")],
+            "client_tools": [],
+            "internal_tool_names": set(),
+            "iteration": 0,
+        })
+
+        assert exec_capture == [], "executor must not run when planner failed"
+        assert final_state["plan"] == []
+        last_content = getattr(final_state["messages"][-1], "content", "")
+        assert "Planner error" in last_content
+
+    def test_executor_error_completes_step_with_error_message(self):
+        """An executor LLM exception is captured as the step's result, not raised."""
+        from unittest.mock import MagicMock, patch
+
+        from langchain_core.messages import HumanMessage
+
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+
+        planner_llm = self._scripted_llm([self._plan_json(["a"])], [])
+        broken_executor = MagicMock()
+        broken_executor.bind_tools = MagicMock(return_value=broken_executor)
+        broken_executor.invoke = MagicMock(side_effect=RuntimeError("kablooey"))
+
+        with patch(
+            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            side_effect=[planner_llm, broken_executor],
+        ):
+            graph = GraphBuilder.build(self._make_config())
+
+        final_state = graph.invoke({
+            "messages": [HumanMessage(content="go")],
+            "client_tools": [],
+            "internal_tool_names": set(),
+            "iteration": 0,
+        })
+
+        assert "Executor error" in final_state["plan"][0].result
+        assert final_state["plan"][0].completed is True
+
+    def test_interrupt_on_external_tool_preserves_plan_state(self):
+        """External tool_calls must trigger interrupt; plan state persists in checkpointer."""
+        from unittest.mock import patch
+
+        from langchain_core.messages import AIMessage, HumanMessage
+        from langgraph.checkpoint.memory import MemorySaver
+
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+
+        planner_llm = self._scripted_llm([self._plan_json(["a", "b"])], [])
+        # Step 1 emits an EXTERNAL tool_call (no matching internal tool) → interrupt
+        executor_llm = self._scripted_llm([
+            AIMessage(
+                content="",
+                tool_calls=[{
+                    "name": "external_tool",
+                    "args": {"x": 1},
+                    "id": "ext1",
+                    "type": "tool_call",
+                }],
+            ),
+        ], [])
+
+        checkpointer = MemorySaver()
+        with patch(
+            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            side_effect=[planner_llm, executor_llm],
+        ):
+            graph = GraphBuilder.build(
+                self._make_config(), internal_tools=[], checkpointer=checkpointer,
+            )
+
+        config = {
+            "configurable": {"thread_id": "t1"},
+            "recursion_limit": 100,
+        }
+        graph.invoke({
+            "messages": [HumanMessage(content="do two steps")],
+            "client_tools": [],
+            "internal_tool_names": set(),
+            "iteration": 0,
+        }, config=config)
+
+        snapshot = graph.get_state(config)
+        # After step 1's external tool call we should be suspended mid-graph
+        assert snapshot.next, (
+            "graph must suspend (non-empty .next) when an external tool call fires"
+        )
+        # And the plan should still be in state, with step 1 still in-flight
+        plan = snapshot.values.get("plan", [])
+        assert len(plan) == 2
+        assert snapshot.values.get("current_step_index") == 0
 
 
 class TestReflexionTopology:

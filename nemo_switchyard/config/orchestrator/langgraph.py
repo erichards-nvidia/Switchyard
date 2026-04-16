@@ -123,6 +123,11 @@ class NemoSwitchyardLangGraphOrchestratorStrategyConfig:
             in the ``"reflexion"`` topology.  ``2`` means: executor runs,
             critic reviews (round 1), executor retries, critic reviews
             (round 2), END.  Capped independently of ``max_iterations``.
+        max_plan_revisions: Maximum number of times the planner in the
+            ``"plan_execute"`` topology may be re-invoked mid-plan when
+            the executor signals ``status == "replan_needed"``.  ``2``
+            means: initial plan + up to 2 replans.  Keeps adaptive
+            planning bounded.
         api_key: Default API key for LLM nodes.  Individual
             ``LangGraphNodeConfig.api_key`` overrides take precedence.
         base_url: Default base URL for LLM nodes.  Individual
@@ -138,5 +143,6 @@ class NemoSwitchyardLangGraphOrchestratorStrategyConfig:
     orchestrator_instructions: str | None = None
     max_iterations: int = 25
     max_reflections: int = 2
+    max_plan_revisions: int = 2
     api_key: str | None = None
     base_url: str | None = None

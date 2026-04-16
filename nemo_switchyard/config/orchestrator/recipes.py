@@ -29,6 +29,39 @@ _REVIEWER_STRUCTURED_INSTRUCTIONS = (
     'output {"status": "pass", "issues": [], "patch": null}.'
 )
 
+_PLANNER_LIGHTWEIGHT_INSTRUCTIONS = (
+    "You are a lightweight planning specialist. Break the task into a "
+    "minimal number of self-contained, actionable steps that an "
+    "executor can follow without asking clarifying questions.  Do not "
+    "execute the steps yourself.  Your output MUST be a JSON object "
+    'with the exact schema {"steps": ["<description>", ...]} and '
+    "nothing else — no prose, no code fences, no trailing commentary."
+)
+
+_PLANNER_DEFAULT_INSTRUCTIONS = (
+    "You are a planning specialist. Break the task into a minimal, "
+    "self-contained step-by-step plan.  Your output MUST be a JSON "
+    'object with the exact schema {"steps": ["<description>", ...]} '
+    "and nothing else — no prose, no code fences, no trailing "
+    "commentary."
+)
+
+_PLAN_EXECUTE_EXECUTOR_INSTRUCTIONS = (
+    "You are an expert software engineer executing a pre-approved plan "
+    "one step at a time.  For each step you receive, focus only on "
+    "that step, use tools as needed, and finish by emitting a single "
+    "JSON object (no prose, no code fences) matching exactly one of:\n"
+    '  {"status": "complete", "answer": "<your answer for this step>"}\n'
+    '  {"status": "replan_needed", "reason": "<what new info requires '
+    'a revised plan>"}\n'
+    '  {"status": "done_early", "answer": "<the final answer for the '
+    'overall task>"}\n'
+    "Prefer \"complete\" unless the situation genuinely calls for "
+    "replanning or early exit.  Follow any response-format "
+    "requirements embedded in the user's request exactly inside the "
+    '"answer" field.'
+)
+
 _CRITIC_INSTRUCTIONS = (
     "You are a critic. Read the user's request and the assistant's most "
     "recent answer, then decide whether the assistant has fully "
@@ -209,15 +242,18 @@ class LangGraphRecipeFactory:
         executor_model: str = "openai/openai/gpt-5.2",
         mcp_servers: list[MCPServerSpec] | None = None,
         max_iterations: int = 30,
+        max_plan_revisions: int = 2,
     ) -> NemoSwitchyardLangGraphOrchestratorStrategyConfig:
         """Cost-optimized plan-execute — cheap planner, expensive executor.
 
-        Graph type: ``plan_execute`` (planner → executor → loop).
-        The cheap planner decomposes the task into self-contained
-        steps; the expensive executor only runs when actual work is
-        required.  This caps the number of expensive-model turns to
-        roughly one per plan step while keeping the planning loop
-        cheap.
+        Graph type: ``plan_execute``.  The cheap planner emits a
+        strongly typed ``{"steps": [...]}`` JSON plan; the expensive
+        executor runs one step at a time with a compact per-step
+        context (original task + completed-step scratchpad + current
+        step messages).  The executor signals completion via
+        structured output (``{"status": "complete" | "replan_needed"
+        | "done_early", ...}``) and can trigger bounded replans
+        through the cheap planner.
 
         Defaults pair Nemotron (planner) with GPT-5.2 (executor);
         override either via ``planner_model`` / ``executor_model``.
@@ -228,30 +264,16 @@ class LangGraphRecipeFactory:
                 LangGraphNodeConfig(
                     name="planner",
                     model_id=planner_model,
-                    instructions=(
-                        "You are a lightweight planning specialist. "
-                        "Break the task into a numbered, minimal "
-                        "step-by-step plan that an executor can "
-                        "follow without asking clarifying questions. "
-                        "Each step should be self-contained and "
-                        "actionable. Output ONLY the plan, one step "
-                        "per line. Do not execute the steps yourself."
-                    ),
+                    instructions=_PLANNER_LIGHTWEIGHT_INSTRUCTIONS,
                 ),
                 LangGraphNodeConfig(name="executor", model_id=executor_model),
             ],
             mcp_servers=mcp_servers or [],
             max_iterations=max_iterations,
+            max_plan_revisions=max_plan_revisions,
             api_key=api_key,
             base_url=api_base,
-            orchestrator_instructions=(
-                "You are an expert software engineer executing a "
-                "pre-approved plan. Follow the plan step by step. "
-                "Each step is self-contained — execute precisely "
-                "what it says without expanding scope. Follow any "
-                "response format requirements (JSON schemas, "
-                "structured output, etc.) exactly."
-            ),
+            orchestrator_instructions=_PLAN_EXECUTE_EXECUTOR_INSTRUCTIONS,
         )
 
     @staticmethod
@@ -263,12 +285,13 @@ class LangGraphRecipeFactory:
         executor_model: str = "openai/openai/gpt-5.2",
         mcp_servers: list[MCPServerSpec] | None = None,
         max_iterations: int = 30,
+        max_plan_revisions: int = 2,
     ) -> NemoSwitchyardLangGraphOrchestratorStrategyConfig:
         """Plan-and-execute — planner decomposes, executor runs each step.
 
-        Graph type: ``plan_execute`` (planner → executor → loop).
-        The planner generates a step-by-step plan; the executor works
-        through each step with tool access.
+        Graph type: ``plan_execute``.  Same topology as
+        :meth:`cost_optimized` but uses the same (stronger) model for
+        both the planner and executor by default.
         """
         return NemoSwitchyardLangGraphOrchestratorStrategyConfig(
             graph_type="plan_execute",
@@ -276,22 +299,16 @@ class LangGraphRecipeFactory:
                 LangGraphNodeConfig(
                     name="planner",
                     model_id=planner_model,
-                    instructions=(
-                        "You are a planning specialist. Break the task "
-                        "into a numbered step-by-step plan. Output ONLY "
-                        "the plan, one step per line."
-                    ),
+                    instructions=_PLANNER_DEFAULT_INSTRUCTIONS,
                 ),
                 LangGraphNodeConfig(name="executor", model_id=executor_model),
             ],
             mcp_servers=mcp_servers or [],
             max_iterations=max_iterations,
+            max_plan_revisions=max_plan_revisions,
             api_key=api_key,
             base_url=api_base,
-            orchestrator_instructions=(
-                "You are an expert software engineer. Follow the plan "
-                "step by step. Execute each step precisely."
-            ),
+            orchestrator_instructions=_PLAN_EXECUTE_EXECUTOR_INSTRUCTIONS,
         )
 
     @staticmethod
