@@ -766,6 +766,7 @@ class TestGraphBuilder:
         assert "executor" in GraphBuilder.GRAPH_TYPES
         assert "evaluator" in GraphBuilder.GRAPH_TYPES
         assert "plan_execute" in GraphBuilder.GRAPH_TYPES
+        assert "reflexion" in GraphBuilder.GRAPH_TYPES
 
     def test_unknown_graph_type_raises(self):
         from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
@@ -1072,6 +1073,514 @@ class TestInstructionsFlowToLLM:
         assert not any(isinstance(m, SystemMessage) for m in captured[0])
 
 
+class TestStructuredVerdictParser:
+    """Unit tests for ``_parse_structured_verdict``."""
+
+    def test_parses_clean_pass_verdict(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+            _parse_structured_verdict,
+        )
+
+        verdict = _parse_structured_verdict(
+            '{"status": "pass", "issues": [], "patch": null}',
+        )
+        assert verdict["status"] == "pass"
+        assert verdict["issues"] == []
+        assert verdict["patch"] is None
+
+    def test_parses_clean_fail_verdict_with_patch(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+            _parse_structured_verdict,
+        )
+
+        verdict = _parse_structured_verdict(
+            '{"status": "fail", "issues": ["off-by-one"], "patch": "fixed answer"}',
+        )
+        assert verdict["status"] == "fail"
+        assert verdict["issues"] == ["off-by-one"]
+        assert verdict["patch"] == "fixed answer"
+
+    def test_extracts_json_from_surrounding_prose(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+            _parse_structured_verdict,
+        )
+
+        text = (
+            'Here is my review:\n'
+            '{"status": "fail", "issues": ["missing null check"], "patch": "p"}\n'
+            'Hope that helps!'
+        )
+        verdict = _parse_structured_verdict(text)
+        assert verdict["status"] == "fail"
+        assert verdict["patch"] == "p"
+
+    def test_falls_back_to_pass_on_garbage(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+            _parse_structured_verdict,
+        )
+
+        verdict = _parse_structured_verdict("this is definitely not json")
+        assert verdict["status"] == "pass"
+        assert verdict["patch"] is None
+
+    def test_falls_back_to_pass_on_empty_input(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+            _parse_structured_verdict,
+        )
+
+        assert _parse_structured_verdict("")["status"] == "pass"
+        assert _parse_structured_verdict(None)["status"] == "pass"  # type: ignore[arg-type]
+
+    def test_falls_back_when_status_is_unknown(self):
+        """Unknown status values default to pass (fail-safe)."""
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+            _parse_structured_verdict,
+        )
+
+        verdict = _parse_structured_verdict('{"status": "maybe"}')
+        assert verdict["status"] == "pass"
+
+    def test_non_list_issues_coerced_to_empty(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+            _parse_structured_verdict,
+        )
+
+        verdict = _parse_structured_verdict(
+            '{"status": "fail", "issues": "not-a-list", "patch": "p"}',
+        )
+        assert verdict["issues"] == []
+
+    def test_non_string_patch_becomes_none(self):
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+            _parse_structured_verdict,
+        )
+
+        verdict = _parse_structured_verdict(
+            '{"status": "fail", "issues": [], "patch": 42}',
+        )
+        assert verdict["patch"] is None
+
+
+class TestEvaluatorTopologyFixes:
+    """Tests for the evaluator topology bug fix and structured-verdict reviewer."""
+
+    @staticmethod
+    def _make_recording_llm(content: str, capture: list):
+        from unittest.mock import MagicMock
+
+        from langchain_core.messages import AIMessage
+
+        mock = MagicMock()
+        mock.bind_tools = MagicMock(return_value=mock)
+
+        def _invoke(msgs):
+            capture.append(list(msgs))
+            return AIMessage(content=content)
+
+        mock.invoke = _invoke
+        return mock
+
+    def test_max_iterations_routes_to_end_not_reviewer(self):
+        """Runaway guard: executor exhausting iterations must NOT route through reviewer.
+
+        The reviewer has nothing useful to say about a mid-loop state, and
+        asking it to "finalise" is how we get bogus invented answers.
+        """
+        from unittest.mock import patch
+
+        from langchain_core.messages import AIMessage, HumanMessage
+
+        from nemo_switchyard.config.orchestrator.langgraph import (
+            LangGraphNodeConfig,
+            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+        )
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+
+        executor_capture: list = []
+        reviewer_capture: list = []
+
+        executor_llm = self._make_recording_llm("mid-loop", executor_capture)
+        reviewer_llm = self._make_recording_llm(
+            '{"status": "pass", "issues": [], "patch": null}', reviewer_capture,
+        )
+
+        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+            graph_type="evaluator",
+            nodes=[
+                LangGraphNodeConfig(name="executor", model_id="exec"),
+                LangGraphNodeConfig(name="reviewer", model_id="rev"),
+            ],
+            max_iterations=1,
+        )
+        with patch(
+            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            side_effect=[executor_llm, reviewer_llm],
+        ):
+            graph = GraphBuilder.build(config)
+
+        final_state = graph.invoke({
+            "messages": [HumanMessage(content="go")],
+            "client_tools": [],
+            "internal_tool_names": set(),
+            "iteration": 5,
+        })
+
+        assert reviewer_capture == [], (
+            "Reviewer must not run when max_iterations was already exceeded"
+        )
+        assert isinstance(final_state["messages"][-1], AIMessage)
+
+    def test_structured_pass_keeps_executor_answer(self):
+        from unittest.mock import patch
+
+        from langchain_core.messages import HumanMessage
+
+        from nemo_switchyard.config.orchestrator.langgraph import (
+            LangGraphNodeConfig,
+            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+        )
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+
+        executor_llm = self._make_recording_llm(
+            "The answer is 42.", [],
+        )
+        reviewer_llm = self._make_recording_llm(
+            '{"status": "pass", "issues": [], "patch": null}', [],
+        )
+
+        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+            graph_type="evaluator",
+            nodes=[
+                LangGraphNodeConfig(name="executor", model_id="exec"),
+                LangGraphNodeConfig(name="reviewer", model_id="rev"),
+            ],
+        )
+        with patch(
+            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            side_effect=[executor_llm, reviewer_llm],
+        ):
+            graph = GraphBuilder.build(config)
+
+        final_state = graph.invoke({
+            "messages": [HumanMessage(content="what's the answer?")],
+            "client_tools": [],
+            "internal_tool_names": set(),
+            "iteration": 0,
+        })
+
+        assert final_state["messages"][-1].content == "The answer is 42."
+
+    def test_structured_fail_applies_patch(self):
+        from unittest.mock import patch
+
+        from langchain_core.messages import HumanMessage
+
+        from nemo_switchyard.config.orchestrator.langgraph import (
+            LangGraphNodeConfig,
+            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+        )
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+
+        executor_llm = self._make_recording_llm("The answer is 41.", [])
+        reviewer_llm = self._make_recording_llm(
+            '{"status": "fail", "issues": ["off by one"], "patch": "The answer is 42."}',
+            [],
+        )
+
+        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+            graph_type="evaluator",
+            nodes=[
+                LangGraphNodeConfig(name="executor", model_id="exec"),
+                LangGraphNodeConfig(name="reviewer", model_id="rev"),
+            ],
+        )
+        with patch(
+            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            side_effect=[executor_llm, reviewer_llm],
+        ):
+            graph = GraphBuilder.build(config)
+
+        final_state = graph.invoke({
+            "messages": [HumanMessage(content="what's the answer?")],
+            "client_tools": [],
+            "internal_tool_names": set(),
+            "iteration": 0,
+        })
+
+        assert final_state["messages"][-1].content == "The answer is 42."
+
+    def test_structured_unparseable_review_keeps_executor_answer(self):
+        """A malformed review must never regress a correct executor answer."""
+        from unittest.mock import patch
+
+        from langchain_core.messages import HumanMessage
+
+        from nemo_switchyard.config.orchestrator.langgraph import (
+            LangGraphNodeConfig,
+            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+        )
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+
+        executor_llm = self._make_recording_llm("The answer is 42.", [])
+        reviewer_llm = self._make_recording_llm("looks fine to me!", [])
+
+        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+            graph_type="evaluator",
+            nodes=[
+                LangGraphNodeConfig(name="executor", model_id="exec"),
+                LangGraphNodeConfig(name="reviewer", model_id="rev"),
+            ],
+        )
+        with patch(
+            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            side_effect=[executor_llm, reviewer_llm],
+        ):
+            graph = GraphBuilder.build(config)
+
+        final_state = graph.invoke({
+            "messages": [HumanMessage(content="what's the answer?")],
+            "client_tools": [],
+            "internal_tool_names": set(),
+            "iteration": 0,
+        })
+
+        assert final_state["messages"][-1].content == "The answer is 42."
+
+
+class TestReflexionTopology:
+    """Tests for the reflexion graph topology."""
+
+    @staticmethod
+    def _scripted_llm(responses: list[str], capture: list):
+        """Mock LLM that returns each element of ``responses`` in turn."""
+        from unittest.mock import MagicMock
+
+        from langchain_core.messages import AIMessage
+
+        mock = MagicMock()
+        mock.bind_tools = MagicMock(return_value=mock)
+
+        it = iter(responses)
+
+        def _invoke(msgs):
+            capture.append(list(msgs))
+            try:
+                content = next(it)
+            except StopIteration:
+                content = ""
+            return AIMessage(content=content)
+
+        mock.invoke = _invoke
+        return mock
+
+    def test_pass_on_first_try_ends_immediately(self):
+        from unittest.mock import patch
+
+        from langchain_core.messages import HumanMessage
+
+        from nemo_switchyard.config.orchestrator.langgraph import (
+            LangGraphNodeConfig,
+            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+        )
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+
+        executor_capture: list = []
+        critic_capture: list = []
+
+        executor_llm = self._scripted_llm(["final answer"], executor_capture)
+        critic_llm = self._scripted_llm(
+            ['{"status": "pass", "issues": [], "patch": null}'], critic_capture,
+        )
+
+        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+            graph_type="reflexion",
+            nodes=[
+                LangGraphNodeConfig(name="executor", model_id="exec"),
+                LangGraphNodeConfig(name="critic", model_id="crit"),
+            ],
+            max_reflections=2,
+        )
+        with patch(
+            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            side_effect=[executor_llm, critic_llm],
+        ):
+            graph = GraphBuilder.build(config)
+
+        final_state = graph.invoke({
+            "messages": [HumanMessage(content="solve it")],
+            "client_tools": [],
+            "internal_tool_names": set(),
+            "iteration": 0,
+            "reflection_count": 0,
+            "last_verdict": "",
+        })
+
+        assert len(executor_capture) == 1
+        assert len(critic_capture) == 1
+        assert final_state["messages"][-1].content == "final answer"
+        assert final_state["reflection_count"] == 0
+        assert final_state["last_verdict"] == "pass"
+
+    def test_fail_triggers_one_reflection_then_pass(self):
+        from unittest.mock import patch
+
+        from langchain_core.messages import HumanMessage
+
+        from nemo_switchyard.config.orchestrator.langgraph import (
+            LangGraphNodeConfig,
+            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+        )
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+
+        executor_capture: list = []
+        critic_capture: list = []
+
+        executor_llm = self._scripted_llm(
+            ["first draft", "revised answer"], executor_capture,
+        )
+        critic_llm = self._scripted_llm([
+            '{"status": "fail", "issues": ["wrong number"], "patch": "the answer is 42"}',
+            '{"status": "pass", "issues": [], "patch": null}',
+        ], critic_capture)
+
+        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+            graph_type="reflexion",
+            nodes=[
+                LangGraphNodeConfig(name="executor", model_id="exec"),
+                LangGraphNodeConfig(name="critic", model_id="crit"),
+            ],
+            max_reflections=2,
+        )
+        with patch(
+            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            side_effect=[executor_llm, critic_llm],
+        ):
+            graph = GraphBuilder.build(config)
+
+        final_state = graph.invoke({
+            "messages": [HumanMessage(content="solve it")],
+            "client_tools": [],
+            "internal_tool_names": set(),
+            "iteration": 0,
+            "reflection_count": 0,
+            "last_verdict": "",
+        })
+
+        assert len(executor_capture) == 2, "executor should have been retried once"
+        assert len(critic_capture) == 2
+        assert final_state["messages"][-1].content == "revised answer"
+        assert final_state["reflection_count"] == 1
+
+    def test_max_reflections_caps_loop_and_keeps_executor_answer(self):
+        """After ``max_reflections`` failed critiques, the loop ends with executor output."""
+        from unittest.mock import patch
+
+        from langchain_core.messages import HumanMessage
+
+        from nemo_switchyard.config.orchestrator.langgraph import (
+            LangGraphNodeConfig,
+            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+        )
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+
+        executor_capture: list = []
+        critic_capture: list = []
+
+        executor_llm = self._scripted_llm(
+            ["draft-1", "draft-2", "draft-3"], executor_capture,
+        )
+        fail_verdict = (
+            '{"status": "fail", "issues": ["nope"], "patch": "try again"}'
+        )
+        critic_llm = self._scripted_llm(
+            [fail_verdict, fail_verdict, fail_verdict], critic_capture,
+        )
+
+        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+            graph_type="reflexion",
+            nodes=[
+                LangGraphNodeConfig(name="executor", model_id="exec"),
+                LangGraphNodeConfig(name="critic", model_id="crit"),
+            ],
+            max_reflections=1,
+        )
+        with patch(
+            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            side_effect=[executor_llm, critic_llm],
+        ):
+            graph = GraphBuilder.build(config)
+
+        final_state = graph.invoke({
+            "messages": [HumanMessage(content="solve it")],
+            "client_tools": [],
+            "internal_tool_names": set(),
+            "iteration": 0,
+            "reflection_count": 0,
+            "last_verdict": "",
+        })
+
+        assert len(executor_capture) == 2, (
+            "max_reflections=1 allows one retry, not two"
+        )
+        assert final_state["last_verdict"] == "max_reached"
+        assert final_state["messages"][-1].content == "draft-2"
+
+    def test_fail_inserts_human_message_critique_before_retry(self):
+        """The critic must insert a HumanMessage so the executor sees the critique."""
+        from unittest.mock import patch
+
+        from langchain_core.messages import HumanMessage
+
+        from nemo_switchyard.config.orchestrator.langgraph import (
+            LangGraphNodeConfig,
+            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+        )
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+
+        executor_capture: list = []
+        critic_capture: list = []
+
+        executor_llm = self._scripted_llm(
+            ["first draft", "revised"], executor_capture,
+        )
+        critic_llm = self._scripted_llm([
+            '{"status": "fail", "issues": ["bug X"], "patch": "fix bug X"}',
+            '{"status": "pass", "issues": [], "patch": null}',
+        ], critic_capture)
+
+        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+            graph_type="reflexion",
+            nodes=[
+                LangGraphNodeConfig(name="executor", model_id="exec"),
+                LangGraphNodeConfig(name="critic", model_id="crit"),
+            ],
+            max_reflections=2,
+        )
+        with patch(
+            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            side_effect=[executor_llm, critic_llm],
+        ):
+            graph = GraphBuilder.build(config)
+
+        graph.invoke({
+            "messages": [HumanMessage(content="solve it")],
+            "client_tools": [],
+            "internal_tool_names": set(),
+            "iteration": 0,
+            "reflection_count": 0,
+            "last_verdict": "",
+        })
+
+        second_invocation = executor_capture[1]
+        has_critique = any(
+            isinstance(m, HumanMessage) and "Reviewer feedback" in (m.content or "")
+            for m in second_invocation
+        )
+        assert has_critique, (
+            "Executor retry must see a HumanMessage containing reviewer feedback"
+        )
+
+
 class TestLangGraphRecipeFactory:
     def test_single_agent_returns_config(self):
         from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
@@ -1132,6 +1641,70 @@ class TestLangGraphRecipeFactory:
         by_name = {n.name: n for n in config.nodes}
         assert by_name["executor"].model_id == "model-a"
         assert by_name["reviewer"].model_id == "model-b"
+
+    def test_evaluator_optimizer_default_reviewer_is_different_family(self):
+        """Executor and reviewer should default to different model families."""
+        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+
+        config = LangGraphRecipeFactory.evaluator_optimizer()
+        by_name = {n.name: n for n in config.nodes}
+        executor_id = by_name["executor"].model_id.lower()
+        reviewer_id = by_name["reviewer"].model_id.lower()
+        assert executor_id != reviewer_id, (
+            "Reviewer must differ from executor by default"
+        )
+        assert "nemotron" in reviewer_id or "claude" in reviewer_id, (
+            "Default reviewer should be a different-family model for "
+            "independent failure modes; got {!r}".format(reviewer_id)
+        )
+
+    def test_evaluator_optimizer_reviewer_uses_structured_json_prompt(self):
+        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+
+        config = LangGraphRecipeFactory.evaluator_optimizer()
+        reviewer = next(n for n in config.nodes if n.name == "reviewer")
+        instructions = reviewer.instructions or ""
+        assert "JSON" in instructions
+        assert '"status"' in instructions
+        assert '"patch"' in instructions
+
+    def test_reflexion_returns_config(self):
+        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+
+        config = LangGraphRecipeFactory.reflexion()
+        assert config.graph_type == "reflexion"
+        by_name = {n.name: n for n in config.nodes}
+        assert set(by_name) == {"executor", "critic"}
+
+    def test_reflexion_critic_is_different_family(self):
+        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+
+        config = LangGraphRecipeFactory.reflexion()
+        by_name = {n.name: n for n in config.nodes}
+        executor_id = by_name["executor"].model_id.lower()
+        critic_id = by_name["critic"].model_id.lower()
+        assert executor_id != critic_id
+
+    def test_reflexion_custom_models_and_bound(self):
+        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+
+        config = LangGraphRecipeFactory.reflexion(
+            executor_model="exec-m",
+            critic_model="crit-m",
+            max_reflections=4,
+        )
+        by_name = {n.name: n for n in config.nodes}
+        assert by_name["executor"].model_id == "exec-m"
+        assert by_name["critic"].model_id == "crit-m"
+        assert config.max_reflections == 4
+
+    def test_reflexion_recipe_is_registered(self):
+        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+
+        assert "reflexion" in LangGraphRecipeFactory.RECIPES
+        factory = LangGraphRecipeFactory.get("reflexion")
+        config = factory()
+        assert config.graph_type == "reflexion"
 
     def test_cost_optimized_returns_config(self):
         from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory

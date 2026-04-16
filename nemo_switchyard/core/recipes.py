@@ -413,7 +413,7 @@ class NemoSwitchyardRecipes:
            :class:`NemoSwitchyardLangGraphOrchestratorStrategyConfig`.
         2. **preset** — a named preset (``"single_agent"``, ``"coder"``,
            ``"evaluator_optimizer"``, ``"cost_optimized"``,
-           ``"plan_execution"``).
+           ``"plan_execution"``, ``"reflexion"``).
         3. **Individual params** — *executor_model* is required.
 
         Args:

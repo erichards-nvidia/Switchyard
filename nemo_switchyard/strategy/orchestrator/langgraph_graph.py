@@ -18,7 +18,9 @@ functions so the module can be imported without the optional extras.
 
 from __future__ import annotations
 
+import json
 import logging
+import re
 from collections.abc import Callable
 from typing import Annotated, Any
 
@@ -90,9 +92,84 @@ def _plan_execute_state_schema() -> type:
     return _PlanExecuteState
 
 
+def _reflexion_state_schema() -> type:
+    """State schema for the reflexion topology.
+
+    Adds ``reflection_count`` (how many executor→critic round trips have
+    completed) and ``last_verdict`` (one of ``"pass"``, ``"fail"``, or
+    ``"max_reached"``) so the edge out of the critic can route without
+    re-parsing the critic's JSON output.
+
+    Uses the functional ``TypedDict`` syntax for the same reason as
+    :func:`_state_schema` — see that function's docstring for details.
+    """
+    if hasattr(_reflexion_state_schema, "_cached"):
+        return _reflexion_state_schema._cached  # type: ignore[attr-defined]
+
+    from typing import TypedDict
+
+    from langgraph.graph import add_messages
+
+    _ReflexionState = TypedDict("_ReflexionState", {
+        "messages": Annotated[list, add_messages],
+        "client_tools": list[dict],
+        "internal_tool_names": set[str],
+        "iteration": int,
+        "reflection_count": int,
+        "last_verdict": str,
+    })
+
+    _reflexion_state_schema._cached = _ReflexionState  # type: ignore[attr-defined]
+    return _ReflexionState
+
+
 # ---------------------------------------------------------------------------
 # Shared helpers
 # ---------------------------------------------------------------------------
+
+
+def _parse_structured_verdict(text: str) -> dict[str, Any]:
+    """Parse a reviewer/critic LLM response into a structured verdict.
+
+    The expected schema is ``{"status": "pass" | "fail", "issues":
+    list[str], "patch": str | None}``.  Lenient parsing:
+
+    * Tries a direct ``json.loads`` on the stripped content.
+    * Falls back to extracting the first ``{...}`` block via regex if the
+      model wrapped the JSON in prose or code fences.
+    * Returns a conservative ``"pass"`` verdict on any parse failure so
+      a malformed review never silently clobbers a correct executor
+      answer.  This is a deliberate fail-safe: if the reviewer cannot
+      express a crisp objection, we trust the executor.
+    """
+    fallback = {"status": "pass", "issues": [], "patch": None}
+    if not text:
+        return fallback
+
+    try:
+        parsed = json.loads(text.strip())
+    except (ValueError, TypeError):
+        match = re.search(r"\{.*\}", text, re.DOTALL)
+        if not match:
+            return fallback
+        try:
+            parsed = json.loads(match.group(0))
+        except (ValueError, TypeError):
+            return fallback
+
+    if not isinstance(parsed, dict):
+        return fallback
+
+    status = parsed.get("status", "pass")
+    if status not in ("pass", "fail"):
+        status = "pass"
+    issues = parsed.get("issues", [])
+    if not isinstance(issues, list):
+        issues = []
+    patch = parsed.get("patch")
+    if patch is not None and not isinstance(patch, str):
+        patch = None
+    return {"status": status, "issues": issues, "patch": patch}
 
 def _make_llm(
     node_cfg: LangGraphNodeConfig,
@@ -287,7 +364,22 @@ def _build_executor_graph(
 # Topology: evaluator
 #
 #   executor ──[route_after_executor]──┬─→ tool_handler → executor  (loop)
-#                                      └─→ reviewer → END
+#                                      ├─→ reviewer → END
+#                                      └─→ END          (iter ≥ max)
+#
+# On ``iteration >= max_iterations`` we route to END rather than the
+# reviewer — the reviewer cannot usefully "fix" a conversation that hasn't
+# finished, and feeding it mid-loop state tends to synthesize a bogus
+# final answer.  This matches the runaway-guard behavior of the executor
+# topology.
+#
+# The reviewer emits a structured ``{status, issues, patch}`` JSON
+# verdict; the node parses it and emits a final ``AIMessage`` whose
+# content is either the executor's original answer (``status == "pass"``
+# or parse failure — the fail-safe path) or ``patch``
+# (``status == "fail"`` with a non-empty ``patch``).  This means a
+# malformed or indecisive review can never silently regress a correct
+# answer.
 # ---------------------------------------------------------------------------
 
 def _build_evaluator_graph(
@@ -295,6 +387,7 @@ def _build_evaluator_graph(
     internal_tools: list[Any] | None,
     checkpointer: Any,
 ) -> Any:
+    from langchain_core.messages import AIMessage
     from langgraph.graph import END, StateGraph
 
     executor_cfg = _get_node_config("executor", config)
@@ -314,8 +407,24 @@ def _build_evaluator_graph(
         return {"messages": [response], "iteration": state["iteration"] + 1}
 
     def reviewer_node(state: dict) -> dict:
+        executor_answer = ""
+        last = state["messages"][-1] if state["messages"] else None
+        if last is not None:
+            executor_answer = getattr(last, "content", "") or ""
+
         response = reviewer_llm.invoke(_prepend_system(state["messages"], reviewer_instr))
-        return {"messages": [response], "iteration": state["iteration"] + 1}
+        verdict_text = getattr(response, "content", "") or ""
+        verdict = _parse_structured_verdict(verdict_text)
+
+        if verdict["status"] == "fail" and verdict["patch"]:
+            final_content = verdict["patch"]
+        else:
+            final_content = executor_answer
+
+        return {
+            "messages": [AIMessage(content=final_content)],
+            "iteration": state["iteration"] + 1,
+        }
 
     graph.add_node("executor", executor_node)
     graph.add_node("tool_handler", _make_tool_handler(all_tools))
@@ -325,7 +434,7 @@ def _build_evaluator_graph(
 
     def route_after_executor(state: dict) -> str:
         if state["iteration"] >= max_iterations:
-            return "reviewer"
+            return END
         last = state["messages"][-1]
         if getattr(last, "tool_calls", None):
             return "tool_handler"
@@ -335,6 +444,7 @@ def _build_evaluator_graph(
     graph.add_conditional_edges("executor", route_after_executor, {
         "tool_handler": "tool_handler",
         "reviewer": "reviewer",
+        END: END,
     })
     graph.add_edge("tool_handler", "executor")
     graph.add_edge("reviewer", END)
@@ -419,6 +529,113 @@ def _build_plan_execute_graph(
 
 
 # ---------------------------------------------------------------------------
+# Topology: reflexion
+#
+#   executor ──[route_after_executor]──┬─→ tool_handler → executor
+#                                      └─→ critic ──[route_after_critic]──┐
+#                                                                         │
+#      ┌───────────────── executor (retry with critique) ←──── "fail" ────┤
+#      │                                                                  │
+#      └── END  ←──────────── "pass" or reflection_count ≥ max_reflections┘
+#
+# Unlike the evaluator topology, the critic never produces the user-
+# facing answer: it emits only a structured verdict.  When the verdict
+# is ``"fail"`` and we have reflections remaining, the critic appends
+# a ``HumanMessage`` containing the critique and routes back to the
+# executor, which retries with tool access and the full conversation
+# history.  This lets the *executor* fix its own answer (Reflexion
+# pattern) rather than asking an un-grounded reviewer to rewrite it.
+# ---------------------------------------------------------------------------
+
+def _build_reflexion_graph(
+    config: NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+    internal_tools: list[Any] | None,
+    checkpointer: Any,
+) -> Any:
+    from langchain_core.messages import HumanMessage
+    from langgraph.graph import END, StateGraph
+
+    executor_cfg = _get_node_config("executor", config)
+    critic_cfg = _get_node_config("critic", config)
+    executor_llm = _make_llm(executor_cfg, config)
+    critic_llm = _make_llm(critic_cfg, config)
+    executor_instr = _resolve_instructions(executor_cfg, config)
+    critic_instr = _resolve_instructions(critic_cfg, config)
+    all_tools = list(internal_tools or [])
+    max_iterations = config.max_iterations
+    max_reflections = config.max_reflections
+
+    graph = StateGraph(_reflexion_state_schema())
+
+    def executor_node(state: dict) -> dict:
+        bind_schemas = all_tools + state.get("client_tools", [])
+        llm = executor_llm.bind_tools(bind_schemas) if bind_schemas else executor_llm
+        response = llm.invoke(_prepend_system(state["messages"], executor_instr))
+        return {"messages": [response], "iteration": state["iteration"] + 1}
+
+    def critic_node(state: dict) -> dict:
+        response = critic_llm.invoke(_prepend_system(state["messages"], critic_instr))
+        verdict = _parse_structured_verdict(getattr(response, "content", "") or "")
+        reflections = state.get("reflection_count", 0)
+
+        update: dict[str, Any] = {"iteration": state["iteration"] + 1}
+
+        if verdict["status"] == "pass":
+            update["last_verdict"] = "pass"
+            return update
+
+        if reflections >= max_reflections:
+            update["last_verdict"] = "max_reached"
+            return update
+
+        critique = verdict["patch"] or "; ".join(verdict["issues"]) or (
+            "Please revise your previous answer."
+        )
+        feedback = (
+            f"Reviewer feedback: {critique}\n\n"
+            "Please revise your previous answer, keeping it correct and "
+            "fixing the issues above."
+        )
+        update["messages"] = [HumanMessage(content=feedback)]
+        update["reflection_count"] = reflections + 1
+        update["last_verdict"] = "fail"
+        return update
+
+    graph.add_node("executor", executor_node)
+    graph.add_node("tool_handler", _make_tool_handler(all_tools))
+    graph.add_node("critic", critic_node)
+
+    def route_after_executor(state: dict) -> str:
+        if state["iteration"] >= max_iterations:
+            return END
+        last = state["messages"][-1]
+        if getattr(last, "tool_calls", None):
+            return "tool_handler"
+        return "critic"
+
+    def route_after_critic(state: dict) -> str:
+        if state["iteration"] >= max_iterations:
+            return END
+        if state.get("last_verdict") == "fail":
+            return "executor"
+        return END
+
+    graph.set_entry_point("executor")
+    graph.add_conditional_edges("executor", route_after_executor, {
+        "tool_handler": "tool_handler",
+        "critic": "critic",
+        END: END,
+    })
+    graph.add_edge("tool_handler", "executor")
+    graph.add_conditional_edges("critic", route_after_critic, {
+        "executor": "executor",
+        END: END,
+    })
+
+    return _compile(graph, checkpointer)
+
+
+# ---------------------------------------------------------------------------
 # GraphBuilder dispatcher
 # ---------------------------------------------------------------------------
 
@@ -440,6 +657,7 @@ class GraphBuilder:
         "executor": _build_executor_graph,
         "evaluator": _build_evaluator_graph,
         "plan_execute": _build_plan_execute_graph,
+        "reflexion": _build_reflexion_graph,
     }
 
     GRAPH_TYPES: list[str] = list(_BUILDERS)

@@ -104,7 +104,10 @@ class NemoSwitchyardLangGraphOrchestratorStrategyConfig:
         graph_type: Which graph topology to build.  ``"executor"`` is a
             single executor with tool loop (default).  ``"evaluator"``
             adds a reviewer node after the executor.  ``"plan_execute"``
-            adds a planner node before the executor.
+            adds a planner node before the executor.  ``"reflexion"``
+            runs an executor-critic loop with a bounded number of
+            reflections; the critic emits a structured verdict and the
+            executor retries on failure.
         nodes: LLM-backed nodes in the orchestrator graph.  At minimum,
             one node named ``"executor"`` is required.
         mcp_servers: MCP servers providing internal tools (web search,
@@ -116,6 +119,10 @@ class NemoSwitchyardLangGraphOrchestratorStrategyConfig:
             means no system prompt is added at the strategy level.
         max_iterations: Hard limit on graph execution steps (prevents
             infinite loops).
+        max_reflections: Maximum number of critic-executor round trips
+            in the ``"reflexion"`` topology.  ``2`` means: executor runs,
+            critic reviews (round 1), executor retries, critic reviews
+            (round 2), END.  Capped independently of ``max_iterations``.
         api_key: Default API key for LLM nodes.  Individual
             ``LangGraphNodeConfig.api_key`` overrides take precedence.
         base_url: Default base URL for LLM nodes.  Individual
@@ -130,5 +137,6 @@ class NemoSwitchyardLangGraphOrchestratorStrategyConfig:
     )
     orchestrator_instructions: str | None = None
     max_iterations: int = 25
+    max_reflections: int = 2
     api_key: str | None = None
     base_url: str | None = None

@@ -14,6 +14,39 @@ from nemo_switchyard.config.orchestrator.langgraph import (
     NemoSwitchyardLangGraphOrchestratorStrategyConfig,
 )
 
+_REVIEWER_STRUCTURED_INSTRUCTIONS = (
+    "You are a validation specialist. Check the previous assistant "
+    "response against the user's request for correctness, completeness, "
+    "and format compliance.\n\n"
+    "Output ONLY a JSON object with these fields (no prose, no code "
+    "fences, no commentary):\n"
+    '  "status": "pass" if the response is correct and complete, '
+    '"fail" otherwise\n'
+    '  "issues": array of specific problems (empty list on pass)\n'
+    '  "patch": full corrected response text (null on pass)\n\n'
+    "Prefer \"pass\" unless you can identify a concrete defect — "
+    "reformatting a correct answer is a regression. When in doubt, "
+    'output {"status": "pass", "issues": [], "patch": null}.'
+)
+
+_CRITIC_INSTRUCTIONS = (
+    "You are a critic. Read the user's request and the assistant's most "
+    "recent answer, then decide whether the assistant has fully "
+    "completed the task with the correct format.\n\n"
+    "Output ONLY a JSON object with these fields (no prose, no code "
+    "fences):\n"
+    '  "status": "pass" if the answer is correct and complete, '
+    '"fail" otherwise\n'
+    '  "issues": array of specific defects the executor should fix '
+    "(empty list on pass)\n"
+    '  "patch": optional short guidance text for the executor '
+    "(null on pass; on fail, prefer a concise fix hint over a full "
+    "rewrite — the executor has tool access and will do the actual "
+    "fixing)\n\n"
+    "Only report defects you can justify from the conversation. "
+    "Prefer \"pass\" when there is no concrete defect."
+)
+
 
 class LangGraphRecipeFactory:
     """Factory for pre-built LangGraph orchestrator configurations.
@@ -31,6 +64,7 @@ class LangGraphRecipeFactory:
         "evaluator_optimizer",
         "cost_optimized",
         "plan_execution",
+        "reflexion",
     ]
 
     @classmethod
@@ -121,14 +155,26 @@ class LangGraphRecipeFactory:
         api_key: str | None = None,
         api_base: str | None = None,
         executor_model: str = "openai/openai/gpt-5.2",
-        reviewer_model: str = "openai/openai/gpt-5.2",
+        reviewer_model: str = "openai/nvidia/nvidia/nemotron-3-super-v3",
         mcp_servers: list[MCPServerSpec] | None = None,
         max_iterations: int = 25,
     ) -> NemoSwitchyardLangGraphOrchestratorStrategyConfig:
-        """Generate-review pipeline — executor produces, reviewer checks.
+        """Generate-review pipeline — executor produces, reviewer validates.
 
-        Graph type: ``evaluator`` (executor → reviewer → END).
-        The executor answers, then the reviewer validates and fixes.
+        Graph type: ``evaluator`` (executor → reviewer → END, with an
+        END short-circuit if the executor hits ``max_iterations``).
+
+        The reviewer emits a structured ``{status, issues, patch}`` JSON
+        object.  The graph keeps the executor's answer on ``"pass"`` (or
+        parse failure) and applies ``patch`` only on ``"fail"`` — this
+        prevents the classic reviewer-induced regression where a
+        reviewer "cleans up" a correct answer into a broken one.
+
+        Default ``reviewer_model`` pairs a GPT-5.2 executor with an
+        NVIDIA Nemotron reviewer so the two stages have independent
+        failure modes — a same-family reviewer tends to rubber-stamp or
+        confabulate.  Override ``reviewer_model`` to pair different
+        models.
         """
         return NemoSwitchyardLangGraphOrchestratorStrategyConfig(
             graph_type="evaluator",
@@ -137,12 +183,7 @@ class LangGraphRecipeFactory:
                 LangGraphNodeConfig(
                     name="reviewer",
                     model_id=reviewer_model,
-                    instructions=(
-                        "You are a reviewer. Check the previous response "
-                        "for bugs, missing steps, and format issues. If "
-                        "correct, repeat it exactly. If not, output the "
-                        "corrected version."
-                    ),
+                    instructions=_REVIEWER_STRUCTURED_INSTRUCTIONS,
                 ),
             ],
             mcp_servers=mcp_servers or [],
@@ -152,7 +193,10 @@ class LangGraphRecipeFactory:
             orchestrator_instructions=(
                 "You are an expert assistant. Answer the user's request "
                 "directly and completely. Follow all instructions precisely, "
-                "including any response format requirements."
+                "including any response format requirements. A second "
+                "reviewer model will validate your answer — make your "
+                "reasoning and format auditable, and state any assumptions "
+                "explicitly."
             ),
         )
 
@@ -247,5 +291,62 @@ class LangGraphRecipeFactory:
             orchestrator_instructions=(
                 "You are an expert software engineer. Follow the plan "
                 "step by step. Execute each step precisely."
+            ),
+        )
+
+    @staticmethod
+    def reflexion(
+        *,
+        api_key: str | None = None,
+        api_base: str | None = None,
+        executor_model: str = "openai/openai/gpt-5.2",
+        critic_model: str = "openai/nvidia/nvidia/nemotron-3-super-v3",
+        mcp_servers: list[MCPServerSpec] | None = None,
+        max_iterations: int = 30,
+        max_reflections: int = 2,
+    ) -> NemoSwitchyardLangGraphOrchestratorStrategyConfig:
+        """Reflexion loop — executor answers, critic critiques, executor retries.
+
+        Graph type: ``reflexion``.  Unlike ``evaluator``, the critic
+        never produces the user-facing answer; it only emits a
+        structured ``{status, issues, patch}`` verdict.  On ``fail`` and
+        with reflections remaining, the critic appends a ``HumanMessage``
+        containing the critique and routes back to the executor, which
+        retries with tool access and the full conversation history.
+        On ``pass`` or when ``max_reflections`` is reached, the graph
+        ends with the executor's own final answer.
+
+        This is usually a better choice than ``evaluator_optimizer``
+        when the executor has tools: the *executor* — which has the
+        tools and caused the defect — gets to fix its own answer,
+        rather than a tool-less reviewer guessing at a rewrite.
+
+        Defaults pair a GPT-5.2 executor with an NVIDIA Nemotron critic
+        for independent failure modes.  Use ``critic_model`` /
+        ``executor_model`` to customise.  ``max_reflections=2`` bounds
+        the cost overhead to at most two extra executor turns.
+        """
+        return NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+            graph_type="reflexion",
+            nodes=[
+                LangGraphNodeConfig(name="executor", model_id=executor_model),
+                LangGraphNodeConfig(
+                    name="critic",
+                    model_id=critic_model,
+                    instructions=_CRITIC_INSTRUCTIONS,
+                ),
+            ],
+            mcp_servers=mcp_servers or [],
+            max_iterations=max_iterations,
+            max_reflections=max_reflections,
+            api_key=api_key,
+            base_url=api_base,
+            orchestrator_instructions=(
+                "You are an expert software engineer and systems "
+                "administrator. Follow the user's instructions precisely. "
+                "A critic will review your answer — when you receive "
+                "reviewer feedback, address each concrete issue and "
+                "revise your answer, keeping the parts that were already "
+                "correct. Be concise and actionable."
             ),
         )
