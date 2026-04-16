@@ -756,6 +756,7 @@ def _cmd_recipe_claude_code(args: argparse.Namespace) -> None:
     recipe_kwargs: dict = {
         "strong_model": args.strong_model,
         "weak_model": args.weak_model,
+        "router_type": args.router_type,
         "threshold": args.threshold,
     }
     if api_key is not None:
@@ -765,15 +766,39 @@ def _cmd_recipe_claude_code(args: argparse.Namespace) -> None:
 
     switchyard = NemoSwitchyardRecipes.claude_code_recipe(**recipe_kwargs)
 
+    strategies = list(switchyard.strategies)
+    if args.enable_trace_logging:
+        from nemo_switchyard.config.streaming_data_logging import (
+            NemoSwitchyardStreamingDataLoggingStrategyConfig,
+        )
+        from nemo_switchyard.strategy.request_buffer import (
+            NemoSwitchyardRequestBufferStrategy,
+        )
+        from nemo_switchyard.strategy.streaming_data_logging import (
+            NemoSwitchyardStreamingDataLoggingStrategy,
+        )
+
+        trace_config = NemoSwitchyardStreamingDataLoggingStrategyConfig(
+            log_dir=args.trace_log_dir,
+            processor_type=args.trace_processor_type,
+            provider_id="claude-code",
+            agent="claude-code-router",
+        )
+        strategies.insert(0, NemoSwitchyardRequestBufferStrategy())
+        strategies.append(NemoSwitchyardStreamingDataLoggingStrategy(trace_config))
+        logger.info(
+            "Trace logging enabled: dir=%s, format=%s",
+            args.trace_log_dir, args.trace_processor_type,
+        )
+
     logger.info(
         "Claude Code recipe: router=random, threshold=%s, strong=%s, weak=%s",
         args.threshold, args.strong_model, args.weak_model,
     )
 
     _build_and_serve(
-        args, switchyard.strategies,
+        args, strategies,
         inbound_default="anthropic",
-        include_models=False,
     )
 
 
@@ -1126,6 +1151,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Weak model for simple queries (default: nemotron-3-super-v3)",
     )
     cc.add_argument(
+        "--router-type", type=str, default="bert",
+        choices=["bert", "causal_llm", "mf", "sw_ranking", "random"],
+        help="Router algorithm (default: bert)",
+    )
+    cc.add_argument(
         "--threshold", type=float, default=0.5,
         help="Routing threshold 0.0-1.0 (default: 0.5 = 50/50 split)",
     )
@@ -1135,6 +1165,19 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Inbound API format (default: anthropic)",
     )
     cc.add_argument("--reload", action="store_true", help="Enable auto-reload")
+    cc.add_argument(
+        "--enable-trace-logging", action="store_true", default=False,
+        help="Enable per-request trace logging to JSONL files.",
+    )
+    cc.add_argument(
+        "--trace-log-dir", type=str, default="./logs/claude_code_traces",
+        help="Directory for trace log files (default: ./logs/claude_code_traces)",
+    )
+    cc.add_argument(
+        "--trace-processor-type", type=str, default="pair",
+        choices=["pair", "message_history"],
+        help="Log processor format (default: pair)",
+    )
     cc.set_defaults(func=_cmd_recipe_claude_code)
 
     def _recipe_help(args: argparse.Namespace) -> None:

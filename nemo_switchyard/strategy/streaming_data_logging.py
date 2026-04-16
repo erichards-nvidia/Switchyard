@@ -206,7 +206,7 @@ class StreamingResponseWrapper:
         self,
         stream: AsyncIterator[Any],
         ctx: "ProxyContext",
-        log_callback: Callable[["ProxyContext", str, list[dict[str, Any]], dict[str, int], str | None, list[str] | None], None],
+        log_callback: Callable[["ProxyContext", str, list[dict[str, Any]], dict[str, int], str | None, list[str] | None, float], None],
         max_content_length: int | None = None,
     ) -> None:
         """
@@ -223,6 +223,7 @@ class StreamingResponseWrapper:
         self._ctx = ctx
         self._log_callback = log_callback
         self._max_content_length = max_content_length
+        self._start_time = time.monotonic()
 
         # Accumulated data
         self._accumulated_content = ""
@@ -331,10 +332,12 @@ class StreamingResponseWrapper:
         # Get reasoning content (None if empty)
         reasoning_content = self._accumulated_reasoning_content or None
 
+        duration_ms = round((time.monotonic() - self._start_time) * 1000, 1)
+
         try:
             self._log_callback(
                 self._ctx, content, self._tool_calls, self._usage, reasoning_content,
-                self._accumulation_errors or None,
+                self._accumulation_errors or None, duration_ms,
             )
         except Exception as e:
             logger.error(f"Error in streaming log callback: {e}")
@@ -496,6 +499,7 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
         usage: dict[str, int],
         reasoning_content: str | None = None,
         accumulation_errors: list[str] | None = None,
+        duration_ms: float = 0.0,
     ) -> None:
         """
         Log the streaming response after accumulation.
@@ -547,6 +551,8 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
         routing_meta = ctx.metadata.get("_routing")
         if routing_meta:
             entry["routing"] = routing_meta
+
+        entry["duration_ms"] = duration_ms
 
         # Flag partial data so downstream consumers know the trace is incomplete
         if accumulation_errors:
@@ -641,7 +647,8 @@ class NemoSwitchyardStreamingDataLoggingStrategy(NemoSwitchyardStrategy):
                 usage_dict["total_tokens"] = (getattr(u, "total_tokens", 0) or 0) if not isinstance(u, dict) else u.get("total_tokens", 0)
 
             self._log_streaming_response(
-                ctx, content, tool_calls_list, usage_dict, reasoning_content
+                ctx, content, tool_calls_list, usage_dict, reasoning_content,
+                duration_ms=0.0,
             )
         except Exception as e:
             logger.warning(f"Failed to log non-streaming response: {e}")

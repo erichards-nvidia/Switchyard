@@ -38,6 +38,22 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+_SENSITIVE_HEADERS = frozenset({
+    "authorization", "cookie", "set-cookie", "x-api-key", "proxy-authorization",
+})
+
+
+def _redact_headers(headers: Any) -> dict[str, str]:
+    """Convert request headers to a dict, redacting sensitive values."""
+    redacted: dict[str, str] = {}
+    for name, value in headers.items():
+        lower = name.lower()
+        if lower in _SENSITIVE_HEADERS or "token" in lower or "secret" in lower:
+            redacted[name] = "[REDACTED]"
+        else:
+            redacted[name] = value
+    return redacted
+
 # Internal APIRouter -- implementation detail, not part of public API.
 _api_routes = APIRouter()
 
@@ -416,6 +432,9 @@ async def messages(
         "messages": openai_messages,
         "max_tokens": body.max_tokens,
     }
+
+    # Capture HTTP headers (with sensitive values redacted) for trace logging.
+    request_dict["_proxy_headers"] = _redact_headers(request.headers)
 
     if body.temperature is not None:
         request_dict["temperature"] = body.temperature
