@@ -7,7 +7,6 @@ import logging
 from openai import AsyncStream
 
 from nemo_switchyard.chat_request.base import ChatRequest
-from nemo_switchyard.chat_request.openai_chat import OpenAIChatRequest
 from nemo_switchyard.chat_response.base import ChatResponse
 from nemo_switchyard.chat_response.openai_chat import (
     CompletionChatResponse,
@@ -17,6 +16,7 @@ from nemo_switchyard.chat_response.openai_chat import (
 from nemo_switchyard.core.llm_client import OpenAILLMClient
 from nemo_switchyard.core.proxy_context import ProxyContext
 from nemo_switchyard.infra.roles import LLMBackend
+from nemo_switchyard.translation.request_engine import ChatRequestTranslationEngine
 
 log = logging.getLogger(__name__)
 
@@ -25,26 +25,24 @@ class OpenAILLMBackend(LLMBackend):
     """Backend that calls an OpenAI-compatible Chat Completions API.
 
     Wraps the existing ``OpenAILLMClient`` and returns strongly typed
-    ``ChatResponse`` subclasses.  For now, expects the request to
-    already be an ``OpenAIChatRequest`` — translation engine integration
-    comes in a later phase.
+    ``ChatResponse`` subclasses.  Automatically translates non-OpenAI
+    requests to Chat Completions format via ``ChatRequestTranslationEngine``.
     """
 
     def __init__(self, client: OpenAILLMClient) -> None:
         self._client = client
 
     async def call(self, ctx: ProxyContext, request: ChatRequest) -> ChatResponse:
-        if not isinstance(request, OpenAIChatRequest):
-            raise TypeError(
-                f"OpenAILLMBackend expects OpenAIChatRequest, got {type(request).__name__}. "
-                "Translation engine integration is not yet implemented."
-            )
+        openai_request = ChatRequestTranslationEngine.to_openai_chat(request)
 
-        model = request.body.get("model", "<unknown>")
+        model = openai_request.body.get("model", "<unknown>")
         ctx.metadata["_proxy_actual_model"] = model
-        log.debug("OpenAILLMBackend: model=%s, stream=%s", model, request.body.get("stream"))
+        log.debug(
+            "OpenAILLMBackend: model=%s, stream=%s",
+            model, openai_request.body.get("stream"),
+        )
 
-        result = await self._client.acompletion(**request.body)
+        result = await self._client.acompletion(**openai_request.body)
 
         if isinstance(result, AsyncStream):
             return StreamingChatResponse(ResponseStream(result))

@@ -1,9 +1,8 @@
-"""Tests for SwitchyardV2 executor, OpenAILLMBackend, and DefaultResponseTranslator."""
+"""Tests for SwitchyardV2 executor and OpenAILLMBackend."""
 
 from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock, MagicMock
 
-import pytest
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from openai.types.chat.chat_completion import Choice
 from openai.types.chat.chat_completion_chunk import Choice as ChunkChoice
@@ -14,15 +13,14 @@ from openai.types.completion_usage import CompletionUsage
 from nemo_switchyard.chat_request import AnthropicChatRequest, OpenAIChatRequest
 from nemo_switchyard.chat_response import (
     CompletionChatResponse,
-    ResponseStream,
     StreamingChatResponse,
 )
 from nemo_switchyard.core.proxy_context import ProxyContext
 from nemo_switchyard.infra import (
-    DefaultResponseTranslator,
     OpenAILLMBackend,
     RequestProcessor,
     ResponseProcessor,
+    ResponseTranslator,
     SwitchyardV2,
 )
 
@@ -93,6 +91,13 @@ class ContentUpperProcessor(ResponseProcessor):
         return response
 
 
+class PassthroughTranslator(ResponseTranslator):
+    """Returns the response body as-is (completion object or stream)."""
+
+    async def translate(self, ctx, request, response):
+        return response.body
+
+
 # ---------------------------------------------------------------------------
 # OpenAILLMBackend
 # ---------------------------------------------------------------------------
@@ -143,14 +148,21 @@ class TestOpenAILLMBackend:
         resp = await backend.call(ProxyContext(), make_request())
         assert isinstance(resp, StreamingChatResponse)
 
-    async def test_rejects_non_openai_request(self):
+    async def test_auto_translates_non_openai_request(self):
         mock_client = MagicMock()
+        mock_client.acompletion = AsyncMock(return_value=make_completion())
         backend = OpenAILLMBackend(mock_client)
         anthropic_req = AnthropicChatRequest({
-            "model": "claude-sonnet-4-20250514", "messages": [], "max_tokens": 1024,
+            "model": "claude-sonnet-4-20250514",
+            "messages": [{"role": "user", "content": "Hi"}],
+            "max_tokens": 1024,
         })
-        with pytest.raises(TypeError, match="OpenAILLMBackend expects OpenAIChatRequest"):
-            await backend.call(ProxyContext(), anthropic_req)
+        resp = await backend.call(ProxyContext(), anthropic_req)
+        assert isinstance(resp, CompletionChatResponse)
+        # Verify the client was called with OpenAI-format kwargs
+        call_kwargs = mock_client.acompletion.call_args.kwargs
+        assert "messages" in call_kwargs
+        assert call_kwargs["model"] == "claude-sonnet-4-20250514"
 
     async def test_stores_actual_model_in_context(self):
         mock_client = MagicMock()
@@ -160,40 +172,6 @@ class TestOpenAILLMBackend:
         ctx = ProxyContext()
         await backend.call(ctx, make_request(model="gpt-4o-mini"))
         assert ctx.metadata["_proxy_actual_model"] == "gpt-4o-mini"
-
-
-# ---------------------------------------------------------------------------
-# DefaultResponseTranslator
-# ---------------------------------------------------------------------------
-
-
-class TestDefaultResponseTranslator:
-    async def test_openai_completion_passthrough(self):
-        completion = make_completion(content="hi")
-        resp = CompletionChatResponse(completion)
-        translator = DefaultResponseTranslator()
-        result = await translator.translate(ProxyContext(), make_request(), resp)
-        assert result is completion
-
-    async def test_openai_streaming_passthrough(self):
-        async def empty() -> AsyncIterator[ChatCompletionChunk]:
-            return
-            yield  # make it an async generator
-
-        stream = ResponseStream(empty())
-        resp = StreamingChatResponse(stream)
-        translator = DefaultResponseTranslator()
-        result = await translator.translate(ProxyContext(), make_request(), resp)
-        assert result is stream
-
-    async def test_unsupported_format_raises(self):
-        resp = CompletionChatResponse(make_completion())
-        translator = DefaultResponseTranslator()
-        anthropic_req = AnthropicChatRequest({
-            "model": "claude-sonnet-4-20250514", "messages": [], "max_tokens": 1024,
-        })
-        with pytest.raises(NotImplementedError, match="not yet implemented"):
-            await translator.translate(ProxyContext(), anthropic_req, resp)
 
 
 # ---------------------------------------------------------------------------
@@ -207,7 +185,7 @@ class TestSwitchyardV2:
         mock_client.acompletion = AsyncMock(return_value=make_completion(content="base"))
         defaults = {
             "backend": OpenAILLMBackend(mock_client),
-            "translator": DefaultResponseTranslator(),
+            "translator": PassthroughTranslator(),
         }
         defaults.update(overrides)
         return SwitchyardV2(**defaults)

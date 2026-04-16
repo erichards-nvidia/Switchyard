@@ -26,6 +26,10 @@ from nemo_switchyard.chat_response import (
     ResponseStream,
     StreamingChatResponse,
 )
+from nemo_switchyard.translation import (
+    ChatRequestTranslationEngine,
+    ChatResponseTranslationEngine,
+)
 from nemo_switchyard.config.latency_routing import (
     NemoSwitchyardLatencyRoutingStrategyConfig,
 )
@@ -77,7 +81,6 @@ from nemo_switchyard.core.exceptions import (
 from nemo_switchyard.core.nemo_switchyard import NemoSwitchyard
 from nemo_switchyard.core.recipes import NemoSwitchyardRecipes, RecipeName
 from nemo_switchyard.infra import (
-    DefaultResponseTranslator,
     LLMBackend,
     OpenAILLMBackend,
     RequestProcessor,
@@ -121,7 +124,9 @@ __all__ = [
     "ResponseProcessor",
     "ResponseTranslator",
     "OpenAILLMBackend",
-    "DefaultResponseTranslator",
+    # Translation engines (V2)
+    "ChatRequestTranslationEngine",
+    "ChatResponseTranslationEngine",
     # ChatResponse types (V2)
     "ChatResponse",
     "ChatResponseType",

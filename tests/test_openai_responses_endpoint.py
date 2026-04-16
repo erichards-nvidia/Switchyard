@@ -9,10 +9,10 @@ import pytest
 
 from nemo_switchyard.server.endpoints.openai_responses_endpoint import (
     OpenAIResponsesEndpoint,
-    _stream_responses_sse,
 )
 from nemo_switchyard.translation.responses_openai import (
     convert_chat_response_to_responses,
+    stream_chat_to_responses_sse,
 )
 
 # ---------------------------------------------------------------------------
@@ -62,7 +62,7 @@ async def _collect_events(
     chat_chunks: list[MockChunk],
     body: Optional[dict[str, Any]] = None,
 ) -> list[dict[str, Any]]:
-    """Run _stream_responses_sse and collect all parsed events."""
+    """Run stream_chat_to_responses_sse and collect all parsed events."""
     if body is None:
         body = {"model": "test-model"}
 
@@ -71,7 +71,7 @@ async def _collect_events(
             yield c
 
     events = []
-    async for raw in _stream_responses_sse(_aiter(), body):
+    async for raw in stream_chat_to_responses_sse(_aiter(), body):
         # Parse "event: <type>\ndata: <json>\n\n"
         lines = raw.strip().split("\n")
         event_type = lines[0].split("event: ", 1)[1]
