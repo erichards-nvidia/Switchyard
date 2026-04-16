@@ -230,6 +230,16 @@ def _make_tool_handler(internal_tools: list[Any]) -> Callable[[dict], dict]:
     Classifies tool calls as internal (in ``internal_tools``) or external
     (client-provided).  Executes internal tools inline; calls
     ``interrupt()`` for external tools so the client can execute them.
+
+    .. important::
+       This node intentionally **does not** bump ``state["iteration"]``.
+       Only LLM-backed nodes (executor / reviewer / planner / critic)
+       increment it, so ``iteration`` counts LLM invocations rather than
+       graph steps.  A tool-heavy turn that triggers many rounds of
+       internal tool execution therefore stays within the semantic
+       budget set by ``max_iterations``.  The framework-level
+       ``recursion_limit`` still bounds total super-steps — see
+       ``NemoSwitchyardLangGraphOrchestratorStrategy._build_graph_config``.
     """
     def tool_handler(state: dict) -> dict:
         from langgraph.types import interrupt
@@ -269,6 +279,8 @@ def _make_tool_handler(internal_tools: list[Any]) -> Callable[[dict], dict]:
                 ],
             })
 
+        # Deliberately no "iteration" key in this update — tool execution
+        # is "free" as far as the semantic budget is concerned.
         return {"messages": internal_results}
 
     return tool_handler

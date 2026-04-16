@@ -163,6 +163,30 @@ class NemoSwitchyardLangGraphOrchestratorStrategy(NemoSwitchyardStrategy):
         messages = data.get("messages", [])
         return bool(messages) and messages[-1].get("role") == "tool"
 
+    def _build_graph_config(self, thread_id: str) -> dict[str, Any]:
+        """Build the ``RunnableConfig`` for a graph invocation.
+
+        Sets ``recursion_limit`` — the LangGraph framework-level cap on
+        super-steps — to a bounded multiple of ``max_iterations`` so the
+        **manual** ``iteration`` counter in graph state (which only
+        counts LLM-backed node invocations — see
+        :func:`langgraph_graph._make_tool_handler`) is the binding
+        semantic budget, while the framework limit remains a
+        defense-in-depth backstop.
+
+        We multiply because a single semantic "iteration" can cost up
+        to ~3 super-steps in the worst-case topology (e.g. reflexion:
+        ``executor → tool_handler → executor → critic``).  ``×4 + 10``
+        clears that with margin, so ``max_iterations`` always fires
+        first in a healthy graph; if a routing bug creates a cycle
+        that never passes through an LLM node, the framework limit
+        catches it and raises ``GraphRecursionError``.
+        """
+        return {
+            "configurable": {"thread_id": thread_id},
+            "recursion_limit": max(50, self._config.max_iterations * 4 + 10),
+        }
+
     # ------------------------------------------------------------------
     # Response builders
     # ------------------------------------------------------------------
@@ -297,7 +321,7 @@ class NemoSwitchyardLangGraphOrchestratorStrategy(NemoSwitchyardStrategy):
 
         model = data.get("model", "unknown")
         thread_id = self._thread_id_from_request(data)
-        graph_config = {"configurable": {"thread_id": thread_id}}
+        graph_config = self._build_graph_config(thread_id)
 
         with self._stats_lock:
             self._stats.record_request()
@@ -332,7 +356,7 @@ class NemoSwitchyardLangGraphOrchestratorStrategy(NemoSwitchyardStrategy):
 
         model = data.get("model", "unknown")
         thread_id = self._thread_id_from_request(data)
-        graph_config = {"configurable": {"thread_id": thread_id}}
+        graph_config = self._build_graph_config(thread_id)
         stream_id = f"chatcmpl-lg-{uuid.uuid4().hex[:12]}"
         created = int(time.time())
 

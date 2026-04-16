@@ -713,6 +713,90 @@ class TestAsyncProcess:
         assert tc.function.name == "shell_exec"
         assert json.loads(tc.function.arguments) == {"cmd": "ls"}
 
+    async def test_graph_config_sets_recursion_limit(self):
+        """Graph invocation must pass a ``recursion_limit`` large enough that
+        the manual ``iteration`` counter — not the framework super-step cap —
+        is what fires in healthy runs."""
+        from langchain_core.messages import AIMessage
+
+        from nemo_switchyard.strategy.orchestrator.langgraph import (
+            NemoSwitchyardLangGraphOrchestratorStrategy,
+        )
+
+        config = _make_config()
+        config.max_iterations = 40
+        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(config)
+
+        mock_result = {
+            "messages": [AIMessage(content="ok")],
+            "client_tools": [],
+            "internal_tool_names": set(),
+            "iteration": 1,
+        }
+        mock_snapshot = MagicMock()
+        mock_snapshot.next = []
+
+        mock_graph = AsyncMock()
+        mock_graph.ainvoke = AsyncMock(return_value=mock_result)
+        mock_graph.aget_state = AsyncMock(return_value=mock_snapshot)
+
+        strategy._graph = mock_graph
+        strategy._graph_built = True
+
+        ctx = ProxyContext()
+        await strategy.aprocess(ctx, {
+            "model": "gpt-4o",
+            "messages": [{"role": "user", "content": "hi"}],
+        })
+
+        graph_config = mock_graph.ainvoke.call_args.kwargs["config"]
+        assert "recursion_limit" in graph_config
+        recursion_limit = graph_config["recursion_limit"]
+        assert recursion_limit >= config.max_iterations * 3, (
+            "recursion_limit should leave headroom for the worst-case "
+            "super-step cost per LLM call (~3 in reflexion topology); "
+            f"got {recursion_limit} for max_iterations={config.max_iterations}"
+        )
+        assert graph_config["configurable"]["thread_id"], (
+            "thread_id must still be passed for checkpointer state lookup"
+        )
+
+    async def test_recursion_limit_floor_for_small_max_iterations(self):
+        """With tiny ``max_iterations`` (e.g. 1) the recursion_limit should
+        still be large enough for a reasonable graph to run — the helper
+        applies a minimum floor, not just a blind multiplier."""
+        from langchain_core.messages import AIMessage
+
+        from nemo_switchyard.strategy.orchestrator.langgraph import (
+            NemoSwitchyardLangGraphOrchestratorStrategy,
+        )
+
+        config = _make_config()
+        config.max_iterations = 1
+        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(config)
+
+        mock_snapshot = MagicMock()
+        mock_snapshot.next = []
+
+        mock_graph = AsyncMock()
+        mock_graph.ainvoke = AsyncMock(return_value={
+            "messages": [AIMessage(content="ok")], "iteration": 1,
+        })
+        mock_graph.aget_state = AsyncMock(return_value=mock_snapshot)
+        strategy._graph = mock_graph
+        strategy._graph_built = True
+
+        ctx = ProxyContext()
+        await strategy.aprocess(ctx, {
+            "model": "gpt-4o",
+            "messages": [{"role": "user", "content": "hi"}],
+        })
+
+        graph_config = mock_graph.ainvoke.call_args.kwargs["config"]
+        assert graph_config["recursion_limit"] >= 25, (
+            "recursion_limit floor should at least match LangGraph's default"
+        )
+
     async def test_resume_invokes_with_command(self):
         from langchain_core.messages import AIMessage
 
@@ -1071,6 +1155,134 @@ class TestInstructionsFlowToLLM:
 
         assert len(captured) == 1
         assert not any(isinstance(m, SystemMessage) for m in captured[0])
+
+
+class TestIterationCounterSemantics:
+    """``iteration`` counts LLM invocations only — tool execution is free."""
+
+    @staticmethod
+    def _tool_calling_llm(capture: list):
+        """Mock LLM: first call emits tool_calls, second call emits plain content."""
+        from unittest.mock import MagicMock
+
+        from langchain_core.messages import AIMessage
+
+        mock = MagicMock()
+        mock.bind_tools = MagicMock(return_value=mock)
+
+        def _invoke(msgs):
+            capture.append(list(msgs))
+            if len(capture) == 1:
+                return AIMessage(
+                    content="",
+                    tool_calls=[{
+                        "name": "dummy_tool",
+                        "args": {"x": 1},
+                        "id": "call_1",
+                        "type": "tool_call",
+                    }],
+                )
+            return AIMessage(content="Final answer.")
+
+        mock.invoke = _invoke
+        return mock
+
+    @staticmethod
+    def _dummy_tool():
+        from unittest.mock import MagicMock
+
+        tool = MagicMock()
+        tool.name = "dummy_tool"
+        tool.invoke = MagicMock(return_value="tool-result")
+        return tool
+
+    def test_tool_handler_does_not_increment_iteration(self):
+        """Two LLM calls with a tool round-trip in between should give iteration=2.
+
+        If tool_handler accidentally bumped iteration we'd see iteration=3, and
+        the semantic ``max_iterations`` budget would silently shrink by one for
+        every internal tool round-trip.
+        """
+        from unittest.mock import patch
+
+        from langchain_core.messages import HumanMessage
+
+        from nemo_switchyard.config.orchestrator.langgraph import (
+            LangGraphNodeConfig,
+            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+        )
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+
+        captured: list = []
+        llm = self._tool_calling_llm(captured)
+        tool = self._dummy_tool()
+
+        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+            graph_type="executor",
+            nodes=[LangGraphNodeConfig(name="executor", model_id="exec")],
+            max_iterations=10,
+        )
+        with patch(
+            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            return_value=llm,
+        ):
+            graph = GraphBuilder.build(config, internal_tools=[tool])
+
+        final_state = graph.invoke({
+            "messages": [HumanMessage(content="use the tool")],
+            "client_tools": [],
+            "internal_tool_names": {"dummy_tool"},
+            "iteration": 0,
+        })
+
+        assert len(captured) == 2, "LLM should have been called twice"
+        assert tool.invoke.call_count == 1, "Internal tool should have run once"
+        assert final_state["iteration"] == 2, (
+            "iteration must count LLM calls only; tool_handler execution "
+            "should not contribute to the semantic budget"
+        )
+
+    def test_max_iterations_is_the_binding_budget_in_tool_loops(self):
+        """``max_iterations=1`` must cap at exactly one LLM call, even in a tool loop.
+
+        The manual counter is semantic; if tool_handler contributed, the same
+        budget would allow more LLM calls than the user asked for — or fewer,
+        depending on the bug direction.  We pin "exactly one" here.
+        """
+        from unittest.mock import patch
+
+        from langchain_core.messages import HumanMessage
+
+        from nemo_switchyard.config.orchestrator.langgraph import (
+            LangGraphNodeConfig,
+            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+        )
+        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+
+        captured: list = []
+        llm = self._tool_calling_llm(captured)
+        tool = self._dummy_tool()
+
+        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+            graph_type="executor",
+            nodes=[LangGraphNodeConfig(name="executor", model_id="exec")],
+            max_iterations=1,
+        )
+        with patch(
+            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            return_value=llm,
+        ):
+            graph = GraphBuilder.build(config, internal_tools=[tool])
+
+        final_state = graph.invoke({
+            "messages": [HumanMessage(content="use the tool")],
+            "client_tools": [],
+            "internal_tool_names": {"dummy_tool"},
+            "iteration": 0,
+        })
+
+        assert len(captured) == 1, "Only the first LLM call should have run"
+        assert final_state["iteration"] == 1
 
 
 class TestStructuredVerdictParser:
