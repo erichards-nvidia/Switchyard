@@ -4,10 +4,10 @@ import copy
 
 import pytest
 
-from nemo_switchyard.chat_request.anthropic import AnthropicChatRequest
-from nemo_switchyard.chat_request.openai_chat import OpenAIChatRequest
-from nemo_switchyard.chat_request.openai_responses import ResponsesChatRequest
-from nemo_switchyard.translation.request_engine import ChatRequestTranslationEngine
+from nemo_switchyard.foundation.chat_request.anthropic import AnthropicChatRequest
+from nemo_switchyard.foundation.chat_request.openai_chat import OpenAIChatRequest
+from nemo_switchyard.foundation.chat_request.openai_responses import ResponsesChatRequest
+from nemo_switchyard.foundation.translation.request_engine import ChatRequestTranslationEngine
 
 E = ChatRequestTranslationEngine
 

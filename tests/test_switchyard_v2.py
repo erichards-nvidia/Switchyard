@@ -10,13 +10,13 @@ from openai.types.chat.chat_completion_chunk import ChoiceDelta
 from openai.types.chat.chat_completion_message import ChatCompletionMessage
 from openai.types.completion_usage import CompletionUsage
 
-from nemo_switchyard.chat_request import AnthropicChatRequest, OpenAIChatRequest
-from nemo_switchyard.chat_response import (
+from nemo_switchyard.core.proxy_context import ProxyContext
+from nemo_switchyard.foundation.chat_request import AnthropicChatRequest, OpenAIChatRequest
+from nemo_switchyard.foundation.chat_response import (
     CompletionChatResponse,
     StreamingChatResponse,
 )
-from nemo_switchyard.core.proxy_context import ProxyContext
-from nemo_switchyard.infra import (
+from nemo_switchyard.foundation.infra import (
     OpenAILLMBackend,
     RequestProcessor,
     ResponseProcessor,

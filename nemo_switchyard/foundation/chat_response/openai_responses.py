@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from openai.types.responses import Response as OpenAIResponse
 from openai.types.responses import ResponseStreamEvent
 
-from nemo_switchyard.chat_response.base import ChatResponse, ChatResponseType
+from nemo_switchyard.foundation.chat_response.base import ChatResponse, ChatResponseType
 
 log = logging.getLogger(__name__)
 

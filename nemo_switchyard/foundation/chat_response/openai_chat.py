@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
 
-from nemo_switchyard.chat_response.base import ChatResponse, ChatResponseType
+from nemo_switchyard.foundation.chat_response.base import ChatResponse, ChatResponseType
 
 log = logging.getLogger(__name__)
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from openai.types.chat.completion_create_params import CompletionCreateParamsBase
 
-from nemo_switchyard.chat_request.base import ChatRequest, ChatRequestType
+from nemo_switchyard.foundation.chat_request.base import ChatRequest, ChatRequestType
 
 
 class OpenAIChatRequest(ChatRequest):

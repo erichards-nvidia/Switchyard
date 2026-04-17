@@ -17,24 +17,26 @@ from anthropic.types import Message as AnthropicMessage
 from openai.types.chat import ChatCompletion
 from openai.types.responses import Response as OpenAIResponse
 
-from nemo_switchyard.chat_response.anthropic import (
+from nemo_switchyard.foundation.chat_response.anthropic import (
     AnthropicChatResponse,
     AnthropicStreamingChatResponse,
 )
-from nemo_switchyard.chat_response.base import ChatResponse
-from nemo_switchyard.chat_response.openai_chat import (
+from nemo_switchyard.foundation.chat_response.base import ChatResponse
+from nemo_switchyard.foundation.chat_response.openai_chat import (
     CompletionChatResponse,
     StreamingChatResponse,
 )
-from nemo_switchyard.chat_response.openai_responses import (
+from nemo_switchyard.foundation.chat_response.openai_responses import (
     ResponsesApiChatResponse,
     ResponsesApiStreamingChatResponse,
 )
-from nemo_switchyard.translation.anthropic_openai import (
+from nemo_switchyard.foundation.translation.anthropic_openai import (
     convert_anthropic_response_to_openai,
     convert_openai_response_to_anthropic,
 )
-from nemo_switchyard.translation.responses_openai import convert_chat_response_to_responses
+from nemo_switchyard.foundation.translation.responses_openai import (
+    convert_chat_response_to_responses,
+)
 
 log = logging.getLogger(__name__)
 

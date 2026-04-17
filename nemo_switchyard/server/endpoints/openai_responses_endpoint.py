@@ -17,13 +17,13 @@ from typing import TYPE_CHECKING, Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from nemo_switchyard.server.endpoints.endpoint_base import NemoSwitchyardEndpoint
-from nemo_switchyard.translation.responses_openai import (
+from nemo_switchyard.foundation.translation.responses_openai import (
     convert_chat_response_to_responses,
     convert_responses_request_to_chat_completions,
     stream_chat_to_responses_sse,
     synthesize_responses_sse,
 )
+from nemo_switchyard.server.endpoints.endpoint_base import NemoSwitchyardEndpoint
 
 if TYPE_CHECKING:
     from fastapi import FastAPI

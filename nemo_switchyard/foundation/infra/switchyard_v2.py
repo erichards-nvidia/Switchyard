@@ -12,9 +12,9 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from nemo_switchyard.chat_request.base import ChatRequest
 from nemo_switchyard.core.proxy_context import ProxyContext
-from nemo_switchyard.infra.roles import (
+from nemo_switchyard.foundation.chat_request.base import ChatRequest
+from nemo_switchyard.foundation.infra.roles import (
     LLMBackend,
     RequestProcessor,
     ResponseProcessor,

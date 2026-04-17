@@ -7,18 +7,18 @@ each with non-streaming and streaming variants.
 
 from typing import Union
 
-from nemo_switchyard.chat_response.anthropic import (
+from nemo_switchyard.foundation.chat_response.anthropic import (
     AnthropicChatResponse,
     AnthropicResponseStream,
     AnthropicStreamingChatResponse,
 )
-from nemo_switchyard.chat_response.base import ChatResponse, ChatResponseType
-from nemo_switchyard.chat_response.openai_chat import (
+from nemo_switchyard.foundation.chat_response.base import ChatResponse, ChatResponseType
+from nemo_switchyard.foundation.chat_response.openai_chat import (
     CompletionChatResponse,
     ResponseStream,
     StreamingChatResponse,
 )
-from nemo_switchyard.chat_response.openai_responses import (
+from nemo_switchyard.foundation.chat_response.openai_responses import (
     ResponsesApiChatResponse,
     ResponsesApiStream,
     ResponsesApiStreamingChatResponse,

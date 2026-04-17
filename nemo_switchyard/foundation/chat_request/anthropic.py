@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from anthropic.types.message_create_params import MessageCreateParamsBase
 
-from nemo_switchyard.chat_request.base import ChatRequest, ChatRequestType
+from nemo_switchyard.foundation.chat_request.base import ChatRequest, ChatRequestType
 
 
 class AnthropicChatRequest(ChatRequest):
