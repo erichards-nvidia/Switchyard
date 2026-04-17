@@ -20,10 +20,6 @@ from nemo_switchyard.strategy.routellm import (  # noqa: E402
     NemoSwitchyardRouteLLMStrategy,
 )
 
-# The default `router_type="bert"` triggers a HuggingFace model download at
-# construction time.  Tests that don't exercise the router itself pass
-# `router_type="random"` to stay offline; tests that assert the default value
-# inspect the signature instead of constructing.
 _OFFLINE_ROUTER = "random"
 
 # ------------------------------------------------------------------
@@ -59,15 +55,17 @@ class TestClaudeCodeRecipe:
         assert len(proxy.strategies) == 1
         assert isinstance(proxy.strategies[0], NemoSwitchyardRouteLLMStrategy)
 
-    def test_recipe_signature_default_router_is_bert(self):
-        """The factory's own default is 'bert' — inspected via signature so the test
-        stays offline (constructing with bert triggers a HuggingFace download)."""
+    def test_recipe_signature_default_router_is_random(self):
+        """Default router MUST stay 'random' — bert triggers a HuggingFace model
+        download at construction time, which breaks offline/CI usage of the
+        recipe factory and every test that instantiates it with defaults.
+        If you want bert, pass it explicitly."""
         sig = inspect.signature(NemoSwitchyardRecipes.claude_code_recipe)
-        assert sig.parameters["router_type"].default == "bert"
+        assert sig.parameters["router_type"].default == "random"
 
     def test_recipe_signature_default_threshold(self):
         sig = inspect.signature(NemoSwitchyardRecipes.claude_code_recipe)
-        assert sig.parameters["threshold"].default == 0.7
+        assert sig.parameters["threshold"].default == 0.5
 
     def test_recipe_custom_router_type(self):
         proxy = NemoSwitchyardRecipes.claude_code_recipe(router_type="random")
@@ -144,8 +142,9 @@ class TestRecipeCLI:
         assert args.threshold == 0.3
 
     def test_recipe_default_router_type(self, parser: argparse.ArgumentParser):
+        """Default must stay 'random' — see test_recipe_signature_default_router_is_random."""
         args = parser.parse_args(["recipe", "claude-code"])
-        assert args.router_type == "bert"
+        assert args.router_type == "random"
 
     def test_recipe_accepts_router_type_flag(self, parser: argparse.ArgumentParser):
         args = parser.parse_args(["recipe", "claude-code", "--router-type", "mf"])

@@ -1151,9 +1151,9 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Weak model for simple queries (default: nemotron-3-super-v3)",
     )
     cc.add_argument(
-        "--router-type", type=str, default="bert",
+        "--router-type", type=str, default="random",
         choices=["bert", "causal_llm", "mf", "sw_ranking", "random"],
-        help="Router algorithm (default: bert)",
+        help="Router algorithm (default: random)",
     )
     cc.add_argument(
         "--threshold", type=float, default=0.5,

@@ -36,23 +36,9 @@ from nemo_switchyard.translation.anthropic_openai import (
 if TYPE_CHECKING:
     from fastapi import FastAPI
 
+from nemo_switchyard.server.endpoints._header_utils import redact_headers
+
 logger = logging.getLogger(__name__)
-
-_SENSITIVE_HEADERS = frozenset({
-    "authorization", "cookie", "set-cookie", "x-api-key", "proxy-authorization",
-})
-
-
-def _redact_headers(headers: Any) -> dict[str, str]:
-    """Convert request headers to a dict, redacting sensitive values."""
-    redacted: dict[str, str] = {}
-    for name, value in headers.items():
-        lower = name.lower()
-        if lower in _SENSITIVE_HEADERS or "token" in lower or "secret" in lower:
-            redacted[name] = "[REDACTED]"
-        else:
-            redacted[name] = value
-    return redacted
 
 # Internal APIRouter -- implementation detail, not part of public API.
 _api_routes = APIRouter()
@@ -434,7 +420,7 @@ async def messages(
     }
 
     # Capture HTTP headers (with sensitive values redacted) for trace logging.
-    request_dict["_proxy_headers"] = _redact_headers(request.headers)
+    request_dict["_proxy_headers"] = redact_headers(request.headers)
 
     if body.temperature is not None:
         request_dict["temperature"] = body.temperature

@@ -1,26 +1,17 @@
-"""Tests for `_redact_headers` helper in the OpenAI and Anthropic endpoints.
+"""Tests for `redact_headers` in nemo_switchyard.server.endpoints._header_utils.
 
-Both endpoints define an identical `_redact_headers` helper that converts incoming
-`starlette.datastructures.Headers` (or any mapping) into a dict, scrubbing
-sensitive values so they can be safely captured on `request_dict["_proxy_headers"]`
-for trace logging.
+Converts incoming `starlette.datastructures.Headers` (or any mapping) into a
+dict, scrubbing sensitive values so they can be safely captured on
+`request_dict["_proxy_headers"]` for trace logging.
 """
 
 from __future__ import annotations
 
 import pytest
 
-from nemo_switchyard.server.endpoints.anthropic_endpoint import (
-    _redact_headers as anthropic_redact,
-)
-from nemo_switchyard.server.endpoints.openai_endpoint import (
-    _redact_headers as openai_redact,
-)
+from nemo_switchyard.server.endpoints._header_utils import redact_headers
 
-REDACTORS = [
-    pytest.param(openai_redact, id="openai"),
-    pytest.param(anthropic_redact, id="anthropic"),
-]
+REDACTORS = [pytest.param(redact_headers, id="redact_headers")]
 
 
 @pytest.mark.parametrize("redact", REDACTORS)
