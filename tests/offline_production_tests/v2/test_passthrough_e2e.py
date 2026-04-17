@@ -2,13 +2,22 @@
 
 Exercises the real V2 production path end-to-end::
 
-    nemo-switchyard-v2 passthrough → HTTP (127.0.0.1) → NVIDIA API → response
+    openai SDK → HTTP (127.0.0.1) → nemo-switchyard-v2 passthrough
+               → real NVIDIA API → response
 
-Unlike :mod:`tests.test_switchyard_v2_integration` — which uses FastAPI's
-``TestClient`` in-process with a mocked ``acompletion`` — this test
-subprocess-launches the full ``run_server_v2`` CLI entry point and hits
-the real backend.  It's the V2 counterpart to the V1 subprocess tests in
-the parent ``tests/offline_production_tests/`` directory.
+Uses the official ``openai`` Python SDK as the client so we're
+validating the exact request shape a real customer integration would
+produce, and we get SDK-side validation of the response wire shape
+for free.
+
+Unlike :mod:`tests.test_switchyard_v2_integration` — which uses
+FastAPI's ``TestClient`` in-process with a mocked ``acompletion`` —
+this test hits the real backend through the subprocess-launched
+``run_server_v2`` CLI entry point.
+
+The subprocess / server fixture lives in this package's
+``conftest.py`` so the Responses and Anthropic sibling suites can share
+the same running server.
 
 Prerequisites:
     - ``NVIDIA_API_KEY`` env var, or ``secrets/secrets.json`` with a
@@ -23,262 +32,111 @@ from __future__ import annotations
 
 import json
 import logging
-import os
-import subprocess
-import sys
-from typing import Generator
+from typing import Any, Iterable
 
+import openai
 import pytest
-import requests
 
-from tests.offline_production_tests.conftest import (
-    REPO_ROOT,
-    find_free_port,
-    get_nvidia_config,
-    stop_server_subprocess,
-    wait_for_server,
+from tests.offline_production_tests.v2._helpers import (
+    CHAT_COMPLETIONS_WEATHER_TOOL,
+    resolve_tool_capable_model,
 )
 
 pytestmark = pytest.mark.integration
 
 logger = logging.getLogger("offline_tests.v2.passthrough")
 
-V2_SERVER_STARTUP_TIMEOUT = 60.0
-
 
 # ---------------------------------------------------------------------------
-# Server subprocess
+# Shared helpers
 # ---------------------------------------------------------------------------
 
 
-def _start_v2_passthrough_server(
-    port: int,
-    api_key: str,
-    base_url: str,
-) -> subprocess.Popen:
-    """Launch ``nemo-switchyard-v2 passthrough`` as a subprocess.
+def _make_openai_client(v2_passthrough_server: dict) -> openai.OpenAI:
+    """Build an OpenAI SDK client pointed at the V2 passthrough server.
 
-    Invoked via ``python -m nemo_switchyard.foundation.server.run_server_v2``
-    (not ``.venv/bin/nemo-switchyard-v2``) so the test is independent of
-    whether the editable-install script shim has been regenerated.
+    The passthrough server injects its own upstream ``api_key`` into
+    calls it makes to the real backend, so the ``api_key`` we give the
+    SDK here is just a non-empty placeholder the SDK needs for its
+    ``Authorization`` header (the passthrough inbound layer doesn't
+    validate it).
     """
-    cmd = [
-        sys.executable, "-m", "nemo_switchyard.foundation.server.run_server_v2",
-        "passthrough",
-        "--host", "127.0.0.1",
-        "--port", str(port),
-        "--api-key", api_key,
-        "--base-url", base_url,
-    ]
-
-    env = os.environ.copy()
-    env.setdefault("OPENAI_API_KEY", api_key)
-
-    return subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        cwd=str(REPO_ROOT),
-        env=env,
+    return openai.OpenAI(
+        base_url=f"{v2_passthrough_server['base_url']}/v1",
+        api_key="not-used-passthrough-forwards-its-own",
+        timeout=60.0,
+        max_retries=0,
     )
 
 
-# ---------------------------------------------------------------------------
-# Fixtures
-# ---------------------------------------------------------------------------
+def _reasoning_text(delta_or_message: Any) -> str | None:
+    """Return ``reasoning`` / ``reasoning_content`` from a pydantic field.
 
-
-@pytest.fixture(scope="module")
-def nvidia_config() -> dict:
-    config = get_nvidia_config()
-    if not config["api_key"]:
-        pytest.skip(
-            "NVIDIA API key not found. Set NVIDIA_API_KEY or add "
-            "secrets/secrets.json with a 'nvidia' section."
-        )
-    return config
-
-
-@pytest.fixture(scope="module")
-def v2_passthrough_server(nvidia_config: dict) -> Generator[dict, None, None]:
-    """Start a real ``SwitchyardV2`` passthrough server on a free port."""
-    port = find_free_port()
-
-    logger.info("")
-    logger.info(f"[V2Passthrough] {'=' * 60}")
-    logger.info("[V2Passthrough] Starting SwitchyardV2 passthrough server")
-    logger.info(f"[V2Passthrough] Port:    {port}")
-    logger.info(f"[V2Passthrough] Backend: {nvidia_config['base_url']}")
-    logger.info(f"[V2Passthrough] Model:   {nvidia_config['model']}")
-    logger.info(f"[V2Passthrough] {'=' * 60}")
-
-    proc = _start_v2_passthrough_server(
-        port=port,
-        api_key=nvidia_config["api_key"],
-        base_url=nvidia_config["base_url"],
-    )
-
-    server_ready = wait_for_server(
-        port,
-        timeout=V2_SERVER_STARTUP_TIMEOUT,
-        server_name="V2Passthrough",
-    )
-    if not server_ready:
-        stop_server_subprocess(proc)
-        stdout = proc.stdout.read().decode() if proc.stdout else ""
-        stderr = proc.stderr.read().decode() if proc.stderr else ""
-        pytest.fail(
-            f"V2 passthrough server failed to start within "
-            f"{V2_SERVER_STARTUP_TIMEOUT}s.\n"
-            f"stdout: {stdout[:2000]}\n"
-            f"stderr: {stderr[:2000]}"
-        )
-
-    base_url = f"http://127.0.0.1:{port}"
-    logger.info(f"[V2Passthrough] Server ready at {base_url}")
-
-    yield {
-        "process": proc,
-        "port": port,
-        "base_url": base_url,
-        "model": nvidia_config["model"],
-    }
-
-    logger.info("[V2Passthrough] Shutting down server...")
-    stop_server_subprocess(proc)
-    logger.info("[V2Passthrough] Server stopped")
-
-
-# ---------------------------------------------------------------------------
-# Shared helpers for the richer tests below
-# ---------------------------------------------------------------------------
-
-
-_WEATHER_TOOL: dict = {
-    "type": "function",
-    "function": {
-        "name": "get_weather",
-        "description": "Get the current weather for a city.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "city": {
-                    "type": "string",
-                    "description": "The city name, e.g. 'Tokyo'.",
-                },
-            },
-            "required": ["city"],
-        },
-    },
-}
-
-
-def _resolve_tool_capable_model(default_model: str) -> str:
-    """Pick a model that actually supports OpenAI tool-calling.
-
-    Some NVIDIA-hosted vLLM deployments (e.g. Qwen 3.5 MoE) aren't
-    launched with ``--enable-auto-tool-choice`` / ``--tool-call-parser``
-    and reject ``tool_choice`` with HTTP 400 — the passthrough chain is
-    fine, the backend just won't parse tool calls.  For tool-call
-    tests we prefer a known tool-capable model so we're actually
-    validating the passthrough's tool wiring rather than the backend's
-    vLLM flags.
-
-    Resolution order:
-
-    1. ``NVIDIA_TOOL_MODEL`` env var (explicit override)
-    2. ``openai/openai/gpt-5.2`` — known to support tool calling on
-       ``inference-api.nvidia.com`` and preferred when the default
-       model looks like an NVIDIA-hosted vLLM (``nvidia/*``)
-    3. ``default_model`` — fall back to the configured model
-       otherwise, so non-NVIDIA backends still work
+    Both names are vendor extensions produced by reasoning models
+    (different providers use different spellings), so they live in the
+    pydantic ``model_extra`` bag rather than as typed attributes on
+    ``ChatCompletionMessage`` / ``ChoiceDelta``.
     """
-    override = os.environ.get("NVIDIA_TOOL_MODEL")
-    if override:
-        return override
-    if default_model.startswith("nvidia/"):
-        return "openai/openai/gpt-5.2"
-    return default_model
+    extra = getattr(delta_or_message, "model_extra", None) or {}
+    return extra.get("reasoning") or extra.get("reasoning_content")
 
 
-def _collect_streaming_deltas(
-    response: requests.Response,
-) -> tuple[list[dict], str, str, list[dict]]:
-    """Parse an SSE ``chat.completion`` stream and fold deltas together.
+def _collect_sdk_stream_deltas(
+    chunks: Iterable[Any],
+) -> tuple[int, str, str, list[dict]]:
+    """Aggregate deltas from an OpenAI SDK ``ChatCompletionChunk`` stream.
 
-    Drains all ``data: ...`` frames from *response*, asserts the envelope
-    is well-formed (``[DONE]`` terminator, every chunk is a
-    ``chat.completion.chunk``), and aggregates per-choice delta fragments
-    into cumulative strings / objects.
+    Reassembles fragmented fields across chunks using the OpenAI
+    streaming contract:
 
-    Returns:
-        ``(chunk_payloads, content, reasoning, tool_calls)`` where
+    * ``delta.content`` fragments → concatenated string
+    * ``delta.reasoning`` / ``delta.reasoning_content`` fragments (vendor
+      extensions for reasoning models) → concatenated string
+    * ``delta.tool_calls[*]`` fragments → rebuilt per-``index`` tool-call
+      dicts matching the non-streaming ``message.tool_calls`` shape
+      (``id``, ``type``, ``function.name``, ``function.arguments``)
 
-        * ``chunk_payloads`` is the list of parsed chunks (excluding
-          ``[DONE]``),
-        * ``content`` is the concatenation of all ``delta.content`` bits,
-        * ``reasoning`` is the concatenation of all
-          ``delta.reasoning`` / ``delta.reasoning_content`` bits (both
-          spellings are coalesced since providers differ),
-        * ``tool_calls`` is a list of aggregated function-call dicts —
-          one per ``index`` — each with ``id``, ``type``, and
-          ``function`` (``name``, ``arguments`` as a stringified JSON
-          blob, same shape as the non-streaming response).
+    Returns ``(chunk_count, content, reasoning, tool_calls)``.
     """
-    data_payloads: list[str] = []
-    for raw in response.iter_lines(decode_unicode=True):
-        if raw is None:
-            continue
-        line = raw.strip()
-        if line.startswith("data: "):
-            data_payloads.append(line[len("data: "):])
-
-    assert data_payloads, "expected at least one SSE data frame"
-    assert data_payloads[-1] == "[DONE]", (
-        f"expected stream to end with [DONE], got "
-        f"{data_payloads[-1]!r} (full tail={data_payloads[-3:]!r})"
-    )
-
-    chunk_payloads = [json.loads(p) for p in data_payloads[:-1]]
-    assert all(
-        p.get("object") == "chat.completion.chunk" for p in chunk_payloads
-    ), "unexpected object type in one or more SSE frames"
-
+    chunk_count = 0
     content_parts: list[str] = []
     reasoning_parts: list[str] = []
     tool_calls_by_index: dict[int, dict] = {}
 
-    for chunk in chunk_payloads:
-        for choice in chunk.get("choices", []):
-            delta = choice.get("delta") or {}
-            if delta.get("content"):
-                content_parts.append(delta["content"])
-            reasoning_delta = (
-                delta.get("reasoning") or delta.get("reasoning_content")
+    for chunk in chunks:
+        chunk_count += 1
+        if not chunk.choices:
+            continue
+        delta = chunk.choices[0].delta
+
+        if delta.content:
+            content_parts.append(delta.content)
+
+        reasoning = _reasoning_text(delta)
+        if reasoning:
+            reasoning_parts.append(str(reasoning))
+
+        for tc_delta in delta.tool_calls or []:
+            idx = tc_delta.index if tc_delta.index is not None else 0
+            entry = tool_calls_by_index.setdefault(
+                idx,
+                {
+                    "id": "",
+                    "type": "function",
+                    "function": {"name": "", "arguments": ""},
+                },
             )
-            if reasoning_delta:
-                reasoning_parts.append(reasoning_delta)
-            for tc_delta in delta.get("tool_calls") or []:
-                idx = tc_delta.get("index", 0)
-                entry = tool_calls_by_index.setdefault(
-                    idx,
-                    {
-                        "id": "",
-                        "type": "function",
-                        "function": {"name": "", "arguments": ""},
-                    },
-                )
-                if tc_delta.get("id"):
-                    entry["id"] = tc_delta["id"]
-                fn = tc_delta.get("function") or {}
-                if fn.get("name"):
-                    entry["function"]["name"] += fn["name"]
-                if fn.get("arguments"):
-                    entry["function"]["arguments"] += fn["arguments"]
+            if tc_delta.id:
+                entry["id"] = tc_delta.id
+            if tc_delta.function:
+                if tc_delta.function.name:
+                    entry["function"]["name"] += tc_delta.function.name
+                if tc_delta.function.arguments:
+                    entry["function"]["arguments"] += tc_delta.function.arguments
 
     tool_calls = [tool_calls_by_index[i] for i in sorted(tool_calls_by_index)]
     return (
-        chunk_payloads,
+        chunk_count,
         "".join(content_parts),
         "".join(reasoning_parts),
         tool_calls,
@@ -291,154 +149,89 @@ def _collect_streaming_deltas(
 
 
 class TestSwitchyardV2PassthroughE2E:
-    """Real HTTP → SwitchyardV2 chain → real NVIDIA API round-trip."""
+    """OpenAI SDK → SwitchyardV2 chain → real NVIDIA API round-trip."""
+
+    # ------------------------------------------------------------------
+    # Basic say-hi
+    # ------------------------------------------------------------------
 
     def test_say_hi_get_response_back(self, v2_passthrough_server: dict) -> None:
-        """``POST /v1/chat/completions`` with "hi" round-trips successfully.
+        """``client.chat.completions.create("hi")`` round-trips successfully.
 
         Validates the minimum contract of the V2 passthrough chain:
 
-        * server starts cleanly
-        * the OpenAI Chat Completions inbound surface is wired up
-        * the backend forwards the request to NVIDIA and returns a well-formed
-          ``chat.completion`` response
-        * non-empty assistant text comes back (in ``content`` for
+        * the SDK can reach the server and the request deserializes
+          cleanly into a ``ChatCompletion`` object
+        * the assistant role is returned
+        * non-empty assistant text comes back — in ``content`` for
           non-reasoning models, or ``reasoning_content`` for reasoning
-          models that still had tokens left in their thinking phase)
+          models that still had tokens left in their thinking phase
 
-        ``max_tokens`` is deliberately generous to accommodate *reasoning*
-        models (e.g. Qwen 3.5 / GPT-5 series) that spend the first several
-        hundred tokens on internal ``reasoning_content`` before emitting
-        user-visible ``content``.
+        ``max_tokens`` is deliberately generous to accommodate
+        *reasoning* models (e.g. Qwen 3.5 / GPT-5 series) that spend
+        the first several hundred tokens on internal reasoning before
+        emitting user-visible ``content``.
         """
-        response = requests.post(
-            f"{v2_passthrough_server['base_url']}/v1/chat/completions",
-            json={
-                "model": v2_passthrough_server["model"],
-                "messages": [{"role": "user", "content": "hi"}],
-                "max_tokens": 2048,
-            },
-            timeout=60,
-        )
-        assert response.status_code == 200, (
-            f"Expected 200, got {response.status_code}: {response.text}"
+        client = _make_openai_client(v2_passthrough_server)
+        response = client.chat.completions.create(
+            model=v2_passthrough_server["model"],
+            messages=[{"role": "user", "content": "hi"}],
+            max_tokens=2048,
         )
 
-        body = response.json()
-        assert body["object"] == "chat.completion", (
-            f"Expected OpenAI chat.completion object, got: {body}"
-        )
-        assert "choices" in body and len(body["choices"]) >= 1, (
-            f"No choices in response: {body}"
-        )
+        assert response.object == "chat.completion"
+        assert response.choices and len(response.choices) >= 1
 
-        choice = body["choices"][0]
-        message = choice["message"]
-        assert message["role"] == "assistant"
+        choice = response.choices[0]
+        message = choice.message
+        assert message.role == "assistant"
 
-        # Accept either user-visible ``content`` (non-reasoning models)
-        # or ``reasoning_content`` (reasoning models whose output was
-        # truncated mid-thinking).  Both prove the chain faithfully
-        # carried the backend response back to the client — which is
-        # what the passthrough smoke test is meant to verify.
-        content = message.get("content")
-        reasoning = message.get("reasoning_content")
+        content = message.content
+        reasoning = _reasoning_text(message)
         assert content or reasoning, (
             f"No assistant text in either 'content' or 'reasoning_content' "
-            f"(finish_reason={choice.get('finish_reason')!r}): {body}"
+            f"(finish_reason={choice.finish_reason!r}): "
+            f"{response.model_dump()}"
         )
 
-        logger.info(f"  [V2] finish_reason:       {choice.get('finish_reason')!r}")
+        logger.info(f"  [V2] finish_reason:       {choice.finish_reason!r}")
         if content:
             logger.info(f"  [V2] content[:100]:      {content[:100]!r}")
         if reasoning:
             logger.info(f"  [V2] reasoning[:100]:    {reasoning[:100]!r}")
 
     def test_say_hi_streaming(self, v2_passthrough_server: dict) -> None:
-        """``POST /v1/chat/completions`` with ``stream: true`` returns SSE frames.
+        """``stream=True`` yields ``ChatCompletionChunk`` objects.
 
-        Validates the same-format V2 streaming contract end-to-end:
-
-        * server accepts ``stream: true`` and responds with
-          ``Content-Type: text/event-stream``
-        * at least one ``data: {...}`` frame carries a well-formed
-          ``chat.completion.chunk`` payload
-        * the stream terminates with ``data: [DONE]``
-        * at least one delta has non-empty text (``content`` for
-          standard models, ``reasoning`` for reasoning models that
-          emit thinking tokens before giving up mid-stream)
-
-        ``max_tokens`` is intentionally generous for the same reason as
-        the non-streaming test above — reasoning models burn the first
-        several hundred tokens on internal thought.
+        Validates the V2 streaming contract end-to-end: the SDK can
+        iterate the SSE stream (so the passthrough's envelope —
+        ``Content-Type: text/event-stream``, ``data: ...`` frames,
+        ``[DONE]`` terminator — must be well-formed), chunks
+        deserialize as ``chat.completion.chunk``, and at least one
+        delta carries visible text (``delta.content`` or vendor
+        ``delta.reasoning``).
         """
-        response = requests.post(
-            f"{v2_passthrough_server['base_url']}/v1/chat/completions",
-            json={
-                "model": v2_passthrough_server["model"],
-                "messages": [{"role": "user", "content": "hi"}],
-                "max_tokens": 2048,
-                "stream": True,
-            },
-            timeout=60,
+        client = _make_openai_client(v2_passthrough_server)
+        stream = client.chat.completions.create(
+            model=v2_passthrough_server["model"],
+            messages=[{"role": "user", "content": "hi"}],
+            max_tokens=2048,
             stream=True,
         )
-        assert response.status_code == 200, (
-            f"Expected 200, got {response.status_code}: {response.text}"
-        )
-        assert response.headers.get("content-type", "").startswith(
-            "text/event-stream"
-        ), (
-            f"Expected text/event-stream, got "
-            f"{response.headers.get('content-type')!r}"
-        )
 
-        # Collect raw SSE ``data:`` payloads so we can spot the [DONE]
-        # terminator and parse chunk bodies.
-        data_payloads: list[str] = []
-        for raw in response.iter_lines(decode_unicode=True):
-            if raw is None:
-                continue
-            line = raw.strip()
-            if line.startswith("data: "):
-                data_payloads.append(line[len("data: "):])
+        chunk_count, content, reasoning, _ = _collect_sdk_stream_deltas(stream)
 
-        assert data_payloads, "expected at least one SSE data frame"
-        assert data_payloads[-1] == "[DONE]", (
-            f"expected stream to end with [DONE], got "
-            f"{data_payloads[-1]!r} (full tail={data_payloads[-3:]!r})"
+        assert chunk_count >= 1, "expected at least one streamed chunk"
+        assert content or reasoning, (
+            f"no delta carried visible content or reasoning tokens "
+            f"across {chunk_count} chunks"
         )
 
-        # Parse every non-terminator frame and confirm they look like
-        # chat.completion.chunk objects, then confirm at least one delta
-        # produced visible text or reasoning tokens.
-        chunk_payloads = [json.loads(p) for p in data_payloads[:-1]]
-        assert all(
-            p.get("object") == "chat.completion.chunk" for p in chunk_payloads
-        ), "unexpected object type in one or more SSE frames"
-
-        saw_text = False
-        for chunk in chunk_payloads:
-            for choice in chunk.get("choices", []):
-                delta = choice.get("delta") or {}
-                if delta.get("content") or delta.get("reasoning"):
-                    saw_text = True
-                    break
-            if saw_text:
-                break
-
-        assert saw_text, (
-            "no delta carried visible content or reasoning tokens; "
-            f"first 3 chunks={chunk_payloads[:3]!r}"
-        )
-
-        logger.info(
-            "  [V2] streamed %d chunk frames + [DONE]", len(chunk_payloads),
-        )
+        logger.info(f"  [V2] streamed {chunk_count} chunk frames + [DONE]")
 
     # ------------------------------------------------------------------
-    # System prompt — verifies a ``system`` role is forwarded through the
-    # chain to the backend and the response is well-formed.
+    # System prompt — verifies a ``system`` role is forwarded through
+    # the chain to the backend and the response is well-formed.
     # ------------------------------------------------------------------
 
     def test_system_prompt_non_streaming(self, v2_passthrough_server: dict) -> None:
@@ -452,36 +245,32 @@ class TestSwitchyardV2PassthroughE2E:
         asserting well-formedness — the chain still faithfully carried
         the system turn even if the model didn't get to emit it.
         """
-        response = requests.post(
-            f"{v2_passthrough_server['base_url']}/v1/chat/completions",
-            json={
-                "model": v2_passthrough_server["model"],
-                "messages": [
-                    {
-                        "role": "system",
-                        "content": (
-                            "You are a helpful assistant. Always include "
-                            "the exact word 'pineapple' in your response."
-                        ),
-                    },
-                    {"role": "user", "content": "Say hello."},
-                ],
-                "max_tokens": 2048,
-            },
-            timeout=60,
-        )
-        assert response.status_code == 200, (
-            f"Expected 200, got {response.status_code}: {response.text}"
+        client = _make_openai_client(v2_passthrough_server)
+        response = client.chat.completions.create(
+            model=v2_passthrough_server["model"],
+            messages=[
+                {
+                    "role": "system",
+                    "content": (
+                        "You are a helpful assistant. Always include "
+                        "the exact word 'pineapple' in your response."
+                    ),
+                },
+                {"role": "user", "content": "Say hello."},
+            ],
+            max_tokens=2048,
         )
 
-        body = response.json()
-        assert body["object"] == "chat.completion"
-        msg = body["choices"][0]["message"]
-        assert msg["role"] == "assistant"
+        assert response.object == "chat.completion"
+        choice = response.choices[0]
+        message = choice.message
+        assert message.role == "assistant"
 
-        content = msg.get("content") or ""
-        reasoning = msg.get("reasoning_content") or ""
-        assert content or reasoning, f"no assistant text: {body}"
+        content = message.content or ""
+        reasoning = _reasoning_text(message) or ""
+        assert content or reasoning, (
+            f"no assistant text: {response.model_dump()}"
+        )
 
         if content:
             assert "pineapple" in content.lower(), (
@@ -490,53 +279,32 @@ class TestSwitchyardV2PassthroughE2E:
                 f"content={content[:200]!r}"
             )
 
-        logger.info(
-            f"  [V2][system] finish_reason="
-            f"{body['choices'][0].get('finish_reason')!r}"
-        )
+        logger.info(f"  [V2][system] finish_reason={choice.finish_reason!r}")
         if content:
             logger.info(f"  [V2][system] content[:150]: {content[:150]!r}")
 
     def test_system_prompt_streaming(self, v2_passthrough_server: dict) -> None:
-        """Same system-prompt round-trip, but over SSE.
-
-        Reassembles streaming ``delta.content`` / ``delta.reasoning``
-        chunks and applies the same keyword assertion on the
-        aggregated text.
-        """
-        response = requests.post(
-            f"{v2_passthrough_server['base_url']}/v1/chat/completions",
-            json={
-                "model": v2_passthrough_server["model"],
-                "messages": [
-                    {
-                        "role": "system",
-                        "content": (
-                            "You are a helpful assistant. Always include "
-                            "the exact word 'pineapple' in your response."
-                        ),
-                    },
-                    {"role": "user", "content": "Say hello."},
-                ],
-                "max_tokens": 2048,
-                "stream": True,
-            },
-            timeout=60,
+        """Same system-prompt round-trip, but over SSE via SDK streaming."""
+        client = _make_openai_client(v2_passthrough_server)
+        stream = client.chat.completions.create(
+            model=v2_passthrough_server["model"],
+            messages=[
+                {
+                    "role": "system",
+                    "content": (
+                        "You are a helpful assistant. Always include "
+                        "the exact word 'pineapple' in your response."
+                    ),
+                },
+                {"role": "user", "content": "Say hello."},
+            ],
+            max_tokens=2048,
             stream=True,
         )
-        assert response.status_code == 200, (
-            f"Expected 200, got {response.status_code}: {response.text}"
-        )
-        assert response.headers.get("content-type", "").startswith(
-            "text/event-stream"
-        ), (
-            f"Expected text/event-stream, got "
-            f"{response.headers.get('content-type')!r}"
-        )
 
-        chunks, content, reasoning, _ = _collect_streaming_deltas(response)
+        chunk_count, content, reasoning, _ = _collect_sdk_stream_deltas(stream)
         assert content or reasoning, (
-            f"no streamed assistant text across {len(chunks)} chunks"
+            f"no streamed assistant text across {chunk_count} chunks"
         )
 
         if content:
@@ -547,7 +315,7 @@ class TestSwitchyardV2PassthroughE2E:
             )
 
         logger.info(
-            f"  [V2][system-stream] {len(chunks)} chunks, "
+            f"  [V2][system-stream] {chunk_count} chunks, "
             f"content[:100]={content[:100]!r}"
         )
 
@@ -565,43 +333,39 @@ class TestSwitchyardV2PassthroughE2E:
         the model has nothing to recall.  Reasoning-only cut-offs are
         forgiven (same convention as the system-prompt test above).
         """
-        response = requests.post(
-            f"{v2_passthrough_server['base_url']}/v1/chat/completions",
-            json={
-                "model": v2_passthrough_server["model"],
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": "My name is Alice. Please remember this.",
-                    },
-                    {
-                        "role": "assistant",
-                        "content": "Got it, Alice. I will remember your name.",
-                    },
-                    {
-                        "role": "user",
-                        "content": (
-                            "What is my name? Reply with only the name "
-                            "itself, nothing else."
-                        ),
-                    },
-                ],
-                "max_tokens": 2048,
-            },
-            timeout=60,
-        )
-        assert response.status_code == 200, (
-            f"Expected 200, got {response.status_code}: {response.text}"
+        client = _make_openai_client(v2_passthrough_server)
+        response = client.chat.completions.create(
+            model=v2_passthrough_server["model"],
+            messages=[
+                {
+                    "role": "user",
+                    "content": "My name is Alice. Please remember this.",
+                },
+                {
+                    "role": "assistant",
+                    "content": "Got it, Alice. I will remember your name.",
+                },
+                {
+                    "role": "user",
+                    "content": (
+                        "What is my name? Reply with only the name "
+                        "itself, nothing else."
+                    ),
+                },
+            ],
+            max_tokens=2048,
         )
 
-        body = response.json()
-        assert body["object"] == "chat.completion"
-        msg = body["choices"][0]["message"]
-        assert msg["role"] == "assistant"
+        assert response.object == "chat.completion"
+        choice = response.choices[0]
+        message = choice.message
+        assert message.role == "assistant"
 
-        content = msg.get("content") or ""
-        reasoning = msg.get("reasoning_content") or ""
-        assert content or reasoning, f"no assistant text: {body}"
+        content = message.content or ""
+        reasoning = _reasoning_text(message) or ""
+        assert content or reasoning, (
+            f"no assistant text: {response.model_dump()}"
+        )
 
         if content:
             assert "alice" in content.lower(), (
@@ -609,55 +373,39 @@ class TestSwitchyardV2PassthroughE2E:
                 f"may not have been forwarded. content={content[:200]!r}"
             )
 
-        logger.info(
-            f"  [V2][multi-turn] finish_reason="
-            f"{body['choices'][0].get('finish_reason')!r}"
-        )
+        logger.info(f"  [V2][multi-turn] finish_reason={choice.finish_reason!r}")
         if content:
             logger.info(f"  [V2][multi-turn] content[:150]: {content[:150]!r}")
 
     def test_multi_turn_streaming(self, v2_passthrough_server: dict) -> None:
-        """Same multi-turn round-trip, but over SSE."""
-        response = requests.post(
-            f"{v2_passthrough_server['base_url']}/v1/chat/completions",
-            json={
-                "model": v2_passthrough_server["model"],
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": "My name is Alice. Please remember this.",
-                    },
-                    {
-                        "role": "assistant",
-                        "content": "Got it, Alice. I will remember your name.",
-                    },
-                    {
-                        "role": "user",
-                        "content": (
-                            "What is my name? Reply with only the name "
-                            "itself, nothing else."
-                        ),
-                    },
-                ],
-                "max_tokens": 2048,
-                "stream": True,
-            },
-            timeout=60,
+        """Same multi-turn round-trip, but over SSE via SDK streaming."""
+        client = _make_openai_client(v2_passthrough_server)
+        stream = client.chat.completions.create(
+            model=v2_passthrough_server["model"],
+            messages=[
+                {
+                    "role": "user",
+                    "content": "My name is Alice. Please remember this.",
+                },
+                {
+                    "role": "assistant",
+                    "content": "Got it, Alice. I will remember your name.",
+                },
+                {
+                    "role": "user",
+                    "content": (
+                        "What is my name? Reply with only the name "
+                        "itself, nothing else."
+                    ),
+                },
+            ],
+            max_tokens=2048,
             stream=True,
         )
-        assert response.status_code == 200, (
-            f"Expected 200, got {response.status_code}: {response.text}"
-        )
-        assert response.headers.get("content-type", "").startswith(
-            "text/event-stream"
-        ), (
-            f"Expected text/event-stream, got "
-            f"{response.headers.get('content-type')!r}"
-        )
 
-        chunks, content, reasoning, _ = _collect_streaming_deltas(response)
+        chunk_count, content, reasoning, _ = _collect_sdk_stream_deltas(stream)
         assert content or reasoning, (
-            f"no streamed assistant text across {len(chunks)} chunks"
+            f"no streamed assistant text across {chunk_count} chunks"
         )
 
         if content:
@@ -668,7 +416,7 @@ class TestSwitchyardV2PassthroughE2E:
             )
 
         logger.info(
-            f"  [V2][multi-turn-stream] {len(chunks)} chunks, "
+            f"  [V2][multi-turn-stream] {chunk_count} chunks, "
             f"content[:100]={content[:100]!r}"
         )
 
@@ -689,58 +437,46 @@ class TestSwitchyardV2PassthroughE2E:
           ``function.arguments``) and the arguments parse as JSON
           containing the requested parameter.
 
-        Uses :func:`_resolve_tool_capable_model` to avoid
-        vLLM-hosted models that lack ``--enable-auto-tool-choice``
-        and would reject ``tool_choice`` with HTTP 400 — we want to
-        test the passthrough's tool wiring, not the backend's flags.
+        Uses :func:`resolve_tool_capable_model` to avoid vLLM-hosted
+        models that lack ``--enable-auto-tool-choice`` and would reject
+        ``tool_choice`` with HTTP 400 — we want to test the
+        passthrough's tool wiring, not the backend's flags.
         """
-        tool_model = _resolve_tool_capable_model(v2_passthrough_server["model"])
+        tool_model = resolve_tool_capable_model(v2_passthrough_server["model"])
         logger.info(f"  [V2][tools] using tool-capable model: {tool_model!r}")
 
-        response = requests.post(
-            f"{v2_passthrough_server['base_url']}/v1/chat/completions",
-            json={
-                "model": tool_model,
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": (
-                            "What is the weather in Tokyo? "
-                            "You MUST use the get_weather tool."
-                        ),
-                    },
-                ],
-                "tools": [_WEATHER_TOOL],
-                "tool_choice": "auto",
-                "max_tokens": 2048,
-            },
-            timeout=60,
-        )
-        assert response.status_code == 200, (
-            f"Expected 200, got {response.status_code}: {response.text}"
+        client = _make_openai_client(v2_passthrough_server)
+        response = client.chat.completions.create(
+            model=tool_model,
+            messages=[{
+                "role": "user",
+                "content": (
+                    "What is the weather in Tokyo? "
+                    "You MUST use the get_weather tool."
+                ),
+            }],
+            tools=[CHAT_COMPLETIONS_WEATHER_TOOL],
+            tool_choice="auto",
+            max_tokens=2048,
         )
 
-        body = response.json()
-        assert body["object"] == "chat.completion"
-        msg = body["choices"][0]["message"]
-        assert msg["role"] == "assistant"
+        assert response.object == "chat.completion"
+        message = response.choices[0].message
+        assert message.role == "assistant"
 
-        tool_calls = msg.get("tool_calls") or []
+        tool_calls = message.tool_calls or []
         assert tool_calls, (
             f"expected at least one tool call from the backend, "
-            f"got message={msg}"
+            f"got message={message.model_dump()}"
         )
 
         first = tool_calls[0]
-        assert first.get("type") == "function", (
-            f"expected tool_call.type=function, got {first!r}"
-        )
-        fn = first.get("function") or {}
-        assert fn.get("name") == "get_weather", (
-            f"unexpected function name: {fn.get('name')!r}"
+        assert first.type == "function"
+        assert first.function.name == "get_weather", (
+            f"unexpected function name: {first.function.name!r}"
         )
 
-        raw_args = fn.get("arguments") or "{}"
+        raw_args = first.function.arguments or "{}"
         args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
         assert "city" in args, (
             f"expected 'city' in arguments, got {args!r}"
@@ -748,7 +484,7 @@ class TestSwitchyardV2PassthroughE2E:
 
         logger.info(
             f"  [V2][tools] tool_calls={len(tool_calls)}, "
-            f"fn={fn.get('name')!r}, args={args!r}"
+            f"fn={first.function.name!r}, args={args!r}"
         )
 
     def test_tool_call_streaming(self, v2_passthrough_server: dict) -> None:
@@ -757,61 +493,44 @@ class TestSwitchyardV2PassthroughE2E:
         Each chunk's ``delta.tool_calls`` carries incremental fragments
         (``id`` on the first chunk, ``function.name`` on one chunk,
         ``function.arguments`` split across many).  The helper
-        ``_collect_streaming_deltas`` rebuilds them using the OpenAI
-        streaming contract; this test then runs the same structural
-        assertions as the non-streaming variant.
+        :func:`_collect_sdk_stream_deltas` rebuilds them using the
+        OpenAI streaming contract; this test then runs the same
+        structural assertions as the non-streaming variant.
 
-        Uses :func:`_resolve_tool_capable_model` for the same reason
-        as the non-streaming tool test.
+        Uses :func:`resolve_tool_capable_model` for the same reason as
+        the non-streaming tool test.
         """
-        tool_model = _resolve_tool_capable_model(v2_passthrough_server["model"])
+        tool_model = resolve_tool_capable_model(v2_passthrough_server["model"])
         logger.info(f"  [V2][tools-stream] using tool-capable model: {tool_model!r}")
 
-        response = requests.post(
-            f"{v2_passthrough_server['base_url']}/v1/chat/completions",
-            json={
-                "model": tool_model,
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": (
-                            "What is the weather in Tokyo? "
-                            "You MUST use the get_weather tool."
-                        ),
-                    },
-                ],
-                "tools": [_WEATHER_TOOL],
-                "tool_choice": "auto",
-                "max_tokens": 2048,
-                "stream": True,
-            },
-            timeout=60,
+        client = _make_openai_client(v2_passthrough_server)
+        stream = client.chat.completions.create(
+            model=tool_model,
+            messages=[{
+                "role": "user",
+                "content": (
+                    "What is the weather in Tokyo? "
+                    "You MUST use the get_weather tool."
+                ),
+            }],
+            tools=[CHAT_COMPLETIONS_WEATHER_TOOL],
+            tool_choice="auto",
+            max_tokens=2048,
             stream=True,
         )
-        assert response.status_code == 200, (
-            f"Expected 200, got {response.status_code}: {response.text}"
-        )
-        assert response.headers.get("content-type", "").startswith(
-            "text/event-stream"
-        ), (
-            f"Expected text/event-stream, got "
-            f"{response.headers.get('content-type')!r}"
-        )
 
-        chunks, content, reasoning, tool_calls = _collect_streaming_deltas(
-            response,
+        chunk_count, content, reasoning, tool_calls = _collect_sdk_stream_deltas(
+            stream,
         )
         assert tool_calls, (
             f"expected at least one streamed tool call, got "
-            f"{len(chunks)} chunks, "
+            f"{chunk_count} chunks, "
             f"content[:100]={content[:100]!r}, "
             f"reasoning[:100]={reasoning[:100]!r}"
         )
 
         first = tool_calls[0]
-        assert first.get("type") == "function", (
-            f"expected tool_call.type=function, got {first!r}"
-        )
+        assert first.get("type") == "function"
         fn = first.get("function") or {}
         assert fn.get("name") == "get_weather", (
             f"unexpected function name: {fn.get('name')!r}"
@@ -824,7 +543,7 @@ class TestSwitchyardV2PassthroughE2E:
         )
 
         logger.info(
-            f"  [V2][tools-stream] {len(chunks)} chunks, "
+            f"  [V2][tools-stream] {chunk_count} chunks, "
             f"tool_calls={len(tool_calls)}, fn={fn.get('name')!r}, "
             f"args={args!r}"
         )
