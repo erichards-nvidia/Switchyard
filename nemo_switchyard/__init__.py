@@ -76,12 +76,18 @@ from nemo_switchyard.foundation.chat_response import (
     StreamingChatResponse,
 )
 from nemo_switchyard.foundation.infra import (
+    DefaultResponseTranslator,
     LLMBackend,
     OpenAILLMBackend,
     RequestProcessor,
     ResponseProcessor,
     ResponseTranslator,
     SwitchyardV2,
+    SwitchyardV2AnthropicMessagesEndpoint,
+    SwitchyardV2OpenAIChatEndpoint,
+    SwitchyardV2Recipes,
+    SwitchyardV2ResponsesEndpoint,
+    build_switchyard_v2_app,
 )
 from nemo_switchyard.foundation.translation import (
     ChatRequestTranslationEngine,
@@ -117,11 +123,17 @@ __all__ = [
     "AnthropicChatRequest",
     # Chain infrastructure (V2)
     "SwitchyardV2",
+    "SwitchyardV2Recipes",
     "RequestProcessor",
     "LLMBackend",
     "ResponseProcessor",
     "ResponseTranslator",
     "OpenAILLMBackend",
+    "DefaultResponseTranslator",
+    "SwitchyardV2OpenAIChatEndpoint",
+    "SwitchyardV2AnthropicMessagesEndpoint",
+    "SwitchyardV2ResponsesEndpoint",
+    "build_switchyard_v2_app",
     # Translation engines (V2)
     "ChatRequestTranslationEngine",
     "ChatResponseTranslationEngine",

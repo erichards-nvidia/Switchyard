@@ -1,6 +1,20 @@
-"""V2 chain infrastructure — executor, role ABCs, and built-in implementations."""
+"""V2 chain infrastructure — executor, role ABCs, built-in implementations, and HTTP serving."""
 
+from nemo_switchyard.foundation.infra.anthropic_messages_endpoint import (
+    SwitchyardV2AnthropicMessagesEndpoint,
+)
+from nemo_switchyard.foundation.infra.app import build_switchyard_v2_app
+from nemo_switchyard.foundation.infra.default_response_translator import (
+    DefaultResponseTranslator,
+)
+from nemo_switchyard.foundation.infra.openai_chat_endpoint import (
+    SwitchyardV2OpenAIChatEndpoint,
+)
 from nemo_switchyard.foundation.infra.openai_llm_backend import OpenAILLMBackend
+from nemo_switchyard.foundation.infra.recipes import SwitchyardV2Recipes
+from nemo_switchyard.foundation.infra.responses_endpoint import (
+    SwitchyardV2ResponsesEndpoint,
+)
 from nemo_switchyard.foundation.infra.roles import (
     LLMBackend,
     RequestProcessor,
@@ -10,10 +24,16 @@ from nemo_switchyard.foundation.infra.roles import (
 from nemo_switchyard.foundation.infra.switchyard_v2 import SwitchyardV2
 
 __all__ = [
+    "DefaultResponseTranslator",
     "LLMBackend",
     "OpenAILLMBackend",
     "RequestProcessor",
     "ResponseProcessor",
     "ResponseTranslator",
     "SwitchyardV2",
+    "SwitchyardV2AnthropicMessagesEndpoint",
+    "SwitchyardV2OpenAIChatEndpoint",
+    "SwitchyardV2Recipes",
+    "SwitchyardV2ResponsesEndpoint",
+    "build_switchyard_v2_app",
 ]
