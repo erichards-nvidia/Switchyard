@@ -150,6 +150,142 @@ def v2_passthrough_server(nvidia_config: dict) -> Generator[dict, None, None]:
 
 
 # ---------------------------------------------------------------------------
+# Shared helpers for the richer tests below
+# ---------------------------------------------------------------------------
+
+
+_WEATHER_TOOL: dict = {
+    "type": "function",
+    "function": {
+        "name": "get_weather",
+        "description": "Get the current weather for a city.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "city": {
+                    "type": "string",
+                    "description": "The city name, e.g. 'Tokyo'.",
+                },
+            },
+            "required": ["city"],
+        },
+    },
+}
+
+
+def _resolve_tool_capable_model(default_model: str) -> str:
+    """Pick a model that actually supports OpenAI tool-calling.
+
+    Some NVIDIA-hosted vLLM deployments (e.g. Qwen 3.5 MoE) aren't
+    launched with ``--enable-auto-tool-choice`` / ``--tool-call-parser``
+    and reject ``tool_choice`` with HTTP 400 — the passthrough chain is
+    fine, the backend just won't parse tool calls.  For tool-call
+    tests we prefer a known tool-capable model so we're actually
+    validating the passthrough's tool wiring rather than the backend's
+    vLLM flags.
+
+    Resolution order:
+
+    1. ``NVIDIA_TOOL_MODEL`` env var (explicit override)
+    2. ``openai/openai/gpt-5.2`` — known to support tool calling on
+       ``inference-api.nvidia.com`` and preferred when the default
+       model looks like an NVIDIA-hosted vLLM (``nvidia/*``)
+    3. ``default_model`` — fall back to the configured model
+       otherwise, so non-NVIDIA backends still work
+    """
+    override = os.environ.get("NVIDIA_TOOL_MODEL")
+    if override:
+        return override
+    if default_model.startswith("nvidia/"):
+        return "openai/openai/gpt-5.2"
+    return default_model
+
+
+def _collect_streaming_deltas(
+    response: requests.Response,
+) -> tuple[list[dict], str, str, list[dict]]:
+    """Parse an SSE ``chat.completion`` stream and fold deltas together.
+
+    Drains all ``data: ...`` frames from *response*, asserts the envelope
+    is well-formed (``[DONE]`` terminator, every chunk is a
+    ``chat.completion.chunk``), and aggregates per-choice delta fragments
+    into cumulative strings / objects.
+
+    Returns:
+        ``(chunk_payloads, content, reasoning, tool_calls)`` where
+
+        * ``chunk_payloads`` is the list of parsed chunks (excluding
+          ``[DONE]``),
+        * ``content`` is the concatenation of all ``delta.content`` bits,
+        * ``reasoning`` is the concatenation of all
+          ``delta.reasoning`` / ``delta.reasoning_content`` bits (both
+          spellings are coalesced since providers differ),
+        * ``tool_calls`` is a list of aggregated function-call dicts —
+          one per ``index`` — each with ``id``, ``type``, and
+          ``function`` (``name``, ``arguments`` as a stringified JSON
+          blob, same shape as the non-streaming response).
+    """
+    data_payloads: list[str] = []
+    for raw in response.iter_lines(decode_unicode=True):
+        if raw is None:
+            continue
+        line = raw.strip()
+        if line.startswith("data: "):
+            data_payloads.append(line[len("data: "):])
+
+    assert data_payloads, "expected at least one SSE data frame"
+    assert data_payloads[-1] == "[DONE]", (
+        f"expected stream to end with [DONE], got "
+        f"{data_payloads[-1]!r} (full tail={data_payloads[-3:]!r})"
+    )
+
+    chunk_payloads = [json.loads(p) for p in data_payloads[:-1]]
+    assert all(
+        p.get("object") == "chat.completion.chunk" for p in chunk_payloads
+    ), "unexpected object type in one or more SSE frames"
+
+    content_parts: list[str] = []
+    reasoning_parts: list[str] = []
+    tool_calls_by_index: dict[int, dict] = {}
+
+    for chunk in chunk_payloads:
+        for choice in chunk.get("choices", []):
+            delta = choice.get("delta") or {}
+            if delta.get("content"):
+                content_parts.append(delta["content"])
+            reasoning_delta = (
+                delta.get("reasoning") or delta.get("reasoning_content")
+            )
+            if reasoning_delta:
+                reasoning_parts.append(reasoning_delta)
+            for tc_delta in delta.get("tool_calls") or []:
+                idx = tc_delta.get("index", 0)
+                entry = tool_calls_by_index.setdefault(
+                    idx,
+                    {
+                        "id": "",
+                        "type": "function",
+                        "function": {"name": "", "arguments": ""},
+                    },
+                )
+                if tc_delta.get("id"):
+                    entry["id"] = tc_delta["id"]
+                fn = tc_delta.get("function") or {}
+                if fn.get("name"):
+                    entry["function"]["name"] += fn["name"]
+                if fn.get("arguments"):
+                    entry["function"]["arguments"] += fn["arguments"]
+
+    tool_calls = [tool_calls_by_index[i] for i in sorted(tool_calls_by_index)]
+    return (
+        chunk_payloads,
+        "".join(content_parts),
+        "".join(reasoning_parts),
+        tool_calls,
+    )
+
+
+# ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
 
@@ -298,4 +434,397 @@ class TestSwitchyardV2PassthroughE2E:
 
         logger.info(
             "  [V2] streamed %d chunk frames + [DONE]", len(chunk_payloads),
+        )
+
+    # ------------------------------------------------------------------
+    # System prompt — verifies a ``system`` role is forwarded through the
+    # chain to the backend and the response is well-formed.
+    # ------------------------------------------------------------------
+
+    def test_system_prompt_non_streaming(self, v2_passthrough_server: dict) -> None:
+        """``system`` + ``user`` messages flow through and the backend honors them.
+
+        Planted keyword ``pineapple`` is instructed via the system
+        prompt; when the model produces user-visible ``content`` we
+        assert the keyword is present, proving the system turn reached
+        the backend.  For reasoning-only truncations (content empty,
+        all budget spent in ``reasoning_content``) we fall back to
+        asserting well-formedness — the chain still faithfully carried
+        the system turn even if the model didn't get to emit it.
+        """
+        response = requests.post(
+            f"{v2_passthrough_server['base_url']}/v1/chat/completions",
+            json={
+                "model": v2_passthrough_server["model"],
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": (
+                            "You are a helpful assistant. Always include "
+                            "the exact word 'pineapple' in your response."
+                        ),
+                    },
+                    {"role": "user", "content": "Say hello."},
+                ],
+                "max_tokens": 2048,
+            },
+            timeout=60,
+        )
+        assert response.status_code == 200, (
+            f"Expected 200, got {response.status_code}: {response.text}"
+        )
+
+        body = response.json()
+        assert body["object"] == "chat.completion"
+        msg = body["choices"][0]["message"]
+        assert msg["role"] == "assistant"
+
+        content = msg.get("content") or ""
+        reasoning = msg.get("reasoning_content") or ""
+        assert content or reasoning, f"no assistant text: {body}"
+
+        if content:
+            assert "pineapple" in content.lower(), (
+                f"system prompt keyword missing from content — "
+                f"system turn may not have been forwarded. "
+                f"content={content[:200]!r}"
+            )
+
+        logger.info(
+            f"  [V2][system] finish_reason="
+            f"{body['choices'][0].get('finish_reason')!r}"
+        )
+        if content:
+            logger.info(f"  [V2][system] content[:150]: {content[:150]!r}")
+
+    def test_system_prompt_streaming(self, v2_passthrough_server: dict) -> None:
+        """Same system-prompt round-trip, but over SSE.
+
+        Reassembles streaming ``delta.content`` / ``delta.reasoning``
+        chunks and applies the same keyword assertion on the
+        aggregated text.
+        """
+        response = requests.post(
+            f"{v2_passthrough_server['base_url']}/v1/chat/completions",
+            json={
+                "model": v2_passthrough_server["model"],
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": (
+                            "You are a helpful assistant. Always include "
+                            "the exact word 'pineapple' in your response."
+                        ),
+                    },
+                    {"role": "user", "content": "Say hello."},
+                ],
+                "max_tokens": 2048,
+                "stream": True,
+            },
+            timeout=60,
+            stream=True,
+        )
+        assert response.status_code == 200, (
+            f"Expected 200, got {response.status_code}: {response.text}"
+        )
+        assert response.headers.get("content-type", "").startswith(
+            "text/event-stream"
+        ), (
+            f"Expected text/event-stream, got "
+            f"{response.headers.get('content-type')!r}"
+        )
+
+        chunks, content, reasoning, _ = _collect_streaming_deltas(response)
+        assert content or reasoning, (
+            f"no streamed assistant text across {len(chunks)} chunks"
+        )
+
+        if content:
+            assert "pineapple" in content.lower(), (
+                f"system prompt keyword missing from streamed content — "
+                f"system turn may not have been forwarded. "
+                f"content={content[:200]!r}"
+            )
+
+        logger.info(
+            f"  [V2][system-stream] {len(chunks)} chunks, "
+            f"content[:100]={content[:100]!r}"
+        )
+
+    # ------------------------------------------------------------------
+    # Multi-turn — verifies prior ``user`` + ``assistant`` turns are
+    # forwarded so the backend sees full conversation history.
+    # ------------------------------------------------------------------
+
+    def test_multi_turn_non_streaming(self, v2_passthrough_server: dict) -> None:
+        """Prior conversation history flows through the chain.
+
+        Plants the name ``Alice`` two turns back, then asks the model
+        to recall it.  If the history reached the backend, the name
+        appears in the reply; if only the last user turn reached it,
+        the model has nothing to recall.  Reasoning-only cut-offs are
+        forgiven (same convention as the system-prompt test above).
+        """
+        response = requests.post(
+            f"{v2_passthrough_server['base_url']}/v1/chat/completions",
+            json={
+                "model": v2_passthrough_server["model"],
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "My name is Alice. Please remember this.",
+                    },
+                    {
+                        "role": "assistant",
+                        "content": "Got it, Alice. I will remember your name.",
+                    },
+                    {
+                        "role": "user",
+                        "content": (
+                            "What is my name? Reply with only the name "
+                            "itself, nothing else."
+                        ),
+                    },
+                ],
+                "max_tokens": 2048,
+            },
+            timeout=60,
+        )
+        assert response.status_code == 200, (
+            f"Expected 200, got {response.status_code}: {response.text}"
+        )
+
+        body = response.json()
+        assert body["object"] == "chat.completion"
+        msg = body["choices"][0]["message"]
+        assert msg["role"] == "assistant"
+
+        content = msg.get("content") or ""
+        reasoning = msg.get("reasoning_content") or ""
+        assert content or reasoning, f"no assistant text: {body}"
+
+        if content:
+            assert "alice" in content.lower(), (
+                f"prior-turn context not recalled — multi-turn history "
+                f"may not have been forwarded. content={content[:200]!r}"
+            )
+
+        logger.info(
+            f"  [V2][multi-turn] finish_reason="
+            f"{body['choices'][0].get('finish_reason')!r}"
+        )
+        if content:
+            logger.info(f"  [V2][multi-turn] content[:150]: {content[:150]!r}")
+
+    def test_multi_turn_streaming(self, v2_passthrough_server: dict) -> None:
+        """Same multi-turn round-trip, but over SSE."""
+        response = requests.post(
+            f"{v2_passthrough_server['base_url']}/v1/chat/completions",
+            json={
+                "model": v2_passthrough_server["model"],
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "My name is Alice. Please remember this.",
+                    },
+                    {
+                        "role": "assistant",
+                        "content": "Got it, Alice. I will remember your name.",
+                    },
+                    {
+                        "role": "user",
+                        "content": (
+                            "What is my name? Reply with only the name "
+                            "itself, nothing else."
+                        ),
+                    },
+                ],
+                "max_tokens": 2048,
+                "stream": True,
+            },
+            timeout=60,
+            stream=True,
+        )
+        assert response.status_code == 200, (
+            f"Expected 200, got {response.status_code}: {response.text}"
+        )
+        assert response.headers.get("content-type", "").startswith(
+            "text/event-stream"
+        ), (
+            f"Expected text/event-stream, got "
+            f"{response.headers.get('content-type')!r}"
+        )
+
+        chunks, content, reasoning, _ = _collect_streaming_deltas(response)
+        assert content or reasoning, (
+            f"no streamed assistant text across {len(chunks)} chunks"
+        )
+
+        if content:
+            assert "alice" in content.lower(), (
+                f"prior-turn context not recalled over SSE — multi-turn "
+                f"history may not have been forwarded. "
+                f"content={content[:200]!r}"
+            )
+
+        logger.info(
+            f"  [V2][multi-turn-stream] {len(chunks)} chunks, "
+            f"content[:100]={content[:100]!r}"
+        )
+
+    # ------------------------------------------------------------------
+    # Tool calls — verifies ``tools`` definitions flow to the backend
+    # and an OpenAI-format tool call comes back through the chain.
+    # ------------------------------------------------------------------
+
+    def test_tool_call_non_streaming(self, v2_passthrough_server: dict) -> None:
+        """``tools`` + ``tool_choice`` round-trip end-to-end.
+
+        Validates that:
+
+        * the ``tools`` definition is forwarded to the backend,
+        * the backend's ``tool_calls`` response survives the chain,
+        * the first tool call has the expected OpenAI shape
+          (``id``, ``type=function``, ``function.name``,
+          ``function.arguments``) and the arguments parse as JSON
+          containing the requested parameter.
+
+        Uses :func:`_resolve_tool_capable_model` to avoid
+        vLLM-hosted models that lack ``--enable-auto-tool-choice``
+        and would reject ``tool_choice`` with HTTP 400 — we want to
+        test the passthrough's tool wiring, not the backend's flags.
+        """
+        tool_model = _resolve_tool_capable_model(v2_passthrough_server["model"])
+        logger.info(f"  [V2][tools] using tool-capable model: {tool_model!r}")
+
+        response = requests.post(
+            f"{v2_passthrough_server['base_url']}/v1/chat/completions",
+            json={
+                "model": tool_model,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": (
+                            "What is the weather in Tokyo? "
+                            "You MUST use the get_weather tool."
+                        ),
+                    },
+                ],
+                "tools": [_WEATHER_TOOL],
+                "tool_choice": "auto",
+                "max_tokens": 2048,
+            },
+            timeout=60,
+        )
+        assert response.status_code == 200, (
+            f"Expected 200, got {response.status_code}: {response.text}"
+        )
+
+        body = response.json()
+        assert body["object"] == "chat.completion"
+        msg = body["choices"][0]["message"]
+        assert msg["role"] == "assistant"
+
+        tool_calls = msg.get("tool_calls") or []
+        assert tool_calls, (
+            f"expected at least one tool call from the backend, "
+            f"got message={msg}"
+        )
+
+        first = tool_calls[0]
+        assert first.get("type") == "function", (
+            f"expected tool_call.type=function, got {first!r}"
+        )
+        fn = first.get("function") or {}
+        assert fn.get("name") == "get_weather", (
+            f"unexpected function name: {fn.get('name')!r}"
+        )
+
+        raw_args = fn.get("arguments") or "{}"
+        args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+        assert "city" in args, (
+            f"expected 'city' in arguments, got {args!r}"
+        )
+
+        logger.info(
+            f"  [V2][tools] tool_calls={len(tool_calls)}, "
+            f"fn={fn.get('name')!r}, args={args!r}"
+        )
+
+    def test_tool_call_streaming(self, v2_passthrough_server: dict) -> None:
+        """Streaming tool-call deltas reassemble into a valid call.
+
+        Each chunk's ``delta.tool_calls`` carries incremental fragments
+        (``id`` on the first chunk, ``function.name`` on one chunk,
+        ``function.arguments`` split across many).  The helper
+        ``_collect_streaming_deltas`` rebuilds them using the OpenAI
+        streaming contract; this test then runs the same structural
+        assertions as the non-streaming variant.
+
+        Uses :func:`_resolve_tool_capable_model` for the same reason
+        as the non-streaming tool test.
+        """
+        tool_model = _resolve_tool_capable_model(v2_passthrough_server["model"])
+        logger.info(f"  [V2][tools-stream] using tool-capable model: {tool_model!r}")
+
+        response = requests.post(
+            f"{v2_passthrough_server['base_url']}/v1/chat/completions",
+            json={
+                "model": tool_model,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": (
+                            "What is the weather in Tokyo? "
+                            "You MUST use the get_weather tool."
+                        ),
+                    },
+                ],
+                "tools": [_WEATHER_TOOL],
+                "tool_choice": "auto",
+                "max_tokens": 2048,
+                "stream": True,
+            },
+            timeout=60,
+            stream=True,
+        )
+        assert response.status_code == 200, (
+            f"Expected 200, got {response.status_code}: {response.text}"
+        )
+        assert response.headers.get("content-type", "").startswith(
+            "text/event-stream"
+        ), (
+            f"Expected text/event-stream, got "
+            f"{response.headers.get('content-type')!r}"
+        )
+
+        chunks, content, reasoning, tool_calls = _collect_streaming_deltas(
+            response,
+        )
+        assert tool_calls, (
+            f"expected at least one streamed tool call, got "
+            f"{len(chunks)} chunks, "
+            f"content[:100]={content[:100]!r}, "
+            f"reasoning[:100]={reasoning[:100]!r}"
+        )
+
+        first = tool_calls[0]
+        assert first.get("type") == "function", (
+            f"expected tool_call.type=function, got {first!r}"
+        )
+        fn = first.get("function") or {}
+        assert fn.get("name") == "get_weather", (
+            f"unexpected function name: {fn.get('name')!r}"
+        )
+
+        raw_args = fn.get("arguments") or "{}"
+        args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+        assert "city" in args, (
+            f"expected 'city' in reassembled arguments, got {args!r}"
+        )
+
+        logger.info(
+            f"  [V2][tools-stream] {len(chunks)} chunks, "
+            f"tool_calls={len(tool_calls)}, fn={fn.get('name')!r}, "
+            f"args={args!r}"
         )
