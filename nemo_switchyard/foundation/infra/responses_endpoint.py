@@ -10,9 +10,14 @@ Contrast with V1's ``OpenAIResponsesEndpoint`` which does inbound
 translation inline — several hundred lines collapse to ~20 here because
 the chain owns the heavy lifting.
 
-Streaming is not wired yet; callers that send ``"stream": true`` will
-still receive a non-streaming response if the backend is called in
-non-streaming mode.
+Streaming is not supported yet on this endpoint.  An OpenAI-native
+backend produces a ``StreamingChatResponse`` that
+``ChatResponseTranslationEngine.to_responses(...)`` currently refuses
+to translate (``NotImplementedError``), so clients sending
+``"stream": true`` will see a 500-level error from the translation
+engine until cross-format streaming translation is wired in.  V2
+parity with V1's Responses SSE path is tracked separately from this
+file.
 """
 
 from __future__ import annotations

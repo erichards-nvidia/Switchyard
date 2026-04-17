@@ -16,12 +16,16 @@ the server dispatches via ``switchyard.state_key`` /
 
 from __future__ import annotations
 
+import json
 from unittest.mock import AsyncMock, MagicMock
 
+import openai
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from openai.types.chat import ChatCompletion
+from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from openai.types.chat.chat_completion import Choice
+from openai.types.chat.chat_completion_chunk import Choice as ChunkChoice
+from openai.types.chat.chat_completion_chunk import ChoiceDelta
 from openai.types.chat.chat_completion_message import ChatCompletionMessage
 from openai.types.completion_usage import CompletionUsage
 
@@ -73,6 +77,75 @@ def _build_app_with_canned_reply(reply: str) -> tuple[FastAPI, MagicMock]:
     switchyard, mock_client = _build_switchyard_with_canned_reply(reply)
     app = build_switchyard_v2_app(switchyard)
     return app, mock_client
+
+
+class _FakeAsyncStream(openai.AsyncStream):
+    """Async-iterable stand-in that passes ``isinstance(_, openai.AsyncStream)``.
+
+    We can't instantiate the real ``AsyncStream`` without an httpx
+    response + client, so we subclass and override ``__init__`` /
+    ``__aiter__`` to yield canned chunks.  The backend's isinstance
+    check in ``OpenAILLMBackend.call()`` still treats this as a stream
+    and wraps it in ``StreamingChatResponse``.
+    """
+
+    def __init__(self, chunks: list[ChatCompletionChunk]) -> None:
+        self._chunks = chunks
+
+    def __aiter__(self):
+        async def _gen():
+            for c in self._chunks:
+                yield c
+        return _gen()
+
+
+def _canned_chunk(content: str, *, model: str = "gpt-4o") -> ChatCompletionChunk:
+    """Minimal valid ``ChatCompletionChunk`` carrying a delta content."""
+    return ChatCompletionChunk(
+        id="chatcmpl-test",
+        object="chat.completion.chunk",
+        created=1700000000,
+        model=model,
+        choices=[
+            ChunkChoice(
+                index=0,
+                delta=ChoiceDelta(content=content),
+                finish_reason=None,
+            ),
+        ],
+    )
+
+
+def _build_streaming_app(
+    chunk_contents: list[str],
+) -> tuple[FastAPI, MagicMock]:
+    """Wire a V2 app whose backend returns an ``AsyncStream``-like.
+
+    Each string in ``chunk_contents`` becomes one ``ChatCompletionChunk``
+    emitted by the fake stream, in order.
+    """
+    chunks = [_canned_chunk(c) for c in chunk_contents]
+    mock_client = MagicMock()
+    mock_client.acompletion = AsyncMock(return_value=_FakeAsyncStream(chunks))
+    switchyard = SwitchyardV2(
+        backend=OpenAILLMBackend(mock_client),
+        translator=DefaultResponseTranslator(),
+    )
+    return build_switchyard_v2_app(switchyard), mock_client
+
+
+def _parse_sse_data_frames(body: str) -> list[str]:
+    """Extract the raw ``data:`` payloads from an SSE body, in order.
+
+    Returns the string after ``data: `` for each frame, preserving the
+    terminal ``[DONE]`` marker so callers can assert it's present.
+    """
+    frames: list[str] = []
+    for line in body.split("\n\n"):
+        line = line.strip()
+        if line.startswith("data: "):
+            frames.append(line[len("data: "):])
+    return frames
 
 
 # ---------------------------------------------------------------------------
@@ -239,3 +312,75 @@ class TestSwitchyardV2AppRegistersAllThreeEndpoints:
         assert "/v1/chat/completions" in registered_paths
         assert "/v1/messages" in registered_paths
         assert "/v1/responses" in registered_paths
+
+
+class TestSwitchyardV2ChatCompletionsStreaming:
+    """Streaming path: ``stream: true`` -> SSE frames + ``[DONE]`` terminator.
+
+    Covers the same-format OpenAI-inbound / OpenAI-backend case.  The
+    chain produces a ``StreamingChatResponse`` wrapping the backend's
+    async chunk iterator; ``DefaultResponseTranslator`` unwraps it; the
+    endpoint serializes each chunk as an SSE ``data:`` frame.
+    """
+
+    def test_stream_true_returns_sse_with_done_terminator(self):
+        app, mock_client = _build_streaming_app(["hel", "lo"])
+
+        with TestClient(app) as client:
+            response = client.post(
+                "/v1/chat/completions",
+                json={
+                    "model": "gpt-4o",
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "stream": True,
+                },
+            )
+
+        assert response.status_code == 200, response.text
+        assert response.headers["content-type"].startswith("text/event-stream")
+
+        frames = _parse_sse_data_frames(response.text)
+        # Two chunk frames plus the final [DONE] sentinel
+        assert len(frames) == 3, f"expected 3 frames, got {frames}"
+        assert frames[-1] == "[DONE]"
+
+        # Each data frame parses as JSON with the canned delta content
+        first = json.loads(frames[0])
+        second = json.loads(frames[1])
+        assert first["choices"][0]["delta"]["content"] == "hel"
+        assert second["choices"][0]["delta"]["content"] == "lo"
+
+    def test_stream_true_forwards_stream_flag_to_backend(self):
+        """The backend sees ``stream=True`` verbatim — no extra handling at the edge."""
+        app, mock_client = _build_streaming_app(["hi"])
+
+        with TestClient(app) as client:
+            client.post(
+                "/v1/chat/completions",
+                json={
+                    "model": "gpt-4o",
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "stream": True,
+                },
+            )
+
+        call_kwargs = mock_client.acompletion.call_args.kwargs
+        assert call_kwargs.get("stream") is True
+
+    def test_stream_false_still_returns_json(self):
+        """Non-streaming path is unchanged — JSON body, no SSE framing."""
+        app, _ = _build_app_with_canned_reply("hi")
+
+        with TestClient(app) as client:
+            response = client.post(
+                "/v1/chat/completions",
+                json={
+                    "model": "gpt-4o",
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "stream": False,
+                },
+            )
+
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("application/json")
+        assert response.json()["choices"][0]["message"]["content"] == "hi"
