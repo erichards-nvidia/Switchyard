@@ -1,8 +1,11 @@
 """HTTP serving primitives shared by V1 and V2 switchyards.
 
-Currently exposes CLI helpers (``server_util``) used by both
-``nemo_switchyard.server.run_server`` (V1) and
-``nemo_switchyard.server.run_server_v2`` (V2).
+Exposes:
+
+* ``server_util`` — CLI helpers used by both
+  :mod:`nemo_switchyard.server.run_server` (V1) and :mod:`.run_server_v2`
+  (V2, same package).
+* :mod:`.run_server_v2` — the ``nemo-switchyard-v2`` CLI entry point.
 
 ``NemoSwitchyardServer`` / ``NemoSwitchyardServerConfig`` / the
 ``ServableSwitchyard`` Protocol still live in ``nemo_switchyard.server``

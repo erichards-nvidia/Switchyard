@@ -12,9 +12,8 @@ Examples::
 V2 is intentionally lean — each subcommand delegates to
 :class:`SwitchyardV2Recipes`, which owns chain assembly.  Shared CLI
 plumbing (arg parsing, secrets loading, credential resolution, final
-server wire-up) lives in
-:mod:`nemo_switchyard.foundation.server.server_util` and is reused
-unchanged from the V1 entry point.
+server wire-up) lives in :mod:`.server_util` (same package) and is
+reused unchanged from the V1 entry point.
 """
 
 from __future__ import annotations
