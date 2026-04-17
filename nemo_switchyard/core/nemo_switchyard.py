@@ -1,6 +1,6 @@
 """Main NemoSwitchyard class - entry point for the library."""
 
-from typing import Any
+from typing import Any, ClassVar
 
 from nemo_switchyard.core.proxy_context import ProxyContext
 from nemo_switchyard.strategy.base import NemoSwitchyardStrategy
@@ -38,6 +38,11 @@ class NemoSwitchyard:
 
     strategies: list[NemoSwitchyardStrategy]
 
+    #: Name of the attribute ``NemoSwitchyardServer`` stashes this instance
+    #: onto via ``app.state``.  Endpoint handlers read it back as
+    #: ``request.app.state.proxy``.
+    state_key: ClassVar[str] = "proxy"
+
     def __init__(self, strategies: list[NemoSwitchyardStrategy]) -> None:
         """
         Initialize NemoSwitchyard with a list of strategies.
@@ -48,6 +53,19 @@ class NemoSwitchyard:
                 client(s) via its constructor.
         """
         self.strategies = strategies
+
+    def iter_components(self) -> list[Any]:
+        """Return the chain components for server-side shutdown and endpoint contribution.
+
+        ``NemoSwitchyardServer`` iterates this list to:
+
+        - call ``component.shutdown()`` during app teardown (if defined)
+        - collect ``component.get_endpoint()`` contributions during setup
+          (if defined)
+
+        For V1 the components are simply the strategies.
+        """
+        return list(self.strategies)
 
     def completion(self, **kwargs: Any) -> Any:
         """

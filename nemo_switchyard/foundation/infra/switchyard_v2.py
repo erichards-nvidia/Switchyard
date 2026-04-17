@@ -10,7 +10,7 @@ Runs the chain end-to-end for a single request.
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, ClassVar
 
 from nemo_switchyard.core.proxy_context import ProxyContext
 from nemo_switchyard.foundation.chat_request.base import ChatRequest
@@ -33,6 +33,11 @@ class SwitchyardV2:
     fail fast, not at request time.
     """
 
+    #: Name of the attribute ``NemoSwitchyardServer`` stashes this instance
+    #: onto via ``app.state``.  V2 endpoint handlers read it back as
+    #: ``request.app.state.switchyard_v2``.
+    state_key: ClassVar[str] = "switchyard_v2"
+
     def __init__(
         self,
         *,
@@ -45,6 +50,25 @@ class SwitchyardV2:
         self._backend = backend
         self._response_processors = response_processors or []
         self._translator = translator
+
+    def iter_components(self) -> list[Any]:
+        """Return all chain components in execution order.
+
+        ``NemoSwitchyardServer`` iterates this list to:
+
+        - call ``component.shutdown()`` during app teardown (if defined)
+        - collect ``component.get_endpoint()`` contributions during setup
+          (if defined)
+
+        V2's components are heterogeneous: request processors, the single
+        backend, response processors, and the terminal translator.
+        """
+        return [
+            *self._request_processors,
+            self._backend,
+            *self._response_processors,
+            self._translator,
+        ]
 
     async def call(self, request: ChatRequest) -> Any:
         """Run the full chain for a single request.
