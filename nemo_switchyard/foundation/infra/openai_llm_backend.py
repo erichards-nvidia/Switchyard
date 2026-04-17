@@ -6,17 +6,17 @@ import logging
 
 from openai import AsyncStream
 
-from nemo_switchyard.chat_request.base import ChatRequest
-from nemo_switchyard.chat_response.base import ChatResponse
-from nemo_switchyard.chat_response.openai_chat import (
+from nemo_switchyard.core.llm_client import OpenAILLMClient
+from nemo_switchyard.core.proxy_context import ProxyContext
+from nemo_switchyard.foundation.chat_request.base import ChatRequest
+from nemo_switchyard.foundation.chat_response.base import ChatResponse
+from nemo_switchyard.foundation.chat_response.openai_chat import (
     CompletionChatResponse,
     ResponseStream,
     StreamingChatResponse,
 )
-from nemo_switchyard.core.llm_client import OpenAILLMClient
-from nemo_switchyard.core.proxy_context import ProxyContext
-from nemo_switchyard.infra.roles import LLMBackend
-from nemo_switchyard.translation.request_engine import ChatRequestTranslationEngine
+from nemo_switchyard.foundation.infra.roles import LLMBackend
+from nemo_switchyard.foundation.translation.request_engine import ChatRequestTranslationEngine
 
 log = logging.getLogger(__name__)
 

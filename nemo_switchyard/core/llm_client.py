@@ -173,7 +173,7 @@ class AnthropicHTTPClient:
         """
         import httpx
 
-        from nemo_switchyard.translation.anthropic_openai import (
+        from nemo_switchyard.foundation.translation.anthropic_openai import (
             convert_anthropic_response_to_openai,
             convert_openai_request_to_anthropic,
         )

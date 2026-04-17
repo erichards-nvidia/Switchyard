@@ -6,16 +6,16 @@ wrap those functions for typed, on-demand conversion between
 ``ChatRequest`` / ``ChatResponse`` subclasses.
 """
 
-from nemo_switchyard.translation.anthropic_openai import (
+from nemo_switchyard.foundation.translation.anthropic_openai import (
     convert_anthropic_request_to_openai,
     convert_anthropic_response_to_openai,
     convert_openai_request_to_anthropic,
     convert_openai_response_to_anthropic,
     stream_openai_to_anthropic,
 )
-from nemo_switchyard.translation.request_engine import ChatRequestTranslationEngine
-from nemo_switchyard.translation.response_engine import ChatResponseTranslationEngine
-from nemo_switchyard.translation.responses_openai import (
+from nemo_switchyard.foundation.translation.request_engine import ChatRequestTranslationEngine
+from nemo_switchyard.foundation.translation.response_engine import ChatResponseTranslationEngine
+from nemo_switchyard.foundation.translation.responses_openai import (
     convert_chat_response_to_responses,
     convert_responses_request_to_chat_completions,
     stream_chat_to_responses_sse,

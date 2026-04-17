@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from anthropic.types import Message as AnthropicMessage
 from anthropic.types import RawMessageStreamEvent
 
-from nemo_switchyard.chat_response.base import ChatResponse, ChatResponseType
+from nemo_switchyard.foundation.chat_response.base import ChatResponse, ChatResponseType
 
 log = logging.getLogger(__name__)
 

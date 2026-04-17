@@ -12,9 +12,9 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import Any
 
-from nemo_switchyard.chat_request.base import ChatRequest
-from nemo_switchyard.chat_response.base import ChatResponse
 from nemo_switchyard.core.proxy_context import ProxyContext
+from nemo_switchyard.foundation.chat_request.base import ChatRequest
+from nemo_switchyard.foundation.chat_response.base import ChatResponse
 
 
 class RequestProcessor(ABC):

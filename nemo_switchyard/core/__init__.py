@@ -1,26 +1,5 @@
 """Core subpackage — orchestrator, context, plugins, exceptions, recipes, and LLM clients."""
 
-from nemo_switchyard.chat_request import (
-    AnthropicChatRequest,
-    ChatRequest,
-    ChatRequestType,
-    OpenAIChatRequest,
-    ResponsesChatRequest,
-)
-from nemo_switchyard.chat_response import (
-    AnthropicChatResponse,
-    AnthropicResponseStream,
-    AnthropicStreamingChatResponse,
-    AnyResponseStream,
-    ChatResponse,
-    ChatResponseType,
-    CompletionChatResponse,
-    ResponsesApiChatResponse,
-    ResponsesApiStream,
-    ResponsesApiStreamingChatResponse,
-    ResponseStream,
-    StreamingChatResponse,
-)
 from nemo_switchyard.core.exceptions import (
     NemoSwitchyardConfigError,
     NemoSwitchyardError,
@@ -46,6 +25,27 @@ from nemo_switchyard.core.proxy_context import (
 )
 from nemo_switchyard.core.recipes import NemoSwitchyardRecipes
 from nemo_switchyard.core.router_plugin import NemoSwitchyardRouterPlugin, RoutingDecision
+from nemo_switchyard.foundation.chat_request import (
+    AnthropicChatRequest,
+    ChatRequest,
+    ChatRequestType,
+    OpenAIChatRequest,
+    ResponsesChatRequest,
+)
+from nemo_switchyard.foundation.chat_response import (
+    AnthropicChatResponse,
+    AnthropicResponseStream,
+    AnthropicStreamingChatResponse,
+    AnyResponseStream,
+    ChatResponse,
+    ChatResponseType,
+    CompletionChatResponse,
+    ResponsesApiChatResponse,
+    ResponsesApiStream,
+    ResponsesApiStreamingChatResponse,
+    ResponseStream,
+    StreamingChatResponse,
+)
 
 __all__ = [
     "AnyResponseStream",

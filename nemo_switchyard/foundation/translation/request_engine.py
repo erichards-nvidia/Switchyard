@@ -12,15 +12,15 @@ from __future__ import annotations
 
 import logging
 
-from nemo_switchyard.chat_request.anthropic import AnthropicChatRequest
-from nemo_switchyard.chat_request.base import ChatRequest
-from nemo_switchyard.chat_request.openai_chat import OpenAIChatRequest
-from nemo_switchyard.chat_request.openai_responses import ResponsesChatRequest
-from nemo_switchyard.translation.anthropic_openai import (
+from nemo_switchyard.foundation.chat_request.anthropic import AnthropicChatRequest
+from nemo_switchyard.foundation.chat_request.base import ChatRequest
+from nemo_switchyard.foundation.chat_request.openai_chat import OpenAIChatRequest
+from nemo_switchyard.foundation.chat_request.openai_responses import ResponsesChatRequest
+from nemo_switchyard.foundation.translation.anthropic_openai import (
     convert_anthropic_request_to_openai,
     convert_openai_request_to_anthropic,
 )
-from nemo_switchyard.translation.responses_openai import (
+from nemo_switchyard.foundation.translation.responses_openai import (
     convert_responses_request_to_chat_completions,
 )
 

@@ -7,12 +7,12 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from nemo_switchyard.server.endpoints.openai_responses_endpoint import (
-    OpenAIResponsesEndpoint,
-)
-from nemo_switchyard.translation.responses_openai import (
+from nemo_switchyard.foundation.translation.responses_openai import (
     convert_chat_response_to_responses,
     stream_chat_to_responses_sse,
+)
+from nemo_switchyard.server.endpoints.openai_responses_endpoint import (
+    OpenAIResponsesEndpoint,
 )
 
 # ---------------------------------------------------------------------------

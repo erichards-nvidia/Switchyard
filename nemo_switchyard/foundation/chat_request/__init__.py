@@ -6,10 +6,10 @@ IDE autocomplete and type-checked field access while remaining a plain
 SDK ``create()`` calls).
 """
 
-from nemo_switchyard.chat_request.anthropic import AnthropicChatRequest
-from nemo_switchyard.chat_request.base import ChatRequest, ChatRequestType
-from nemo_switchyard.chat_request.openai_chat import OpenAIChatRequest
-from nemo_switchyard.chat_request.openai_responses import ResponsesChatRequest
+from nemo_switchyard.foundation.chat_request.anthropic import AnthropicChatRequest
+from nemo_switchyard.foundation.chat_request.base import ChatRequest, ChatRequestType
+from nemo_switchyard.foundation.chat_request.openai_chat import OpenAIChatRequest
+from nemo_switchyard.foundation.chat_request.openai_responses import ResponsesChatRequest
 
 __all__ = [
     "AnthropicChatRequest",

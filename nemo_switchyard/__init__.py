@@ -5,31 +5,6 @@ This library provides an extensible LLM proxy with support for
 intelligent model routing via RouteLLM and extensible strategy chains.
 """
 
-from nemo_switchyard.chat_request import (
-    AnthropicChatRequest,
-    ChatRequest,
-    ChatRequestType,
-    OpenAIChatRequest,
-    ResponsesChatRequest,
-)
-from nemo_switchyard.chat_response import (
-    AnthropicChatResponse,
-    AnthropicResponseStream,
-    AnthropicStreamingChatResponse,
-    AnyResponseStream,
-    ChatResponse,
-    ChatResponseType,
-    CompletionChatResponse,
-    ResponsesApiChatResponse,
-    ResponsesApiStream,
-    ResponsesApiStreamingChatResponse,
-    ResponseStream,
-    StreamingChatResponse,
-)
-from nemo_switchyard.translation import (
-    ChatRequestTranslationEngine,
-    ChatResponseTranslationEngine,
-)
 from nemo_switchyard.config.latency_routing import (
     NemoSwitchyardLatencyRoutingStrategyConfig,
 )
@@ -79,13 +54,38 @@ from nemo_switchyard.deprecated.agents_sdk import (
     OrchestratorRoles,
     SpecialistAgentSpec,
 )
-from nemo_switchyard.infra import (
+from nemo_switchyard.foundation.chat_request import (
+    AnthropicChatRequest,
+    ChatRequest,
+    ChatRequestType,
+    OpenAIChatRequest,
+    ResponsesChatRequest,
+)
+from nemo_switchyard.foundation.chat_response import (
+    AnthropicChatResponse,
+    AnthropicResponseStream,
+    AnthropicStreamingChatResponse,
+    AnyResponseStream,
+    ChatResponse,
+    ChatResponseType,
+    CompletionChatResponse,
+    ResponsesApiChatResponse,
+    ResponsesApiStream,
+    ResponsesApiStreamingChatResponse,
+    ResponseStream,
+    StreamingChatResponse,
+)
+from nemo_switchyard.foundation.infra import (
     LLMBackend,
     OpenAILLMBackend,
     RequestProcessor,
     ResponseProcessor,
     ResponseTranslator,
     SwitchyardV2,
+)
+from nemo_switchyard.foundation.translation import (
+    ChatRequestTranslationEngine,
+    ChatResponseTranslationEngine,
 )
 from nemo_switchyard.log_format import (
     LogFormatter,
