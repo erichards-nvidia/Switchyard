@@ -1,18 +1,28 @@
 #!/usr/bin/env python3
-"""Unified CLI entry point for NemoSwitchyard server.
+"""Unified CLI entry point for NemoSwitchyard (V1) server.
 
 Subcommands:
-    passthrough   Direct proxy to a single LLM backend (OpenAI SDK).
-    routellm      RouteLLM routing between strong/weak models.
-    opencode      Passthrough with always-on trace collection.
-    vllm-router   vLLM Semantic Router plugin-based routing.
+    passthrough    Direct proxy to a single LLM backend (OpenAI SDK).
+    opencode       Passthrough with always-on trace collection.
+    routellm       RouteLLM routing between strong/weak models.
+    orchestrator   Central orchestrator with specialist LLMs as agent-tools.
+    vllm-router    vLLM Semantic Router plugin-based routing.
+    recipe         Named pre-built recipe (currently: ``claude-code``).
 
-Examples:
+Shared CLI plumbing (arg parsing, secrets loading, credential resolution,
+final server wire-up) lives in
+:mod:`nemo_switchyard.foundation.server.server_util` so V2's
+``run_server_v2`` can reuse it.
+
+Examples::
+
     nemo-switchyard passthrough --port 4000
     nemo-switchyard passthrough --inbound anthropic --port 4000
     nemo-switchyard routellm --strong-model gpt-4o --weak-model gpt-4o-mini
     nemo-switchyard opencode --port 4000
     nemo-switchyard vllm-router --classification-url http://localhost:8080/api/v1/classify/intent
+    nemo-switchyard orchestrator --preset tb2
+    nemo-switchyard recipe claude-code --strong-model opus --weak-model nemotron
 """
 
 from __future__ import annotations
@@ -21,15 +31,26 @@ import argparse
 import json
 import logging
 import os
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from nemo_switchyard.server.endpoint_sets import InboundFormat, build_endpoints
-from nemo_switchyard.server.server import NemoSwitchyardServer
-from nemo_switchyard.server.server_config import (
-    NemoSwitchyardServerConfig,
-    resolve_port,
+from nemo_switchyard.foundation.server.server_util import (
+    add_common_args as _add_common_args,
 )
+from nemo_switchyard.foundation.server.server_util import (
+    add_rl_logging_args as _add_rl_logging_args,
+)
+from nemo_switchyard.foundation.server.server_util import (
+    add_transport_args as _add_transport_args,
+)
+from nemo_switchyard.foundation.server.server_util import (
+    build_and_serve,
+    ensure_openai_api_key_env,
+    resolve_config_with_secrets,
+)
+from nemo_switchyard.foundation.server.server_util import (
+    resolve_credentials_from_env as _resolve_credentials_from_env,
+)
+from nemo_switchyard.server.endpoint_sets import InboundFormat
 
 if TYPE_CHECKING:
     from nemo_switchyard.server.endpoints.endpoint_base import NemoSwitchyardEndpoint
@@ -37,102 +58,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_REPO_ROOT = Path(__file__).parent.parent.parent
-_DEFAULT_SECRETS_FILE = _REPO_ROOT / "secrets" / "secrets.json"
-
 
 # ---------------------------------------------------------------------------
-# Shared helpers
+# V1 shim around ``build_and_serve``
 # ---------------------------------------------------------------------------
-
-def _load_secrets(secrets_file: Path | None = None) -> dict[str, Any]:
-    """Load secrets from secrets.json, returning an empty dict if not found."""
-    path = secrets_file or _DEFAULT_SECRETS_FILE
-    if path.exists():
-        with open(path) as f:
-            return json.load(f)
-    return {}
-
-
-def _add_common_args(parser: argparse.ArgumentParser) -> None:
-    """Register arguments shared by every subcommand."""
-    parser.add_argument("--host", type=str, default="0.0.0.0", help="Host to bind to")
-    parser.add_argument(
-        "--port", "-p", type=int, default=None,
-        help="Port to bind to (default: 4000, or server.port from secrets.json)",
-    )
-    parser.add_argument(
-        "--inbound",
-        type=str,
-        default=None,  # each subcommand sets its own default
-        choices=[f.value for f in InboundFormat],
-        help="Inbound API format: openai, anthropic, or both",
-    )
-    parser.add_argument(
-        "--api-key", type=str, default=None,
-        help="API key for the backend LLM (falls back to env vars / secrets.json)",
-    )
-    parser.add_argument(
-        "--base-url", type=str, default=None,
-        help="Base URL for the backend LLM API",
-    )
-    parser.add_argument(
-        "--model", type=str, default=None,
-        help="Model name override (replaces model from incoming requests)",
-    )
-    parser.add_argument("--reload", action="store_true", help="Enable auto-reload")
-    parser.add_argument(
-        "--workers", "-w", type=int,
-        default=int(os.environ.get("SWITCHYARD_WORKERS", "1")),
-        help="Number of uvicorn worker processes (default: 1, or SWITCHYARD_WORKERS env var)",
-    )
-
-
-def _add_rl_logging_args(parser: argparse.ArgumentParser) -> None:
-    """Register RL / trace logging arguments."""
-    parser.add_argument(
-        "--enable-rl-logging", action="store_true",
-        help="Enable RL data logging for training data collection",
-    )
-    parser.add_argument(
-        "--rl-log-dir", type=str, default="./rl_data",
-        help="Directory for RL data logs (default: ./rl_data)",
-    )
-    parser.add_argument(
-        "--processor-type", type=str, default="pair",
-        choices=["message_history", "pair"],
-        help="Log processor type (default: pair)",
-    )
-    parser.add_argument(
-        "--provider-id", type=str, default="openai",
-        help="Provider ID for pair processor (default: openai)",
-    )
-    parser.add_argument(
-        "--agent", type=str, default="assistant",
-        help="Agent name for pair processor (default: assistant)",
-    )
-
-
-def _resolve_credentials_from_env(
-    args: argparse.Namespace,
-    *,
-    check_anthropic: bool = False,
-) -> tuple[str | None, str | None]:
-    """Return (api_key, base_url) resolved from args + env vars."""
-    if check_anthropic:
-        api_key = (
-            args.api_key
-            or os.environ.get("ANTHROPIC_API_KEY")
-            or os.environ.get("OPENAI_API_KEY")
-        )
-    else:
-        api_key = args.api_key or os.environ.get("OPENAI_API_KEY")
-    base_url = (
-        args.base_url
-        or os.environ.get("OPENAI_BASE_URL")
-        or os.environ.get("OPENAI_API_BASE")
-    )
-    return api_key, base_url
 
 
 def _build_and_serve(
@@ -143,26 +72,22 @@ def _build_and_serve(
     disable_backend_streaming: bool = False,
     extra_endpoints: list[NemoSwitchyardEndpoint] | None = None,
 ) -> None:
-    """Wire everything together and start the server."""
+    """V1 adapter: wrap *strategies* in ``NemoSwitchyard`` and delegate.
+
+    Keeps the V1 subcommand bodies unchanged — they still build a
+    strategy list and call ``_build_and_serve(args, strategies, ...)``.
+    The shared :func:`build_and_serve` takes any ``ServableSwitchyard``,
+    so V2 callers pass a ``SwitchyardV2`` directly.
+    """
     from nemo_switchyard.core.nemo_switchyard import NemoSwitchyard
 
-    inbound = InboundFormat(args.inbound or inbound_default)
-    endpoints = build_endpoints(
-        inbound,
+    build_and_serve(
+        args,
+        NemoSwitchyard(strategies),
+        inbound_default=inbound_default,
         disable_backend_streaming=disable_backend_streaming,
+        extra_endpoints=extra_endpoints,
     )
-    if extra_endpoints:
-        endpoints.extend(extra_endpoints)
-
-    port = args.port or resolve_port()
-    workers = getattr(args, "workers", 1)
-    switchyard = NemoSwitchyard(strategies)
-    server = NemoSwitchyardServer(
-        switchyard=switchyard,
-        endpoints=endpoints,
-        config=NemoSwitchyardServerConfig(host=args.host, port=port, workers=workers),
-    )
-    server.serve(reload=args.reload)
 
 
 # ---------------------------------------------------------------------------
@@ -287,24 +212,8 @@ def _cmd_routellm(args: argparse.Namespace) -> None:
         ReasoningEffortPolicy,
         RouteLLMConfigPreset,
     )
-    # Resolve credentials: CLI > env > secrets.json
-    secrets = _load_secrets()
-    secrets_api_key = None
-    secrets_base_url = None
-    secrets_port = None
-    if secrets:
-        first_provider = next(iter(secrets.values()), {})
-        if isinstance(first_provider, dict):
-            secrets_api_key = first_provider.get("api_key")
-            secrets_base_url = first_provider.get("base_url")
-        server_section = secrets.get("server", {})
-        if isinstance(server_section, dict) and "port" in server_section:
-            secrets_port = int(server_section["port"])
 
-    api_key = args.api_key or os.environ.get("OPENAI_API_KEY") or secrets_api_key
-    api_base = args.api_base or secrets_base_url
-    if args.port is None and secrets_port is not None:
-        args.port = secrets_port
+    api_key, api_base = resolve_config_with_secrets(args)
 
     if not api_key:
         logger.warning(
@@ -312,8 +221,8 @@ def _cmd_routellm(args: argparse.Namespace) -> None:
             "or set OPENAI_API_KEY environment variable."
         )
 
-    if api_key and not os.environ.get("OPENAI_API_KEY"):
-        os.environ["OPENAI_API_KEY"] = api_key
+    # RouteLLM Controller reads OPENAI_API_KEY from the environment.
+    ensure_openai_api_key_env(api_key)
 
     # Build strategy config from preset + CLI overrides
     cli_overrides: dict[str, Any] = {}
@@ -492,41 +401,16 @@ def _cmd_orchestrator(args: argparse.Namespace) -> None:
         OrchestratorRecipeFactory,
     )
 
-    secrets = _load_secrets()
-    secrets_api_key = None
-    secrets_base_url = None
-    secrets_port = None
-    if secrets:
-        nvidia_secrets = secrets.get("nvidia", {})
-        if isinstance(nvidia_secrets, dict):
-            secrets_api_key = nvidia_secrets.get("api_key")
-            secrets_base_url = nvidia_secrets.get("base_url")
-        if not secrets_api_key:
-            first_provider = next(iter(secrets.values()), {})
-            if isinstance(first_provider, dict):
-                secrets_api_key = secrets_api_key or first_provider.get("api_key")
-                secrets_base_url = secrets_base_url or first_provider.get("base_url")
-        server_section = secrets.get("server", {})
-        if isinstance(server_section, dict) and "port" in server_section:
-            secrets_port = int(server_section["port"])
-
-    api_key = (
-        args.api_key
-        or os.environ.get("NVIDIA_API_KEY")
-        or os.environ.get("OPENAI_API_KEY")
-        or secrets_api_key
+    api_key, api_base = resolve_config_with_secrets(
+        args,
+        api_key_env_vars=("NVIDIA_API_KEY", "OPENAI_API_KEY"),
+        base_url_env_vars=("NVIDIA_BASE_URL", "OPENAI_BASE_URL"),
+        secrets_section_priority=("nvidia",),
     )
-    api_base = (
-        args.api_base
-        or os.environ.get("NVIDIA_BASE_URL")
-        or os.environ.get("OPENAI_BASE_URL")
-        or secrets_base_url
-    )
-    if args.port is None and secrets_port is not None:
-        args.port = secrets_port
 
-    if api_key and not os.environ.get("OPENAI_API_KEY"):
-        os.environ["OPENAI_API_KEY"] = api_key
+    # Some orchestrator paths (e.g. RouteLLM specialists) read OPENAI_API_KEY
+    # from the environment.
+    ensure_openai_api_key_env(api_key)
 
     engine = getattr(args, "engine", "agents-sdk")
     preset = getattr(args, "preset", None)
@@ -629,23 +513,7 @@ def _cmd_vllm_router(args: argparse.Namespace) -> None:
     logging.getLogger("LiteLLM").setLevel(logging.WARNING)
     logging.getLogger("litellm").setLevel(logging.WARNING)
 
-    secrets = _load_secrets()
-    secrets_api_key = None
-    secrets_base_url = None
-    secrets_port = None
-    if secrets:
-        first_provider = next(iter(secrets.values()), {})
-        if isinstance(first_provider, dict):
-            secrets_api_key = first_provider.get("api_key")
-            secrets_base_url = first_provider.get("base_url")
-        server_section = secrets.get("server", {})
-        if isinstance(server_section, dict) and "port" in server_section:
-            secrets_port = int(server_section["port"])
-
-    api_key = args.api_key or os.environ.get("OPENAI_API_KEY") or secrets_api_key
-    api_base = args.api_base or secrets_base_url
-    if args.port is None and secrets_port is not None:
-        args.port = secrets_port
+    api_key, api_base = resolve_config_with_secrets(args)
 
     if not api_key:
         logger.warning(
@@ -675,29 +543,21 @@ def _cmd_vllm_router(args: argparse.Namespace) -> None:
         strong_model=args.strong_model,
     )
 
-    inbound = InboundFormat(args.inbound or "openai")
-    endpoints = build_endpoints(inbound)
-
     strategy = switchyard.strategies[0]
-    extra_endpoints = []
+    extra_endpoints: list[NemoSwitchyardEndpoint] = []
     if hasattr(strategy, "get_routing_stats") and hasattr(strategy, "reset_routing_stats"):
         extra_endpoints.append(RoutingStatsEndpoint(strategy))
 
-    port = args.port or 4000
-
-    server = NemoSwitchyardServer(
-        switchyard=switchyard,
-        endpoints=endpoints + extra_endpoints,
-        config=NemoSwitchyardServerConfig(host=args.host, port=port),
-    )
-
-    logger.info("Starting vLLM-SR server on %s:%d", args.host, port)
     logger.info(
         "Classification URL: %s | Default model: %s",
         args.classification_url, args.default_model,
     )
 
-    server.serve(reload=args.reload)
+    _build_and_serve(
+        args, switchyard.strategies,
+        inbound_default="openai",
+        extra_endpoints=extra_endpoints,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -708,48 +568,20 @@ def _cmd_recipe_claude_code(args: argparse.Namespace) -> None:
     """Claude Code routing recipe: random 50/50 routing with Anthropic inbound."""
     from nemo_switchyard.core.recipes import NemoSwitchyardRecipes
 
-    # Resolve credentials: CLI > NVIDIA_API_KEY > OPENAI_API_KEY > secrets.json
-    secrets = _load_secrets()
-    secrets_api_key = None
-    secrets_base_url = None
-    secrets_port = None
-    if secrets:
-        nvidia_secrets = secrets.get("nvidia", {})
-        if isinstance(nvidia_secrets, dict):
-            secrets_api_key = nvidia_secrets.get("api_key")
-            secrets_base_url = nvidia_secrets.get("base_url")
-        if not secrets_api_key:
-            first_provider = next(iter(secrets.values()), {})
-            if isinstance(first_provider, dict):
-                secrets_api_key = secrets_api_key or first_provider.get("api_key")
-                secrets_base_url = secrets_base_url or first_provider.get("base_url")
-        server_section = secrets.get("server", {})
-        if isinstance(server_section, dict) and "port" in server_section:
-            secrets_port = int(server_section["port"])
-
-    api_key = (
-        args.api_key
-        or os.environ.get("NVIDIA_API_KEY")
-        or os.environ.get("OPENAI_API_KEY")
-        or secrets_api_key
+    api_key, api_base = resolve_config_with_secrets(
+        args,
+        api_key_env_vars=("NVIDIA_API_KEY", "OPENAI_API_KEY"),
+        base_url_env_vars=("NVIDIA_BASE_URL", "OPENAI_BASE_URL"),
+        secrets_section_priority=("nvidia",),
     )
-    api_base = (
-        args.api_base
-        or os.environ.get("NVIDIA_BASE_URL")
-        or os.environ.get("OPENAI_BASE_URL")
-        or secrets_base_url
-    )
-    if args.port is None and secrets_port is not None:
-        args.port = secrets_port
 
     if not api_key:
         logger.warning(
             "No API key provided. Set --api-key, NVIDIA_API_KEY, or OPENAI_API_KEY."
         )
 
-    # RouteLLM Controller needs OPENAI_API_KEY in the environment
-    if api_key and not os.environ.get("OPENAI_API_KEY"):
-        os.environ["OPENAI_API_KEY"] = api_key
+    # RouteLLM Controller reads OPENAI_API_KEY from the environment.
+    ensure_openai_api_key_env(api_key)
 
     recipe_kwargs: dict = {
         "strong_model": args.strong_model,
@@ -771,7 +603,6 @@ def _cmd_recipe_claude_code(args: argparse.Namespace) -> None:
     _build_and_serve(
         args, switchyard.strategies,
         inbound_default="anthropic",
-        include_models=False,
     )
 
 
@@ -843,17 +674,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "complexity. Uses RouteLLM classifiers."
         ),
     )
-    rl.add_argument("--host", type=str, default="0.0.0.0", help="Host to bind to")
-    rl.add_argument(
-        "--port", "-p", type=int, default=None,
-        help="Port to bind to (default: 4000, or server.port from secrets.json)",
-    )
-    rl.add_argument(
-        "--inbound", type=str, default=None,
-        choices=[f.value for f in InboundFormat],
-        help="Inbound API format (default: openai)",
-    )
-    rl.add_argument("--reload", action="store_true", help="Enable auto-reload")
+    _add_transport_args(rl)
 
     from nemo_switchyard.config.routellm import (
         ReasoningEffortPolicy,
@@ -1030,17 +851,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="vLLM Semantic Router plugin-based routing",
         description="Route requests via a running vLLM-SR instance for classification.",
     )
-    vr.add_argument("--host", type=str, default="0.0.0.0", help="Host to bind to")
-    vr.add_argument(
-        "--port", "-p", type=int, default=None,
-        help="Port to bind to (default: 4000, or server.port from secrets.json)",
-    )
-    vr.add_argument(
-        "--inbound", type=str, default=None,
-        choices=[f.value for f in InboundFormat],
-        help="Inbound API format (default: openai)",
-    )
-    vr.add_argument("--reload", action="store_true", help="Enable auto-reload")
+    _add_transport_args(vr)
     vr.add_argument(
         "--classification-url", type=str,
         default="http://localhost:8080/api/v1/classify/intent",
@@ -1100,11 +911,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "Connect Claude Code by setting ANTHROPIC_BASE_URL=http://localhost:4000"
         ),
     )
-    cc.add_argument("--host", type=str, default="0.0.0.0", help="Host to bind to")
-    cc.add_argument(
-        "--port", "-p", type=int, default=None,
-        help="Port to bind to (default: 4000, or server.port from secrets.json)",
-    )
+    _add_transport_args(cc)
     cc.add_argument(
         "--api-key", type=str, default=None,
         help="API key for the backend (falls back to NVIDIA_API_KEY env var)",
@@ -1127,12 +934,6 @@ def _build_parser() -> argparse.ArgumentParser:
         "--threshold", type=float, default=0.5,
         help="Routing threshold 0.0-1.0 (default: 0.5 = 50/50 split)",
     )
-    cc.add_argument(
-        "--inbound", type=str, default=None,
-        choices=[f.value for f in InboundFormat],
-        help="Inbound API format (default: anthropic)",
-    )
-    cc.add_argument("--reload", action="store_true", help="Enable auto-reload")
     cc.set_defaults(func=_cmd_recipe_claude_code)
 
     def _recipe_help(args: argparse.Namespace) -> None:
