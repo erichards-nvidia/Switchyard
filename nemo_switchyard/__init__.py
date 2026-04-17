@@ -26,6 +26,10 @@ from nemo_switchyard.chat_response import (
     ResponseStream,
     StreamingChatResponse,
 )
+from nemo_switchyard.translation import (
+    ChatRequestTranslationEngine,
+    ChatResponseTranslationEngine,
+)
 from nemo_switchyard.config.latency_routing import (
     NemoSwitchyardLatencyRoutingStrategyConfig,
 )
@@ -76,7 +80,6 @@ from nemo_switchyard.deprecated.agents_sdk import (
     SpecialistAgentSpec,
 )
 from nemo_switchyard.infra import (
-    DefaultResponseTranslator,
     LLMBackend,
     OpenAILLMBackend,
     RequestProcessor,
@@ -119,7 +122,9 @@ __all__ = [
     "ResponseProcessor",
     "ResponseTranslator",
     "OpenAILLMBackend",
-    "DefaultResponseTranslator",
+    # Translation engines (V2)
+    "ChatRequestTranslationEngine",
+    "ChatResponseTranslationEngine",
     # ChatResponse types (V2)
     "ChatResponse",
     "ChatResponseType",
