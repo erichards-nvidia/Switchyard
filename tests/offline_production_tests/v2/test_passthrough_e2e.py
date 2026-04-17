@@ -21,6 +21,7 @@ Run with::
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import subprocess
@@ -216,3 +217,85 @@ class TestSwitchyardV2PassthroughE2E:
             logger.info(f"  [V2] content[:100]:      {content[:100]!r}")
         if reasoning:
             logger.info(f"  [V2] reasoning[:100]:    {reasoning[:100]!r}")
+
+    def test_say_hi_streaming(self, v2_passthrough_server: dict) -> None:
+        """``POST /v1/chat/completions`` with ``stream: true`` returns SSE frames.
+
+        Validates the same-format V2 streaming contract end-to-end:
+
+        * server accepts ``stream: true`` and responds with
+          ``Content-Type: text/event-stream``
+        * at least one ``data: {...}`` frame carries a well-formed
+          ``chat.completion.chunk`` payload
+        * the stream terminates with ``data: [DONE]``
+        * at least one delta has non-empty text (``content`` for
+          standard models, ``reasoning`` for reasoning models that
+          emit thinking tokens before giving up mid-stream)
+
+        ``max_tokens`` is intentionally generous for the same reason as
+        the non-streaming test above — reasoning models burn the first
+        several hundred tokens on internal thought.
+        """
+        response = requests.post(
+            f"{v2_passthrough_server['base_url']}/v1/chat/completions",
+            json={
+                "model": v2_passthrough_server["model"],
+                "messages": [{"role": "user", "content": "hi"}],
+                "max_tokens": 2048,
+                "stream": True,
+            },
+            timeout=60,
+            stream=True,
+        )
+        assert response.status_code == 200, (
+            f"Expected 200, got {response.status_code}: {response.text}"
+        )
+        assert response.headers.get("content-type", "").startswith(
+            "text/event-stream"
+        ), (
+            f"Expected text/event-stream, got "
+            f"{response.headers.get('content-type')!r}"
+        )
+
+        # Collect raw SSE ``data:`` payloads so we can spot the [DONE]
+        # terminator and parse chunk bodies.
+        data_payloads: list[str] = []
+        for raw in response.iter_lines(decode_unicode=True):
+            if raw is None:
+                continue
+            line = raw.strip()
+            if line.startswith("data: "):
+                data_payloads.append(line[len("data: "):])
+
+        assert data_payloads, "expected at least one SSE data frame"
+        assert data_payloads[-1] == "[DONE]", (
+            f"expected stream to end with [DONE], got "
+            f"{data_payloads[-1]!r} (full tail={data_payloads[-3:]!r})"
+        )
+
+        # Parse every non-terminator frame and confirm they look like
+        # chat.completion.chunk objects, then confirm at least one delta
+        # produced visible text or reasoning tokens.
+        chunk_payloads = [json.loads(p) for p in data_payloads[:-1]]
+        assert all(
+            p.get("object") == "chat.completion.chunk" for p in chunk_payloads
+        ), "unexpected object type in one or more SSE frames"
+
+        saw_text = False
+        for chunk in chunk_payloads:
+            for choice in chunk.get("choices", []):
+                delta = choice.get("delta") or {}
+                if delta.get("content") or delta.get("reasoning"):
+                    saw_text = True
+                    break
+            if saw_text:
+                break
+
+        assert saw_text, (
+            "no delta carried visible content or reasoning tokens; "
+            f"first 3 chunks={chunk_payloads[:3]!r}"
+        )
+
+        logger.info(
+            "  [V2] streamed %d chunk frames + [DONE]", len(chunk_payloads),
+        )
