@@ -11,6 +11,7 @@ from nemo_switchyard.foundation.infra.openai_chat_endpoint import (
     SwitchyardV2OpenAIChatEndpoint,
 )
 from nemo_switchyard.foundation.infra.openai_llm_backend import OpenAILLMBackend
+from nemo_switchyard.foundation.infra.recipes import SwitchyardV2Recipes
 from nemo_switchyard.foundation.infra.responses_endpoint import (
     SwitchyardV2ResponsesEndpoint,
 )
@@ -32,6 +33,7 @@ __all__ = [
     "SwitchyardV2",
     "SwitchyardV2AnthropicMessagesEndpoint",
     "SwitchyardV2OpenAIChatEndpoint",
+    "SwitchyardV2Recipes",
     "SwitchyardV2ResponsesEndpoint",
     "build_switchyard_v2_app",
 ]

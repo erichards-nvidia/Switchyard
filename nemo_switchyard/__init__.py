@@ -85,6 +85,7 @@ from nemo_switchyard.foundation.infra import (
     SwitchyardV2,
     SwitchyardV2AnthropicMessagesEndpoint,
     SwitchyardV2OpenAIChatEndpoint,
+    SwitchyardV2Recipes,
     SwitchyardV2ResponsesEndpoint,
     build_switchyard_v2_app,
 )
@@ -122,6 +123,7 @@ __all__ = [
     "AnthropicChatRequest",
     # Chain infrastructure (V2)
     "SwitchyardV2",
+    "SwitchyardV2Recipes",
     "RequestProcessor",
     "LLMBackend",
     "ResponseProcessor",
