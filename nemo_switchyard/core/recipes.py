@@ -19,14 +19,14 @@ from nemo_switchyard.strategy.streaming_data_logging import (
 )
 
 if TYPE_CHECKING:
-    from nemo_switchyard.config.orchestrator.agents_sdk import (
-        ModelDescriptor,
-        NemoSwitchyardAgentsSdkOrchestratorStrategyConfig,
-    )
     from nemo_switchyard.config.orchestrator.langgraph import (
         NemoSwitchyardLangGraphOrchestratorStrategyConfig,
     )
     from nemo_switchyard.config.routellm import ModelConfig
+    from nemo_switchyard.deprecated.agents_sdk.config import (
+        ModelDescriptor,
+        NemoSwitchyardAgentsSdkOrchestratorStrategyConfig,
+    )
 
 
 class RecipeName(Enum):
@@ -343,14 +343,10 @@ class NemoSwitchyardRecipes:
             debug: Enable debug printing of request/response.
             debug_truncate: Max characters in debug output.
         """
-        from nemo_switchyard.config.orchestrator.agents_sdk import (
-            NemoSwitchyardAgentsSdkOrchestratorStrategyConfig,
-        )
-        from nemo_switchyard.config.orchestrator.recipes import (
-            OrchestratorRecipeFactory,
-        )
-        from nemo_switchyard.strategy.orchestrator.agents_sdk import (
+        from nemo_switchyard.deprecated.agents_sdk import (
             NemoSwitchyardAgentsSdkOrchestratorStrategy,
+            NemoSwitchyardAgentsSdkOrchestratorStrategyConfig,
+            OrchestratorRecipeFactory,
         )
 
         if config is not None:
@@ -415,7 +411,9 @@ class NemoSwitchyardRecipes:
 
         1. **config** — pass a pre-built
            :class:`NemoSwitchyardLangGraphOrchestratorStrategyConfig`.
-        2. **preset** — a named preset (``"tb2"``, ``"swe_bench"``).
+        2. **preset** — a named preset (``"single_agent"``, ``"coder"``,
+           ``"evaluator_optimizer"``, ``"cost_optimized"``,
+           ``"plan_execution"``, ``"reflexion"``).
         3. **Individual params** — *executor_model* is required.
 
         Args:

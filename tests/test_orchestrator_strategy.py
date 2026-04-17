@@ -4,22 +4,20 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from agents import OpenAIChatCompletionsModel
 
-from nemo_switchyard.config.orchestrator import (
-    ModelDescriptor,
-    NemoSwitchyardAgentsSdkOrchestratorStrategyConfig,
-    SpecialistAgentSpec,
-)
 from nemo_switchyard.config.routellm import (
     ModelBackendConfig,
     ModelConfig,
     ReasoningEffortPolicy,
 )
 from nemo_switchyard.core.proxy_context import ProxyContext
-from nemo_switchyard.strategy.orchestrator import (
+from nemo_switchyard.deprecated.agents_sdk import (
+    ModelDescriptor,
     NemoSwitchyardAgentsSdkOrchestratorStrategy,
+    NemoSwitchyardAgentsSdkOrchestratorStrategyConfig,
+    SpecialistAgentSpec,
 )
 
-_RUNNER = "nemo_switchyard.strategy.orchestrator.agents_sdk.Runner"
+_RUNNER = "nemo_switchyard.deprecated.agents_sdk.strategy.Runner"
 
 
 def _make_config(**overrides) -> NemoSwitchyardAgentsSdkOrchestratorStrategyConfig:
@@ -831,7 +829,7 @@ class TestSpecialistCustomization:
         assert result == "Focus on clean, tested, idiomatic Python code."
 
     def test_no_instructions_uses_default(self):
-        from nemo_switchyard.strategy.orchestrator.agents_sdk import (
+        from nemo_switchyard.deprecated.agents_sdk.strategy import (
             _DEFAULT_SPECIALIST_INSTRUCTIONS,
         )
 
@@ -884,28 +882,28 @@ class TestSanitizeToolName:
     """Verify _sanitize_tool_name handles various model ID patterns."""
 
     def test_slashes_replaced(self):
-        from nemo_switchyard.strategy.orchestrator.agents_sdk import (
+        from nemo_switchyard.deprecated.agents_sdk.strategy import (
             _sanitize_tool_name,
         )
 
         assert _sanitize_tool_name("openai/gpt-4o") == "openai_gpt_4o"
 
     def test_hyphens_replaced(self):
-        from nemo_switchyard.strategy.orchestrator.agents_sdk import (
+        from nemo_switchyard.deprecated.agents_sdk.strategy import (
             _sanitize_tool_name,
         )
 
         assert _sanitize_tool_name("nemotron-3-super") == "nemotron_3_super"
 
     def test_dots_replaced(self):
-        from nemo_switchyard.strategy.orchestrator.agents_sdk import (
+        from nemo_switchyard.deprecated.agents_sdk.strategy import (
             _sanitize_tool_name,
         )
 
         assert _sanitize_tool_name("gpt-5.2") == "gpt_5_2"
 
     def test_already_clean(self):
-        from nemo_switchyard.strategy.orchestrator.agents_sdk import (
+        from nemo_switchyard.deprecated.agents_sdk.strategy import (
             _sanitize_tool_name,
         )
 
@@ -1203,7 +1201,7 @@ class TestStreaming:
 # ------------------------------------------------------------------ #
 
 
-from nemo_switchyard.strategy.orchestrator.agents_sdk import (  # noqa: E402
+from nemo_switchyard.deprecated.agents_sdk.strategy import (  # noqa: E402
     OrchestratorStats as _OrchestratorStats,
 )
 
@@ -1302,7 +1300,7 @@ class TestOrchestratorStats:
 # ------------------------------------------------------------------ #
 
 
-from nemo_switchyard.config.orchestrator.recipes import (  # noqa: E402
+from nemo_switchyard.deprecated.agents_sdk import (  # noqa: E402
     OrchestratorRecipeFactory,
 )
 

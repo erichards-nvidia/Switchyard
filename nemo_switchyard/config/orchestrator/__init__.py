@@ -1,17 +1,18 @@
 """Orchestrator configuration subpackage.
 
-Re-exports from the Agents SDK config, LangGraph config, and shared recipes:
+Re-exports the LangGraph orchestrator config and recipe factory.
+Deprecated Agents SDK config types live in
+:mod:`nemo_switchyard.deprecated.agents_sdk` and are available
+via the top-level :mod:`nemo_switchyard` package.
 
-    from nemo_switchyard.config.orchestrator import ModelDescriptor
-    from nemo_switchyard.config.orchestrator import OrchestratorRecipeFactory
-    from nemo_switchyard.config.orchestrator import NemoSwitchyardLangGraphOrchestratorStrategyConfig
+Example::
+
+    from nemo_switchyard.config.orchestrator import (
+        LangGraphRecipeFactory,
+        NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+    )
 """
 
-from nemo_switchyard.config.orchestrator.agents_sdk import (
-    ModelDescriptor,
-    NemoSwitchyardAgentsSdkOrchestratorStrategyConfig,
-    SpecialistAgentSpec,
-)
 from nemo_switchyard.config.orchestrator.langgraph import (
     LangGraphCheckpointerConfig,
     LangGraphNodeConfig,
@@ -20,19 +21,12 @@ from nemo_switchyard.config.orchestrator.langgraph import (
 )
 from nemo_switchyard.config.orchestrator.recipes import (
     LangGraphRecipeFactory,
-    OrchestratorRecipeFactory,
-    OrchestratorRoles,
 )
 
 __all__ = [
-    "ModelDescriptor",
-    "NemoSwitchyardAgentsSdkOrchestratorStrategyConfig",
-    "SpecialistAgentSpec",
     "LangGraphCheckpointerConfig",
     "LangGraphNodeConfig",
     "MCPServerSpec",
     "NemoSwitchyardLangGraphOrchestratorStrategyConfig",
     "LangGraphRecipeFactory",
-    "OrchestratorRecipeFactory",
-    "OrchestratorRoles",
 ]

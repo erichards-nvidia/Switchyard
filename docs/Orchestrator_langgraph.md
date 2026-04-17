@@ -47,7 +47,7 @@ Client (Terminus-2, OpenClaw, any OpenAI-compatible agent)
 ▼
 Switchyard — LangGraph orchestrator strategy
 │
-│  Graph: supervisor → planner → executor → (loop or END)
+│  Graph: planner → executor → (loop or END) with conditional-edge routing
 │
 ├── Internal tools (MCP, executed in Switchyard)
 │   web-search, git, python-sandbox, docker, database
@@ -100,7 +100,7 @@ any OpenAI-compatible endpoint.
 @dataclass
 class LangGraphNodeConfig:
     """Describes a node in the orchestrator graph."""
-    name: str                       # "supervisor", "planner", "executor"
+    name: str                       # "planner", "executor", "reviewer"
     model_id: str                   # model to use for this node
     instructions: str | None = None
     config: ModelConfig = field(default_factory=ModelConfig)
@@ -121,7 +121,6 @@ class NemoSwitchyardLangGraphOrchestratorStrategyConfig:
         default_factory=LangGraphCheckpointerConfig,
     )
     orchestrator_instructions: str | None = None
-    delegation_guidance: str | None = None
     max_iterations: int = 25        # graph execution step limit
 ```
 
@@ -271,37 +270,43 @@ curl -X POST http://localhost:4000/v1/chat/completions \
 
 ---
 
-## Phase 4 — Multi-node graph (supervisor → executor with routing)
+## Phase 4 — Multi-node graph (executor loop with conditional routing)
 
-**Goal:** Add a supervisor node that decides whether to continue
-executing or finish.  The executor loops back to the supervisor after
-each LLM turn.  This is the core agent loop.
+**Goal:** Add a conditional edge out of the executor that decides
+whether to continue executing (via a tool handler) or finish.  The
+executor loops back to itself through this routing decision after each
+LLM turn.  This is the core agent loop.
+
+> **Naming note.** In LangGraph / multi-agent literature the term
+> *supervisor* denotes a centralized **LLM** orchestrator that routes
+> work to sub-agents (see `langgraph-supervisor`).  The function
+> described below is a pure-Python predicate on a conditional edge —
+> no LLM is invoked — so we call it ``route_after_executor`` rather
+> than a "supervisor" to avoid that conflation.
 
 ### Files
 
 | File | Change |
 |------|--------|
-| `strategy/orchestrator/langgraph.py` | Add supervisor node, conditional edges, loop |
+| `strategy/orchestrator/langgraph.py` | Conditional edge, routing function, loop |
 
 ### Graph topology
 
 ```
-START → supervisor → executor → supervisor → ... → END
-              │                      ↑
-              └──────────────────────┘
-              (conditional: should_continue)
+START → executor ─┬─→ END                       (no tool_calls, or iter ≥ max)
+                  │
+                  └─→ tool_handler → executor   (loop)
 ```
 
-### Supervisor node
+### Routing function (edge predicate, not a node)
 
-The supervisor is a routing function, not a separate LLM call.  It
-inspects the last message: if the LLM returned content with no tool
-calls, route to END.  If it returned tool calls, route to the
-tool-handling node (Phase 5–6).  If max iterations exceeded, route
-to END.
+``route_after_executor`` inspects the last message: if the LLM returned
+content with no tool calls, route to END.  If it returned tool calls,
+route to the tool-handling node (Phase 5–6).  If max iterations
+exceeded, route to END.
 
 ```python
-def supervisor(state: OrchestratorState) -> str:
+def route_after_executor(state: OrchestratorState) -> str:
     last = state["messages"][-1]
     if state["iteration"] >= max_iterations:
         return END
@@ -313,7 +318,7 @@ def supervisor(state: OrchestratorState) -> str:
 ### Conditional edges
 
 ```python
-graph.add_conditional_edges("executor", supervisor, {
+graph.add_conditional_edges("executor", route_after_executor, {
     "tool_handler": "tool_handler",
     END: END,
 })
@@ -323,14 +328,14 @@ graph.add_edge("tool_handler", "executor")
 ### Optional: planner node
 
 For recipes that want explicit planning (plan-and-execute pattern), a
-planner node can be added between supervisor and executor.  The planner
-LLM generates a step-by-step plan stored in state; the executor follows
+planner node can be added before the executor.  The planner LLM
+generates a step-by-step plan stored in state; the executor follows
 it.  This is recipe-configurable, not hardcoded.
 
 ### Verify
 
 ```python
-# Send a multi-step task, observe the supervisor routing in LangGraph traces
+# Send a multi-step task, observe the routing in LangGraph traces
 result = await graph.ainvoke(state)
 assert state["iteration"] > 1  # multiple executor turns happened
 ```
@@ -401,11 +406,12 @@ and client tools in its function calling schema.
 ### Updated graph
 
 ```
-START → executor ──→ supervisor ──→ END
+START → executor ─┬─→ END                       (no tool_calls, or iter ≥ max)
+                  │
+                  └─→ tool_handler ─→ executor  (loop)
                          │
-                    has tool calls?
-                         │
-                    tool_handler ──→ executor (loop)
+                         ├─ internal tool_calls → invoke inline
+                         └─ external tool_calls → interrupt()
 ```
 
 ### Verify
@@ -547,7 +553,7 @@ def _build_checkpointer(self):
     POST {messages: [..., tool_result], tools: [tmux_send_keys]}
 
 5.  aprocess() detects resume → graph.ainvoke(Command(resume=...), thread_id="abc123")
-    executor continues → supervisor → ... → END
+    executor continues → route_after_executor → ... → END
 
 6.  ← ChatCompletion(content="Done", finish_reason="stop")
 ```
@@ -815,7 +821,7 @@ curl -X POST http://localhost:4000/v1/chat/completions \
 | 1 | Dependencies + config | — | Version conflicts with existing deps |
 | 2 | Minimal graph (single node, runs LLM) | 1 | LangChain ↔ OpenAI message format gaps |
 | 3 | Strategy class (non-streaming `/v1/chat/completions`) | 2 | Request/response translation correctness |
-| 4 | Multi-node graph with supervisor routing | 3 | Routing logic (when to stop looping) |
+| 4 | Multi-node graph with conditional-edge routing | 3 | Routing logic (when to stop looping) |
 | 5 | Internal MCP tools (web search, git, etc.) | 4 | MCP server lifecycle + tool schema conversion |
 | 6 | **External tool passthrough** (interrupt/resume) | 5 | Thread ID stability, checkpointer correctness |
 | 7 | Streaming | 6 | Streaming interrupts, chunk format |
