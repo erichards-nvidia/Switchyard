@@ -55,7 +55,8 @@ def _config(*models: str, **kwargs) -> LatencyServiceBackendConfig:
 def _make_backend(config: LatencyServiceBackendConfig) -> LatencyServiceLLMBackend:
     """Construct a backend with a mocked OpenAILLMClient and stopped poller."""
     with patch(
-        "nemo_switchyard.foundation.usage_cases.latency_service.backend.OpenAILLMClient"
+        "nemo_switchyard.foundation.usage_cases.latency_service"
+        ".latency_service_llm_backend.OpenAILLMClient"
     ) as mock_cls:
         mock_cls.side_effect = lambda **kw: MagicMock(
             name=f"client-{kw.get('base_url')}"

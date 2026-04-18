@@ -25,16 +25,16 @@ rationale and ``docs/V2_REFACTOR.md`` for why this lives in
 + plain :class:`OpenAILLMBackend`.
 """
 
-from nemo_switchyard.foundation.usage_cases.latency_service.backend import (
-    LatencyServiceLLMBackend,
+from nemo_switchyard.foundation.usage_cases.latency_service.health_poller import (
+    EndpointHealthStatus,
+    HealthPoller,
 )
-from nemo_switchyard.foundation.usage_cases.latency_service.config import (
+from nemo_switchyard.foundation.usage_cases.latency_service.latency_service_backend_config import (
     LatencyServiceBackendConfig,
     LatencyServiceEndpoint,
 )
-from nemo_switchyard.foundation.usage_cases.latency_service.health import (
-    EndpointHealthStatus,
-    HealthPoller,
+from nemo_switchyard.foundation.usage_cases.latency_service.latency_service_llm_backend import (
+    LatencyServiceLLMBackend,
 )
 
 __all__ = [

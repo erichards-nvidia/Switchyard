@@ -37,12 +37,12 @@ from nemo_switchyard.foundation.infra.roles import LLMBackend
 from nemo_switchyard.foundation.translation.request_engine import (
     ChatRequestTranslationEngine,
 )
-from nemo_switchyard.foundation.usage_cases.latency_service.config import (
-    LatencyServiceBackendConfig,
-)
-from nemo_switchyard.foundation.usage_cases.latency_service.health import (
+from nemo_switchyard.foundation.usage_cases.latency_service.health_poller import (
     EndpointHealthStatus,
     HealthPoller,
+)
+from nemo_switchyard.foundation.usage_cases.latency_service.latency_service_backend_config import (
+    LatencyServiceBackendConfig,
 )
 
 if TYPE_CHECKING:
