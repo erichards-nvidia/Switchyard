@@ -7,17 +7,16 @@ and ``ChatResponseTranslationEngine``), so the endpoint itself contains
 zero translation logic.
 
 Contrast with V1's ``OpenAIResponsesEndpoint`` which does inbound
-translation inline — several hundred lines collapse to ~20 here because
+translation inline — several hundred lines collapse to ~30 here because
 the chain owns the heavy lifting.
 
-Streaming is not supported yet on this endpoint.  An OpenAI-native
-backend produces a ``StreamingChatResponse`` that
-``ChatResponseTranslationEngine.to_responses(...)`` currently refuses
-to translate (``NotImplementedError``), so clients sending
-``"stream": true`` will see a 500-level error from the translation
-engine until cross-format streaming translation is wired in.  V2
-parity with V1's Responses SSE path is tracked separately from this
-file.
+Streaming contract:
+
+- When the request body carries ``"stream": true``, the chain's
+  translator surfaces an async iterator of pre-formatted Responses API
+  SSE frames; :func:`iter_preframed_sse` forwards them verbatim through
+  a ``StreamingResponse`` with mid-stream error quarantine.
+- Non-streaming requests return the Responses ``Response`` body as JSON.
 """
 
 from __future__ import annotations
@@ -25,9 +24,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from nemo_switchyard.foundation.chat_request.openai_responses import ResponsesChatRequest
+from nemo_switchyard.foundation.infra.sse_helpers import iter_preframed_sse
 from nemo_switchyard.server.endpoints.endpoint_base import NemoSwitchyardEndpoint
 
 if TYPE_CHECKING:
@@ -42,11 +42,18 @@ class SwitchyardV2ResponsesEndpoint(NemoSwitchyardEndpoint):
         router = APIRouter()
 
         @router.post("/v1/responses", response_model=None)
-        async def responses(request: Request) -> JSONResponse:
+        async def responses(request: Request) -> Response:
             switchyard = request.app.state.switchyard_v2
             body: dict[str, Any] = await request.json()
             chat_request = ResponsesChatRequest(body)  # type: ignore[arg-type]
             result = await switchyard.call(chat_request)
+
+            if body.get("stream") and hasattr(result, "__aiter__"):
+                return StreamingResponse(
+                    iter_preframed_sse(result),
+                    media_type="text/event-stream",
+                )
+
             if hasattr(result, "model_dump"):
                 return JSONResponse(content=result.model_dump())
             return JSONResponse(content=result)

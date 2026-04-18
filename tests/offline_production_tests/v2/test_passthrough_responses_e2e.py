@@ -15,9 +15,11 @@ outbound translators — a Responses-shaped request must survive
 translation to Chat Completions, execute against the backend, and be
 translated back to a Responses-shaped response.
 
-Non-streaming only.  The V2 Responses endpoint explicitly
-``NotImplementedError``s on streaming until cross-format streaming
-translation lands (see ``responses_endpoint.py``).
+Covers both non-streaming (``responses.create``) and streaming
+(``responses.create(stream=True)``) paths — the latter validates that
+``ChatResponseTranslationEngine.translate_stream`` drives the
+OpenAI-chunk → Responses-SSE conversion end-to-end through
+``iter_preframed_sse`` and the ``/v1/responses`` endpoint.
 
 Uses the official ``openai`` Python SDK as the client
 (``client.responses.create(...)``) so we validate the exact request
@@ -106,6 +108,51 @@ def _extract_function_calls(response: Any) -> list[Any]:
         for item in (response.output or [])
         if getattr(item, "type", None) == "function_call"
     ]
+
+
+def _collect_responses_stream_events(
+    stream: Any,
+) -> tuple[list[str], str, dict[int, dict[str, Any]]]:
+    """Drain a Responses API stream and summarize events.
+
+    Returns ``(event_types, text, function_calls)``:
+
+    * ``event_types`` — the ``type`` field of every ``ResponseStreamEvent``
+      received, in order.  Used for lifecycle structural assertions
+      (``response.created`` first, ``response.completed`` last).
+    * ``text`` — all ``response.output_text.delta`` strings concatenated.
+    * ``function_calls`` — keyed by ``output_index``, each entry carries
+      ``{"name", "call_id", "arguments"}`` with ``arguments`` being the
+      concatenated ``response.function_call_arguments.delta`` fragments.
+    """
+    event_types: list[str] = []
+    text_parts: list[str] = []
+    function_calls: dict[int, dict[str, Any]] = {}
+
+    for event in stream:
+        ev_type = getattr(event, "type", None)
+        if ev_type:
+            event_types.append(ev_type)
+
+        if ev_type == "response.output_item.added":
+            item = getattr(event, "item", None)
+            if item is not None and getattr(item, "type", None) == "function_call":
+                idx = getattr(event, "output_index", 0)
+                function_calls[idx] = {
+                    "name": getattr(item, "name", ""),
+                    "call_id": getattr(item, "call_id", ""),
+                    "arguments": "",
+                }
+        elif ev_type == "response.output_text.delta":
+            text_parts.append(getattr(event, "delta", "") or "")
+        elif ev_type == "response.function_call_arguments.delta":
+            idx = getattr(event, "output_index", 0)
+            if idx in function_calls:
+                function_calls[idx]["arguments"] += (
+                    getattr(event, "delta", "") or ""
+                )
+
+    return event_types, "".join(text_parts), function_calls
 
 
 # ---------------------------------------------------------------------------
@@ -327,4 +374,181 @@ class TestSwitchyardV2ResponsesPassthroughE2E:
         logger.info(
             f"  [V2-Responses][tools] function_calls={len(function_calls)}, "
             f"name={first.name!r}, args={args!r}"
+        )
+
+    # ------------------------------------------------------------------
+    # Streaming — validates the Chat Completions → Responses SSE
+    # translation drives through the V2 chain end-to-end.
+    #
+    # Wire path:
+    #   OpenAI SDK responses.create(stream=True) → /v1/responses
+    #     → V2 chain → OpenAILLMBackend returns StreamingChatResponse
+    #     → translate_stream dispatches on ResponsesChatRequest
+    #     → stream_chat_to_responses_sse yields pre-framed SSE strings
+    #     → iter_preframed_sse forwards them → client SDK parses them
+    # ------------------------------------------------------------------
+
+    def test_say_hi_streaming(self, v2_passthrough_server: dict) -> None:
+        """``responses.create(stream=True)`` yields a valid Responses SSE stream.
+
+        Validates the minimum streaming contract:
+
+        * the SDK can iterate the SSE stream (so the passthrough's
+          envelope — ``Content-Type: text/event-stream``, ``event:
+          response.*\\ndata: {...}\\n\\n`` frames — must be well-formed)
+        * the stream emits ``response.created`` before any content and
+          ``response.completed`` at the end
+        * at least one ``response.output_text.delta`` carries visible
+          text (so the translator text-path works chunk-by-chunk)
+        """
+        client = _make_openai_client(v2_passthrough_server)
+        stream = client.responses.create(
+            model=v2_passthrough_server["model"],
+            input="hi",
+            max_output_tokens=2048,
+            stream=True,
+        )
+        event_types, text, _ = _collect_responses_stream_events(stream)
+
+        assert event_types and event_types[0] == "response.created", (
+            f"expected first event to be response.created, got {event_types[:3]!r}"
+        )
+        assert "response.completed" in event_types, (
+            f"missing response.completed, got types={event_types!r}"
+        )
+        assert text, (
+            f"no output_text.delta across {len(event_types)} events: "
+            f"types={event_types!r}"
+        )
+
+        logger.info(
+            f"  [V2-Responses-stream] events={len(event_types)}, "
+            f"text[:100]={text[:100]!r}"
+        )
+
+    def test_system_prompt_streaming(self, v2_passthrough_server: dict) -> None:
+        """``instructions`` flows through the streaming cross-format translator."""
+        client = _make_openai_client(v2_passthrough_server)
+        stream = client.responses.create(
+            model=v2_passthrough_server["model"],
+            instructions=(
+                "You are a helpful assistant. Always include the exact "
+                "word 'pineapple' in your response."
+            ),
+            input="Say hello.",
+            max_output_tokens=2048,
+            stream=True,
+        )
+        event_types, text, _ = _collect_responses_stream_events(stream)
+
+        assert "response.created" in event_types
+        assert "response.completed" in event_types
+
+        if text:
+            assert "pineapple" in text.lower(), (
+                f"instructions not honored over the stream path. "
+                f"text={text[:200]!r}"
+            )
+
+        logger.info(
+            f"  [V2-Responses-stream][system] events={len(event_types)}, "
+            f"text[:150]={text[:150]!r}"
+        )
+
+    def test_multi_turn_streaming(self, v2_passthrough_server: dict) -> None:
+        """Multi-turn history via message-list ``input`` streams back."""
+        client = _make_openai_client(v2_passthrough_server)
+        stream = client.responses.create(
+            model=v2_passthrough_server["model"],
+            input=[
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": "My name is Alice. Please remember this.",
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": "Got it, Alice. I will remember your name.",
+                },
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": (
+                        "What is my name? Reply with only the name "
+                        "itself, nothing else."
+                    ),
+                },
+            ],
+            max_output_tokens=2048,
+            stream=True,
+        )
+        event_types, text, _ = _collect_responses_stream_events(stream)
+
+        assert "response.created" in event_types
+        assert "response.completed" in event_types
+
+        if text:
+            assert "alice" in text.lower(), (
+                f"prior-turn context not recalled over the stream path. "
+                f"text={text[:200]!r}"
+            )
+
+        logger.info(
+            f"  [V2-Responses-stream][multi-turn] events={len(event_types)}, "
+            f"text[:150]={text[:150]!r}"
+        )
+
+    def test_tool_call_streaming(self, v2_passthrough_server: dict) -> None:
+        """Streaming tool-call deltas reassemble into a valid ``function_call``.
+
+        Validates:
+
+        * ``response.output_item.added`` carries a ``function_call``
+          item with the expected ``name``
+        * ``response.function_call_arguments.delta`` fragments
+          concatenate into a parseable JSON object containing ``city``
+        * the stream terminates with ``response.completed``
+        """
+        tool_model = resolve_tool_capable_model(v2_passthrough_server["model"])
+        logger.info(
+            f"  [V2-Responses-stream][tools] using tool-capable model: {tool_model!r}"
+        )
+
+        client = _make_openai_client(v2_passthrough_server)
+        stream = client.responses.create(
+            model=tool_model,
+            input=(
+                "What is the weather in Tokyo? "
+                "You MUST use the get_weather tool."
+            ),
+            tools=[RESPONSES_WEATHER_TOOL],
+            tool_choice="auto",
+            max_output_tokens=2048,
+            stream=True,
+        )
+        event_types, _, function_calls = _collect_responses_stream_events(stream)
+
+        assert "response.completed" in event_types
+        assert function_calls, (
+            f"no streamed function_call item across {len(event_types)} events: "
+            f"types={event_types!r}"
+        )
+
+        first_idx = sorted(function_calls)[0]
+        first = function_calls[first_idx]
+        assert first["name"] == "get_weather", (
+            f"unexpected function name: {first['name']!r}"
+        )
+
+        raw_args = first["arguments"] or "{}"
+        args = json.loads(raw_args)
+        assert "city" in args, (
+            f"expected 'city' in reassembled arguments, got {args!r}"
+        )
+
+        logger.info(
+            f"  [V2-Responses-stream][tools] events={len(event_types)}, "
+            f"function_calls={len(function_calls)}, "
+            f"name={first['name']!r}, args={args!r}"
         )

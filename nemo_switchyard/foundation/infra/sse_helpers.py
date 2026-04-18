@@ -1,14 +1,12 @@
 """Shared SSE serialization helpers for V2 HTTP endpoints.
 
 Pure async generators that turn typed response streams into the raw
-``data: {...}\\n\\n`` frames FastAPI's ``StreamingResponse`` expects.
+SSE frames FastAPI's ``StreamingResponse`` expects.  Each wire format
+(OpenAI Chat Completions, Anthropic Messages, Responses API) has its
+own helper with the format-specific framing contract.
 
-These live here (not inside any one endpoint) so future V2 endpoints —
-Anthropic and Responses, once cross-format streaming translation is
-wired in ``ChatResponseTranslationEngine`` — can reuse the same error
-quarantine + ``[DONE]`` terminator pattern.
-
-Error contract mirrors V1 (:mod:`nemo_switchyard.server.endpoints.openai_endpoint`):
+Error contract (shared across all helpers) mirrors V1
+(:mod:`nemo_switchyard.server.endpoints.openai_endpoint`):
 
 - The endpoint awaits ``switchyard.call()`` *before* handing the stream
   to ``StreamingResponse``, so upstream auth / connection / rate-limit
@@ -16,7 +14,7 @@ Error contract mirrors V1 (:mod:`nemo_switchyard.server.endpoints.openai_endpoin
   HTTP error responses.
 - Only failures during chunk iteration land in ``except`` here.  At
   that point HTTP 200 has already been committed, so the best we can
-  do is emit a final SSE ``data: {"error": ...}\\n\\n`` frame.
+  do is emit a final SSE error frame (format-specific shape).
 """
 
 from __future__ import annotations
@@ -72,3 +70,77 @@ async def iter_chat_completion_sse(
             }
         }
         yield f"data: {json.dumps(error_data)}\n\n"
+
+
+async def iter_anthropic_sse(
+    events: AsyncIterator[dict[str, Any]],
+) -> AsyncGenerator[str, None]:
+    """Frame Anthropic event dicts into ``event: <type>\\ndata: <json>\\n\\n``.
+
+    Anthropic's SSE contract carries a named event per frame (unlike
+    OpenAI Chat Completions, which only uses ``data:`` lines).  The
+    event name comes from each dict's ``"type"`` field —
+    ``message_start``, ``content_block_delta``, ``message_stop``, etc.
+
+    No ``[DONE]`` terminator: Anthropic signals end-of-stream with a
+    ``message_stop`` event, not a sentinel frame.
+
+    Mid-stream iteration failures emit a final ``event: error`` frame
+    with an ``{"error": {...}}`` payload and terminate — same error
+    quarantine pattern as :func:`iter_chat_completion_sse`.
+
+    Args:
+        events: Async iterator of Anthropic event dicts (e.g. from
+            ``ChatResponseTranslationEngine.translate_stream`` with
+            an ``AnthropicChatRequest``).
+
+    Yields:
+        SSE-framed strings suitable for ``StreamingResponse``.
+    """
+    try:
+        async for event in events:
+            event_type = event.get("type", "message") if isinstance(event, dict) else "message"
+            payload = event if isinstance(event, dict) else {"data": str(event)}
+            yield f"event: {event_type}\ndata: {json.dumps(payload)}\n\n"
+    except Exception as e:
+        log.error("Error during V2 anthropic streaming: %s: %s", type(e).__name__, e)
+        error_data = {
+            "type": "error",
+            "error": {
+                "message": str(e),
+                "type": type(e).__name__,
+            },
+        }
+        yield f"event: error\ndata: {json.dumps(error_data)}\n\n"
+
+
+async def iter_preframed_sse(
+    frames: AsyncIterator[str],
+) -> AsyncGenerator[str, None]:
+    """Forward pre-framed SSE strings through, with error quarantine.
+
+    The Responses API translator (:func:`stream_chat_to_responses_sse`)
+    already yields fully-formatted SSE frames (``"event: ...\\ndata: ...\\n\\n"``)
+    so the endpoint just needs a thin wrapper that preserves the same
+    mid-stream error contract as the other helpers: wrap the iterator
+    in ``try/except`` and emit a final ``event: error`` frame on failure.
+
+    Args:
+        frames: Async iterator of pre-formatted SSE strings.
+
+    Yields:
+        Each input frame verbatim; on exception, a final ``error`` frame.
+    """
+    try:
+        async for frame in frames:
+            yield frame
+    except Exception as e:
+        log.error("Error during V2 responses streaming: %s: %s", type(e).__name__, e)
+        error_data = {
+            "type": "error",
+            "error": {
+                "message": str(e),
+                "type": type(e).__name__,
+            },
+        }
+        yield f"event: error\ndata: {json.dumps(error_data)}\n\n"
