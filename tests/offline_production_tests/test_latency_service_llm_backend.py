@@ -1,7 +1,7 @@
-"""Integration tests for NemoSwitchyardLatencyServiceRoutingStrategy.
+"""Integration tests for :class:`LatencyServiceLLMBackend` (V2).
 
-These tests make real LLM calls through the latency service routing
-strategy to validate end-to-end routing with an external health source.
+These tests make real LLM calls through the V2 latency-service backend
+to validate end-to-end routing against an external health source.
 
 A lightweight mock Latency Service runs in-process to supply health
 verdicts.  The LLM calls go to the real NVIDIA Inference Hub backend.
@@ -10,7 +10,7 @@ Prerequisites:
     - NVIDIA_API_KEY environment variable (or secrets/secrets.json)
 
 Run with:
-    pytest tests/offline_production_tests/test_latency_service_routing_strategy.py -v
+    pytest tests/offline_production_tests/test_latency_service_llm_backend.py -v
 """
 
 import json
@@ -21,28 +21,28 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
-from nemo_switchyard.config.nemo_switchyard_latency_service_routing_strategy_config import (
-    NemoSwitchyardLatencyServiceRoutingStrategyConfig,
-)
-from nemo_switchyard.config.openai_client import (
-    NemoSwitchyardOpenAIClientStrategyConfig,
-)
 from nemo_switchyard.core.proxy_context import ProxyContext
-from nemo_switchyard.strategy.nemo_switchyard_latency_service_routing_strategy import (
+from nemo_switchyard.foundation.chat_request import OpenAIChatRequest
+from nemo_switchyard.foundation.chat_response import (
+    CompletionChatResponse,
+    StreamingChatResponse,
+)
+from nemo_switchyard.foundation.usage_cases.latency_service import (
     EndpointHealthStatus,
-    NemoSwitchyardLatencyServiceRoutingStrategy,
+    LatencyServiceBackendConfig,
+    LatencyServiceEndpoint,
+    LatencyServiceLLMBackend,
 )
 from tests.offline_production_tests.conftest import find_free_port, get_nvidia_config
 
 pytestmark = pytest.mark.integration
 
 _nvidia = get_nvidia_config()
-_skip_reason = "NVIDIA_API_KEY not set (required for latency service routing integration tests)"
+_skip_reason = "NVIDIA_API_KEY not set (required for latency service integration tests)"
 
 MODEL_A = "openai/openai/gpt-5.2"
 MODEL_B = "azure/openai/gpt-5.2"
 
-# NVIDIA Inference Hub base URL — the OpenAI SDK appends /chat/completions
 NVIDIA_BASE_URL = "https://inference-api.nvidia.com/v1"
 
 SIMPLE_MESSAGES = [
@@ -146,44 +146,45 @@ def mock_latency_service():
 # ---------------------------------------------------------------------------
 
 
-def _endpoint(model: str) -> NemoSwitchyardOpenAIClientStrategyConfig:
-    return NemoSwitchyardOpenAIClientStrategyConfig(
+def _endpoint(model: str) -> LatencyServiceEndpoint:
+    return LatencyServiceEndpoint(
+        model=model,
         api_key=_nvidia["api_key"],
         base_url=NVIDIA_BASE_URL,
-        model=model,
     )
 
 
-def _make_strategy(
+def _make_backend(
     latency_service_url: str,
     models: list[str],
     poll_interval_s: float = 1.0,
     **kwargs,
-) -> NemoSwitchyardLatencyServiceRoutingStrategy:
-    config = NemoSwitchyardLatencyServiceRoutingStrategyConfig(
+) -> LatencyServiceLLMBackend:
+    config = LatencyServiceBackendConfig(
         latency_service_url=latency_service_url,
         endpoints=[_endpoint(m) for m in models],
         poll_interval_s=poll_interval_s,
         **kwargs,
     )
-    return NemoSwitchyardLatencyServiceRoutingStrategy(config)
+    return LatencyServiceLLMBackend(config)
 
 
-def _chat_request(stream: bool = False) -> dict:
-    return {
+def _chat_request(stream: bool = False) -> OpenAIChatRequest:
+    body: dict = {
         "messages": SIMPLE_MESSAGES,
         "max_tokens": 256,
         "stream": stream,
     }
+    return OpenAIChatRequest(body)  # type: ignore[arg-type]
 
 
 def _wait_for_first_poll(
-    strategy: NemoSwitchyardLatencyServiceRoutingStrategy,
+    backend: LatencyServiceLLMBackend,
     timeout: float = 10.0,
 ) -> None:
     """Block until the background poller completes at least one poll."""
     deadline = time.monotonic() + timeout
-    while not strategy.is_ready():
+    while not backend.is_ready():
         if time.monotonic() > deadline:
             raise TimeoutError("Poller did not complete first poll within timeout")
         time.sleep(0.05)
@@ -195,46 +196,43 @@ def _wait_for_first_poll(
 
 
 @pytest.mark.skipif(not _nvidia["api_key"], reason=_skip_reason)
-class TestLatencyServiceRoutingNonStreaming:
-    """Non-streaming requests through the latency service routing strategy."""
+class TestLatencyServiceBackendNonStreaming:
+    """Non-streaming requests through the V2 backend."""
 
     async def test_healthy_endpoint_serves_request(self, mock_latency_service):
         """A HEALTHY endpoint should successfully serve a non-streaming request."""
         mock_latency_service.set_health(MODEL_A, "healthy")
-        strategy = _make_strategy(mock_latency_service.url, [MODEL_A])
-        _wait_for_first_poll(strategy)
+        backend = _make_backend(mock_latency_service.url, [MODEL_A])
+        try:
+            _wait_for_first_poll(backend)
 
-        ctx = ProxyContext()
-        response = await strategy.aprocess(ctx, _chat_request())
+            ctx = ProxyContext()
+            response = await backend.call(ctx, _chat_request())
 
-        assert response.choices[0].message.content
-        assert response.choices[0].message.role == "assistant"
-        assert ctx.metadata["_latency_service_model"] == MODEL_A
+            assert isinstance(response, CompletionChatResponse)
+            assert response.body.choices[0].message.content
+            assert response.body.choices[0].message.role == "assistant"
+            assert ctx.metadata["_latency_service_model"] == MODEL_A
+            assert ctx.metadata["_proxy_actual_model"] == MODEL_A
+        finally:
+            backend.shutdown()
 
     async def test_response_has_usage(self, mock_latency_service):
         """Response should include token usage statistics."""
         mock_latency_service.set_health(MODEL_A, "healthy")
-        strategy = _make_strategy(mock_latency_service.url, [MODEL_A])
-        _wait_for_first_poll(strategy)
+        backend = _make_backend(mock_latency_service.url, [MODEL_A])
+        try:
+            _wait_for_first_poll(backend)
 
-        ctx = ProxyContext()
-        response = await strategy.aprocess(ctx, _chat_request())
+            ctx = ProxyContext()
+            response = await backend.call(ctx, _chat_request())
 
-        assert response.usage is not None
-        assert response.usage.prompt_tokens > 0
-        assert response.usage.completion_tokens > 0
-
-    def test_sync_process(self, mock_latency_service):
-        """Synchronous process() path works with real LLM."""
-        mock_latency_service.set_health(MODEL_A, "healthy")
-        strategy = _make_strategy(mock_latency_service.url, [MODEL_A])
-        _wait_for_first_poll(strategy)
-
-        ctx = ProxyContext()
-        response = strategy.process(ctx, _chat_request())
-
-        assert response.choices[0].message.content
-        assert response.choices[0].message.role == "assistant"
+            assert isinstance(response, CompletionChatResponse)
+            assert response.body.usage is not None
+            assert response.body.usage.prompt_tokens > 0
+            assert response.body.usage.completion_tokens > 0
+        finally:
+            backend.shutdown()
 
 
 # ================================================================== #
@@ -243,28 +241,32 @@ class TestLatencyServiceRoutingNonStreaming:
 
 
 @pytest.mark.skipif(not _nvidia["api_key"], reason=_skip_reason)
-class TestLatencyServiceRoutingStreaming:
-    """Streaming requests through the latency service routing strategy."""
+class TestLatencyServiceBackendStreaming:
+    """Streaming requests through the V2 backend."""
 
     async def test_streaming_yields_chunks(self, mock_latency_service):
         """Streaming request should yield content chunks."""
         mock_latency_service.set_health(MODEL_A, "healthy")
-        strategy = _make_strategy(mock_latency_service.url, [MODEL_A])
-        _wait_for_first_poll(strategy)
+        backend = _make_backend(mock_latency_service.url, [MODEL_A])
+        try:
+            _wait_for_first_poll(backend)
 
-        ctx = ProxyContext()
-        response = await strategy.aprocess(ctx, _chat_request(stream=True))
+            ctx = ProxyContext()
+            response = await backend.call(ctx, _chat_request(stream=True))
+            assert isinstance(response, StreamingChatResponse)
 
-        chunks = [chunk async for chunk in response]
-        assert len(chunks) >= 2, "Expected at least one content chunk + stop chunk"
+            chunks = [chunk async for chunk in response.stream]
+            assert len(chunks) >= 2, "Expected at least one content chunk + stop chunk"
 
-        text_parts = [
-            c.choices[0].delta.content
-            for c in chunks
-            if c.choices and c.choices[0].delta and c.choices[0].delta.content
-        ]
-        full_text = "".join(text_parts)
-        assert len(full_text) > 0
+            text_parts = [
+                c.choices[0].delta.content
+                for c in chunks
+                if c.choices and c.choices[0].delta and c.choices[0].delta.content
+            ]
+            full_text = "".join(text_parts)
+            assert len(full_text) > 0
+        finally:
+            backend.shutdown()
 
 
 # ================================================================== #
@@ -273,7 +275,7 @@ class TestLatencyServiceRoutingStreaming:
 
 
 @pytest.mark.skipif(not _nvidia["api_key"], reason=_skip_reason)
-class TestLatencyServiceRoutingHealth:
+class TestLatencyServiceBackendHealth:
     """Verify health-based endpoint selection with real LLM calls."""
 
     async def test_healthy_preferred_over_degraded(self, mock_latency_service):
@@ -281,53 +283,60 @@ class TestLatencyServiceRoutingHealth:
         should go to the HEALTHY one."""
         mock_latency_service.set_health(MODEL_A, "healthy")
         mock_latency_service.set_health(MODEL_B, "degraded")
-        strategy = _make_strategy(mock_latency_service.url, [MODEL_A, MODEL_B])
-        _wait_for_first_poll(strategy)
+        backend = _make_backend(mock_latency_service.url, [MODEL_A, MODEL_B])
+        try:
+            _wait_for_first_poll(backend)
 
-        selected_models = set()
-        for _ in range(3):
-            ctx = ProxyContext()
-            await strategy.aprocess(ctx, _chat_request())
-            selected_models.add(ctx.metadata["_latency_service_model"])
+            selected_models = set()
+            for _ in range(3):
+                ctx = ProxyContext()
+                await backend.call(ctx, _chat_request())
+                selected_models.add(ctx.metadata["_latency_service_model"])
 
-        assert selected_models == {MODEL_A}, (
-            f"Expected all traffic to HEALTHY model, got: {selected_models}"
-        )
+            assert selected_models == {MODEL_A}, (
+                f"Expected all traffic to HEALTHY model, got: {selected_models}"
+            )
+        finally:
+            backend.shutdown()
 
     async def test_unknown_falls_back_to_random(self, mock_latency_service):
-        """When all endpoints are UNKNOWN, the strategy should distribute
+        """When all endpoints are UNKNOWN, the backend should distribute
         traffic randomly across all endpoints."""
         mock_latency_service.set_health(MODEL_A, "unknown")
         mock_latency_service.set_health(MODEL_B, "unknown")
-        strategy = _make_strategy(mock_latency_service.url, [MODEL_A, MODEL_B])
-        _wait_for_first_poll(strategy)
+        backend = _make_backend(mock_latency_service.url, [MODEL_A, MODEL_B])
+        try:
+            _wait_for_first_poll(backend)
 
-        selected_models = set()
-        for _ in range(6):
-            ctx = ProxyContext()
-            await strategy.aprocess(ctx, _chat_request())
-            selected_models.add(ctx.metadata["_latency_service_model"])
+            selected_models = set()
+            for _ in range(6):
+                ctx = ProxyContext()
+                await backend.call(ctx, _chat_request())
+                selected_models.add(ctx.metadata["_latency_service_model"])
 
-        assert len(selected_models) > 1, (
-            f"Expected random distribution across models, got: {selected_models}"
-        )
+            assert len(selected_models) > 1, (
+                f"Expected random distribution across models, got: {selected_models}"
+            )
+        finally:
+            backend.shutdown()
 
     async def test_poller_receives_health_updates(self, mock_latency_service):
         """The background poller should pick up health changes from the
         Latency Service and reflect them in the health cache."""
         mock_latency_service.set_health(MODEL_A, "healthy")
-        strategy = _make_strategy(
+        backend = _make_backend(
             mock_latency_service.url, [MODEL_A], poll_interval_s=0.5,
         )
-        _wait_for_first_poll(strategy)
+        try:
+            _wait_for_first_poll(backend)
+            assert backend._health_cache[MODEL_A] == EndpointHealthStatus.HEALTHY
 
-        assert strategy._health_cache[MODEL_A] == EndpointHealthStatus.HEALTHY
+            mock_latency_service.set_health(MODEL_A, "degraded")
+            time.sleep(1.5)  # Wait for at least one poll cycle
 
-        # Change health to degraded and wait for the poller to pick it up
-        mock_latency_service.set_health(MODEL_A, "degraded")
-        time.sleep(1.5)  # Wait for at least one poll cycle
-
-        assert strategy._health_cache[MODEL_A] == EndpointHealthStatus.DEGRADED
+            assert backend._health_cache[MODEL_A] == EndpointHealthStatus.DEGRADED
+        finally:
+            backend.shutdown()
 
 
 # ================================================================== #
@@ -336,14 +345,16 @@ class TestLatencyServiceRoutingHealth:
 
 
 @pytest.mark.skipif(not _nvidia["api_key"], reason=_skip_reason)
-class TestLatencyServiceRoutingReadiness:
+class TestLatencyServiceBackendReadiness:
     """Verify is_ready() behavior with a real poller."""
 
     def test_ready_after_first_poll(self, mock_latency_service):
         """is_ready() should return True once the poller has fetched health."""
         mock_latency_service.set_health(MODEL_A, "healthy")
-        strategy = _make_strategy(mock_latency_service.url, [MODEL_A])
-
-        assert not strategy.is_ready()
-        _wait_for_first_poll(strategy)
-        assert strategy.is_ready()
+        backend = _make_backend(mock_latency_service.url, [MODEL_A])
+        try:
+            assert not backend.is_ready()
+            _wait_for_first_poll(backend)
+            assert backend.is_ready()
+        finally:
+            backend.shutdown()

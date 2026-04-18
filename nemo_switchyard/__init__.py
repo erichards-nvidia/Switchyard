@@ -11,9 +11,6 @@ from nemo_switchyard.config.latency_routing import (
 from nemo_switchyard.config.model_comparison import (
     NemoSwitchyardModelComparisonStrategyConfig,
 )
-from nemo_switchyard.config.nemo_switchyard_latency_service_routing_strategy_config import (
-    NemoSwitchyardLatencyServiceRoutingStrategyConfig,
-)
 from nemo_switchyard.config.openai_client import (
     NemoSwitchyardOpenAIClientStrategyConfig,
 )
@@ -93,6 +90,13 @@ from nemo_switchyard.foundation.translation import (
     ChatRequestTranslationEngine,
     ChatResponseTranslationEngine,
 )
+from nemo_switchyard.foundation.usage_cases.latency_service import (
+    EndpointHealthStatus,
+    HealthPoller,
+    LatencyServiceBackendConfig,
+    LatencyServiceEndpoint,
+    LatencyServiceLLMBackend,
+)
 from nemo_switchyard.log_format import (
     LogFormatter,
     LogFormatterInput,
@@ -103,7 +107,6 @@ from nemo_switchyard.strategy import (
     NemoSwitchyardAnthropicToOpenAIStrategy,
     NemoSwitchyardLangGraphOrchestratorStrategy,
     NemoSwitchyardLatencyRoutingStrategy,
-    NemoSwitchyardLatencyServiceRoutingStrategy,
     NemoSwitchyardModelComparisonStrategy,
     NemoSwitchyardNoOpStrategy,
     NemoSwitchyardOpenAIToAnthropicStrategy,
@@ -134,6 +137,12 @@ __all__ = [
     "SwitchyardV2AnthropicMessagesEndpoint",
     "SwitchyardV2ResponsesEndpoint",
     "build_switchyard_v2_app",
+    # Latency Service usage case (V2)
+    "EndpointHealthStatus",
+    "HealthPoller",
+    "LatencyServiceBackendConfig",
+    "LatencyServiceEndpoint",
+    "LatencyServiceLLMBackend",
     # Translation engines (V2)
     "ChatRequestTranslationEngine",
     "ChatResponseTranslationEngine",
@@ -167,7 +176,6 @@ __all__ = [
     "NemoSwitchyardLangGraphOrchestratorStrategy",
     "NemoSwitchyardRequestBufferStrategy",
     "NemoSwitchyardLatencyRoutingStrategy",
-    "NemoSwitchyardLatencyServiceRoutingStrategy",
     # Log format classes
     "LogFormatter",
     "LogFormatterInput",
@@ -184,7 +192,6 @@ __all__ = [
     "NemoSwitchyardModelComparisonStrategyConfig",
     "NemoSwitchyardOpenAIClientStrategyConfig",
     "NemoSwitchyardLatencyRoutingStrategyConfig",
-    "NemoSwitchyardLatencyServiceRoutingStrategyConfig",
     "NemoSwitchyardAgentsSdkOrchestratorStrategyConfig",
     "NemoSwitchyardLangGraphOrchestratorStrategyConfig",
     "LangGraphCheckpointerConfig",

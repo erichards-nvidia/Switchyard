@@ -1,23 +1,31 @@
-"""Unit tests for NemoSwitchyardLatencyServiceRoutingStrategy."""
+"""Unit tests for :class:`LatencyServiceLLMBackend` (V2 usage case)."""
 
 import threading
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
+import openai
 import pytest
+from openai.types.chat import ChatCompletion
+from openai.types.chat.chat_completion import Choice
+from openai.types.chat.chat_completion_message import ChatCompletionMessage
 
-from nemo_switchyard.config.nemo_switchyard_latency_service_routing_strategy_config import (
-    NemoSwitchyardLatencyServiceRoutingStrategyConfig,
-)
-from nemo_switchyard.config.openai_client import (
-    NemoSwitchyardOpenAIClientStrategyConfig,
-)
 from nemo_switchyard.core.proxy_context import ProxyContext
-from nemo_switchyard.strategy.nemo_switchyard_latency_service_routing_strategy import (
+from nemo_switchyard.foundation.chat_request import (
+    AnthropicChatRequest,
+    OpenAIChatRequest,
+)
+from nemo_switchyard.foundation.chat_response import (
+    CompletionChatResponse,
+    StreamingChatResponse,
+)
+from nemo_switchyard.foundation.usage_cases.latency_service import (
     EndpointHealthStatus,
-    NemoSwitchyardLatencyServiceRoutingStrategy,
-    _HealthPoller,
+    HealthPoller,
+    LatencyServiceBackendConfig,
+    LatencyServiceEndpoint,
+    LatencyServiceLLMBackend,
 )
 
 LATENCY_SERVICE_URL = "http://latency-service.test:8080"
@@ -28,46 +36,70 @@ LATENCY_SERVICE_URL = "http://latency-service.test:8080"
 # ---------------------------------------------------------------------------
 
 
-def _ep(model: str, base_url: str = "http://llm.test") -> NemoSwitchyardOpenAIClientStrategyConfig:
-    return NemoSwitchyardOpenAIClientStrategyConfig(
-        model=model, base_url=base_url, api_key="test-key",
+def _ep(model: str, base_url: str | None = None) -> LatencyServiceEndpoint:
+    return LatencyServiceEndpoint(
+        model=model,
+        base_url=base_url or f"http://llm-{model}.test",
+        api_key="test-key",
     )
 
 
-def _config(
-    *models: str,
-    **kwargs,
-) -> NemoSwitchyardLatencyServiceRoutingStrategyConfig:
-    return NemoSwitchyardLatencyServiceRoutingStrategyConfig(
+def _config(*models: str, **kwargs) -> LatencyServiceBackendConfig:
+    return LatencyServiceBackendConfig(
         latency_service_url=LATENCY_SERVICE_URL,
-        endpoints=[_ep(m, base_url=f"http://llm-{m}.test") for m in models],
+        endpoints=[_ep(m) for m in models],
         **kwargs,
     )
 
 
-def _make_strategy(
-    config: NemoSwitchyardLatencyServiceRoutingStrategyConfig,
-) -> NemoSwitchyardLatencyServiceRoutingStrategy:
-    """Create a strategy with mocked OpenAILLMClient and stopped poller."""
+def _make_backend(config: LatencyServiceBackendConfig) -> LatencyServiceLLMBackend:
+    """Construct a backend with a mocked OpenAILLMClient and stopped poller."""
     with patch(
-        "nemo_switchyard.strategy.nemo_switchyard_latency_service_routing_strategy.OpenAILLMClient"
+        "nemo_switchyard.foundation.usage_cases.latency_service.backend.OpenAILLMClient"
     ) as mock_cls:
         mock_cls.side_effect = lambda **kw: MagicMock(
             name=f"client-{kw.get('base_url')}"
         )
-        with patch.object(_HealthPoller, "start"):
-            strategy = NemoSwitchyardLatencyServiceRoutingStrategy(config)
-    return strategy
+        with patch.object(HealthPoller, "start"):
+            backend = LatencyServiceLLMBackend(config)
+    return backend
 
 
 def _set_health(
-    strategy: NemoSwitchyardLatencyServiceRoutingStrategy,
+    backend: LatencyServiceLLMBackend,
     health_map: dict[str, EndpointHealthStatus],
 ) -> None:
-    """Directly set the health cache for testing."""
-    with strategy._cache_lock:
+    """Write directly to the backend's health cache for deterministic tests."""
+    with backend._cache_lock:
         for model_id, status in health_map.items():
-            strategy._health_cache[model_id] = status
+            backend._health_cache[model_id] = status
+
+
+def _make_completion(
+    *, model: str = "test-model", content: str = "hello",
+) -> ChatCompletion:
+    return ChatCompletion(
+        id="chatcmpl-test",
+        object="chat.completion",
+        created=1700000000,
+        model=model,
+        choices=[
+            Choice(
+                index=0,
+                message=ChatCompletionMessage(role="assistant", content=content),
+                finish_reason="stop",
+            )
+        ],
+    )
+
+
+def _openai_request(**overrides) -> OpenAIChatRequest:
+    body: dict = {
+        "model": "incoming-model",
+        "messages": [{"role": "user", "content": "hi"}],
+    }
+    body.update(overrides)
+    return OpenAIChatRequest(body)  # type: ignore[arg-type]
 
 
 # ---------------------------------------------------------------------------
@@ -79,10 +111,9 @@ def _make_poller(
     model_ids: list[str],
     health_cache: dict[str, EndpointHealthStatus],
     poll_interval_s: float = 100.0,
-) -> _HealthPoller:
-    """Create a poller with a mocked httpx client."""
+) -> HealthPoller:
     cache_lock = threading.Lock()
-    poller = _HealthPoller(
+    return HealthPoller(
         latency_service_url=LATENCY_SERVICE_URL,
         model_ids=model_ids,
         health_cache=health_cache,
@@ -90,11 +121,9 @@ def _make_poller(
         poll_interval_s=poll_interval_s,
         poll_timeout_s=5.0,
     )
-    return poller
 
 
 def _health_response(status_code: int, **kwargs) -> httpx.Response:
-    """Build an httpx.Response with a dummy request (needed for raise_for_status)."""
     return httpx.Response(
         status_code,
         request=httpx.Request("GET", LATENCY_SERVICE_URL + "/v1/endpoints/health"),
@@ -102,18 +131,14 @@ def _health_response(status_code: int, **kwargs) -> httpx.Response:
     )
 
 
-def _mock_health_response(
-    poller: _HealthPoller,
-    response: httpx.Response,
-) -> None:
-    """Replace the poller's httpx client with a mock returning *response*."""
+def _mock_health_response(poller: HealthPoller, response: httpx.Response) -> None:
     mock_client = MagicMock()
     mock_client.get.return_value = response
     poller._http_client = mock_client
 
 
-def _run_one_poll(poller: _HealthPoller) -> None:
-    """Execute exactly one poll iteration."""
+def _run_one_poll(poller: HealthPoller) -> None:
+    """Execute exactly one poll iteration and then exit the run loop."""
     original_wait = poller._stop_event.wait
     call_count = 0
 
@@ -124,7 +149,7 @@ def _run_one_poll(poller: _HealthPoller) -> None:
             poller._stop_event.set()
         return original_wait(timeout=0)
 
-    poller._stop_event.wait = _wait_then_stop
+    poller._stop_event.wait = _wait_then_stop  # type: ignore[method-assign]
     poller.run()
 
 
@@ -135,30 +160,30 @@ def _run_one_poll(poller: _HealthPoller) -> None:
 
 class TestConfigValidation:
     def test_no_endpoints_raises(self):
-        config = _config()
         with pytest.raises(ValueError, match="At least one endpoint"):
-            _make_strategy(config)
+            _make_backend(_config())
 
     def test_single_endpoint_ok(self):
-        config = _config("model-A")
-        strategy = _make_strategy(config)
-        assert "model-A" in strategy._clients
+        backend = _make_backend(_config("model-A"))
+        assert "model-A" in backend._clients
 
     def test_missing_model_raises(self):
-        config = NemoSwitchyardLatencyServiceRoutingStrategyConfig(
+        # dataclass enforces ``model`` as required, but an empty string
+        # should still be rejected by the backend as a routing key.
+        config = LatencyServiceBackendConfig(
             latency_service_url=LATENCY_SERVICE_URL,
-            endpoints=[NemoSwitchyardOpenAIClientStrategyConfig(base_url="http://test")],
+            endpoints=[LatencyServiceEndpoint(model="")],
         )
         with pytest.raises(ValueError, match="must have a 'model' field"):
-            _make_strategy(config)
+            _make_backend(config)
 
     def test_duplicate_model_raises(self):
-        config = NemoSwitchyardLatencyServiceRoutingStrategyConfig(
+        config = LatencyServiceBackendConfig(
             latency_service_url=LATENCY_SERVICE_URL,
             endpoints=[_ep("model-A"), _ep("model-A", base_url="http://other")],
         )
         with pytest.raises(ValueError, match="Duplicate model ID"):
-            _make_strategy(config)
+            _make_backend(config)
 
 
 # ---------------------------------------------------------------------------
@@ -168,51 +193,46 @@ class TestConfigValidation:
 
 class TestEndpointSelection:
     def test_healthy_preferred_over_unknown(self):
-        config = _config("model-A", "model-B")
-        strategy = _make_strategy(config)
-        _set_health(strategy, {
+        backend = _make_backend(_config("model-A", "model-B"))
+        _set_health(backend, {
             "model-A": EndpointHealthStatus.HEALTHY,
             "model-B": EndpointHealthStatus.UNKNOWN,
         })
-        picks = {strategy._select_endpoint() for _ in range(50)}
+        picks = {backend._select_endpoint() for _ in range(50)}
         assert picks == {"model-A"}
 
     def test_unknown_preferred_over_degraded(self):
-        config = _config("model-A", "model-B")
-        strategy = _make_strategy(config)
-        _set_health(strategy, {
+        backend = _make_backend(_config("model-A", "model-B"))
+        _set_health(backend, {
             "model-A": EndpointHealthStatus.UNKNOWN,
             "model-B": EndpointHealthStatus.DEGRADED,
         })
-        picks = {strategy._select_endpoint() for _ in range(50)}
+        picks = {backend._select_endpoint() for _ in range(50)}
         assert picks == {"model-A"}
 
     def test_all_healthy_random_distribution(self):
-        config = _config("model-A", "model-B", "model-C")
-        strategy = _make_strategy(config)
-        _set_health(strategy, {
+        backend = _make_backend(_config("model-A", "model-B", "model-C"))
+        _set_health(backend, {
             "model-A": EndpointHealthStatus.HEALTHY,
             "model-B": EndpointHealthStatus.HEALTHY,
             "model-C": EndpointHealthStatus.HEALTHY,
         })
-        picks = {strategy._select_endpoint() for _ in range(200)}
+        picks = {backend._select_endpoint() for _ in range(200)}
         assert len(picks) > 1
 
     def test_all_degraded_still_picks(self):
-        config = _config("model-A", "model-B")
-        strategy = _make_strategy(config)
-        _set_health(strategy, {
+        backend = _make_backend(_config("model-A", "model-B"))
+        _set_health(backend, {
             "model-A": EndpointHealthStatus.DEGRADED,
             "model-B": EndpointHealthStatus.DEGRADED,
         })
-        pick = strategy._select_endpoint()
+        pick = backend._select_endpoint()
         assert pick in {"model-A", "model-B"}
 
     def test_initial_state_is_unknown(self):
-        config = _config("model-A", "model-B")
-        strategy = _make_strategy(config)
-        assert strategy._health_cache["model-A"] == EndpointHealthStatus.UNKNOWN
-        assert strategy._health_cache["model-B"] == EndpointHealthStatus.UNKNOWN
+        backend = _make_backend(_config("model-A", "model-B"))
+        assert backend._health_cache["model-A"] == EndpointHealthStatus.UNKNOWN
+        assert backend._health_cache["model-B"] == EndpointHealthStatus.UNKNOWN
 
 
 # ---------------------------------------------------------------------------
@@ -222,57 +242,34 @@ class TestEndpointSelection:
 
 class TestRetryDedup:
     async def test_retry_avoids_same_endpoint(self):
-        config = _config("model-A", "model-B", max_retries=1)
-        strategy = _make_strategy(config)
-        _set_health(strategy, {
+        backend = _make_backend(_config("model-A", "model-B", max_retries=1))
+        _set_health(backend, {
             "model-A": EndpointHealthStatus.HEALTHY,
             "model-B": EndpointHealthStatus.HEALTHY,
         })
 
         fail_mock = AsyncMock(side_effect=RuntimeError("down"))
-        success_mock = AsyncMock(return_value={"choices": []})
-
-        strategy._clients["model-A"].acompletion = fail_mock
-        strategy._clients["model-B"].acompletion = success_mock
+        success_mock = AsyncMock(return_value=_make_completion())
+        backend._clients["model-A"].acompletion = fail_mock
+        backend._clients["model-B"].acompletion = success_mock
 
         ctx = ProxyContext()
-        result = await strategy.aprocess(ctx, {"messages": []})
+        result = await backend.call(ctx, _openai_request())
 
-        assert result == {"choices": []}
+        assert isinstance(result, CompletionChatResponse)
         assert success_mock.called
 
     async def test_all_retries_exhausted_raises(self):
-        config = _config("model-A", "model-B", max_retries=1)
-        strategy = _make_strategy(config)
+        backend = _make_backend(_config("model-A", "model-B", max_retries=1))
 
-        for mid in strategy._clients:
-            strategy._clients[mid].acompletion = AsyncMock(
+        for mid in backend._clients:
+            backend._clients[mid].acompletion = AsyncMock(
                 side_effect=RuntimeError("down")
             )
 
         ctx = ProxyContext()
         with pytest.raises(RuntimeError, match="down"):
-            await strategy.aprocess(ctx, {"messages": []})
-
-    async def test_sync_retry_avoids_same_endpoint(self):
-        config = _config("model-A", "model-B", max_retries=1)
-        strategy = _make_strategy(config)
-        _set_health(strategy, {
-            "model-A": EndpointHealthStatus.HEALTHY,
-            "model-B": EndpointHealthStatus.HEALTHY,
-        })
-
-        fail_mock = MagicMock(side_effect=RuntimeError("down"))
-        success_mock = MagicMock(return_value={"choices": []})
-
-        strategy._clients["model-A"].completion = fail_mock
-        strategy._clients["model-B"].completion = success_mock
-
-        ctx = ProxyContext()
-        result = strategy.process(ctx, {"messages": []})
-
-        assert result == {"choices": []}
-        assert success_mock.called
+            await backend.call(ctx, _openai_request())
 
 
 # ---------------------------------------------------------------------------
@@ -280,74 +277,79 @@ class TestRetryDedup:
 # ---------------------------------------------------------------------------
 
 
-class TestRequestProcessing:
-    async def test_aprocess_returns_response(self):
-        config = _config("model-A")
-        strategy = _make_strategy(config)
-        expected = {"id": "resp-1", "choices": []}
-        strategy._clients["model-A"].acompletion = AsyncMock(return_value=expected)
+class TestCall:
+    async def test_non_streaming_returns_completion_chat_response(self):
+        backend = _make_backend(_config("model-A"))
+        completion = _make_completion(content="world")
+        backend._clients["model-A"].acompletion = AsyncMock(return_value=completion)
 
         ctx = ProxyContext()
-        result = await strategy.aprocess(ctx, {"messages": []})
+        result = await backend.call(ctx, _openai_request())
 
-        assert result == expected
+        assert isinstance(result, CompletionChatResponse)
+        assert result.body.choices[0].message.content == "world"
         assert ctx.metadata["_latency_service_model"] == "model-A"
+        assert ctx.metadata["_proxy_actual_model"] == "model-A"
 
-    async def test_process_returns_response(self):
-        config = _config("model-A")
-        strategy = _make_strategy(config)
-        expected = {"id": "resp-1", "choices": []}
-        strategy._clients["model-A"].completion = MagicMock(return_value=expected)
+    async def test_streaming_wraps_into_streaming_chat_response(self):
+        backend = _make_backend(_config("model-A"))
+        stream_mock = MagicMock(spec=openai.AsyncStream)
+        backend._clients["model-A"].acompletion = AsyncMock(return_value=stream_mock)
 
-        ctx = ProxyContext()
-        result = strategy.process(ctx, {"messages": []})
+        result = await backend.call(ProxyContext(), _openai_request(stream=True))
+        assert isinstance(result, StreamingChatResponse)
 
-        assert result == expected
-        assert ctx.metadata["_latency_service_model"] == "model-A"
-
-    async def test_model_id_set_on_request(self):
-        """The selected model ID should be set on the outgoing request."""
-        config = _config("model-A")
-        strategy = _make_strategy(config)
-        strategy._clients["model-A"].acompletion = AsyncMock(return_value={})
-
-        ctx = ProxyContext()
-        await strategy.aprocess(ctx, {"model": "original-model", "messages": []})
-
-        call_kwargs = strategy._clients["model-A"].acompletion.call_args[1]
-        assert call_kwargs["model"] == "model-A"
-
-    async def test_proxy_keys_stripped(self):
-        config = _config("model-A")
-        strategy = _make_strategy(config)
-        strategy._clients["model-A"].acompletion = AsyncMock(return_value={})
-
-        ctx = ProxyContext()
-        await strategy.aprocess(
-            ctx,
-            {"messages": [], "_proxy_internal": "x"},
+    async def test_model_id_overrides_incoming_model(self):
+        """The selected endpoint model ID should replace the request body's model."""
+        backend = _make_backend(_config("model-A"))
+        backend._clients["model-A"].acompletion = AsyncMock(
+            return_value=_make_completion()
         )
 
-        call_kwargs = strategy._clients["model-A"].acompletion.call_args[1]
-        assert "_proxy_internal" not in call_kwargs
+        await backend.call(ProxyContext(), _openai_request(model="incoming-model"))
+
+        call_kwargs = backend._clients["model-A"].acompletion.call_args.kwargs
+        assert call_kwargs["model"] == "model-A"
+
+    async def test_accepts_anthropic_request_via_translation(self):
+        """Non-OpenAI inbound formats go through ChatRequestTranslationEngine."""
+        backend = _make_backend(_config("model-A"))
+        backend._clients["model-A"].acompletion = AsyncMock(
+            return_value=_make_completion()
+        )
+
+        anthropic_req = AnthropicChatRequest({
+            "model": "claude-sonnet-4-20250514",
+            "messages": [{"role": "user", "content": "Hi"}],
+            "max_tokens": 1024,
+        })
+        result = await backend.call(ProxyContext(), anthropic_req)
+
+        assert isinstance(result, CompletionChatResponse)
+        call_kwargs = backend._clients["model-A"].acompletion.call_args.kwargs
+        assert call_kwargs["model"] == "model-A"
+        assert "messages" in call_kwargs
 
 
 # ---------------------------------------------------------------------------
-# Readiness
+# Readiness and shutdown
 # ---------------------------------------------------------------------------
 
 
-class TestReadiness:
+class TestReadinessAndShutdown:
     def test_not_ready_before_first_poll(self):
-        config = _config("model-A")
-        strategy = _make_strategy(config)
-        assert strategy.is_ready() is False
+        backend = _make_backend(_config("model-A"))
+        assert backend.is_ready() is False
 
     def test_ready_after_first_poll(self):
-        config = _config("model-A")
-        strategy = _make_strategy(config)
-        strategy._poller._poll_count = 1
-        assert strategy.is_ready() is True
+        backend = _make_backend(_config("model-A"))
+        backend._poller._poll_count = 1
+        assert backend.is_ready() is True
+
+    def test_shutdown_stops_poller(self):
+        backend = _make_backend(_config("model-A"))
+        backend.shutdown()
+        assert backend._poller._stop_event.is_set()
 
 
 # ---------------------------------------------------------------------------
@@ -369,10 +371,7 @@ class TestHealthPoller:
                 "model-B": {"status": "degraded", "last_latency_ms": 1500.0},
             }
         }
-        _mock_health_response(
-            poller,
-            _health_response(200, json=response_data),
-        )
+        _mock_health_response(poller, _health_response(200, json=response_data))
         _run_one_poll(poller)
 
         assert health_cache["model-A"] == EndpointHealthStatus.HEALTHY
@@ -380,8 +379,8 @@ class TestHealthPoller:
         assert poller.has_polled
 
     def test_poll_failure_resets_to_unknown(self):
-        """When the Latency Service is unreachable, all endpoints reset to
-        UNKNOWN so the strategy falls back to random routing."""
+        """If the Latency Service is unreachable, all endpoints reset to UNKNOWN
+        so the backend falls back to random routing rather than stale data."""
         health_cache: dict[str, EndpointHealthStatus] = {
             "model-A": EndpointHealthStatus.HEALTHY,
             "model-B": EndpointHealthStatus.DEGRADED,
@@ -406,10 +405,7 @@ class TestHealthPoller:
                 "model-UNKNOWN": {"status": "degraded", "last_latency_ms": 999.0},
             }
         }
-        _mock_health_response(
-            poller,
-            _health_response(200, json=response_data),
-        )
+        _mock_health_response(poller, _health_response(200, json=response_data))
         _run_one_poll(poller)
 
         assert health_cache["model-A"] == EndpointHealthStatus.HEALTHY

@@ -38,7 +38,6 @@ class RecipeName(Enum):
     VLLM_SEMANTIC_ROUTER = "vllm_semantic_router"
     ORCHESTRATOR = "orchestrator"
     CLAUDE_CODE = "claude_code"
-    LATENCY_SERVICE = "latency_service"
 
 
 class NemoSwitchyardRecipes:
@@ -531,53 +530,3 @@ class NemoSwitchyardRecipes:
             weak_model_config=ModelConfig(),
         )
         return NemoSwitchyard([NemoSwitchyardRouteLLMStrategy(config)])
-
-    # ------------------------------------------------------------------
-    # Latency Service Routing (Inference Hub)
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def latency_service_routing_recipe(
-        *,
-        latency_service_url: str,
-        endpoints: list[NemoSwitchyardOpenAIClientStrategyConfig],
-        poll_interval_s: float = 10.0,
-        poll_timeout_s: float = 5.0,
-        max_retries: int = 2,
-    ) -> NemoSwitchyard:
-        """
-        Latency Service routing for Inference Hub deployments.
-
-        Chain: LatencyServiceRouting (routes based on external health verdicts)
-
-        Routes requests across 1-to-N OpenAI-compatible endpoints.  Each
-        endpoint is identified by its ``model`` field — this is the key
-        used by the Latency Service for health verdicts.
-
-        An external Latency Service provides health verdicts via heartbeat
-        probing and statistical profiling.  A background poller caches
-        health locally so the request path never blocks on a network call.
-
-        Args:
-            latency_service_url: Base URL of the Latency Service.
-            endpoints: LLM backend configs.  Each must have a unique
-                ``model`` field — this is the routing key.
-            poll_interval_s: Health poll interval in seconds.
-            poll_timeout_s: Timeout for health API calls.
-            max_retries: Max retries on a different endpoint per request.
-        """
-        from nemo_switchyard.config.nemo_switchyard_latency_service_routing_strategy_config import (
-            NemoSwitchyardLatencyServiceRoutingStrategyConfig,
-        )
-        from nemo_switchyard.strategy.nemo_switchyard_latency_service_routing_strategy import (
-            NemoSwitchyardLatencyServiceRoutingStrategy,
-        )
-
-        config = NemoSwitchyardLatencyServiceRoutingStrategyConfig(
-            latency_service_url=latency_service_url,
-            endpoints=endpoints,
-            poll_interval_s=poll_interval_s,
-            poll_timeout_s=poll_timeout_s,
-            max_retries=max_retries,
-        )
-        return NemoSwitchyard([NemoSwitchyardLatencyServiceRoutingStrategy(config)])

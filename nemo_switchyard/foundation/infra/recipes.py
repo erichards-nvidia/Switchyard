@@ -20,11 +20,18 @@ Example::
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from nemo_switchyard.foundation.infra.default_response_translator import (
     DefaultResponseTranslator,
 )
 from nemo_switchyard.foundation.infra.openai_llm_backend import OpenAILLMBackend
 from nemo_switchyard.foundation.infra.switchyard_v2 import SwitchyardV2
+
+if TYPE_CHECKING:
+    from nemo_switchyard.foundation.usage_cases.latency_service import (
+        LatencyServiceEndpoint,
+    )
 
 
 class SwitchyardV2Recipes:
@@ -87,5 +94,65 @@ class SwitchyardV2Recipes:
         )
         return SwitchyardV2(
             backend=OpenAILLMBackend(client),
+            translator=DefaultResponseTranslator(),
+        )
+
+    # ------------------------------------------------------------------
+    # Latency Service — health-aware routing across many endpoints
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def latency_service_recipe(
+        *,
+        latency_service_url: str,
+        endpoints: list[LatencyServiceEndpoint],
+        poll_interval_s: float = 10.0,
+        poll_timeout_s: float = 5.0,
+        max_retries: int = 2,
+    ) -> SwitchyardV2:
+        """Route across many endpoints by Latency Service health verdicts.
+
+        Chain: ``LatencyServiceLLMBackend`` → ``DefaultResponseTranslator``
+
+        The V2 counterpart to V1's ``latency_service_routing_recipe``.
+        Designed for Inference Hub deployments where a central Latency
+        Service owns heartbeat probing and statistical profiling; a
+        background poller inside the backend caches health verdicts so
+        the request hot path never blocks on a network call.
+
+        Like ``passthrough_recipe`` this serves OpenAI Chat Completions,
+        OpenAI Responses, and Anthropic Messages inbound formats
+        simultaneously — the backend translates non-OpenAI requests to
+        Chat Completions via :class:`ChatRequestTranslationEngine`, and
+        the translator converts the response back via
+        :class:`ChatResponseTranslationEngine`.
+
+        Args:
+            latency_service_url: Base URL of the Latency Service
+                (e.g. ``"http://latency-service.inference-hub.svc:8080"``).
+            endpoints: LLM backends to route across.  Each must have a
+                unique ``model`` — it's the routing + health-lookup key.
+            poll_interval_s: Health poll interval in seconds.
+            poll_timeout_s: Timeout for each health API call.
+            max_retries: Max retries on a different endpoint per request.
+        """
+        # Local import to avoid pulling the usage case (and its
+        # ``httpx.Client``) into ``SwitchyardV2Recipes`` at module load
+        # time.  Parallels ``passthrough_recipe``'s local ``OpenAILLMClient``
+        # import for the same reason.
+        from nemo_switchyard.foundation.usage_cases.latency_service import (
+            LatencyServiceBackendConfig,
+            LatencyServiceLLMBackend,
+        )
+
+        config = LatencyServiceBackendConfig(
+            latency_service_url=latency_service_url,
+            endpoints=endpoints,
+            poll_interval_s=poll_interval_s,
+            poll_timeout_s=poll_timeout_s,
+            max_retries=max_retries,
+        )
+        return SwitchyardV2(
+            backend=LatencyServiceLLMBackend(config),
             translator=DefaultResponseTranslator(),
         )
