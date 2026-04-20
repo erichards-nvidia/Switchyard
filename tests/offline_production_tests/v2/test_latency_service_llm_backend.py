@@ -10,7 +10,7 @@ Prerequisites:
     - NVIDIA_API_KEY environment variable (or secrets/secrets.json)
 
 Run with:
-    pytest tests/offline_production_tests/test_latency_service_llm_backend.py -v
+    pytest tests/offline_production_tests/v2/test_latency_service_llm_backend.py -v
 """
 
 import json
@@ -170,9 +170,14 @@ def _make_backend(
 
 
 def _chat_request(stream: bool = False) -> OpenAIChatRequest:
+    # ``max_tokens`` is deliberately generous so reasoning-capable
+    # backends (e.g. the GPT-5 / Qwen 3.5 families) have room to spend
+    # the first several hundred tokens on internal reasoning before
+    # emitting user-visible ``content``.  Matches the value used by
+    # the sibling V2 passthrough e2e suites.
     body: dict = {
         "messages": SIMPLE_MESSAGES,
-        "max_tokens": 256,
+        "max_tokens": 2048,
         "stream": stream,
     }
     return OpenAIChatRequest(body)  # type: ignore[arg-type]

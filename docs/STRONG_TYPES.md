@@ -846,7 +846,7 @@ state pattern.
 [`tests/test_latency_service_llm_backend.py`](../tests/test_latency_service_llm_backend.py);
 integration tests against a mock HTTP Latency Service + real NVIDIA
 endpoints in
-[`tests/offline_production_tests/test_latency_service_llm_backend.py`](../tests/offline_production_tests/test_latency_service_llm_backend.py).
+[`tests/offline_production_tests/v2/test_latency_service_llm_backend.py`](../tests/offline_production_tests/v2/test_latency_service_llm_backend.py).
 
 ---
 
