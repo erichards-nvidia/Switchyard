@@ -11,7 +11,11 @@ from openai.types.chat.chat_completion_message import ChatCompletionMessage
 from openai.types.completion_usage import CompletionUsage
 
 from nemo_switchyard.core.proxy_context import ProxyContext
-from nemo_switchyard.foundation.chat_request import AnthropicChatRequest, OpenAIChatRequest
+from nemo_switchyard.foundation.chat_request import (
+    AnthropicChatRequest,
+    ChatRequestType,
+    OpenAIChatRequest,
+)
 from nemo_switchyard.foundation.chat_response import (
     CompletionChatResponse,
     StreamingChatResponse,
@@ -104,6 +108,10 @@ class PassthroughTranslator(ResponseTranslator):
 
 
 class TestOpenAILLMBackend:
+    def test_supported_request_types(self):
+        backend = OpenAILLMBackend(MagicMock())
+        assert backend.supported_request_types == [ChatRequestType.OPENAI_CHAT]
+
     async def test_non_streaming(self):
         completion = make_completion(content="world")
         mock_client = MagicMock()

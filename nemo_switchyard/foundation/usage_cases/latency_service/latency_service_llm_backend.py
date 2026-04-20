@@ -27,6 +27,8 @@ from typing import TYPE_CHECKING
 from openai import AsyncStream
 
 from nemo_switchyard.core.llm_client import OpenAILLMClient
+from nemo_switchyard.foundation.chat_request.base import ChatRequestType
+from nemo_switchyard.foundation.chat_request.openai_chat import OpenAIChatRequest
 from nemo_switchyard.foundation.chat_response.base import ChatResponse
 from nemo_switchyard.foundation.chat_response.openai_chat import (
     CompletionChatResponse,
@@ -114,6 +116,11 @@ class LatencyServiceLLMBackend(LLMBackend):
         )
         self._poller.start()
 
+    @property
+    def supported_request_types(self) -> list[ChatRequestType]:
+        """All inner clients speak OpenAI Chat Completions today."""
+        return [ChatRequestType.OPENAI_CHAT]
+
     # -- Endpoint selection (reads from cache, never blocks on network) -----
 
     def _select_endpoint(self) -> str:
@@ -138,8 +145,11 @@ class LatencyServiceLLMBackend(LLMBackend):
     # -- Request processing (hot path — no Latency Service call) ------------
 
     async def call(self, ctx: ProxyContext, request: ChatRequest) -> ChatResponse:
-        openai_request = ChatRequestTranslationEngine.to_openai_chat(request)
-        body = dict(openai_request.body)
+        normalized = ChatRequestTranslationEngine.to_any_of(
+            request, self.supported_request_types,
+        )
+        assert isinstance(normalized, OpenAIChatRequest)  # noqa: S101
+        body = dict(normalized.body)
 
         last_exc: Exception | None = None
         tried: set[str] = set()

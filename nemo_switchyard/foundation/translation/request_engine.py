@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 
 from nemo_switchyard.foundation.chat_request.anthropic import AnthropicChatRequest
-from nemo_switchyard.foundation.chat_request.base import ChatRequest
+from nemo_switchyard.foundation.chat_request.base import ChatRequest, ChatRequestType
 from nemo_switchyard.foundation.chat_request.openai_chat import OpenAIChatRequest
 from nemo_switchyard.foundation.chat_request.openai_responses import ResponsesChatRequest
 from nemo_switchyard.foundation.translation.anthropic_openai import (
@@ -114,3 +114,48 @@ class ChatRequestTranslationEngine:
             f"for {type(request).__name__}. "
             "Add when a Responses-native backend is introduced."
         )
+
+    # ------------------------------------------------------------------
+    # to_any_of — "normalize to any accepted format"
+    # ------------------------------------------------------------------
+
+    @classmethod
+    def to_any_of(
+        cls,
+        request: ChatRequest,
+        supported: list[ChatRequestType],
+    ) -> ChatRequest:
+        """Normalize ``request`` to any of ``supported`` formats.
+
+        Passthrough if ``request.request_type`` is in ``supported``.
+        Otherwise translate to ``supported[0]`` (the backend's most
+        preferred format) via the matching ``to_*`` method.
+
+        Args:
+            request: The inbound request in any supported format.
+            supported: Ordered preference of request types the backend
+                accepts.  The first element is used as the translation
+                target when ``request`` isn't already one of the
+                supported types.
+
+        Returns:
+            Either ``request`` itself (passthrough) or a translated
+            ``ChatRequest`` in ``supported[0]``.
+
+        Raises:
+            ValueError: ``supported`` is empty.
+            NotImplementedError: no translation path exists from
+                ``request``'s type to ``supported[0]``.
+        """
+        if not supported:
+            raise ValueError("supported must be non-empty")
+        if request.request_type in supported:
+            return request
+        target = supported[0]
+        if target is ChatRequestType.OPENAI_CHAT:
+            return cls.to_openai_chat(request)
+        if target is ChatRequestType.ANTHROPIC:
+            return cls.to_anthropic(request)
+        if target is ChatRequestType.OPENAI_RESPONSES:
+            return cls.to_responses(request)
+        raise NotImplementedError(f"Unknown target request type: {target}")

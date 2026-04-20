@@ -13,7 +13,7 @@ from abc import ABC, abstractmethod
 from typing import Any
 
 from nemo_switchyard.core.proxy_context import ProxyContext
-from nemo_switchyard.foundation.chat_request.base import ChatRequest
+from nemo_switchyard.foundation.chat_request.base import ChatRequest, ChatRequestType
 from nemo_switchyard.foundation.chat_response.base import ChatResponse
 
 
@@ -37,7 +37,27 @@ class LLMBackend(ABC):
     ``StreamingChatResponse`` (or Anthropic/Responses API variants).
     Uses the translation engine to convert the request to its native
     format if needed.
+
+    Each concrete backend declares the request formats it accepts via
+    :attr:`supported_request_types`.  The first line of ``call()``
+    should normalize the inbound request to any of those formats via
+    :meth:`ChatRequestTranslationEngine.to_any_of` — passthrough when
+    already supported, translate to the first listed preference
+    otherwise.
     """
+
+    @property
+    @abstractmethod
+    def supported_request_types(self) -> list[ChatRequestType]:
+        """Ordered preference of ``ChatRequest`` formats this backend accepts.
+
+        Passthrough always wins when the inbound request's type is in
+        the list.  When it isn't,
+        :meth:`ChatRequestTranslationEngine.to_any_of` translates to the
+        first element.  Most backends return a single-element list (they
+        speak one wire format); multi-format backends return several in
+        preference order.
+        """
 
     @abstractmethod
     async def call(self, ctx: ProxyContext, request: ChatRequest) -> ChatResponse: ...

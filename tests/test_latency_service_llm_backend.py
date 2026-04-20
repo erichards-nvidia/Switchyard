@@ -14,6 +14,7 @@ from openai.types.chat.chat_completion_message import ChatCompletionMessage
 from nemo_switchyard.core.proxy_context import ProxyContext
 from nemo_switchyard.foundation.chat_request import (
     AnthropicChatRequest,
+    ChatRequestType,
     OpenAIChatRequest,
 )
 from nemo_switchyard.foundation.chat_response import (
@@ -160,6 +161,10 @@ def _run_one_poll(poller: HealthPoller) -> None:
 
 
 class TestConfigValidation:
+    def test_supported_request_types(self):
+        backend = _make_backend(_config("model-A"))
+        assert backend.supported_request_types == [ChatRequestType.OPENAI_CHAT]
+
     def test_no_endpoints_raises(self):
         with pytest.raises(ValueError, match="At least one endpoint"):
             _make_backend(_config())
