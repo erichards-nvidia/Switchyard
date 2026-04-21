@@ -21,7 +21,6 @@ import os
 import shutil
 import socket
 import subprocess
-import sys
 import threading
 import time
 from pathlib import Path
@@ -222,6 +221,9 @@ def launch_claude(
     for noisy in ("nemo_switchyard", "httpx", "uvicorn", "uvicorn.access",
                   "uvicorn.error", "openai"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
+    # Keep *this* module's logger at INFO so the launch-ready status line
+    # still renders. Only fires once before claude takes over the terminal.
+    logger.setLevel(logging.INFO)
 
     resolved_port = port if port is not None else _find_free_port()
     switchyard = _build_switchyard(model, api_key, base_url, timeout)
@@ -229,18 +231,14 @@ def launch_claude(
 
     try:
         if not _wait_ready(server):
-            print(
-                f"switchyard: proxy failed to become ready within "
-                f"{_READY_TIMEOUT_S:.1f}s",
-                file=sys.stderr,
+            logger.error(
+                "switchyard: proxy failed to become ready within %.1fs",
+                _READY_TIMEOUT_S,
             )
             return 1
 
-        # One concise status line to stderr before handing off to claude.
-        print(
-            f"switchyard → {model} (proxy :{resolved_port})",
-            file=sys.stderr,
-        )
+        # One concise status line before handing off to claude.
+        logger.info("switchyard → %s (proxy :%d)", model, resolved_port)
         return _supervise_claude(claude_bin, claude_args, resolved_port, model)
     finally:
         server.should_exit = True
