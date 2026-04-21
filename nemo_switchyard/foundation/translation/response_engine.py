@@ -11,12 +11,17 @@ Stateless — safe to share across chains and threads.
 from __future__ import annotations
 
 import logging
+from collections.abc import AsyncIterator
 from typing import Any
 
 from anthropic.types import Message as AnthropicMessage
 from openai.types.chat import ChatCompletion
 from openai.types.responses import Response as OpenAIResponse
 
+from nemo_switchyard.foundation.chat_request.anthropic import AnthropicChatRequest
+from nemo_switchyard.foundation.chat_request.base import ChatRequest
+from nemo_switchyard.foundation.chat_request.openai_chat import OpenAIChatRequest
+from nemo_switchyard.foundation.chat_request.openai_responses import ResponsesChatRequest
 from nemo_switchyard.foundation.chat_response.anthropic import (
     AnthropicChatResponse,
     AnthropicStreamingChatResponse,
@@ -33,9 +38,11 @@ from nemo_switchyard.foundation.chat_response.openai_responses import (
 from nemo_switchyard.foundation.translation.anthropic_openai import (
     convert_anthropic_response_to_openai,
     convert_openai_response_to_anthropic,
+    stream_openai_to_anthropic,
 )
 from nemo_switchyard.foundation.translation.responses_openai import (
     convert_chat_response_to_responses,
+    stream_chat_to_responses_sse,
 )
 
 log = logging.getLogger(__name__)
@@ -49,11 +56,16 @@ class ChatResponseTranslationEngine:
     paths.  Other directions are implemented as needed — passthrough
     is always a no-op.
 
-    Supported conversions (non-streaming):
+    Supported conversions:
 
-    - ``CompletionChatResponse``  → ``AnthropicChatResponse``  (direct)
-    - ``CompletionChatResponse``  → ``ResponsesApiChatResponse`` (direct)
-    - ``AnthropicChatResponse``   → ``CompletionChatResponse``  (direct)
+    - Non-streaming (``to_*`` / ``translate``):
+        - ``CompletionChatResponse``  → ``AnthropicChatResponse``
+        - ``CompletionChatResponse``  → ``ResponsesApiChatResponse``
+        - ``AnthropicChatResponse``   → ``CompletionChatResponse``
+    - Streaming (``translate_stream``):
+        - ``StreamingChatResponse``   → OpenAI chunks (passthrough)
+        - ``StreamingChatResponse``   → Anthropic event dicts
+        - ``StreamingChatResponse``   → Responses SSE frames
 
     All other combinations raise ``NotImplementedError``.
     """
@@ -141,4 +153,100 @@ class ChatResponseTranslationEngine:
         raise NotImplementedError(
             f"Response translation to Responses API not implemented "
             f"for {type(response).__name__}"
+        )
+
+    # ------------------------------------------------------------------
+    # translate / translate_stream (dispatch by request type)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def translate(request: ChatRequest, response: ChatResponse) -> Any:
+        """Translate a non-streaming response to the client's expected format.
+
+        Dispatches on the ``ChatRequest`` subclass to pick the target
+        format and returns the unwrapped body (``ChatCompletion`` for
+        OpenAI passthrough, plain dicts for Anthropic / Responses) that
+        endpoints hand directly to ``JSONResponse``.
+        """
+        if isinstance(request, OpenAIChatRequest):
+            if isinstance(response, CompletionChatResponse):
+                return response.body
+            if isinstance(response, AnthropicChatResponse):
+                body = response.body
+                return convert_anthropic_response_to_openai(
+                    body.model_dump(), model=body.model,
+                )
+        elif isinstance(request, AnthropicChatRequest):
+            if isinstance(response, AnthropicChatResponse):
+                return response.body
+            if isinstance(response, CompletionChatResponse):
+                # Prefer the request's model name; when the request has
+                # no ``model`` key the convert function falls back to
+                # the response body's ``model`` field, and then to
+                # ``"unknown"``.
+                return convert_openai_response_to_anthropic(
+                    response.body, model=request.body.get("model"),
+                )
+        elif isinstance(request, ResponsesChatRequest):
+            if isinstance(response, ResponsesApiChatResponse):
+                return response.body
+            if isinstance(response, CompletionChatResponse):
+                return convert_chat_response_to_responses(
+                    response.body, original_body=dict(request.body),
+                )
+        else:
+            raise NotImplementedError(
+                f"Non-streaming translation not implemented for "
+                f"request type {type(request).__name__}"
+            )
+
+        raise NotImplementedError(
+            f"Non-streaming translation from {type(response).__name__} "
+            f"to {type(request).__name__} not implemented"
+        )
+
+    @staticmethod
+    def translate_stream(
+        request: ChatRequest,
+        response: ChatResponse,
+    ) -> AsyncIterator[Any]:
+        """Translate a streaming response to the client's expected format.
+
+        Returns an async iterator shaped for the target format:
+
+        * ``OpenAIChatRequest`` — passthrough ``ChatCompletionChunk``
+          objects (the endpoint frames them with ``iter_chat_completion_sse``).
+        * ``AnthropicChatRequest`` — plain event dicts
+          (``{"type": "message_start", ...}``, ``content_block_delta``,
+          …) that the endpoint frames into Anthropic SSE with
+          ``iter_anthropic_sse``.
+        * ``ResponsesChatRequest`` — fully-framed Responses API SSE
+          strings (already ``"event: ...\\ndata: ...\\n\\n"``) that the
+          endpoint forwards through ``iter_preframed_sse``.
+        """
+        if isinstance(request, OpenAIChatRequest):
+            if isinstance(response, StreamingChatResponse):
+                return response.stream
+        elif isinstance(request, AnthropicChatRequest):
+            if isinstance(response, AnthropicStreamingChatResponse):
+                return response.stream
+            if isinstance(response, StreamingChatResponse):
+                model = request.body.get("model", "unknown")
+                return stream_openai_to_anthropic(response.stream, model=model)
+        elif isinstance(request, ResponsesChatRequest):
+            if isinstance(response, ResponsesApiStreamingChatResponse):
+                return response.stream
+            if isinstance(response, StreamingChatResponse):
+                return stream_chat_to_responses_sse(
+                    response.stream, original_body=dict(request.body),
+                )
+        else:
+            raise NotImplementedError(
+                f"Streaming translation not implemented for "
+                f"request type {type(request).__name__}"
+            )
+
+        raise NotImplementedError(
+            f"Streaming translation from {type(response).__name__} "
+            f"to {type(request).__name__} not implemented"
         )

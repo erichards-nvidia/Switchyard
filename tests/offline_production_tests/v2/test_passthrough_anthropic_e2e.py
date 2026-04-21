@@ -21,9 +21,11 @@ validates:
    ``name`` + ``input`` (a dict, not a JSON-encoded string) — not
    OpenAI's ``tool_calls`` array of ``function(name, arguments)``.
 
-Non-streaming only.  The V2 Anthropic endpoint explicitly
-``NotImplementedError``s on streaming until cross-format streaming
-translation lands (see ``anthropic_messages_endpoint.py``).
+Covers both non-streaming (``messages.create``) and streaming
+(``messages.stream``) paths — the latter validates that
+``ChatResponseTranslationEngine.translate_stream`` drives the
+OpenAI-chunk → Anthropic-event conversion end-to-end through
+``iter_anthropic_sse`` and the ``/v1/messages`` endpoint.
 
 Uses the official ``anthropic`` Python SDK as the client
 (``client.messages.create(...)``) so we validate the exact request
@@ -40,6 +42,7 @@ Run with::
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
@@ -112,6 +115,60 @@ def _extract_tool_use_blocks(message: Any) -> list[Any]:
         for block in (message.content or [])
         if getattr(block, "type", None) == "tool_use"
     ]
+
+
+def _collect_anthropic_stream_events(
+    stream_ctx: Any,
+) -> tuple[list[str], str, list[dict[str, Any]]]:
+    """Drain an Anthropic ``MessageStream`` context and summarize events.
+
+    Returns ``(event_types, text, tool_uses)``:
+
+    * ``event_types`` — the ``type`` field of every ``RawMessageStreamEvent``
+      received (``message_start``, ``content_block_start``,
+      ``content_block_delta``, ``content_block_stop``, ``message_delta``,
+      ``message_stop``) in order, so structural assertions can check
+      lifecycle ordering.
+    * ``text`` — all ``text_delta`` strings concatenated (the
+      human-visible assistant reply).
+    * ``tool_uses`` — one dict per ``tool_use`` block: ``{"name", "id",
+      "input_json"}`` where ``input_json`` is the buffered
+      ``input_json_delta`` partial_json string (not yet parsed).
+    """
+    event_types: list[str] = []
+    text_parts: list[str] = []
+    tool_uses: dict[int, dict[str, Any]] = {}
+
+    for event in stream_ctx:
+        ev_type = getattr(event, "type", None)
+        if ev_type:
+            event_types.append(ev_type)
+
+        if ev_type == "content_block_start":
+            block = getattr(event, "content_block", None)
+            if block is not None and getattr(block, "type", None) == "tool_use":
+                tool_uses[event.index] = {
+                    "name": getattr(block, "name", ""),
+                    "id": getattr(block, "id", ""),
+                    "input_json": "",
+                }
+        elif ev_type == "content_block_delta":
+            delta = getattr(event, "delta", None)
+            delta_type = getattr(delta, "type", None) if delta else None
+            if delta_type == "text_delta":
+                text_parts.append(getattr(delta, "text", "") or "")
+            elif delta_type == "input_json_delta":
+                idx = event.index
+                if idx in tool_uses:
+                    tool_uses[idx]["input_json"] += (
+                        getattr(delta, "partial_json", "") or ""
+                    )
+
+    return (
+        event_types,
+        "".join(text_parts),
+        [tool_uses[i] for i in sorted(tool_uses)],
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -345,4 +402,189 @@ class TestSwitchyardV2AnthropicPassthroughE2E:
         logger.info(
             f"  [V2-Anthropic][tools] tool_uses={len(tool_uses)}, "
             f"name={first.name!r}, input={tool_input!r}"
+        )
+
+    # ------------------------------------------------------------------
+    # Streaming — validates real chunk-by-chunk translation from the
+    # OpenAI-native backend into Anthropic's named-event SSE stream.
+    #
+    # Wire path:
+    #   Anthropic SDK messages.stream(...) → /v1/messages (stream=True)
+    #     → V2 chain → OpenAILLMBackend returns StreamingChatResponse
+    #     → translate_stream dispatches on AnthropicChatRequest
+    #     → stream_openai_to_anthropic yields event dicts
+    #     → iter_anthropic_sse frames them → client SDK parses them
+    # ------------------------------------------------------------------
+
+    def test_say_hi_streaming(self, v2_passthrough_server: dict) -> None:
+        """``client.messages.stream("hi")`` yields a valid Anthropic SSE stream.
+
+        Validates the minimum streaming contract:
+
+        * the SDK can iterate the named-event SSE stream (so the
+          passthrough's envelope — ``Content-Type: text/event-stream``,
+          ``event: <type>\\ndata: {...}\\n\\n`` frames — must be
+          well-formed)
+        * the stream emits the full Anthropic lifecycle
+          (``message_start`` … ``message_stop``)
+        * at least one ``content_block_delta`` carries a ``text_delta``
+          with visible text (so translator text handling works)
+        """
+        client = _make_anthropic_client(v2_passthrough_server)
+        with client.messages.stream(
+            model=v2_passthrough_server["model"],
+            max_tokens=2048,
+            messages=[{"role": "user", "content": "hi"}],
+        ) as stream:
+            event_types, text, tool_uses = _collect_anthropic_stream_events(stream)
+
+        assert "message_start" in event_types, (
+            f"missing message_start, got types={event_types!r}"
+        )
+        assert "message_stop" in event_types, (
+            f"missing message_stop, got types={event_types!r}"
+        )
+        assert text, (
+            f"no text_delta content across {len(event_types)} events: "
+            f"types={event_types!r}"
+        )
+
+        logger.info(
+            f"  [V2-Anthropic-stream] events={len(event_types)}, "
+            f"text[:100]={text[:100]!r}"
+        )
+
+    def test_system_prompt_streaming(self, v2_passthrough_server: dict) -> None:
+        """Top-level ``system`` parameter survives the streaming path.
+
+        Same cross-format check as the non-streaming variant: Anthropic
+        delivers ``system`` as a top-level field that the V2 translator
+        must lift into a ``role=system`` chat message before calling
+        the OpenAI-native backend.  Streaming adds the extra burden of
+        surviving chunk-by-chunk reassembly.
+        """
+        client = _make_anthropic_client(v2_passthrough_server)
+        with client.messages.stream(
+            model=v2_passthrough_server["model"],
+            max_tokens=2048,
+            system=(
+                "You are a helpful assistant. Always include the exact "
+                "word 'pineapple' in your response."
+            ),
+            messages=[{"role": "user", "content": "Say hello."}],
+        ) as stream:
+            event_types, text, _ = _collect_anthropic_stream_events(stream)
+
+        assert "message_start" in event_types
+        assert "message_stop" in event_types
+
+        if text:
+            assert "pineapple" in text.lower(), (
+                f"top-level ``system`` not honored over the stream path. "
+                f"text={text[:200]!r}"
+            )
+
+        logger.info(
+            f"  [V2-Anthropic-stream][system] events={len(event_types)}, "
+            f"text[:150]={text[:150]!r}"
+        )
+
+    def test_multi_turn_streaming(self, v2_passthrough_server: dict) -> None:
+        """Multi-turn history flows through the streaming translator."""
+        client = _make_anthropic_client(v2_passthrough_server)
+        with client.messages.stream(
+            model=v2_passthrough_server["model"],
+            max_tokens=2048,
+            messages=[
+                {
+                    "role": "user",
+                    "content": "My name is Alice. Please remember this.",
+                },
+                {
+                    "role": "assistant",
+                    "content": "Got it, Alice. I will remember your name.",
+                },
+                {
+                    "role": "user",
+                    "content": (
+                        "What is my name? Reply with only the name "
+                        "itself, nothing else."
+                    ),
+                },
+            ],
+        ) as stream:
+            event_types, text, _ = _collect_anthropic_stream_events(stream)
+
+        assert "message_start" in event_types
+        assert "message_stop" in event_types
+
+        if text:
+            assert "alice" in text.lower(), (
+                f"prior-turn context not recalled over the stream path. "
+                f"text={text[:200]!r}"
+            )
+
+        logger.info(
+            f"  [V2-Anthropic-stream][multi-turn] events={len(event_types)}, "
+            f"text[:150]={text[:150]!r}"
+        )
+
+    def test_tool_call_streaming(self, v2_passthrough_server: dict) -> None:
+        """Streaming tool_use reassembles into a valid tool call.
+
+        Validates the tool-specific streaming translation:
+
+        * ``content_block_start`` with ``type=tool_use`` carries the
+          function name
+        * ``content_block_delta`` with ``type=input_json_delta`` carries
+          incremental ``partial_json`` fragments that concatenate into a
+          parseable JSON object containing ``city``
+        * the stream terminates with ``message_stop``
+
+        Uses :func:`resolve_tool_capable_model` for the same reason as
+        the non-streaming tool test (skip vLLM models without
+        ``--enable-auto-tool-choice``).
+        """
+        tool_model = resolve_tool_capable_model(v2_passthrough_server["model"])
+        logger.info(
+            f"  [V2-Anthropic-stream][tools] using tool-capable model: {tool_model!r}"
+        )
+
+        client = _make_anthropic_client(v2_passthrough_server)
+        with client.messages.stream(
+            model=tool_model,
+            max_tokens=2048,
+            messages=[{
+                "role": "user",
+                "content": (
+                    "What is the weather in Tokyo? "
+                    "You MUST use the get_weather tool."
+                ),
+            }],
+            tools=[ANTHROPIC_WEATHER_TOOL],
+            tool_choice={"type": "auto"},
+        ) as stream:
+            event_types, _, tool_uses = _collect_anthropic_stream_events(stream)
+
+        assert "message_stop" in event_types
+        assert tool_uses, (
+            f"no tool_use block across {len(event_types)} events: "
+            f"types={event_types!r}"
+        )
+
+        first = tool_uses[0]
+        assert first["name"] == "get_weather", (
+            f"unexpected tool name: {first['name']!r}"
+        )
+
+        raw_json = first["input_json"] or "{}"
+        args = json.loads(raw_json)
+        assert "city" in args, (
+            f"expected 'city' in reassembled input_json, got {args!r}"
+        )
+
+        logger.info(
+            f"  [V2-Anthropic-stream][tools] events={len(event_types)}, "
+            f"tool_uses={len(tool_uses)}, name={first['name']!r}, "
+            f"args={args!r}"
         )

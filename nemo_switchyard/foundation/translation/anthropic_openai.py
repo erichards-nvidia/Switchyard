@@ -19,9 +19,25 @@ import json
 import uuid
 from typing import Any, AsyncGenerator
 
+from openai.types.chat.completion_create_params import CompletionCreateParamsBase
+
 # -----------------------------------------------------------------------------
 # Anthropic → OpenAI (Request)
 # -----------------------------------------------------------------------------
+
+# Whitelist of top-level fields the OpenAI Chat Completions API accepts.
+# Any ``extra_kwargs`` passed into ``convert_anthropic_request_to_openai``
+# that isn't in this set gets dropped, because the OpenAI SDK raises
+# ``TypeError: AsyncCompletions.create() got an unexpected keyword argument
+# 'X'`` for unknown fields. Claude Code in particular sends Anthropic-only
+# fields like ``thinking``, ``cache_control``, ``context_management``,
+# ``container`` — including beta fields that aren't even in the Anthropic
+# SDK's current ``MessageCreateParamsBase`` TypedDict — so a denylist is
+# fragile. Using the OpenAI SDK's own TypedDict keeps this in sync
+# automatically as OpenAI adds new top-level fields.
+_OPENAI_CHAT_ALLOWED_TOP_LEVEL_FIELDS = frozenset(
+    CompletionCreateParamsBase.__annotations__.keys(),
+)
 
 def convert_anthropic_request_to_openai(
     messages: list[dict[str, Any]],
@@ -107,8 +123,13 @@ def convert_anthropic_request_to_openai(
     if tool_choice:
         request["tool_choice"] = _convert_anthropic_tool_choice_to_openai(tool_choice)
 
-    # Pass through extra kwargs
+    # Pass through extra kwargs, but only those OpenAI Chat Completions
+    # actually accepts — any Anthropic-only field (thinking, cache_control,
+    # context_management, container, ...) would raise TypeError from the
+    # OpenAI SDK otherwise.
     for key, value in extra_kwargs.items():
+        if key not in _OPENAI_CHAT_ALLOWED_TOP_LEVEL_FIELDS:
+            continue
         if key not in request and value is not None:
             request[key] = value
 

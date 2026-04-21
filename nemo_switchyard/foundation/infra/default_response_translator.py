@@ -1,15 +1,16 @@
 """Default end-of-chain response translator.
 
 Delegates to ``ChatResponseTranslationEngine``, dispatching on the
-original ``ChatRequest`` subtype to pick the target format:
+``ChatResponse`` subtype (non-streaming vs streaming) and letting the
+engine handle the request-type-based format selection:
 
 - ``OpenAIChatRequest``     → Chat Completions format
 - ``AnthropicChatRequest``  → Anthropic Messages format
 - ``ResponsesChatRequest``  → OpenAI Responses API format
 
-Returns the underlying SDK body (non-streaming) or the composable
-stream wrapper (streaming). Endpoints are responsible for turning the
-body into JSON or the stream into SSE events.
+Returns the unwrapped SDK body (non-streaming) or a composable async
+iterator (streaming). Endpoints are responsible for turning the body
+into JSON or the iterator into SSE frames.
 """
 
 from __future__ import annotations
@@ -17,10 +18,7 @@ from __future__ import annotations
 from typing import Any
 
 from nemo_switchyard.core.proxy_context import ProxyContext
-from nemo_switchyard.foundation.chat_request.anthropic import AnthropicChatRequest
 from nemo_switchyard.foundation.chat_request.base import ChatRequest
-from nemo_switchyard.foundation.chat_request.openai_chat import OpenAIChatRequest
-from nemo_switchyard.foundation.chat_request.openai_responses import ResponsesChatRequest
 from nemo_switchyard.foundation.chat_response.anthropic import (
     AnthropicChatResponse,
     AnthropicStreamingChatResponse,
@@ -41,7 +39,7 @@ from nemo_switchyard.foundation.translation.response_engine import (
 
 
 class DefaultResponseTranslator(ResponseTranslator):
-    """Dispatches to the right ``ChatResponseTranslationEngine`` method by request type.
+    """Dispatches to the right ``ChatResponseTranslationEngine`` method by response type.
 
     This is the standard translator used in most V2 chains — every format
     flows through the same centralized translation engine, so new formats
@@ -54,35 +52,21 @@ class DefaultResponseTranslator(ResponseTranslator):
         request: ChatRequest,
         response: ChatResponse,
     ) -> Any:
-        translated = self._dispatch(request, response)
-
         if isinstance(
-            translated,
+            response,
             (CompletionChatResponse, AnthropicChatResponse, ResponsesApiChatResponse),
         ):
-            return translated.body
+            return ChatResponseTranslationEngine.translate(request, response)
         if isinstance(
-            translated,
+            response,
             (
                 StreamingChatResponse,
                 AnthropicStreamingChatResponse,
                 ResponsesApiStreamingChatResponse,
             ),
         ):
-            return translated.stream
-        return translated
-
-    @staticmethod
-    def _dispatch(request: ChatRequest, response: ChatResponse) -> ChatResponse:
-        if isinstance(request, OpenAIChatRequest):
-            return ChatResponseTranslationEngine.to_openai_chat(response)
-        if isinstance(request, AnthropicChatRequest):
-            return ChatResponseTranslationEngine.to_anthropic(response)
-        if isinstance(request, ResponsesChatRequest):
-            return ChatResponseTranslationEngine.to_responses(
-                response, original_body=dict(request.body),
-            )
+            return ChatResponseTranslationEngine.translate_stream(request, response)
         raise NotImplementedError(
-            f"DefaultResponseTranslator has no dispatch for request type "
-            f"{type(request).__name__}"
+            f"DefaultResponseTranslator has no dispatch for response type "
+            f"{type(response).__name__}"
         )

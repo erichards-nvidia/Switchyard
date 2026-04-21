@@ -131,6 +131,40 @@ class TestToOpenAIChat:
         E.to_openai_chat(req)
         assert req.body == original
 
+    def test_anthropic_only_top_level_fields_dropped(self):
+        """Anthropic-only fields must not leak into the OpenAI request — the
+        OpenAI SDK rejects them with TypeError at call time.
+
+        Claude Code sends several of these on every request (``thinking`` for
+        extended thinking, ``cache_control`` for prompt caching,
+        ``context_management`` for long-context management, ``container`` for
+        Claude containers). Including a synthetic ``made_up_beta_field`` to
+        assert the whitelist strategy also handles future Anthropic-only
+        fields we don't know about yet.
+        """
+        body = {
+            "model": "claude-sonnet-4-20250514",
+            "messages": [{"role": "user", "content": "Hi"}],
+            "max_tokens": 1024,
+            "thinking": {"type": "enabled", "budget_tokens": 8000},
+            "cache_control": {"type": "ephemeral"},
+            "container": "my-container",
+            "inference_geo": "us-east-1",
+            "output_config": {"some": "config"},
+            "context_management": {"strategy": "auto"},
+            "made_up_beta_field": "future-proofing",
+        }
+        req = AnthropicChatRequest(body)
+        result = E.to_openai_chat(req)
+        for field in (
+            "thinking", "cache_control", "container", "inference_geo",
+            "output_config", "context_management", "made_up_beta_field",
+        ):
+            assert field not in result.body, (
+                f"{field!r} leaked into OpenAI request — "
+                "OpenAI SDK would reject with TypeError"
+            )
+
 
 # =========================================================================
 # to_anthropic
