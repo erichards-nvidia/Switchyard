@@ -1,0 +1,298 @@
+"""Tests for ``nemo_switchyard.foundation.server.launch_claude``.
+
+Exercises the public ``launch_claude`` entry, the private model-rewrite
+request processor, and the ``claude`` binary lookup. Real uvicorn and
+``subprocess.run`` are mocked — these tests don't start a server or
+spawn a child process.
+"""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+from nemo_switchyard.core.proxy_context import ProxyContext
+from nemo_switchyard.foundation.chat_request import (
+    AnthropicChatRequest,
+    OpenAIChatRequest,
+    ResponsesChatRequest,
+)
+from nemo_switchyard.foundation.server.launch_claude import (
+    _EXIT_BINARY_NOT_FOUND,
+    _EXIT_SIGINT,
+    _find_claude_binary,
+    _find_free_port,
+    _ModelRewriteRequestProcessor,
+    launch_claude,
+)
+
+# ---------------------------------------------------------------------------
+# _ModelRewriteRequestProcessor
+# ---------------------------------------------------------------------------
+
+
+class TestModelRewriteRequestProcessor:
+    """Processor must rewrite ``body['model']`` for every ChatRequest subclass."""
+
+    async def test_rewrites_anthropic_request(self):
+        proc = _ModelRewriteRequestProcessor("nvidia/moonshotai/kimi-k2.5")
+        req = AnthropicChatRequest({
+            "model": "claude-sonnet-4-5",
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 100,
+        })
+        out = await proc.process(ProxyContext(), req)
+        assert out is req
+        assert req.body["model"] == "nvidia/moonshotai/kimi-k2.5"
+
+    async def test_rewrites_openai_chat_request(self):
+        proc = _ModelRewriteRequestProcessor("target-model")
+        req = OpenAIChatRequest({"model": "gpt-4o", "messages": []})
+        await proc.process(ProxyContext(), req)
+        assert req.body["model"] == "target-model"
+
+    async def test_rewrites_responses_request(self):
+        proc = _ModelRewriteRequestProcessor("target-model")
+        req = ResponsesChatRequest({"model": "gpt-4o", "input": "hi"})
+        await proc.process(ProxyContext(), req)
+        assert req.body["model"] == "target-model"
+
+
+# ---------------------------------------------------------------------------
+# _find_claude_binary
+# ---------------------------------------------------------------------------
+
+
+class TestFindClaudeBinary:
+    def test_returns_path_hit_when_on_path(self):
+        with patch("shutil.which", return_value="/usr/local/bin/claude"):
+            assert _find_claude_binary() == "/usr/local/bin/claude"
+
+    def test_falls_back_to_claude_local(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("shutil.which", lambda _: None)
+        fake_home = tmp_path
+        monkeypatch.setattr(Path, "home", lambda: fake_home)
+        claude = fake_home / ".claude" / "local" / "claude"
+        claude.parent.mkdir(parents=True)
+        claude.write_text("#!/bin/sh\necho claude\n")
+        claude.chmod(0o755)
+        assert _find_claude_binary() == str(claude)
+
+    def test_falls_back_to_local_bin(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("shutil.which", lambda _: None)
+        fake_home = tmp_path
+        monkeypatch.setattr(Path, "home", lambda: fake_home)
+        claude = fake_home / ".local" / "bin" / "claude"
+        claude.parent.mkdir(parents=True)
+        claude.write_text("#!/bin/sh\necho claude\n")
+        claude.chmod(0o755)
+        assert _find_claude_binary() == str(claude)
+
+    def test_returns_none_when_nowhere(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("shutil.which", lambda _: None)
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        assert _find_claude_binary() is None
+
+
+# ---------------------------------------------------------------------------
+# _find_free_port
+# ---------------------------------------------------------------------------
+
+
+class TestFindFreePort:
+    def test_returns_usable_port(self):
+        port = _find_free_port()
+        assert 1024 <= port <= 65535
+
+
+# ---------------------------------------------------------------------------
+# launch_claude — integration (with mocked externals)
+# ---------------------------------------------------------------------------
+
+
+def _make_fake_server(started: bool = True) -> MagicMock:
+    """uvicorn.Server stand-in that reports started immediately."""
+    server = MagicMock()
+    server.started = started
+    server.should_exit = False
+    return server
+
+
+def _stub_spawn_proxy(server: MagicMock):
+    """Return a function that mimics _spawn_proxy_thread's (server, thread) tuple."""
+    def _inner(switchyard, port):
+        thread = MagicMock()
+        return server, thread
+    return _inner
+
+
+class TestLaunchClaude:
+    def test_happy_path(self, monkeypatch):
+        fake_server = _make_fake_server(started=True)
+
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.server.launch_claude._find_claude_binary",
+            lambda: "/fake/bin/claude",
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.server.launch_claude._find_free_port",
+            lambda: 54321,
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.server.launch_claude._spawn_proxy_thread",
+            _stub_spawn_proxy(fake_server),
+        )
+
+        captured: dict = {}
+
+        def fake_run(cmd, env, check):
+            captured["cmd"] = cmd
+            captured["env"] = env
+            return subprocess.CompletedProcess(cmd, returncode=0)
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+
+        exit_code = launch_claude(
+            model="nvidia/moonshotai/kimi-k2.5",
+            base_url="https://inference-api.nvidia.com/v1",
+            api_key="test-key",
+            port=None,
+            timeout=None,
+            claude_args=["--version"],
+        )
+
+        assert exit_code == 0
+        assert captured["cmd"] == ["/fake/bin/claude", "--version"]
+        assert captured["env"]["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:54321"
+        # ANTHROPIC_AUTH_TOKEN tells Claude Code auth is external, skipping
+        # the Console / 3rd-party provider setup wizard. ANTHROPIC_API_KEY
+        # is emptied to suppress the "Auth conflict" warning.
+        assert captured["env"]["ANTHROPIC_AUTH_TOKEN"] == "switchyard"
+        assert captured["env"]["ANTHROPIC_API_KEY"] == ""
+        # ANTHROPIC_MODEL / ANTHROPIC_SMALL_FAST_MODEL pin Claude Code's
+        # display-layer model to match what we route to.
+        assert captured["env"]["ANTHROPIC_MODEL"] == "nvidia/moonshotai/kimi-k2.5"
+        assert captured["env"]["ANTHROPIC_SMALL_FAST_MODEL"] == "nvidia/moonshotai/kimi-k2.5"
+        # Proxy torn down on return
+        assert fake_server.should_exit is True
+
+    def test_port_override(self, monkeypatch):
+        fake_server = _make_fake_server(started=True)
+
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.server.launch_claude._find_claude_binary",
+            lambda: "/fake/bin/claude",
+        )
+
+        # If --port is set, _find_free_port should NOT be called
+        def _should_not_be_called():
+            raise AssertionError("_find_free_port called despite --port override")
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.server.launch_claude._find_free_port",
+            _should_not_be_called,
+        )
+
+        captured: dict = {}
+
+        def stub_spawn(switchyard, port):
+            captured["port"] = port
+            thread = MagicMock()
+            return fake_server, thread
+
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.server.launch_claude._spawn_proxy_thread",
+            stub_spawn,
+        )
+        monkeypatch.setattr(
+            subprocess, "run",
+            lambda cmd, env, check: subprocess.CompletedProcess(cmd, returncode=0),
+        )
+
+        exit_code = launch_claude(
+            model="m", base_url="u", api_key="k",
+            port=4000, timeout=None, claude_args=[],
+        )
+
+        assert exit_code == 0
+        assert captured["port"] == 4000
+
+    def test_missing_binary_returns_127(self, monkeypatch):
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.server.launch_claude._find_claude_binary",
+            lambda: None,
+        )
+
+        # If we reach _spawn_proxy_thread, we failed to short-circuit
+        def _should_not_spawn(*args, **kwargs):
+            raise AssertionError("proxy spawned despite missing binary")
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.server.launch_claude._spawn_proxy_thread",
+            _should_not_spawn,
+        )
+
+        exit_code = launch_claude(
+            model="m", base_url="u", api_key="k",
+            port=None, timeout=None, claude_args=[],
+        )
+        assert exit_code == _EXIT_BINARY_NOT_FOUND
+
+    def test_ctrl_c_returns_130_and_tears_down(self, monkeypatch):
+        fake_server = _make_fake_server(started=True)
+
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.server.launch_claude._find_claude_binary",
+            lambda: "/fake/bin/claude",
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.server.launch_claude._find_free_port",
+            lambda: 54321,
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.server.launch_claude._spawn_proxy_thread",
+            _stub_spawn_proxy(fake_server),
+        )
+
+        def raise_sigint(cmd, env, check):
+            raise KeyboardInterrupt()
+        monkeypatch.setattr(subprocess, "run", raise_sigint)
+
+        exit_code = launch_claude(
+            model="m", base_url="u", api_key="k",
+            port=None, timeout=None, claude_args=[],
+        )
+
+        assert exit_code == _EXIT_SIGINT
+        assert fake_server.should_exit is True
+
+    def test_proxy_never_ready_returns_error(self, monkeypatch):
+        fake_server = _make_fake_server(started=False)  # never flips to True
+
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.server.launch_claude._find_claude_binary",
+            lambda: "/fake/bin/claude",
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.server.launch_claude._find_free_port",
+            lambda: 54321,
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.server.launch_claude._spawn_proxy_thread",
+            _stub_spawn_proxy(fake_server),
+        )
+        # Shorten the readiness wait so the test doesn't sit for 10s
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.server.launch_claude._READY_TIMEOUT_S",
+            0.1,
+        )
+
+        def _should_not_run(*args, **kwargs):
+            raise AssertionError("claude spawned despite proxy not ready")
+        monkeypatch.setattr(subprocess, "run", _should_not_run)
+
+        exit_code = launch_claude(
+            model="m", base_url="u", api_key="k",
+            port=None, timeout=None, claude_args=[],
+        )
+        assert exit_code == 1
+        assert fake_server.should_exit is True
