@@ -81,6 +81,11 @@ Swap `--model` for any model NVIDIA Inference Hub exposes, e.g. `aws/anthropic/b
 
 ## How It Works
 
+At startup, `launch claude` probes `{--base-url}/v1/messages` once to decide how to route traffic:
+
+- **Native mode** (backend accepts `/v1/messages` — e.g. `aws/anthropic/*`, `azure/anthropic/*` on Inference Hub): the chain uses `AnthropicNativeLLMBackend`. Anthropic-shaped requests from Claude Code go through with zero translation, full fidelity for Anthropic-native features (prompt caching, extended thinking, `context_management`, `container`, etc.).
+- **Translation mode** (OpenAI-only backends — e.g. `nvidia/moonshotai/kimi-k2.5`): the chain falls back to `OpenAILLMBackend`. Anthropic requests are translated to OpenAI Chat Completions; responses are translated back to Anthropic SSE.
+
 ```
 Claude Code (Anthropic Messages API)
         │  POST /v1/messages
@@ -94,28 +99,32 @@ Claude Code (Anthropic Messages API)
 │  RequestProcessor: model rewrite         │  ← sets body["model"] = --model
 │         │                                │
 │         ▼                                │
-│  OpenAILLMBackend                        │  ← ChatRequestTranslationEngine
-│         │                                │    Anthropic → OpenAI Chat body
+│  [native]                  [translation] │
+│  AnthropicNativeLLMBackend OpenAILLMBackend
+│  direct /v1/messages call  translate to  │
+│                            /v1/chat/completions
+│         │                                │
 │         ▼                                │
-│  DefaultResponseTranslator               │  ← ChatResponseTranslationEngine
-│                                          │    OpenAI response → Anthropic SSE
+│  DefaultResponseTranslator               │  ← passthrough (native) or
+│                                          │    ChatResponseTranslationEngine (translation)
 └──────────────────────────────────────────┘
         │
-        ▼  POST /v1/chat/completions
+        ▼  POST /v1/messages  or  POST /v1/chat/completions
   NVIDIA Inference Hub
 ```
 
 The `launch claude` command:
 1. Starts a FastAPI server on a free local port (configurable via `--port`) with `POST /v1/messages` (Anthropic), `POST /v1/chat/completions` (OpenAI), and `POST /v1/responses` endpoints.
-2. Wires a chain of `ModelRewriteRequestProcessor` → `OpenAILLMBackend` → `DefaultResponseTranslator`, so every request — regardless of the model name Claude Code sends — is forwarded to `--base-url` with `--model` in the body.
-3. Spawns `claude` with these env vars injected:
+2. Probes `{--base-url}/v1/messages` to pick the native or translation chain (see above). Probe failure (network error, 5xx, 401) falls back to translation with a warning.
+3. Wires a chain of `ModelRewriteRequestProcessor` → (`AnthropicNativeLLMBackend` or `OpenAILLMBackend`) → `DefaultResponseTranslator`, so every request — regardless of the model name Claude Code sends — is forwarded to `--base-url` with `--model` in the body.
+4. Spawns `claude` with these env vars injected:
    - `ANTHROPIC_BASE_URL=http://127.0.0.1:<port>` — routes traffic to our proxy.
    - `ANTHROPIC_AUTH_TOKEN=switchyard` — tells Claude Code auth is handled externally, skipping the Console / Bedrock / Vertex setup wizard.
    - `ANTHROPIC_API_KEY=""` — suppresses the "auth conflict" warning.
    - `ANTHROPIC_MODEL=<--model>` + `ANTHROPIC_SMALL_FAST_MODEL=<--model>` — pin Claude Code's display-layer model name so the `/model` picker shows what we actually route to. Without this, the picker shows Claude's built-in defaults (Opus / Sonnet / Haiku).
 
    stdin/stdout/stderr are inherited so the interactive shell works unchanged.
-4. On claude exit (or Ctrl-C), tears the proxy down and exits with claude's return code.
+5. On claude exit (or Ctrl-C), tears the proxy down and exits with claude's return code.
 
 ## CLI Options (`launch claude`)
 

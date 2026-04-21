@@ -129,6 +129,23 @@ def _stub_spawn_proxy(server: MagicMock):
     return _inner
 
 
+@pytest.fixture(autouse=True)
+def _mock_probe(monkeypatch):
+    """Mock ``probe_anthropic_messages_support`` to avoid real HTTP calls.
+
+    Defaults to ``False`` (translation mode, current behavior). Individual
+    tests override via ``monkeypatch`` if they need to assert native-mode
+    selection.
+    """
+    async def _false(**_kwargs):
+        return False
+    monkeypatch.setattr(
+        "nemo_switchyard.foundation.server.launch_claude."
+        "probe_anthropic_messages_support",
+        _false,
+    )
+
+
 class TestLaunchClaude:
     def test_happy_path(self, monkeypatch):
         fake_server = _make_fake_server(started=True)
@@ -304,6 +321,91 @@ class TestLaunchClaude:
 
         # Handler stripped the '--' before forwarding.
         assert captured["claude_args"] == ["--version"]
+
+    def test_selects_native_backend_when_probe_true(self, monkeypatch):
+        """Probe returning True → chain uses AnthropicNativeLLMBackend."""
+        from nemo_switchyard.foundation.infra.anthropic_native_llm_backend import (
+            AnthropicNativeLLMBackend,
+        )
+
+        async def _true(**_kwargs):
+            return True
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.server.launch_claude."
+            "probe_anthropic_messages_support",
+            _true,
+        )
+
+        captured_switchyard: dict = {}
+
+        def stub_spawn(switchyard, port):
+            captured_switchyard["backend"] = switchyard._backend
+            fake_server = _make_fake_server(started=True)
+            return fake_server, MagicMock()
+
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.server.launch_claude._find_claude_binary",
+            lambda: "/fake/bin/claude",
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.server.launch_claude._find_free_port",
+            lambda: 54321,
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.server.launch_claude._spawn_proxy_thread",
+            stub_spawn,
+        )
+        monkeypatch.setattr(
+            subprocess, "run",
+            lambda cmd, env, check: subprocess.CompletedProcess(cmd, returncode=0),
+        )
+
+        launch_claude(
+            model="aws/anthropic/bedrock-claude-opus-4-6",
+            base_url="https://inference-api.nvidia.com/v1",
+            api_key="sk-test",
+            port=None, timeout=None, claude_args=[],
+        )
+        assert isinstance(captured_switchyard["backend"], AnthropicNativeLLMBackend)
+
+    def test_selects_translated_backend_when_probe_false(self, monkeypatch):
+        """Probe returning False → chain uses OpenAILLMBackend (current behavior)."""
+        from nemo_switchyard.foundation.infra.openai_llm_backend import (
+            OpenAILLMBackend,
+        )
+        # Default autouse fixture already sets probe to False; no override needed.
+
+        captured_switchyard: dict = {}
+
+        def stub_spawn(switchyard, port):
+            captured_switchyard["backend"] = switchyard._backend
+            fake_server = _make_fake_server(started=True)
+            return fake_server, MagicMock()
+
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.server.launch_claude._find_claude_binary",
+            lambda: "/fake/bin/claude",
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.server.launch_claude._find_free_port",
+            lambda: 54321,
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.server.launch_claude._spawn_proxy_thread",
+            stub_spawn,
+        )
+        monkeypatch.setattr(
+            subprocess, "run",
+            lambda cmd, env, check: subprocess.CompletedProcess(cmd, returncode=0),
+        )
+
+        launch_claude(
+            model="nvidia/moonshotai/kimi-k2.5",
+            base_url="https://inference-api.nvidia.com/v1",
+            api_key="sk-test",
+            port=None, timeout=None, claude_args=[],
+        )
+        assert isinstance(captured_switchyard["backend"], OpenAILLMBackend)
 
     def test_proxy_never_ready_returns_error(self, monkeypatch):
         fake_server = _make_fake_server(started=False)  # never flips to True

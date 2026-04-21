@@ -12,10 +12,18 @@ Every ``/v1/messages`` request from Claude Code is force-rewritten to
 carry ``--model`` regardless of what Claude Code sent, so the user's
 chosen model on the backend (e.g. NVIDIA Inference Hub) is always what
 runs — mirroring the ``ollama launch claude --model X`` mental model.
+
+Routing mode is auto-selected at startup: if the backend accepts
+``POST /v1/messages`` natively (probed via :func:`probe_anthropic_messages_support`),
+requests flow through :class:`AnthropicNativeLLMBackend` with zero
+format translation. Otherwise the chain falls back to
+:class:`OpenAILLMBackend` with the existing Anthropic ↔ OpenAI Chat
+translation.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import shutil
@@ -26,10 +34,14 @@ import time
 from pathlib import Path
 
 import uvicorn
+from anthropic import AsyncAnthropic
 
 from nemo_switchyard.core.llm_client import OpenAILLMClient
 from nemo_switchyard.core.proxy_context import ProxyContext
 from nemo_switchyard.foundation.chat_request.base import ChatRequest
+from nemo_switchyard.foundation.infra.anthropic_native_llm_backend import (
+    AnthropicNativeLLMBackend,
+)
 from nemo_switchyard.foundation.infra.app import build_switchyard_v2_app
 from nemo_switchyard.foundation.infra.default_response_translator import (
     DefaultResponseTranslator,
@@ -37,6 +49,10 @@ from nemo_switchyard.foundation.infra.default_response_translator import (
 from nemo_switchyard.foundation.infra.openai_llm_backend import OpenAILLMBackend
 from nemo_switchyard.foundation.infra.roles import RequestProcessor
 from nemo_switchyard.foundation.infra.switchyard_v2 import SwitchyardV2
+from nemo_switchyard.foundation.server.anthropic_probe import (
+    probe_anthropic_messages_support,
+    strip_v1_suffix,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -105,19 +121,76 @@ def _wait_ready(server: uvicorn.Server, timeout_s: float | None = None) -> bool:
     return False
 
 
-def _build_switchyard(
+def _build_switchyard_native(
     model: str,
     api_key: str,
     base_url: str,
     timeout: float | None,
 ) -> SwitchyardV2:
-    """Assemble a V2 chain: model-rewrite → OpenAI backend → default translator."""
+    """Native chain: model-rewrite → Anthropic backend → default translator.
+
+    Used when the upstream accepts ``POST /v1/messages`` directly, so
+    Claude Code's requests flow through with zero format translation.
+    """
+    # AsyncAnthropic appends ``/v1/messages`` internally; our ``--base-url``
+    # is OpenAI-style (trailing ``/v1``), so strip it to avoid ``/v1/v1/messages``.
+    client = AsyncAnthropic(
+        api_key=api_key, base_url=strip_v1_suffix(base_url), timeout=timeout,
+    )
+    return SwitchyardV2(
+        request_processors=[_ModelRewriteRequestProcessor(model)],
+        backend=AnthropicNativeLLMBackend(client),
+        translator=DefaultResponseTranslator(),
+    )
+
+
+def _build_switchyard_translated(
+    model: str,
+    api_key: str,
+    base_url: str,
+    timeout: float | None,
+) -> SwitchyardV2:
+    """Translation chain: model-rewrite → OpenAI backend → default translator.
+
+    Fallback used when the upstream only exposes OpenAI Chat Completions.
+    Inbound Anthropic requests get translated in the chain via
+    ``ChatRequestTranslationEngine`` on the way to the backend, then
+    back to Anthropic via ``ChatResponseTranslationEngine`` on the way
+    out.
+    """
     client = OpenAILLMClient(api_key=api_key, base_url=base_url, timeout=timeout)
     return SwitchyardV2(
         request_processors=[_ModelRewriteRequestProcessor(model)],
         backend=OpenAILLMBackend(client),
         translator=DefaultResponseTranslator(),
     )
+
+
+async def _select_and_build_switchyard(
+    model: str,
+    api_key: str,
+    base_url: str,
+    timeout: float | None,
+) -> SwitchyardV2:
+    """Probe the backend and pick the right chain.
+
+    Probes ``{base_url}/v1/messages`` with :func:`probe_anthropic_messages_support`
+    once at startup. If the upstream accepts Anthropic-shaped requests,
+    return a native-passthrough chain; otherwise return the translation
+    chain (identical to the pre-probe behavior).
+    """
+    is_native = await probe_anthropic_messages_support(
+        base_url=base_url, api_key=api_key,
+    )
+    if is_native:
+        logger.info(
+            "Backend supports /v1/messages natively — using Anthropic passthrough.",
+        )
+        return _build_switchyard_native(model, api_key, base_url, timeout)
+    logger.info(
+        "Backend does not support /v1/messages — using OpenAI translation.",
+    )
+    return _build_switchyard_translated(model, api_key, base_url, timeout)
 
 
 def _spawn_proxy_thread(
@@ -226,7 +299,12 @@ def launch_claude(
     logger.setLevel(logging.INFO)
 
     resolved_port = port if port is not None else _find_free_port()
-    switchyard = _build_switchyard(model, api_key, base_url, timeout)
+    # Probe first, then build the right chain. ``asyncio.run`` is fine
+    # here — we're on the main thread with no existing event loop, and
+    # uvicorn's own loop runs in a separate thread later.
+    switchyard = asyncio.run(
+        _select_and_build_switchyard(model, api_key, base_url, timeout),
+    )
     server, thread = _spawn_proxy_thread(switchyard, resolved_port)
 
     try:

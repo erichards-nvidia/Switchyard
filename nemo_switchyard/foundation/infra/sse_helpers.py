@@ -73,14 +73,23 @@ async def iter_chat_completion_sse(
 
 
 async def iter_anthropic_sse(
-    events: AsyncIterator[dict[str, Any]],
+    events: AsyncIterator[Any],
 ) -> AsyncGenerator[str, None]:
-    """Frame Anthropic event dicts into ``event: <type>\\ndata: <json>\\n\\n``.
+    """Frame Anthropic events into ``event: <type>\\ndata: <json>\\n\\n``.
 
     Anthropic's SSE contract carries a named event per frame (unlike
     OpenAI Chat Completions, which only uses ``data:`` lines).  The
-    event name comes from each dict's ``"type"`` field —
+    event name comes from each event's ``"type"`` field —
     ``message_start``, ``content_block_delta``, ``message_stop``, etc.
+
+    Accepts two producer shapes:
+
+    * Plain ``dict`` events (from ``stream_openai_to_anthropic`` when
+      the chain translates OpenAI → Anthropic on the fly).
+    * Pydantic ``RawMessageStreamEvent`` models (from the Anthropic
+      SDK's ``AsyncStream`` when the backend speaks Anthropic natively
+      — see :class:`AnthropicNativeLLMBackend`). Serialized via
+      ``model_dump(exclude_none=True)``.
 
     No ``[DONE]`` terminator: Anthropic signals end-of-stream with a
     ``message_stop`` event, not a sentinel frame.
@@ -90,18 +99,22 @@ async def iter_anthropic_sse(
     quarantine pattern as :func:`iter_chat_completion_sse`.
 
     Args:
-        events: Async iterator of Anthropic event dicts (e.g. from
-            ``ChatResponseTranslationEngine.translate_stream`` with
-            an ``AnthropicChatRequest``).
+        events: Async iterator of Anthropic events — dicts or pydantic
+            models with ``model_dump``.
 
     Yields:
         SSE-framed strings suitable for ``StreamingResponse``.
     """
     try:
         async for event in events:
-            event_type = event.get("type", "message") if isinstance(event, dict) else "message"
-            payload = event if isinstance(event, dict) else {"data": str(event)}
-            yield f"event: {event_type}\ndata: {json.dumps(payload)}\n\n"
+            if isinstance(event, dict):
+                event_dict = event
+            elif hasattr(event, "model_dump"):
+                event_dict = event.model_dump(exclude_none=True)
+            else:
+                event_dict = {"data": str(event)}
+            event_type = event_dict.get("type", "message")
+            yield f"event: {event_type}\ndata: {json.dumps(event_dict)}\n\n"
     except Exception as e:
         log.error("Error during V2 anthropic streaming: %s: %s", type(e).__name__, e)
         error_data = {
