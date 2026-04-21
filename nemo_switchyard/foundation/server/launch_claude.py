@@ -289,10 +289,11 @@ def launch_claude(
     #   * httpx — one INFO line per upstream HTTP call (spams constantly
     #     as the user types in the shell)
     #   * uvicorn / uvicorn.access — HTTP access log per request
-    #   * openai — SDK retry / rate-limit chatter
+    #   * openai — SDK retry / rate-limit chatter (translation mode)
+    #   * anthropic — SDK retry / rate-limit chatter (native mode)
     # WARNING / ERROR still surface so real problems aren't hidden.
     for noisy in ("nemo_switchyard", "httpx", "uvicorn", "uvicorn.access",
-                  "uvicorn.error", "openai"):
+                  "uvicorn.error", "openai", "anthropic"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
     # Keep *this* module's logger at INFO so the launch-ready status line
     # still renders. Only fires once before claude takes over the terminal.
