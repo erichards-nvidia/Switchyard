@@ -20,6 +20,7 @@ Example::
 
 from __future__ import annotations
 
+import random
 from typing import TYPE_CHECKING
 
 from nemo_switchyard.foundation.infra.default_response_translator import (
@@ -31,6 +32,9 @@ from nemo_switchyard.foundation.infra.switchyard_v2 import SwitchyardV2
 if TYPE_CHECKING:
     from nemo_switchyard.foundation.usage_cases.latency_service import (
         LatencyServiceEndpoint,
+    )
+    from nemo_switchyard.foundation.usage_cases.random_routing import (
+        RandomRoutingConfig,
     )
 
 
@@ -154,5 +158,100 @@ class SwitchyardV2Recipes:
         )
         return SwitchyardV2(
             backend=LatencyServiceLLMBackend(config),
+            translator=DefaultResponseTranslator(),
+        )
+
+    # ------------------------------------------------------------------
+    # Random Routing — weighted-coin routing across two tiers
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def random_routing_recipe(
+        config: RandomRoutingConfig,
+        *,
+        rng: random.Random | None = None,
+    ) -> SwitchyardV2:
+        """Weighted-coin routing across two configured tiers.
+
+        Chain: ``RandomRoutingLLMBackend → DefaultResponseTranslator``.
+
+        V2 equivalent of V1's ``claude_code_recipe`` random path, minus
+        the RouteLLM / HuggingFace / LiteLLM stack.  The
+        :class:`RandomRoutingConfig` bundles both tiers and the coin
+        bias; :class:`RandomRoutingLLMBackend` dispatches each tier to
+        the appropriate concrete backend (``OpenAILLMBackend`` for
+        :attr:`BackendFormat.OPENAI`, ``AnthropicNativeLLMBackend`` for
+        :attr:`BackendFormat.ANTHROPIC`) internally.
+
+        Like :meth:`passthrough_recipe` this serves OpenAI Chat
+        Completions, OpenAI Responses, and Anthropic Messages inbound
+        formats simultaneously — each tier's inner backend runs its own
+        :class:`ChatRequestTranslationEngine` normalisation, so the
+        picked wire format is decoupled from the inbound client format.
+
+        Migration note: V1 ``router_type="random"`` used an inverted
+        ``threshold`` (higher value = more weak traffic).  The V2
+        ``RandomRoutingConfig.strong_probability`` knob has the
+        intuitive polarity (higher = more strong).  To port a V1
+        config: ``strong_probability = 1.0 - v1_threshold``.
+
+        Example — tiers on the same OpenAI-compat backend::
+
+            from nemo_switchyard import (
+                BackendFormat, RandomRoutingConfig, RandomRoutingTier,
+                SwitchyardV2Recipes,
+            )
+
+            config = RandomRoutingConfig(
+                strong=RandomRoutingTier(
+                    model="openai/openai/openai/gpt-5.2",
+                    backend_format=BackendFormat.OPENAI,
+                    api_key=nvidia_api_key,
+                    base_url="https://inference-api.nvidia.com/v1",
+                ),
+                weak=RandomRoutingTier(
+                    model="openai/nvidia/nvidia/nemotron-3-super-v3",
+                    backend_format=BackendFormat.OPENAI,
+                    api_key=nvidia_api_key,
+                    base_url="https://inference-api.nvidia.com/v1",
+                ),
+                strong_probability=0.5,
+            )
+            switchyard = SwitchyardV2Recipes.random_routing_recipe(config)
+
+        Example — heterogeneous tiers (Anthropic-native strong +
+        OpenAI-compat weak)::
+
+            config = RandomRoutingConfig(
+                strong=RandomRoutingTier(
+                    model="claude-opus-4-6",
+                    backend_format=BackendFormat.ANTHROPIC,
+                    api_key=anthropic_key,
+                    base_url="https://api.anthropic.com",
+                ),
+                weak=RandomRoutingTier(
+                    model="nvidia/moonshotai/kimi-k2.5",
+                    backend_format=BackendFormat.OPENAI,
+                    api_key=nvidia_key,
+                    base_url="https://inference-api.nvidia.com/v1",
+                ),
+                strong_probability=0.5,
+            )
+
+        Args:
+            config: The full routing configuration (both tiers + coin
+                bias).  Constructed via :class:`RandomRoutingConfig`.
+            rng: Optional pre-seeded :class:`random.Random` for
+                deterministic tests or reproducible A/B runs.  ``None``
+                creates a fresh per-instance RNG.
+        """
+        # Local import mirrors ``passthrough_recipe`` — keeps
+        # ``SwitchyardV2Recipes`` light at module load time.
+        from nemo_switchyard.foundation.usage_cases.random_routing import (
+            RandomRoutingLLMBackend,
+        )
+
+        return SwitchyardV2(
+            backend=RandomRoutingLLMBackend(config, rng=rng),
             translator=DefaultResponseTranslator(),
         )

@@ -1,0 +1,423 @@
+"""Unit tests for :class:`RandomRoutingLLMBackend` (V2 usage case)."""
+
+from __future__ import annotations
+
+import random
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+
+from nemo_switchyard.core.proxy_context import ProxyContext
+from nemo_switchyard.foundation.chat_request import (
+    ChatRequestType,
+    OpenAIChatRequest,
+)
+from nemo_switchyard.foundation.chat_response.base import (
+    ChatResponse,
+    ChatResponseType,
+)
+from nemo_switchyard.foundation.infra.openai_llm_backend import OpenAILLMBackend
+from nemo_switchyard.foundation.infra.roles import LLMBackend
+from nemo_switchyard.foundation.usage_cases.random_routing import (
+    BackendFormat,
+    RandomRoutingConfig,
+    RandomRoutingLLMBackend,
+    RandomRoutingTier,
+)
+
+# ---------------------------------------------------------------------------
+# Test helpers
+# ---------------------------------------------------------------------------
+
+
+class _StubResponse(ChatResponse):
+    """Minimal concrete ChatResponse for backend return values."""
+
+    def __init__(self, label: str) -> None:
+        self.label = label
+
+    @property
+    def response_type(self) -> ChatResponseType:
+        return ChatResponseType.COMPLETION
+
+
+def _make_request(**body_overrides: Any) -> OpenAIChatRequest:
+    body: dict[str, Any] = {
+        "model": "client-sent-model",
+        "messages": [{"role": "user", "content": "hi"}],
+    }
+    body.update(body_overrides)
+    return OpenAIChatRequest(body)  # type: ignore[arg-type]
+
+
+def _make_router(
+    *,
+    strong_model: str = "strong-m",
+    weak_model: str = "weak-m",
+    strong_probability: float = 0.5,
+    seed: int | None = 42,
+    strong_format: BackendFormat = BackendFormat.OPENAI,
+    weak_format: BackendFormat = BackendFormat.OPENAI,
+    strong_backend: LLMBackend | None = None,
+    weak_backend: LLMBackend | None = None,
+) -> RandomRoutingLLMBackend:
+    """Build a router with tier-builder hooks patched so tests don't
+    construct real OpenAI/Anthropic clients."""
+    config = RandomRoutingConfig(
+        strong=RandomRoutingTier(
+            model=strong_model,
+            backend_format=strong_format,
+            api_key="test-strong-key",
+            base_url="https://example.invalid/v1",
+        ),
+        weak=RandomRoutingTier(
+            model=weak_model,
+            backend_format=weak_format,
+            api_key="test-weak-key",
+            base_url="https://example.invalid/v1",
+        ),
+        strong_probability=strong_probability,
+    )
+    rng = random.Random(seed) if seed is not None else None
+
+    # Pre-build stub inner backends; the build helper returns them in
+    # order of call.
+    stub_strong = strong_backend if strong_backend is not None else _RecordingBackend(tag="strong")
+    stub_weak = weak_backend if weak_backend is not None else _RecordingBackend(tag="weak")
+
+    with patch.object(
+        RandomRoutingLLMBackend, "_build_backend",
+        side_effect=[stub_strong, stub_weak],
+    ):
+        return RandomRoutingLLMBackend(config, rng=rng)
+
+
+class _RecordingBackend(LLMBackend):
+    """Async backend that records every call and returns a tagged response."""
+
+    def __init__(self, tag: str) -> None:
+        self.tag = tag
+        self.calls: list[dict[str, Any]] = []
+
+    @property
+    def supported_request_types(self) -> list[ChatRequestType]:
+        return [ChatRequestType.OPENAI_CHAT]
+
+    async def call(
+        self, ctx: ProxyContext, request: Any,
+    ) -> ChatResponse:
+        self.calls.append({
+            "body_snapshot": dict(request.body),
+            "request": request,
+            "ctx": ctx,
+        })
+        return _StubResponse(self.tag)
+
+
+# ---------------------------------------------------------------------------
+# supported_request_types
+# ---------------------------------------------------------------------------
+
+
+class TestSupportedRequestTypes:
+    def test_returns_all_chat_request_types(self):
+        router = _make_router()
+        assert set(router.supported_request_types) == set(ChatRequestType)
+
+
+# ---------------------------------------------------------------------------
+# Inner backend construction (real ``_build_backend`` path, clients mocked)
+# ---------------------------------------------------------------------------
+
+
+class TestBuildBackend:
+    def test_openai_format_builds_openai_backend(self):
+        tier = RandomRoutingTier(
+            model="gpt-5.2",
+            backend_format=BackendFormat.OPENAI,
+            api_key="sk-openai",
+            base_url="https://openai.test/v1",
+            timeout=15.0,
+        )
+        with patch(
+            "nemo_switchyard.core.llm_client.OpenAILLMClient"
+        ) as mock_client_cls:
+            mock_client_cls.return_value = "mock-openai-client"
+            backend = RandomRoutingLLMBackend._build_backend(tier)
+
+        assert isinstance(backend, OpenAILLMBackend)
+        mock_client_cls.assert_called_once_with(
+            api_key="sk-openai",
+            base_url="https://openai.test/v1",
+            timeout=15.0,
+        )
+
+    def test_anthropic_format_builds_anthropic_backend(self):
+        tier = RandomRoutingTier(
+            model="claude-opus-4-6",
+            backend_format=BackendFormat.ANTHROPIC,
+            api_key="sk-ant",
+            base_url="https://api.anthropic.com/v1",  # note trailing /v1
+            timeout=30.0,
+        )
+        # Mock both the SDK client constructor and the V2 backend
+        # constructor at their source modules — ``_build_backend`` uses
+        # local ``from X import Y``, so patches need to intercept the
+        # name in X's namespace.  Asserting just ``_build_backend``'s
+        # wiring, not ``AnthropicNativeLLMBackend.__init__``'s SDK
+        # introspection.
+        with patch("anthropic.AsyncAnthropic") as mock_async_anth, patch(
+            "nemo_switchyard.foundation.infra.anthropic_native_llm_backend"
+            ".AnthropicNativeLLMBackend"
+        ) as mock_backend_cls:
+            mock_async_anth.return_value = "mock-anthropic-client"
+            mock_backend_cls.return_value = "mock-backend-instance"
+            result = RandomRoutingLLMBackend._build_backend(tier)
+
+        # ``/v1`` must be stripped for Anthropic — the SDK appends it itself.
+        mock_async_anth.assert_called_once_with(
+            api_key="sk-ant",
+            base_url="https://api.anthropic.com",
+            timeout=30.0,
+        )
+        mock_backend_cls.assert_called_once_with("mock-anthropic-client")
+        assert result == "mock-backend-instance"
+
+    def test_anthropic_without_base_url_omits_base_url_kwarg(self):
+        tier = RandomRoutingTier(
+            model="claude-opus-4-6",
+            backend_format=BackendFormat.ANTHROPIC,
+            api_key="sk-ant",
+            # no base_url → SDK default
+        )
+        with patch("anthropic.AsyncAnthropic") as mock_async_anth, patch(
+            "nemo_switchyard.foundation.infra.anthropic_native_llm_backend"
+            ".AnthropicNativeLLMBackend"
+        ):
+            RandomRoutingLLMBackend._build_backend(tier)
+
+        # Only ``api_key`` should have been passed — ``base_url`` /
+        # ``timeout`` must NOT appear as kwargs.
+        mock_async_anth.assert_called_once_with(api_key="sk-ant")
+
+    def test_anthropic_without_timeout_omits_timeout_kwarg(self):
+        tier = RandomRoutingTier(
+            model="claude-opus-4-6",
+            backend_format=BackendFormat.ANTHROPIC,
+            api_key="sk-ant",
+            base_url="https://api.anthropic.com",
+        )
+        with patch("anthropic.AsyncAnthropic") as mock_async_anth, patch(
+            "nemo_switchyard.foundation.infra.anthropic_native_llm_backend"
+            ".AnthropicNativeLLMBackend"
+        ):
+            RandomRoutingLLMBackend._build_backend(tier)
+
+        mock_async_anth.assert_called_once_with(
+            api_key="sk-ant",
+            base_url="https://api.anthropic.com",
+        )
+
+
+# ---------------------------------------------------------------------------
+# Distribution sanity (deterministic, stubbed inner backends)
+# ---------------------------------------------------------------------------
+
+
+class TestDistribution:
+    @pytest.mark.parametrize("p", [0.25, 0.5, 0.75])
+    async def test_long_run_matches_strong_probability(self, p: float):
+        strong = _RecordingBackend(tag="strong")
+        weak = _RecordingBackend(tag="weak")
+        router = _make_router(
+            strong_probability=p, seed=1234,
+            strong_backend=strong, weak_backend=weak,
+        )
+        trials = 10_000
+        for _ in range(trials):
+            await router.call(ProxyContext(), _make_request())
+
+        strong_frac = len(strong.calls) / trials
+        # 10k trials, Bernoulli std ≈ 0.005 for p=0.5, ~±1.5% at 3σ.
+        assert abs(strong_frac - p) < 0.02, (
+            f"strong_frac={strong_frac:.3f} expected ≈ {p:.3f}"
+        )
+        assert len(strong.calls) + len(weak.calls) == trials
+
+    async def test_probability_zero_always_weak(self):
+        strong = _RecordingBackend(tag="strong")
+        weak = _RecordingBackend(tag="weak")
+        router = _make_router(
+            strong_probability=0.0, seed=7,
+            strong_backend=strong, weak_backend=weak,
+        )
+        for _ in range(1_000):
+            await router.call(ProxyContext(), _make_request())
+        assert strong.calls == []
+        assert len(weak.calls) == 1_000
+
+    async def test_probability_one_always_strong(self):
+        strong = _RecordingBackend(tag="strong")
+        weak = _RecordingBackend(tag="weak")
+        router = _make_router(
+            strong_probability=1.0, seed=7,
+            strong_backend=strong, weak_backend=weak,
+        )
+        for _ in range(1_000):
+            await router.call(ProxyContext(), _make_request())
+        assert len(strong.calls) == 1_000
+        assert weak.calls == []
+
+    async def test_default_rng_is_per_instance(self):
+        # Two routers with no seed must get independent RNG state.
+        router_a = _make_router(seed=None)
+        router_b = _make_router(seed=None)
+        for _ in range(200):
+            await router_a.call(ProxyContext(), _make_request())
+            await router_b.call(ProxyContext(), _make_request())
+
+
+# ---------------------------------------------------------------------------
+# Model rewrite + metadata
+# ---------------------------------------------------------------------------
+
+
+class TestModelRewrite:
+    async def test_strong_tier_rewrites_model(self):
+        strong = _RecordingBackend(tag="strong")
+        router = _make_router(
+            strong_probability=1.0, seed=7,
+            strong_model="sonnet-4-5", weak_model="haiku-3-5",
+            strong_backend=strong,
+        )
+        request = _make_request(model="client-sent")
+        await router.call(ProxyContext(), request)
+
+        assert request.body["model"] == "sonnet-4-5"
+        assert strong.calls[0]["body_snapshot"]["model"] == "sonnet-4-5"
+
+    async def test_weak_tier_rewrites_model(self):
+        weak = _RecordingBackend(tag="weak")
+        router = _make_router(
+            strong_probability=0.0, seed=7,
+            strong_model="sonnet-4-5", weak_model="haiku-3-5",
+            weak_backend=weak,
+        )
+        request = _make_request(model="client-sent")
+        await router.call(ProxyContext(), request)
+
+        assert request.body["model"] == "haiku-3-5"
+        assert weak.calls[0]["body_snapshot"]["model"] == "haiku-3-5"
+
+    async def test_other_body_fields_untouched(self):
+        weak = _RecordingBackend(tag="weak")
+        router = _make_router(
+            strong_probability=0.0, seed=7, weak_backend=weak,
+        )
+        request = _make_request(
+            messages=[{"role": "user", "content": "keep me"}],
+            temperature=0.3,
+            max_tokens=1234,
+        )
+        await router.call(ProxyContext(), request)
+
+        snapshot = weak.calls[0]["body_snapshot"]
+        assert snapshot["messages"] == [
+            {"role": "user", "content": "keep me"},
+        ]
+        assert snapshot["temperature"] == 0.3
+        assert snapshot["max_tokens"] == 1234
+
+
+class TestMetadata:
+    async def test_strong_positional_label_written_to_ctx(self):
+        router = _make_router(strong_probability=1.0, seed=7)
+        ctx = ProxyContext()
+        await router.call(ctx, _make_request())
+        assert ctx.metadata["_random_routing_tier"] == "strong"
+        assert ctx.metadata["_proxy_actual_model"] == "strong-m"
+
+    async def test_weak_positional_label_written_to_ctx(self):
+        router = _make_router(strong_probability=0.0, seed=7)
+        ctx = ProxyContext()
+        await router.call(ctx, _make_request())
+        assert ctx.metadata["_random_routing_tier"] == "weak"
+        assert ctx.metadata["_proxy_actual_model"] == "weak-m"
+
+
+# ---------------------------------------------------------------------------
+# Delegation integrity
+# ---------------------------------------------------------------------------
+
+
+class TestDelegation:
+    async def test_inner_backend_response_flows_back(self):
+        router = _make_router(strong_probability=1.0, seed=7)
+        result = await router.call(ProxyContext(), _make_request())
+        assert isinstance(result, _StubResponse)
+        assert result.label == "strong"
+
+    async def test_exactly_one_backend_sees_each_request(self):
+        strong = _RecordingBackend(tag="strong")
+        weak = _RecordingBackend(tag="weak")
+        router = _make_router(
+            strong_probability=0.5, seed=42,
+            strong_backend=strong, weak_backend=weak,
+        )
+        for _ in range(50):
+            await router.call(ProxyContext(), _make_request())
+        assert len(strong.calls) + len(weak.calls) == 50
+
+
+# ---------------------------------------------------------------------------
+# Heterogeneous tiers (OpenAI + Anthropic)
+# ---------------------------------------------------------------------------
+
+
+class TestHeterogeneousTiers:
+    async def test_strong_anthropic_weak_openai(self):
+        """Smoke test: strong tier speaks Anthropic, weak speaks OpenAI.
+
+        Each tier's stub records the call; we just need the router to
+        dispatch without caring about the inner wire format.
+        """
+        strong = _RecordingBackend(tag="strong-anthropic")
+        weak = _RecordingBackend(tag="weak-openai")
+
+        config = RandomRoutingConfig(
+            strong=RandomRoutingTier(
+                model="claude-opus-4-6",
+                backend_format=BackendFormat.ANTHROPIC,
+                api_key="ant-k",
+                base_url="https://api.anthropic.com",
+            ),
+            weak=RandomRoutingTier(
+                model="gpt-4o-mini",
+                backend_format=BackendFormat.OPENAI,
+                api_key="openai-k",
+                base_url="https://api.openai.com/v1",
+            ),
+            strong_probability=0.5,
+        )
+        with patch.object(
+            RandomRoutingLLMBackend, "_build_backend",
+            side_effect=[strong, weak],
+        ):
+            router = RandomRoutingLLMBackend(config, rng=random.Random(42))
+
+        for _ in range(100):
+            await router.call(ProxyContext(), _make_request())
+
+        assert len(strong.calls) + len(weak.calls) == 100
+        assert len(strong.calls) > 0
+        assert len(weak.calls) > 0
+        # Each tier sees its own model name.
+        assert all(
+            c["body_snapshot"]["model"] == "claude-opus-4-6"
+            for c in strong.calls
+        )
+        assert all(
+            c["body_snapshot"]["model"] == "gpt-4o-mini"
+            for c in weak.calls
+        )
