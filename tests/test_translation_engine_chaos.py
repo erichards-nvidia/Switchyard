@@ -614,21 +614,24 @@ class TestRequestEngineEdgeCases:
 
     # -- Extra kwargs / pass-through fields ------------------------------
 
-    def test_anthropic_extra_kwargs_survive(self, req_engine):
-        """Anthropic-specific fields like metadata and thinking should
-        be passed through via **extra_kwargs in the conversion function.
+    def test_anthropic_extra_kwargs_filtered_by_openai_whitelist(self, req_engine):
+        """Only fields that exist on OpenAI Chat Completions survive the
+        conversion — Anthropic-only fields (``thinking``, ``cache_control``,
+        etc.) must be dropped because the OpenAI SDK raises TypeError on
+        unknown kwargs. Fields that happen to exist on both APIs
+        (``metadata``) pass through.
         """
         body = {
             "model": "claude-sonnet-4-20250514",
             "messages": [{"role": "user", "content": "hi"}],
             "max_tokens": 100,
-            "metadata": {"user_id": "u123"},
-            "thinking": {"type": "enabled", "budget_tokens": 5000},
+            "metadata": {"user_id": "u123"},          # exists on OpenAI → survives
+            "thinking": {"type": "enabled", "budget_tokens": 5000},  # Anthropic-only → dropped
         }
         req = AnthropicChatRequest(body)
         result = req_engine.to_openai_chat(req)
         assert result.body["metadata"] == {"user_id": "u123"}
-        assert result.body["thinking"] == {"type": "enabled", "budget_tokens": 5000}
+        assert "thinking" not in result.body
 
     def test_anthropic_stream_flag_preserved(self, req_engine):
         """stream=True in the Anthropic body should appear in the OpenAI body."""
