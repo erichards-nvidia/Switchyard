@@ -116,13 +116,21 @@ def _cmd_launch_claude(args: argparse.Namespace) -> None:
         )
         api_key = "dummy"
 
+    # ``argparse.REMAINDER`` keeps the ``--`` sentinel itself in the list, so
+    # ``nemo-switchyard-v2 launch claude ... -- --version`` yields
+    # ``['--', '--version']``. Strip the leading ``--`` before forwarding —
+    # some CLI tools treat a bare ``--`` as a meaningful argument.
+    claude_args = args.claude_args or []
+    if claude_args and claude_args[0] == "--":
+        claude_args = claude_args[1:]
+
     raise SystemExit(launch_claude(
         model=args.model,
         base_url=resolved_base_url,
         api_key=api_key,
         port=args.port,
         timeout=args.timeout,
-        claude_args=args.claude_args or [],
+        claude_args=claude_args,
     ))
 
 

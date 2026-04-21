@@ -12,6 +12,8 @@ import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from nemo_switchyard.core.proxy_context import ProxyContext
 from nemo_switchyard.foundation.chat_request import (
     AnthropicChatRequest,
@@ -264,6 +266,44 @@ class TestLaunchClaude:
 
         assert exit_code == _EXIT_SIGINT
         assert fake_server.should_exit is True
+
+    def test_strips_leading_double_dash_from_claude_args(self, monkeypatch):
+        """``argparse.REMAINDER`` keeps the ``--`` sentinel in the captured
+        list, so ``launch claude ... -- --version`` produces
+        ``['--', '--version']``. The handler must strip the leading ``--``
+        before forwarding so ``subprocess.run`` doesn't receive a bare
+        ``--`` as an arg.
+        """
+        from nemo_switchyard.foundation.server.run_server_v2 import (
+            _build_parser,
+            _cmd_launch_claude,
+        )
+
+        parser = _build_parser()
+        args = parser.parse_args([
+            "launch", "claude",
+            "--model", "nvidia/moonshotai/kimi-k2.5",
+            "--api-key", "sk-test",
+            "--", "--version",
+        ])
+        assert args.claude_args == ["--", "--version"]  # argparse kept '--'
+
+        captured: dict = {}
+
+        def fake_launch(**kwargs):
+            captured.update(kwargs)
+            raise SystemExit(0)
+
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.server.launch_claude.launch_claude",
+            fake_launch,
+        )
+
+        with pytest.raises(SystemExit):
+            _cmd_launch_claude(args)
+
+        # Handler stripped the '--' before forwarding.
+        assert captured["claude_args"] == ["--version"]
 
     def test_proxy_never_ready_returns_error(self, monkeypatch):
         fake_server = _make_fake_server(started=False)  # never flips to True
