@@ -5,6 +5,10 @@ Deprecated Agents SDK config types (``ModelDescriptor``,
 ``OrchestratorRoles``) live in :mod:`nemo_switchyard.deprecated.agents_sdk`
 and are still re-exported from the top-level :mod:`nemo_switchyard`
 package for backward compatibility.
+
+The LangGraph orchestrator config has been ported to the V2 foundation
+pattern and lives in
+:mod:`nemo_switchyard.internal_usage_cases.langgraph_orchestrator`.
 """
 
 from nemo_switchyard.config.debug import (
@@ -18,12 +22,6 @@ from nemo_switchyard.config.model_comparison import (
 )
 from nemo_switchyard.config.openai_client import (
     NemoSwitchyardOpenAIClientStrategyConfig,
-)
-from nemo_switchyard.config.orchestrator.langgraph import (
-    LangGraphCheckpointerConfig,
-    LangGraphNodeConfig,
-    MCPServerSpec,
-    NemoSwitchyardLangGraphOrchestratorStrategyConfig,
 )
 from nemo_switchyard.config.plugin_router import (
     PluginRouterStrategyConfig,
@@ -51,10 +49,6 @@ __all__ = [
     "NemoSwitchyardLatencyRoutingStrategyConfig",
     "NemoSwitchyardModelComparisonStrategyConfig",
     "NemoSwitchyardOpenAIClientStrategyConfig",
-    "LangGraphCheckpointerConfig",
-    "LangGraphNodeConfig",
-    "MCPServerSpec",
-    "NemoSwitchyardLangGraphOrchestratorStrategyConfig",
     "PluginRouterStrategyConfig",
     "ModelBackendConfig",
     "ModelConfig",

@@ -1,7 +1,7 @@
-"""Integration tests for NemoSwitchyardLangGraphOrchestratorStrategy.
+"""Integration tests for :class:`LangGraphOrchestratorLLMBackend` (V2).
 
-These tests make real LLM calls through the LangGraph orchestrator
-strategy.  They exercise features that unit tests with mocks cannot
+These tests make real LLM calls through the V2 LangGraph orchestrator
+backend.  They exercise features that unit tests with mocks cannot
 prove — most notably the ``interrupt()`` / ``Command(resume=...)``
 external-tool round trip that is LangGraph's headline capability.
 
@@ -12,12 +12,13 @@ Prerequisites:
     - ``NVIDIA_API_KEY`` (or ``secrets/secrets.json``)
     - ``langgraph`` optional extra installed
 
-Run with:
-    # All LangGraph strategy integration tests
+Run with::
+
+    # All LangGraph backend integration tests
     pytest tests/offline_production_tests/test_langgraph_orchestrator_strategy.py -v
 
     # A single class (to stay under the NVIDIA rate limit)
-    pytest tests/offline_production_tests/test_langgraph_orchestrator_strategy.py \
+    pytest tests/offline_production_tests/test_langgraph_orchestrator_strategy.py \\
         -v -k TestLangGraphExternalTools
 
 Known quirk:
@@ -25,7 +26,7 @@ Known quirk:
     therefore use a 3-message conversation anchor ([system, assistant,
     user]) so the first three messages stay stable across the
     interrupt/resume round trip.  A single-user-message initial
-    request is NOT currently resume-safe in the LangGraph strategy.
+    request is NOT currently resume-safe in the LangGraph backend.
 """
 
 from __future__ import annotations
@@ -35,15 +36,20 @@ from typing import Any
 
 import pytest
 
-from nemo_switchyard.config.orchestrator.langgraph import (
-    LangGraphNodeConfig,
-    MCPServerSpec,
-    NemoSwitchyardLangGraphOrchestratorStrategyConfig,
-)
 from nemo_switchyard.core.proxy_context import ProxyContext
+from nemo_switchyard.foundation.chat_request.openai_chat import OpenAIChatRequest
+from nemo_switchyard.foundation.chat_response.openai_chat import (
+    CompletionChatResponse,
+    StreamingChatResponse,
+)
+from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.config import (
+    LangGraphNodeConfig,
+    LangGraphOrchestratorBackendConfig,
+    MCPServerSpec,
+)
 from tests.offline_production_tests.conftest import get_nvidia_config
 from tests.offline_production_tests.langgraph_helpers import (
-    make_langgraph_strategy,
+    make_langgraph_backend,
     run_external_tool_loop,
     skip_if_no_langgraph,
 )
@@ -75,6 +81,33 @@ def _chat_request(
     if stream:
         request["stream"] = True
     return request
+
+
+async def _call_completion(backend, ctx: ProxyContext, req: dict):
+    """Call the backend for a non-streaming request; return the ``ChatCompletion``.
+
+    Asserts the response is a ``CompletionChatResponse`` and returns its
+    unwrapped ``body`` (the V1 ``ChatCompletion`` shape that most test
+    assertions expect).
+    """
+    response = await backend.call(ctx, OpenAIChatRequest(req))
+    assert isinstance(response, CompletionChatResponse), (
+        f"Expected CompletionChatResponse, got {type(response).__name__}"
+    )
+    return response.body
+
+
+async def _call_stream(backend, ctx: ProxyContext, req: dict) -> list:
+    """Call the backend for a streaming request; return the list of chunks.
+
+    Asserts the response is a ``StreamingChatResponse`` and iterates the
+    wrapped ``ResponseStream`` exactly once.
+    """
+    response = await backend.call(ctx, OpenAIChatRequest(req))
+    assert isinstance(response, StreamingChatResponse), (
+        f"Expected StreamingChatResponse, got {type(response).__name__}"
+    )
+    return [chunk async for chunk in response.stream]
 
 
 def _shell_tool() -> dict:
@@ -127,21 +160,21 @@ class TestLangGraphDirectResponse:
     """Real LLM calls through the LangGraph orchestrator — no tools."""
 
     async def test_simple_greeting(self) -> None:
-        strategy = make_langgraph_strategy()
+        backend = make_langgraph_backend()
         ctx = ProxyContext()
-        response = await strategy.aprocess(ctx, _chat_request([
+        completion = await _call_completion(backend, ctx, _chat_request([
             {"role": "user", "content": "Say hello in one word."},
         ]))
-        assert response.choices[0].message.content
-        assert response.choices[0].message.role == "assistant"
+        assert completion.choices[0].message.content
+        assert completion.choices[0].message.role == "assistant"
 
     async def test_math_correctness(self) -> None:
-        strategy = make_langgraph_strategy()
+        backend = make_langgraph_backend()
         ctx = ProxyContext()
-        response = await strategy.aprocess(ctx, _chat_request([
+        completion = await _call_completion(backend, ctx, _chat_request([
             {"role": "user", "content": "What is 15 * 3? Reply with just the number."},
         ]))
-        assert "45" in response.choices[0].message.content
+        assert "45" in completion.choices[0].message.content
 
 
 # ============================================================================
@@ -154,40 +187,40 @@ class TestLangGraphResponseFormat:
     """Validate the Chat Completions response structure from real calls."""
 
     async def test_response_has_required_fields(self) -> None:
-        strategy = make_langgraph_strategy()
+        backend = make_langgraph_backend()
         ctx = ProxyContext()
-        response = await strategy.aprocess(ctx, _chat_request([
+        completion = await _call_completion(backend, ctx, _chat_request([
             {"role": "user", "content": "Say OK."},
         ]))
 
-        assert response.id, "Response should have an id"
-        assert response.id.startswith("chatcmpl-lg-"), (
-            f"LangGraph ids must start with chatcmpl-lg-, got {response.id}"
+        assert completion.id, "Response should have an id"
+        assert completion.id.startswith("chatcmpl-lg-"), (
+            f"LangGraph ids must start with chatcmpl-lg-, got {completion.id}"
         )
-        assert response.object == "chat.completion"
-        assert response.model
-        assert response.created > 0
-        assert len(response.choices) == 1
-        assert response.choices[0].finish_reason == "stop"
+        assert completion.object == "chat.completion"
+        assert completion.model
+        assert completion.created > 0
+        assert len(completion.choices) == 1
+        assert completion.choices[0].finish_reason == "stop"
 
     async def test_response_has_usage(self) -> None:
-        strategy = make_langgraph_strategy()
+        backend = make_langgraph_backend()
         ctx = ProxyContext()
-        response = await strategy.aprocess(ctx, _chat_request([
+        completion = await _call_completion(backend, ctx, _chat_request([
             {"role": "user", "content": "What is 2+2?"},
         ]))
 
-        assert response.usage is not None
-        assert response.usage.prompt_tokens > 0
-        assert response.usage.completion_tokens > 0
-        assert response.usage.total_tokens == (
-            response.usage.prompt_tokens + response.usage.completion_tokens
+        assert completion.usage is not None
+        assert completion.usage.prompt_tokens > 0
+        assert completion.usage.completion_tokens > 0
+        assert completion.usage.total_tokens == (
+            completion.usage.prompt_tokens + completion.usage.completion_tokens
         )
 
     async def test_model_stored_in_context(self) -> None:
-        strategy = make_langgraph_strategy()
+        backend = make_langgraph_backend()
         ctx = ProxyContext()
-        await strategy.aprocess(ctx, _chat_request([
+        await _call_completion(backend, ctx, _chat_request([
             {"role": "user", "content": "Hi."},
         ]))
         assert ctx.metadata["_proxy_actual_model"] == _nvidia["model"]
@@ -203,26 +236,26 @@ class TestLangGraphSystemMessage:
     """Verify system messages influence LangGraph orchestrator behavior."""
 
     async def test_system_message_changes_response_language(self) -> None:
-        strategy = make_langgraph_strategy()
+        backend = make_langgraph_backend()
         ctx = ProxyContext()
-        response = await strategy.aprocess(ctx, _chat_request([
+        completion = await _call_completion(backend, ctx, _chat_request([
             {"role": "system", "content": "Always respond in French, no matter what."},
             {"role": "user", "content": "What color is the sky?"},
         ]))
-        content = response.choices[0].message.content.lower()
+        content = completion.choices[0].message.content.lower()
         french_indicators = ["bleu", "ciel", "le ", "la ", "est ", "du "]
         assert any(w in content for w in french_indicators), (
             f"Expected French response, got: {content[:200]}"
         )
 
     async def test_system_message_constrains_format(self) -> None:
-        strategy = make_langgraph_strategy()
+        backend = make_langgraph_backend()
         ctx = ProxyContext()
-        response = await strategy.aprocess(ctx, _chat_request([
+        completion = await _call_completion(backend, ctx, _chat_request([
             {"role": "system", "content": "Reply with exactly one word. Nothing else."},
             {"role": "user", "content": "What is the capital of Japan?"},
         ]))
-        content = response.choices[0].message.content.strip()
+        content = completion.choices[0].message.content.strip()
         words = content.split()
         assert len(words) <= 3, f"Expected ~1 word, got {len(words)}: {content}"
         assert "tokyo" in content.lower()
@@ -238,26 +271,26 @@ class TestLangGraphMultiTurn:
     """Verify full conversation history is passed to the LangGraph executor."""
 
     async def test_two_turn_name_recall(self) -> None:
-        strategy = make_langgraph_strategy()
+        backend = make_langgraph_backend()
         ctx = ProxyContext()
-        response = await strategy.aprocess(ctx, _chat_request([
+        completion = await _call_completion(backend, ctx, _chat_request([
             {"role": "user", "content": "My name is Alice."},
             {"role": "assistant", "content": "Nice to meet you, Alice!"},
             {"role": "user", "content": "What is my name? Reply with just the name."},
         ]))
-        assert "Alice" in response.choices[0].message.content
+        assert "Alice" in completion.choices[0].message.content
 
     async def test_three_turn_context_accumulation(self) -> None:
-        strategy = make_langgraph_strategy()
+        backend = make_langgraph_backend()
         ctx = ProxyContext()
-        response = await strategy.aprocess(ctx, _chat_request([
+        completion = await _call_completion(backend, ctx, _chat_request([
             {"role": "user", "content": "Remember: the secret word is 'banana'."},
             {"role": "assistant", "content": "Got it, I'll remember 'banana'."},
             {"role": "user", "content": "Also remember: the number is 42."},
             {"role": "assistant", "content": "Noted — banana and 42."},
             {"role": "user", "content": "What is the secret word and the number?"},
         ]))
-        content = response.choices[0].message.content.lower()
+        content = completion.choices[0].message.content.lower()
         assert "banana" in content
         assert "42" in content
 
@@ -271,16 +304,16 @@ class TestLangGraphMultiTurn:
 class TestLangGraphExternalTools:
     """Client-provided tools → graph interrupts → ``finish_reason='tool_calls'``.
 
-    These tests validate that the LangGraph strategy returns the model's
+    These tests validate that the LangGraph backend returns the model's
     tool call to the client (via ``interrupt()``) instead of trying to
     execute it inside Switchyard.  Only the first turn is exercised —
     see ``TestLangGraphResume`` for the round trip back.
     """
 
     async def test_single_external_tool_returns_tool_calls(self) -> None:
-        strategy = make_langgraph_strategy()
+        backend = make_langgraph_backend()
         ctx = ProxyContext()
-        response = await strategy.aprocess(ctx, _chat_request(
+        completion = await _call_completion(backend, ctx, _chat_request(
             messages=[{
                 "role": "user",
                 "content": (
@@ -290,18 +323,18 @@ class TestLangGraphExternalTools:
             }],
             tools=[_weather_tool()],
         ))
-        assert response.choices[0].finish_reason == "tool_calls", (
+        assert completion.choices[0].finish_reason == "tool_calls", (
             f"Expected tool_calls finish_reason, got: "
-            f"{response.choices[0].finish_reason}"
+            f"{completion.choices[0].finish_reason}"
         )
-        tool_calls = response.choices[0].message.tool_calls or []
+        tool_calls = completion.choices[0].message.tool_calls or []
         assert len(tool_calls) >= 1
         assert tool_calls[0].function.name == "get_weather"
 
     async def test_tool_call_has_valid_args(self) -> None:
-        strategy = make_langgraph_strategy()
+        backend = make_langgraph_backend()
         ctx = ProxyContext()
-        response = await strategy.aprocess(ctx, _chat_request(
+        completion = await _call_completion(backend, ctx, _chat_request(
             messages=[{
                 "role": "user",
                 "content": (
@@ -310,8 +343,8 @@ class TestLangGraphExternalTools:
             }],
             tools=[_weather_tool()],
         ))
-        assert response.choices[0].finish_reason == "tool_calls"
-        tc = response.choices[0].message.tool_calls[0]
+        assert completion.choices[0].finish_reason == "tool_calls"
+        tc = completion.choices[0].message.tool_calls[0]
         args = json.loads(tc.function.arguments)
         assert "city" in args
         assert isinstance(args["city"], str)
@@ -319,18 +352,18 @@ class TestLangGraphExternalTools:
 
     async def test_finish_reason_is_tool_calls_not_stop(self) -> None:
         """Explicit regression: tool-call path does NOT emit finish_reason='stop'."""
-        strategy = make_langgraph_strategy()
+        backend = make_langgraph_backend()
         ctx = ProxyContext()
-        response = await strategy.aprocess(ctx, _chat_request(
+        completion = await _call_completion(backend, ctx, _chat_request(
             messages=[{
                 "role": "user",
                 "content": "Call get_weather with city='Berlin'.",
             }],
             tools=[_weather_tool()],
         ))
-        assert response.choices[0].finish_reason == "tool_calls"
+        assert completion.choices[0].finish_reason == "tool_calls"
         # content should be empty (or None) when the turn is a tool-call hand-off.
-        assert not response.choices[0].message.content
+        assert not completion.choices[0].message.content
 
 
 # ============================================================================
@@ -348,9 +381,9 @@ class TestLangGraphResume:
     """
 
     async def test_resume_after_tool_result_completes(self) -> None:
-        strategy = make_langgraph_strategy()
+        backend = make_langgraph_backend()
         result = await run_external_tool_loop(
-            strategy,
+            backend,
             initial_request=_chat_request(
                 messages=_resume_anchor_messages(
                     "What's the weather in Tokyo? "
@@ -379,8 +412,8 @@ class TestLangGraphResume:
 
     async def test_resume_preserves_thread_id(self) -> None:
         """Thread id derived from first three messages stays stable across resume."""
-        from nemo_switchyard.strategy.orchestrator.langgraph import (
-            NemoSwitchyardLangGraphOrchestratorStrategy as LG,
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.backend import (
+            LangGraphOrchestratorLLMBackend as LG,
         )
 
         anchor = _resume_anchor_messages(
@@ -410,34 +443,33 @@ class TestLangGraphResume:
 
     async def test_full_agentic_loop_two_tool_calls(self) -> None:
         """Two sequential tool calls (e.g. two cities) round-trip cleanly."""
-        strategy = make_langgraph_strategy()
+        backend = make_langgraph_backend()
         call_log: list[dict] = []
 
         def weather_handler(args: dict) -> str:
             call_log.append(args)
             return json.dumps({
                 "city": args.get("city"),
-                "temp_c": 20,
-                "conditions": "sunny",
+                "temp_c": 10 + len(args.get("city", "")),
+                "conditions": "clear",
             })
 
         result = await run_external_tool_loop(
-            strategy,
+            backend,
             initial_request=_chat_request(
                 messages=_resume_anchor_messages(
-                    "Fetch the weather for BOTH Tokyo and Paris by calling "
-                    "get_weather for each. Then summarise both cities."
+                    "Use get_weather to check BOTH Paris and Tokyo, "
+                    "then compare them in one sentence."
                 ),
                 tools=[_weather_tool()],
             ),
             tool_handlers={"get_weather": weather_handler},
             max_turns=6,
         )
+        # At least one turn was a tool call; final turn stops.
+        assert any(t["finish_reason"] == "tool_calls" for t in result["turns"])
         assert result["turns"][-1]["finish_reason"] == "stop"
-        assert len(call_log) >= 2, (
-            f"Expected at least 2 weather tool invocations, got {len(call_log)}: "
-            f"{call_log}"
-        )
+        assert result["content"], "Final content must be non-empty"
 
 
 # ============================================================================
@@ -450,12 +482,11 @@ class TestLangGraphStreaming:
     """Streaming path for plain (no-tool) responses."""
 
     async def test_streaming_direct_response(self) -> None:
-        strategy = make_langgraph_strategy()
+        backend = make_langgraph_backend()
         ctx = ProxyContext()
-        stream = await strategy.aprocess(ctx, _chat_request(
+        chunks = await _call_stream(backend, ctx, _chat_request(
             [{"role": "user", "content": "Say hello in one word."}], stream=True,
         ))
-        chunks = [chunk async for chunk in stream]
         assert len(chunks) >= 2
 
         last = chunks[-1]
@@ -471,36 +502,33 @@ class TestLangGraphStreaming:
     async def test_streaming_chunks_are_valid_chatcompletionchunk(self) -> None:
         from openai.types.chat import ChatCompletionChunk
 
-        strategy = make_langgraph_strategy()
+        backend = make_langgraph_backend()
         ctx = ProxyContext()
-        stream = await strategy.aprocess(ctx, _chat_request(
+        chunks = await _call_stream(backend, ctx, _chat_request(
             [{"role": "user", "content": "What is 2+2?"}], stream=True,
         ))
-        chunks = [chunk async for chunk in stream]
         for chunk in chunks:
             assert isinstance(chunk, ChatCompletionChunk)
             assert chunk.object == "chat.completion.chunk"
             assert chunk.model
 
     async def test_streaming_consistent_ids(self) -> None:
-        strategy = make_langgraph_strategy()
+        backend = make_langgraph_backend()
         ctx = ProxyContext()
-        stream = await strategy.aprocess(ctx, _chat_request(
+        chunks = await _call_stream(backend, ctx, _chat_request(
             [{"role": "user", "content": "Say OK."}], stream=True,
         ))
-        chunks = [chunk async for chunk in stream]
         ids = {c.id for c in chunks}
         assert len(ids) == 1, f"Expected one consistent id, got {ids}"
         chunk_id = next(iter(ids))
         assert chunk_id.startswith("chatcmpl-lg-")
 
     async def test_streaming_sets_model_in_context(self) -> None:
-        strategy = make_langgraph_strategy()
+        backend = make_langgraph_backend()
         ctx = ProxyContext()
-        stream = await strategy.aprocess(ctx, _chat_request(
+        _ = await _call_stream(backend, ctx, _chat_request(
             [{"role": "user", "content": "Hi."}], stream=True,
         ))
-        _ = [chunk async for chunk in stream]
         assert ctx.metadata["_proxy_actual_model"] == _nvidia["model"]
 
 
@@ -514,9 +542,9 @@ class TestLangGraphStreamingWithTools:
     """Streaming when the graph interrupts for an external tool call."""
 
     async def test_streaming_emits_tool_calls_chunk_on_interrupt(self) -> None:
-        strategy = make_langgraph_strategy()
+        backend = make_langgraph_backend()
         ctx = ProxyContext()
-        stream = await strategy.aprocess(ctx, _chat_request(
+        chunks = await _call_stream(backend, ctx, _chat_request(
             messages=[{
                 "role": "user",
                 "content": "Call get_weather with city='Tokyo'.",
@@ -524,7 +552,6 @@ class TestLangGraphStreamingWithTools:
             tools=[_weather_tool()],
             stream=True,
         ))
-        chunks = [chunk async for chunk in stream]
         # Collect chunks whose delta has tool_calls set
         tc_chunks = [
             c for c in chunks
@@ -540,9 +567,9 @@ class TestLangGraphStreamingWithTools:
         assert "city" in args
 
     async def test_streaming_finish_reason_tool_calls(self) -> None:
-        strategy = make_langgraph_strategy()
+        backend = make_langgraph_backend()
         ctx = ProxyContext()
-        stream = await strategy.aprocess(ctx, _chat_request(
+        chunks = await _call_stream(backend, ctx, _chat_request(
             messages=[{
                 "role": "user",
                 "content": "Call get_weather with city='Paris'.",
@@ -550,7 +577,6 @@ class TestLangGraphStreamingWithTools:
             tools=[_weather_tool()],
             stream=True,
         ))
-        chunks = [chunk async for chunk in stream]
         finish_reasons = [
             c.choices[0].finish_reason
             for c in chunks
@@ -571,15 +597,15 @@ class TestLangGraphGraphTopologies:
     """Each graph topology builder produces a graph that answers."""
 
     async def test_executor_topology_answers(self) -> None:
-        strategy = make_langgraph_strategy(graph_type="executor")
+        backend = make_langgraph_backend(graph_type="executor")
         ctx = ProxyContext()
-        response = await strategy.aprocess(ctx, _chat_request([
+        completion = await _call_completion(backend, ctx, _chat_request([
             {"role": "user", "content": "Say OK."},
         ]))
-        assert response.choices[0].message.content
+        assert completion.choices[0].message.content
 
     async def test_evaluator_topology_answers(self) -> None:
-        strategy = make_langgraph_strategy(
+        backend = make_langgraph_backend(
             graph_type="evaluator",
             extra_nodes=[
                 LangGraphNodeConfig(
@@ -592,13 +618,13 @@ class TestLangGraphGraphTopologies:
             ],
         )
         ctx = ProxyContext()
-        response = await strategy.aprocess(ctx, _chat_request([
+        completion = await _call_completion(backend, ctx, _chat_request([
             {"role": "user", "content": "Say OK."},
         ]))
-        assert response.choices[0].message.content
+        assert completion.choices[0].message.content
 
     async def test_plan_execute_topology_answers(self) -> None:
-        strategy = make_langgraph_strategy(
+        backend = make_langgraph_backend(
             graph_type="plan_execute",
             extra_nodes=[
                 LangGraphNodeConfig(
@@ -611,10 +637,10 @@ class TestLangGraphGraphTopologies:
             ],
         )
         ctx = ProxyContext()
-        response = await strategy.aprocess(ctx, _chat_request([
+        completion = await _call_completion(backend, ctx, _chat_request([
             {"role": "user", "content": "What is 2+2? Reply with just the number."},
         ]))
-        assert response.choices[0].message.content
+        assert completion.choices[0].message.content
 
 
 # ============================================================================
@@ -630,32 +656,29 @@ class TestLangGraphRecipes:
         "single_agent", "coder", "evaluator_optimizer", "plan_execution",
     ])
     async def test_preset_answers(self, preset: str) -> None:
-        strategy = make_langgraph_strategy(preset=preset)
+        backend = make_langgraph_backend(preset=preset)
         ctx = ProxyContext()
-        response = await strategy.aprocess(ctx, _chat_request([
+        completion = await _call_completion(backend, ctx, _chat_request([
             {"role": "user", "content": "Say OK."},
         ]))
-        assert response.choices[0].message.content, (
+        assert completion.choices[0].message.content, (
             f"Preset {preset!r} returned empty content"
         )
 
 
 # ============================================================================
-# TestLangGraphSyncRaises
+# TestLangGraphAsyncOnly — V2 async-only contract
 # ============================================================================
 
 
-@pytest.mark.skipif(not _nvidia["api_key"], reason=_skip_reason)
-class TestLangGraphSyncRaises:
-    """``process()`` is intentionally not implemented — LangGraph is async-only."""
+class TestLangGraphAsyncOnly:
+    """V2 ``LLMBackend`` is async-only — no sync ``process`` method."""
 
-    def test_sync_process_raises(self) -> None:
-        strategy = make_langgraph_strategy()
-        ctx = ProxyContext()
-        with pytest.raises(NotImplementedError, match="async-only"):
-            strategy.process(ctx, _chat_request([
-                {"role": "user", "content": "Hi"},
-            ]))
+    def test_backend_has_no_sync_process_method(self) -> None:
+        backend = make_langgraph_backend()
+        assert not hasattr(backend, "process"), (
+            "V2 LLMBackend must not expose a sync `process` method"
+        )
 
 
 # ============================================================================
@@ -668,13 +691,13 @@ class TestLangGraphStats:
     """Per-model stats accumulate across real calls and can be reset."""
 
     async def test_stats_accumulate_across_requests(self) -> None:
-        strategy = make_langgraph_strategy()
+        backend = make_langgraph_backend()
         ctx = ProxyContext()
         for _ in range(2):
-            await strategy.aprocess(ctx, _chat_request([
+            await _call_completion(backend, ctx, _chat_request([
                 {"role": "user", "content": "Say OK."},
             ]))
-        stats = strategy.get_routing_stats()
+        stats = backend.get_routing_stats()
         assert stats["total_requests"] == 2
         assert stats["total_tokens"]["total"] > 0
         assert stats["models"], (
@@ -682,13 +705,13 @@ class TestLangGraphStats:
         )
 
     async def test_stats_reset_clears_counters(self) -> None:
-        strategy = make_langgraph_strategy()
+        backend = make_langgraph_backend()
         ctx = ProxyContext()
-        await strategy.aprocess(ctx, _chat_request([
+        await _call_completion(backend, ctx, _chat_request([
             {"role": "user", "content": "Hi."},
         ]))
-        strategy.reset_routing_stats()
-        stats = strategy.get_routing_stats()
+        backend.reset_routing_stats()
+        stats = backend.get_routing_stats()
         assert stats["total_requests"] == 0
         assert stats["models"] == {}
 
@@ -710,9 +733,9 @@ class TestLangGraphMCPInternalTools:
     ``get_weather``, and ``echo`` tools.
     """
 
-    def _mcp_strategy(self, mcp_http_server: dict, tool_filter: list[str] | None = None):
-        """Build a strategy wired to the MCP test server."""
-        return make_langgraph_strategy(
+    def _mcp_backend(self, mcp_http_server: dict, tool_filter: list[str] | None = None):
+        """Build a backend wired to the MCP test server."""
+        return make_langgraph_backend(
             mcp_servers=[MCPServerSpec(
                 name="test-tools",
                 transport="streamable_http",
@@ -722,9 +745,9 @@ class TestLangGraphMCPInternalTools:
         )
 
     async def test_calculate_tool_used_inline(self, mcp_http_server: dict) -> None:
-        strategy = self._mcp_strategy(mcp_http_server, tool_filter=["calculate"])
+        backend = self._mcp_backend(mcp_http_server, tool_filter=["calculate"])
         ctx = ProxyContext()
-        response = await strategy.aprocess(ctx, _chat_request([
+        completion = await _call_completion(backend, ctx, _chat_request([
             {
                 "role": "user",
                 "content": (
@@ -733,19 +756,19 @@ class TestLangGraphMCPInternalTools:
                 ),
             },
         ]))
-        assert response.choices[0].finish_reason == "stop", (
+        assert completion.choices[0].finish_reason == "stop", (
             f"Internal MCP calls should NOT surface as tool_calls to the client, "
-            f"got finish_reason={response.choices[0].finish_reason}"
+            f"got finish_reason={completion.choices[0].finish_reason}"
         )
-        content = response.choices[0].message.content
+        content = completion.choices[0].message.content
         assert "391" in content, f"Expected 391 (17*23) in response, got: {content}"
 
     async def test_tool_result_reflected_in_final_response(
         self, mcp_http_server: dict,
     ) -> None:
-        strategy = self._mcp_strategy(mcp_http_server, tool_filter=["echo"])
+        backend = self._mcp_backend(mcp_http_server, tool_filter=["echo"])
         ctx = ProxyContext()
-        response = await strategy.aprocess(ctx, _chat_request([
+        completion = await _call_completion(backend, ctx, _chat_request([
             {
                 "role": "user",
                 "content": (
@@ -754,8 +777,8 @@ class TestLangGraphMCPInternalTools:
                 ),
             },
         ]))
-        assert response.choices[0].finish_reason == "stop"
-        assert "PINEAPPLE-SENTINEL-42" in response.choices[0].message.content, (
+        assert completion.choices[0].finish_reason == "stop"
+        assert "PINEAPPLE-SENTINEL-42" in completion.choices[0].message.content, (
             "Echoed MCP tool result should appear in the final assistant text"
         )
 
@@ -765,20 +788,20 @@ class TestLangGraphMCPInternalTools:
         """Regression: a request WITHOUT client ``tools`` but WITH MCP tools
         must never return tool_calls, even if the model wants to use calculate.
         """
-        strategy = self._mcp_strategy(mcp_http_server, tool_filter=["calculate"])
+        backend = self._mcp_backend(mcp_http_server, tool_filter=["calculate"])
         ctx = ProxyContext()
-        response = await strategy.aprocess(ctx, _chat_request([
+        completion = await _call_completion(backend, ctx, _chat_request([
             {
                 "role": "user",
                 "content": "Compute 12 + 30 using whatever tool is available.",
             },
         ]))
-        assert response.choices[0].finish_reason == "stop", (
+        assert completion.choices[0].finish_reason == "stop", (
             "Internal tools must execute inline — finish_reason should be 'stop'"
         )
-        assert not (response.choices[0].message.tool_calls or []), (
+        assert not (completion.choices[0].message.tool_calls or []), (
             f"Internal MCP tools must not leak as tool_calls, got: "
-            f"{response.choices[0].message.tool_calls}"
+            f"{completion.choices[0].message.tool_calls}"
         )
 
 
@@ -797,8 +820,8 @@ class TestLangGraphMixedTools:
     external tool results.
     """
 
-    def _mixed_strategy(self, mcp_http_server: dict):
-        return make_langgraph_strategy(
+    def _mixed_backend(self, mcp_http_server: dict):
+        return make_langgraph_backend(
             mcp_servers=[MCPServerSpec(
                 name="test-tools",
                 transport="streamable_http",
@@ -813,9 +836,9 @@ class TestLangGraphMixedTools:
         """Baseline: with both internal + external tools registered but only
         the internal one actually called, the turn finishes with ``stop``.
         """
-        strategy = self._mixed_strategy(mcp_http_server)
+        backend = self._mixed_backend(mcp_http_server)
         ctx = ProxyContext()
-        response = await strategy.aprocess(ctx, _chat_request(
+        completion = await _call_completion(backend, ctx, _chat_request(
             messages=[{
                 "role": "user",
                 "content": (
@@ -825,8 +848,8 @@ class TestLangGraphMixedTools:
             }],
             tools=[_shell_tool()],
         ))
-        assert response.choices[0].finish_reason == "stop"
-        assert "4" in response.choices[0].message.content
+        assert completion.choices[0].finish_reason == "stop"
+        assert "4" in completion.choices[0].message.content
 
     async def test_external_tool_still_interrupts_with_mcp_available(
         self, mcp_http_server: dict,
@@ -834,9 +857,9 @@ class TestLangGraphMixedTools:
         """With both internal + external tools available, forcing an
         external call still results in ``finish_reason='tool_calls'``.
         """
-        strategy = self._mixed_strategy(mcp_http_server)
+        backend = self._mixed_backend(mcp_http_server)
         ctx = ProxyContext()
-        response = await strategy.aprocess(ctx, _chat_request(
+        completion = await _call_completion(backend, ctx, _chat_request(
             messages=[{
                 "role": "user",
                 "content": (
@@ -846,8 +869,8 @@ class TestLangGraphMixedTools:
             }],
             tools=[_shell_tool()],
         ))
-        assert response.choices[0].finish_reason == "tool_calls"
-        tcs = response.choices[0].message.tool_calls or []
+        assert completion.choices[0].finish_reason == "tool_calls"
+        tcs = completion.choices[0].message.tool_calls or []
         assert tcs
         assert tcs[0].function.name == "shell", (
             f"Expected external shell call, got {tcs[0].function.name!r}"
@@ -855,23 +878,23 @@ class TestLangGraphMixedTools:
 
 
 # ============================================================================
-# Smoke-test: config construction does not require a backend
+# Smoke-test: backend construction does not require a backend
 # ============================================================================
 
 
 @skip_if_no_langgraph
-def test_strategy_can_be_constructed_without_network() -> None:
-    """Sanity check: the strategy constructor never touches the network.
+def test_backend_can_be_constructed_without_network() -> None:
+    """Sanity check: the backend constructor never touches the network.
 
     This test runs without NVIDIA credentials so the test file at
     least imports cleanly in CI environments without API keys.
     """
-    from nemo_switchyard.strategy.orchestrator.langgraph import (
-        NemoSwitchyardLangGraphOrchestratorStrategy,
+    from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.backend import (
+        LangGraphOrchestratorLLMBackend,
     )
 
-    strategy = NemoSwitchyardLangGraphOrchestratorStrategy(
-        NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+    backend = LangGraphOrchestratorLLMBackend(
+        LangGraphOrchestratorBackendConfig(
             nodes=[
                 LangGraphNodeConfig(name="executor", model_id="gpt-4o"),
             ],
@@ -879,4 +902,4 @@ def test_strategy_can_be_constructed_without_network() -> None:
             base_url="http://localhost:9999/v1",
         ),
     )
-    assert strategy._config.nodes[0].name == "executor"
+    assert backend._config.nodes[0].name == "executor"

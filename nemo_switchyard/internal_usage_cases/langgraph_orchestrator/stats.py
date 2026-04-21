@@ -1,4 +1,4 @@
-"""Stats tracking for the LangGraph orchestrator strategy.
+"""Stats tracking for the LangGraph orchestrator backend.
 
 Wire-compatible with the Agents SDK ``OrchestratorStats`` so the
 ``/v1/routing/stats`` endpoint works unchanged.

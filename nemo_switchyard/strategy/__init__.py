@@ -4,6 +4,10 @@ The deprecated Agents SDK orchestrator strategy lives in
 :mod:`nemo_switchyard.deprecated.agents_sdk` and is still re-exported
 from the top-level :mod:`nemo_switchyard` package for backward
 compatibility.
+
+The LangGraph orchestrator has been ported to the V2 foundation pattern
+and lives in
+:mod:`nemo_switchyard.internal_usage_cases.langgraph_orchestrator`.
 """
 
 from nemo_switchyard.strategy.anthropic_to_openai import (
@@ -23,9 +27,6 @@ from nemo_switchyard.strategy.openai_client import (
 )
 from nemo_switchyard.strategy.openai_to_anthropic import (
     NemoSwitchyardOpenAIToAnthropicStrategy,
-)
-from nemo_switchyard.strategy.orchestrator.langgraph import (
-    NemoSwitchyardLangGraphOrchestratorStrategy,
 )
 from nemo_switchyard.strategy.plugin_router import (
     NemoSwitchyardPluginRouterStrategy,
@@ -55,7 +56,6 @@ __all__ = [
     "NemoSwitchyardRequestBufferStrategy",
     "NemoSwitchyardModelComparisonStrategy",
     "NemoSwitchyardPluginRouterStrategy",
-    "NemoSwitchyardLangGraphOrchestratorStrategy",
     "NemoSwitchyardLatencyRoutingStrategy",
     "RequestPreparationMixin",
 ]

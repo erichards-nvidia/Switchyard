@@ -1,4 +1,4 @@
-"""Configuration for the LangGraph orchestrator strategy."""
+"""Configuration for the LangGraph orchestrator backend."""
 
 from __future__ import annotations
 
@@ -55,11 +55,11 @@ class LangGraphNodeConfig:
         name: Node identifier in the graph (e.g. ``"executor"``).
         model_id: Model name for the LLM backing this node.
         instructions: System prompt for this node.  ``None`` uses the
-            strategy's default.
+            backend's default.
         api_key: API key override for this node's LLM.  ``None`` falls
-            back to the strategy-level key.
+            back to the backend-level key.
         base_url: Base URL override for this node's LLM.  ``None`` falls
-            back to the strategy-level URL.
+            back to the backend-level URL.
         max_output_tokens: Maximum output tokens for this node's LLM.
             ``None`` uses the model default.
         reasoning_effort: Reasoning effort level (``"low"``, ``"medium"``,
@@ -97,8 +97,8 @@ class LangGraphCheckpointerConfig:
 
 
 @dataclass
-class NemoSwitchyardLangGraphOrchestratorStrategyConfig:
-    """Configuration for the LangGraph-based orchestrator strategy.
+class LangGraphOrchestratorBackendConfig:
+    """Configuration for the LangGraph-based orchestrator backend.
 
     Attributes:
         graph_type: Which graph topology to build.  ``"executor"`` is a
@@ -116,7 +116,7 @@ class NemoSwitchyardLangGraphOrchestratorStrategyConfig:
         orchestrator_instructions: System prompt prepended to every
             LLM call in the graph (executor, planner, reviewer, …)
             unless the node supplies its own ``instructions``.  ``None``
-            means no system prompt is added at the strategy level.
+            means no system prompt is added at the backend level.
         max_iterations: Hard limit on graph execution steps (prevents
             infinite loops).
         max_reflections: Maximum number of critic-executor round trips

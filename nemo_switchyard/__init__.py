@@ -14,12 +14,6 @@ from nemo_switchyard.config.model_comparison import (
 from nemo_switchyard.config.openai_client import (
     NemoSwitchyardOpenAIClientStrategyConfig,
 )
-from nemo_switchyard.config.orchestrator.langgraph import (
-    LangGraphCheckpointerConfig,
-    LangGraphNodeConfig,
-    MCPServerSpec,
-    NemoSwitchyardLangGraphOrchestratorStrategyConfig,
-)
 from nemo_switchyard.config.routellm import (
     ModelBackendConfig,
     NemoSwitchyardRouteLLMStrategyConfig,
@@ -97,6 +91,15 @@ from nemo_switchyard.foundation.usage_cases.latency_service import (
     LatencyServiceEndpoint,
     LatencyServiceLLMBackend,
 )
+from nemo_switchyard.internal_usage_cases.langgraph_orchestrator import (
+    LangGraphCheckpointerConfig,
+    LangGraphNodeConfig,
+    LangGraphOrchestratorBackendConfig,
+    LangGraphOrchestratorLLMBackend,
+    LangGraphOrchestratorStats,
+    LangGraphRecipeFactory,
+    MCPServerSpec,
+)
 from nemo_switchyard.log_format import (
     LogFormatter,
     LogFormatterInput,
@@ -105,7 +108,6 @@ from nemo_switchyard.log_format import (
 )
 from nemo_switchyard.strategy import (
     NemoSwitchyardAnthropicToOpenAIStrategy,
-    NemoSwitchyardLangGraphOrchestratorStrategy,
     NemoSwitchyardLatencyRoutingStrategy,
     NemoSwitchyardModelComparisonStrategy,
     NemoSwitchyardNoOpStrategy,
@@ -173,7 +175,9 @@ __all__ = [
     "NemoSwitchyardNoOpStrategy",
     "NemoSwitchyardModelComparisonStrategy",
     "NemoSwitchyardAgentsSdkOrchestratorStrategy",
-    "NemoSwitchyardLangGraphOrchestratorStrategy",
+    "LangGraphOrchestratorLLMBackend",
+    "LangGraphOrchestratorStats",
+    "LangGraphRecipeFactory",
     "NemoSwitchyardRequestBufferStrategy",
     "NemoSwitchyardLatencyRoutingStrategy",
     # Log format classes
@@ -193,7 +197,7 @@ __all__ = [
     "NemoSwitchyardOpenAIClientStrategyConfig",
     "NemoSwitchyardLatencyRoutingStrategyConfig",
     "NemoSwitchyardAgentsSdkOrchestratorStrategyConfig",
-    "NemoSwitchyardLangGraphOrchestratorStrategyConfig",
+    "LangGraphOrchestratorBackendConfig",
     "LangGraphCheckpointerConfig",
     "LangGraphNodeConfig",
     "MCPServerSpec",

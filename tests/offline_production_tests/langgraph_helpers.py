@@ -6,11 +6,11 @@ optional ``langgraph`` dependency.  Importing them is guarded by
 decorate their classes or modules with it.
 
 Exports:
-    - ``_HAS_LANGGRAPH``         (module-level flag)
-    - ``skip_if_no_langgraph``   (pytest skip marker)
-    - ``make_langgraph_strategy`` (build a strategy for direct aprocess tests)
+    - ``_HAS_LANGGRAPH``           (module-level flag)
+    - ``skip_if_no_langgraph``     (pytest skip marker)
+    - ``make_langgraph_backend``   (build a V2 backend for direct call() tests)
     - ``start_langgraph_orchestrator_server`` (launch an HTTP server subprocess)
-    - ``run_external_tool_loop`` (drive interrupt/resume rounds at the strategy layer)
+    - ``run_external_tool_loop``   (drive interrupt/resume rounds at the backend layer)
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ skip_if_no_langgraph = pytest.mark.skipif(
 # ---------------------------------------------------------------------------
 
 
-def make_langgraph_strategy(
+def make_langgraph_backend(
     *,
     preset: str | None = None,
     config: Any = None,
@@ -58,7 +58,7 @@ def make_langgraph_strategy(
     max_iterations: int = 25,
     extra_nodes: list | None = None,
 ):
-    """Build a :class:`NemoSwitchyardLangGraphOrchestratorStrategy` for tests.
+    """Build a :class:`LangGraphOrchestratorLLMBackend` for tests.
 
     Three construction modes, checked in order:
 
@@ -71,7 +71,7 @@ def make_langgraph_strategy(
 
     Args:
         preset: Named LangGraphRecipeFactory preset.
-        config: Pre-built ``NemoSwitchyardLangGraphOrchestratorStrategyConfig``.
+        config: Pre-built ``LangGraphOrchestratorBackendConfig``.
         executor_model: Override for the executor node's model id.
         graph_type: Graph topology when not using a preset.
         mcp_servers: MCP servers to attach.
@@ -79,15 +79,15 @@ def make_langgraph_strategy(
         extra_nodes: Extra ``LangGraphNodeConfig`` objects for multi-node
             topologies (e.g. ``reviewer``, ``planner``).
     """
-    from nemo_switchyard.config.orchestrator.langgraph import (
+    from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.backend import (
+        LangGraphOrchestratorLLMBackend,
+    )
+    from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.config import (
         LangGraphNodeConfig,
-        NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+        LangGraphOrchestratorBackendConfig,
     )
-    from nemo_switchyard.config.orchestrator.recipes import (
+    from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.recipes import (
         LangGraphRecipeFactory,
-    )
-    from nemo_switchyard.strategy.orchestrator.langgraph import (
-        NemoSwitchyardLangGraphOrchestratorStrategy,
     )
 
     nvidia = get_nvidia_config()
@@ -115,7 +115,7 @@ def make_langgraph_strategy(
         ]
         if extra_nodes:
             nodes.extend(extra_nodes)
-        lg_config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+        lg_config = LangGraphOrchestratorBackendConfig(
             graph_type=graph_type,
             nodes=nodes,
             mcp_servers=mcp_servers or [],
@@ -124,7 +124,7 @@ def make_langgraph_strategy(
             base_url=nvidia["base_url"],
         )
 
-    return NemoSwitchyardLangGraphOrchestratorStrategy(lg_config)
+    return LangGraphOrchestratorLLMBackend(lg_config)
 
 
 # ---------------------------------------------------------------------------
@@ -180,24 +180,25 @@ def start_langgraph_orchestrator_server(
 
 
 async def run_external_tool_loop(
-    strategy,
+    backend,
     initial_request: dict,
     tool_handlers: dict[str, Callable[[dict], str]],
     max_turns: int = 6,
 ) -> dict:
-    """Drive the LangGraph interrupt/resume loop at the strategy layer.
+    """Drive the LangGraph interrupt/resume loop at the backend layer.
 
     Analogous to ``SwitchyardDummyHarness.chat_with_tools`` but calls
-    ``strategy.aprocess()`` directly instead of going through HTTP.  At
-    each turn:
+    ``backend.call()`` directly instead of going through HTTP.  At each
+    turn:
 
-    1. Call ``aprocess()`` with the current conversation.
+    1. Call ``backend.call(ctx, OpenAIChatRequest(...))`` with the
+       current conversation.
     2. If the response has ``finish_reason="tool_calls"``, execute each
        tool call via ``tool_handlers`` and append the results.
     3. If the response has ``finish_reason="stop"``, return.
 
     Args:
-        strategy: A ``NemoSwitchyardLangGraphOrchestratorStrategy``.
+        backend: A ``LangGraphOrchestratorLLMBackend``.
         initial_request: Chat Completions request dict (messages + tools).
         tool_handlers: Map of ``function_name -> handler(args_dict) -> str``.
         max_turns: Hard cap on round trips.
@@ -208,6 +209,7 @@ async def run_external_tool_loop(
         (full conversation), and ``final_response``.
     """
     from nemo_switchyard.core.proxy_context import ProxyContext
+    from nemo_switchyard.foundation.chat_request.openai_chat import OpenAIChatRequest
 
     conversation = list(initial_request.get("messages", []))
     tools = initial_request.get("tools", [])
@@ -222,8 +224,9 @@ async def run_external_tool_loop(
             "messages": list(conversation),
             "tools": tools,
         }
-        response = await strategy.aprocess(ctx, request)
-        choice = response.choices[0]
+        response = await backend.call(ctx, OpenAIChatRequest(request))
+        completion = response.body
+        choice = completion.choices[0]
         finish_reason = choice.finish_reason
         tool_calls = choice.message.tool_calls or []
 
@@ -247,7 +250,7 @@ async def run_external_tool_loop(
                 "content": choice.message.content or "",
                 "turns": turns,
                 "messages": conversation,
-                "final_response": response,
+                "final_response": completion,
             }
 
         conversation.append({

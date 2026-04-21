@@ -1,7 +1,12 @@
-"""E2E integration tests for the LangGraph orchestrator server.
+"""E2E integration tests for the LangGraph orchestrator server (V2).
 
 Launches the unified CLI with ``orchestrator --engine langgraph`` as a
 subprocess, sends real HTTP requests, and validates the responses.
+
+The LangGraph path is served by V2 ``build_endpoints`` — which
+intentionally omits ``GET /health`` and ``GET /v1/models`` until they
+become version-agnostic.  Tests in this file assert that behaviour
+(404 on those paths) rather than expecting the V1 endpoints.
 
 Companion to ``test_orchestrator_e2e.py`` (Agents SDK).  The two files
 share the ``post_with_retry`` / ``stop_server_subprocess`` helpers from
@@ -11,12 +16,13 @@ Prerequisites:
     - NVIDIA_API_KEY environment variable or secrets/secrets.json
     - ``langgraph`` optional extra installed
 
-Run with:
+Run with::
+
     # All LangGraph e2e tests
     pytest tests/offline_production_tests/test_langgraph_orchestrator_e2e.py -v
 
     # A single class
-    pytest tests/offline_production_tests/test_langgraph_orchestrator_e2e.py \
+    pytest tests/offline_production_tests/test_langgraph_orchestrator_e2e.py \\
         -v -k TestLangGraphServerLifecycle
 """
 
@@ -140,17 +146,14 @@ def langgraph_orchestrator_server(nvidia_config) -> Generator[dict, None, None]:
 
 
 class TestLangGraphServerLifecycle:
-    """Verify the LangGraph server boots, responds to health checks, and stops."""
+    """Verify the LangGraph V2 server boots, stops, and exposes the V2 endpoint set.
 
-    def test_server_health_endpoint(self, langgraph_orchestrator_server: dict) -> None:
-        response = requests.get(langgraph_orchestrator_server["health_url"], timeout=5)
-        assert response.status_code == 200, (
-            f"Expected 200, got {response.status_code}: {response.text}"
-        )
-        data = response.json()
-        assert "status" in data
-        assert data["status"] in ("ok", "healthy")
-        logger.info(f"  [Health] {data}")
+    V2 ``build_endpoints`` omits ``/health`` and ``/v1/models`` (see
+    :mod:`nemo_switchyard.server.endpoint_sets`), so those paths return
+    404 on the LangGraph server.  The stats + chat endpoints are still
+    registered via the backend's ``get_endpoint()`` contribution and
+    the V2 OpenAI Chat endpoint, respectively.
+    """
 
     def test_server_process_is_running(self, langgraph_orchestrator_server: dict) -> None:
         proc = langgraph_orchestrator_server["process"]
@@ -159,14 +162,22 @@ class TestLangGraphServerLifecycle:
         )
         logger.info(f"  [Process] PID={proc.pid}, running=True")
 
-    def test_models_endpoint_returns_501(self, langgraph_orchestrator_server: dict) -> None:
-        """LangGraph strategy does not implement list_models; 501 is expected."""
+    def test_health_endpoint_is_404_on_v2(self, langgraph_orchestrator_server: dict) -> None:
+        """V2 intentionally omits ``/health`` — expect 404 until it's version-agnostic."""
+        response = requests.get(langgraph_orchestrator_server["health_url"], timeout=5)
+        assert response.status_code == 404, (
+            f"V2 should not register /health; got {response.status_code}: "
+            f"{response.text[:200]}"
+        )
+
+    def test_models_endpoint_is_404_on_v2(self, langgraph_orchestrator_server: dict) -> None:
+        """V2 intentionally omits ``/v1/models`` — expect 404 until it's version-agnostic."""
         models_url = f"{langgraph_orchestrator_server['base_url']}/v1/models"
         response = requests.get(models_url, timeout=5)
-        assert response.status_code == 501, (
-            f"Expected 501, got {response.status_code}: {response.text}"
+        assert response.status_code == 404, (
+            f"V2 should not register /v1/models; got {response.status_code}: "
+            f"{response.text[:200]}"
         )
-        logger.info("  [Models] Returned 501 (not supported) as expected")
 
 
 # ============================================================================
@@ -603,11 +614,12 @@ class TestLangGraphServerPresets:
         logger.info(f"[PresetServer:{preset}] Shutting down")
         stop_server_subprocess(proc)
 
-    def test_preset_health(self, preset_server: dict) -> None:
-        resp = requests.get(preset_server["health_url"], timeout=5)
-        assert resp.status_code == 200, (
-            f"Preset {preset_server['preset']!r} /health failed: "
-            f"{resp.status_code}, {resp.text}"
+    def test_preset_server_is_running(self, preset_server: dict) -> None:
+        """V2 omits ``/health``; probe liveness via the process handle instead."""
+        proc = preset_server["process"]
+        assert proc.poll() is None, (
+            f"Preset {preset_server['preset']!r} server exited early "
+            f"with code {proc.returncode}"
         )
 
     def test_preset_simple_completion(self, preset_server: dict) -> None:

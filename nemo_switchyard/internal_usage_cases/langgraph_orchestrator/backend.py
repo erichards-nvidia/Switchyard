@@ -1,9 +1,17 @@
-"""LangGraph-based orchestrator strategy.
+"""LangGraph-based orchestrator ``LLMBackend`` — V2 foundation implementation.
 
-Replaces the OpenAI Agents SDK orchestrator with a LangGraph graph that
-supports ``interrupt()`` / ``Command(resume=...)`` for external tool
-passthrough at any depth — solving the nested-Runner limitation of the
-Agents SDK.
+The V2 counterpart of the (removed) V1
+``NemoSwitchyardLangGraphOrchestratorStrategy``.  Semantics are
+unchanged — LangGraph graph with four topologies, lazy MCP connect,
+interrupt/resume for client-tool passthrough, per-model token stats —
+but the entry point now fits the V2 chain shape::
+
+    [RequestProcessor*] → LangGraphOrchestratorLLMBackend → [ResponseProcessor*] → ResponseTranslator
+
+Request-format translation (Anthropic / Responses → OpenAI Chat) is
+delegated to :class:`ChatRequestTranslationEngine`, mirroring
+:class:`OpenAILLMBackend`.  Non-OpenAI inbound formats therefore flow
+through transparently.
 
 Graph topology (executor loop)::
 
@@ -40,42 +48,56 @@ from openai.types.chat.chat_completion_message_tool_call import (
     Function,
 )
 
-from nemo_switchyard.config.orchestrator.langgraph import (
-    NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+from nemo_switchyard.foundation.chat_request.base import ChatRequest, ChatRequestType
+from nemo_switchyard.foundation.chat_request.openai_chat import OpenAIChatRequest
+from nemo_switchyard.foundation.chat_response.base import ChatResponse
+from nemo_switchyard.foundation.chat_response.openai_chat import (
+    CompletionChatResponse,
+    ResponseStream,
+    StreamingChatResponse,
 )
-from nemo_switchyard.strategy.base import NemoSwitchyardStrategy
-from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+from nemo_switchyard.foundation.infra.roles import LLMBackend
+from nemo_switchyard.foundation.translation.request_engine import (
+    ChatRequestTranslationEngine,
+)
+from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.config import (
+    LangGraphOrchestratorBackendConfig,
+)
+from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
     GraphBuilder,
     build_checkpointer,
     connect_mcp,
 )
-from nemo_switchyard.strategy.orchestrator.langgraph_stats import (
+from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.stats import (
     LangGraphOrchestratorStats,
     StatsCallbackHandler,
 )
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
     from nemo_switchyard.core.proxy_context import ProxyContext
     from nemo_switchyard.server.endpoints.endpoint_base import NemoSwitchyardEndpoint
 
 logger = logging.getLogger(__name__)
 
 
-class NemoSwitchyardLangGraphOrchestratorStrategy(NemoSwitchyardStrategy):
-    """Orchestrator strategy backed by LangGraph.
+class LangGraphOrchestratorLLMBackend(LLMBackend):
+    """V2 ``LLMBackend`` backed by a LangGraph orchestrator graph.
 
-    Replaces the OpenAI Agents SDK orchestrator with a LangGraph graph
-    that supports ``interrupt()`` for external tool passthrough at any
-    depth.  From the client's perspective, Switchyard still looks like a
-    regular Chat Completions endpoint.
+    Supports ``interrupt()`` / ``Command(resume=...)`` for client-tool
+    passthrough at any graph depth (unlike the nested ``Runner.run()``
+    pattern of the deprecated Agents SDK orchestrator).  From the
+    client's perspective, Switchyard looks like a regular Chat
+    Completions endpoint that sometimes returns ``tool_calls``.
 
-    Construction is synchronous; MCP servers are connected lazily on the
-    first request (or via :meth:`connect_mcp` at server startup).
+    Construction is synchronous; MCP servers are connected lazily on
+    the first request (or via :meth:`connect_mcp` at server startup).
     """
 
     def __init__(
         self,
-        config: NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+        config: LangGraphOrchestratorBackendConfig,
     ) -> None:
         self._config = config
         self._stats = LangGraphOrchestratorStats()
@@ -93,12 +115,55 @@ class NemoSwitchyardLangGraphOrchestratorStrategy(NemoSwitchyardStrategy):
 
         node_names = [n.name for n in config.nodes]
         logger.info(
-            "LangGraph orchestrator strategy created: nodes=%s, "
+            "LangGraph orchestrator backend created: nodes=%s, "
             "mcp_servers=%d, max_iterations=%d",
             node_names,
             len(config.mcp_servers),
             config.max_iterations,
         )
+
+    # ------------------------------------------------------------------
+    # V2 LLMBackend interface
+    # ------------------------------------------------------------------
+
+    @property
+    def supported_request_types(self) -> list[ChatRequestType]:
+        """Graph speaks OpenAI Chat Completions natively."""
+        return [ChatRequestType.OPENAI_CHAT]
+
+    async def call(self, ctx: "ProxyContext", request: ChatRequest) -> ChatResponse:
+        """Run the graph for a single request and return a typed response.
+
+        Non-streaming requests return a :class:`CompletionChatResponse`
+        wrapping the OpenAI SDK ``ChatCompletion``.  Streaming requests
+        return a :class:`StreamingChatResponse` wrapping a
+        :class:`ResponseStream` over ``ChatCompletionChunk`` objects —
+        the same composable stream primitive used by
+        :class:`OpenAILLMBackend` so V2 response processors can tap /
+        map the stream uniformly.
+        """
+        normalized = ChatRequestTranslationEngine.to_any_of(
+            request, self.supported_request_types,
+        )
+        assert isinstance(normalized, OpenAIChatRequest)  # noqa: S101
+        data: dict[str, Any] = dict(normalized.body)
+
+        if not self._mcp_connected and self._config.mcp_servers:
+            await self.connect_mcp()
+
+        graph = self._ensure_graph()
+
+        if data.get("stream"):
+            return StreamingChatResponse(
+                ResponseStream(self._astream(ctx, data, graph)),
+            )
+
+        completion = await self._call_non_streaming(ctx, data, graph)
+        return CompletionChatResponse(completion)
+
+    # ------------------------------------------------------------------
+    # Graph lifecycle
+    # ------------------------------------------------------------------
 
     def _ensure_graph(self) -> Any:
         """Lazily build the graph (without MCP — use connect_mcp for that)."""
@@ -170,9 +235,9 @@ class NemoSwitchyardLangGraphOrchestratorStrategy(NemoSwitchyardStrategy):
         super-steps — to a bounded multiple of ``max_iterations`` so the
         **manual** ``iteration`` counter in graph state (which only
         counts LLM-backed node invocations — see
-        :func:`langgraph_graph._make_tool_handler`) is the binding
-        semantic budget, while the framework limit remains a
-        defense-in-depth backstop.
+        :func:`graph._make_tool_handler`) is the binding semantic
+        budget, while the framework limit remains a defense-in-depth
+        backstop.
 
         We multiply because a single semantic "iteration" can cost up
         to ~3 super-steps in the worst-case topology (e.g. reflexion:
@@ -293,30 +358,13 @@ class NemoSwitchyardLangGraphOrchestratorStrategy(NemoSwitchyardStrategy):
         return self._build_completion(content=content, model=model, usage=usage)
 
     # ------------------------------------------------------------------
-    # Strategy interface
+    # Non-streaming execution
     # ------------------------------------------------------------------
 
-    def process(self, ctx: "ProxyContext", data: Any) -> Any:
-        raise NotImplementedError(
-            "LangGraph orchestrator is async-only. Use aprocess()."
-        )
-
-    async def aprocess(self, ctx: "ProxyContext", data: Any) -> Any:
-        """Process a Chat Completions request through the LangGraph graph."""
-        if not self._mcp_connected and self._config.mcp_servers:
-            await self.connect_mcp()
-
-        graph = self._ensure_graph()
-
-        if data.get("stream"):
-            return self._astream(ctx, data, graph)
-
-        return await self._aprocess_non_streaming(ctx, data, graph)
-
-    async def _aprocess_non_streaming(
-        self, ctx: "ProxyContext", data: Any, graph: Any,
+    async def _call_non_streaming(
+        self, ctx: "ProxyContext", data: dict[str, Any], graph: Any,
     ) -> ChatCompletion:
-        """Non-streaming execution path."""
+        """Non-streaming execution path — returns a raw ``ChatCompletion``."""
         from langgraph.types import Command
 
         model = data.get("model", "unknown")
@@ -348,10 +396,17 @@ class NemoSwitchyardLangGraphOrchestratorStrategy(NemoSwitchyardStrategy):
         ctx.metadata["_proxy_actual_model"] = model
         return self._result_to_chat_completion(result, data)
 
+    # ------------------------------------------------------------------
+    # Streaming execution
+    # ------------------------------------------------------------------
+
     async def _astream(
-        self, ctx: "ProxyContext", data: Any, graph: Any,
-    ) -> Any:
-        """Streaming execution path — yields ChatCompletionChunk objects."""
+        self, ctx: "ProxyContext", data: dict[str, Any], graph: Any,
+    ) -> "AsyncIterator[ChatCompletionChunk]":
+        """Streaming execution path — yields ChatCompletionChunk objects.
+
+        Consumed by :class:`ResponseStream` via ``StreamingChatResponse``.
+        """
         from langgraph.types import Command
 
         model = data.get("model", "unknown")
@@ -365,7 +420,7 @@ class NemoSwitchyardLangGraphOrchestratorStrategy(NemoSwitchyardStrategy):
 
         if self._is_resume(data):
             tool_results = self._extract_tool_results(data)
-            input_val = Command(resume=tool_results)
+            input_val: Any = Command(resume=tool_results)
         else:
             input_val = self._build_initial_state(data)
 
@@ -520,7 +575,13 @@ class NemoSwitchyardLangGraphOrchestratorStrategy(NemoSwitchyardStrategy):
         logger.info("LangGraph orchestrator stats reset")
 
     def get_endpoint(self) -> "NemoSwitchyardEndpoint | None":
-        """Contribute the ``/v1/routing/stats`` endpoint."""
+        """Contribute the ``/v1/routing/stats`` endpoint.
+
+        Picked up by ``NemoSwitchyardServer`` during V2 app setup —
+        :meth:`SwitchyardV2.iter_components` yields this backend, and
+        the server calls ``component.get_endpoint()`` on every
+        component that defines it.
+        """
         from nemo_switchyard.server.endpoints.routing_stats_endpoint import (
             RoutingStatsEndpoint,
         )

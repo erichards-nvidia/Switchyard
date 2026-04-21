@@ -1,18 +1,32 @@
-"""Pre-built LangGraph orchestrator configurations for common workloads.
+"""Pre-built LangGraph orchestrator configurations + ``SwitchyardV2`` helper.
 
-The Agents SDK recipes (``OrchestratorRoles`` / ``OrchestratorRecipeFactory``)
-have been moved to :mod:`nemo_switchyard.deprecated.agents_sdk.recipes`.
+:class:`LangGraphRecipeFactory` is the catalogue of ready-to-use
+:class:`LangGraphOrchestratorBackendConfig` presets (``single_agent``,
+``coder``, ``evaluator_optimizer``, ``cost_optimized``,
+``plan_execution``, ``reflexion``).
+
+:func:`build_switchyard` wraps a preset or an explicit config into a
+V2 :class:`SwitchyardV2` with :class:`LangGraphOrchestratorLLMBackend`
+and :class:`DefaultResponseTranslator` — mirroring
+``SwitchyardV2Recipes.latency_service_recipe`` but kept inside this
+usage case to preserve the ``foundation/ → internal_usage_cases/``
+layering (``foundation`` must not depend on internal usage cases).
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
-from nemo_switchyard.config.orchestrator.langgraph import (
+from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.config import (
     LangGraphNodeConfig,
+    LangGraphOrchestratorBackendConfig,
     MCPServerSpec,
-    NemoSwitchyardLangGraphOrchestratorStrategyConfig,
 )
+
+if TYPE_CHECKING:
+    from nemo_switchyard.foundation.infra.switchyard_v2 import SwitchyardV2
+
 
 _REVIEWER_STRUCTURED_INSTRUCTIONS = (
     "You are a validation specialist. Check the previous assistant "
@@ -91,8 +105,8 @@ class LangGraphRecipeFactory:
     """Factory for pre-built LangGraph orchestrator configurations.
 
     Each static method returns a fully populated
-    :class:`NemoSwitchyardLangGraphOrchestratorStrategyConfig` with the
-    appropriate ``graph_type`` set.
+    :class:`LangGraphOrchestratorBackendConfig` with the appropriate
+    ``graph_type`` set.
 
     Use :attr:`RECIPES` for the canonical list of recipe IDs.
     """
@@ -109,7 +123,7 @@ class LangGraphRecipeFactory:
     @classmethod
     def get(
         cls, recipe_id: str,
-    ) -> Callable[..., NemoSwitchyardLangGraphOrchestratorStrategyConfig]:
+    ) -> Callable[..., LangGraphOrchestratorBackendConfig]:
         """Return the factory method for *recipe_id*, or raise ``ValueError``."""
         if recipe_id not in cls.RECIPES:
             raise ValueError(
@@ -126,7 +140,7 @@ class LangGraphRecipeFactory:
         executor_model: str = "openai/openai/gpt-5.2",
         mcp_servers: list[MCPServerSpec] | None = None,
         max_iterations: int = 25,
-    ) -> NemoSwitchyardLangGraphOrchestratorStrategyConfig:
+    ) -> LangGraphOrchestratorBackendConfig:
         """Single-agent executor loop, no built-in tools.
 
         Graph type: ``executor`` (one executor node looping with the
@@ -134,7 +148,7 @@ class LangGraphRecipeFactory:
         ``mcp_servers`` to add internal tools, otherwise the graph runs
         purely on client-supplied (external) tools.
         """
-        return NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+        return LangGraphOrchestratorBackendConfig(
             graph_type="executor",
             nodes=[
                 LangGraphNodeConfig(name="executor", model_id=executor_model),
@@ -160,7 +174,7 @@ class LangGraphRecipeFactory:
         executor_model: str = "openai/openai/gpt-5.2",
         mcp_servers: list[MCPServerSpec] | None = None,
         max_iterations: int = 25,
-    ) -> NemoSwitchyardLangGraphOrchestratorStrategyConfig:
+    ) -> LangGraphOrchestratorBackendConfig:
         """Code-repair / debugging persona, no built-in tools.
 
         Graph type: ``executor`` (single executor with tool loop).
@@ -170,7 +184,7 @@ class LangGraphRecipeFactory:
         tools, otherwise the graph runs purely on client-supplied
         (external) tools.
         """
-        return NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+        return LangGraphOrchestratorBackendConfig(
             graph_type="executor",
             nodes=[
                 LangGraphNodeConfig(name="executor", model_id=executor_model),
@@ -197,7 +211,7 @@ class LangGraphRecipeFactory:
         reviewer_model: str = "openai/nvidia/nvidia/nemotron-3-super-v3",
         mcp_servers: list[MCPServerSpec] | None = None,
         max_iterations: int = 25,
-    ) -> NemoSwitchyardLangGraphOrchestratorStrategyConfig:
+    ) -> LangGraphOrchestratorBackendConfig:
         """Generate-review pipeline — executor produces, reviewer validates.
 
         Graph type: ``evaluator`` (executor → reviewer → END, with an
@@ -215,7 +229,7 @@ class LangGraphRecipeFactory:
         confabulate.  Override ``reviewer_model`` to pair different
         models.
         """
-        return NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+        return LangGraphOrchestratorBackendConfig(
             graph_type="evaluator",
             nodes=[
                 LangGraphNodeConfig(name="executor", model_id=executor_model),
@@ -249,7 +263,7 @@ class LangGraphRecipeFactory:
         mcp_servers: list[MCPServerSpec] | None = None,
         max_iterations: int = 30,
         max_plan_revisions: int = 2,
-    ) -> NemoSwitchyardLangGraphOrchestratorStrategyConfig:
+    ) -> LangGraphOrchestratorBackendConfig:
         """Cost-optimized plan-execute — strong planner, weak executor.
 
         Graph type: ``plan_execute``.  The rationale for this model
@@ -280,7 +294,7 @@ class LangGraphRecipeFactory:
         levers.  Pair weak executors with well-decomposed plans that
         don't rely on those signals.
         """
-        return NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+        return LangGraphOrchestratorBackendConfig(
             graph_type="plan_execute",
             nodes=[
                 LangGraphNodeConfig(
@@ -308,14 +322,14 @@ class LangGraphRecipeFactory:
         mcp_servers: list[MCPServerSpec] | None = None,
         max_iterations: int = 30,
         max_plan_revisions: int = 2,
-    ) -> NemoSwitchyardLangGraphOrchestratorStrategyConfig:
+    ) -> LangGraphOrchestratorBackendConfig:
         """Plan-and-execute — planner decomposes, executor runs each step.
 
         Graph type: ``plan_execute``.  Same topology as
         :meth:`cost_optimized` but uses the same (stronger) model for
         both the planner and executor by default.
         """
-        return NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+        return LangGraphOrchestratorBackendConfig(
             graph_type="plan_execute",
             nodes=[
                 LangGraphNodeConfig(
@@ -343,7 +357,7 @@ class LangGraphRecipeFactory:
         mcp_servers: list[MCPServerSpec] | None = None,
         max_iterations: int = 30,
         max_reflections: int = 2,
-    ) -> NemoSwitchyardLangGraphOrchestratorStrategyConfig:
+    ) -> LangGraphOrchestratorBackendConfig:
         """Reflexion loop — executor answers, critic critiques, executor retries.
 
         Graph type: ``reflexion``.  Unlike ``evaluator``, the critic
@@ -365,7 +379,7 @@ class LangGraphRecipeFactory:
         ``executor_model`` to customise.  ``max_reflections=2`` bounds
         the cost overhead to at most two extra executor turns.
         """
-        return NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+        return LangGraphOrchestratorBackendConfig(
             graph_type="reflexion",
             nodes=[
                 LangGraphNodeConfig(name="executor", model_id=executor_model),
@@ -389,3 +403,82 @@ class LangGraphRecipeFactory:
                 "correct. Be concise and actionable."
             ),
         )
+
+
+def build_switchyard(
+    *,
+    preset: str | None = None,
+    config: LangGraphOrchestratorBackendConfig | None = None,
+    executor_model: str | None = None,
+    api_key: str | None = None,
+    base_url: str | None = None,
+    max_iterations: int = 25,
+) -> "SwitchyardV2":
+    """Build a ``SwitchyardV2`` around the LangGraph orchestrator backend.
+
+    V2 counterpart to the (removed) V1 ``orchestrator_langgraph_recipe``.
+    Composes :class:`LangGraphOrchestratorLLMBackend` with
+    :class:`DefaultResponseTranslator`.
+
+    Three configuration paths (checked in order):
+
+    1. *config* — pass a pre-built
+       :class:`LangGraphOrchestratorBackendConfig` directly.
+    2. *preset* — a named preset from :class:`LangGraphRecipeFactory`
+       (``"single_agent"``, ``"coder"``, ``"evaluator_optimizer"``,
+       ``"cost_optimized"``, ``"plan_execution"``, ``"reflexion"``).
+       *executor_model* overrides the preset's default executor model
+       when provided.
+    3. Individual params — *executor_model* is required when neither
+       *preset* nor *config* is supplied; the graph becomes a single
+       executor node with no MCP servers.
+
+    Args:
+        preset: Named preset from :class:`LangGraphRecipeFactory`.
+        config: Pre-built config (highest priority).
+        executor_model: Model for the executor node.
+        api_key: API key for the LLM backend.
+        base_url: Base URL for the LLM backend.
+        max_iterations: Graph execution step limit.
+
+    Returns:
+        A ready-to-serve :class:`SwitchyardV2` whose backend is a
+        :class:`LangGraphOrchestratorLLMBackend`.
+    """
+    from nemo_switchyard.foundation.infra.default_response_translator import (
+        DefaultResponseTranslator,
+    )
+    from nemo_switchyard.foundation.infra.switchyard_v2 import SwitchyardV2
+    from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.backend import (
+        LangGraphOrchestratorLLMBackend,
+    )
+
+    if config is not None:
+        lg_config = config
+    elif preset is not None:
+        factory_method = LangGraphRecipeFactory.get(preset)
+        factory_kwargs: dict[str, object] = {
+            "api_key": api_key,
+            "api_base": base_url,
+            "max_iterations": max_iterations,
+        }
+        if executor_model is not None:
+            factory_kwargs["executor_model"] = executor_model
+        lg_config = factory_method(**factory_kwargs)
+    else:
+        if executor_model is None:
+            raise ValueError(
+                "executor_model is required when neither preset nor "
+                "config is provided."
+            )
+        lg_config = LangGraphOrchestratorBackendConfig(
+            nodes=[LangGraphNodeConfig(name="executor", model_id=executor_model)],
+            api_key=api_key,
+            base_url=base_url,
+            max_iterations=max_iterations,
+        )
+
+    return SwitchyardV2(
+        backend=LangGraphOrchestratorLLMBackend(lg_config),
+        translator=DefaultResponseTranslator(),
+    )

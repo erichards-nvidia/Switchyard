@@ -1,8 +1,8 @@
-"""Unit tests for NemoSwitchyardLangGraphOrchestratorStrategy.
+"""Unit tests for :class:`LangGraphOrchestratorLLMBackend` (V2 foundation).
 
-Tests are structured to mirror the Agents SDK orchestrator test file.
-LangGraph imports are guarded so tests skip cleanly when the optional
-``langgraph`` extra is not installed.
+Tests mirror the Agents SDK orchestrator test file.  LangGraph imports
+are guarded so tests skip cleanly when the optional ``langgraph`` extra
+is not installed.
 """
 
 from __future__ import annotations
@@ -13,13 +13,18 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from nemo_switchyard.config.orchestrator.langgraph import (
+from nemo_switchyard.core.proxy_context import ProxyContext
+from nemo_switchyard.foundation.chat_request.openai_chat import OpenAIChatRequest
+from nemo_switchyard.foundation.chat_response.openai_chat import (
+    CompletionChatResponse,
+    StreamingChatResponse,
+)
+from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.config import (
     LangGraphCheckpointerConfig,
     LangGraphNodeConfig,
+    LangGraphOrchestratorBackendConfig,
     MCPServerSpec,
-    NemoSwitchyardLangGraphOrchestratorStrategyConfig,
 )
-from nemo_switchyard.core.proxy_context import ProxyContext
 
 try:
     import langgraph  # noqa: F401
@@ -35,14 +40,14 @@ pytestmark = pytest.mark.skipif(
 
 def _make_config(
     **overrides: Any,
-) -> NemoSwitchyardLangGraphOrchestratorStrategyConfig:
+) -> LangGraphOrchestratorBackendConfig:
     defaults: dict[str, Any] = {
         "nodes": [LangGraphNodeConfig(name="executor", model_id="gpt-4o")],
         "api_key": "test-key",
         "base_url": "http://localhost:9999/v1",
     }
     defaults.update(overrides)
-    return NemoSwitchyardLangGraphOrchestratorStrategyConfig(**defaults)
+    return LangGraphOrchestratorBackendConfig(**defaults)
 
 
 # ---------------------------------------------------------------------------
@@ -52,14 +57,14 @@ def _make_config(
 
 class TestLangGraphConfig:
     def test_config_minimal(self):
-        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig()
+        config = LangGraphOrchestratorBackendConfig()
         assert config.graph_type == "executor"
         assert config.nodes == []
         assert config.mcp_servers == []
         assert config.max_iterations == 25
 
     def test_config_graph_type(self):
-        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(graph_type="evaluator")
+        config = LangGraphOrchestratorBackendConfig(graph_type="evaluator")
         assert config.graph_type == "evaluator"
 
     def test_config_with_nodes(self):
@@ -67,7 +72,7 @@ class TestLangGraphConfig:
             LangGraphNodeConfig(name="executor", model_id="gpt-4o"),
             LangGraphNodeConfig(name="planner", model_id="gpt-5.2"),
         ]
-        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(nodes=nodes)
+        config = LangGraphOrchestratorBackendConfig(nodes=nodes)
         assert len(config.nodes) == 2
         assert config.nodes[0].name == "executor"
         assert config.nodes[1].model_id == "gpt-5.2"
@@ -76,7 +81,7 @@ class TestLangGraphConfig:
         servers = [
             MCPServerSpec(name="web-search", command="uvx", args=["duckduckgo-mcp-server"]),
         ]
-        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(mcp_servers=servers)
+        config = LangGraphOrchestratorBackendConfig(mcp_servers=servers)
         assert len(config.mcp_servers) == 1
         assert config.mcp_servers[0].name == "web-search"
 
@@ -264,39 +269,39 @@ class TestClientToolPassthrough:
 
 class TestStrategyConstruction:
     def test_constructs_with_minimal_config(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph import (
-            NemoSwitchyardLangGraphOrchestratorStrategy,
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.backend import (
+            LangGraphOrchestratorLLMBackend,
         )
 
-        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(_make_config())
+        strategy = LangGraphOrchestratorLLMBackend(_make_config())
         assert strategy._config is not None
         assert strategy._stats is not None
 
     def test_constructs_without_nodes_raises_on_graph_build(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph import (
-            NemoSwitchyardLangGraphOrchestratorStrategy,
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.backend import (
+            LangGraphOrchestratorLLMBackend,
         )
 
-        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+        config = LangGraphOrchestratorBackendConfig(
             api_key="test-key",
             base_url="http://localhost:9999/v1",
         )
-        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(config)
+        strategy = LangGraphOrchestratorLLMBackend(config)
         with pytest.raises(ValueError, match="(?i)at least one node"):
             strategy._ensure_graph()
 
     def test_unknown_graph_type_raises(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph import (
-            NemoSwitchyardLangGraphOrchestratorStrategy,
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.backend import (
+            LangGraphOrchestratorLLMBackend,
         )
 
-        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+        config = LangGraphOrchestratorBackendConfig(
             graph_type="nonexistent",
             nodes=[LangGraphNodeConfig(name="executor", model_id="gpt-4o")],
             api_key="test-key",
             base_url="http://localhost:9999/v1",
         )
-        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(config)
+        strategy = LangGraphOrchestratorLLMBackend(config)
         with pytest.raises(ValueError, match="Unknown graph_type"):
             strategy._ensure_graph()
 
@@ -305,11 +310,11 @@ class TestStrategyConstruction:
         reason="Requires ChatOpenAI import which triggers numpy segfault in CI",
     )
     def test_graph_built_lazily(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph import (
-            NemoSwitchyardLangGraphOrchestratorStrategy,
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.backend import (
+            LangGraphOrchestratorLLMBackend,
         )
 
-        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(_make_config())
+        strategy = LangGraphOrchestratorLLMBackend(_make_config())
         assert not strategy._graph_built
         strategy._ensure_graph()
         assert strategy._graph_built
@@ -319,11 +324,11 @@ class TestStrategyConstruction:
         reason="Requires ChatOpenAI import which triggers numpy segfault in CI",
     )
     def test_graph_cached_after_first_build(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph import (
-            NemoSwitchyardLangGraphOrchestratorStrategy,
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.backend import (
+            LangGraphOrchestratorLLMBackend,
         )
 
-        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(_make_config())
+        strategy = LangGraphOrchestratorLLMBackend(_make_config())
         g1 = strategy._ensure_graph()
         g2 = strategy._ensure_graph()
         assert g1 is g2
@@ -336,54 +341,54 @@ class TestStrategyConstruction:
 
 class TestThreadIdAndResume:
     def test_thread_id_deterministic(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph import (
-            NemoSwitchyardLangGraphOrchestratorStrategy,
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.backend import (
+            LangGraphOrchestratorLLMBackend,
         )
 
         data = {"messages": [{"role": "user", "content": "Hello"}]}
-        id1 = NemoSwitchyardLangGraphOrchestratorStrategy._thread_id_from_request(data)
-        id2 = NemoSwitchyardLangGraphOrchestratorStrategy._thread_id_from_request(data)
+        id1 = LangGraphOrchestratorLLMBackend._thread_id_from_request(data)
+        id2 = LangGraphOrchestratorLLMBackend._thread_id_from_request(data)
         assert id1 == id2
         assert len(id1) == 16
 
     def test_thread_id_different_for_different_messages(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph import (
-            NemoSwitchyardLangGraphOrchestratorStrategy,
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.backend import (
+            LangGraphOrchestratorLLMBackend,
         )
 
-        id1 = NemoSwitchyardLangGraphOrchestratorStrategy._thread_id_from_request(
+        id1 = LangGraphOrchestratorLLMBackend._thread_id_from_request(
             {"messages": [{"role": "user", "content": "Hello"}]},
         )
-        id2 = NemoSwitchyardLangGraphOrchestratorStrategy._thread_id_from_request(
+        id2 = LangGraphOrchestratorLLMBackend._thread_id_from_request(
             {"messages": [{"role": "user", "content": "World"}]},
         )
         assert id1 != id2
 
     def test_is_resume_true(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph import (
-            NemoSwitchyardLangGraphOrchestratorStrategy,
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.backend import (
+            LangGraphOrchestratorLLMBackend,
         )
 
         data = {"messages": [
             {"role": "user", "content": "Hello"},
             {"role": "tool", "tool_call_id": "call_1", "content": "result"},
         ]}
-        assert NemoSwitchyardLangGraphOrchestratorStrategy._is_resume(data) is True
+        assert LangGraphOrchestratorLLMBackend._is_resume(data) is True
 
     def test_is_resume_false(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph import (
-            NemoSwitchyardLangGraphOrchestratorStrategy,
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.backend import (
+            LangGraphOrchestratorLLMBackend,
         )
 
         data = {"messages": [{"role": "user", "content": "Hello"}]}
-        assert NemoSwitchyardLangGraphOrchestratorStrategy._is_resume(data) is False
+        assert LangGraphOrchestratorLLMBackend._is_resume(data) is False
 
     def test_is_resume_empty_messages(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph import (
-            NemoSwitchyardLangGraphOrchestratorStrategy,
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.backend import (
+            LangGraphOrchestratorLLMBackend,
         )
 
-        assert NemoSwitchyardLangGraphOrchestratorStrategy._is_resume({"messages": []}) is False
+        assert LangGraphOrchestratorLLMBackend._is_resume({"messages": []}) is False
 
 
 # ---------------------------------------------------------------------------
@@ -393,11 +398,11 @@ class TestThreadIdAndResume:
 
 class TestResponseBuilding:
     def test_build_completion(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph import (
-            NemoSwitchyardLangGraphOrchestratorStrategy,
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.backend import (
+            LangGraphOrchestratorLLMBackend,
         )
 
-        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(_make_config())
+        strategy = LangGraphOrchestratorLLMBackend(_make_config())
         response = strategy._build_completion(
             content="Hello!",
             model="gpt-4o",
@@ -410,11 +415,11 @@ class TestResponseBuilding:
         assert response.id.startswith("chatcmpl-lg-")
 
     def test_build_completion_with_usage(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph import (
-            NemoSwitchyardLangGraphOrchestratorStrategy,
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.backend import (
+            LangGraphOrchestratorLLMBackend,
         )
 
-        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(_make_config())
+        strategy = LangGraphOrchestratorLLMBackend(_make_config())
         usage = CompletionUsage(
             prompt_tokens=10, completion_tokens=20, total_tokens=30,
         )
@@ -425,11 +430,11 @@ class TestResponseBuilding:
         assert response.usage.prompt_tokens == 10
 
     def test_build_tool_calls_response(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph import (
-            NemoSwitchyardLangGraphOrchestratorStrategy,
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.backend import (
+            LangGraphOrchestratorLLMBackend,
         )
 
-        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(_make_config())
+        strategy = LangGraphOrchestratorLLMBackend(_make_config())
         interrupt_data = {
             "tool_calls": [
                 {"id": "call_1", "name": "shell", "args": {"cmd": "ls"}},
@@ -445,11 +450,11 @@ class TestResponseBuilding:
         assert json.loads(tc.function.arguments) == {"cmd": "ls"}
 
     def test_build_tool_calls_response_multiple(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph import (
-            NemoSwitchyardLangGraphOrchestratorStrategy,
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.backend import (
+            LangGraphOrchestratorLLMBackend,
         )
 
-        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(_make_config())
+        strategy = LangGraphOrchestratorLLMBackend(_make_config())
         interrupt_data = {
             "tool_calls": [
                 {"id": "call_1", "name": "shell", "args": {"cmd": "ls"}},
@@ -471,17 +476,17 @@ from openai.types import CompletionUsage  # noqa: E402
 
 class TestLangGraphStats:
     def test_stats_initialized(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph import (
-            NemoSwitchyardLangGraphOrchestratorStrategy,
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.backend import (
+            LangGraphOrchestratorLLMBackend,
         )
 
-        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(_make_config())
+        strategy = LangGraphOrchestratorLLMBackend(_make_config())
         stats = strategy.get_routing_stats()
         assert stats["total_requests"] == 0
         assert stats["models"] == {}
 
     def test_stats_record_usage(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph_stats import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.stats import (
             LangGraphOrchestratorStats,
         )
 
@@ -497,7 +502,7 @@ class TestLangGraphStats:
         assert result["models"]["gpt-4o"]["total_tokens"] == 150
 
     def test_stats_multiple_models(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph_stats import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.stats import (
             LangGraphOrchestratorStats,
         )
 
@@ -511,7 +516,7 @@ class TestLangGraphStats:
         assert "specialist" in result["models"]
 
     def test_stats_reset(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph_stats import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.stats import (
             LangGraphOrchestratorStats,
         )
 
@@ -523,11 +528,11 @@ class TestLangGraphStats:
         assert stats.models == {}
 
     def test_strategy_reset_routing_stats(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph import (
-            NemoSwitchyardLangGraphOrchestratorStrategy,
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.backend import (
+            LangGraphOrchestratorLLMBackend,
         )
 
-        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(_make_config())
+        strategy = LangGraphOrchestratorLLMBackend(_make_config())
         strategy._stats.record_request()
         strategy._stats.record_usage("gpt-4o", 100, 50)
         assert strategy.get_routing_stats()["total_requests"] == 1
@@ -535,17 +540,17 @@ class TestLangGraphStats:
         assert strategy.get_routing_stats()["total_requests"] == 0
 
     def test_get_endpoint_returns_routing_stats_endpoint(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph import (
-            NemoSwitchyardLangGraphOrchestratorStrategy,
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.backend import (
+            LangGraphOrchestratorLLMBackend,
         )
 
-        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(_make_config())
+        strategy = LangGraphOrchestratorLLMBackend(_make_config())
         endpoint = strategy.get_endpoint()
         assert endpoint is not None
         assert hasattr(endpoint, "register")
 
     def test_token_pct(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph_stats import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.stats import (
             LangGraphOrchestratorStats,
         )
 
@@ -559,20 +564,37 @@ class TestLangGraphStats:
 
 
 # ---------------------------------------------------------------------------
-# Sync path raises
+# V2 async-only contract
 # ---------------------------------------------------------------------------
 
 
-class TestSyncRaises:
-    def test_sync_process_raises(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph import (
-            NemoSwitchyardLangGraphOrchestratorStrategy,
+class TestAsyncOnly:
+    def test_backend_has_no_sync_process_method(self):
+        """V2 ``LLMBackend`` is intentionally async-only — no sync ``process``.
+
+        The V1 strategy exposed both ``process`` (raising
+        ``NotImplementedError``) and ``aprocess``.  The V2 ``LLMBackend``
+        ABC defines only ``async def call`` — there should be no sync
+        ``process`` at all.
+        """
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.backend import (
+            LangGraphOrchestratorLLMBackend,
         )
 
-        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(_make_config())
-        ctx = ProxyContext()
-        with pytest.raises(NotImplementedError, match="async-only"):
-            strategy.process(ctx, {"messages": [{"role": "user", "content": "Hi"}]})
+        backend = LangGraphOrchestratorLLMBackend(_make_config())
+        assert not hasattr(backend, "process"), (
+            "V2 LLMBackend must not expose a sync `process` method"
+        )
+
+    def test_call_is_coroutine_function(self):
+        import inspect
+
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.backend import (
+            LangGraphOrchestratorLLMBackend,
+        )
+
+        backend = LangGraphOrchestratorLLMBackend(_make_config())
+        assert inspect.iscoroutinefunction(backend.call)
 
 
 # ---------------------------------------------------------------------------
@@ -582,11 +604,11 @@ class TestSyncRaises:
 
 class TestStateBuilder:
     def test_build_initial_state(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph import (
-            NemoSwitchyardLangGraphOrchestratorStrategy,
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.backend import (
+            LangGraphOrchestratorLLMBackend,
         )
 
-        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(_make_config())
+        strategy = LangGraphOrchestratorLLMBackend(_make_config())
         state = strategy._build_initial_state({
             "messages": [
                 {"role": "system", "content": "Be concise."},
@@ -607,11 +629,11 @@ class TestStateBuilder:
         assert len(state["client_tools"]) == 1
 
     def test_extract_tool_results(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph import (
-            NemoSwitchyardLangGraphOrchestratorStrategy,
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.backend import (
+            LangGraphOrchestratorLLMBackend,
         )
 
-        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(_make_config())
+        strategy = LangGraphOrchestratorLLMBackend(_make_config())
         data = {
             "messages": [
                 {"role": "user", "content": "Run ls"},
@@ -631,15 +653,15 @@ class TestStateBuilder:
 # ---------------------------------------------------------------------------
 
 
-class TestAsyncProcess:
-    async def test_non_streaming_returns_chat_completion(self):
+class TestAsyncCall:
+    async def test_non_streaming_returns_completion_chat_response(self):
         from langchain_core.messages import AIMessage
 
-        from nemo_switchyard.strategy.orchestrator.langgraph import (
-            NemoSwitchyardLangGraphOrchestratorStrategy,
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.backend import (
+            LangGraphOrchestratorLLMBackend,
         )
 
-        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(_make_config())
+        backend = LangGraphOrchestratorLLMBackend(_make_config())
 
         mock_result = {
             "messages": [AIMessage(content="Hello! How can I help?")],
@@ -654,26 +676,28 @@ class TestAsyncProcess:
         mock_graph.ainvoke = AsyncMock(return_value=mock_result)
         mock_graph.aget_state = AsyncMock(return_value=mock_snapshot)
 
-        strategy._graph = mock_graph
-        strategy._graph_built = True
+        backend._graph = mock_graph
+        backend._graph_built = True
 
         ctx = ProxyContext()
-        response = await strategy.aprocess(ctx, {
+        response = await backend.call(ctx, OpenAIChatRequest({
             "model": "gpt-4o",
             "messages": [{"role": "user", "content": "Hello"}],
-        })
+        }))
 
-        assert response.object == "chat.completion"
-        assert response.choices[0].message.content == "Hello! How can I help?"
-        assert response.choices[0].finish_reason == "stop"
+        assert isinstance(response, CompletionChatResponse)
+        completion = response.body
+        assert completion.object == "chat.completion"
+        assert completion.choices[0].message.content == "Hello! How can I help?"
+        assert completion.choices[0].finish_reason == "stop"
         assert ctx.metadata["_proxy_actual_model"] == "gpt-4o"
 
-    async def test_interrupt_returns_tool_calls(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph import (
-            NemoSwitchyardLangGraphOrchestratorStrategy,
+    async def test_interrupt_returns_tool_calls_completion(self):
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.backend import (
+            LangGraphOrchestratorLLMBackend,
         )
 
-        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(_make_config())
+        backend = LangGraphOrchestratorLLMBackend(_make_config())
 
         mock_result = {"messages": [], "iteration": 1}
 
@@ -694,22 +718,24 @@ class TestAsyncProcess:
         mock_graph.ainvoke = AsyncMock(return_value=mock_result)
         mock_graph.aget_state = AsyncMock(return_value=mock_snapshot)
 
-        strategy._graph = mock_graph
-        strategy._graph_built = True
+        backend._graph = mock_graph
+        backend._graph_built = True
 
         ctx = ProxyContext()
-        response = await strategy.aprocess(ctx, {
+        response = await backend.call(ctx, OpenAIChatRequest({
             "model": "gpt-4o",
             "messages": [{"role": "user", "content": "Run ls"}],
             "tools": [{
                 "type": "function",
                 "function": {"name": "shell_exec", "parameters": {}},
             }],
-        })
+        }))
 
-        assert response.choices[0].finish_reason == "tool_calls"
-        assert len(response.choices[0].message.tool_calls) == 1
-        tc = response.choices[0].message.tool_calls[0]
+        assert isinstance(response, CompletionChatResponse)
+        completion = response.body
+        assert completion.choices[0].finish_reason == "tool_calls"
+        assert len(completion.choices[0].message.tool_calls) == 1
+        tc = completion.choices[0].message.tool_calls[0]
         assert tc.function.name == "shell_exec"
         assert json.loads(tc.function.arguments) == {"cmd": "ls"}
 
@@ -719,13 +745,13 @@ class TestAsyncProcess:
         is what fires in healthy runs."""
         from langchain_core.messages import AIMessage
 
-        from nemo_switchyard.strategy.orchestrator.langgraph import (
-            NemoSwitchyardLangGraphOrchestratorStrategy,
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.backend import (
+            LangGraphOrchestratorLLMBackend,
         )
 
         config = _make_config()
         config.max_iterations = 40
-        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(config)
+        backend = LangGraphOrchestratorLLMBackend(config)
 
         mock_result = {
             "messages": [AIMessage(content="ok")],
@@ -740,14 +766,14 @@ class TestAsyncProcess:
         mock_graph.ainvoke = AsyncMock(return_value=mock_result)
         mock_graph.aget_state = AsyncMock(return_value=mock_snapshot)
 
-        strategy._graph = mock_graph
-        strategy._graph_built = True
+        backend._graph = mock_graph
+        backend._graph_built = True
 
         ctx = ProxyContext()
-        await strategy.aprocess(ctx, {
+        await backend.call(ctx, OpenAIChatRequest({
             "model": "gpt-4o",
             "messages": [{"role": "user", "content": "hi"}],
-        })
+        }))
 
         graph_config = mock_graph.ainvoke.call_args.kwargs["config"]
         assert "recursion_limit" in graph_config
@@ -767,13 +793,13 @@ class TestAsyncProcess:
         applies a minimum floor, not just a blind multiplier."""
         from langchain_core.messages import AIMessage
 
-        from nemo_switchyard.strategy.orchestrator.langgraph import (
-            NemoSwitchyardLangGraphOrchestratorStrategy,
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.backend import (
+            LangGraphOrchestratorLLMBackend,
         )
 
         config = _make_config()
         config.max_iterations = 1
-        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(config)
+        backend = LangGraphOrchestratorLLMBackend(config)
 
         mock_snapshot = MagicMock()
         mock_snapshot.next = []
@@ -783,14 +809,14 @@ class TestAsyncProcess:
             "messages": [AIMessage(content="ok")], "iteration": 1,
         })
         mock_graph.aget_state = AsyncMock(return_value=mock_snapshot)
-        strategy._graph = mock_graph
-        strategy._graph_built = True
+        backend._graph = mock_graph
+        backend._graph_built = True
 
         ctx = ProxyContext()
-        await strategy.aprocess(ctx, {
+        await backend.call(ctx, OpenAIChatRequest({
             "model": "gpt-4o",
             "messages": [{"role": "user", "content": "hi"}],
-        })
+        }))
 
         graph_config = mock_graph.ainvoke.call_args.kwargs["config"]
         assert graph_config["recursion_limit"] >= 25, (
@@ -800,11 +826,11 @@ class TestAsyncProcess:
     async def test_resume_invokes_with_command(self):
         from langchain_core.messages import AIMessage
 
-        from nemo_switchyard.strategy.orchestrator.langgraph import (
-            NemoSwitchyardLangGraphOrchestratorStrategy,
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.backend import (
+            LangGraphOrchestratorLLMBackend,
         )
 
-        strategy = NemoSwitchyardLangGraphOrchestratorStrategy(_make_config())
+        backend = LangGraphOrchestratorLLMBackend(_make_config())
 
         mock_result = {
             "messages": [AIMessage(content="Done")],
@@ -817,23 +843,71 @@ class TestAsyncProcess:
         mock_graph.ainvoke = AsyncMock(return_value=mock_result)
         mock_graph.aget_state = AsyncMock(return_value=mock_snapshot)
 
-        strategy._graph = mock_graph
-        strategy._graph_built = True
+        backend._graph = mock_graph
+        backend._graph_built = True
 
         ctx = ProxyContext()
-        response = await strategy.aprocess(ctx, {
+        response = await backend.call(ctx, OpenAIChatRequest({
             "model": "gpt-4o",
             "messages": [
                 {"role": "user", "content": "Run ls"},
                 {"role": "tool", "tool_call_id": "call_1", "content": "file1 file2"},
             ],
-        })
+        }))
 
-        assert response.choices[0].message.content == "Done"
-        assert response.choices[0].finish_reason == "stop"
+        completion = response.body
+        assert completion.choices[0].message.content == "Done"
+        assert completion.choices[0].finish_reason == "stop"
         call_args = mock_graph.ainvoke.call_args
         from langgraph.types import Command
         assert isinstance(call_args[0][0], Command)
+
+    async def test_streaming_returns_streaming_chat_response(self):
+        """Streaming requests wrap the async generator in a ResponseStream.
+
+        Ensures the V2 ``StreamingChatResponse`` / ``ResponseStream`` wiring
+        is honoured and that chunks come out of the stream with the V1
+        ``ChatCompletionChunk`` shape.
+        """
+        from langchain_core.messages import AIMessage
+
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.backend import (
+            LangGraphOrchestratorLLMBackend,
+        )
+
+        backend = LangGraphOrchestratorLLMBackend(_make_config())
+
+        async def fake_events():
+            chunk_msg = AIMessage(content="Hi")
+            yield {"event": "on_chat_model_stream", "data": {"chunk": chunk_msg}}
+
+        mock_snapshot = MagicMock()
+        mock_snapshot.next = []
+
+        mock_graph = MagicMock()
+        mock_graph.astream_events = lambda *a, **kw: fake_events()
+        mock_graph.aget_state = AsyncMock(return_value=mock_snapshot)
+
+        backend._graph = mock_graph
+        backend._graph_built = True
+
+        ctx = ProxyContext()
+        response = await backend.call(ctx, OpenAIChatRequest({
+            "model": "gpt-4o",
+            "stream": True,
+            "messages": [{"role": "user", "content": "Hi"}],
+        }))
+
+        assert isinstance(response, StreamingChatResponse)
+        chunks = []
+        async for c in response.stream:
+            chunks.append(c)
+        assert len(chunks) >= 2  # at least the content chunk + the final stop chunk
+        contents = [
+            c.choices[0].delta.content for c in chunks if c.choices[0].delta.content
+        ]
+        assert contents == ["Hi"]
+        assert chunks[-1].choices[0].finish_reason == "stop"
 
 
 # ---------------------------------------------------------------------------
@@ -845,7 +919,9 @@ class TestGraphBuilder:
     """Test the GraphBuilder dispatcher directly."""
 
     def test_graph_types_list(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
+            GraphBuilder,
+        )
 
         assert "executor" in GraphBuilder.GRAPH_TYPES
         assert "evaluator" in GraphBuilder.GRAPH_TYPES
@@ -853,16 +929,20 @@ class TestGraphBuilder:
         assert "reflexion" in GraphBuilder.GRAPH_TYPES
 
     def test_unknown_graph_type_raises(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
+            GraphBuilder,
+        )
 
         config = _make_config(graph_type="nonexistent")
         with pytest.raises(ValueError, match="Unknown graph_type"):
             GraphBuilder.build(config)
 
     def test_empty_nodes_raises(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
+            GraphBuilder,
+        )
 
-        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+        config = LangGraphOrchestratorBackendConfig(
             graph_type="executor",
             api_key="test-key",
         )
@@ -881,7 +961,7 @@ class TestPrependSystemHelper:
     def test_prepends_system_message_when_instructions_set(self):
         from langchain_core.messages import HumanMessage, SystemMessage
 
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
             _prepend_system,
         )
 
@@ -896,7 +976,7 @@ class TestPrependSystemHelper:
     def test_returns_input_unchanged_when_no_instructions(self):
         from langchain_core.messages import HumanMessage
 
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
             _prepend_system,
         )
 
@@ -907,7 +987,7 @@ class TestPrependSystemHelper:
     def test_does_not_mutate_input_list(self):
         from langchain_core.messages import HumanMessage
 
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
             _prepend_system,
         )
 
@@ -920,46 +1000,46 @@ class TestResolveInstructions:
     """Unit tests for the instructions precedence rule."""
 
     def test_node_specific_wins_over_orchestrator(self):
-        from nemo_switchyard.config.orchestrator.langgraph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.config import (
             LangGraphNodeConfig,
-            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+            LangGraphOrchestratorBackendConfig,
         )
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
             _resolve_instructions,
         )
 
         node = LangGraphNodeConfig(name="x", model_id="m", instructions="Node says.")
-        cfg = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+        cfg = LangGraphOrchestratorBackendConfig(
             orchestrator_instructions="Orchestrator says.",
         )
         assert _resolve_instructions(node, cfg) == "Node says."
 
     def test_falls_back_to_orchestrator_when_node_unset(self):
-        from nemo_switchyard.config.orchestrator.langgraph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.config import (
             LangGraphNodeConfig,
-            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+            LangGraphOrchestratorBackendConfig,
         )
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
             _resolve_instructions,
         )
 
         node = LangGraphNodeConfig(name="x", model_id="m")
-        cfg = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+        cfg = LangGraphOrchestratorBackendConfig(
             orchestrator_instructions="Orchestrator says.",
         )
         assert _resolve_instructions(node, cfg) == "Orchestrator says."
 
     def test_returns_none_when_neither_set(self):
-        from nemo_switchyard.config.orchestrator.langgraph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.config import (
             LangGraphNodeConfig,
-            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+            LangGraphOrchestratorBackendConfig,
         )
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
             _resolve_instructions,
         )
 
         node = LangGraphNodeConfig(name="x", model_id="m")
-        cfg = NemoSwitchyardLangGraphOrchestratorStrategyConfig()
+        cfg = LangGraphOrchestratorBackendConfig()
         assert _resolve_instructions(node, cfg) is None
 
 
@@ -989,22 +1069,24 @@ class TestInstructionsFlowToLLM:
 
         from langchain_core.messages import HumanMessage, SystemMessage
 
-        from nemo_switchyard.config.orchestrator.langgraph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.config import (
             LangGraphNodeConfig,
-            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+            LangGraphOrchestratorBackendConfig,
         )
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
+            GraphBuilder,
+        )
 
         captured: list = []
         executor_llm = self._make_recording_llm("final answer", captured)
 
-        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+        config = LangGraphOrchestratorBackendConfig(
             graph_type="executor",
             nodes=[LangGraphNodeConfig(name="executor", model_id="exec")],
             orchestrator_instructions="You are an expert.",
         )
         with patch(
-            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            "nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph._make_llm",
             return_value=executor_llm,
         ):
             graph = GraphBuilder.build(config)
@@ -1027,18 +1109,20 @@ class TestInstructionsFlowToLLM:
 
         from langchain_core.messages import HumanMessage, SystemMessage
 
-        from nemo_switchyard.config.orchestrator.langgraph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.config import (
             LangGraphNodeConfig,
-            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+            LangGraphOrchestratorBackendConfig,
         )
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
+            GraphBuilder,
+        )
 
         executor_capture: list = []
         reviewer_capture: list = []
         executor_llm = self._make_recording_llm("draft", executor_capture)
         reviewer_llm = self._make_recording_llm("reviewed", reviewer_capture)
 
-        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+        config = LangGraphOrchestratorBackendConfig(
             graph_type="evaluator",
             nodes=[
                 LangGraphNodeConfig(name="executor", model_id="exec"),
@@ -1050,7 +1134,7 @@ class TestInstructionsFlowToLLM:
             orchestrator_instructions="You are an expert assistant.",
         )
         with patch(
-            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            "nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph._make_llm",
             side_effect=[executor_llm, reviewer_llm],
         ):
             graph = GraphBuilder.build(config)
@@ -1076,11 +1160,13 @@ class TestInstructionsFlowToLLM:
 
         from langchain_core.messages import HumanMessage, SystemMessage
 
-        from nemo_switchyard.config.orchestrator.langgraph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.config import (
             LangGraphNodeConfig,
-            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+            LangGraphOrchestratorBackendConfig,
         )
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
+            GraphBuilder,
+        )
 
         planner_capture: list = []
         executor_capture: list = []
@@ -1091,7 +1177,7 @@ class TestInstructionsFlowToLLM:
             '{"status": "complete", "answer": "final"}', executor_capture,
         )
 
-        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+        config = LangGraphOrchestratorBackendConfig(
             graph_type="plan_execute",
             nodes=[
                 LangGraphNodeConfig(
@@ -1103,7 +1189,7 @@ class TestInstructionsFlowToLLM:
             orchestrator_instructions="Follow the plan precisely.",
         )
         with patch(
-            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            "nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph._make_llm",
             side_effect=[planner_llm, executor_llm],
         ):
             graph = GraphBuilder.build(config)
@@ -1133,21 +1219,23 @@ class TestInstructionsFlowToLLM:
 
         from langchain_core.messages import HumanMessage, SystemMessage
 
-        from nemo_switchyard.config.orchestrator.langgraph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.config import (
             LangGraphNodeConfig,
-            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+            LangGraphOrchestratorBackendConfig,
         )
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
+            GraphBuilder,
+        )
 
         captured: list = []
         executor_llm = self._make_recording_llm("ok", captured)
 
-        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+        config = LangGraphOrchestratorBackendConfig(
             graph_type="executor",
             nodes=[LangGraphNodeConfig(name="executor", model_id="exec")],
         )
         with patch(
-            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            "nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph._make_llm",
             return_value=executor_llm,
         ):
             graph = GraphBuilder.build(config)
@@ -1213,23 +1301,25 @@ class TestIterationCounterSemantics:
 
         from langchain_core.messages import HumanMessage
 
-        from nemo_switchyard.config.orchestrator.langgraph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.config import (
             LangGraphNodeConfig,
-            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+            LangGraphOrchestratorBackendConfig,
         )
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
+            GraphBuilder,
+        )
 
         captured: list = []
         llm = self._tool_calling_llm(captured)
         tool = self._dummy_tool()
 
-        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+        config = LangGraphOrchestratorBackendConfig(
             graph_type="executor",
             nodes=[LangGraphNodeConfig(name="executor", model_id="exec")],
             max_iterations=10,
         )
         with patch(
-            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            "nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph._make_llm",
             return_value=llm,
         ):
             graph = GraphBuilder.build(config, internal_tools=[tool])
@@ -1259,23 +1349,25 @@ class TestIterationCounterSemantics:
 
         from langchain_core.messages import HumanMessage
 
-        from nemo_switchyard.config.orchestrator.langgraph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.config import (
             LangGraphNodeConfig,
-            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+            LangGraphOrchestratorBackendConfig,
         )
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
+            GraphBuilder,
+        )
 
         captured: list = []
         llm = self._tool_calling_llm(captured)
         tool = self._dummy_tool()
 
-        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+        config = LangGraphOrchestratorBackendConfig(
             graph_type="executor",
             nodes=[LangGraphNodeConfig(name="executor", model_id="exec")],
             max_iterations=1,
         )
         with patch(
-            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            "nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph._make_llm",
             return_value=llm,
         ):
             graph = GraphBuilder.build(config, internal_tools=[tool])
@@ -1295,7 +1387,7 @@ class TestStructuredVerdictParser:
     """Unit tests for ``_parse_structured_verdict``."""
 
     def test_parses_clean_pass_verdict(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
             _parse_structured_verdict,
         )
 
@@ -1307,7 +1399,7 @@ class TestStructuredVerdictParser:
         assert verdict["patch"] is None
 
     def test_parses_clean_fail_verdict_with_patch(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
             _parse_structured_verdict,
         )
 
@@ -1319,7 +1411,7 @@ class TestStructuredVerdictParser:
         assert verdict["patch"] == "fixed answer"
 
     def test_extracts_json_from_surrounding_prose(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
             _parse_structured_verdict,
         )
 
@@ -1333,7 +1425,7 @@ class TestStructuredVerdictParser:
         assert verdict["patch"] == "p"
 
     def test_falls_back_to_pass_on_garbage(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
             _parse_structured_verdict,
         )
 
@@ -1342,7 +1434,7 @@ class TestStructuredVerdictParser:
         assert verdict["patch"] is None
 
     def test_falls_back_to_pass_on_empty_input(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
             _parse_structured_verdict,
         )
 
@@ -1351,7 +1443,7 @@ class TestStructuredVerdictParser:
 
     def test_falls_back_when_status_is_unknown(self):
         """Unknown status values default to pass (fail-safe)."""
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
             _parse_structured_verdict,
         )
 
@@ -1359,7 +1451,7 @@ class TestStructuredVerdictParser:
         assert verdict["status"] == "pass"
 
     def test_non_list_issues_coerced_to_empty(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
             _parse_structured_verdict,
         )
 
@@ -1369,7 +1461,7 @@ class TestStructuredVerdictParser:
         assert verdict["issues"] == []
 
     def test_non_string_patch_becomes_none(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
             _parse_structured_verdict,
         )
 
@@ -1408,11 +1500,13 @@ class TestEvaluatorTopologyFixes:
 
         from langchain_core.messages import AIMessage, HumanMessage
 
-        from nemo_switchyard.config.orchestrator.langgraph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.config import (
             LangGraphNodeConfig,
-            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+            LangGraphOrchestratorBackendConfig,
         )
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
+            GraphBuilder,
+        )
 
         executor_capture: list = []
         reviewer_capture: list = []
@@ -1422,7 +1516,7 @@ class TestEvaluatorTopologyFixes:
             '{"status": "pass", "issues": [], "patch": null}', reviewer_capture,
         )
 
-        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+        config = LangGraphOrchestratorBackendConfig(
             graph_type="evaluator",
             nodes=[
                 LangGraphNodeConfig(name="executor", model_id="exec"),
@@ -1431,7 +1525,7 @@ class TestEvaluatorTopologyFixes:
             max_iterations=1,
         )
         with patch(
-            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            "nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph._make_llm",
             side_effect=[executor_llm, reviewer_llm],
         ):
             graph = GraphBuilder.build(config)
@@ -1453,11 +1547,13 @@ class TestEvaluatorTopologyFixes:
 
         from langchain_core.messages import HumanMessage
 
-        from nemo_switchyard.config.orchestrator.langgraph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.config import (
             LangGraphNodeConfig,
-            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+            LangGraphOrchestratorBackendConfig,
         )
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
+            GraphBuilder,
+        )
 
         executor_llm = self._make_recording_llm(
             "The answer is 42.", [],
@@ -1466,7 +1562,7 @@ class TestEvaluatorTopologyFixes:
             '{"status": "pass", "issues": [], "patch": null}', [],
         )
 
-        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+        config = LangGraphOrchestratorBackendConfig(
             graph_type="evaluator",
             nodes=[
                 LangGraphNodeConfig(name="executor", model_id="exec"),
@@ -1474,7 +1570,7 @@ class TestEvaluatorTopologyFixes:
             ],
         )
         with patch(
-            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            "nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph._make_llm",
             side_effect=[executor_llm, reviewer_llm],
         ):
             graph = GraphBuilder.build(config)
@@ -1493,11 +1589,13 @@ class TestEvaluatorTopologyFixes:
 
         from langchain_core.messages import HumanMessage
 
-        from nemo_switchyard.config.orchestrator.langgraph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.config import (
             LangGraphNodeConfig,
-            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+            LangGraphOrchestratorBackendConfig,
         )
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
+            GraphBuilder,
+        )
 
         executor_llm = self._make_recording_llm("The answer is 41.", [])
         reviewer_llm = self._make_recording_llm(
@@ -1505,7 +1603,7 @@ class TestEvaluatorTopologyFixes:
             [],
         )
 
-        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+        config = LangGraphOrchestratorBackendConfig(
             graph_type="evaluator",
             nodes=[
                 LangGraphNodeConfig(name="executor", model_id="exec"),
@@ -1513,7 +1611,7 @@ class TestEvaluatorTopologyFixes:
             ],
         )
         with patch(
-            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            "nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph._make_llm",
             side_effect=[executor_llm, reviewer_llm],
         ):
             graph = GraphBuilder.build(config)
@@ -1533,16 +1631,18 @@ class TestEvaluatorTopologyFixes:
 
         from langchain_core.messages import HumanMessage
 
-        from nemo_switchyard.config.orchestrator.langgraph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.config import (
             LangGraphNodeConfig,
-            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+            LangGraphOrchestratorBackendConfig,
         )
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
+            GraphBuilder,
+        )
 
         executor_llm = self._make_recording_llm("The answer is 42.", [])
         reviewer_llm = self._make_recording_llm("looks fine to me!", [])
 
-        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+        config = LangGraphOrchestratorBackendConfig(
             graph_type="evaluator",
             nodes=[
                 LangGraphNodeConfig(name="executor", model_id="exec"),
@@ -1550,7 +1650,7 @@ class TestEvaluatorTopologyFixes:
             ],
         )
         with patch(
-            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            "nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph._make_llm",
             side_effect=[executor_llm, reviewer_llm],
         ):
             graph = GraphBuilder.build(config)
@@ -1569,7 +1669,7 @@ class TestPlanStep:
     """Unit tests for the frozen PlanStep dataclass."""
 
     def test_defaults(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import PlanStep
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import PlanStep
 
         step = PlanStep(description="do the thing")
         assert step.description == "do the thing"
@@ -1579,7 +1679,7 @@ class TestPlanStep:
     def test_is_frozen(self):
         from dataclasses import FrozenInstanceError
 
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import PlanStep
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import PlanStep
 
         step = PlanStep(description="x")
         with pytest.raises(FrozenInstanceError):
@@ -1588,7 +1688,7 @@ class TestPlanStep:
     def test_replace_produces_new_instance(self):
         from dataclasses import replace
 
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import PlanStep
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import PlanStep
 
         step = PlanStep(description="x")
         updated = replace(step, completed=True, result="done")
@@ -1640,12 +1740,12 @@ class TestPlanExecuteTopology:
 
     @staticmethod
     def _make_config():
-        from nemo_switchyard.config.orchestrator.langgraph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.config import (
             LangGraphNodeConfig,
-            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+            LangGraphOrchestratorBackendConfig,
         )
 
-        return NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+        return LangGraphOrchestratorBackendConfig(
             graph_type="plan_execute",
             nodes=[
                 LangGraphNodeConfig(name="planner", model_id="plan"),
@@ -1670,7 +1770,9 @@ class TestPlanExecuteTopology:
 
         from langchain_core.messages import HumanMessage
 
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
+            GraphBuilder,
+        )
 
         planner_capture: list = []
         executor_capture: list = []
@@ -1687,7 +1789,7 @@ class TestPlanExecuteTopology:
         )
 
         with patch(
-            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            "nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph._make_llm",
             side_effect=[planner_llm, executor_llm],
         ):
             graph = GraphBuilder.build(self._make_config())
@@ -1713,7 +1815,9 @@ class TestPlanExecuteTopology:
 
         from langchain_core.messages import HumanMessage
 
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
+            GraphBuilder,
+        )
 
         planner_llm = self._scripted_llm([self._plan_json(["step A", "step B"])], [])
         executor_llm = self._scripted_llm(
@@ -1721,7 +1825,7 @@ class TestPlanExecuteTopology:
         )
 
         with patch(
-            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            "nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph._make_llm",
             side_effect=[planner_llm, executor_llm],
         ):
             graph = GraphBuilder.build(self._make_config())
@@ -1747,13 +1851,15 @@ class TestPlanExecuteTopology:
 
         from langchain_core.messages import HumanMessage
 
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
+            GraphBuilder,
+        )
 
         planner_llm = self._scripted_llm([self._plan_json(["only step"])], [])
         executor_llm = self._scripted_llm(["just a plain text answer"], [])
 
         with patch(
-            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            "nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph._make_llm",
             side_effect=[planner_llm, executor_llm],
         ):
             graph = GraphBuilder.build(self._make_config())
@@ -1774,7 +1880,9 @@ class TestPlanExecuteTopology:
 
         from langchain_core.messages import HumanMessage
 
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
+            GraphBuilder,
+        )
 
         planner_llm = self._scripted_llm([self._plan_json(["alpha", "beta"])], [])
         exec_capture: list = []
@@ -1783,7 +1891,7 @@ class TestPlanExecuteTopology:
         )
 
         with patch(
-            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            "nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph._make_llm",
             side_effect=[planner_llm, executor_llm],
         ):
             graph = GraphBuilder.build(self._make_config())
@@ -1810,7 +1918,9 @@ class TestPlanExecuteTopology:
 
         from langchain_core.messages import HumanMessage
 
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
+            GraphBuilder,
+        )
 
         planner_llm = self._scripted_llm([self._plan_json(["step 1", "step 2"])], [])
         executor_llm = self._scripted_llm(
@@ -1824,7 +1934,7 @@ class TestPlanExecuteTopology:
         tool = self._dummy_tool()
 
         with patch(
-            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            "nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph._make_llm",
             side_effect=[planner_llm, executor_llm],
         ):
             graph = GraphBuilder.build(self._make_config(), internal_tools=[tool])
@@ -1860,7 +1970,9 @@ class TestPlanExecuteTopology:
 
         from langchain_core.messages import HumanMessage
 
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
+            GraphBuilder,
+        )
 
         planner_llm = self._scripted_llm([self._plan_json(["only step"])], [])
         executor_llm = self._scripted_llm([
@@ -1872,7 +1984,7 @@ class TestPlanExecuteTopology:
         tool = self._dummy_tool()
 
         with patch(
-            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            "nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph._make_llm",
             side_effect=[planner_llm, executor_llm],
         ):
             graph = GraphBuilder.build(self._make_config(), internal_tools=[tool])
@@ -1895,14 +2007,16 @@ class TestPlanExecuteTopology:
 
         from langchain_core.messages import HumanMessage
 
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
+            GraphBuilder,
+        )
 
         planner_llm = self._scripted_llm([""], [])
         exec_capture: list = []
         executor_llm = self._scripted_llm(["should not run"], exec_capture)
 
         with patch(
-            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            "nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph._make_llm",
             side_effect=[planner_llm, executor_llm],
         ):
             graph = GraphBuilder.build(self._make_config())
@@ -1926,7 +2040,9 @@ class TestPlanExecuteTopology:
 
         from langchain_core.messages import HumanMessage
 
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
+            GraphBuilder,
+        )
 
         planner_llm = self._scripted_llm([self._plan_json(["a", "b", "c"])], [])
         executor_llm = self._scripted_llm(
@@ -1934,7 +2050,7 @@ class TestPlanExecuteTopology:
         )
 
         with patch(
-            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            "nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph._make_llm",
             side_effect=[planner_llm, executor_llm],
         ):
             graph = GraphBuilder.build(self._make_config())
@@ -1955,11 +2071,13 @@ class TestPlanExecuteTopology:
 
         from langchain_core.messages import HumanMessage
 
-        from nemo_switchyard.config.orchestrator.langgraph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.config import (
             LangGraphNodeConfig,
-            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+            LangGraphOrchestratorBackendConfig,
         )
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
+            GraphBuilder,
+        )
 
         planner_llm = self._scripted_llm(
             [self._plan_json(["a", "b", "c", "d", "e"])], [],
@@ -1970,7 +2088,7 @@ class TestPlanExecuteTopology:
             exec_capture,
         )
 
-        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+        config = LangGraphOrchestratorBackendConfig(
             graph_type="plan_execute",
             nodes=[
                 LangGraphNodeConfig(name="planner", model_id="plan"),
@@ -1980,7 +2098,7 @@ class TestPlanExecuteTopology:
         )
 
         with patch(
-            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            "nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph._make_llm",
             side_effect=[planner_llm, executor_llm],
         ):
             graph = GraphBuilder.build(config)
@@ -2002,7 +2120,7 @@ class TestStructuredPlanParser:
     """Unit tests for ``_parse_structured_plan``."""
 
     def test_parses_list_of_strings(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
             _parse_structured_plan,
         )
 
@@ -2011,7 +2129,7 @@ class TestStructuredPlanParser:
         assert all(not p.completed for p in plan)
 
     def test_parses_list_of_objects(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
             _parse_structured_plan,
         )
 
@@ -2021,7 +2139,7 @@ class TestStructuredPlanParser:
         assert [p.description for p in plan] == ["A", "B"]
 
     def test_extracts_from_prose(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
             _parse_structured_plan,
         )
 
@@ -2031,7 +2149,7 @@ class TestStructuredPlanParser:
         assert [p.description for p in plan] == ["x"]
 
     def test_empty_on_unparseable(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
             _parse_structured_plan,
         )
 
@@ -2039,7 +2157,7 @@ class TestStructuredPlanParser:
         assert _parse_structured_plan("") == []
 
     def test_skips_empty_descriptions(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
             _parse_structured_plan,
         )
 
@@ -2051,7 +2169,7 @@ class TestExecutorVerdictParser:
     """Unit tests for ``_parse_executor_verdict``."""
 
     def test_parses_complete(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
             _parse_executor_verdict,
         )
 
@@ -2059,7 +2177,7 @@ class TestExecutorVerdictParser:
         assert v == {"status": "complete", "answer": "done", "reason": ""}
 
     def test_parses_replan_needed_with_reason(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
             _parse_executor_verdict,
         )
 
@@ -2070,7 +2188,7 @@ class TestExecutorVerdictParser:
         assert v["reason"] == "missing info"
 
     def test_parses_done_early(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
             _parse_executor_verdict,
         )
 
@@ -2081,7 +2199,7 @@ class TestExecutorVerdictParser:
         assert v["answer"] == "task done"
 
     def test_plain_text_falls_back_to_complete(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
             _parse_executor_verdict,
         )
 
@@ -2090,7 +2208,7 @@ class TestExecutorVerdictParser:
         assert v["answer"] == "just a plain answer"
 
     def test_unknown_status_coerced_to_complete(self):
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
             _parse_executor_verdict,
         )
 
@@ -2147,12 +2265,12 @@ class TestPlanExecuteAdaptivePattern:
 
     @staticmethod
     def _make_config(max_plan_revisions: int = 2):
-        from nemo_switchyard.config.orchestrator.langgraph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.config import (
             LangGraphNodeConfig,
-            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+            LangGraphOrchestratorBackendConfig,
         )
 
-        return NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+        return LangGraphOrchestratorBackendConfig(
             graph_type="plan_execute",
             nodes=[
                 LangGraphNodeConfig(name="planner", model_id="plan"),
@@ -2172,7 +2290,9 @@ class TestPlanExecuteAdaptivePattern:
 
         from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
+            GraphBuilder,
+        )
 
         planner_llm = self._scripted_llm(
             [self._plan_json(["step 1", "step 2"])], [],
@@ -2199,7 +2319,7 @@ class TestPlanExecuteAdaptivePattern:
         tool.invoke = MagicMock(return_value="tool-ok")
 
         with patch(
-            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            "nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph._make_llm",
             side_effect=[planner_llm, executor_llm],
         ):
             graph = GraphBuilder.build(self._make_config(), internal_tools=[tool])
@@ -2241,7 +2361,9 @@ class TestPlanExecuteAdaptivePattern:
 
         from langchain_core.messages import HumanMessage
 
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
+            GraphBuilder,
+        )
 
         planner_capture: list = []
         planner_llm = self._scripted_llm([
@@ -2257,7 +2379,7 @@ class TestPlanExecuteAdaptivePattern:
         ], executor_capture)
 
         with patch(
-            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            "nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph._make_llm",
             side_effect=[planner_llm, executor_llm],
         ):
             graph = GraphBuilder.build(self._make_config())
@@ -2283,7 +2405,9 @@ class TestPlanExecuteAdaptivePattern:
 
         from langchain_core.messages import HumanMessage
 
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
+            GraphBuilder,
+        )
 
         planner_capture: list = []
         planner_llm = self._scripted_llm(
@@ -2296,7 +2420,7 @@ class TestPlanExecuteAdaptivePattern:
         )
 
         with patch(
-            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            "nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph._make_llm",
             side_effect=[planner_llm, executor_llm],
         ):
             graph = GraphBuilder.build(self._make_config(max_plan_revisions=2))
@@ -2318,7 +2442,9 @@ class TestPlanExecuteAdaptivePattern:
 
         from langchain_core.messages import HumanMessage
 
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
+            GraphBuilder,
+        )
 
         planner_llm = self._scripted_llm(
             [self._plan_json(["a", "b", "c", "d"])], [],
@@ -2330,7 +2456,7 @@ class TestPlanExecuteAdaptivePattern:
         ], exec_capture)
 
         with patch(
-            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            "nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph._make_llm",
             side_effect=[planner_llm, executor_llm],
         ):
             graph = GraphBuilder.build(self._make_config())
@@ -2352,13 +2478,15 @@ class TestPlanExecuteAdaptivePattern:
 
         from langchain_core.messages import HumanMessage
 
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
+            GraphBuilder,
+        )
 
         planner_llm = self._scripted_llm([self._plan_json(["one"])], [])
         executor_llm = self._scripted_llm([self._complete("42")], [])
 
         with patch(
-            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            "nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph._make_llm",
             side_effect=[planner_llm, executor_llm],
         ):
             graph = GraphBuilder.build(self._make_config())
@@ -2382,7 +2510,9 @@ class TestPlanExecuteAdaptivePattern:
 
         from langchain_core.messages import HumanMessage
 
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
+            GraphBuilder,
+        )
 
         broken_planner = MagicMock()
         broken_planner.bind_tools = MagicMock(return_value=broken_planner)
@@ -2394,7 +2524,7 @@ class TestPlanExecuteAdaptivePattern:
         )
 
         with patch(
-            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            "nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph._make_llm",
             side_effect=[broken_planner, executor_llm],
         ):
             graph = GraphBuilder.build(self._make_config())
@@ -2417,7 +2547,9 @@ class TestPlanExecuteAdaptivePattern:
 
         from langchain_core.messages import HumanMessage
 
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
+            GraphBuilder,
+        )
 
         planner_llm = self._scripted_llm([self._plan_json(["a"])], [])
         broken_executor = MagicMock()
@@ -2425,7 +2557,7 @@ class TestPlanExecuteAdaptivePattern:
         broken_executor.invoke = MagicMock(side_effect=RuntimeError("kablooey"))
 
         with patch(
-            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            "nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph._make_llm",
             side_effect=[planner_llm, broken_executor],
         ):
             graph = GraphBuilder.build(self._make_config())
@@ -2447,7 +2579,9 @@ class TestPlanExecuteAdaptivePattern:
         from langchain_core.messages import AIMessage, HumanMessage
         from langgraph.checkpoint.memory import MemorySaver
 
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
+            GraphBuilder,
+        )
 
         planner_llm = self._scripted_llm([self._plan_json(["a", "b"])], [])
         # Step 1 emits an EXTERNAL tool_call (no matching internal tool) → interrupt
@@ -2465,7 +2599,7 @@ class TestPlanExecuteAdaptivePattern:
 
         checkpointer = MemorySaver()
         with patch(
-            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            "nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph._make_llm",
             side_effect=[planner_llm, executor_llm],
         ):
             graph = GraphBuilder.build(
@@ -2525,11 +2659,13 @@ class TestReflexionTopology:
 
         from langchain_core.messages import HumanMessage
 
-        from nemo_switchyard.config.orchestrator.langgraph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.config import (
             LangGraphNodeConfig,
-            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+            LangGraphOrchestratorBackendConfig,
         )
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
+            GraphBuilder,
+        )
 
         executor_capture: list = []
         critic_capture: list = []
@@ -2539,7 +2675,7 @@ class TestReflexionTopology:
             ['{"status": "pass", "issues": [], "patch": null}'], critic_capture,
         )
 
-        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+        config = LangGraphOrchestratorBackendConfig(
             graph_type="reflexion",
             nodes=[
                 LangGraphNodeConfig(name="executor", model_id="exec"),
@@ -2548,7 +2684,7 @@ class TestReflexionTopology:
             max_reflections=2,
         )
         with patch(
-            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            "nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph._make_llm",
             side_effect=[executor_llm, critic_llm],
         ):
             graph = GraphBuilder.build(config)
@@ -2573,11 +2709,13 @@ class TestReflexionTopology:
 
         from langchain_core.messages import HumanMessage
 
-        from nemo_switchyard.config.orchestrator.langgraph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.config import (
             LangGraphNodeConfig,
-            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+            LangGraphOrchestratorBackendConfig,
         )
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
+            GraphBuilder,
+        )
 
         executor_capture: list = []
         critic_capture: list = []
@@ -2590,7 +2728,7 @@ class TestReflexionTopology:
             '{"status": "pass", "issues": [], "patch": null}',
         ], critic_capture)
 
-        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+        config = LangGraphOrchestratorBackendConfig(
             graph_type="reflexion",
             nodes=[
                 LangGraphNodeConfig(name="executor", model_id="exec"),
@@ -2599,7 +2737,7 @@ class TestReflexionTopology:
             max_reflections=2,
         )
         with patch(
-            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            "nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph._make_llm",
             side_effect=[executor_llm, critic_llm],
         ):
             graph = GraphBuilder.build(config)
@@ -2624,11 +2762,13 @@ class TestReflexionTopology:
 
         from langchain_core.messages import HumanMessage
 
-        from nemo_switchyard.config.orchestrator.langgraph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.config import (
             LangGraphNodeConfig,
-            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+            LangGraphOrchestratorBackendConfig,
         )
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
+            GraphBuilder,
+        )
 
         executor_capture: list = []
         critic_capture: list = []
@@ -2643,7 +2783,7 @@ class TestReflexionTopology:
             [fail_verdict, fail_verdict, fail_verdict], critic_capture,
         )
 
-        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+        config = LangGraphOrchestratorBackendConfig(
             graph_type="reflexion",
             nodes=[
                 LangGraphNodeConfig(name="executor", model_id="exec"),
@@ -2652,7 +2792,7 @@ class TestReflexionTopology:
             max_reflections=1,
         )
         with patch(
-            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            "nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph._make_llm",
             side_effect=[executor_llm, critic_llm],
         ):
             graph = GraphBuilder.build(config)
@@ -2678,11 +2818,13 @@ class TestReflexionTopology:
 
         from langchain_core.messages import HumanMessage
 
-        from nemo_switchyard.config.orchestrator.langgraph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.config import (
             LangGraphNodeConfig,
-            NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+            LangGraphOrchestratorBackendConfig,
         )
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import GraphBuilder
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
+            GraphBuilder,
+        )
 
         executor_capture: list = []
         critic_capture: list = []
@@ -2695,7 +2837,7 @@ class TestReflexionTopology:
             '{"status": "pass", "issues": [], "patch": null}',
         ], critic_capture)
 
-        config = NemoSwitchyardLangGraphOrchestratorStrategyConfig(
+        config = LangGraphOrchestratorBackendConfig(
             graph_type="reflexion",
             nodes=[
                 LangGraphNodeConfig(name="executor", model_id="exec"),
@@ -2704,7 +2846,7 @@ class TestReflexionTopology:
             max_reflections=2,
         )
         with patch(
-            "nemo_switchyard.strategy.orchestrator.langgraph_graph._make_llm",
+            "nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph._make_llm",
             side_effect=[executor_llm, critic_llm],
         ):
             graph = GraphBuilder.build(config)
@@ -2730,7 +2872,9 @@ class TestReflexionTopology:
 
 class TestLangGraphRecipeFactory:
     def test_single_agent_returns_config(self):
-        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.recipes import (
+            LangGraphRecipeFactory,
+        )
 
         config = LangGraphRecipeFactory.single_agent()
         assert config.graph_type == "executor"
@@ -2739,13 +2883,17 @@ class TestLangGraphRecipeFactory:
         assert config.mcp_servers == []
 
     def test_single_agent_custom_model(self):
-        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.recipes import (
+            LangGraphRecipeFactory,
+        )
 
         config = LangGraphRecipeFactory.single_agent(executor_model="custom-model")
         assert config.nodes[0].model_id == "custom-model"
 
     def test_single_agent_passes_credentials(self):
-        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.recipes import (
+            LangGraphRecipeFactory,
+        )
 
         config = LangGraphRecipeFactory.single_agent(
             api_key="test-key", api_base="http://test:8000/v1",
@@ -2754,15 +2902,21 @@ class TestLangGraphRecipeFactory:
         assert config.base_url == "http://test:8000/v1"
 
     def test_single_agent_accepts_mcp_servers(self):
-        from nemo_switchyard.config.orchestrator.langgraph import MCPServerSpec
-        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.config import (
+            MCPServerSpec,
+        )
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.recipes import (
+            LangGraphRecipeFactory,
+        )
 
         servers = [MCPServerSpec(name="fetch", command="uvx", args=["mcp-server-fetch"])]
         config = LangGraphRecipeFactory.single_agent(mcp_servers=servers)
         assert config.mcp_servers == servers
 
     def test_coder_returns_config(self):
-        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.recipes import (
+            LangGraphRecipeFactory,
+        )
 
         config = LangGraphRecipeFactory.coder()
         assert config.graph_type == "executor"
@@ -2770,7 +2924,9 @@ class TestLangGraphRecipeFactory:
         assert config.mcp_servers == []
 
     def test_evaluator_optimizer_returns_config(self):
-        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.recipes import (
+            LangGraphRecipeFactory,
+        )
 
         config = LangGraphRecipeFactory.evaluator_optimizer()
         assert config.graph_type == "evaluator"
@@ -2780,7 +2936,9 @@ class TestLangGraphRecipeFactory:
         assert "reviewer" in node_names
 
     def test_evaluator_optimizer_custom_models(self):
-        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.recipes import (
+            LangGraphRecipeFactory,
+        )
 
         config = LangGraphRecipeFactory.evaluator_optimizer(
             executor_model="model-a", reviewer_model="model-b",
@@ -2791,7 +2949,9 @@ class TestLangGraphRecipeFactory:
 
     def test_evaluator_optimizer_default_reviewer_is_different_family(self):
         """Executor and reviewer should default to different model families."""
-        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.recipes import (
+            LangGraphRecipeFactory,
+        )
 
         config = LangGraphRecipeFactory.evaluator_optimizer()
         by_name = {n.name: n for n in config.nodes}
@@ -2806,7 +2966,9 @@ class TestLangGraphRecipeFactory:
         )
 
     def test_evaluator_optimizer_reviewer_uses_structured_json_prompt(self):
-        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.recipes import (
+            LangGraphRecipeFactory,
+        )
 
         config = LangGraphRecipeFactory.evaluator_optimizer()
         reviewer = next(n for n in config.nodes if n.name == "reviewer")
@@ -2816,7 +2978,9 @@ class TestLangGraphRecipeFactory:
         assert '"patch"' in instructions
 
     def test_reflexion_returns_config(self):
-        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.recipes import (
+            LangGraphRecipeFactory,
+        )
 
         config = LangGraphRecipeFactory.reflexion()
         assert config.graph_type == "reflexion"
@@ -2824,7 +2988,9 @@ class TestLangGraphRecipeFactory:
         assert set(by_name) == {"executor", "critic"}
 
     def test_reflexion_critic_is_different_family(self):
-        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.recipes import (
+            LangGraphRecipeFactory,
+        )
 
         config = LangGraphRecipeFactory.reflexion()
         by_name = {n.name: n for n in config.nodes}
@@ -2833,7 +2999,9 @@ class TestLangGraphRecipeFactory:
         assert executor_id != critic_id
 
     def test_reflexion_custom_models_and_bound(self):
-        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.recipes import (
+            LangGraphRecipeFactory,
+        )
 
         config = LangGraphRecipeFactory.reflexion(
             executor_model="exec-m",
@@ -2846,7 +3014,9 @@ class TestLangGraphRecipeFactory:
         assert config.max_reflections == 4
 
     def test_reflexion_recipe_is_registered(self):
-        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.recipes import (
+            LangGraphRecipeFactory,
+        )
 
         assert "reflexion" in LangGraphRecipeFactory.RECIPES
         factory = LangGraphRecipeFactory.get("reflexion")
@@ -2854,7 +3024,9 @@ class TestLangGraphRecipeFactory:
         assert config.graph_type == "reflexion"
 
     def test_cost_optimized_returns_config(self):
-        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.recipes import (
+            LangGraphRecipeFactory,
+        )
 
         config = LangGraphRecipeFactory.cost_optimized()
         assert config.graph_type == "plan_execute"
@@ -2873,7 +3045,9 @@ class TestLangGraphRecipeFactory:
         model to execute.  If this default ever flips again, update
         the ``cost_optimized`` docstring's cost-shape discussion too.
         """
-        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.recipes import (
+            LangGraphRecipeFactory,
+        )
 
         config = LangGraphRecipeFactory.cost_optimized()
         by_name = {n.name: n for n in config.nodes}
@@ -2888,7 +3062,9 @@ class TestLangGraphRecipeFactory:
 
     def test_cost_optimized_planner_prompt_primes_for_weak_executor(self):
         """The planner's system prompt should frame decomposition for a weaker executor."""
-        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.recipes import (
+            LangGraphRecipeFactory,
+        )
 
         config = LangGraphRecipeFactory.cost_optimized()
         planner = next(n for n in config.nodes if n.name == "planner")
@@ -2900,7 +3076,9 @@ class TestLangGraphRecipeFactory:
         assert '"steps"' in instructions
 
     def test_cost_optimized_custom_models(self):
-        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.recipes import (
+            LangGraphRecipeFactory,
+        )
 
         config = LangGraphRecipeFactory.cost_optimized(
             planner_model="cheap-llm", executor_model="expensive-llm",
@@ -2910,7 +3088,9 @@ class TestLangGraphRecipeFactory:
         assert by_name["executor"].model_id == "expensive-llm"
 
     def test_plan_execution_returns_config(self):
-        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.recipes import (
+            LangGraphRecipeFactory,
+        )
 
         config = LangGraphRecipeFactory.plan_execution()
         assert config.graph_type == "plan_execute"
@@ -2920,7 +3100,9 @@ class TestLangGraphRecipeFactory:
         assert "executor" in node_names
 
     def test_plan_execution_custom_models(self):
-        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.recipes import (
+            LangGraphRecipeFactory,
+        )
 
         config = LangGraphRecipeFactory.plan_execution(
             planner_model="plan-llm", executor_model="exec-llm",
@@ -2930,15 +3112,19 @@ class TestLangGraphRecipeFactory:
         assert by_name["executor"].model_id == "exec-llm"
 
     def test_get_valid_preset(self):
-        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.recipes import (
+            LangGraphRecipeFactory,
+        )
 
         factory = LangGraphRecipeFactory.get("single_agent")
         config = factory()
         assert len(config.nodes) == 1
 
     def test_get_all_presets(self):
-        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
-        from nemo_switchyard.strategy.orchestrator.langgraph_graph import (
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.recipes import (
+            LangGraphRecipeFactory,
+        )
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
             GraphBuilder,
         )
 
@@ -2949,63 +3135,77 @@ class TestLangGraphRecipeFactory:
             assert len(config.nodes) >= 1
 
     def test_get_invalid_preset_raises(self):
-        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.recipes import (
+            LangGraphRecipeFactory,
+        )
 
         with pytest.raises(ValueError, match="Unknown LangGraph"):
             LangGraphRecipeFactory.get("nonexistent")
 
 
 # ---------------------------------------------------------------------------
-# Recipe integration (NemoSwitchyardRecipes.orchestrator_langgraph_recipe)
+# Recipe integration (build_switchyard — V2 SwitchyardV2 factory)
 # ---------------------------------------------------------------------------
 
 
 class TestRecipeIntegration:
-    def test_preset_creates_valid_chain(self):
-        from nemo_switchyard.core.nemo_switchyard import NemoSwitchyard
-        from nemo_switchyard.core.recipes import NemoSwitchyardRecipes
+    def test_preset_creates_valid_switchyard_v2(self):
+        from nemo_switchyard.foundation.infra.switchyard_v2 import SwitchyardV2
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator import (
+            build_switchyard,
+        )
 
-        proxy = NemoSwitchyardRecipes.orchestrator_langgraph_recipe(
+        sw = build_switchyard(
             preset="single_agent",
             api_key="test-key",
             base_url="http://localhost:9999/v1",
         )
-        assert isinstance(proxy, NemoSwitchyard)
-        assert len(proxy.strategies) == 3
+        assert isinstance(sw, SwitchyardV2)
+        # V2 chain for the orchestrator: backend + translator.
+        component_names = [type(c).__name__ for c in sw.iter_components()]
+        assert component_names == [
+            "LangGraphOrchestratorLLMBackend",
+            "DefaultResponseTranslator",
+        ]
 
-    def test_config_creates_valid_chain(self):
-        from nemo_switchyard.config.orchestrator.recipes import LangGraphRecipeFactory
-        from nemo_switchyard.core.nemo_switchyard import NemoSwitchyard
-        from nemo_switchyard.core.recipes import NemoSwitchyardRecipes
+    def test_config_creates_valid_switchyard_v2(self):
+        from nemo_switchyard.foundation.infra.switchyard_v2 import SwitchyardV2
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator import (
+            LangGraphRecipeFactory,
+            build_switchyard,
+        )
 
         config = LangGraphRecipeFactory.coder(
             api_key="test-key", api_base="http://localhost:9999/v1",
         )
-        proxy = NemoSwitchyardRecipes.orchestrator_langgraph_recipe(config=config)
-        assert isinstance(proxy, NemoSwitchyard)
+        sw = build_switchyard(config=config)
+        assert isinstance(sw, SwitchyardV2)
 
     def test_invalid_preset_raises(self):
-        from nemo_switchyard.core.recipes import NemoSwitchyardRecipes
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator import (
+            build_switchyard,
+        )
 
         with pytest.raises(ValueError, match="Unknown LangGraph"):
-            NemoSwitchyardRecipes.orchestrator_langgraph_recipe(
-                preset="nonexistent",
-                api_key="key",
-            )
+            build_switchyard(preset="nonexistent", api_key="key")
 
     def test_no_preset_no_model_raises(self):
-        from nemo_switchyard.core.recipes import NemoSwitchyardRecipes
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator import (
+            build_switchyard,
+        )
 
         with pytest.raises(ValueError, match="executor_model is required"):
-            NemoSwitchyardRecipes.orchestrator_langgraph_recipe(api_key="key")
+            build_switchyard(api_key="key")
 
     def test_individual_params(self):
-        from nemo_switchyard.core.nemo_switchyard import NemoSwitchyard
-        from nemo_switchyard.core.recipes import NemoSwitchyardRecipes
+        from nemo_switchyard.foundation.infra.switchyard_v2 import SwitchyardV2
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator import (
+            build_switchyard,
+        )
 
-        proxy = NemoSwitchyardRecipes.orchestrator_langgraph_recipe(
+        sw = build_switchyard(
             executor_model="gpt-4o",
             api_key="test-key",
             base_url="http://localhost:9999/v1",
         )
-        assert isinstance(proxy, NemoSwitchyard)
+        assert isinstance(sw, SwitchyardV2)

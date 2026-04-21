@@ -25,9 +25,9 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Annotated, Any
 
-from nemo_switchyard.config.orchestrator.langgraph import (
+from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.config import (
     LangGraphNodeConfig,
-    NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+    LangGraphOrchestratorBackendConfig,
 )
 
 logger = logging.getLogger(__name__)
@@ -350,7 +350,7 @@ def _parse_executor_verdict(text: str) -> dict[str, Any]:
 
 def _make_llm(
     node_cfg: LangGraphNodeConfig,
-    config: NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+    config: LangGraphOrchestratorBackendConfig,
 ) -> Any:
     """Create a ``ChatOpenAI`` instance from a node config."""
     from langchain_openai import ChatOpenAI
@@ -389,7 +389,7 @@ def _prepend_system(
 
 def _resolve_instructions(
     node_cfg: LangGraphNodeConfig,
-    config: NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+    config: LangGraphOrchestratorBackendConfig,
 ) -> str | None:
     """Pick the system prompt for a node.
 
@@ -416,7 +416,7 @@ def _make_tool_handler(internal_tools: list[Any]) -> Callable[[dict], dict]:
        internal tool execution therefore stays within the semantic
        budget set by ``max_iterations``.  The framework-level
        ``recursion_limit`` still bounds total super-steps — see
-       ``NemoSwitchyardLangGraphOrchestratorStrategy._build_graph_config``.
+       ``LangGraphOrchestratorLLMBackend._build_graph_config``.
     """
     def tool_handler(state: dict) -> dict:
         from langgraph.types import interrupt
@@ -489,7 +489,7 @@ def _make_route_after_executor(max_iterations: int) -> Callable[[dict], str]:
 
 def _get_node_config(
     name: str,
-    config: NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+    config: LangGraphOrchestratorBackendConfig,
 ) -> LangGraphNodeConfig:
     """Look up a node by name, falling back to the first node."""
     by_name = {n.name: n for n in config.nodes}
@@ -517,7 +517,7 @@ def _compile(graph: Any, checkpointer: Any) -> Any:
 # ---------------------------------------------------------------------------
 
 def _build_executor_graph(
-    config: NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+    config: LangGraphOrchestratorBackendConfig,
     internal_tools: list[Any] | None,
     checkpointer: Any,
 ) -> Any:
@@ -572,7 +572,7 @@ def _build_executor_graph(
 # ---------------------------------------------------------------------------
 
 def _build_evaluator_graph(
-    config: NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+    config: LangGraphOrchestratorBackendConfig,
     internal_tools: list[Any] | None,
     checkpointer: Any,
 ) -> Any:
@@ -707,7 +707,7 @@ def _build_evaluator_graph(
 # ---------------------------------------------------------------------------
 
 def _build_plan_execute_graph(
-    config: NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+    config: LangGraphOrchestratorBackendConfig,
     internal_tools: list[Any] | None,
     checkpointer: Any,
 ) -> Any:
@@ -1012,7 +1012,7 @@ def _build_plan_execute_graph(
 # ---------------------------------------------------------------------------
 
 def _build_reflexion_graph(
-    config: NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+    config: LangGraphOrchestratorBackendConfig,
     internal_tools: list[Any] | None,
     checkpointer: Any,
 ) -> Any:
@@ -1104,7 +1104,7 @@ def _build_reflexion_graph(
 # ---------------------------------------------------------------------------
 
 _BuilderFn = Callable[
-    [NemoSwitchyardLangGraphOrchestratorStrategyConfig, list[Any] | None, Any],
+    [LangGraphOrchestratorBackendConfig, list[Any] | None, Any],
     Any,
 ]
 
@@ -1129,7 +1129,7 @@ class GraphBuilder:
     @classmethod
     def build(
         cls,
-        config: NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+        config: LangGraphOrchestratorBackendConfig,
         internal_tools: list[Any] | None = None,
         checkpointer: Any = None,
     ) -> Any:
@@ -1151,7 +1151,7 @@ class GraphBuilder:
 # Checkpointer factory
 # ---------------------------------------------------------------------------
 
-def build_checkpointer(config: NemoSwitchyardLangGraphOrchestratorStrategyConfig) -> Any:
+def build_checkpointer(config: LangGraphOrchestratorBackendConfig) -> Any:
     """Instantiate the checkpointer from config."""
     cfg = config.checkpointer
     if cfg.backend == "memory":
@@ -1171,7 +1171,7 @@ def build_checkpointer(config: NemoSwitchyardLangGraphOrchestratorStrategyConfig
 # ---------------------------------------------------------------------------
 
 async def connect_mcp(
-    config: NemoSwitchyardLangGraphOrchestratorStrategyConfig,
+    config: LangGraphOrchestratorBackendConfig,
 ) -> tuple[Any, list[Any], set[str]]:
     """Start MCP servers and load tools as LangChain BaseTool objects.
 

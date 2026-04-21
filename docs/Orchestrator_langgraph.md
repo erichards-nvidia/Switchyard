@@ -1,4 +1,4 @@
-# LangGraph Orchestrator Strategy — Implementation Plan
+# LangGraph Orchestrator — Implementation Plan
 
 Using LangGraph as an alternative orchestration engine for Switchyard,
 solving the external tool passthrough limitation of the OpenAI Agents SDK.
@@ -6,6 +6,31 @@ solving the external tool passthrough limitation of the OpenAI Agents SDK.
 See [orchestrator_harness.md](orchestrator_harness.md) for the broader
 orchestrator design — MCP tool layer, centralized executor pattern, and
 the Agents SDK implementation.
+
+## Current layout (V2 foundation)
+
+The LangGraph orchestrator has been ported from the V1 `NemoSwitchyardStrategy`
+pattern to the V2 `LLMBackend` role and now lives under
+`nemo_switchyard/internal_usage_cases/langgraph_orchestrator/`:
+
+| Module | Role |
+|--------|------|
+| `backend.py` | `LangGraphOrchestratorLLMBackend(LLMBackend)` — the V2 backend. Drives the graph and wraps results as `CompletionChatResponse` / `StreamingChatResponse`. |
+| `config.py` | `LangGraphOrchestratorBackendConfig`, `LangGraphNodeConfig`, `LangGraphCheckpointerConfig`, `MCPServerSpec`. |
+| `graph.py` | Graph topologies (executor / evaluator / plan_execute / reflexion), `GraphBuilder`, `build_checkpointer`, `connect_mcp`, `PlanStep`. |
+| `stats.py` | `LangGraphOrchestratorStats`, `StatsCallbackHandler`. |
+| `recipes.py` | `LangGraphRecipeFactory` (six presets) and `build_switchyard(...)` — the V2 counterpart to the removed `NemoSwitchyardRecipes.orchestrator_langgraph_recipe`. |
+
+The V1 paths (`strategy/orchestrator/`, `config/orchestrator/`) and the
+V1 recipe `orchestrator_langgraph_recipe` have been removed.  The CLI
+`nemo-switchyard orchestrator --engine langgraph` now constructs a
+`SwitchyardV2` via `build_switchyard(...)` and serves it through the V2
+endpoint set (which omits `/health` and `/v1/models` until they become
+version-agnostic).
+
+The rest of this document is the original implementation plan — kept for
+history.  Where it references `strategy/orchestrator/...` or
+`config/orchestrator/...` paths, substitute the V2 locations above.
 
 ## Problem recap
 

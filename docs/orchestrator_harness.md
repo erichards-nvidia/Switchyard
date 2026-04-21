@@ -4,6 +4,15 @@ Extending the orchestrator strategy to support specialist agents with
 **real tools** — web search, git analysis, code execution — that work
 with **any model backend** (Qwen, Nemotron, Llama, GPT, etc.).
 
+> **Status note.**  The LangGraph orchestrator has moved to the V2
+> foundation pattern under
+> `nemo_switchyard/internal_usage_cases/langgraph_orchestrator/` (as an
+> `LLMBackend`).  The Agents SDK orchestrator described below remains as
+> the V1 `NemoSwitchyardStrategy` under
+> `nemo_switchyard/deprecated/agents_sdk/`.  See
+> [Orchestrator_langgraph.md](Orchestrator_langgraph.md) for the V2
+> layout and entry points.
+
 ## Background
 
 The orchestrator strategy (`NemoSwitchyardOrchestratorStrategy`) wraps the

@@ -415,9 +415,21 @@ def _cmd_orchestrator(args: argparse.Namespace) -> None:
     engine = getattr(args, "engine", "agents-sdk")
     preset = getattr(args, "preset", None)
 
-    # ----- LangGraph engine -----
+    # ----- LangGraph engine (V2 foundation) -----
     if engine == "langgraph":
-        switchyard = NemoSwitchyardRecipes.orchestrator_langgraph_recipe(
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator import (
+            LangGraphRecipeFactory,
+            build_switchyard,
+        )
+
+        if preset is not None and preset not in LangGraphRecipeFactory.RECIPES:
+            raise SystemExit(
+                f"--engine langgraph does not support preset {preset!r}. "
+                f"Available LangGraph presets: {LangGraphRecipeFactory.RECIPES}. "
+                f"(The Agents SDK presets only apply with --engine agents-sdk.)"
+            )
+
+        switchyard = build_switchyard(
             preset=preset,
             executor_model=args.orchestrator_model,
             api_key=api_key,
@@ -425,12 +437,12 @@ def _cmd_orchestrator(args: argparse.Namespace) -> None:
             max_iterations=getattr(args, "max_iterations", 25),
         )
         logger.info(
-            "LangGraph orchestrator: model=%s, preset=%s, max_iterations=%d",
+            "LangGraph orchestrator (V2): model=%s, preset=%s, max_iterations=%d",
             args.orchestrator_model,
             preset or "(none)",
             getattr(args, "max_iterations", 25),
         )
-        _build_and_serve(args, switchyard.strategies, inbound_default="openai")
+        build_and_serve(args, switchyard, inbound_default="openai")
         return
 
     # ----- Agents SDK engine (default) -----
@@ -787,13 +799,25 @@ def _build_parser() -> argparse.ArgumentParser:
         help="LangGraph graph execution step limit (default: 25)",
     )
     from nemo_switchyard.deprecated.agents_sdk import OrchestratorRecipeFactory
+    from nemo_switchyard.internal_usage_cases.langgraph_orchestrator import (
+        LangGraphRecipeFactory,
+    )
+    # Union of Agents-SDK and LangGraph preset names.  The _cmd_orchestrator
+    # dispatcher validates that the picked preset belongs to the selected
+    # engine (otherwise argparse would reject valid LangGraph presets like
+    # "coder" / "reflexion" before the dispatcher ever saw them).
+    _preset_choices = sorted(
+        {*OrchestratorRecipeFactory.RECIPES, *LangGraphRecipeFactory.RECIPES}
+    )
     orc.add_argument(
         "--preset", type=str, default=None,
-        choices=OrchestratorRecipeFactory.RECIPES,
+        choices=_preset_choices,
         help=(
-            "Named recipe preset. Configures specialists, prompts, and "
-            "descriptions automatically. Explicit flags override preset "
-            "defaults."
+            "Named recipe preset. Agents-SDK presets: "
+            f"{OrchestratorRecipeFactory.RECIPES}. LangGraph presets: "
+            f"{LangGraphRecipeFactory.RECIPES}. Explicit flags override "
+            "preset defaults; --engine determines which engine consumes "
+            "the preset."
         ),
     )
     orc.add_argument(
