@@ -138,7 +138,7 @@ class TestVllmRouterArgs:
 class TestPassthroughExecution:
     """Passthrough subcommand wires strategies + endpoints correctly."""
 
-    @patch("nemo_switchyard.server.run_server.NemoSwitchyardServer")
+    @patch("nemo_switchyard.foundation.server.server_util.NemoSwitchyardServer")
     def test_openai_inbound_creates_correct_endpoints(self, MockServer):
         mock_instance = MagicMock()
         MockServer.return_value = mock_instance
@@ -159,7 +159,7 @@ class TestPassthroughExecution:
         assert AnthropicMessagesEndpoint not in types
         mock_instance.serve.assert_called_once()
 
-    @patch("nemo_switchyard.server.run_server.NemoSwitchyardServer")
+    @patch("nemo_switchyard.foundation.server.server_util.NemoSwitchyardServer")
     def test_anthropic_inbound_creates_correct_endpoints(self, MockServer):
         mock_instance = MagicMock()
         MockServer.return_value = mock_instance
@@ -175,7 +175,7 @@ class TestPassthroughExecution:
         assert AnthropicMessagesEndpoint in types
         assert OpenAIChatEndpoint not in types
 
-    @patch("nemo_switchyard.server.run_server.NemoSwitchyardServer")
+    @patch("nemo_switchyard.foundation.server.server_util.NemoSwitchyardServer")
     def test_both_inbound(self, MockServer):
         mock_instance = MagicMock()
         MockServer.return_value = mock_instance
@@ -191,7 +191,7 @@ class TestPassthroughExecution:
         assert OpenAIChatEndpoint in types
         assert AnthropicMessagesEndpoint in types
 
-    @patch("nemo_switchyard.server.run_server.NemoSwitchyardServer")
+    @patch("nemo_switchyard.foundation.server.server_util.NemoSwitchyardServer")
     def test_strategies_without_rl(self, MockServer):
         mock_instance = MagicMock()
         MockServer.return_value = mock_instance
@@ -205,7 +205,7 @@ class TestPassthroughExecution:
         assert len(switchyard.strategies) == 1
         assert isinstance(switchyard.strategies[0], NemoSwitchyardOpenAIClientStrategy)
 
-    @patch("nemo_switchyard.server.run_server.NemoSwitchyardServer")
+    @patch("nemo_switchyard.foundation.server.server_util.NemoSwitchyardServer")
     def test_strategies_with_rl(self, MockServer):
         mock_instance = MagicMock()
         MockServer.return_value = mock_instance
@@ -227,7 +227,7 @@ class TestPassthroughExecution:
         assert isinstance(switchyard.strategies[1], NemoSwitchyardOpenAIClientStrategy)
         assert isinstance(switchyard.strategies[2], NemoSwitchyardStreamingDataLoggingStrategy)
 
-    @patch("nemo_switchyard.server.run_server.NemoSwitchyardServer")
+    @patch("nemo_switchyard.foundation.server.server_util.NemoSwitchyardServer")
     def test_strategy_uses_openai_backend(self, MockServer):
         mock_instance = MagicMock()
         MockServer.return_value = mock_instance
@@ -247,7 +247,7 @@ class TestPassthroughExecution:
 
 
 class TestOpencodeExecution:
-    @patch("nemo_switchyard.server.run_server.NemoSwitchyardServer")
+    @patch("nemo_switchyard.foundation.server.server_util.NemoSwitchyardServer")
     def test_strategy_chain(self, MockServer):
         mock_instance = MagicMock()
         MockServer.return_value = mock_instance
@@ -270,7 +270,7 @@ class TestOpencodeExecution:
         assert isinstance(switchyard.strategies[3], NemoSwitchyardStreamingDataLoggingStrategy)
         assert isinstance(switchyard.strategies[4], NemoSwitchyardDebugStrategy)
 
-    @patch("nemo_switchyard.server.run_server.NemoSwitchyardServer")
+    @patch("nemo_switchyard.foundation.server.server_util.NemoSwitchyardServer")
     def test_opencode_default_inbound_is_openai(self, MockServer):
         mock_instance = MagicMock()
         MockServer.return_value = mock_instance

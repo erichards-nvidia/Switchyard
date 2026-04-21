@@ -2,7 +2,8 @@
 
 Kept for backward compatibility with existing callers.  Prefer
 :class:`LangGraphRecipeFactory` in
-``nemo_switchyard.config.orchestrator.recipes`` for new work.
+``nemo_switchyard.internal_usage_cases.langgraph_orchestrator.recipes``
+for new work.
 """
 
 from __future__ import annotations

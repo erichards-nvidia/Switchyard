@@ -2,9 +2,9 @@
 
 The Agents SDK orchestrator cannot propagate ``interrupt()`` across
 nested ``Runner.run()`` boundaries, which blocks external client-tool
-passthrough.  The LangGraph orchestrator
-(:mod:`nemo_switchyard.strategy.orchestrator.langgraph`) is the
-recommended replacement.
+passthrough.  The V2 LangGraph orchestrator
+(:mod:`nemo_switchyard.internal_usage_cases.langgraph_orchestrator`) is
+the recommended replacement.
 
 The public names below remain importable for backward compatibility
 but should not be used for new code.
