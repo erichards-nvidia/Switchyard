@@ -138,7 +138,10 @@ After the benchmark completes:
    - `tiers.strong` and `tiers.weak`: `{model, calls, request_pct, total_tokens, token_pct}`
    - `models.<name>`: `{tier, calls, prompt_tokens, completion_tokens, reasoning_tokens, cached_tokens, cache_creation_tokens, token_pct}`
 3. The script also prints the cost breakdown from `nemo_switchyard.core.cost_estimator.format_cost_report` (one entry per model, with base / cache-write / cache-read splits).
-4. Check for saved stats in `tmp/router_runs/stats_${TIMESTAMP}.json` and display the latest. The `_meta` block includes `strong_probability`, dataset / agent / model, git info, harbor exit code.
+4. Per-run artifacts are written to `reports/tb_runs/${TIMESTAMP}/` — a **tracked** directory:
+   - `stats.json` — the stats payload above plus `_meta` (git branch/commit/dirty, strong_probability, dataset/agent/model, harbor exit code, hostname, user) and `cost_estimate`
+   - `harbor_result.json` — copied from `jobs/<harbor_ts>/result.json`; per-task pass/fail and overall score
+   Show `reports/tb_runs/${TIMESTAMP}/` to the user and note that it is ready to commit.
 
 ### Step 6: Clean up
 
@@ -148,12 +151,24 @@ Stop the background router server:
 lsof -ti:${port} | xargs kill -9 2>/dev/null || true
 ```
 
+### Step 7: Share the run (optional but encouraged)
+
+The harness already prints a copy-paste git hint. Only run these commands if the user asks you to push — otherwise just remind them:
+
+```bash
+git add reports/tb_runs/${TIMESTAMP}
+git commit -m "tb_runs: ${TIMESTAMP}"
+git push
+```
+
+Ask before pushing, so the user can edit the commit message to describe the experiment (e.g., `tb_runs: 2026-04-22_12-00-00 — gpt-5.2 vs nemotron-3-super-v3 @ p=0.7, reasoning high`). See [`reports/tb_runs/README.md`](../../reports/tb_runs/README.md) for the review-across-runs one-liners.
+
 ## Important Notes
 
 - The router server must be started BEFORE running the benchmark script.
 - The benchmark script checks server health at startup and will fail if the server isn't ready.
 - `--strong-probability` is the tuning knob: higher = more strong traffic.
 - The `reasoning_effort` parameter passed to the harbor script is what the *client* (Harbor) sends to the proxy. The `strong_reasoning_effort` / `weak_reasoning_effort` flags on the server control whether the proxy rewrites that field before forwarding to the upstream model.
-- Stats are auto-saved to `tmp/router_runs/stats_YYYY-MM-DD_HH-MM-SS.json` with cost estimates already computed (`cost_estimate` block in the saved JSON).
+- Stats and Harbor `result.json` are auto-saved to `reports/tb_runs/YYYY-MM-DD_HH-MM-SS/` (tracked directory) with cost estimates already computed in `stats.json.cost_estimate`. The harness prints a `git add/commit/push` hint at the end of every run — share runs by committing that directory.
 - If you disabled stats at server start (`--disable-stats`), the script will warn that it couldn't fetch stats and skip the summary — but the Harbor run itself still succeeds.
 - Heterogeneous tiers work out of the box: set `--strong-backend-format anthropic` to drive the strong tier over `/v1/messages` while the weak tier uses OpenAI Chat Completions on the same server.

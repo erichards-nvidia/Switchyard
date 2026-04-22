@@ -108,7 +108,7 @@ harbor run \
 
 ### Read routing stats
 
-Stats are exposed at `GET /v1/routing/stats` using the V2 hybrid wire shape (`tiers.{strong,weak}` + per-`models.<name>` dict). The helper script prints a summary automatically and saves the raw JSON + a pre-computed cost estimate to `tmp/router_runs/stats_${TIMESTAMP}.json`.
+Stats are exposed at `GET /v1/routing/stats` using the V2 hybrid wire shape (`tiers.{strong,weak}` + per-`models.<name>` dict). The helper script prints a summary automatically and saves the raw JSON + a pre-computed cost estimate to `reports/tb_runs/${TIMESTAMP}/stats.json` (a tracked directory — commit + push to share; see [`reports/tb_runs/README.md`](../reports/tb_runs/README.md)). It also copies Harbor's per-task `result.json` alongside it as `harbor_result.json`.
 
 To fetch manually:
 

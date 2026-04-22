@@ -141,6 +141,24 @@ Score: 50.6%
 
 When using `run_terminal_bench_harbor.sh`, routing statistics are printed automatically after the run finishes (the script resets stats before the run so the numbers reflect only this run). The cost breakdown comes from [`nemo_switchyard/core/cost_estimator.py`](../nemo_switchyard/core/cost_estimator.py), which knows the current pricing for GPT-5.2, Nemotron-3-super-v3, Claude Opus / Sonnet / Haiku (including cache-read / cache-write multipliers on Anthropic).
 
+In addition to printing, the script drops a per-run bundle under a **tracked** directory:
+
+```
+reports/tb_runs/<timestamp>/
+├── stats.json          <- router stats + cost_estimate + _meta (git branch/commit/dirty, strong_probability, dataset/agent/model, harbor exit, hostname, user)
+└── harbor_result.json  <- copy of jobs/<harbor_ts>/result.json (per-task pass/fail + overall score)
+```
+
+The bulky per-task trial logs stay under `jobs/<harbor_ts>/` (gitignored). Only the two JSONs above are committed. To share the run with the team:
+
+```bash
+git add reports/tb_runs/<timestamp>
+git commit -m "tb_runs: <timestamp> — <short description>"
+git push
+```
+
+The script prints this one-liner at the end of every run. See [`reports/tb_runs/README.md`](../reports/tb_runs/README.md) for review-across-runs one-liners.
+
 ### Step 4: Check routing stats (optional)
 
 If you need to check stats mid-run, query the stats endpoint at any time:
@@ -307,7 +325,7 @@ for p in 0.0 0.3 0.5 0.7 1.0; do
 done
 ```
 
-Each run resets stats before starting, so the printed numbers and the saved `tmp/router_runs/stats_*.json` reflect only that single probability.
+Each run resets stats before starting, so the printed numbers and the saved `reports/tb_runs/<timestamp>/stats.json` reflect only that single probability.
 
 ## Heterogeneous tiers
 

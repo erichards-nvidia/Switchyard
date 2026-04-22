@@ -253,6 +253,15 @@ export OPENAI_API_KEY="dummy"
 HARBOR_EXIT=0
 "${HARBOR_CMD[@]}" || HARBOR_EXIT=$?
 
+# ---- Prepare per-run output dir -------------------------------------------
+
+# Every run lands under reports/tb_runs/<timestamp>/ (a tracked directory) so
+# the team can commit + push the results and review them across machines.
+TIMESTAMP=$(date +"%Y-%m-%d_%H-%M-%S")
+RUN_DIR="${REPO_ROOT}/reports/tb_runs/${TIMESTAMP}"
+REL_RUN_DIR="reports/tb_runs/${TIMESTAMP}"
+mkdir -p "$RUN_DIR"
+
 # ---- Print routing stats --------------------------------------------------
 
 step "Routing statistics"
@@ -305,11 +314,7 @@ print('  --------------')
 print(format_cost_report(stats))
 " "$STATS_JSON"
 
-    # Save raw stats JSON to tmp/router_runs/ for historical record.
-    RUNS_DIR="${REPO_ROOT}/tmp/router_runs"
-    mkdir -p "$RUNS_DIR"
-    TIMESTAMP=$(date +"%Y-%m-%d_%H-%M-%S")
-    STATS_FILE="${RUNS_DIR}/stats_${TIMESTAMP}.json"
+    STATS_FILE="${RUN_DIR}/stats.json"
     SMOKE_BOOL="$( [[ "${SMOKE}" == "true" ]] && echo 'true' || echo 'false' )"
     python3 -c "
 import json, os, platform, subprocess, sys
@@ -372,7 +377,18 @@ print(json.dumps(stats, indent=2))
 " "$STATS_JSON" "$SMOKE_BOOL" "${TASK_ID}" "${N_TASKS}" "${STRONG_PROBABILITY}" > "$STATS_FILE"
     success "Stats saved to ${STATS_FILE}"
 else
-    warn "Could not fetch routing stats (server running with --disable-stats?)"
+    warn "Could not fetch routing stats (server running with --disable-stats?) — skipping stats.json"
+fi
+
+# ---- Copy the Harbor result.json --------------------------------------------
+
+step "Copying Harbor result.json"
+LATEST_JOB_DIR=$(ls -dt "${REPO_ROOT}/jobs/"*/ 2>/dev/null | head -1 || true)
+if [[ -n "$LATEST_JOB_DIR" && -f "${LATEST_JOB_DIR}result.json" ]]; then
+    cp "${LATEST_JOB_DIR}result.json" "${RUN_DIR}/harbor_result.json"
+    success "Harbor result.json copied to ${RUN_DIR}/harbor_result.json"
+else
+    warn "No Harbor result.json found under ${REPO_ROOT}/jobs/ — skipping copy"
 fi
 
 # ---- Done -----------------------------------------------------------------
@@ -384,5 +400,14 @@ else
     printf "${RED}${BOLD}  TerminalBench (Harbor) exited with code ${HARBOR_EXIT}.${NC}\n"
 fi
 echo ""
+
+# Print a copy-paste commit/push hint so the user can share the run.
+if [[ -d "$RUN_DIR" ]]; then
+    printf "${CYAN}${BOLD}  To share this run:${NC}\n"
+    printf "    ${DIM}git add %s && \\\\${NC}\n" "$REL_RUN_DIR"
+    printf "    ${DIM}git commit -m \"tb_runs: %s\" && \\\\${NC}\n" "$TIMESTAMP"
+    printf "    ${DIM}git push${NC}\n"
+    echo ""
+fi
 
 exit $HARBOR_EXIT
