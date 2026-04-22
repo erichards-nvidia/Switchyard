@@ -1,4 +1,4 @@
-"""Tests for SwitchyardV2 executor, OpenAILLMBackend, and DefaultResponseTranslator."""
+"""Tests for SwitchyardV2 executor and OpenAILLMBackend."""
 
 from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock, MagicMock
@@ -11,18 +11,21 @@ from openai.types.chat.chat_completion_chunk import ChoiceDelta
 from openai.types.chat.chat_completion_message import ChatCompletionMessage
 from openai.types.completion_usage import CompletionUsage
 
-from nemo_switchyard.chat_request import AnthropicChatRequest, OpenAIChatRequest
-from nemo_switchyard.chat_response import (
+from nemo_switchyard.core.proxy_context import ProxyContext
+from nemo_switchyard.foundation.chat_request import (
+    AnthropicChatRequest,
+    ChatRequestType,
+    OpenAIChatRequest,
+)
+from nemo_switchyard.foundation.chat_response import (
     CompletionChatResponse,
-    ResponseStream,
     StreamingChatResponse,
 )
-from nemo_switchyard.core.proxy_context import ProxyContext
-from nemo_switchyard.infra import (
-    DefaultResponseTranslator,
+from nemo_switchyard.foundation.infra import (
     OpenAILLMBackend,
     RequestProcessor,
     ResponseProcessor,
+    ResponseTranslator,
     SwitchyardV2,
 )
 
@@ -93,12 +96,23 @@ class ContentUpperProcessor(ResponseProcessor):
         return response
 
 
+class PassthroughTranslator(ResponseTranslator):
+    """Returns the response body as-is (completion object or stream)."""
+
+    async def translate(self, ctx, request, response):
+        return response.body
+
+
 # ---------------------------------------------------------------------------
 # OpenAILLMBackend
 # ---------------------------------------------------------------------------
 
 
 class TestOpenAILLMBackend:
+    def test_supported_request_types(self):
+        backend = OpenAILLMBackend(MagicMock())
+        assert backend.supported_request_types == [ChatRequestType.OPENAI_CHAT]
+
     async def test_non_streaming(self):
         completion = make_completion(content="world")
         mock_client = MagicMock()
@@ -143,14 +157,21 @@ class TestOpenAILLMBackend:
         resp = await backend.call(ProxyContext(), make_request())
         assert isinstance(resp, StreamingChatResponse)
 
-    async def test_rejects_non_openai_request(self):
+    async def test_auto_translates_non_openai_request(self):
         mock_client = MagicMock()
+        mock_client.acompletion = AsyncMock(return_value=make_completion())
         backend = OpenAILLMBackend(mock_client)
         anthropic_req = AnthropicChatRequest({
-            "model": "claude-sonnet-4-20250514", "messages": [], "max_tokens": 1024,
+            "model": "claude-sonnet-4-20250514",
+            "messages": [{"role": "user", "content": "Hi"}],
+            "max_tokens": 1024,
         })
-        with pytest.raises(TypeError, match="OpenAILLMBackend expects OpenAIChatRequest"):
-            await backend.call(ProxyContext(), anthropic_req)
+        resp = await backend.call(ProxyContext(), anthropic_req)
+        assert isinstance(resp, CompletionChatResponse)
+        # Verify the client was called with OpenAI-format kwargs
+        call_kwargs = mock_client.acompletion.call_args.kwargs
+        assert "messages" in call_kwargs
+        assert call_kwargs["model"] == "claude-sonnet-4-20250514"
 
     async def test_stores_actual_model_in_context(self):
         mock_client = MagicMock()
@@ -163,37 +184,249 @@ class TestOpenAILLMBackend:
 
 
 # ---------------------------------------------------------------------------
-# DefaultResponseTranslator
+# OpenAILLMBackend tuning (LLMBackendTuning application)
 # ---------------------------------------------------------------------------
 
 
-class TestDefaultResponseTranslator:
-    async def test_openai_completion_passthrough(self):
-        completion = make_completion(content="hi")
-        resp = CompletionChatResponse(completion)
-        translator = DefaultResponseTranslator()
-        result = await translator.translate(ProxyContext(), make_request(), resp)
-        assert result is completion
+class TestOpenAILLMBackendTuning:
+    """Exercises ``_apply_tuning`` on the OpenAI-compat backend path.
 
-    async def test_openai_streaming_passthrough(self):
-        async def empty() -> AsyncIterator[ChatCompletionChunk]:
-            return
-            yield  # make it an async generator
+    Each test mocks ``OpenAILLMClient.acompletion`` and inspects the
+    kwargs the backend forwarded after applying the tuning.
+    """
 
-        stream = ResponseStream(empty())
-        resp = StreamingChatResponse(stream)
-        translator = DefaultResponseTranslator()
-        result = await translator.translate(ProxyContext(), make_request(), resp)
-        assert result is stream
+    def _make_mock_client(self):
+        from unittest.mock import AsyncMock, MagicMock
 
-    async def test_unsupported_format_raises(self):
-        resp = CompletionChatResponse(make_completion())
-        translator = DefaultResponseTranslator()
-        anthropic_req = AnthropicChatRequest({
-            "model": "claude-sonnet-4-20250514", "messages": [], "max_tokens": 1024,
+        mock_client = MagicMock()
+        mock_client.acompletion = AsyncMock(return_value=make_completion())
+        return mock_client
+
+    async def test_default_tuning_is_passthrough(self):
+        from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+            LLMBackendTuning,
+        )
+
+        client = self._make_mock_client()
+        backend = OpenAILLMBackend(client, tuning=LLMBackendTuning())
+        req = make_request()
+        original_body_snapshot = dict(req.body)
+
+        await backend.call(ProxyContext(), req)
+
+        call_kwargs = client.acompletion.call_args.kwargs
+        # No max_tokens injected; no reasoning_effort touched.
+        assert "max_tokens" not in call_kwargs
+        assert "reasoning_effort" not in call_kwargs
+        # Caller's original body must not be mutated.
+        assert dict(req.body) == original_body_snapshot
+
+    async def test_max_output_tokens_injected_when_client_omits_caps(self):
+        from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+            LLMBackendTuning,
+        )
+
+        client = self._make_mock_client()
+        backend = OpenAILLMBackend(
+            client,
+            tuning=LLMBackendTuning(max_output_tokens=5000),
+        )
+        await backend.call(ProxyContext(), make_request())
+
+        call_kwargs = client.acompletion.call_args.kwargs
+        assert call_kwargs["max_tokens"] == 5000
+
+    async def test_client_max_tokens_wins(self):
+        from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+            LLMBackendTuning,
+        )
+
+        client = self._make_mock_client()
+        backend = OpenAILLMBackend(
+            client,
+            tuning=LLMBackendTuning(max_output_tokens=5000),
+        )
+        req = OpenAIChatRequest({
+            "model": "gpt-4o",
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 100,
         })
-        with pytest.raises(NotImplementedError, match="not yet implemented"):
-            await translator.translate(ProxyContext(), anthropic_req, resp)
+        await backend.call(ProxyContext(), req)
+
+        call_kwargs = client.acompletion.call_args.kwargs
+        assert call_kwargs["max_tokens"] == 100  # client value wins
+
+    async def test_client_max_completion_tokens_wins(self):
+        from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+            LLMBackendTuning,
+        )
+
+        client = self._make_mock_client()
+        backend = OpenAILLMBackend(
+            client,
+            tuning=LLMBackendTuning(max_output_tokens=5000),
+        )
+        req = OpenAIChatRequest({
+            "model": "gpt-5.2",
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_completion_tokens": 100,
+        })  # type: ignore[typeddict-unknown-key]
+        await backend.call(ProxyContext(), req)
+
+        call_kwargs = client.acompletion.call_args.kwargs
+        assert "max_tokens" not in call_kwargs
+        assert call_kwargs["max_completion_tokens"] == 100
+
+    async def test_reasoning_effort_disabled_strips_field(self):
+        from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+            LLMBackendTuning,
+            ReasoningEffort,
+        )
+
+        client = self._make_mock_client()
+        backend = OpenAILLMBackend(
+            client,
+            tuning=LLMBackendTuning(
+                reasoning_effort=ReasoningEffort.DISABLED,
+            ),
+        )
+        req = OpenAIChatRequest({
+            "model": "gpt-5.2",
+            "messages": [{"role": "user", "content": "hi"}],
+            "reasoning_effort": "high",
+        })  # type: ignore[typeddict-unknown-key]
+        await backend.call(ProxyContext(), req)
+
+        call_kwargs = client.acompletion.call_args.kwargs
+        assert "reasoning_effort" not in call_kwargs
+
+    @pytest.mark.parametrize(
+        "effort,expected",
+        [
+            ("LOW", "low"),
+            ("MEDIUM", "medium"),
+            ("HIGH", "high"),
+        ],
+    )
+    async def test_reasoning_effort_force_level(
+        self, effort: str, expected: str,
+    ):
+        from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+            LLMBackendTuning,
+            ReasoningEffort,
+        )
+
+        client = self._make_mock_client()
+        backend = OpenAILLMBackend(
+            client,
+            tuning=LLMBackendTuning(
+                reasoning_effort=ReasoningEffort[effort],
+            ),
+        )
+        await backend.call(ProxyContext(), make_request())
+
+        call_kwargs = client.acompletion.call_args.kwargs
+        assert call_kwargs["reasoning_effort"] == expected
+
+    async def test_reasoning_effort_none_is_passthrough(self):
+        from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+            LLMBackendTuning,
+        )
+
+        client = self._make_mock_client()
+        backend = OpenAILLMBackend(
+            client,
+            tuning=LLMBackendTuning(reasoning_effort=None),
+        )
+        req = OpenAIChatRequest({
+            "model": "gpt-5.2",
+            "messages": [{"role": "user", "content": "hi"}],
+            "reasoning_effort": "medium",
+        })  # type: ignore[typeddict-unknown-key]
+        await backend.call(ProxyContext(), req)
+
+        call_kwargs = client.acompletion.call_args.kwargs
+        # Client's value flows through unchanged.
+        assert call_kwargs["reasoning_effort"] == "medium"
+
+    async def test_body_not_mutated_across_calls(self):
+        """Two back-to-back calls with the same request must be idempotent
+        at the request level (backend copies the body internally)."""
+        from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+            LLMBackendTuning,
+            ReasoningEffort,
+        )
+
+        client = self._make_mock_client()
+        backend = OpenAILLMBackend(
+            client,
+            tuning=LLMBackendTuning(
+                max_output_tokens=2000,
+                reasoning_effort=ReasoningEffort.HIGH,
+            ),
+        )
+        req = make_request()
+        snapshot = dict(req.body)
+
+        await backend.call(ProxyContext(), req)
+        await backend.call(ProxyContext(), req)
+
+        # Body unchanged between calls — both outgoing payloads picked
+        # up the tuning independently.
+        assert dict(req.body) == snapshot
+
+    @pytest.mark.parametrize("bad_level", ["XHIGH", "MAX"])
+    def test_xhigh_and_max_rejected_at_construction(self, bad_level: str):
+        """XHIGH / MAX are Anthropic-only; OpenAI backend must fail
+        fast rather than sending an invalid value at request time."""
+        from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+            LLMBackendTuning,
+            ReasoningEffort,
+        )
+
+        with pytest.raises(ValueError, match="Anthropic-only"):
+            OpenAILLMBackend(
+                self._make_mock_client(),
+                tuning=LLMBackendTuning(
+                    reasoning_effort=ReasoningEffort[bad_level],
+                ),
+            )
+
+    @pytest.mark.parametrize(
+        "valid_level",
+        ["DISABLED", "LOW", "MEDIUM", "HIGH"],
+    )
+    def test_supported_levels_accepted_at_construction(
+        self, valid_level: str,
+    ):
+        """All non-Anthropic-only levels must construct cleanly."""
+        from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+            LLMBackendTuning,
+            ReasoningEffort,
+        )
+
+        backend = OpenAILLMBackend(
+            self._make_mock_client(),
+            tuning=LLMBackendTuning(
+                reasoning_effort=ReasoningEffort[valid_level],
+            ),
+        )
+        assert (
+            backend._tuning.reasoning_effort
+            is ReasoningEffort[valid_level]
+        )
+
+    def test_none_reasoning_effort_accepted(self):
+        """Passthrough tuning must construct cleanly."""
+        from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+            LLMBackendTuning,
+        )
+
+        backend = OpenAILLMBackend(
+            self._make_mock_client(),
+            tuning=LLMBackendTuning(reasoning_effort=None),
+        )
+        assert backend._tuning.reasoning_effort is None
 
 
 # ---------------------------------------------------------------------------
@@ -207,7 +440,7 @@ class TestSwitchyardV2:
         mock_client.acompletion = AsyncMock(return_value=make_completion(content="base"))
         defaults = {
             "backend": OpenAILLMBackend(mock_client),
-            "translator": DefaultResponseTranslator(),
+            "translator": PassthroughTranslator(),
         }
         defaults.update(overrides)
         return SwitchyardV2(**defaults)

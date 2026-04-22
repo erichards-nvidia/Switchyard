@@ -10,8 +10,8 @@ from typing import TYPE_CHECKING, Any
 from nemo_switchyard.config.translator import (
     NemoSwitchyardTranslatorStrategyConfig,
 )
+from nemo_switchyard.foundation.translation import convert_openai_response_to_anthropic
 from nemo_switchyard.strategy.base import NemoSwitchyardStrategy
-from nemo_switchyard.translation import convert_openai_response_to_anthropic
 
 if TYPE_CHECKING:
     from nemo_switchyard.core.proxy_context import ProxyContext

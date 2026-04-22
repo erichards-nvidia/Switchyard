@@ -293,7 +293,7 @@ def main() -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
-    from nemo_switchyard.config.orchestrator.recipes import OrchestratorRecipeFactory
+    from nemo_switchyard.deprecated.agents_sdk import OrchestratorRecipeFactory
     parser.add_argument(
         "--preset", type=str, default=None,
         choices=OrchestratorRecipeFactory.RECIPES,

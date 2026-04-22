@@ -19,14 +19,11 @@ from nemo_switchyard.strategy.streaming_data_logging import (
 )
 
 if TYPE_CHECKING:
-    from nemo_switchyard.config.orchestrator.agents_sdk import (
+    from nemo_switchyard.config.routellm import ModelConfig
+    from nemo_switchyard.deprecated.agents_sdk.config import (
         ModelDescriptor,
         NemoSwitchyardAgentsSdkOrchestratorStrategyConfig,
     )
-    from nemo_switchyard.config.orchestrator.langgraph import (
-        NemoSwitchyardLangGraphOrchestratorStrategyConfig,
-    )
-    from nemo_switchyard.config.routellm import ModelConfig
 
 
 class RecipeName(Enum):
@@ -38,7 +35,6 @@ class RecipeName(Enum):
     VLLM_SEMANTIC_ROUTER = "vllm_semantic_router"
     ORCHESTRATOR = "orchestrator"
     CLAUDE_CODE = "claude_code"
-    LATENCY_SERVICE = "latency_service"
 
 
 class NemoSwitchyardRecipes:
@@ -343,14 +339,10 @@ class NemoSwitchyardRecipes:
             debug: Enable debug printing of request/response.
             debug_truncate: Max characters in debug output.
         """
-        from nemo_switchyard.config.orchestrator.agents_sdk import (
-            NemoSwitchyardAgentsSdkOrchestratorStrategyConfig,
-        )
-        from nemo_switchyard.config.orchestrator.recipes import (
-            OrchestratorRecipeFactory,
-        )
-        from nemo_switchyard.strategy.orchestrator.agents_sdk import (
+        from nemo_switchyard.deprecated.agents_sdk import (
             NemoSwitchyardAgentsSdkOrchestratorStrategy,
+            NemoSwitchyardAgentsSdkOrchestratorStrategyConfig,
+            OrchestratorRecipeFactory,
         )
 
         if config is not None:
@@ -391,91 +383,10 @@ class NemoSwitchyardRecipes:
         ])
 
     # ------------------------------------------------------------------
-    # Orchestrator (LangGraph)
+    # Orchestrator (LangGraph) — moved to V2 foundation pattern.
+    # See :func:`nemo_switchyard.internal_usage_cases.langgraph_orchestrator.build_switchyard`
+    # for the V2 replacement that returns a :class:`SwitchyardV2`.
     # ------------------------------------------------------------------
-
-    @staticmethod
-    def orchestrator_langgraph_recipe(
-        *,
-        preset: str | None = None,
-        config: "NemoSwitchyardLangGraphOrchestratorStrategyConfig | None" = None,
-        executor_model: str | None = None,
-        api_key: str | None = None,
-        base_url: str | None = None,
-        max_iterations: int = 25,
-        debug: bool = False,
-        debug_truncate: int | None = None,
-    ) -> NemoSwitchyard:
-        """
-        LangGraph orchestrator with MCP tools and interrupt/resume.
-
-        Chain: Debug -> LangGraphOrchestrator -> Debug
-
-        There are three ways to configure this recipe (checked in order):
-
-        1. **config** — pass a pre-built
-           :class:`NemoSwitchyardLangGraphOrchestratorStrategyConfig`.
-        2. **preset** — a named preset (``"tb2"``, ``"swe_bench"``).
-        3. **Individual params** — *executor_model* is required.
-
-        Args:
-            preset: Named preset from :class:`LangGraphRecipeFactory`.
-            config: Pre-built config (highest priority).
-            executor_model: Model for the executor node.
-            api_key: API key for the LLM backend.
-            base_url: Base URL for the LLM backend.
-            max_iterations: Graph execution step limit.
-            debug: Enable debug printing.
-            debug_truncate: Max characters in debug output.
-        """
-        from nemo_switchyard.config.orchestrator.langgraph import (
-            LangGraphNodeConfig,
-        )
-        from nemo_switchyard.config.orchestrator.langgraph import (
-            NemoSwitchyardLangGraphOrchestratorStrategyConfig as LGConfig,
-        )
-        from nemo_switchyard.config.orchestrator.recipes import (
-            LangGraphRecipeFactory,
-        )
-        from nemo_switchyard.strategy.orchestrator.langgraph import (
-            NemoSwitchyardLangGraphOrchestratorStrategy,
-        )
-
-        if config is not None:
-            lg_config = config
-        elif preset is not None:
-            factory_method = LangGraphRecipeFactory.get(preset)
-            factory_kwargs: dict[str, Any] = {
-                "api_key": api_key,
-                "api_base": base_url,
-                "max_iterations": max_iterations,
-            }
-            if executor_model is not None:
-                factory_kwargs["executor_model"] = executor_model
-            lg_config = factory_method(**factory_kwargs)
-        else:
-            if executor_model is None:
-                raise ValueError(
-                    "executor_model is required when neither "
-                    "preset nor config is provided."
-                )
-            lg_config = LGConfig(
-                nodes=[LangGraphNodeConfig(name="executor", model_id=executor_model)],
-                api_key=api_key,
-                base_url=base_url,
-                max_iterations=max_iterations,
-            )
-
-        debug_config = NemoSwitchyardDebugStrategyConfig(
-            enabled=debug,
-            truncate_content=debug_truncate,
-        )
-
-        return NemoSwitchyard([
-            NemoSwitchyardDebugStrategy(debug_config),
-            NemoSwitchyardLangGraphOrchestratorStrategy(lg_config),
-            NemoSwitchyardDebugStrategy(debug_config),
-        ])
 
     # ------------------------------------------------------------------
     # Claude Code (random 50/50 routing via RouteLLM)
@@ -533,53 +444,3 @@ class NemoSwitchyardRecipes:
             weak_model_config=ModelConfig(),
         )
         return NemoSwitchyard([NemoSwitchyardRouteLLMStrategy(config)])
-
-    # ------------------------------------------------------------------
-    # Latency Service Routing (Inference Hub)
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def latency_service_routing_recipe(
-        *,
-        latency_service_url: str,
-        endpoints: list[NemoSwitchyardOpenAIClientStrategyConfig],
-        poll_interval_s: float = 10.0,
-        poll_timeout_s: float = 5.0,
-        max_retries: int = 2,
-    ) -> NemoSwitchyard:
-        """
-        Latency Service routing for Inference Hub deployments.
-
-        Chain: LatencyServiceRouting (routes based on external health verdicts)
-
-        Routes requests across 1-to-N OpenAI-compatible endpoints.  Each
-        endpoint is identified by its ``model`` field — this is the key
-        used by the Latency Service for health verdicts.
-
-        An external Latency Service provides health verdicts via heartbeat
-        probing and statistical profiling.  A background poller caches
-        health locally so the request path never blocks on a network call.
-
-        Args:
-            latency_service_url: Base URL of the Latency Service.
-            endpoints: LLM backend configs.  Each must have a unique
-                ``model`` field — this is the routing key.
-            poll_interval_s: Health poll interval in seconds.
-            poll_timeout_s: Timeout for health API calls.
-            max_retries: Max retries on a different endpoint per request.
-        """
-        from nemo_switchyard.config.nemo_switchyard_latency_service_routing_strategy_config import (
-            NemoSwitchyardLatencyServiceRoutingStrategyConfig,
-        )
-        from nemo_switchyard.strategy.nemo_switchyard_latency_service_routing_strategy import (
-            NemoSwitchyardLatencyServiceRoutingStrategy,
-        )
-
-        config = NemoSwitchyardLatencyServiceRoutingStrategyConfig(
-            latency_service_url=latency_service_url,
-            endpoints=endpoints,
-            poll_interval_s=poll_interval_s,
-            poll_timeout_s=poll_timeout_s,
-            max_retries=max_retries,
-        )
-        return NemoSwitchyard([NemoSwitchyardLatencyServiceRoutingStrategy(config)])

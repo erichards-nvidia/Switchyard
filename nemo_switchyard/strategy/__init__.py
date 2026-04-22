@@ -1,4 +1,14 @@
-"""Strategy subpackage for NemoSwitchyard."""
+"""Strategy subpackage for NemoSwitchyard.
+
+The deprecated Agents SDK orchestrator strategy lives in
+:mod:`nemo_switchyard.deprecated.agents_sdk` and is still re-exported
+from the top-level :mod:`nemo_switchyard` package for backward
+compatibility.
+
+The LangGraph orchestrator has been ported to the V2 foundation pattern
+and lives in
+:mod:`nemo_switchyard.internal_usage_cases.langgraph_orchestrator`.
+"""
 
 from nemo_switchyard.strategy.anthropic_to_openai import (
     NemoSwitchyardAnthropicToOpenAIStrategy,
@@ -11,21 +21,12 @@ from nemo_switchyard.strategy.latency_routing import (
 from nemo_switchyard.strategy.model_comparison import (
     NemoSwitchyardModelComparisonStrategy,
 )
-from nemo_switchyard.strategy.nemo_switchyard_latency_service_routing_strategy import (
-    NemoSwitchyardLatencyServiceRoutingStrategy,
-)
 from nemo_switchyard.strategy.noop import NemoSwitchyardNoOpStrategy
 from nemo_switchyard.strategy.openai_client import (
     NemoSwitchyardOpenAIClientStrategy,
 )
 from nemo_switchyard.strategy.openai_to_anthropic import (
     NemoSwitchyardOpenAIToAnthropicStrategy,
-)
-from nemo_switchyard.strategy.orchestrator.agents_sdk import (
-    NemoSwitchyardAgentsSdkOrchestratorStrategy,
-)
-from nemo_switchyard.strategy.orchestrator.langgraph import (
-    NemoSwitchyardLangGraphOrchestratorStrategy,
 )
 from nemo_switchyard.strategy.plugin_router import (
     NemoSwitchyardPluginRouterStrategy,
@@ -55,9 +56,6 @@ __all__ = [
     "NemoSwitchyardRequestBufferStrategy",
     "NemoSwitchyardModelComparisonStrategy",
     "NemoSwitchyardPluginRouterStrategy",
-    "NemoSwitchyardAgentsSdkOrchestratorStrategy",
-    "NemoSwitchyardLangGraphOrchestratorStrategy",
     "NemoSwitchyardLatencyRoutingStrategy",
-    "NemoSwitchyardLatencyServiceRoutingStrategy",
     "RequestPreparationMixin",
 ]

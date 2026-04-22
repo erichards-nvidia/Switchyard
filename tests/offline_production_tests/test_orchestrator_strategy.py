@@ -21,17 +21,15 @@ Run with:
 
 import pytest
 
-from nemo_switchyard.config.orchestrator import (
-    ModelDescriptor,
-    NemoSwitchyardAgentsSdkOrchestratorStrategyConfig,
-)
 from nemo_switchyard.config.routellm import (
     ModelBackendConfig,
     ModelConfig,
 )
 from nemo_switchyard.core.proxy_context import ProxyContext
-from nemo_switchyard.strategy.orchestrator import (
+from nemo_switchyard.deprecated.agents_sdk import (
+    ModelDescriptor,
     NemoSwitchyardAgentsSdkOrchestratorStrategy,
+    NemoSwitchyardAgentsSdkOrchestratorStrategyConfig,
 )
 from tests.offline_production_tests.conftest import get_nvidia_config
 

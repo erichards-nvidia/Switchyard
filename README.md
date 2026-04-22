@@ -407,6 +407,24 @@ nemo-switchyard-benchmark --benchmark bfcl --compare-baseline ./benchmark/result
 
 See [benchmark/readme.md](benchmark/readme.md) for details.
 
+## Human-AI Development Convention
+
+This project uses a structured human-AI collaboration model. The table below defines who leads each phase of work depending on the type of task.
+
+| Task Type | What to do (architecture) | How to do (details, APIs) | Do it (coding) |
+|-----------|---------------------------|---------------------------|----------------|
+| **Core infra** (pipeline, abstract base classes) | Human Lead | Human Lead | AI Lead |
+| **General classes** (e.g. logging processor) | Human Lead | Human <-> AI Co-lead | AI Lead |
+| **Testing** (unit, integration) | Human <-> AI Co-lead | AI Lead | AI Lead |
+| **General improvement** (grounded in usage cases) | Human Lead | Human <-> AI Co-lead | AI Lead |
+| **Bug fixing** (critical logic bugs) | Human <-> AI Co-lead | AI Lead | AI Lead |
+
+**Definitions:**
+
+- **Human Lead** — Human makes the decision. AI may provide information, but the human owns the outcome.
+- **Human <-> AI Co-lead** — Human prompts AI, reviews the response, and makes a quick judgment call. Both contribute, but human has final say.
+- **AI Lead** — AI drives the work autonomously. Leverage agents to iterate directly on the repo; human reviews the result.
+
 ## Environment Variables
 
 | Variable | Description |

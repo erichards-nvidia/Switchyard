@@ -211,64 +211,113 @@ logic needed.
 
 **Depends on:** Phase 1 (ChatRequest types)
 
-The backend is always an OpenAI Chat Completions endpoint. Every
-inbound request — regardless of wire format — must be converted to
-Chat Completions before the `LLMBackend` can call the upstream LLM.
-This phase implements only `to_openai_chat()`. `to_anthropic()` and
-`to_responses()` return passthrough or raise `NotImplementedError` —
-no strategy today converts a request *into* those formats.
+Each `LLMBackend` declares which request formats it accepts via
+`supported_request_types` (Phase 5). The engine exposes three direct
+conversion methods (`to_openai_chat`, `to_anthropic`, `to_responses`)
+plus one capability-aware dispatcher, `to_any_of`, which backends call
+as the first line of `call()`. It returns the request unchanged when
+the inbound type is already accepted (passthrough wins), otherwise
+translates to the backend's first listed preference.
+
+Today's built-in `OpenAILLMBackend` declares `[OPENAI_CHAT]`, so every
+non-Chat inbound is converted before the SDK call. Future Responses-
+or Anthropic-native backends simply declare their own supported lists
+and benefit from the same dispatcher. Translation paths that aren't
+yet wired raise `NotImplementedError`; `to_any_of` propagates those
+errors to the caller.
 
 ```python
 class ChatRequestTranslationEngine:
-    """Converts any ChatRequest to OpenAI Chat Completions format.
+    """Converts between ChatRequest subclasses on demand.
 
-    The backend always speaks Chat Completions, so every inbound
-    request must be converted before the LLM call. Strategies call
-    to_openai_chat() and the engine dispatches on the request subclass.
+    Three direct translators (to_openai_chat, to_anthropic,
+    to_responses) plus one capability-aware dispatcher (to_any_of).
+    Backends call to_any_of with their supported_request_types as the
+    first line of call(); strategies that need a specific format call
+    the direct translator.  All methods are stateless and safe to
+    share across chains and threads.
     """
 
-    def to_openai_chat(self, request: ChatRequest) -> OpenAIChatRequest:
+    @staticmethod
+    def to_openai_chat(request: ChatRequest) -> OpenAIChatRequest:
         if isinstance(request, OpenAIChatRequest):
             return request
         if isinstance(request, AnthropicChatRequest):
-            body = convert_anthropic_request_to_openai(**request.body)
+            body = convert_anthropic_request_to_openai(**dict(request.body))
             return OpenAIChatRequest(body)
         if isinstance(request, ResponsesChatRequest):
-            body = convert_responses_request_to_chat_completions(request.body)
+            body = convert_responses_request_to_chat_completions(dict(request.body))
             return OpenAIChatRequest(body)
         raise NotImplementedError(
             f"Request translation to OpenAI Chat not implemented for {type(request).__name__}"
         )
 
-    def to_anthropic(self, request: ChatRequest) -> AnthropicChatRequest:
+    @staticmethod
+    def to_anthropic(request: ChatRequest) -> AnthropicChatRequest:
         if isinstance(request, AnthropicChatRequest):
             return request
+        if isinstance(request, OpenAIChatRequest):
+            body = convert_openai_request_to_anthropic(**dict(request.body))
+            return AnthropicChatRequest(body)
         raise NotImplementedError(
             f"Request translation to Anthropic not implemented for {type(request).__name__}. "
-            "Add when an Anthropic-native backend is introduced."
+            "Add when a Responses-native backend routing via Anthropic is introduced."
         )
 
-    def to_responses(self, request: ChatRequest) -> ResponsesChatRequest:
+    @staticmethod
+    def to_responses(request: ChatRequest) -> ResponsesChatRequest:
         if isinstance(request, ResponsesChatRequest):
             return request
         raise NotImplementedError(
             f"Request translation to Responses API not implemented for {type(request).__name__}. "
             "Add when a Responses-native backend is introduced."
         )
+
+    @classmethod
+    def to_any_of(
+        cls,
+        request: ChatRequest,
+        supported: list[ChatRequestType],
+    ) -> ChatRequest:
+        """Normalize to any of the supported request types.
+
+        Passthrough when ``request.request_type`` is in ``supported``;
+        otherwise translate to ``supported[0]`` via the matching
+        ``to_*`` method.  Raises ``ValueError`` on empty ``supported``
+        and propagates ``NotImplementedError`` from the underlying
+        translator when no conversion path exists.
+        """
+        if not supported:
+            raise ValueError("supported must be non-empty")
+        if request.request_type in supported:
+            return request
+        target = supported[0]
+        if target is ChatRequestType.OPENAI_CHAT:
+            return cls.to_openai_chat(request)
+        if target is ChatRequestType.ANTHROPIC:
+            return cls.to_anthropic(request)
+        if target is ChatRequestType.OPENAI_RESPONSES:
+            return cls.to_responses(request)
+        raise NotImplementedError(f"Unknown target type: {target}")
 ```
 
-**Request format matrix** (only the `to_openai_chat()` column is implemented):
+**Request format matrix** (current state; `NotImplementedError` cells
+land as Responses-native backends / Anthropic-native backends are
+introduced):
 
 | From \ To | OpenAI Chat | Anthropic | Responses |
 |---|---|---|---|
-| **OpenAI Chat** | passthrough | `NotImplementedError` | `NotImplementedError` |
-| **Anthropic** | `convert_anthropic_request_to_openai` (exists) | passthrough | `NotImplementedError` |
-| **Responses** | `convert_responses_request_to_chat_completions` (exists) | `NotImplementedError` | passthrough |
+| **OpenAI Chat** | passthrough | `convert_openai_request_to_anthropic` (wired) | `NotImplementedError` |
+| **Anthropic** | `convert_anthropic_request_to_openai` (wired) | passthrough | `NotImplementedError` |
+| **Responses** | `convert_responses_request_to_chat_completions` (wired) | `NotImplementedError` | passthrough |
 
 **Tests:** Unit tests against existing fixtures in
 `test_responses_openai_translation.py` and
-`test_anthropic_openai_translation.py`. Test no-op passthrough for
-each same-format call.
+`test_anthropic_openai_translation.py`.  No-op passthrough for each
+same-format call.  Dedicated
+[`tests/test_request_translation_engine_to_any_of.py`](../tests/test_request_translation_engine_to_any_of.py)
+covers the dispatcher — passthrough, translate-to-`supported[0]`,
+empty-`supported`, and `NotImplementedError` propagation.
 
 ---
 
@@ -442,6 +491,19 @@ class LLMBackend(ABC):
     """Makes the actual LLM call. Exactly one per chain.
     Receives ChatRequest, returns ChatResponse.
     """
+    @property
+    @abstractmethod
+    def supported_request_types(self) -> list[ChatRequestType]:
+        """Ordered preference of ChatRequest formats this backend accepts.
+
+        Passthrough always wins when the inbound request's type is in
+        the list.  When it isn't,
+        ChatRequestTranslationEngine.to_any_of translates to the first
+        element.  Most backends return a single-element list (they
+        speak one wire format); multi-format backends return several
+        in preference order.
+        """
+
     @abstractmethod
     async def call(self, ctx: ProxyContext, request: ChatRequest) -> ChatResponse: ...
 
@@ -490,17 +552,29 @@ no pre/post-processors.
 
 ### `OpenAILLMBackend`
 
-Wraps `OpenAILLMClient` / `LLMClientPool`, returns `ChatResponse`:
+Wraps `OpenAILLMClient`, returns `ChatResponse`:
 
 ```python
 class OpenAILLMBackend(LLMBackend):
+    @property
+    def supported_request_types(self) -> list[ChatRequestType]:
+        return [ChatRequestType.OPENAI_CHAT]
+
     async def call(self, ctx: ProxyContext, request: ChatRequest) -> ChatResponse:
-        openai_req = self._req_engine.to_openai_chat(request)
-        result = await self._client.chat.completions.create(**openai_req.body)
+        normalized = ChatRequestTranslationEngine.to_any_of(
+            request, self.supported_request_types,
+        )
+        assert isinstance(normalized, OpenAIChatRequest)  # narrow for type checker
+        result = await self._client.acompletion(**normalized.body)
         if isinstance(result, AsyncStream):
             return StreamingChatResponse(ResponseStream(result))
         return CompletionChatResponse(result)
 ```
+
+`to_any_of` is passthrough when the inbound is already an
+`OpenAIChatRequest`, otherwise translates Anthropic or Responses
+inbound to Chat Completions via the engine — so this one backend
+transparently serves all three inbound formats.
 
 ### `DefaultResponseTranslator`
 
@@ -732,22 +806,47 @@ backend — they must own the LLM call.
 
 **Depends on:** Phase 6
 
-### OrchestratorBackend
+### OrchestratorBackend (planned)
 
 **V1:** `OrchestratorStrategy` → **V2:** `LLMBackend`
 
 Cannot split — the Agents SDK `Runner` makes multiple LLM calls in a
 loop (tool use, delegation). The entire agent loop is the backend call.
+Declares `[OPENAI_CHAT]` when ported.
 
-### LatencyRoutingBackend
+### LatencyServiceLLMBackend (landed)
 
-**V1:** `LatencyServiceRoutingStrategy` → **V2:** `LLMBackend`
+**V1:** `NemoSwitchyardLatencyServiceRoutingStrategy` → **V2:**
+[`LatencyServiceLLMBackend`](../nemo_switchyard/foundation/usage_cases/latency_service/latency_service_llm_backend.py)
 
-Cannot split — the select-call-record cycle is atomic. The routing
-decision depends on measuring the backend call's latency, so it must
-own the LLM call to produce accurate measurements.
+Lives under
+[`nemo_switchyard/foundation/usage_cases/latency_service/`](../nemo_switchyard/foundation/usage_cases/latency_service/)
+rather than `foundation/infra/` because it's a concrete usage case
+(Inference Hub multi-endpoint routing), not a reusable piece of
+infrastructure.  Holds per-endpoint `OpenAILLMClient` pool, in-memory
+health cache, background
+[`HealthPoller`](../nemo_switchyard/foundation/usage_cases/latency_service/health_poller.py)
+daemon thread, and the retry loop.  Declares `[OPENAI_CHAT]` as its
+supported request type; uses `to_any_of` like any other backend.
 
-**Tests:** Unit tests with mocked LLM clients.
+Cannot split because those pieces are coordinated state — endpoint
+selection reads the health cache, the call goes to the selected
+client, retries re-select from the same pool, and `shutdown()` stops
+the poller.  (A future composite refactor may replace the flat
+`dict[str, OpenAILLMClient]` with `dict[str, LLMBackend]` to support
+per-endpoint backend formats — see the plan file.)
+
+**Note:** The separate inline-TTFB
+`NemoSwitchyardLatencyRoutingStrategy` (self-measured latency, not
+external service) is still V1 and has not been ported yet.  When it
+lands as a V2 backend, it will follow the same `LLMBackend` + owned
+state pattern.
+
+**Tests:** Unit tests with mocked LLM clients in
+[`tests/test_latency_service_llm_backend.py`](../tests/test_latency_service_llm_backend.py);
+integration tests against a mock HTTP Latency Service + real NVIDIA
+endpoints in
+[`tests/offline_production_tests/v2/test_latency_service_llm_backend.py`](../tests/offline_production_tests/v2/test_latency_service_llm_backend.py).
 
 ---
 
@@ -804,33 +903,44 @@ async def responses(body: dict[str, Any]):
 | `StatsStrategy`                     | `ResponseProcessor`     | 12 | Counts tokens from response                                |
 | `PluginRouterStrategy`              | `RequestProcessor`      | 12 | Routing decision only — plugin picks model/endpoint        |
 | `ModelComparisonStrategy`           | `RequestProcessor`      | 12 | A/B assignment only — picks which model to use             |
-| `OrchestratorStrategy`              | `LLMBackend`            | 13 | **Cannot split** — multi-turn agent loop is the call       |
-| `LatencyRoutingStrategy`            | `LLMBackend`            | 13 | **Cannot split** — must measure the call to track latency  |
+| `OrchestratorStrategy`              | `LLMBackend` (planned)  | 13 | **Cannot split** — multi-turn agent loop is the call       |
+| `LatencyServiceRoutingStrategy`     | `LatencyServiceLLMBackend` (landed) | 13 | **Cannot split** — coordinated per-endpoint pool + health cache + poller + retries |
+| `LatencyRoutingStrategy`            | `LLMBackend` (planned)  | 13 | **Cannot split** — must measure the call to track latency  |
 
 ### End-to-end flows
 
-**Zero-translation passthrough** (Responses client, Responses-capable backend):
+**Zero-translation passthrough** (Responses client, Responses-capable
+backend, no intermediate Chat-shaped router):
 
 ```
 Client (Responses API)
   → endpoint creates ResponsesChatRequest(body)
-  → RouteLLMRouter: req_engine.to_openai_chat(), reads model, sets model
-  → ResponsesLLMBackend: req_engine.to_responses() — no-op if still
-    ResponsesChatRequest, or translates back if router changed it
-  → ResponseTranslator: resp_engine.translate() — passthrough
+  → ResponsesLLMBackend (declares [OPENAI_RESPONSES]):
+      engine.to_any_of(req, [OPENAI_RESPONSES]) — passthrough
+      → client.aresponses(**body) → ResponsesApiChatResponse
+  → DefaultResponseTranslator: dispatches on inbound ResponsesChatRequest
+      → passthrough (same format round-trip)
   → response returned as-is to client
 ```
 
-**Single translation** (Anthropic client, OpenAI backend):
+**Single translation** (Anthropic client, OpenAI Chat backend):
 
 ```
 Client (Anthropic)
   → endpoint creates AnthropicChatRequest(body)
-  → RouteLLMRouter: req_engine.to_openai_chat(), translates once
-  → OpenAILLMBackend: req_engine.to_openai_chat() — no-op, already translated
-  → ResponseTranslator: resp_engine.translate() converts to Anthropic format
+  → OpenAILLMBackend (declares [OPENAI_CHAT]):
+      engine.to_any_of(req, [OPENAI_CHAT]) — translates Anthropic → Chat
+      → client.acompletion(**body) → CompletionChatResponse
+  → DefaultResponseTranslator: dispatches on inbound AnthropicChatRequest
+      → converts response to Anthropic format
   → response returned to client
 ```
+
+In both flows, the backend's `supported_request_types` drives the
+direction of any request translation, and the inbound `ChatRequest`
+subclass drives the direction of any response translation.  No
+strategy has to know about both sides — each decision lives at the
+point where it applies.
 
 ### How strategies access request data
 
@@ -857,27 +967,73 @@ class RequestBuffer(RequestProcessor):
         return request
 ```
 
-**Pattern 3: Backend with passthrough.** Backend checks if the request
-is already its native format — no-op passthrough if so:
+**Pattern 3: Backend with declared capabilities.** Backend declares
+which formats it accepts, then normalizes via `to_any_of` — passthrough
+when the inbound is already accepted, single translation otherwise:
 
 ```python
 class OpenAILLMBackend(LLMBackend):
+    @property
+    def supported_request_types(self) -> list[ChatRequestType]:
+        return [ChatRequestType.OPENAI_CHAT]
+
     async def call(self, ctx, request: ChatRequest):
-        openai_req = self._engine.to_openai_chat(request)
-        return await self._client.chat.completions.create(**openai_req.body)
+        normalized = ChatRequestTranslationEngine.to_any_of(
+            request, self.supported_request_types,
+        )
+        assert isinstance(normalized, OpenAIChatRequest)
+        return CompletionChatResponse(
+            await self._client.acompletion(**normalized.body)
+        )
 ```
+
+A multi-format backend (e.g. a future `OpenAIUnifiedLLMBackend`
+declaring `[OPENAI_RESPONSES, OPENAI_CHAT]`) would additionally
+dispatch on the *post-normalize* `ChatRequest` type to pick its SDK
+method — `acompletion` for Chat, `aresponses` for Responses.
 
 ### Why two engines, not one?
 
 Different consumers, different lifecycles:
-- `ChatRequestTranslationEngine` is injected into **strategies**
-  (backends, routers) — used during request processing
-- `ChatResponseTranslationEngine` is injected into the
-  **ResponseTranslator** — used at the end of the chain for outbound
+- `ChatRequestTranslationEngine` is used by **backends and request
+  processors** during request processing (commonly via `to_any_of` on
+  the hot path of `LLMBackend.call()`)
+- `ChatResponseTranslationEngine` is used by the
+  **`ResponseTranslator`** at the end of the chain for outbound
   format conversion
+
+Both are stateless — methods are `@classmethod` / `@staticmethod`, no
+instance state to manage. Callers invoke them directly
+(`ChatRequestTranslationEngine.to_any_of(...)`) rather than holding an
+injected instance.
 
 ### Adding a new format
 
-One new `ChatRequest` subclass + direct translation functions to/from
-OpenAI Chat (the hub format) + one row in each matrix. No processor
-or backend changes.
+**New inbound format.** One new `ChatRequest` subclass + direct
+translation functions to/from the other formats (filling in cells of
+the request + response matrices) + one new endpoint constructing the
+subclass from the raw body.  Existing backends continue to work —
+`to_any_of` picks up the new source type via its base-class
+dispatch, and `DefaultResponseTranslator` dispatches via `isinstance`
+on the inbound subclass.
+
+**New backend format.** One new `LLMBackend` subclass that declares
+`supported_request_types = [NEW_FORMAT]` (or multi-format preference
+list) and calls `to_any_of` at the top of `call()`.  Response wrapping
+uses the matching `ChatResponse` subclass for the format.  The
+`DefaultResponseTranslator` already handles converting any
+`ChatResponse` subclass back to any inbound format, so nothing else
+needs changes.
+
+**Dual-API vendor (one URL exposing both Chat and Responses).** Two
+options:
+
+- *Two endpoint entries, one backend each.*  Register each API as its
+  own `LLMBackend` and let composition/routing (e.g.
+  `LatencyServiceLLMBackend`) pick between them.  Separate health
+  entries, separate `supported_request_types`.
+- *One multi-format backend.*  A single `LLMBackend` declaring
+  `[OPENAI_RESPONSES, OPENAI_CHAT]` that dispatches on the
+  post-`to_any_of` request subclass to pick between `aresponses` and
+  `acompletion`.  Useful when the vendor's health characteristics are
+  the same across APIs.

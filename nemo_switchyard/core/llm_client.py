@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from openai.pagination import AsyncPage, SyncPage
     from openai.types import Model
     from openai.types.chat import ChatCompletion, ChatCompletionChunk
+    from openai.types.responses import Response, ResponseStreamEvent
 
 logger = logging.getLogger(__name__)
 
@@ -115,6 +116,28 @@ class OpenAILLMClient:
         """Async chat completion via the OpenAI SDK."""
         return await self.async_client.chat.completions.create(**request_data)
 
+    def responses(
+        self, **request_data: Any,
+    ) -> Response | Stream[ResponseStreamEvent]:
+        """Sync Responses API call via the OpenAI SDK.
+
+        Wraps ``client.responses.create(...)``.  Returns a ``Response``
+        for non-streaming calls or a ``Stream[ResponseStreamEvent]``
+        when ``stream=True``.
+        """
+        return self.client.responses.create(**request_data)
+
+    async def aresponses(
+        self, **request_data: Any,
+    ) -> Response | AsyncStream[ResponseStreamEvent]:
+        """Async Responses API call via the OpenAI SDK.
+
+        Wraps ``async_client.responses.create(...)``.  Returns a
+        ``Response`` for non-streaming calls or an
+        ``AsyncStream[ResponseStreamEvent]`` when ``stream=True``.
+        """
+        return await self.async_client.responses.create(**request_data)
+
     def list_models(self) -> SyncPage[Model]:
         """List available models (sync)."""
         return self.client.models.list()
@@ -173,7 +196,7 @@ class AnthropicHTTPClient:
         """
         import httpx
 
-        from nemo_switchyard.translation.anthropic_openai import (
+        from nemo_switchyard.foundation.translation.anthropic_openai import (
             convert_anthropic_response_to_openai,
             convert_openai_request_to_anthropic,
         )

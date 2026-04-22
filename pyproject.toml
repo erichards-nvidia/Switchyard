@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nemo-switchyard"
-version = "0.1.0"
+version = "0.2.0.dev0"
 description = "A chainable LLM routing service with strategy pattern for intelligent model switching"
 readme = "README.md"
 license = {text = "MIT"}
@@ -61,6 +61,7 @@ dev = [
 
 [project.scripts]
 nemo-switchyard = "nemo_switchyard.server.run_server:main"
+nemo-switchyard-v2 = "nemo_switchyard.foundation.server.run_server_v2:main"
 nemo-switchyard-openai = "nemo_switchyard.server.run_openai_server:main"
 nemo-switchyard-anthropic = "nemo_switchyard.server.run_anthropic_server:main"
 nemo-switchyard-opencode = "nemo_switchyard.server.run_opencode_server:main"

@@ -68,52 +68,97 @@ pip install .
 
 ## Quick Start
 
+One command, one terminal:
+
 ```bash
-# 1. Start the proxy
+export NVIDIA_API_KEY="your-nvidia-api-key"
+nemo-switchyard-v2 launch claude --model nvidia/moonshotai/kimi-k2.5
+```
+
+Switchyard starts a V2 passthrough proxy on an auto-picked free local port, spawns `claude` against it with the right env vars preset, and drops you straight into the Claude Code interactive shell. Exit claude → proxy shuts down automatically.
+
+Swap `--model` for any model NVIDIA Inference Hub exposes, e.g. `aws/anthropic/bedrock-claude-opus-4-7`.
+
+## How It Works
+
+At startup, `launch claude` probes `{--base-url}/v1/messages` once to decide how to route traffic:
+
+- **Native mode** (backend accepts `/v1/messages` — e.g. `aws/anthropic/*`, `azure/anthropic/*` on Inference Hub): the chain uses `AnthropicNativeLLMBackend`. Anthropic-shaped requests from Claude Code go through with zero translation, full fidelity for Anthropic-native features (prompt caching, extended thinking, `context_management`, `container`, etc.).
+- **Translation mode** (OpenAI-only backends — e.g. `nvidia/moonshotai/kimi-k2.5`): the chain falls back to `OpenAILLMBackend`. Anthropic requests are translated to OpenAI Chat Completions; responses are translated back to Anthropic SSE.
+
+```
+Claude Code (Anthropic Messages API)
+        │  POST /v1/messages
+        ▼
+┌──────────────────────────────────────────┐
+│  SwitchyardV2 passthrough (auto port)    │
+│                                          │
+│  SwitchyardV2AnthropicMessagesEndpoint   │  ← wraps body in AnthropicChatRequest
+│         │                                │
+│         ▼                                │
+│  RequestProcessor: model rewrite         │  ← sets body["model"] = --model
+│         │                                │
+│         ▼                                │
+│  [native]                  [translation] │
+│  AnthropicNativeLLMBackend OpenAILLMBackend
+│  direct /v1/messages call  translate to  │
+│                            /v1/chat/completions
+│         │                                │
+│         ▼                                │
+│  DefaultResponseTranslator               │  ← passthrough (native) or
+│                                          │    ChatResponseTranslationEngine (translation)
+└──────────────────────────────────────────┘
+        │
+        ▼  POST /v1/messages  or  POST /v1/chat/completions
+  NVIDIA Inference Hub
+```
+
+The `launch claude` command:
+1. Starts a FastAPI server on a free local port (configurable via `--port`) with `POST /v1/messages` (Anthropic), `POST /v1/chat/completions` (OpenAI), and `POST /v1/responses` endpoints.
+2. Probes `{--base-url}/v1/messages` to pick the native or translation chain (see above). Probe failure (network error, 5xx, 401) falls back to translation with a warning.
+3. Wires a chain of `ModelRewriteRequestProcessor` → (`AnthropicNativeLLMBackend` or `OpenAILLMBackend`) → `DefaultResponseTranslator`, so every request — regardless of the model name Claude Code sends — is forwarded to `--base-url` with `--model` in the body.
+4. Spawns `claude` with these env vars injected:
+   - `ANTHROPIC_BASE_URL=http://127.0.0.1:<port>` — routes traffic to our proxy.
+   - `ANTHROPIC_AUTH_TOKEN=switchyard` — tells Claude Code auth is handled externally, skipping the Console / Bedrock / Vertex setup wizard.
+   - `ANTHROPIC_API_KEY=""` — suppresses the "auth conflict" warning.
+   - `ANTHROPIC_MODEL=<--model>` + `ANTHROPIC_SMALL_FAST_MODEL=<--model>` — pin Claude Code's display-layer model name so the `/model` picker shows what we actually route to. Without this, the picker shows Claude's built-in defaults (Opus / Sonnet / Haiku).
+
+   stdin/stdout/stderr are inherited so the interactive shell works unchanged.
+5. On claude exit (or Ctrl-C), tears the proxy down and exits with claude's return code.
+
+## CLI Options (`launch claude`)
+
+```
+nemo-switchyard-v2 launch claude [OPTIONS] [-- CLAUDE_ARGS...]
+```
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--model` (required) | — | Backend model name (e.g. `nvidia/moonshotai/kimi-k2.5`) |
+| `--base-url` | `https://inference-api.nvidia.com/v1` (or `$NVIDIA_BASE_URL` / `$OPENAI_BASE_URL`) | Backend base URL |
+| `--api-key` | `$NVIDIA_API_KEY` → `$OPENAI_API_KEY` → `secrets.json` → `"dummy"` | API key forwarded to backend |
+| `--port` | auto-pick free port | Force a specific local port |
+| `--timeout` | SDK default | Request timeout in seconds |
+| `CLAUDE_ARGS` | — | Everything after `--` is forwarded verbatim to `claude` |
+
+## Advanced: RouteLLM strong/weak routing
+
+If you want intelligent strong/weak routing instead of pinning to a single model, use the V1 `recipe claude-code` subcommand. It runs RouteLLM across two models (default: Claude Opus 4.6 + Nemotron-3-super) with a random 50/50 split — PinchBench shows 90.0% top accuracy vs 88.7% all-strong, essentially free cost savings.
+
+Two-terminal flow:
+
+```bash
+# Terminal A
 export NVIDIA_API_KEY="your-nvidia-api-key"
 nemo-switchyard recipe claude-code
 
-# 2. In another terminal, point Claude Code at the proxy
+# Terminal B
 export ANTHROPIC_BASE_URL=http://localhost:4000
 export ANTHROPIC_API_KEY=dummy
 claude "Hello!"
 ```
 
-## How It Works
-
-```
-Claude Code (Anthropic Messages API)
-        │
-        ▼
-┌─────────────────────────────┐
-│  Switchyard Proxy :4000     │
-│                             │
-│  AnthropicMessagesEndpoint  │  ← Translates Anthropic ↔ OpenAI format
-│         │                   │
-│         ▼                   │
-│  RouteLLM (random 50/50)   │  ← Routes between strong/weak models
-│       ╱     ╲               │
-│      ▼       ▼              │
-│   Strong    Weak            │
-│   (Opus)   (Nemotron)       │
-└─────────────────────────────┘
-        │
-        ▼
-  NVIDIA Inference Hub
-```
-
-The `recipe claude-code` command:
-1. Starts a FastAPI server on port 4000 with an Anthropic Messages API endpoint (`POST /v1/messages`)
-2. Configures RouteLLM with `router_type=random` and `threshold=0.5` for a 50/50 split
-3. Routes to strong model (e.g., Claude Opus 4.6) or weak model (e.g., Nemotron-3-super) via NVIDIA Inference Hub
-
-PinchBench shows 50/50 random routing achieves **90.0% top accuracy** vs 88.7% all-strong — quality indistinguishable from direct Opus 4.6.
-
-## CLI Options
-
-```
-nemo-switchyard recipe claude-code [OPTIONS]
-```
+`recipe claude-code` options:
 
 | Flag | Default | Description |
 |------|---------|-------------|
@@ -127,19 +172,22 @@ nemo-switchyard recipe claude-code [OPTIONS]
 | `--inbound` | `anthropic` | API format (`anthropic`, `openai`, or `both`) |
 | `--reload` | off | Enable auto-reload for development |
 
-## Connecting Claude Code
+### Advanced: manually pointing Claude Code at a running proxy
 
-### Option 1: Environment Variables
+`launch claude` injects the env vars for you. If you're running the proxy separately (via `recipe claude-code` or `passthrough`), wire Claude Code up yourself:
+
+Option 1 — env vars (ollama convention, works on Claude Code v2.1+):
 
 ```bash
 export ANTHROPIC_BASE_URL=http://localhost:4000
-export ANTHROPIC_API_KEY=dummy   # Any non-empty string; Switchyard handles real auth
+export ANTHROPIC_AUTH_TOKEN=switchyard         # Any non-empty string; Switchyard ignores it
+export ANTHROPIC_API_KEY=""                    # Suppress the "auth conflict" warning
+export ANTHROPIC_MODEL=nvidia/moonshotai/kimi-k2.5            # Display this in /model picker
+export ANTHROPIC_SMALL_FAST_MODEL=nvidia/moonshotai/kimi-k2.5 # Route background tasks to the same model
 claude "Your prompt here"
 ```
 
-### Option 2: Claude Code Settings
-
-Add to `~/.claude/settings.json`:
+Option 2 — `~/.claude/settings.json`:
 
 ```json
 {
@@ -207,10 +255,14 @@ nemo-switchyard routellm \
 
 ## Troubleshooting
 
-**Connection refused**: Ensure the proxy is running on the expected port. Check with `curl http://localhost:4000/health`.
+**`claude` binary not found**: `launch claude` exits with code 127 if it can't find `claude` on `$PATH` or at `~/.claude/local/claude` / `~/.local/bin/claude`. Install with `curl -fsSL https://claude.ai/install.sh | bash`.
+
+**Connection refused** (advanced flow): Ensure the proxy is running on the expected port. Check with `curl http://localhost:4000/health`. With `launch claude` the proxy picks a free port — see the `Proxy ready on http://127.0.0.1:<port>` log line.
 
 **API key errors**: Verify `NVIDIA_API_KEY` is set and valid. Check the proxy logs for credential warnings.
 
 **Model not found**: The model names must match what NVIDIA Inference Hub exposes. Check available models at `GET /v1/models` on the hub.
 
-**Claude Code ignores ANTHROPIC_BASE_URL**: Make sure the env var is exported in the same shell session where you run `claude`. Alternatively, use `~/.claude/settings.json`.
+**Claude Code ignores ANTHROPIC_BASE_URL** (advanced flow): Make sure the env var is exported in the same shell session where you run `claude`. Alternatively, use `~/.claude/settings.json`. `launch claude` handles this for you.
+
+**Claude's `/model` command shows Anthropic defaults instead of my model**: `launch claude` sets `ANTHROPIC_MODEL` + `ANTHROPIC_SMALL_FAST_MODEL` in the subprocess env so the picker shows your `--model`. If you still see `Opus` / `Sonnet` / `Haiku` only, you're on an older Claude Code build — upgrade to v2.1.116+.

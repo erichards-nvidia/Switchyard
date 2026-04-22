@@ -27,11 +27,11 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse, ServerSentEvent
 
-from nemo_switchyard.server.endpoints.endpoint_base import NemoSwitchyardEndpoint
-from nemo_switchyard.translation.anthropic_openai import (
+from nemo_switchyard.foundation.translation.anthropic_openai import (
     convert_openai_response_to_anthropic,
     stream_openai_to_anthropic,
 )
+from nemo_switchyard.server.endpoints.endpoint_base import NemoSwitchyardEndpoint
 
 if TYPE_CHECKING:
     from fastapi import FastAPI

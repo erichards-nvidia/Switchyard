@@ -1,13 +1,15 @@
-"""NemoSwitchyardServer - server layer wrapping a NemoSwitchyard instance.
+"""NemoSwitchyardServer - server layer wrapping a switchyard instance.
 
 NemoSwitchyardServer owns all server concerns: endpoints, FastAPI app creation,
-and uvicorn execution. NemoSwitchyard (the core) stays pure as a library object.
+and uvicorn execution.  Works with both V1 ``NemoSwitchyard`` and V2
+``SwitchyardV2`` — the server dispatches via ``switchyard.state_key`` and
+``switchyard.iter_components()`` rather than assuming a particular shape.
 """
 
 import asyncio
 import logging
 from contextlib import asynccontextmanager
-from typing import Any, AsyncGenerator
+from typing import Any, AsyncGenerator, Iterable, Protocol, runtime_checkable
 
 # Import OpenAI exceptions for error mapping.
 # These are always available since openai is a required dependency.
@@ -17,9 +19,27 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from nemo_switchyard.core.nemo_switchyard import NemoSwitchyard
 from nemo_switchyard.server.endpoints.endpoint_base import NemoSwitchyardEndpoint
 from nemo_switchyard.server.server_config import NemoSwitchyardServerConfig
+
+
+@runtime_checkable
+class ServableSwitchyard(Protocol):
+    """Shape required of any switchyard hosted by ``NemoSwitchyardServer``.
+
+    Both V1 ``NemoSwitchyard`` and V2 ``SwitchyardV2`` implement this
+    protocol.  Extension points — state key, component iteration — are
+    intentionally explicit so the server can stay version-agnostic.
+    """
+
+    #: Attribute name under which the server stashes this instance on
+    #: ``app.state``.  Endpoint handlers read it back via
+    #: ``request.app.state.<state_key>``.
+    state_key: str
+
+    def iter_components(self) -> Iterable[Any]:
+        """Yield chain components for shutdown hooks and endpoint contribution."""
+        ...
 
 logger = logging.getLogger(__name__)
 
@@ -139,15 +159,19 @@ def _register_exception_handlers(app: FastAPI) -> None:
 
 class NemoSwitchyardServer:
     """
-    Server layer that wraps a NemoSwitchyard instance and serves it over HTTP.
+    Server layer that wraps a switchyard instance and serves it over HTTP.
+
+    Works with both V1 ``NemoSwitchyard`` and V2 ``SwitchyardV2`` — any
+    object matching the ``ServableSwitchyard`` protocol (``state_key`` +
+    ``iter_components()``) can be hosted.
 
     NemoSwitchyardServer owns all server concerns:
     - Composable endpoint modules (API surface)
     - FastAPI application creation
     - Uvicorn execution
 
-    The core NemoSwitchyard stays pure (strategies + completion API only),
-    so it can also be used as a library without any server dependencies.
+    The switchyard stays pure as a library object with no server
+    dependencies of its own.
 
     Example:
 
@@ -169,7 +193,7 @@ class NemoSwitchyardServer:
 
     def __init__(
         self,
-        switchyard: NemoSwitchyard,
+        switchyard: ServableSwitchyard,
         endpoints: list[NemoSwitchyardEndpoint],
         config: NemoSwitchyardServerConfig | None = None,
     ) -> None:
@@ -177,7 +201,9 @@ class NemoSwitchyardServer:
         Initialize the server.
 
         Args:
-            switchyard: The NemoSwitchyard instance (strategies + completion API).
+            switchyard: Any ``ServableSwitchyard`` — ``NemoSwitchyard`` (V1)
+                or ``SwitchyardV2``.  The server dispatches via the
+                instance's ``state_key`` and ``iter_components()``.
             endpoints: List of composable endpoint modules to register.
             config: Transport configuration (host, port). Defaults to 0.0.0.0:4000.
         """
@@ -197,29 +223,35 @@ class NemoSwitchyardServer:
         @asynccontextmanager
         async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             """Application lifespan manager for startup/shutdown."""
-            # Store references in app state for endpoint handlers
+            # Store references in app state for endpoint handlers.
+            # The state key (e.g. "proxy" for V1, "switchyard_v2" for V2)
+            # comes from the switchyard itself.
             app.state.server = server
-            app.state.proxy = server.switchyard
+            setattr(app.state, server.switchyard.state_key, server.switchyard)
 
-            strategy_names = [type(s).__name__ for s in server.switchyard.strategies]
+            components = list(server.switchyard.iter_components())
+            component_names = [type(c).__name__ for c in components]
             endpoint_names = [ep.name for ep in server.endpoints]
             logger.info(
-                f"NemoSwitchyard server ready with strategies: "
-                f"{strategy_names}, "
+                f"NemoSwitchyard server ready with components: "
+                f"{component_names}, "
                 f"endpoints: {endpoint_names}"
             )
 
             yield
 
-            # Shutdown: Cleanup strategies that have shutdown methods
+            # Shutdown: call shutdown() on any component that exposes one.
             logger.info("Shutting down NemoSwitchyard server...")
-            for strategy in server.switchyard.strategies:
-                if hasattr(strategy, "shutdown") and callable(strategy.shutdown):
+            for component in components:
+                shutdown = getattr(component, "shutdown", None)
+                if callable(shutdown):
                     try:
-                        logger.info(f"Shutting down strategy: {type(strategy).__name__}")
-                        strategy.shutdown()
+                        logger.info(f"Shutting down component: {type(component).__name__}")
+                        shutdown()
                     except Exception as e:
-                        logger.error(f"Error shutting down {type(strategy).__name__}: {e}")
+                        logger.error(
+                            f"Error shutting down {type(component).__name__}: {e}"
+                        )
 
         app = FastAPI(
             title="NemoSwitchyard Server",
@@ -249,12 +281,18 @@ class NemoSwitchyardServer:
             endpoint.register(app)
             logger.info(f"Registered endpoint: {endpoint.name}")
 
-        # Also register endpoints contributed by strategies
-        for strategy in self.switchyard.strategies:
-            endpoint = strategy.get_endpoint()
+        # Also register endpoints contributed by components (strategies in V1,
+        # processors/backend/translator in V2) that expose ``get_endpoint()``.
+        for component in self.switchyard.iter_components():
+            get_endpoint = getattr(component, "get_endpoint", None)
+            if not callable(get_endpoint):
+                continue
+            endpoint = get_endpoint()
             if endpoint is not None:
                 endpoint.register(app)
-                logger.info(f"Registered strategy-contributed endpoint: {endpoint.name}")
+                logger.info(
+                    f"Registered component-contributed endpoint: {endpoint.name}"
+                )
 
         return app
 
