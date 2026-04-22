@@ -135,7 +135,7 @@ def _build_v2_endpoints(
         SwitchyardV2ResponsesEndpoint,
     )
 
-    endpoints: list[NemoSwitchyardEndpoint] = []
+    endpoints: list[NemoSwitchyardEndpoint] = [HealthEndpoint()]
 
     if inbound in (InboundFormat.OPENAI, InboundFormat.BOTH):
         endpoints.append(SwitchyardV2OpenAIChatEndpoint())
