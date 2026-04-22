@@ -1,3 +1,9 @@
+stages:
+  - lint
+  - test
+  - build
+  - publish  # from nemo-artifact component
+
 include:
   - component: $CI_SERVER_FQDN/dl/ai-services/gitlab-components/nemo-util/cicd-images@~latest
   - component: $CI_SERVER_FQDN/dl/ai-services/gitlab-components/nemo-artifact/build-docker@5.3.2
@@ -24,12 +30,6 @@ include:
           TWINE_PASSWORD: $ARTIFACTORY_PASSWORD
           TWINE_REPOSITORY_URL: https://urm.nvidia.com/artifactory/api/pypi/nv-shared-pypi-local
 
-stages:
-  - lint
-  - test
-  - build
-  - publish  # from nemo-artifact component
-
 variables:
   PIP_CACHE_DIR: "$CI_PROJECT_DIR/.pip-cache"
 
@@ -42,6 +42,8 @@ variables:
 lint:
   extends: .python-setup
   stage: lint
+  rules:
+    - when: on_success
   # uv sync installs tools into .venv/ but doesn't activate it, so `ruff`
   # and `mypy` aren't on $PATH at job-script time — `uv run` executes
   # them inside the project's venv.
@@ -58,6 +60,8 @@ lint:
 test:
   extends: .python-setup
   stage: test
+  rules:
+    - when: on_success
   script:
     - uv run pytest tests/ -v --ignore=tests/offline_production_tests
   # Same rationale as `lint`: pre-existing test failures (e.g.
