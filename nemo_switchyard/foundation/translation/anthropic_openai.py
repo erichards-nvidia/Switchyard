@@ -16,6 +16,7 @@ Mapping summary:
 """
 
 import json
+import logging
 import uuid
 from collections.abc import Iterable, Mapping
 from typing import Any, AsyncGenerator
@@ -51,6 +52,9 @@ from openai.types.chat.completion_create_params import CompletionCreateParamsBas
 _OPENAI_CHAT_ALLOWED_TOP_LEVEL_FIELDS = frozenset(
     CompletionCreateParamsBase.__annotations__.keys(),
 )
+
+logger = logging.getLogger(__name__)
+
 
 def convert_anthropic_request_to_openai(
     messages: Iterable[MessageParam],
@@ -547,7 +551,7 @@ def convert_openai_request_to_anthropic(
                 content_blocks.append({"type": "text", "text": str(content)})
             for tc in tool_calls:
                 if not isinstance(tc, dict):
-                    log.warning("Skipping non-dict tool call of type %s", type(tc).__name__)
+                    logger.warning("Skipping non-dict tool call of type %s", type(tc).__name__)
                     continue
                 tc_id = tc.get("id", f"call_{uuid.uuid4().hex[:24]}")
                 tc_function = tc.get("function", {})
