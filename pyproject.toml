@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nemo-switchyard"
-version = "0.1.0"
+version = "0.2.0.dev0"
 description = "A chainable LLM routing service with strategy pattern for intelligent model switching"
 readme = "README.md"
 license = {text = "MIT"}
