@@ -4,6 +4,15 @@ stages:
   - build
   - publish  # from nemo-artifact component
 
+workflow:
+  rules:
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_TAG
+    - if: $CI_COMMIT_REF_PROTECTED
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_MERGE_REQUEST_IID
+
 include:
   - component: $CI_SERVER_FQDN/dl/ai-services/gitlab-components/nemo-util/cicd-images@~latest
   - component: $CI_SERVER_FQDN/dl/ai-services/gitlab-components/nemo-artifact/build-docker@5.3.2
@@ -39,6 +48,10 @@ variables:
 lint:
   extends: .python-setup
   stage: lint
+  rules:
+    - if: $CI_MERGE_REQUEST_IID
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_TAG
   # uv sync installs tools into .venv/ but doesn't activate it, so `ruff`
   # and `mypy` aren't on $PATH at job-script time — `uv run` executes
   # them inside the project's venv.
@@ -55,6 +68,10 @@ lint:
 test:
   extends: .python-setup
   stage: test
+  rules:
+    - if: $CI_MERGE_REQUEST_IID
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_TAG
   script:
     - uv run pytest tests/ -v --ignore=tests/offline_production_tests
   # Same rationale as `lint`: pre-existing test failures (e.g.
