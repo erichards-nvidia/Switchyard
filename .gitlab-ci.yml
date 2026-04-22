@@ -72,6 +72,7 @@ switchyard:docker:
     - when: on_success
 
 switchyard:publish:
+  stage: publish
   needs:
     - switchyard:docker
     - lint
