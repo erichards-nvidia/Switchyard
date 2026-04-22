@@ -14,6 +14,9 @@ include:
         - if: $CI_COMMIT_TAG
           variables:
             REMOTE_TAG: ${CI_COMMIT_TAG}
+        - when: on_success
+          variables:
+            REMOTE_TAG: ${CI_COMMIT_SHORT_SHA}
   - component: $CI_SERVER_FQDN/dl/ai-services/gitlab-components/nemo-artifact/python-publish@7.1
     inputs:
       pypi_dests:
@@ -25,7 +28,7 @@ stages:
   - lint
   - test
   - build
-  - publish  # from nemo-artifact component, triggers on git tags only
+  - publish  # from nemo-artifact component
 
 variables:
   PIP_CACHE_DIR: "$CI_PROJECT_DIR/.pip-cache"
@@ -66,18 +69,7 @@ test:
 switchyard:docker:
   needs: []
   rules:
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-    - if: $CI_COMMIT_TAG
-    - if: $CI_MERGE_REQUEST_IID
-      changes:
-        - "Dockerfile"
-        - ".dockerignore"
-        - ".gitlab-ci.yml"
-        - "pyproject.toml"
-        - "uv.lock"
-        - "README.md"
-        - "nemo_switchyard/**/*"
-        - "benchmark/**/*"
+    - when: on_success
 
 switchyard:publish:
   needs:
