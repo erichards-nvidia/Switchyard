@@ -1,0 +1,536 @@
+"""Tests for the ``nemo-switchyard-v2`` CLI (``run_server_v2.py``).
+
+Exercises the V2 unified CLI:
+
+- :func:`_build_parser` registers every expected subcommand.
+- ``random-routing`` flag parsing, defaults, and error paths.
+- :func:`_parse_reasoning_effort` CLI-string → ``ReasoningEffort | None`` mapping.
+- :func:`_build_random_routing_tier` honours per-tier overrides and falls
+  back to shared credentials.
+- :func:`_cmd_random_routing` constructs a :class:`RandomRoutingConfig`
+  from ``argparse.Namespace``, wires it into
+  :class:`SwitchyardV2Recipes.random_routing_recipe`, and delegates to
+  :func:`build_and_serve`.
+
+Uvicorn is never started: we patch ``build_and_serve`` and inspect the
+switchyard + config it would have served.
+"""
+
+from __future__ import annotations
+
+from unittest.mock import MagicMock
+
+import pytest
+
+from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+    LLMBackendTuning,
+    ReasoningEffort,
+)
+from nemo_switchyard.foundation.infra.switchyard_v2 import SwitchyardV2
+from nemo_switchyard.foundation.server.run_server_v2 import (
+    _build_parser,
+    _build_random_routing_tier,
+    _parse_reasoning_effort,
+)
+from nemo_switchyard.foundation.usage_cases.random_routing import (
+    BackendFormat,
+    RandomRoutingLLMBackend,
+)
+
+# Shared minimal args that every ``random-routing`` invocation needs —
+# both ``--strong-model`` and ``--weak-model`` are required.
+_MIN_ARGS = [
+    "random-routing",
+    "--strong-model", "strong/m",
+    "--weak-model", "weak/m",
+]
+
+
+# ---------------------------------------------------------------------------
+# Parser structure
+# ---------------------------------------------------------------------------
+
+
+class TestParserStructure:
+    """The V2 parser exposes every expected subcommand."""
+
+    def test_passthrough_subcommand_exists(self):
+        parser = _build_parser()
+        args = parser.parse_args(["passthrough"])
+        assert hasattr(args, "func")
+
+    def test_random_routing_subcommand_exists(self):
+        parser = _build_parser()
+        args = parser.parse_args([*_MIN_ARGS])
+        assert hasattr(args, "func")
+        assert args.func.__name__ == "_cmd_random_routing"
+
+    def test_launch_claude_subcommand_exists(self):
+        parser = _build_parser()
+        args = parser.parse_args(["launch", "claude", "--model", "m"])
+        assert hasattr(args, "func")
+
+    def test_no_subcommand_has_no_func(self):
+        parser = _build_parser()
+        args = parser.parse_args([])
+        assert not hasattr(args, "func")
+
+
+# ---------------------------------------------------------------------------
+# ``random-routing`` flag parsing
+# ---------------------------------------------------------------------------
+
+
+class TestRandomRoutingArgs:
+    """``random-routing`` accepts every documented flag with the right defaults."""
+
+    def test_defaults(self):
+        parser = _build_parser()
+        args = parser.parse_args([*_MIN_ARGS])
+        assert args.strong_model == "strong/m"
+        assert args.weak_model == "weak/m"
+        assert args.strong_backend_format == "openai"
+        assert args.weak_backend_format == "openai"
+        assert args.strong_probability == 0.5
+        assert args.strong_reasoning_effort == "none"
+        # Weak default is ``disabled`` — matches V1 ``strip`` policy for
+        # the NVIDIA NIM weak tier.
+        assert args.weak_reasoning_effort == "disabled"
+        assert args.strong_max_output_tokens == 128000
+        assert args.weak_max_output_tokens == 128000
+        assert args.strong_api_key is None
+        assert args.strong_api_base is None
+        assert args.weak_api_key is None
+        assert args.weak_api_base is None
+        assert args.api_key is None
+        assert args.base_url is None
+        assert args.timeout is None
+        assert args.disable_stats is False
+        assert args.host == "0.0.0.0"
+        assert args.port is None
+
+    def test_all_flags(self):
+        parser = _build_parser()
+        args = parser.parse_args([
+            *_MIN_ARGS,
+            "--strong-backend-format", "anthropic",
+            "--weak-backend-format", "openai",
+            "--strong-probability", "0.75",
+            "--strong-reasoning-effort", "xhigh",
+            "--weak-reasoning-effort", "low",
+            "--strong-max-output-tokens", "65536",
+            "--weak-max-output-tokens", "16000",
+            "--strong-api-key", "sk-strong",
+            "--strong-api-base", "https://anthropic.example/",
+            "--weak-api-key", "sk-weak",
+            "--weak-api-base", "https://openai.example/v1",
+            "--api-key", "sk-shared",
+            "--base-url", "https://shared.example/v1",
+            "--timeout", "30",
+            "--disable-stats",
+            "--port", "4001",
+        ])
+        assert args.strong_backend_format == "anthropic"
+        assert args.weak_backend_format == "openai"
+        assert args.strong_probability == 0.75
+        assert args.strong_reasoning_effort == "xhigh"
+        assert args.weak_reasoning_effort == "low"
+        assert args.strong_max_output_tokens == 65536
+        assert args.weak_max_output_tokens == 16000
+        assert args.strong_api_key == "sk-strong"
+        assert args.strong_api_base == "https://anthropic.example/"
+        assert args.weak_api_key == "sk-weak"
+        assert args.weak_api_base == "https://openai.example/v1"
+        assert args.api_key == "sk-shared"
+        assert args.base_url == "https://shared.example/v1"
+        assert args.timeout == 30
+        assert args.disable_stats is True
+        assert args.port == 4001
+
+    def test_strong_model_required(self):
+        parser = _build_parser()
+        with pytest.raises(SystemExit):
+            parser.parse_args([
+                "random-routing",
+                "--weak-model", "w",
+            ])
+
+    def test_weak_model_required(self):
+        parser = _build_parser()
+        with pytest.raises(SystemExit):
+            parser.parse_args([
+                "random-routing",
+                "--strong-model", "s",
+            ])
+
+    def test_unknown_backend_format_rejected(self):
+        parser = _build_parser()
+        with pytest.raises(SystemExit):
+            parser.parse_args([*_MIN_ARGS, "--strong-backend-format", "foo"])
+
+    def test_unknown_reasoning_effort_rejected(self):
+        parser = _build_parser()
+        with pytest.raises(SystemExit):
+            parser.parse_args([*_MIN_ARGS, "--strong-reasoning-effort", "ultra"])
+
+
+# ---------------------------------------------------------------------------
+# _parse_reasoning_effort
+# ---------------------------------------------------------------------------
+
+
+class TestParseReasoningEffort:
+    """``none`` means passthrough; every other string must match a wire value."""
+
+    def test_none_is_passthrough(self):
+        assert _parse_reasoning_effort("none") is None
+
+    @pytest.mark.parametrize(
+        "value,expected",
+        [
+            ("disabled", ReasoningEffort.DISABLED),
+            ("low", ReasoningEffort.LOW),
+            ("medium", ReasoningEffort.MEDIUM),
+            ("high", ReasoningEffort.HIGH),
+            ("xhigh", ReasoningEffort.XHIGH),
+            ("max", ReasoningEffort.MAX),
+        ],
+    )
+    def test_wire_values(self, value, expected):
+        assert _parse_reasoning_effort(value) is expected
+
+    def test_unknown_raises(self):
+        with pytest.raises(ValueError):
+            _parse_reasoning_effort("nope")
+
+
+# ---------------------------------------------------------------------------
+# _build_random_routing_tier
+# ---------------------------------------------------------------------------
+
+
+class TestBuildRandomRoutingTier:
+    """Per-tier credential overrides win; empties fall back to shared."""
+
+    def test_per_tier_overrides(self):
+        tier = _build_random_routing_tier(
+            label="strong",
+            model="strong/m",
+            backend_format="openai",
+            tier_api_key="tier-key",
+            tier_api_base="https://tier.example/v1",
+            shared_api_key="shared-key",
+            shared_api_base="https://shared.example/v1",
+            max_output_tokens=1000,
+            reasoning_effort="high",
+            timeout=10.0,
+        )
+        assert tier.model == "strong/m"
+        assert tier.backend_format is BackendFormat.OPENAI
+        assert tier.api_key == "tier-key"
+        assert tier.base_url == "https://tier.example/v1"
+        assert tier.timeout == 10.0
+        assert tier.tuning == LLMBackendTuning(
+            max_output_tokens=1000,
+            reasoning_effort=ReasoningEffort.HIGH,
+        )
+
+    def test_shared_fallback_when_tier_unset(self):
+        tier = _build_random_routing_tier(
+            label="weak",
+            model="weak/m",
+            backend_format="openai",
+            tier_api_key=None,
+            tier_api_base=None,
+            shared_api_key="shared-key",
+            shared_api_base="https://shared.example/v1",
+            max_output_tokens=None,
+            reasoning_effort="none",
+            timeout=None,
+        )
+        assert tier.api_key == "shared-key"
+        assert tier.base_url == "https://shared.example/v1"
+        # ``reasoning_effort="none"`` → tuning.reasoning_effort is None
+        assert tier.tuning.reasoning_effort is None
+        assert tier.tuning.max_output_tokens is None
+
+    def test_anthropic_backend_format(self):
+        tier = _build_random_routing_tier(
+            label="strong",
+            model="claude-opus-4-7",
+            backend_format="anthropic",
+            tier_api_key="sk-anth",
+            tier_api_base="https://api.anthropic.com",
+            shared_api_key=None,
+            shared_api_base=None,
+            max_output_tokens=32000,
+            reasoning_effort="xhigh",
+            timeout=None,
+        )
+        assert tier.backend_format is BackendFormat.ANTHROPIC
+        assert tier.tuning.reasoning_effort is ReasoningEffort.XHIGH
+
+
+# ---------------------------------------------------------------------------
+# _cmd_random_routing execution
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def _patched(monkeypatch):
+    """Patch secrets, env, and server wire-up so execution stays in-process."""
+    # Don't let a real secrets.json or env var bleed into the test.
+    monkeypatch.setattr(
+        "nemo_switchyard.foundation.server.run_server_v2.resolve_config_with_secrets",
+        lambda args, **_kw: (getattr(args, "api_key", None), getattr(args, "api_base", None)),
+    )
+    mock_serve = MagicMock()
+    monkeypatch.setattr(
+        "nemo_switchyard.foundation.server.run_server_v2.build_and_serve",
+        mock_serve,
+    )
+    return mock_serve
+
+
+class TestRandomRoutingExecution:
+    """``_cmd_random_routing`` builds the expected switchyard + config."""
+
+    def test_default_config_wires_random_routing_recipe(self, _patched):
+        parser = _build_parser()
+        args = parser.parse_args([
+            *_MIN_ARGS,
+            "--api-key", "sk-test",
+        ])
+        args.func(args)
+
+        assert _patched.called
+        called_args, called_kwargs = _patched.call_args
+        forwarded_args = called_args[0]
+        switchyard = called_args[1]
+        assert forwarded_args is args
+        assert called_kwargs["inbound_default"] == "openai"
+        # Shape: SwitchyardV2 with RandomRoutingLLMBackend.
+        assert isinstance(switchyard, SwitchyardV2)
+        backend = switchyard._backend  # type: ignore[attr-defined]
+        assert isinstance(backend, RandomRoutingLLMBackend)
+
+    def test_config_wires_all_cli_flags(self, _patched):
+        parser = _build_parser()
+        args = parser.parse_args([
+            *_MIN_ARGS,
+            "--strong-backend-format", "anthropic",
+            "--weak-backend-format", "openai",
+            "--strong-probability", "0.25",
+            "--strong-reasoning-effort", "high",
+            "--weak-reasoning-effort", "disabled",
+            "--strong-max-output-tokens", "4000",
+            "--weak-max-output-tokens", "2000",
+            "--strong-api-key", "sk-strong",
+            "--strong-api-base", "https://anthropic.example",
+            "--weak-api-key", "sk-weak",
+            "--weak-api-base", "https://openai.example/v1",
+            "--disable-stats",
+        ])
+        args.func(args)
+
+        switchyard = _patched.call_args[0][1]
+        backend = switchyard._backend  # type: ignore[attr-defined]
+        config = backend._config  # type: ignore[attr-defined]
+
+        assert config.strong_probability == 0.25
+        assert config.enable_stats is False
+        assert config.strong.model == "strong/m"
+        assert config.strong.backend_format is BackendFormat.ANTHROPIC
+        assert config.strong.api_key == "sk-strong"
+        assert config.strong.base_url == "https://anthropic.example"
+        assert config.strong.tuning.max_output_tokens == 4000
+        assert config.strong.tuning.reasoning_effort is ReasoningEffort.HIGH
+
+        assert config.weak.model == "weak/m"
+        assert config.weak.backend_format is BackendFormat.OPENAI
+        assert config.weak.api_key == "sk-weak"
+        assert config.weak.base_url == "https://openai.example/v1"
+        assert config.weak.tuning.max_output_tokens == 2000
+        assert config.weak.tuning.reasoning_effort is ReasoningEffort.DISABLED
+
+    def test_shared_credentials_reach_both_tiers(self, _patched):
+        parser = _build_parser()
+        args = parser.parse_args([
+            *_MIN_ARGS,
+            "--api-key", "sk-shared",
+            "--base-url", "https://shared.example/v1",
+        ])
+        args.func(args)
+
+        config = _patched.call_args[0][1]._backend._config  # type: ignore[attr-defined]
+        assert config.strong.api_key == "sk-shared"
+        assert config.strong.base_url == "https://shared.example/v1"
+        assert config.weak.api_key == "sk-shared"
+        assert config.weak.base_url == "https://shared.example/v1"
+
+    def test_per_tier_overrides_win_over_shared(self, _patched):
+        parser = _build_parser()
+        args = parser.parse_args([
+            *_MIN_ARGS,
+            "--api-key", "sk-shared",
+            "--base-url", "https://shared.example/v1",
+            "--strong-api-key", "sk-strong",
+            "--strong-api-base", "https://strong.example/v1",
+        ])
+        args.func(args)
+
+        config = _patched.call_args[0][1]._backend._config  # type: ignore[attr-defined]
+        # Strong uses per-tier overrides.
+        assert config.strong.api_key == "sk-strong"
+        assert config.strong.base_url == "https://strong.example/v1"
+        # Weak inherits shared.
+        assert config.weak.api_key == "sk-shared"
+        assert config.weak.base_url == "https://shared.example/v1"
+
+    def test_reasoning_effort_none_is_passthrough(self, _patched):
+        parser = _build_parser()
+        args = parser.parse_args([
+            *_MIN_ARGS,
+            "--strong-reasoning-effort", "none",
+            "--weak-reasoning-effort", "none",
+            "--api-key", "sk-test",
+        ])
+        args.func(args)
+
+        config = _patched.call_args[0][1]._backend._config  # type: ignore[attr-defined]
+        assert config.strong.tuning.reasoning_effort is None
+        assert config.weak.tuning.reasoning_effort is None
+
+    def test_invalid_strong_probability_raises(self, _patched):
+        parser = _build_parser()
+        args = parser.parse_args([
+            *_MIN_ARGS,
+            "--strong-probability", "2.0",
+            "--api-key", "sk-test",
+        ])
+        # Validation happens in ``RandomRoutingConfig.__post_init__`` —
+        # surfaces as a CLI-time ``ValueError``.
+        with pytest.raises(ValueError, match="strong_probability"):
+            args.func(args)
+
+    def test_anthropic_strong_rejects_xhigh_on_openai_tier(self, _patched):
+        parser = _build_parser()
+        args = parser.parse_args([
+            *_MIN_ARGS,
+            # Keep backend_format=openai (default) but demand XHIGH
+            # reasoning — OpenAILLMBackend rejects XHIGH/MAX at
+            # construction time.
+            "--strong-reasoning-effort", "xhigh",
+            "--api-key", "sk-test",
+        ])
+        with pytest.raises(ValueError):
+            args.func(args)
+
+    def test_disable_stats_propagates(self, _patched):
+        parser = _build_parser()
+        args = parser.parse_args([
+            *_MIN_ARGS,
+            "--disable-stats",
+            "--api-key", "sk-test",
+        ])
+        args.func(args)
+
+        backend = _patched.call_args[0][1]._backend  # type: ignore[attr-defined]
+        # ``get_endpoint()`` returns None when stats are disabled — the
+        # server therefore doesn't mount ``/v1/routing/stats``.
+        assert backend.get_endpoint() is None
+
+    def test_inbound_default_openai(self, _patched):
+        """Default ``--inbound`` is None → build_and_serve gets ``openai``."""
+        parser = _build_parser()
+        args = parser.parse_args([*_MIN_ARGS, "--api-key", "sk-test"])
+        args.func(args)
+        assert _patched.call_args.kwargs["inbound_default"] == "openai"
+
+    def test_inbound_override_honoured(self, _patched):
+        """Explicit ``--inbound anthropic`` flows through."""
+        parser = _build_parser()
+        args = parser.parse_args([
+            *_MIN_ARGS,
+            "--inbound", "anthropic",
+            "--api-key", "sk-test",
+        ])
+        args.func(args)
+        assert _patched.call_args.kwargs["inbound_default"] == "anthropic"
+
+
+# ---------------------------------------------------------------------------
+# Credential resolution boundary
+# ---------------------------------------------------------------------------
+
+
+class TestCredentialResolution:
+    """``--base-url`` is aliased onto ``args.api_base`` before secrets lookup."""
+
+    def test_base_url_aliased_to_api_base(self, monkeypatch):
+        captured: dict[str, object] = {}
+
+        def fake_resolve(args, **kwargs):
+            captured["api_base"] = getattr(args, "api_base", None)
+            captured["api_key"] = getattr(args, "api_key", None)
+            captured["kwargs"] = kwargs
+            return args.api_key, args.api_base
+
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.server.run_server_v2."
+            "resolve_config_with_secrets",
+            fake_resolve,
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.server.run_server_v2.build_and_serve",
+            MagicMock(),
+        )
+
+        parser = _build_parser()
+        args = parser.parse_args([
+            *_MIN_ARGS,
+            "--api-key", "sk-shared",
+            "--base-url", "https://shared.example/v1",
+        ])
+        args.func(args)
+
+        # ``--base-url`` is the V2 surface name; the shared secrets
+        # helper expects ``args.api_base``.  ``_cmd_random_routing``
+        # aliases it before the call.
+        assert captured["api_base"] == "https://shared.example/v1"
+        assert captured["api_key"] == "sk-shared"
+        # Expect NVIDIA env vars to be prioritised.
+        assert captured["kwargs"]["api_key_env_vars"] == (
+            "NVIDIA_API_KEY", "OPENAI_API_KEY",
+        )
+        assert captured["kwargs"]["base_url_env_vars"] == (
+            "NVIDIA_BASE_URL", "OPENAI_BASE_URL",
+        )
+        assert captured["kwargs"]["secrets_section_priority"] == ("nvidia",)
+
+
+# ---------------------------------------------------------------------------
+# Imports sanity — random-routing types resolve from the public API surface
+# ---------------------------------------------------------------------------
+
+
+def test_public_api_exposes_random_routing_types():
+    """Guards against accidental removal from ``nemo_switchyard.__all__``."""
+    from nemo_switchyard import (
+        BackendFormat as _BackendFormat,
+    )
+    from nemo_switchyard import (
+        RandomRoutingConfig as _Config,
+    )
+    from nemo_switchyard import (
+        RandomRoutingLLMBackend as _Backend,
+    )
+    from nemo_switchyard import (
+        RandomRoutingTier as _Tier,
+    )
+
+    # Identity check — these must be the same classes we use in the CLI.
+    assert _BackendFormat is BackendFormat
+    assert _Config.__name__ == "RandomRoutingConfig"
+    assert _Backend is RandomRoutingLLMBackend
+    assert _Tier.__name__ == "RandomRoutingTier"

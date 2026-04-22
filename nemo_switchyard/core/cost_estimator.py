@@ -309,9 +309,13 @@ def format_cost_report(
     )
 
     lines: list[str] = []
-    lines.append(f"Requests: {_as_int(stats.get('total_requests', 0))}")
+    # One routing decision == one agent turn at the router layer, so we
+    # surface it as "Turns" to match benchmark vocabulary (TerminalBench,
+    # SWE-bench, PinchBench all talk turns).  ``stats["total_requests"]``
+    # stays the authoritative JSON field — only the human label changes.
+    lines.append(f"Turns:  {_as_int(stats.get('total_requests', 0))}")
     lines.append(
-        f"Tokens:   {_as_int(totals.get('total', 0)):,} "
+        f"Tokens: {_as_int(totals.get('total', 0)):,} "
         f"(prompt: {_as_int(totals.get('prompt', 0)):,}, "
         f"completion: {_as_int(totals.get('completion', 0)):,})"
     )
@@ -328,7 +332,8 @@ def format_cost_report(
         out_cost = model_cost.get("output_cost", 0.0)
         m_total = model_cost.get("total_cost", 0.0)
         lines.append(f"  {model}:")
-        lines.append(f"    Calls:       {_as_int(data.get('calls', 0))}")
+        # Per-model turn count == per-model ``calls`` in the stats JSON.
+        lines.append(f"    Turns:       {_as_int(data.get('calls', 0))}")
         lines.append(f"    Tokens:      {tok_total:,}  ({tok_pct:.1f}%)")
         # Break down the input token counts only when cache activity
         # happened — keeps the report terse on plain traffic.

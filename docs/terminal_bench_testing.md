@@ -1,24 +1,26 @@
 # TerminalBench Testing Guide
 
-How to run TerminalBench against the RouteLLM router to measure task completion quality under cost-saving routing.
+How to run TerminalBench 2.0 against the V2 SwitchyardV2 random-routing server to measure task completion quality under cost-saving routing.
 
 ## Architecture
 
 ```
-Terminal 2: ./run_terminal_bench_harbor.sh
+Terminal 2: ./benchmark/run_terminal_bench_harbor.sh
   |
   | runs harbor with OPENAI_BASE_URL=http://127.0.0.1:4000/v1
-  | prints routing stats when done
+  | prints routing stats + cost breakdown when done
   v
-Terminal 1: python run_routellm_server.py (:4000)
+Terminal 1: nemo-switchyard-v2 random-routing --port 4000
   |
-  | BERT classifier scores query complexity
+  | RandomRoutingLLMBackend flips a weighted coin:
+  |   rng.random() < strong_probability  ->  strong tier
+  |   else                                ->  weak tier
   |
-  +--> Strong Model API  (complex queries)
-  +--> Weak Model API    (simple queries)
+  +--> Strong model (tier wire format: openai | anthropic)
+  +--> Weak   model (tier wire format: openai | anthropic)
 ```
 
-TerminalBench runs tasks inside Docker containers. The Terminus-2 agent makes LLM calls via `OPENAI_BASE_URL`. The RouteLLM router server sits at that URL and routes each request to either the strong or weak model based on query complexity.
+TerminalBench runs tasks inside Docker containers. The Terminus-2 agent makes LLM calls via `OPENAI_BASE_URL`. The V2 random-routing server sits at that URL and routes each request to the strong or weak tier via a weighted coin toss — simple, deterministic, and V1-independent (no RouteLLM Controller, no HuggingFace download, no LiteLLM dependency).
 
 You run the server in one terminal and `run_terminal_bench_harbor.sh` in another. This way you get full real-time progress output from `harbor` and can restart either side independently.
 
@@ -31,12 +33,22 @@ cd nemo-switchyard
 uv pip install -e ".[dev]"
 ```
 
+This installs `nemo-switchyard-v2` on your PATH via the entry point declared in `pyproject.toml`.
+
 ### 2. Harbor
 
-Harbor is installed as part of the project dependencies. Verify:
+Harbor comes from the `benchmark` extra:
 
 ```bash
-.venv/bin/harbor --help
+uv pip install -e ".[benchmark]"
+# or as a standalone tool
+uv tool install harbor
+```
+
+Verify:
+
+```bash
+harbor --help
 ```
 
 ### 3. Docker
@@ -49,11 +61,11 @@ docker info
 
 ### 4. API keys
 
-The router server resolves credentials in this order:
+The server resolves credentials in this order (see `foundation/server/server_util.py::resolve_config_with_secrets`):
 
-1. CLI flags (`--api-key`, `--api-base`)
-2. `secrets/secrets.json` (auto-loaded if present)
-3. Environment variables (`NVIDIA_API_KEY`, `OPENAI_API_KEY`)
+1. CLI flags (`--api-key`, `--base-url`, or per-tier `--strong-api-key` / `--strong-api-base` / `--weak-api-key` / `--weak-api-base`)
+2. Environment variables (`NVIDIA_API_KEY` → `OPENAI_API_KEY`, `NVIDIA_BASE_URL` → `OPENAI_BASE_URL`)
+3. `secrets/secrets.json` (auto-loaded if present; `nvidia` section checked first)
 
 **Recommended:** copy the template and fill in your key:
 
@@ -67,46 +79,53 @@ cp secrets/secrets.template.json secrets/secrets.json
 ### Step 1: Start the server
 
 ```bash
-python run_routellm_server.py
+nemo-switchyard-v2 random-routing \
+    --strong-model openai/openai/openai/gpt-5.2 \
+    --weak-model openai/nvidia/nvidia/nemotron-3-super-v3 \
+    --strong-probability 0.5 \
+    --port 4000
 ```
 
-Wait for the banner that says **"Server is ready!"**. The script prints example commands to copy-paste.
+Wait for the Uvicorn banner (`Application startup complete.`). The server serves OpenAI Chat Completions, OpenAI Responses, and Anthropic Messages inbound formats on the same port, and contributes `GET /v1/routing/stats` + `POST /v1/routing/stats/reset` automatically.
 
 ### Step 2: Run TerminalBench (in a separate terminal)
 
-Use the helper script `run_terminal_bench_harbor.sh` which handles environment setup, pre-flight checks, and prints routing stats after the run.
+Use the helper script `benchmark/run_terminal_bench_harbor.sh`, which handles environment setup, pre-flight checks, resets routing stats, runs Harbor, and prints a stats + cost summary after the run.
 
-**Smoke test** (single task, ~2 min):
+**Smoke test** (hello-world dataset, ~2 min):
 
 ```bash
-./run_terminal_bench_harbor.sh --smoke
+./benchmark/run_terminal_bench_harbor.sh --smoke
 ```
 
 **Full run** (~2-6 hours):
 
 ```bash
-./run_terminal_bench_harbor.sh
+./benchmark/run_terminal_bench_harbor.sh
 ```
 
 **Specific task:**
 
 ```bash
-./run_terminal_bench_harbor.sh --task-id my-task
+./benchmark/run_terminal_bench_harbor.sh --task-id nginx-request-logging
 ```
 
 **Subset of tasks** (using harbor flags directly):
 
 ```bash
+export OPENAI_BASE_URL="http://127.0.0.1:4000/v1"
+export OPENAI_API_KEY=dummy
+
 # Run 10 random tasks
-harbor run --dataset terminal-bench@2.0 --agent terminus-2 --model openai/gpt-4o --n-tasks 10
+harbor run --dataset terminal-bench@2.0 --agent terminus-2 --model openai/gpt-5.2 --n-tasks 10
 
 # Run specific tasks by name (supports glob patterns)
-harbor run --dataset terminal-bench@2.0 --agent terminus-2 --model openai/gpt-4o \
-  -t "build-pov-ray" -t "qemu-startup" -t "build-*"
+harbor run --dataset terminal-bench@2.0 --agent terminus-2 --model openai/gpt-5.2 \
+    -t "build-pov-ray" -t "qemu-startup" -t "build-*"
 
 # Exclude specific tasks
-harbor run --dataset terminal-bench@2.0 --agent terminus-2 --model openai/gpt-4o \
-  -x "compile-compcert" -x "make-doom-*"
+harbor run --dataset terminal-bench@2.0 --agent terminus-2 --model openai/gpt-5.2 \
+    -x "compile-compcert" -x "make-doom-*"
 ```
 
 The script automatically sets `OPENAI_BASE_URL` and `OPENAI_API_KEY`, resets routing stats before the run, and prints a stats summary when done.
@@ -120,17 +139,17 @@ Passed: 45/89
 Score: 50.6%
 ```
 
-When using `run_terminal_bench_harbor.sh`, routing statistics are printed automatically after the run finishes (the script resets stats before the run so the numbers reflect only this run).
+When using `run_terminal_bench_harbor.sh`, routing statistics are printed automatically after the run finishes (the script resets stats before the run so the numbers reflect only this run). The cost breakdown comes from [`nemo_switchyard/core/cost_estimator.py`](../nemo_switchyard/core/cost_estimator.py), which knows the current pricing for GPT-5.2, Nemotron-3-super-v3, Claude Opus / Sonnet / Haiku (including cache-read / cache-write multipliers on Anthropic).
 
 ### Step 4: Check routing stats (optional)
 
-If you need to check stats mid-run, you can query the stats endpoint at any time:
+If you need to check stats mid-run, query the stats endpoint at any time:
 
 ```bash
 curl -s http://127.0.0.1:4000/v1/routing/stats | python -m json.tool
 ```
 
-Example output:
+Example output (V2 hybrid shape):
 
 ```json
 {
@@ -140,42 +159,59 @@ Example output:
         "completion": 94800,
         "total": 480000,
         "reasoning": 31200,
-        "cached": 54000
+        "cached": 54000,
+        "cache_creation": 0
     },
-    "strong": {
-        "model": "openai/openai/openai/gpt-5.2",
-        "request_count": 98,
-        "request_pct": 69.01,
-        "prompt_tokens": 290000,
-        "completion_tokens": 72000,
-        "total_tokens": 362000,
-        "token_pct": 75.42,
-        "reasoning_tokens": 31200,
-        "cached_tokens": 42000
+    "models": {
+        "openai/openai/openai/gpt-5.2": {
+            "tier": "strong",
+            "calls": 98,
+            "prompt_tokens": 290000,
+            "completion_tokens": 72000,
+            "total_tokens": 362000,
+            "reasoning_tokens": 31200,
+            "cached_tokens": 42000,
+            "cache_creation_tokens": 0,
+            "token_pct": 75.42
+        },
+        "openai/nvidia/nvidia/nemotron-3-super-v3": {
+            "tier": "weak",
+            "calls": 44,
+            "prompt_tokens": 95200,
+            "completion_tokens": 22800,
+            "total_tokens": 118000,
+            "reasoning_tokens": 0,
+            "cached_tokens": 12000,
+            "cache_creation_tokens": 0,
+            "token_pct": 24.58
+        }
     },
-    "weak": {
-        "model": "openai/nvidia/nvidia/nemotron-3-super-v3",
-        "request_count": 44,
-        "request_pct": 30.99,
-        "prompt_tokens": 95200,
-        "completion_tokens": 22800,
-        "total_tokens": 118000,
-        "token_pct": 24.58,
-        "reasoning_tokens": 0,
-        "cached_tokens": 12000
+    "tiers": {
+        "strong": {
+            "model": "openai/openai/openai/gpt-5.2",
+            "calls": 98, "request_pct": 69.01,
+            "total_tokens": 362000, "token_pct": 75.42
+        },
+        "weak": {
+            "model": "openai/nvidia/nvidia/nemotron-3-super-v3",
+            "calls": 44, "request_pct": 30.99,
+            "total_tokens": 118000, "token_pct": 24.58
+        }
     }
 }
 ```
 
 Key fields:
-- `request_pct` -- percentage of requests routed to each model
-- `token_pct` -- percentage of total tokens consumed by each model
-- `prompt_tokens` -- all input tokens (user/system messages, tool definitions, tool results, cached tokens)
-- `completion_tokens` -- all output tokens (text content, tool-call arguments, reasoning/thinking tokens)
-- `reasoning_tokens` -- subset of `completion_tokens` used for thinking/reasoning (0 if provider doesn't report it)
-- `cached_tokens` -- subset of `prompt_tokens` served from prompt cache (0 if provider doesn't report it)
 
-To reset counters mid-run (e.g., between threshold sweeps):
+- `tiers.strong.request_pct` / `tiers.weak.request_pct` — percentage of requests routed to each tier
+- `tiers.strong.token_pct` / `tiers.weak.token_pct` — percentage of total tokens consumed by each tier
+- `models.<name>.prompt_tokens` — all input tokens (user/system messages, tool definitions, cached tokens, cache-creation tokens)
+- `models.<name>.completion_tokens` — all output tokens (text content, tool-call arguments, reasoning/thinking tokens)
+- `models.<name>.reasoning_tokens` — subset of `completion_tokens` used for thinking/reasoning (0 if provider doesn't report it)
+- `models.<name>.cached_tokens` — subset of `prompt_tokens` served from prompt cache (cache **read**)
+- `models.<name>.cache_creation_tokens` — subset of `prompt_tokens` written to prompt cache (cache **write**); always 0 for OpenAI, non-zero on Anthropic when a cache write happens
+
+To reset counters mid-run (e.g., between probability sweeps):
 
 ```bash
 curl -s -X POST http://127.0.0.1:4000/v1/routing/stats/reset
@@ -183,89 +219,118 @@ curl -s -X POST http://127.0.0.1:4000/v1/routing/stats/reset
 
 ### Step 5: Stop the server
 
-Press `Ctrl+C` in Terminal 1.
+Press `Ctrl+C` in Terminal 1, or:
+
+```bash
+lsof -ti:4000 | xargs kill -9
+```
 
 ## Server Options
 
-`run_routellm_server.py` accepts the following flags:
+`nemo-switchyard-v2 random-routing` accepts the following flags (see `nemo-switchyard-v2 random-routing --help` for the full list):
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--strong-model` | `openai/openai/openai/gpt-5.2` | Model for complex queries |
-| `--weak-model` | `openai/nvidia/nvidia/nemotron-3-super-v3` | Model for simple queries |
-| `--router-type` | `bert` | Router algorithm: `bert`, `causal_llm`, `mf`, `sw_ranking` |
-| `--threshold` | `0.5` | Routing threshold (0.0 = always strong, 1.0 = always weak) |
+| `--strong-model` | _(required)_ | Strong-tier model name |
+| `--weak-model` | _(required)_ | Weak-tier model name |
+| `--strong-backend-format` | `openai` | Wire format: `openai` or `anthropic` |
+| `--weak-backend-format` | `openai` | Wire format for the weak tier |
+| `--strong-probability` | `0.5` | Probability of routing to strong, in `[0.0, 1.0]` |
+| `--strong-reasoning-effort` | `none` | `none` (passthrough), `disabled`, `low`, `medium`, `high`, `xhigh`, `max` |
+| `--weak-reasoning-effort` | `disabled` | Same choices as strong |
+| `--strong-max-output-tokens` | `128000` | `max_tokens` fallback for the strong tier |
+| `--weak-max-output-tokens` | `128000` | `max_tokens` fallback for the weak tier |
+| `--strong-api-key` | _(inherit)_ | Per-tier API-key override (defaults to `--api-key`) |
+| `--strong-api-base` | _(inherit)_ | Per-tier base-URL override (defaults to `--base-url`) |
+| `--weak-api-key` | _(inherit)_ | Per-tier API-key override for the weak tier |
+| `--weak-api-base` | _(inherit)_ | Per-tier base-URL override for the weak tier |
+| `--api-key` | _(auto)_ | Shared API key (falls back to `NVIDIA_API_KEY` / `OPENAI_API_KEY` / `secrets.json`) |
+| `--base-url` | _(auto)_ | Shared base URL (falls back to `NVIDIA_BASE_URL` / `OPENAI_BASE_URL` / `secrets.json`) |
 | `--port` | `4000` | Server port |
-| `--host` | `127.0.0.1` | Server bind address |
-| `--api-key` | auto | Override API key (otherwise from secrets/env) |
-| `--api-base` | auto | Override API base URL |
+| `--host` | `0.0.0.0` | Server bind address |
+| `--disable-stats` | off | Suppress `/v1/routing/stats` + skip per-tier token recording |
 
 ## Script Options
 
-`run_terminal_bench_harbor.sh` accepts the following flags:
+`benchmark/run_terminal_bench_harbor.sh` accepts the following flags:
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--smoke` | | Run smoke test only (hello-world task, ~2 min) |
-| `--task-id ID` | | Run a specific task instead of the full suite |
+| `--smoke` | | Run smoke test (hello-world@1.0 dataset) |
+| `--task-id ID` | | Run a specific Harbor task |
 | `--port PORT` | `4000` | Router server port (must match the server) |
 | `--agent AGENT` | `terminus-2` | Agent name |
 | `--dataset DATASET` | `terminal-bench@2.0` | Dataset identifier |
-| `--model MODEL` | `openai/gpt-5.2` | Model name (must match strong model for correct param support) |
-| `--threshold THRESHOLD` | `0.6` | Routing threshold (displayed in banner) |
-| `--reasoning-effort` | `medium` | Reasoning effort for GPT-5.x models (none/minimal/low/medium/high) |
-| `--concurrency N` | `4` | Number of concurrent trials |
+| `--model MODEL` | `openai/gpt-5.2` | Model name for Harbor bookkeeping (the server rewrites this per tier) |
+| `--strong-probability FLOAT` | | Display-only; echoed into banner + saved stats `_meta` |
+| `--reasoning-effort` | `medium` | `reasoning_effort` value forwarded to Harbor |
+| `-n`, `--n-concurrent N` | `4` | Number of concurrent trials |
+| `--n-tasks N` | | Run at most N tasks |
+| `--session-id ID` | | Optional Harbor session id |
 
-The script performs pre-flight checks (harbor CLI, Docker, server health), resets routing stats, runs `harbor`, and prints a routing stats summary when done.
+The script performs pre-flight checks (Harbor CLI, Docker, server health), resets routing stats, runs `harbor`, and prints a routing stats + cost summary when done.
 
-## Threshold Tuning
+## Strong-Probability Tuning
 
-The threshold controls how aggressively the router sends requests to the weak (cheap) model:
+`--strong-probability` controls how aggressively the server sends traffic to the strong (expensive) tier. Polarity is intuitive: higher = more strong traffic.
 
-| Threshold | Behavior | Use case |
-|-----------|----------|----------|
-| `0.0` | All requests go to strong model | Baseline score (highest quality, highest cost) |
-| `0.3` | Conservative -- most traffic to strong | Quality-first when cost is secondary |
-| `0.5` | Balanced routing | Good starting point for agentic/coding workloads |
-| `0.7` | Aggressive -- most traffic to weak | Cost-saving exploration |
-| `1.0` | All requests go to weak model | Lower bound score |
+| `strong_probability` | Behaviour | Use case |
+|----------------------|-----------|----------|
+| `1.0` | All requests go to strong | Baseline score (highest quality, highest cost) |
+| `0.7` | Mostly strong | Quality-first when cost is secondary |
+| `0.5` | Balanced 50/50 | Good starting point for agentic / coding workloads |
+| `0.3` | Mostly weak | Cost-saving exploration |
+| `0.0` | All requests go to weak | Lower-bound score |
 
-> **Note on the BERT router and long prompts:** The BERT classifier has a
-> ~512-token input window.  If your agent framework wraps every request in a
-> large system-style preamble inside the `user` message, the classifier may
-> only see the instructions and never reach the actual task.  The
-> `--max-routing-tokens` flag (default 128) mitigates this by sending only
-> the **tail** of the prompt to the classifier -- where the task description
-> typically lives.  Truncation is done in token-space using the router's own
-> tokenizer so it never cuts words and handles all languages correctly.
-> If routing still skews toward strong, try a higher threshold (0.7+).
+> **Migration note from V1.** V1's `--threshold` had the inverted polarity (`threshold=0.3` = most traffic to strong, `threshold=0.7` = most traffic to weak). Port V1 configs with `strong_probability = 1.0 - v1_threshold`.
 
-To sweep across thresholds:
+To sweep across probabilities:
 
 ```bash
-for threshold in 0.0 0.3 0.5 0.7 1.0; do
-  echo "=== Threshold: $threshold ==="
-  python run_routellm_server.py --threshold $threshold --port 4000 &
-  SERVER_PID=$!
-  sleep 30  # wait for server startup
+for p in 0.0 0.3 0.5 0.7 1.0; do
+    echo "=== strong_probability: $p ==="
+    lsof -ti:4000 | xargs kill -9 2>/dev/null || true
+    nemo-switchyard-v2 random-routing \
+        --strong-model openai/openai/openai/gpt-5.2 \
+        --weak-model openai/nvidia/nvidia/nemotron-3-super-v3 \
+        --strong-probability $p \
+        --port 4000 &
+    SERVER_PID=$!
+    # Wait for server startup.
+    for i in $(seq 1 240); do
+        curl -sf http://127.0.0.1:4000/health >/dev/null 2>&1 && break
+        sleep 0.5
+    done
 
-  ./run_terminal_bench_harbor.sh --smoke --threshold $threshold
+    ./benchmark/run_terminal_bench_harbor.sh --smoke --strong-probability $p
 
-  kill $SERVER_PID
-  wait $SERVER_PID 2>/dev/null
+    kill $SERVER_PID
+    wait $SERVER_PID 2>/dev/null
 done
 ```
 
-The script resets stats and prints a summary for each threshold, so you can compare the strong/weak split across thresholds.
+Each run resets stats before starting, so the printed numbers and the saved `tmp/router_runs/stats_*.json` reflect only that single probability.
 
-## Router Types
+## Heterogeneous tiers
 
-| Type | Description | Extra requirements |
-|------|-------------|--------------------|
-| `bert` (recommended) | Local BERT classifier. No extra API calls. Fast. | None (model auto-downloaded on first run) |
-| `causal_llm` | Local causal LM for routing | None |
-| `mf` | Matrix factorization | `OPENAI_API_KEY` for embeddings |
-| `sw_ranking` | SW ranking | `OPENAI_API_KEY` for embeddings |
+The strong and weak tiers don't have to share a wire format. For example, Claude Opus on Anthropic-native `/v1/messages` as strong, Nemotron on OpenAI Chat Completions as weak:
+
+```bash
+nemo-switchyard-v2 random-routing \
+    --strong-model claude-opus-4-7 \
+    --strong-backend-format anthropic \
+    --strong-api-base https://api.anthropic.com \
+    --strong-api-key "$ANTHROPIC_API_KEY" \
+    --strong-reasoning-effort xhigh \
+    --weak-model openai/nvidia/nvidia/nemotron-3-super-v3 \
+    --weak-backend-format openai \
+    --weak-api-base https://inference-api.nvidia.com/v1 \
+    --weak-api-key "$NVIDIA_API_KEY" \
+    --strong-probability 0.5 \
+    --port 4000
+```
+
+The inbound client can speak any of the three formats (OpenAI Chat Completions, OpenAI Responses, Anthropic Messages) — each tier's backend runs its own format normalisation via `ChatRequestTranslationEngine`. The router itself is format-agnostic.
 
 ## Troubleshooting
 
@@ -284,38 +349,30 @@ sudo systemctl start docker
 ```bash
 lsof -i :4000
 # Kill the existing process, or use a different port:
-python run_routellm_server.py --port 4001
+nemo-switchyard-v2 random-routing ... --port 4001
 ```
 
-Update the script to match: `./run_terminal_bench_harbor.sh --port 4001`.
-
-### BERT model download on first run
-
-The `bert` router downloads a ~100MB classifier model on first start. This is cached in the HuggingFace cache directory (`~/.cache/huggingface/`) and reused on subsequent runs.
-
-If the model re-downloads unexpectedly, ensure you are using the project venv Python (the script handles this automatically).
+Update the script to match: `./benchmark/run_terminal_bench_harbor.sh --port 4001`.
 
 ### No API key found
 
 Check that one of these exists:
-- `secrets/secrets.json` with an `api_key` field
+
+- `secrets/secrets.json` with an `api_key` field (or under a provider section like `nvidia`)
 - `NVIDIA_API_KEY` or `OPENAI_API_KEY` environment variable
-- `--api-key` flag
+- `--api-key` flag, or per-tier `--strong-api-key` / `--weak-api-key` flags
+
+### Stats endpoint returns 404
+
+You likely started the server with `--disable-stats`. Remove that flag to re-enable `/v1/routing/stats`.
 
 ### Docker restarts break a running bench
 
-If Docker restarts mid-run, `harbor` will fail on the current task. Stop `harbor` with `Ctrl+C`, restart Docker, and re-run. The server does not need to be restarted -- it stays healthy independently of Docker.
+If Docker restarts mid-run, `harbor` will fail on the current task. Stop `harbor` with `Ctrl+C`, restart Docker, and re-run. The server does not need to be restarted — it stays healthy independently of Docker.
 
-### Server log
+## See also
 
-The server writes its log to `tmp/logs/routellm_server_<port>_<username>.log` inside the repo. Check it for errors:
-
-```bash
-tail -f tmp/logs/routellm_server_4000_$(whoami).log
-```
-
-## See Also
-
-- [benchmark/run_router_benchmark.md](../benchmark/run_router_benchmark.md) -- automated benchmark workflow via `run_proxy_benchmark.py`
-- [tests/offline_production_tests/README.md](../tests/offline_production_tests/README.md) -- offline production integration tests
-- [secrets/README.md](../secrets/README.md) -- secrets setup and format
+- [`docs/random_routing_v2_design.md`](random_routing_v2_design.md) — V2 random-routing design doc (stats wire shape, Anthropic cache accounting, tuning layer)
+- [`benchmark/run_router_benchmark.md`](../benchmark/run_router_benchmark.md) — automated benchmark workflow via `benchmark/run_proxy.py`
+- [`tests/offline_production_tests/v2/test_random_routing_llm_backend.py`](../tests/offline_production_tests/v2/test_random_routing_llm_backend.py) — integration tests that hit live NVIDIA Inference Hub through the V2 random router
+- [`secrets/README.md`](../secrets/README.md) — secrets setup and format

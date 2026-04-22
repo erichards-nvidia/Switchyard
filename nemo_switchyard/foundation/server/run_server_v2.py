@@ -2,14 +2,20 @@
 """Unified CLI entry point for the V2 (``SwitchyardV2``) server.
 
 Subcommands:
-    passthrough    Direct proxy to a single OpenAI-compatible backend.
-    launch claude  One-command UX — start a passthrough proxy and spawn
-                   Claude Code against it in the same terminal.
+    passthrough     Direct proxy to a single OpenAI-compatible backend.
+    random-routing  Weighted-coin strong/weak routing for benchmarks
+                    (TerminalBench, PinchBench, SWE-bench).
+    launch claude   One-command UX — start a passthrough proxy and spawn
+                    Claude Code against it in the same terminal.
 
 Examples::
 
     nemo-switchyard-v2 passthrough --port 4000 --api-key sk-...
     nemo-switchyard-v2 passthrough --inbound anthropic --base-url https://...
+    nemo-switchyard-v2 random-routing \\
+        --strong-model openai/openai/openai/gpt-5.2 \\
+        --weak-model openai/nvidia/nvidia/nemotron-3-super-v3 \\
+        --strong-probability 0.5 --port 4000
     nemo-switchyard-v2 launch claude --model nvidia/moonshotai/kimi-k2.5
 
 V2 is intentionally lean — each subcommand delegates to
@@ -24,16 +30,45 @@ from __future__ import annotations
 import argparse
 import logging
 
+from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+    LLMBackendTuning,
+    ReasoningEffort,
+)
 from nemo_switchyard.foundation.infra.recipes import SwitchyardV2Recipes
 from nemo_switchyard.foundation.server.server_util import (
     add_common_args,
+    add_transport_args,
     build_and_serve,
     load_secrets,
     resolve_config_with_secrets,
     resolve_credentials_from_env,
 )
+from nemo_switchyard.foundation.usage_cases.random_routing import (
+    BackendFormat,
+    RandomRoutingConfig,
+    RandomRoutingTier,
+)
 
 logger = logging.getLogger(__name__)
+
+# ``none`` (sentinel for "tuning.reasoning_effort=None passthrough") plus
+# every wire value on :class:`ReasoningEffort`.  Shared by both tier flags
+# so adding a new :class:`ReasoningEffort` value surfaces in both CLI
+# surfaces automatically.
+_REASONING_EFFORT_CHOICES: list[str] = ["none", *(e.value for e in ReasoningEffort)]
+
+
+def _parse_reasoning_effort(value: str) -> ReasoningEffort | None:
+    """Map a CLI string to a :class:`ReasoningEffort` or ``None``.
+
+    ``"none"`` means "passthrough" — the tuning layer won't touch the
+    body's reasoning fields.  Any other value must match a
+    :class:`ReasoningEffort` wire value (``disabled`` / ``low`` /
+    ``medium`` / ``high`` / ``xhigh`` / ``max``).
+    """
+    if value == "none":
+        return None
+    return ReasoningEffort(value)
 
 
 # ---------------------------------------------------------------------------
@@ -82,6 +117,129 @@ def _cmd_passthrough(args: argparse.Namespace) -> None:
     )
 
     build_and_serve(args, switchyard, inbound_default="openai")
+
+
+# ---------------------------------------------------------------------------
+# Subcommand: random-routing
+# ---------------------------------------------------------------------------
+
+
+def _build_random_routing_tier(
+    *,
+    label: str,
+    model: str,
+    backend_format: str,
+    tier_api_key: str | None,
+    tier_api_base: str | None,
+    shared_api_key: str | None,
+    shared_api_base: str | None,
+    max_output_tokens: int | None,
+    reasoning_effort: str,
+    timeout: float | None,
+) -> RandomRoutingTier:
+    """Assemble one :class:`RandomRoutingTier` from CLI flags.
+
+    Per-tier ``--{strong,weak}-api-{key,base}`` win; empty tier overrides
+    fall through to the shared ``--api-key`` / ``--base-url`` resolved
+    via :func:`resolve_config_with_secrets`.  The ``label`` argument is
+    only used for log messages.
+    """
+    effective_key = tier_api_key or shared_api_key
+    effective_base = tier_api_base or shared_api_base
+    tuning = LLMBackendTuning(
+        max_output_tokens=max_output_tokens,
+        reasoning_effort=_parse_reasoning_effort(reasoning_effort),
+    )
+    logger.info(
+        "SwitchyardV2 random-routing %s tier: model=%s format=%s base_url=%s "
+        "max_output_tokens=%s reasoning_effort=%s",
+        label, model, backend_format, effective_base or "<default>",
+        max_output_tokens, reasoning_effort,
+    )
+    return RandomRoutingTier(
+        model=model,
+        backend_format=BackendFormat(backend_format),
+        api_key=effective_key,
+        base_url=effective_base,
+        timeout=timeout,
+        tuning=tuning,
+    )
+
+
+def _cmd_random_routing(args: argparse.Namespace) -> None:
+    """Weighted-coin routing between two tiers via ``SwitchyardV2``.
+
+    V2 counterpart to V1's ``nemo-switchyard routellm --router-type
+    random`` flow.  Uses :class:`RandomRoutingLLMBackend` — no RouteLLM
+    Controller, no HuggingFace download, no LiteLLM client pool.
+
+    Each request rolls ``rng.random() < strong_probability``; on hit the
+    strong tier's backend handles the call, otherwise the weak tier.
+    Per-tier token usage flows into ``/v1/routing/stats`` automatically
+    (unless ``--disable-stats`` is set).
+    """
+    # ``resolve_config_with_secrets`` expects ``args.api_base`` and
+    # ``args.api_key`` — the common-args helper registers ``--base-url``,
+    # so mirror it onto ``api_base`` before resolving.  Keeps V1's
+    # credential waterfall (CLI → env → secrets.json) intact.
+    args.api_base = getattr(args, "base_url", None)
+    shared_api_key, shared_api_base = resolve_config_with_secrets(
+        args,
+        api_key_env_vars=("NVIDIA_API_KEY", "OPENAI_API_KEY"),
+        base_url_env_vars=("NVIDIA_BASE_URL", "OPENAI_BASE_URL"),
+        secrets_section_priority=("nvidia",),
+    )
+
+    if not shared_api_key and not (args.strong_api_key and args.weak_api_key):
+        logger.warning(
+            "No shared API key resolved. Set --api-key, NVIDIA_API_KEY, "
+            "OPENAI_API_KEY, add secrets/secrets.json, or set per-tier "
+            "--strong-api-key / --weak-api-key.",
+        )
+
+    strong_tier = _build_random_routing_tier(
+        label="strong",
+        model=args.strong_model,
+        backend_format=args.strong_backend_format,
+        tier_api_key=args.strong_api_key,
+        tier_api_base=args.strong_api_base,
+        shared_api_key=shared_api_key,
+        shared_api_base=shared_api_base,
+        max_output_tokens=args.strong_max_output_tokens,
+        reasoning_effort=args.strong_reasoning_effort,
+        timeout=args.timeout,
+    )
+    weak_tier = _build_random_routing_tier(
+        label="weak",
+        model=args.weak_model,
+        backend_format=args.weak_backend_format,
+        tier_api_key=args.weak_api_key,
+        tier_api_base=args.weak_api_base,
+        shared_api_key=shared_api_key,
+        shared_api_base=shared_api_base,
+        max_output_tokens=args.weak_max_output_tokens,
+        reasoning_effort=args.weak_reasoning_effort,
+        timeout=args.timeout,
+    )
+    # ``RandomRoutingConfig.__post_init__`` raises ``ValueError`` on
+    # out-of-range ``strong_probability``; let that surface naturally as
+    # a CLI-time failure.
+    config = RandomRoutingConfig(
+        strong=strong_tier,
+        weak=weak_tier,
+        strong_probability=args.strong_probability,
+        enable_stats=not args.disable_stats,
+    )
+    switchyard = SwitchyardV2Recipes.random_routing_recipe(config)
+
+    logger.info(
+        "SwitchyardV2 random-routing: strong=%s weak=%s p_strong=%.3f stats=%s",
+        args.strong_model, args.weak_model,
+        args.strong_probability,
+        "off" if args.disable_stats else "on",
+    )
+
+    build_and_serve(args, switchyard, inbound_default=args.inbound or "openai")
 
 
 # ---------------------------------------------------------------------------
@@ -164,6 +322,139 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Request timeout in seconds for the backend LLM client",
     )
     pt.set_defaults(func=_cmd_passthrough)
+
+    # -- random-routing --
+    rr = subparsers.add_parser(
+        "random-routing",
+        help="Weighted-coin routing between a strong and a weak tier",
+        description=(
+            "Route each request to one of two tiers via a weighted coin "
+            "toss (``rng.random() < strong_probability``).  V2 "
+            "replacement for ``nemo-switchyard routellm --router-type "
+            "random`` — no RouteLLM Controller, no HuggingFace download, "
+            "no LiteLLM dependency.  Per-tier token usage is exposed at "
+            "``GET /v1/routing/stats`` (disable with ``--disable-stats``). "
+            "Serves OpenAI Chat Completions, OpenAI Responses, and "
+            "Anthropic Messages inbound formats simultaneously."
+        ),
+    )
+    # Transport + shared-credential flags.  No ``--model`` because the
+    # router rewrites ``body["model"]`` to the picked tier's model on
+    # every request — a global override doesn't make sense here.
+    add_transport_args(rr)
+    rr.add_argument(
+        "--api-key", type=str, default=None,
+        help=(
+            "Shared API key for both tiers (falls back to NVIDIA_API_KEY / "
+            "OPENAI_API_KEY env vars or secrets.json).  Per-tier "
+            "--strong-api-key / --weak-api-key win when set."
+        ),
+    )
+    rr.add_argument(
+        "--base-url", type=str, default=None,
+        help=(
+            "Shared base URL for both tiers (falls back to NVIDIA_BASE_URL "
+            "/ OPENAI_BASE_URL env vars or secrets.json).  Per-tier "
+            "--strong-api-base / --weak-api-base win when set."
+        ),
+    )
+    rr.add_argument(
+        "--timeout", type=float, default=None,
+        help="Request timeout in seconds applied to both tiers' clients",
+    )
+
+    _backend_format_choices = [f.value for f in BackendFormat]
+
+    # Strong tier.
+    rr.add_argument(
+        "--strong-model", type=str, required=True,
+        help="Strong-tier model name (written into body[\"model\"] on strong picks)",
+    )
+    rr.add_argument(
+        "--strong-backend-format", type=str, default="openai",
+        choices=_backend_format_choices,
+        help=(
+            "Wire format for the strong tier: 'openai' -> "
+            "OpenAILLMBackend, 'anthropic' -> AnthropicNativeLLMBackend "
+            "(default: openai)"
+        ),
+    )
+    rr.add_argument(
+        "--strong-api-key", type=str, default=None,
+        help="Per-tier API-key override for the strong tier (defaults to --api-key)",
+    )
+    rr.add_argument(
+        "--strong-api-base", type=str, default=None,
+        help="Per-tier base-URL override for the strong tier (defaults to --base-url)",
+    )
+    rr.add_argument(
+        "--strong-max-output-tokens", type=int, default=128000,
+        help=(
+            "max_tokens fallback injected when the client body has neither "
+            "max_tokens nor max_completion_tokens (default: 128000)"
+        ),
+    )
+    rr.add_argument(
+        "--strong-reasoning-effort", type=str, default="none",
+        choices=_REASONING_EFFORT_CHOICES,
+        help=(
+            "Reasoning-effort level for the strong tier: 'none' = "
+            "passthrough (don't touch the body), other values map to "
+            "ReasoningEffort.{DISABLED,LOW,MEDIUM,HIGH,XHIGH,MAX}. "
+            "XHIGH/MAX are Anthropic-only (default: none)"
+        ),
+    )
+
+    # Weak tier.
+    rr.add_argument(
+        "--weak-model", type=str, required=True,
+        help="Weak-tier model name (written into body[\"model\"] on weak picks)",
+    )
+    rr.add_argument(
+        "--weak-backend-format", type=str, default="openai",
+        choices=_backend_format_choices,
+        help="Wire format for the weak tier (default: openai)",
+    )
+    rr.add_argument(
+        "--weak-api-key", type=str, default=None,
+        help="Per-tier API-key override for the weak tier (defaults to --api-key)",
+    )
+    rr.add_argument(
+        "--weak-api-base", type=str, default=None,
+        help="Per-tier base-URL override for the weak tier (defaults to --base-url)",
+    )
+    rr.add_argument(
+        "--weak-max-output-tokens", type=int, default=128000,
+        help="max_tokens fallback for the weak tier (default: 128000)",
+    )
+    rr.add_argument(
+        "--weak-reasoning-effort", type=str, default="disabled",
+        choices=_REASONING_EFFORT_CHOICES,
+        help=(
+            "Reasoning-effort level for the weak tier (default: "
+            "disabled — strip any reasoning_effort the client sent)"
+        ),
+    )
+
+    # Routing knob + stats toggle.
+    rr.add_argument(
+        "--strong-probability", type=float, default=0.5,
+        help=(
+            "Probability of routing a request to the strong tier, in "
+            "[0.0, 1.0].  0.0 = always weak, 1.0 = always strong, 0.5 = "
+            "balanced (default).  Polarity is inverted vs V1's "
+            "--threshold: to port a V1 config, use "
+            "``strong_probability = 1.0 - v1_threshold``."
+        ),
+    )
+    rr.add_argument(
+        "--disable-stats", action="store_true",
+        help=(
+            "Disable /v1/routing/stats and skip per-tier token recording "
+            "on the hot path.  Off by default."
+        ),
+    )
+    rr.set_defaults(func=_cmd_random_routing)
 
     # -- launch --
     launch = subparsers.add_parser(

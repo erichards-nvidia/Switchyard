@@ -1,31 +1,39 @@
 #!/usr/bin/env bash
 # ---------------------------------------------------------------------------
-# run_terminal_bench_harbor.sh - Run TerminalBench via Harbor against a
-#                                RouteLLM router server
+# run_terminal_bench_harbor.sh - Run TerminalBench 2.0 via Harbor against a
+#                                SwitchyardV2 random-routing server
 #
 # Prerequisites:
-#   1. The router server must be running (python run_routellm_server.py)
-#   2. Harbor installed (pip install -e ".[dev]" or uv tool install harbor)
+#   1. The random-routing server must be running, e.g.:
+#
+#        nemo-switchyard-v2 random-routing \
+#            --strong-model openai/openai/openai/gpt-5.2 \
+#            --weak-model openai/nvidia/nvidia/nemotron-3-super-v3 \
+#            --strong-probability 0.5 \
+#            --port 4000
+#
+#   2. Harbor installed (uv tool install harbor)
 #   3. Docker running
 #
 # Usage:
-#   # Smoke test (single task, ~2 min)
+#   # Smoke test (hello-world dataset, ~2 min)
 #   ./run_terminal_bench_harbor.sh --smoke
 #
-#   # Full run
+#   # Full run (~2-6 hours)
 #   ./run_terminal_bench_harbor.sh
 #
 #   # Specific task
-#   ./run_terminal_bench_harbor.sh --task-id my-task
+#   ./run_terminal_bench_harbor.sh --task-id nginx-request-logging
 #
-#   # Custom port
+#   # Non-default port
 #   ./run_terminal_bench_harbor.sh --port 4001
 # ---------------------------------------------------------------------------
 set -euo pipefail
 
 # ---- Resolve venv --------------------------------------------------------
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-VENV_BIN="${SCRIPT_DIR}/.venv/bin"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+VENV_BIN="${REPO_ROOT}/.venv/bin"
 if [[ -d "$VENV_BIN" ]]; then
     export PATH="${VENV_BIN}:${PATH}"
 fi
@@ -40,9 +48,12 @@ TASK_ID=""
 SMOKE=false
 N_CONCURRENT=4
 N_TASKS=""
-THRESHOLD=0.55
 REASONING_EFFORT="medium"
 SESSION_ID=""
+# Display-only — the server decides the actual split via its own
+# --strong-probability flag.  We echo the value into the saved _meta
+# block so historical runs remember the configuration.
+STRONG_PROBABILITY=""
 
 # ---- Colors ---------------------------------------------------------------
 
@@ -78,8 +89,8 @@ while [[ $# -gt 0 ]]; do
             TASK_ID="$2"; shift 2 ;;
         -n|--n-concurrent)
             N_CONCURRENT="$2"; shift 2 ;;
-        --threshold)
-            THRESHOLD="$2"; shift 2 ;;
+        --strong-probability)
+            STRONG_PROBABILITY="$2"; shift 2 ;;
         --reasoning-effort)
             REASONING_EFFORT="$2"; shift 2 ;;
         --n-tasks)
@@ -90,18 +101,24 @@ while [[ $# -gt 0 ]]; do
             cat <<'HELP'
 Usage: ./run_terminal_bench_harbor.sh [OPTIONS]
 
-Run TerminalBench via Harbor against a running RouteLLM router server.
+Run TerminalBench 2.0 via Harbor against a running SwitchyardV2
+random-routing server (nemo-switchyard-v2 random-routing ...).
 
 Options:
-  --smoke            Run smoke test only (hello-world task, ~2 min)
+  --smoke            Run smoke test only (hello-world dataset, ~2 min)
   --task-id ID       Run a specific task instead of the full suite
   --port PORT        Router server port (default: 4000)
   --agent AGENT      Agent name: terminus, terminus-2 (default: terminus-2)
   --dataset DATASET  Dataset identifier (default: terminal-bench@2.0)
-  --model MODEL      Model name for Harbor/LiteLLM (default: openai/gpt-5.2)
+  --model MODEL      Model name for Harbor bookkeeping (default: openai/gpt-5.2)
   -n, --n-concurrent Concurrent trials (default: 4)
-  --threshold FLOAT  Routing threshold for the server (default: 0.6)
-  --reasoning-effort  Reasoning effort for the model (default: medium)
+  --strong-probability FLOAT
+                     Display-only: configured strong-tier probability (0.0-1.0)
+                     used by the running server.  Echoed into banner + saved
+                     stats _meta; does not reconfigure the server.
+  --reasoning-effort Reasoning effort forwarded to Harbor (default: medium)
+  --n-tasks N        Run at most N tasks (Harbor --n-tasks)
+  --session-id ID    Optional Harbor session id (passed as --ak session_id=...)
   -h, --help         Show this help message
 
 Examples:
@@ -148,7 +165,12 @@ success "Docker is running"
 # Router server
 if ! curl -sf "${BASE_URL}/health" >/dev/null 2>&1; then
     error "Router server not reachable at ${BASE_URL}/health"
-    info  "Start the server first: python run_routellm_server.py --port ${PORT}"
+    info  "Start the V2 random-routing server first, e.g.:"
+    info  "  nemo-switchyard-v2 random-routing \\"
+    info  "      --strong-model openai/openai/openai/gpt-5.2 \\"
+    info  "      --weak-model openai/nvidia/nvidia/nemotron-3-super-v3 \\"
+    info  "      --strong-probability 0.5 \\"
+    info  "      --port ${PORT}"
     exit 1
 fi
 success "Router server healthy at ${BASE_URL}"
@@ -185,28 +207,30 @@ fi
 
 WIDTH=60
 printf "\n${BOLD}%s${NC}\n" "$(printf '=%.0s' $(seq 1 $WIDTH))"
-printf "${BOLD}  TerminalBench Run (Harbor)${NC}\n"
+printf "${BOLD}  TerminalBench Run (Harbor, V2 Random Routing)${NC}\n"
 printf "${BOLD}%s${NC}\n" "$(printf '=%.0s' $(seq 1 $WIDTH))"
-printf "  %-16s %s\n" "Server" "${BASE_URL}"
-printf "  %-16s %s\n" "Agent" "${AGENT}"
-printf "  %-16s %s\n" "Dataset" "${DATASET}"
-printf "  %-16s %s\n" "Model" "${MODEL}"
-printf "  %-16s %s\n" "Threshold" "${THRESHOLD}"
-printf "  %-16s %s\n" "Reasoning" "${REASONING_EFFORT}"
-printf "  %-16s %s\n" "Concurrency" "${N_CONCURRENT}"
+printf "  %-20s %s\n" "Server" "${BASE_URL}"
+printf "  %-20s %s\n" "Agent" "${AGENT}"
+printf "  %-20s %s\n" "Dataset" "${DATASET}"
+printf "  %-20s %s\n" "Model" "${MODEL}"
+if [[ -n "$STRONG_PROBABILITY" ]]; then
+    printf "  %-20s %s\n" "Strong probability" "${STRONG_PROBABILITY}"
+fi
+printf "  %-20s %s\n" "Reasoning" "${REASONING_EFFORT}"
+printf "  %-20s %s\n" "Concurrency" "${N_CONCURRENT}"
 if [[ -n "$N_TASKS" ]]; then
-    printf "  %-16s %s\n" "Tasks" "${N_TASKS}"
+    printf "  %-20s %s\n" "Tasks" "${N_TASKS}"
 fi
 if [[ -n "$TASK_ID" ]]; then
-    printf "  %-16s %s\n" "Task" "${TASK_ID}"
+    printf "  %-20s %s\n" "Task" "${TASK_ID}"
 fi
 if [[ -n "$SESSION_ID" ]]; then
-    printf "  %-16s %s\n" "Session ID" "${SESSION_ID}"
+    printf "  %-20s %s\n" "Session ID" "${SESSION_ID}"
 fi
 if [[ "$SMOKE" == "true" ]]; then
-    printf "  %-16s %s\n" "Mode" "Smoke test"
+    printf "  %-20s %s\n" "Mode" "Smoke test"
 else
-    printf "  %-16s %s\n" "Mode" "Full run"
+    printf "  %-20s %s\n" "Mode" "Full run"
 fi
 printf "${BOLD}%s${NC}\n\n" "$(printf '=%.0s' $(seq 1 $WIDTH))"
 
@@ -216,7 +240,7 @@ step "Resetting routing stats"
 if curl -sf -X POST "${STATS_URL}/reset" >/dev/null 2>&1; then
     success "Stats counters reset"
 else
-    warn "Could not reset stats (endpoint may not be available)"
+    warn "Could not reset stats (endpoint may be disabled via --disable-stats)"
 fi
 
 # ---- Run Harbor -----------------------------------------------------------
@@ -235,94 +259,90 @@ step "Routing statistics"
 STATS_JSON=$(curl -sf "${STATS_URL}" 2>/dev/null || true)
 
 if [[ -n "$STATS_JSON" ]]; then
-    # Parse with python for nice formatting (always available in our env)
+    # Delegate all cost math to the shared cost estimator so pricing +
+    # Anthropic cache-creation accounting stays in one place.
     python3 -c "
 import json, sys
-d = json.loads(sys.argv[1])
-total = d['total_requests']
+from nemo_switchyard.core.cost_estimator import format_cost_report
+
+stats = json.loads(sys.argv[1])
+total = stats.get('total_requests', 0)
 if total == 0:
-    print('  No requests recorded.')
+    print('  No turns recorded.')
     sys.exit(0)
-tt = d['total_tokens']
-s, w = d['strong'], d['weak']
-print(f'  Total requests:  {total}')
-print(f'  Total tokens:    {tt[\"total\"]:,}  (prompt: {tt[\"prompt\"]:,}, completion: {tt[\"completion\"]:,})')
+
+tiers = stats.get('tiers', {})
+strong = tiers.get('strong', {})
+weak = tiers.get('weak', {})
+# At the router layer, one LLM call == one agent turn, so we label the
+# counter as 'turns' in the console output to match benchmark
+# vocabulary.  The JSON field names (``total_requests``, ``calls``,
+# ``request_pct``) stay as they are in ``random_routing_stats.py``.
+print(f'  Total turns:    {total}')
+tt = stats.get('total_tokens', {})
+print(
+    f'  Total tokens:   {tt.get(\"total\", 0):,}  '
+    f'(prompt: {tt.get(\"prompt\", 0):,}, '
+    f'completion: {tt.get(\"completion\", 0):,})'
+)
 if tt.get('reasoning', 0):
-    print(f'    Reasoning:     {tt[\"reasoning\"]:,}  (subset of completion)')
+    print(f'    Reasoning:    {tt[\"reasoning\"]:,}  (subset of completion)')
 if tt.get('cached', 0):
-    print(f'    Cached:        {tt[\"cached\"]:,}  (subset of prompt)')
+    print(f'    Cached:       {tt[\"cached\"]:,}  (subset of prompt, cache reads)')
+if tt.get('cache_creation', 0):
+    print(f'    Cache writes: {tt[\"cache_creation\"]:,}  (subset of prompt, cache creations)')
 print()
-print(f'  Strong model:    {s.get(\"model\", \"n/a\")}')
-print(f'    Requests:      {s[\"request_count\"]}  ({s[\"request_pct\"]}%)')
-print(f'    Input tokens:  {s[\"prompt_tokens\"]:,}')
-print(f'    Output tokens: {s[\"completion_tokens\"]:,}')
-print(f'    Total tokens:  {s[\"total_tokens\"]:,}  ({s[\"token_pct\"]}%)')
+print(f'  Strong tier: {strong.get(\"model\", \"n/a\")}')
+print(f'    Turns:        {strong.get(\"calls\", 0)}  ({strong.get(\"request_pct\", 0)}%)')
+print(f'    Total tokens: {strong.get(\"total_tokens\", 0):,}  ({strong.get(\"token_pct\", 0)}%)')
 print()
-print(f'  Weak model:      {w.get(\"model\", \"n/a\")}')
-print(f'    Requests:      {w[\"request_count\"]}  ({w[\"request_pct\"]}%)')
-print(f'    Input tokens:  {w[\"prompt_tokens\"]:,}')
-print(f'    Output tokens: {w[\"completion_tokens\"]:,}')
-print(f'    Total tokens:  {w[\"total_tokens\"]:,}  ({w[\"token_pct\"]}%)')
-ro = d.get('routing_overhead')
-if ro and ro.get('count', 0):
-    print()
-    print(f'  Routing overhead:')
-    print(f'    Avg:           {ro[\"avg_ms\"]:.2f} ms  ({ro[\"count\"]} samples)')
-    print(f'    Min / Max:     {ro[\"min_ms\"]:.2f} / {ro[\"max_ms\"]:.2f} ms')
-    print(f'    Max at request #{ro[\"max_ms_request_number\"]} of {ro[\"count\"]}')
-    print(f'    Total:         {ro[\"total_ms\"]:,.2f} ms')
-# Cost estimation (GPT-5.2: \$1.75/1M input, \$14.00/1M output; weak: free preview)
-STRONG_INPUT_PRICE = 1.75   # per 1M tokens
-STRONG_OUTPUT_PRICE = 14.00  # per 1M tokens
-STRONG_CACHED_PRICE = 0.175  # per 1M tokens (90% discount)
-WEAK_INPUT_PRICE = 0.0
-WEAK_OUTPUT_PRICE = 0.0
-s_cached = s.get('cached_tokens', 0)
-s_uncached_input = s['prompt_tokens'] - s_cached
-s_input_cost = (s_uncached_input / 1e6) * STRONG_INPUT_PRICE + (s_cached / 1e6) * STRONG_CACHED_PRICE
-s_output_cost = (s['completion_tokens'] / 1e6) * STRONG_OUTPUT_PRICE
-s_total_cost = s_input_cost + s_output_cost
-w_input_cost = (w['prompt_tokens'] / 1e6) * WEAK_INPUT_PRICE
-w_output_cost = (w['completion_tokens'] / 1e6) * WEAK_OUTPUT_PRICE
-w_total_cost = w_input_cost + w_output_cost
-total_cost = s_total_cost + w_total_cost
+print(f'  Weak tier:   {weak.get(\"model\", \"n/a\")}')
+print(f'    Turns:        {weak.get(\"calls\", 0)}  ({weak.get(\"request_pct\", 0)}%)')
+print(f'    Total tokens: {weak.get(\"total_tokens\", 0):,}  ({weak.get(\"token_pct\", 0)}%)')
 print()
-print(f'  Estimated cost (GPT-5.2: \$1.75/\$14.00 per 1M in/out, weak: free):')
-print(f'    Strong input:  \${s_input_cost:,.2f}  ({s_uncached_input:,} uncached + {s_cached:,} cached)')
-print(f'    Strong output: \${s_output_cost:,.2f}  ({s[\"completion_tokens\"]:,} tokens)')
-print(f'    Strong total:  \${s_total_cost:,.2f}')
-print(f'    Weak total:    \${w_total_cost:,.2f}  (free preview)')
-print(f'    TOTAL COST:    \${total_cost:,.2f}')
+print('  Cost breakdown')
+print('  --------------')
+print(format_cost_report(stats))
 " "$STATS_JSON"
 
-    # Save raw stats JSON to tmp/router_runs/ for historical record
-    RUNS_DIR="${SCRIPT_DIR}/tmp/router_runs"
+    # Save raw stats JSON to tmp/router_runs/ for historical record.
+    RUNS_DIR="${REPO_ROOT}/tmp/router_runs"
     mkdir -p "$RUNS_DIR"
     TIMESTAMP=$(date +"%Y-%m-%d_%H-%M-%S")
     STATS_FILE="${RUNS_DIR}/stats_${TIMESTAMP}.json"
     SMOKE_BOOL="$( [[ "${SMOKE}" == "true" ]] && echo 'true' || echo 'false' )"
     python3 -c "
-import json, sys, os, platform, subprocess
+import json, os, platform, subprocess, sys
 
-d = json.loads(sys.argv[1])
+from nemo_switchyard.core.cost_estimator import estimate_cost
+
+stats = json.loads(sys.argv[1])
 smoke_val = sys.argv[2] == 'true'
 task_id = sys.argv[3] or None
 n_tasks = sys.argv[4] or None
+strong_probability_str = sys.argv[5]
+strong_probability = float(strong_probability_str) if strong_probability_str else None
 
-# Git info
 git_branch = ''
 git_commit = ''
 git_dirty = False
 try:
-    git_branch = subprocess.check_output(['git', 'rev-parse', '--abbrev-ref', 'HEAD'], stderr=subprocess.DEVNULL).decode().strip()
-    git_commit = subprocess.check_output(['git', 'rev-parse', '--short', 'HEAD'], stderr=subprocess.DEVNULL).decode().strip()
-    git_dirty = subprocess.call(['git', 'diff', '--quiet'], stderr=subprocess.DEVNULL) != 0
+    git_branch = subprocess.check_output(
+        ['git', 'rev-parse', '--abbrev-ref', 'HEAD'], stderr=subprocess.DEVNULL,
+    ).decode().strip()
+    git_commit = subprocess.check_output(
+        ['git', 'rev-parse', '--short', 'HEAD'], stderr=subprocess.DEVNULL,
+    ).decode().strip()
+    git_dirty = subprocess.call(
+        ['git', 'diff', '--quiet'], stderr=subprocess.DEVNULL,
+    ) != 0
 except Exception:
     pass
 
-d['_meta'] = {
+stats['_meta'] = {
     'timestamp': '${TIMESTAMP}',
-    'threshold': ${THRESHOLD},
+    'server_flavor': 'switchyard_v2_random_routing',
+    'strong_probability': strong_probability,
     'dataset': '${DATASET}',
     'agent': '${AGENT}',
     'model': '${MODEL}',
@@ -342,42 +362,17 @@ d['_meta'] = {
     'user': os.environ.get('USER', ''),
 }
 
-# Cost estimation
-s = d.get('strong', {})
-w = d.get('weak', {})
-STRONG_INPUT_PRICE = 1.75    # per 1M tokens
-STRONG_OUTPUT_PRICE = 14.00  # per 1M tokens
-STRONG_CACHED_PRICE = 0.175  # per 1M tokens (90% discount)
-WEAK_INPUT_PRICE = 0.0
-WEAK_OUTPUT_PRICE = 0.0
-s_cached = s.get('cached_tokens', 0)
-s_uncached_input = s.get('prompt_tokens', 0) - s_cached
-s_input_cost = (s_uncached_input / 1e6) * STRONG_INPUT_PRICE + (s_cached / 1e6) * STRONG_CACHED_PRICE
-s_output_cost = (s.get('completion_tokens', 0) / 1e6) * STRONG_OUTPUT_PRICE
-w_input_cost = (w.get('prompt_tokens', 0) / 1e6) * WEAK_INPUT_PRICE
-w_output_cost = (w.get('completion_tokens', 0) / 1e6) * WEAK_OUTPUT_PRICE
-d['cost_estimate'] = {
-    'pricing': {
-        'strong_input_per_1m': STRONG_INPUT_PRICE,
-        'strong_output_per_1m': STRONG_OUTPUT_PRICE,
-        'strong_cached_per_1m': STRONG_CACHED_PRICE,
-        'weak_input_per_1m': WEAK_INPUT_PRICE,
-        'weak_output_per_1m': WEAK_OUTPUT_PRICE,
-        'note': 'GPT-5.2 pricing as of 2026-02; weak model free (preview)',
-    },
-    'strong_input_cost': round(s_input_cost, 4),
-    'strong_output_cost': round(s_output_cost, 4),
-    'strong_total_cost': round(s_input_cost + s_output_cost, 4),
-    'weak_input_cost': round(w_input_cost, 4),
-    'weak_output_cost': round(w_output_cost, 4),
-    'weak_total_cost': round(w_input_cost + w_output_cost, 4),
-    'total_cost': round(s_input_cost + s_output_cost + w_input_cost + w_output_cost, 4),
-}
-print(json.dumps(d, indent=2))
-" "$STATS_JSON" "$SMOKE_BOOL" "${TASK_ID}" "${N_TASKS}" > "$STATS_FILE"
+# Pre-compute the cost breakdown so downstream analysis tools don't
+# each need to carry the pricing table.
+models = stats.get('models', {})
+if isinstance(models, dict):
+    stats['cost_estimate'] = estimate_cost(models)
+
+print(json.dumps(stats, indent=2))
+" "$STATS_JSON" "$SMOKE_BOOL" "${TASK_ID}" "${N_TASKS}" "${STRONG_PROBABILITY}" > "$STATS_FILE"
     success "Stats saved to ${STATS_FILE}"
 else
-    warn "Could not fetch routing stats"
+    warn "Could not fetch routing stats (server running with --disable-stats?)"
 fi
 
 # ---- Done -----------------------------------------------------------------
