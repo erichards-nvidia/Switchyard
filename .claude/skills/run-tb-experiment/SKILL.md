@@ -20,9 +20,9 @@ Extract these from the user's request. Use defaults if not specified:
 | `strong_backend_format` | `openai` | Wire format: `openai` (Chat Completions) or `anthropic` (`/v1/messages`) |
 | `weak_backend_format` | `openai` | Wire format for weak tier |
 | `strong_probability` | `0.5` | Probability of routing to strong, in [0.0, 1.0]. `1.0` = all strong, `0.0` = all weak, `0.5` = balanced. |
-| `strong_reasoning_effort` | `none` | `none` (passthrough), `disabled`, `low`, `medium`, `high`, `xhigh` (Anthropic Opus 4.7 only), `max` (Anthropic 4.6+) |
-| `weak_reasoning_effort` | `disabled` | Same choices as strong |
-| `reasoning_effort` | `medium` | Client-side reasoning effort forwarded to Harbor (`--ak reasoning_effort=...`) |
+| `strong_reasoning_effort` | `high` | `none` (passthrough), `disabled`, `low`, `medium`, `high`, `xhigh` (Anthropic Opus 4.7 only), `max` (Anthropic 4.6+).  Default `high` because the benchmark is a coding workload — extra thinking is usually worth the cost. |
+| `weak_reasoning_effort` | `high` | Same choices as strong.  Default `high` too; servers that don't support `reasoning_effort` drop it silently, so oversizing is safe. |
+| `reasoning_effort` | `high` | Client-side reasoning effort forwarded to Harbor (`--ak reasoning_effort=...`).  Default `high` to match the server-side strong/weak defaults. |
 | `strong_max_output_tokens` | `128000` | `max_tokens` fallback for the strong tier (injected only when client omits both `max_tokens` and `max_completion_tokens`) |
 | `weak_max_output_tokens` | `128000` | Same for the weak tier |
 | `port` | `4000` | Server port |
@@ -48,11 +48,11 @@ Experiment Configuration:
   Strong backend format:    openai
   Weak backend format:      openai
   Strong probability:       0.5
-  Strong reasoning effort:  none
-  Weak reasoning effort:    disabled
+  Strong reasoning effort:  high
+  Weak reasoning effort:    high
   Strong max output tokens: 128000
   Weak max output tokens:   128000
-  Client reasoning effort:  medium
+  Client reasoning effort:  high
   Port:                     4000
   Agent:                    terminus-2
   Dataset:                  terminal-bench@2.0

@@ -92,10 +92,14 @@ class TestRandomRoutingArgs:
         assert args.strong_backend_format == "openai"
         assert args.weak_backend_format == "openai"
         assert args.strong_probability == 0.5
-        assert args.strong_reasoning_effort == "none"
-        # Weak default is ``disabled`` — matches V1 ``strip`` policy for
-        # the NVIDIA NIM weak tier.
-        assert args.weak_reasoning_effort == "disabled"
+        # Both tiers default to ``high`` — the proxy's primary workload
+        # is coding, and extra thinking tokens are typically worth the
+        # cost on both strong and weak.  Servers that don't honor
+        # ``reasoning_effort`` drop it silently (see
+        # :class:`OpenAILLMBackend` docstring), so oversizing is safe
+        # even for non-reasoning weak tiers like Nemotron.
+        assert args.strong_reasoning_effort == "high"
+        assert args.weak_reasoning_effort == "high"
         assert args.strong_max_output_tokens == 128000
         assert args.weak_max_output_tokens == 128000
         assert args.strong_api_key is None

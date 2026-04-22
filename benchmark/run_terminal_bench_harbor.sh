@@ -48,7 +48,7 @@ TASK_ID=""
 SMOKE=false
 N_CONCURRENT=4
 N_TASKS=""
-REASONING_EFFORT="medium"
+REASONING_EFFORT="high"
 SESSION_ID=""
 # Display-only — the server decides the actual split via its own
 # --strong-probability flag.  We echo the value into the saved _meta
@@ -116,7 +116,7 @@ Options:
                      Display-only: configured strong-tier probability (0.0-1.0)
                      used by the running server.  Echoed into banner + saved
                      stats _meta; does not reconfigure the server.
-  --reasoning-effort Reasoning effort forwarded to Harbor (default: medium)
+  --reasoning-effort Reasoning effort forwarded to Harbor (default: high)
   --n-tasks N        Run at most N tasks (Harbor --n-tasks)
   --session-id ID    Optional Harbor session id (passed as --ak session_id=...)
   -h, --help         Show this help message

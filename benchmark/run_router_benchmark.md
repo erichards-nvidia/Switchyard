@@ -103,7 +103,7 @@ harbor run \
     --dataset terminal-bench@2.0 \
     --agent terminus-2 \
     --model openai/gpt-5.2 \
-    --ak reasoning_effort=medium
+    --ak reasoning_effort=high
 ```
 
 ### Read routing stats

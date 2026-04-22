@@ -395,13 +395,18 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     rr.add_argument(
-        "--strong-reasoning-effort", type=str, default="none",
+        "--strong-reasoning-effort", type=str, default="high",
         choices=_REASONING_EFFORT_CHOICES,
         help=(
             "Reasoning-effort level for the strong tier: 'none' = "
             "passthrough (don't touch the body), other values map to "
             "ReasoningEffort.{DISABLED,LOW,MEDIUM,HIGH,XHIGH,MAX}. "
-            "XHIGH/MAX are Anthropic-only (default: none)"
+            "XHIGH/MAX are Anthropic-only.  Default 'high' because the "
+            "proxy's primary workload is coding; the strong tier pays "
+            "for extra thinking tokens, but the quality bump on "
+            "multi-step debugging / refactors easily offsets it.  Drop "
+            "to 'medium' for latency-sensitive runs, 'xhigh'/'max' when "
+            "the strong tier is Claude Opus 4.6+ (default: high)"
         ),
     )
 
@@ -428,11 +433,17 @@ def _build_parser() -> argparse.ArgumentParser:
         help="max_tokens fallback for the weak tier (default: 128000)",
     )
     rr.add_argument(
-        "--weak-reasoning-effort", type=str, default="disabled",
+        "--weak-reasoning-effort", type=str, default="high",
         choices=_REASONING_EFFORT_CHOICES,
         help=(
-            "Reasoning-effort level for the weak tier (default: "
-            "disabled — strip any reasoning_effort the client sent)"
+            "Reasoning-effort level for the weak tier.  Default 'high' "
+            "so the weak tier still gets quality reasoning on coding "
+            "tasks — servers that ignore ``reasoning_effort`` (e.g. "
+            "older NVIDIA NIM endpoints for Nemotron) drop it silently, "
+            "so oversizing is safe.  Set to 'disabled' when the weak "
+            "tier is a cost-minimized non-reasoning model and you want "
+            "to strip any ``reasoning_effort`` the client sent "
+            "(default: high)"
         ),
     )
 
