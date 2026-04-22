@@ -35,6 +35,7 @@ from nemo_switchyard.foundation.server.run_server_v2 import (
 from nemo_switchyard.foundation.usage_cases.random_routing import (
     BackendFormat,
     RandomRoutingLLMBackend,
+    RandomRoutingPresets,
 )
 
 # Shared minimal args that every ``random-routing`` invocation needs —
@@ -151,21 +152,16 @@ class TestRandomRoutingArgs:
         assert args.disable_stats is True
         assert args.port == 4001
 
-    def test_strong_model_required(self):
+    def test_strong_and_weak_models_optional_at_parse_time(self):
+        """Parser no longer enforces --strong-model / --weak-model — the
+        ``--preset`` path leaves them unset.  Semantic requirement is
+        checked in :func:`_cmd_random_routing`; see
+        :class:`TestRandomRoutingPresetExecution` for that path."""
         parser = _build_parser()
-        with pytest.raises(SystemExit):
-            parser.parse_args([
-                "random-routing",
-                "--weak-model", "w",
-            ])
-
-    def test_weak_model_required(self):
-        parser = _build_parser()
-        with pytest.raises(SystemExit):
-            parser.parse_args([
-                "random-routing",
-                "--strong-model", "s",
-            ])
+        args = parser.parse_args(["random-routing"])
+        assert args.strong_model is None
+        assert args.weak_model is None
+        assert args.preset is None
 
     def test_unknown_backend_format_rejected(self):
         parser = _build_parser()
@@ -176,6 +172,149 @@ class TestRandomRoutingArgs:
         parser = _build_parser()
         with pytest.raises(SystemExit):
             parser.parse_args([*_MIN_ARGS, "--strong-reasoning-effort", "ultra"])
+
+
+# ---------------------------------------------------------------------------
+# ``random-routing --preset`` flag parsing
+# ---------------------------------------------------------------------------
+
+
+class TestRandomRoutingPresetParsing:
+    """The ``--preset`` flag accepts every id in RECIPES, rejects others."""
+
+    def test_preset_default_is_none(self):
+        parser = _build_parser()
+        args = parser.parse_args([*_MIN_ARGS])
+        assert args.preset is None
+
+    @pytest.mark.parametrize(
+        "recipe_id", RandomRoutingPresets.RECIPES,
+    )
+    def test_valid_preset_accepted(self, recipe_id):
+        parser = _build_parser()
+        # Presets make --strong-model / --weak-model optional.
+        args = parser.parse_args(["random-routing", "--preset", recipe_id])
+        assert args.preset == recipe_id
+
+    def test_unknown_preset_rejected_by_choices(self):
+        parser = _build_parser()
+        with pytest.raises(SystemExit):
+            parser.parse_args(["random-routing", "--preset", "bogus_pair"])
+
+
+# ---------------------------------------------------------------------------
+# ``random-routing --preset`` execution path
+# ---------------------------------------------------------------------------
+
+
+class TestRandomRoutingPresetExecution:
+    """``_cmd_random_routing`` with ``--preset`` dispatches via the factory."""
+
+    def test_preset_builds_config_from_factory(self, _patched):
+        parser = _build_parser()
+        args = parser.parse_args([
+            "random-routing",
+            "--preset", "opus_nemotron_super",
+            "--api-key", "sk-test",
+        ])
+        args.func(args)
+
+        config = _patched.call_args[0][1]._backend._config  # type: ignore[attr-defined]
+        expected = RandomRoutingPresets.opus_nemotron_super(api_key="sk-test")
+        assert config.strong.model == expected.strong.model
+        assert config.weak.model == expected.weak.model
+        assert config.strong.tuning == expected.strong.tuning
+        assert config.weak.tuning == expected.weak.tuning
+
+    def test_preset_with_strong_probability_override(self, _patched):
+        parser = _build_parser()
+        args = parser.parse_args([
+            "random-routing",
+            "--preset", "gpt5_nemotron_super",
+            "--api-key", "sk-test",
+            "--strong-probability", "0.2",
+        ])
+        args.func(args)
+
+        config = _patched.call_args[0][1]._backend._config  # type: ignore[attr-defined]
+        assert config.strong_probability == 0.2
+
+    def test_preset_with_base_url_override(self, _patched):
+        parser = _build_parser()
+        args = parser.parse_args([
+            "random-routing",
+            "--preset", "opus_kimi",
+            "--api-key", "sk-test",
+            "--base-url", "https://custom.example/v1",
+        ])
+        args.func(args)
+
+        config = _patched.call_args[0][1]._backend._config  # type: ignore[attr-defined]
+        assert config.strong.base_url == "https://custom.example/v1"
+        assert config.weak.base_url == "https://custom.example/v1"
+
+    def test_preset_disable_stats_propagates(self, _patched):
+        parser = _build_parser()
+        args = parser.parse_args([
+            "random-routing",
+            "--preset", "opus_nemotron_super",
+            "--api-key", "sk-test",
+            "--disable-stats",
+        ])
+        args.func(args)
+
+        config = _patched.call_args[0][1]._backend._config  # type: ignore[attr-defined]
+        # Preset factory returns ``enable_stats=True``; the CLI must
+        # rebuild with ``False`` when ``--disable-stats`` is set.
+        assert config.enable_stats is False
+
+    def test_preset_without_stats_flag_keeps_stats_on(self, _patched):
+        parser = _build_parser()
+        args = parser.parse_args([
+            "random-routing",
+            "--preset", "opus_nemotron_super",
+            "--api-key", "sk-test",
+        ])
+        args.func(args)
+
+        config = _patched.call_args[0][1]._backend._config  # type: ignore[attr-defined]
+        assert config.enable_stats is True
+
+    @pytest.mark.parametrize(
+        "conflicting_flag,value",
+        [
+            ("--strong-model", "custom/strong"),
+            ("--weak-model", "custom/weak"),
+            ("--strong-api-key", "sk-strong"),
+            ("--strong-api-base", "https://strong.example"),
+            ("--weak-api-key", "sk-weak"),
+            ("--weak-api-base", "https://weak.example"),
+        ],
+    )
+    def test_preset_conflicts_with_per_tier_flags(
+        self, _patched, conflicting_flag, value,
+    ):
+        parser = _build_parser()
+        args = parser.parse_args([
+            "random-routing",
+            "--preset", "opus_nemotron_super",
+            "--api-key", "sk-test",
+            conflicting_flag, value,
+        ])
+        with pytest.raises(SystemExit) as exc_info:
+            args.func(args)
+        assert conflicting_flag in str(exc_info.value)
+
+    def test_missing_preset_and_models_errors(self, _patched):
+        """No ``--preset`` and no ``--strong-model`` → SystemExit."""
+        parser = _build_parser()
+        args = parser.parse_args([
+            "random-routing",
+            "--api-key", "sk-test",
+        ])
+        with pytest.raises(SystemExit) as exc_info:
+            args.func(args)
+        assert "preset" in str(exc_info.value).lower()
 
 
 # ---------------------------------------------------------------------------

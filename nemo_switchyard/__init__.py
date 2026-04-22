@@ -98,6 +98,7 @@ from nemo_switchyard.foundation.usage_cases.random_routing import (
     ModelTokenStats,
     RandomRoutingConfig,
     RandomRoutingLLMBackend,
+    RandomRoutingPresets,
     RandomRoutingTier,
     RoutingStats,
 )
@@ -162,6 +163,7 @@ __all__ = [
     "ModelTokenStats",
     "RandomRoutingConfig",
     "RandomRoutingLLMBackend",
+    "RandomRoutingPresets",
     "RandomRoutingTier",
     "RoutingStats",
     # Translation engines (V2)

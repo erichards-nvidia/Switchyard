@@ -15,8 +15,8 @@ Extract these from the user's request. Use defaults if not specified:
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
-| `strong_model` | `openai/openai/openai/gpt-5.2` | Strong/expensive model |
-| `weak_model` | `openai/nvidia/nvidia/nemotron-3-super-v3` | Weak/cheap model |
+| `strong_model` | `aws/anthropic/bedrock-claude-opus-4-7` | Strong/expensive model as exposed on NVIDIA Inference Hub. Do **not** prepend a LiteLLM provider prefix like `openai/` — the V2 random-routing backend forwards the model string verbatim to the OpenAI SDK, and the hub will 401 on unknown prefixes. |
+| `weak_model` | `nvidia/nvidia/nemotron-3-super-v3` | Weak/cheap model as exposed on NVIDIA Inference Hub. Same no-prefix rule as `strong_model`. |
 | `strong_backend_format` | `openai` | Wire format: `openai` (Chat Completions) or `anthropic` (`/v1/messages`) |
 | `weak_backend_format` | `openai` | Wire format for weak tier |
 | `strong_probability` | `0.5` | Probability of routing to strong, in [0.0, 1.0]. `1.0` = all strong, `0.0` = all weak, `0.5` = balanced. |
@@ -43,8 +43,8 @@ Print a summary table of the experiment configuration before starting. Example:
 
 ```
 Experiment Configuration:
-  Strong model:             openai/openai/openai/gpt-5.2
-  Weak model:               openai/nvidia/nvidia/nemotron-3-super-v3
+  Strong model:             aws/anthropic/bedrock-claude-opus-4-7
+  Weak model:               nvidia/nvidia/nemotron-3-super-v3
   Strong backend format:    openai
   Weak backend format:      openai
   Strong probability:       0.5

@@ -27,6 +27,9 @@ from nemo_switchyard.foundation.usage_cases.random_routing.random_routing_config
 from nemo_switchyard.foundation.usage_cases.random_routing.random_routing_llm_backend import (
     RandomRoutingLLMBackend,
 )
+from nemo_switchyard.foundation.usage_cases.random_routing.random_routing_presets import (
+    RandomRoutingPresets,
+)
 from nemo_switchyard.foundation.usage_cases.random_routing.random_routing_stats import (
     ModelTokenStats,
     RoutingStats,
@@ -37,6 +40,7 @@ __all__ = [
     "ModelTokenStats",
     "RandomRoutingConfig",
     "RandomRoutingLLMBackend",
+    "RandomRoutingPresets",
     "RandomRoutingTier",
     "RoutingStats",
 ]
