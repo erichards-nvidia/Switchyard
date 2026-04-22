@@ -547,7 +547,6 @@ def convert_openai_request_to_anthropic(
                 content_blocks.append({"type": "text", "text": str(content)})
             for tc in tool_calls:
                 if not isinstance(tc, dict):
-                if not isinstance(tc, dict):
                     log.warning("Skipping non-dict tool call of type %s", type(tc).__name__)
                     continue
                 tc_id = tc.get("id", f"call_{uuid.uuid4().hex[:24]}")
