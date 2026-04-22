@@ -1083,7 +1083,7 @@ class NemoSwitchyardRouteLLMStrategy(RequestPreparationMixin, NemoSwitchyardStra
         request_data["model"] = self._route_model(
             request_data.get("messages", [])
         )
-        self.sanitize_params(request_data)
+        request_data = self.sanitize_params(request_data)
         # self._truncate_tool_call_ids(request_data)
 
         # ----- context-window trimming --------------------------------
@@ -1263,7 +1263,7 @@ class NemoSwitchyardRouteLLMStrategy(RequestPreparationMixin, NemoSwitchyardStra
             request_data.get("messages", []), threshold_override,
         )
         request_data["model"] = routed_model
-        self.sanitize_params(request_data)
+        request_data = self.sanitize_params(request_data)
         self._apply_reasoning_effort_policy(request_data)
         self._trim_context(request_data)
         self._ensure_max_tokens(request_data)
@@ -1303,7 +1303,7 @@ class NemoSwitchyardRouteLLMStrategy(RequestPreparationMixin, NemoSwitchyardStra
             request_data.get("messages", []), threshold_override,
         )
         request_data["model"] = routed_model
-        self.sanitize_params(request_data)
+        request_data = self.sanitize_params(request_data)
         self._apply_reasoning_effort_policy(request_data)
         self._trim_context(request_data)
         self._ensure_max_tokens(request_data)
@@ -1340,7 +1340,7 @@ class NemoSwitchyardRouteLLMStrategy(RequestPreparationMixin, NemoSwitchyardStra
             input_data, threshold_override,
         )
         request_data["model"] = routed_model
-        self.sanitize_params(request_data)
+        request_data = self.sanitize_params(request_data)
         self._apply_reasoning_effort_policy(request_data)
         self._trim_context(request_data)
         if self.config.no_cache_for_benchmark:

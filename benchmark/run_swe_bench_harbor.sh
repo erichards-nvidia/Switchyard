@@ -57,7 +57,7 @@ N_CONCURRENT=4
 N_TASKS=""
 EXPORT_TRACES=false
 AGENT_TIMEOUT_MULTIPLIER=""
-REGISTRY_PATH="${SCRIPT_DIR}/benchmark/registry.json"
+REGISTRY_PATH="${SCRIPT_DIR}/registry.json"
 JOBS_DIR="${SCRIPT_DIR}/jobs"
 
 # ---- Colors ---------------------------------------------------------------
@@ -182,8 +182,6 @@ fi
 
 # ---- Build Harbor command -------------------------------------------------
 
-UV_DOCKER_ENV="benchmark.uv_docker_environment:UvDockerEnvironment"
-
 HARBOR_CMD=(
     harbor run
     --dataset "$DATASET"
@@ -191,14 +189,13 @@ HARBOR_CMD=(
     --n-concurrent "$N_CONCURRENT"
     --registry-path "$REGISTRY_PATH"
     --jobs-dir "$JOBS_DIR"
-    --environment-import-path "$UV_DOCKER_ENV"
 )
 
 if [[ -n "$AGENT" ]]; then
     HARBOR_CMD+=(--agent "$AGENT")
     # Prevent "CONDA_DEFAULT_ENV: unbound variable" crash in swe-agent
     # containers that source testbed-conda.sh under set -u.
-    #HARBOR_CMD+=(--ae "CONDA_DEFAULT_ENV=")
+    HARBOR_CMD+=(--ae "CONDA_DEFAULT_ENV=")
 else
     HARBOR_CMD+=(--agent-import-path "$AGENT_IMPORT_PATH")
 fi

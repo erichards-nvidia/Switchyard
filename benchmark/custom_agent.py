@@ -18,6 +18,7 @@ from harbor.agents.installed.mini_swe_agent import MiniSweAgent
 _PASSTHROUGH_ENV_VARS = {
     "OPENAI_BASE_URL": "OPENAI_API_BASE",
     "OPENAI_API_BASE": "OPENAI_API_BASE",
+    "OPENAI_API_KEY": "OPENAI_API_KEY",
     "MSWEA_COST_TRACKING": "MSWEA_COST_TRACKING",
 }
 
