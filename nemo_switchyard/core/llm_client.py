@@ -204,7 +204,11 @@ class AnthropicHTTPClient:
         anthropic_request = convert_openai_request_to_anthropic(
             messages=request_data.get("messages", []),
             model=backend_model,
-            max_tokens=request_data.get("max_tokens", 4096),
+            # Generous default for coding workloads.  The Anthropic server
+            # clamps this to the model's real output ceiling, so oversizing
+            # is harmless; a small default would silently truncate long
+            # diffs or whole-file rewrites.
+            max_tokens=request_data.get("max_tokens", 128_000),
             temperature=request_data.get("temperature"),
             top_p=request_data.get("top_p"),
             stop=request_data.get("stop"),

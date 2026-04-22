@@ -931,7 +931,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     vr.add_argument("--classification-timeout", type=float, default=10.0)
     vr.add_argument("--max-context-tokens", type=int, default=0)
-    vr.add_argument("--max-output-tokens", type=int, default=32000)
+    vr.add_argument("--max-output-tokens", type=int, default=128000)
     vr.add_argument("--max-classification-chars", type=int, default=0)
     vr.add_argument("--confidence-threshold", type=float, default=0.0)
     vr.add_argument("--strong-model", type=str, default="")

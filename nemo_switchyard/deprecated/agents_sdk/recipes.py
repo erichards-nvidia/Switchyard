@@ -40,7 +40,13 @@ class OrchestratorRoles:
 
     * *model_id* -- which LLM backs the role (swap cheap / expensive).
     * *backend* -- endpoint connectivity (``api_base``, ``api_key``).
-    * *max_output_tokens* -- per-call output budget.
+    * *max_output_tokens* -- per-call output budget.  All roles default
+      to ``128_000`` tokens because the proxy's primary workload is
+      coding — long diffs, multi-file rewrites, and verbose test
+      fixtures easily exceed smaller caps.  The backend clamps to the
+      model's real output ceiling server-side, so an oversized default
+      is harmless; a small default would silently truncate long
+      outputs mid-generation.
     """
 
     @staticmethod
@@ -48,7 +54,7 @@ class OrchestratorRoles:
         model_id: str = "nvidia/nvidia/nemotron-3-super-v3",
         *,
         backend: ModelBackendConfig | None = None,
-        max_output_tokens: int = 16_000,
+        max_output_tokens: int = 128_000,
     ) -> ModelDescriptor:
         """Terminal / systems specialist -- shell commands, file ops, sysadmin."""
         return ModelDescriptor(
@@ -82,7 +88,7 @@ class OrchestratorRoles:
         model_id: str = "nvidia/nvidia/nemotron-3-super-v3",
         *,
         backend: ModelBackendConfig | None = None,
-        max_output_tokens: int = 16_000,
+        max_output_tokens: int = 128_000,
     ) -> ModelDescriptor:
         """Code specialist -- simple patches, test lookups, grep searches."""
         return ModelDescriptor(
@@ -110,7 +116,7 @@ class OrchestratorRoles:
         model_id: str = "openai/openai/gpt-5.2",
         *,
         backend: ModelBackendConfig | None = None,
-        max_output_tokens: int = 32_000,
+        max_output_tokens: int = 128_000,
     ) -> ModelDescriptor:
         """Reviewer -- validates output for correctness, completeness, format."""
         return ModelDescriptor(
@@ -184,7 +190,7 @@ class OrchestratorRoles:
         model_id: str = "nvidia/nvidia/nemotron-3-super-v3",
         *,
         backend: ModelBackendConfig | None = None,
-        max_output_tokens: int = 16_000,
+        max_output_tokens: int = 128_000,
     ) -> ModelDescriptor:
         """Simple tasks -- lookups, formatting, boilerplate, factual questions."""
         return ModelDescriptor(
@@ -210,7 +216,7 @@ class OrchestratorRoles:
         model_id: str = "nvidia/nvidia/nemotron-3-super-v3",
         *,
         backend: ModelBackendConfig | None = None,
-        max_output_tokens: int = 16_000,
+        max_output_tokens: int = 128_000,
     ) -> ModelDescriptor:
         """Executor -- carries out well-defined tasks from a coordinator."""
         return ModelDescriptor(

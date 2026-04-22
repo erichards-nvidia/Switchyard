@@ -236,7 +236,7 @@ class NemoSwitchyardRecipes:
         model_mapping: dict[str, str] | None = None,
         timeout: float = 10.0,
         max_context_tokens: int = 0,
-        default_max_tokens: int = 32_000,
+        default_max_tokens: int = 128_000,
         max_classification_chars: int = 1500,
         confidence_threshold: float = 0.0,
         strong_model: str = "",

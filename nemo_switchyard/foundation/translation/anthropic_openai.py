@@ -591,8 +591,12 @@ def convert_openai_request_to_anthropic(
     if max_tokens is not None:
         request["max_tokens"] = max_tokens
     else:
-        # Anthropic requires max_tokens
-        request["max_tokens"] = 4096
+        # Anthropic requires ``max_tokens``.  Default generous for coding
+        # workloads — long diffs, multi-file refactors, and whole-file
+        # rewrites routinely blow past small caps.  Modern frontier coders
+        # (Claude Opus/Sonnet 4.x, GPT-5.x) clamp this to their own output
+        # ceiling server-side, so oversizing here is harmless.
+        request["max_tokens"] = 128_000
     if temperature is not None:
         request["temperature"] = temperature
     if top_p is not None:

@@ -130,7 +130,7 @@ class TestVllmRouterArgs:
         parser = _build_parser()
         args = parser.parse_args(["vllm-router"])
         assert args.classification_timeout == 10.0
-        assert args.max_output_tokens == 32000
+        assert args.max_output_tokens == 128000
         assert args.confidence_threshold == 0.0
         assert args.strong_model == ""
 

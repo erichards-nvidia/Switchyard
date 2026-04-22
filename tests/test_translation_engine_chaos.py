@@ -900,14 +900,21 @@ class TestRequestEngineEdgeCases:
     # -- OpenAI -> Anthropic edge cases ----------------------------------
 
     def test_openai_to_anthropic_default_max_tokens(self, req_engine):
-        """When max_tokens is None, Anthropic requires a default (4096)."""
+        """When ``max_tokens`` is omitted, Anthropic requires a default.
+
+        The translation layer injects ``128_000`` (generous on purpose —
+        see ``convert_openai_request_to_anthropic``'s docstring).  Anthropic
+        clamps this to the model's real output ceiling server-side, so
+        oversizing is harmless and a small default would silently
+        truncate long coding outputs.
+        """
         body = {
             "model": "gpt-4o",
             "messages": [{"role": "user", "content": "hi"}],
         }
         req = OpenAIChatRequest(body)
         result = req_engine.to_anthropic(req)
-        assert result.body["max_tokens"] == 4096
+        assert result.body["max_tokens"] == 128_000
 
     def test_openai_to_anthropic_system_extraction(self, req_engine):
         """System messages should be extracted into the Anthropic system param."""
