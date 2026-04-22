@@ -15,8 +15,6 @@ into JSON or the iterator into SSE frames.
 
 from __future__ import annotations
 
-from typing import Any
-
 from nemo_switchyard.core.proxy_context import ProxyContext
 from nemo_switchyard.foundation.chat_request.base import ChatRequest
 from nemo_switchyard.foundation.chat_response.anthropic import (
@@ -32,7 +30,7 @@ from nemo_switchyard.foundation.chat_response.openai_responses import (
     ResponsesApiChatResponse,
     ResponsesApiStreamingChatResponse,
 )
-from nemo_switchyard.foundation.infra.roles import ResponseTranslator
+from nemo_switchyard.foundation.infra.roles import ResponseTranslator, TranslatedResponse
 from nemo_switchyard.foundation.translation.response_engine import (
     ChatResponseTranslationEngine,
 )
@@ -51,7 +49,7 @@ class DefaultResponseTranslator(ResponseTranslator):
         ctx: ProxyContext,
         request: ChatRequest,
         response: ChatResponse,
-    ) -> Any:
+    ) -> TranslatedResponse:
         if isinstance(
             response,
             (CompletionChatResponse, AnthropicChatResponse, ResponsesApiChatResponse),

@@ -17,8 +17,21 @@ Mapping summary:
 
 import json
 import uuid
+from collections.abc import Iterable, Mapping
 from typing import Any, AsyncGenerator
 
+from anthropic._types import SequenceNotStr
+from anthropic.types import (
+    MessageParam,
+    TextBlockParam,
+    ToolChoiceParam,
+    ToolUnionParam,
+)
+from openai.types.chat import (
+    ChatCompletionMessageParam,
+    ChatCompletionToolChoiceOptionParam,
+    ChatCompletionToolUnionParam,
+)
 from openai.types.chat.completion_create_params import CompletionCreateParamsBase
 
 # -----------------------------------------------------------------------------
@@ -40,18 +53,18 @@ _OPENAI_CHAT_ALLOWED_TOP_LEVEL_FIELDS = frozenset(
 )
 
 def convert_anthropic_request_to_openai(
-    messages: list[dict[str, Any]],
-    system: str | list[dict[str, Any]] | None = None,
-    tools: list[dict[str, Any]] | None = None,
-    tool_choice: dict[str, Any] | str | None = None,
+    messages: Iterable[MessageParam],
+    system: str | Iterable[TextBlockParam] | None = None,
+    tools: Iterable[ToolUnionParam] | None = None,
+    tool_choice: ToolChoiceParam | str | None = None,
     model: str | None = None,
     max_tokens: int | None = None,
     temperature: float | None = None,
     top_p: float | None = None,
     top_k: int | None = None,
-    stop_sequences: list[str] | None = None,
+    stop_sequences: SequenceNotStr[str] | None = None,
     stream: bool | None = None,
-    **extra_kwargs: Any,
+    **extra_kwargs: object,
 ) -> dict[str, Any]:
     """
     Convert Anthropic Messages API request to OpenAI Chat Completions format.
@@ -137,7 +150,7 @@ def convert_anthropic_request_to_openai(
 
 
 def _convert_anthropic_message_to_openai(
-    msg: dict[str, Any],
+    msg: Mapping[str, Any],
 ) -> dict[str, Any] | list[dict[str, Any]] | None:
     """
     Convert a single Anthropic message to OpenAI format.
@@ -248,7 +261,7 @@ def _convert_anthropic_message_to_openai(
 
 
 def _convert_anthropic_tools_to_openai(
-    tools: list[dict[str, Any]],
+    tools: Iterable[Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
     """Convert Anthropic tool definitions to OpenAI format."""
     openai_tools: list[dict[str, Any]] = []
@@ -266,7 +279,7 @@ def _convert_anthropic_tools_to_openai(
 
 
 def _convert_anthropic_tool_choice_to_openai(
-    tool_choice: dict[str, Any] | str,
+    tool_choice: Mapping[str, Any] | str,
 ) -> str | dict[str, Any]:
     """Convert Anthropic tool_choice to OpenAI format."""
     if isinstance(tool_choice, str):
@@ -470,16 +483,16 @@ def _create_empty_anthropic_response(model: str) -> dict[str, Any]:
 # -----------------------------------------------------------------------------
 
 def convert_openai_request_to_anthropic(
-    messages: list[dict[str, Any]],
+    messages: Iterable[ChatCompletionMessageParam],
     model: str | None = None,
     max_tokens: int | None = None,
     temperature: float | None = None,
     top_p: float | None = None,
-    stop: str | list[str] | None = None,
+    stop: str | Iterable[str] | None = None,
     stream: bool | None = None,
-    tools: list[dict[str, Any]] | None = None,
-    tool_choice: str | dict[str, Any] | None = None,
-    **extra_kwargs: Any,
+    tools: Iterable[ChatCompletionToolUnionParam] | None = None,
+    tool_choice: ChatCompletionToolChoiceOptionParam | None = None,
+    **extra_kwargs: object,
 ) -> dict[str, Any]:
     """
     Convert OpenAI Chat Completions request to Anthropic Messages format.
@@ -527,12 +540,16 @@ def convert_openai_request_to_anthropic(
             })
             continue
 
-        if role == "assistant" and tool_calls:
+        if role == "assistant" and isinstance(tool_calls, list):
             # Assistant with tool_calls → Anthropic assistant with tool_use blocks
             content_blocks: list[dict[str, Any]] = []
             if content:
                 content_blocks.append({"type": "text", "text": str(content)})
             for tc in tool_calls:
+                if not isinstance(tc, dict):
+                if not isinstance(tc, dict):
+                    log.warning("Skipping non-dict tool call of type %s", type(tc).__name__)
+                    continue
                 tc_id = tc.get("id", f"call_{uuid.uuid4().hex[:24]}")
                 tc_function = tc.get("function", {})
                 tc_name = tc_function.get("name", "")
@@ -560,14 +577,16 @@ def convert_openai_request_to_anthropic(
                 "content": content,
             })
         elif isinstance(content, list):
-            # OpenAI multimodal content blocks → Anthropic blocks
-            anthropic_blocks: list[dict[str, Any]] = []
+            # OpenAI multimodal content blocks → Anthropic blocks.
+            # SDK content parts are TypedDicts (ChatCompletionContentPart*);
+            # treat them as structural mappings for pass-through.
+            anthropic_blocks: list[Mapping[str, Any]] = []
             for block in content:
                 if isinstance(block, dict):
                     if block.get("type") == "text":
                         anthropic_blocks.append({"type": "text", "text": block.get("text", "")})
                     elif block.get("type") == "image_url":
-                        # Simplified: pass through as-is (may need adjustment)
+                        # Pass through as-is (may need adjustment)
                         anthropic_blocks.append(block)
                     else:
                         anthropic_blocks.append(block)
@@ -625,7 +644,7 @@ def convert_openai_request_to_anthropic(
 
 
 def _convert_openai_tools_to_anthropic(
-    tools: list[dict[str, Any]],
+    tools: Iterable[Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
     """Convert OpenAI tool definitions to Anthropic format."""
     anthropic_tools: list[dict[str, Any]] = []
@@ -642,7 +661,7 @@ def _convert_openai_tools_to_anthropic(
 
 
 def _convert_openai_tool_choice_to_anthropic(
-    tool_choice: str | dict[str, Any],
+    tool_choice: str | Mapping[str, Any],
 ) -> dict[str, Any] | str:
     """Convert OpenAI tool_choice to Anthropic format."""
     if isinstance(tool_choice, str):

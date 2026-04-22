@@ -16,3 +16,11 @@ repos:
         pass_filenames: false
         verbose: true
         stages: [pre-commit]
+      - id: pyright
+        name: pyright (non-blocking)
+        entry: bash -c 'pyright nemo_switchyard/ || true'
+        language: system
+        types: [python]
+        pass_filenames: false
+        verbose: true
+        stages: [pre-commit]

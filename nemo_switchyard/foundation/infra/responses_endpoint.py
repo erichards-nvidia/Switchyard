@@ -21,10 +21,11 @@ Streaming contract:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+from openai.types.responses.response_create_params import ResponseCreateParamsBase
 
 from nemo_switchyard.foundation.chat_request.openai_responses import ResponsesChatRequest
 from nemo_switchyard.foundation.infra.sse_helpers import iter_preframed_sse
@@ -44,8 +45,8 @@ class SwitchyardV2ResponsesEndpoint(NemoSwitchyardEndpoint):
         @router.post("/v1/responses", response_model=None)
         async def responses(request: Request) -> Response:
             switchyard = request.app.state.switchyard_v2
-            body: dict[str, Any] = await request.json()
-            chat_request = ResponsesChatRequest(body)  # type: ignore[arg-type]
+            body: ResponseCreateParamsBase = await request.json()
+            chat_request = ResponsesChatRequest(body)
             result = await switchyard.call(chat_request)
 
             if body.get("stream") and hasattr(result, "__aiter__"):

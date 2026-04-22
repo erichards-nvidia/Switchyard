@@ -11,8 +11,7 @@ Stateless — safe to share across chains and threads.
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from anthropic.types import Message as AnthropicMessage
 from openai.types.chat import ChatCompletion
@@ -44,6 +43,18 @@ from nemo_switchyard.foundation.translation.responses_openai import (
     convert_chat_response_to_responses,
     stream_chat_to_responses_sse,
 )
+
+if TYPE_CHECKING:
+    # Imported under TYPE_CHECKING to avoid a circular import at module load:
+    # ``foundation.infra.__init__`` imports ``default_response_translator``
+    # which imports this module, so touching ``foundation.infra.roles`` here
+    # at runtime cycles through a half-initialized ``response_engine``.
+    # ``from __future__ import annotations`` keeps the forward references
+    # in signatures intact.
+    from nemo_switchyard.foundation.infra.roles import (
+        TranslatedResponse,
+        TranslatedStream,
+    )
 
 log = logging.getLogger(__name__)
 
@@ -160,7 +171,7 @@ class ChatResponseTranslationEngine:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def translate(request: ChatRequest, response: ChatResponse) -> Any:
+    def translate(request: ChatRequest, response: ChatResponse) -> TranslatedResponse:
         """Translate a non-streaming response to the client's expected format.
 
         Dispatches on the ``ChatRequest`` subclass to pick the target
@@ -209,7 +220,7 @@ class ChatResponseTranslationEngine:
     def translate_stream(
         request: ChatRequest,
         response: ChatResponse,
-    ) -> AsyncIterator[Any]:
+    ) -> TranslatedStream:
         """Translate a streaming response to the client's expected format.
 
         Returns an async iterator shaped for the target format:

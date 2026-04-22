@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+from collections.abc import Mapping
 
 from nemo_switchyard.foundation.infra.llm_backend_tuning import (
     LLMBackendTuning,
@@ -87,17 +88,19 @@ def _cmd_passthrough(args: argparse.Namespace) -> None:
     # Fall back to secrets.json for port + credentials (mirrors V1 behavior).
     secrets = load_secrets()
     if secrets:
-        first_provider = next(iter(secrets.values()), {})
+        first_provider: Mapping[str, object] = next(iter(secrets.values()), {})
         if isinstance(first_provider, dict):
-            api_key = api_key or first_provider.get("api_key")
-            base_url = base_url or first_provider.get("base_url")
+            api_key_value = first_provider.get("api_key")
+            if api_key is None and isinstance(api_key_value, str):
+                api_key = api_key_value
+            base_url_value = first_provider.get("base_url")
+            if base_url is None and isinstance(base_url_value, str):
+                base_url = base_url_value
         server_section = secrets.get("server", {})
-        if (
-            args.port is None
-            and isinstance(server_section, dict)
-            and "port" in server_section
-        ):
-            args.port = int(server_section["port"])
+        if args.port is None and isinstance(server_section, dict):
+            port_value = server_section.get("port")
+            if isinstance(port_value, (int, str)):
+                args.port = int(port_value)
 
     if not api_key:
         logger.warning(

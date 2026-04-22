@@ -10,7 +10,7 @@ Runs the chain end-to-end for a single request.
 from __future__ import annotations
 
 import logging
-from typing import Any, ClassVar
+from typing import ClassVar
 
 from nemo_switchyard.core.proxy_context import ProxyContext
 from nemo_switchyard.foundation.chat_request.base import ChatRequest
@@ -19,6 +19,7 @@ from nemo_switchyard.foundation.infra.roles import (
     RequestProcessor,
     ResponseProcessor,
     ResponseTranslator,
+    TranslatedResponse,
 )
 
 log = logging.getLogger(__name__)
@@ -51,7 +52,9 @@ class SwitchyardV2:
         self._response_processors = response_processors or []
         self._translator = translator
 
-    def iter_components(self) -> list[Any]:
+    def iter_components(
+        self,
+    ) -> list[RequestProcessor | LLMBackend | ResponseProcessor | ResponseTranslator]:
         """Return all chain components in execution order.
 
         ``NemoSwitchyardServer`` iterates this list to:
@@ -70,7 +73,7 @@ class SwitchyardV2:
             self._translator,
         ]
 
-    async def call(self, request: ChatRequest) -> Any:
+    async def call(self, request: ChatRequest) -> TranslatedResponse:
         """Run the full chain for a single request.
 
         Creates a fresh ``ProxyContext``, runs request processors,
@@ -79,12 +82,12 @@ class SwitchyardV2:
         """
         ctx = ProxyContext()
 
-        for proc in self._request_processors:
-            request = await proc.process(ctx, request)
+        for req_proc in self._request_processors:
+            request = await req_proc.process(ctx, request)
 
         response = await self._backend.call(ctx, request)
 
-        for proc in self._response_processors:
-            response = await proc.process(ctx, response)
+        for resp_proc in self._response_processors:
+            response = await resp_proc.process(ctx, response)
 
         return await self._translator.translate(ctx, request, response)

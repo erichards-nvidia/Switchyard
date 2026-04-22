@@ -3121,11 +3121,11 @@ class TestLangGraphRecipeFactory:
         assert len(config.nodes) == 1
 
     def test_get_all_presets(self):
-        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.recipes import (
-            LangGraphRecipeFactory,
-        )
         from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.graph import (
             GraphBuilder,
+        )
+        from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.recipes import (
+            LangGraphRecipeFactory,
         )
 
         for recipe_id in LangGraphRecipeFactory.RECIPES:
