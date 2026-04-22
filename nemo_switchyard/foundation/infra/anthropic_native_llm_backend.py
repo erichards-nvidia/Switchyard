@@ -127,7 +127,7 @@ class AnthropicNativeLLMBackend(LLMBackend):
 
         # ``**kwargs`` dispatch can't prove which create() overload it hits;
         # runtime shape matches and the SDK validates server-side.
-        result = await self._client.messages.create(**kwargs)  # type: ignore[call-overload]
+        result = await self._client.messages.create(**kwargs)
 
         if is_stream:
             return AnthropicStreamingChatResponse(AnthropicResponseStream(result))

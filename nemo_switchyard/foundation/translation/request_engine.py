@@ -11,6 +11,7 @@ Stateless — safe to share across chains and threads.
 from __future__ import annotations
 
 import logging
+from typing import TYPE_CHECKING, cast
 
 from nemo_switchyard.foundation.chat_request.anthropic import AnthropicChatRequest
 from nemo_switchyard.foundation.chat_request.base import ChatRequest, ChatRequestType
@@ -23,6 +24,10 @@ from nemo_switchyard.foundation.translation.anthropic_openai import (
 from nemo_switchyard.foundation.translation.responses_openai import (
     convert_responses_request_to_chat_completions,
 )
+
+if TYPE_CHECKING:
+    from anthropic.types.message_create_params import MessageCreateParamsBase
+    from openai.types.chat.completion_create_params import CompletionCreateParamsBase
 
 log = logging.getLogger(__name__)
 
@@ -58,14 +63,12 @@ class ChatRequestTranslationEngine:
             return request
 
         if isinstance(request, AnthropicChatRequest):
-            body = dict(request.body)  # shallow copy — don't mutate original
-            openai_body = convert_anthropic_request_to_openai(**body)
-            return OpenAIChatRequest(openai_body)
+            openai_body = convert_anthropic_request_to_openai(**request.body)
+            return OpenAIChatRequest(cast("CompletionCreateParamsBase", openai_body))
 
         if isinstance(request, ResponsesChatRequest):
-            body = dict(request.body)
-            openai_body = convert_responses_request_to_chat_completions(body)
-            return OpenAIChatRequest(openai_body)
+            openai_body = convert_responses_request_to_chat_completions(dict(request.body))
+            return OpenAIChatRequest(cast("CompletionCreateParamsBase", openai_body))
 
         raise NotImplementedError(
             f"Request translation to OpenAI Chat not implemented "
@@ -86,9 +89,8 @@ class ChatRequestTranslationEngine:
             return request
 
         if isinstance(request, OpenAIChatRequest):
-            body = dict(request.body)
-            anthropic_body = convert_openai_request_to_anthropic(**body)
-            return AnthropicChatRequest(anthropic_body)
+            anthropic_body = convert_openai_request_to_anthropic(**request.body)
+            return AnthropicChatRequest(cast("MessageCreateParamsBase", anthropic_body))
 
         raise NotImplementedError(
             f"Request translation to Anthropic not implemented "

@@ -10,11 +10,37 @@ All methods are async-only. If you need sync, use ``asyncio.run()``.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Any
+from collections.abc import AsyncIterable, Mapping
+
+from anthropic.types import Message as AnthropicMessage
+from anthropic.types import RawMessageStreamEvent
+from openai.types.chat import ChatCompletion, ChatCompletionChunk
+from openai.types.responses import Response as OpenAIResponse
+from openai.types.responses import ResponseStreamEvent
 
 from nemo_switchyard.core.proxy_context import ProxyContext
 from nemo_switchyard.foundation.chat_request.base import ChatRequest, ChatRequestType
 from nemo_switchyard.foundation.chat_response.base import ChatResponse
+
+# The final translated response surfaced by ResponseTranslator.translate().
+# Union covers all three formats × (non-streaming | streaming) plus the
+# dict-returning converters (Anthropic/Responses synthesize plain dicts
+# today — their internals are Tier-C work).
+TranslatedStream = (
+    AsyncIterable[ChatCompletionChunk]
+    | AsyncIterable[RawMessageStreamEvent]
+    | AsyncIterable[ResponseStreamEvent]
+    | AsyncIterable[Mapping[str, object]]
+    | AsyncIterable[str]
+)
+
+TranslatedResponse = (
+    ChatCompletion
+    | OpenAIResponse
+    | AnthropicMessage
+    | Mapping[str, object]
+    | TranslatedStream
+)
 
 
 class RequestProcessor(ABC):
@@ -87,4 +113,4 @@ class ResponseTranslator(ABC):
     @abstractmethod
     async def translate(
         self, ctx: ProxyContext, request: ChatRequest, response: ChatResponse,
-    ) -> Any: ...
+    ) -> TranslatedResponse: ...

@@ -21,14 +21,16 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import AsyncGenerator, AsyncIterator
-from typing import Any
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping
+
+from anthropic.types import RawMessageStreamEvent
+from openai.types.chat import ChatCompletionChunk
 
 log = logging.getLogger(__name__)
 
 
 async def iter_chat_completion_sse(
-    stream: AsyncIterator[Any],
+    stream: AsyncIterator[ChatCompletionChunk],
 ) -> AsyncGenerator[str, None]:
     """Serialize a Chat Completions chunk stream to OpenAI-style SSE frames.
 
@@ -73,7 +75,7 @@ async def iter_chat_completion_sse(
 
 
 async def iter_anthropic_sse(
-    events: AsyncIterator[Any],
+    events: AsyncIterator[RawMessageStreamEvent | Mapping[str, object]],
 ) -> AsyncGenerator[str, None]:
     """Frame Anthropic events into ``event: <type>\\ndata: <json>\\n\\n``.
 
@@ -107,12 +109,10 @@ async def iter_anthropic_sse(
     """
     try:
         async for event in events:
-            if isinstance(event, dict):
-                event_dict = event
-            elif hasattr(event, "model_dump"):
-                event_dict = event.model_dump(exclude_none=True)
+            if isinstance(event, Mapping):
+                event_dict = dict(event)
             else:
-                event_dict = {"data": str(event)}
+                event_dict = event.model_dump(exclude_none=True)
             event_type = event_dict.get("type", "message")
             yield f"event: {event_type}\ndata: {json.dumps(event_dict)}\n\n"
     except Exception as e:

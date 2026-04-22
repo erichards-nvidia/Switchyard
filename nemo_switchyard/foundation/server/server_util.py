@@ -28,8 +28,9 @@ import argparse
 import json
 import logging
 import os
+from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from nemo_switchyard.server.endpoint_sets import InboundFormat, build_endpoints
 from nemo_switchyard.server.server import NemoSwitchyardServer
@@ -55,12 +56,20 @@ DEFAULT_SECRETS_FILE = REPO_ROOT / "secrets" / "secrets.json"
 # ---------------------------------------------------------------------------
 
 
-def load_secrets(secrets_file: Path | None = None) -> dict[str, Any]:
+# secrets.json is a flat map of section name → section body.  Each section
+# body is itself a dict (provider creds or server config).  Values are
+# typed ``object`` so the narrow ``isinstance(section, dict)`` checks below
+# stay honest — the alternative ``Any`` would silently absorb type errors.
+SecretsFile = Mapping[str, Mapping[str, object]]
+
+
+def load_secrets(secrets_file: Path | None = None) -> SecretsFile:
     """Load secrets from ``secrets.json``, returning ``{}`` if not found."""
     path = secrets_file or DEFAULT_SECRETS_FILE
     if path.exists():
         with open(path) as f:
-            return json.load(f)
+            loaded: SecretsFile = json.load(f)
+            return loaded
     return {}
 
 
@@ -250,20 +259,30 @@ def resolve_config_with_secrets(
         for section_name in secrets_section_priority:
             section = secrets.get(section_name, {})
             if isinstance(section, dict):
-                secrets_api_key = secrets_api_key or section.get("api_key")
-                secrets_base_url = secrets_base_url or section.get("base_url")
+                api_key_value = section.get("api_key")
+                if secrets_api_key is None and isinstance(api_key_value, str):
+                    secrets_api_key = api_key_value
+                base_url_value = section.get("base_url")
+                if secrets_base_url is None and isinstance(base_url_value, str):
+                    secrets_base_url = base_url_value
 
         # Mirror the legacy behavior: fall back to the first provider
         # section only when the priority sections didn't yield an api_key.
         if not secrets_api_key:
-            first_provider = next(iter(secrets.values()), {})
+            first_provider: Mapping[str, object] = next(iter(secrets.values()), {})
             if isinstance(first_provider, dict):
-                secrets_api_key = secrets_api_key or first_provider.get("api_key")
-                secrets_base_url = secrets_base_url or first_provider.get("base_url")
+                api_key_value = first_provider.get("api_key")
+                if secrets_api_key is None and isinstance(api_key_value, str):
+                    secrets_api_key = api_key_value
+                base_url_value = first_provider.get("base_url")
+                if secrets_base_url is None and isinstance(base_url_value, str):
+                    secrets_base_url = base_url_value
 
         server_section = secrets.get("server", {})
-        if isinstance(server_section, dict) and "port" in server_section:
-            secrets_port = int(server_section["port"])
+        if isinstance(server_section, dict):
+            port_value = server_section.get("port")
+            if isinstance(port_value, (int, str)):
+                secrets_port = int(port_value)
 
     # api_key: CLI > env vars (in order) > secrets
     api_key: str | None = args.api_key

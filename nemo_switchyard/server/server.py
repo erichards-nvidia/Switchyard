@@ -9,7 +9,7 @@ and uvicorn execution.  Works with both V1 ``NemoSwitchyard`` and V2
 import asyncio
 import logging
 from contextlib import asynccontextmanager
-from typing import Any, AsyncGenerator, Iterable, Protocol, runtime_checkable
+from typing import Any, AsyncGenerator, ClassVar, Iterable, Protocol, runtime_checkable
 
 # Import OpenAI exceptions for error mapping.
 # These are always available since openai is a required dependency.
@@ -35,7 +35,7 @@ class ServableSwitchyard(Protocol):
     #: Attribute name under which the server stashes this instance on
     #: ``app.state``.  Endpoint handlers read it back via
     #: ``request.app.state.<state_key>``.
-    state_key: str
+    state_key: ClassVar[str]
 
     def iter_components(self) -> Iterable[Any]:
         """Yield chain components for shutdown hooks and endpoint contribution."""
