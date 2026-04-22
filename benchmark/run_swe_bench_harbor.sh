@@ -166,13 +166,29 @@ if ! docker info &>/dev/null 2>&1; then
 fi
 success "Docker is running"
 
-if ! curl -sf "${BASE_URL}/health" >/dev/null 2>&1; then
-    error "Server not reachable at ${BASE_URL}/health"
-    info  "Start the server first, e.g.: nemo-switchyard-openai --port ${PORT}"
-    info  "Or: python run_routellm_server.py --port ${PORT}"
-    exit 1
+# /health is V1-only. V2 (nemo-switchyard-v2 passthrough) doesn't expose it and
+# returns 404. Treat 200 and 404 as "server reachable"; anything else (or curl
+# failure — connection refused) is fatal.
+HEALTH_CODE=$(curl -s -o /dev/null -w "%{http_code}" "${BASE_URL}/health" 2>/dev/null || echo "000")
+case "$HEALTH_CODE" in
+    200)
+        success "Server healthy at ${BASE_URL} (V1 /health responded)" ;;
+    404)
+        success "Server reachable at ${BASE_URL} (V2 passthrough — /health unsupported)" ;;
+    *)
+        error "Server not reachable at ${BASE_URL} (status=${HEALTH_CODE})"
+        info  "V1: nemo-switchyard passthrough --port ${PORT} ..."
+        info  "V2: nemo-switchyard-v2 passthrough --port ${PORT} --base-url ... --api-key ..."
+        exit 1 ;;
+esac
+
+# Harbor's mini-swe-agent inspects the HOST's OPENAI_API_KEY before launching
+# (harbor/agents/installed/mini_swe_agent.py:413). When the proxy on PORT is
+# doing the real upstream auth itself, a placeholder on the host is enough.
+if [[ -z "${OPENAI_API_KEY:-}" ]]; then
+    warn "OPENAI_API_KEY not set — defaulting to 'dummy' for Harbor preflight"
+    export OPENAI_API_KEY=dummy
 fi
-success "Server healthy at ${BASE_URL}"
 
 # ---- Apply smoke default --------------------------------------------------
 
