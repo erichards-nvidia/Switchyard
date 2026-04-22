@@ -725,15 +725,186 @@ our floor).
 
 ---
 
-## 9. Summary
+## 9. Stats & cost accounting
+
+Token usage flows through the router in a single place —
+`RandomRoutingLLMBackend.call()` — so stats collection lives there
+too. Two new files in the usage-case package carry the work:
+
+- `random_routing_stats.py` — `ModelTokenStats` + `RoutingStats`
+  dataclasses. Thread-safe when used through the backend's
+  `threading.Lock`. Primary store is a per-model dict keyed by model
+  name; the strong/weak tier summary is a derived view.
+- `random_routing_llm_backend.py` grows `_record_routing_decision`,
+  `_record_routing_usage`, and a per-`ChatResponse`-subclass
+  extractor for every non-streaming and streaming response type.
+
+### 9.1 Wire shape (what `GET /v1/routing/stats` returns)
+
+Redesigned fresh for V2 — no V1 RouteLLM constraints. Hybrid: per-
+model primary (so `cost_estimator.estimate_cost(stats["models"])`
+works directly) plus a compact `tiers` summary for random-routing
+attribution.
+
+```json
+{
+  "total_requests": 42,
+  "total_tokens": {
+    "prompt": 12340,
+    "completion": 5670,
+    "total": 18010,
+    "reasoning": 1200,
+    "cached": 4000,
+    "cache_creation": 800
+  },
+  "models": {
+    "aws/anthropic/bedrock-claude-opus-4-7": {
+      "tier": "strong",
+      "calls": 21,
+      "prompt_tokens": 7000,
+      "completion_tokens": 4000,
+      "total_tokens": 11000,
+      "reasoning_tokens": 1200,
+      "cached_tokens": 3200,
+      "cache_creation_tokens": 800,
+      "token_pct": 61.08
+    },
+    "nvidia/nvidia/nemotron-3-super-v3": {
+      "tier": "weak",
+      "calls": 21,
+      "prompt_tokens": 5340,
+      "completion_tokens": 1670,
+      "total_tokens": 7010,
+      "reasoning_tokens": 0,
+      "cached_tokens": 800,
+      "cache_creation_tokens": 0,
+      "token_pct": 38.92
+    }
+  },
+  "tiers": {
+    "strong": {
+      "model": "aws/anthropic/bedrock-claude-opus-4-7",
+      "calls": 21, "request_pct": 50.0,
+      "total_tokens": 11000, "token_pct": 61.08
+    },
+    "weak": {
+      "model": "nvidia/nvidia/nemotron-3-super-v3",
+      "calls": 21, "request_pct": 50.0,
+      "total_tokens": 7010, "token_pct": 38.92
+    }
+  }
+}
+```
+
+Note `cache_creation_tokens` as a first-class subset of
+`prompt_tokens`. It's 0 on every OpenAI-shaped response and non-zero
+on every Anthropic response where the request hit a cache write
+event (5-minute TTL by default).
+
+### 9.2 The Anthropic three-bucket input accuracy fix
+
+Anthropic's `usage.input_tokens`,
+`usage.cache_creation_input_tokens`, and
+`usage.cache_read_input_tokens` are **three sibling fields**, not
+parent/child. V1 stats (and the existing langgraph orchestrator
+stats) only read OpenAI-shaped
+`usage.prompt_tokens_details.cached_tokens`, which the Anthropic SDK
+never populates — so on cache-heavy Anthropic traffic V1
+undercounts `prompt_tokens` by 20-40 % and silently folds cache
+writes into the base bucket, missing the 25 % write premium.
+
+V2 stats normalise to OpenAI semantics: `prompt_tokens = input +
+cache_read + cache_creation`, with `cached_tokens` =
+`cache_read_input_tokens` and `cache_creation_tokens` =
+`cache_creation_input_tokens`. Downstream cost math is then uniform
+across backends.
+
+The OpenAI Responses API fix is smaller but real: its cached-tokens
+counter lives under `usage.input_tokens_details.cached_tokens`, not
+the `prompt_tokens_details` name V1 RouteLLM reads on a Responses
+object (silent 0). The V2 extractor reads the correct nested field.
+
+### 9.3 Streaming
+
+Install a `tap()` on every streaming response type unconditionally.
+The tap fires for every chunk; it records usage once when a
+usage-bearing chunk arrives:
+
+- OpenAI Chat: `ChatCompletionChunk.usage` is non-None only when
+  the caller sent `stream_options.include_usage=True` — the SDK
+  emits exactly one usage-bearing chunk at stream end. Opt-in.
+- OpenAI Responses: `ResponseCompletedEvent.response.usage` carries
+  the final usage.
+- Anthropic: `RawMessageStartEvent.message.usage` seeds the cache
+  numbers; `RawMessageDeltaEvent.usage` refines the cumulative
+  output count. We commit once we see `RawMessageStopEvent`.
+
+### 9.4 Cost accounting (`nemo_switchyard/core/cost_estimator.py`)
+
+`estimate_model_cost` now takes a `cache_creation_tokens` parameter
+and a `cache_write` pricing key. Input cost splits into three
+priced buckets:
+
+```
+base_input       = prompt_tokens - cached_tokens - cache_creation_tokens
+input_cost       = base_input        * input       / 1e6
+                 + cached_tokens     * cached      / 1e6
+                 + cache_creation    * cache_write / 1e6
+```
+
+For OpenAI models `cache_write` equals `input` (no write premium).
+For Anthropic Claude Opus 4.7 the multipliers are base $5 / MTok,
+cache write $6.25 / MTok (1.25×), cache read $0.50 / MTok (0.1×),
+output $25 / MTok — sourced from
+`docs.anthropic.com/en/docs/about-claude/pricing`.
+
+Backward compatible: `cache_creation_tokens` defaults to 0, so
+callers that pass only the old four positional args get the same
+cost the old two-bucket math would have produced.
+
+`estimate_cost(stats["models"])` consumes the V2 stats shape
+directly — no adapter.
+
+### 9.5 Endpoint
+
+The backend implements the existing `RoutingStatsProvider` protocol
+(`get_routing_stats` + `reset_routing_stats`) and contributes
+`RoutingStatsEndpoint` through `get_endpoint()`.
+`NemoSwitchyardServer.create_app()` iterates
+`switchyard.iter_components()` at startup and auto-mounts any
+component-contributed endpoint, so `GET /v1/routing/stats` and
+`POST /v1/routing/stats/reset` appear automatically when the random-
+routing recipe is used. Setting `RandomRoutingConfig.enable_stats =
+False` makes `get_endpoint()` return `None` — suppresses the route
+and short-circuits all recording for micro-benchmarks.
+
+### 9.6 Out of scope (follow-ups)
+
+- Latency tracking (routing overhead, per-tier model-call latency,
+  p50 / p99 ring buffers).
+- Cross-worker aggregation. Multi-worker mode forks each worker with
+  its own `_stats`; scraping `/v1/routing/stats` from different
+  workers yields different answers. Needs external state (Redis /
+  Prometheus) and is a separate project.
+- 1-hour TTL cache pricing. Anthropic's 2× write multiplier needs
+  per-tier opt-in because the TTL is chosen at `cache_control` write
+  time, not inferred from usage. Add a `RandomRoutingTier` cache-TTL
+  field and a per-tier pricing override when we start pinning the
+  1-hour TTL.
+
+---
+
+## 10. Summary
 
 One small usage-case folder
-(`foundation/usage_cases/random_routing/`) with three value types and
-one `LLMBackend`, one new recipe
+(`foundation/usage_cases/random_routing/`) with three value types,
+one `LLMBackend`, and one stats module, one new recipe
 (`SwitchyardV2Recipes.random_routing_recipe`), a few lines of
-`__init__.py` re-exports, and three unit test files. No RouteLLM, no
+`__init__.py` re-exports, and two unit test files. No RouteLLM, no
 HuggingFace, no LiteLLM — just a seeded RNG, a weighted coin, and
 enum-driven dispatch to the per-tier inner backend. Supports strong +
 weak on the same wire format *and* heterogeneous tiers (Anthropic +
-OpenAI) with a single config type. Removes the `threshold`-inversion
-footgun while it's at it.
+OpenAI) with a single config type. Per-model + per-tier token stats
+over `/v1/routing/stats` with accurate Anthropic three-bucket cache
+accounting and a backwards-compatible `cost_estimator.py` upgrade.
+Removes the `threshold`-inversion footgun while it's at it.

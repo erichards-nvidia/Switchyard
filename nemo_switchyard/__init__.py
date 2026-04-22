@@ -95,9 +95,11 @@ from nemo_switchyard.foundation.usage_cases.latency_service import (
 )
 from nemo_switchyard.foundation.usage_cases.random_routing import (
     BackendFormat,
+    ModelTokenStats,
     RandomRoutingConfig,
     RandomRoutingLLMBackend,
     RandomRoutingTier,
+    RoutingStats,
 )
 from nemo_switchyard.internal_usage_cases.langgraph_orchestrator import (
     LangGraphCheckpointerConfig,
@@ -157,9 +159,11 @@ __all__ = [
     "LatencyServiceLLMBackend",
     # Random Routing usage case (V2)
     "BackendFormat",
+    "ModelTokenStats",
     "RandomRoutingConfig",
     "RandomRoutingLLMBackend",
     "RandomRoutingTier",
+    "RoutingStats",
     # Translation engines (V2)
     "ChatRequestTranslationEngine",
     "ChatResponseTranslationEngine",

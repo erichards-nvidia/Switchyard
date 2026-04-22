@@ -48,6 +48,7 @@ from typing import Any
 
 import pytest
 
+from nemo_switchyard.core.cost_estimator import estimate_cost
 from nemo_switchyard.core.proxy_context import ProxyContext
 from nemo_switchyard.foundation.chat_request import OpenAIChatRequest
 from nemo_switchyard.foundation.chat_response import (
@@ -64,6 +65,9 @@ from nemo_switchyard.foundation.usage_cases.random_routing import (
     RandomRoutingConfig,
     RandomRoutingLLMBackend,
     RandomRoutingTier,
+)
+from nemo_switchyard.server.endpoints.routing_stats_endpoint import (
+    RoutingStatsEndpoint,
 )
 from tests.offline_production_tests.conftest import get_nvidia_config
 from tests.offline_production_tests.v2._helpers import (
@@ -175,7 +179,14 @@ class TestRandomRoutingE2ESameFormat:
     """
 
     async def test_strong_only_hits_claude_opus(self):
-        """``strong_probability=1.0`` → every request lands on Claude Opus 4.7."""
+        """``strong_probability=1.0`` → every request lands on Claude Opus 4.7.
+
+        Also spot-checks the stats recorder: after exactly one call the
+        backend's :meth:`get_routing_stats` must show ``total_requests=1``
+        attributed to the strong tier with the correct model key —
+        proves the end-to-end stats wiring survives a real HTTP round
+        trip.
+        """
         config = _openai_compat_config(strong_probability=1.0)
         backend = RandomRoutingLLMBackend(config, rng=random.Random(7))
 
@@ -196,9 +207,28 @@ class TestRandomRoutingE2ESameFormat:
             f"finish_reason={choice.finish_reason!r}, usage={response.body.usage}"
         )
 
+        # --- Stats spot-check: the single call registered on the strong tier.
+        stats = backend.get_routing_stats()
+        assert stats["total_requests"] == 1, stats
+        assert STRONG_MODEL in stats["models"], stats
+        strong_bucket = stats["models"][STRONG_MODEL]
+        assert strong_bucket["tier"] == "strong"
+        assert strong_bucket["calls"] == 1
+        # prompt_tokens must be > 0 for any real response.  Claude
+        # Opus may return completion_tokens = 0 when the reply is
+        # entirely in reasoning — tolerate that.
+        assert strong_bucket["prompt_tokens"] > 0, strong_bucket
+        # OpenAI-compat endpoint has no cache-write premium — the
+        # counter must always be zero regardless of cache hits.
+        assert strong_bucket["cache_creation_tokens"] == 0, strong_bucket
+
         logger.info(
-            "  [RandomRouting][strong] model=%s content[:80]=%r",
+            "  [RandomRouting][strong] model=%s content[:80]=%r "
+            "stats=prompt=%d completion=%d cached=%d",
             STRONG_MODEL, content[:80],
+            strong_bucket["prompt_tokens"],
+            strong_bucket["completion_tokens"],
+            strong_bucket["cached_tokens"],
         )
 
     async def test_weak_only_hits_nemotron(self):
@@ -256,9 +286,22 @@ class TestRandomRoutingE2ESameFormat:
             f"Expected both models to be hit, got {models_seen!r}"
         )
 
+        # --- Stats cross-check: recorded split must match the
+        # per-call metadata.  The backend's ``models`` dict keys the
+        # stats by model name, so the live counts on each bucket
+        # should equal the ``models_seen`` counter from the loop.
+        stats = backend.get_routing_stats()
+        assert stats["total_requests"] == 6, stats
+        assert stats["models"][STRONG_MODEL]["calls"] == models_seen[STRONG_MODEL]
+        assert stats["models"][WEAK_MODEL]["calls"] == models_seen[WEAK_MODEL]
+        # And the ``tiers`` summary must agree with the per-model view.
+        assert stats["tiers"]["strong"]["calls"] == tiers_seen["strong"]
+        assert stats["tiers"]["weak"]["calls"] == tiers_seen["weak"]
+
         logger.info(
-            "  [RandomRouting][50/50] tiers=%r models=%r",
+            "  [RandomRouting][50/50] tiers=%r models=%r stats_totals=%r",
             dict(tiers_seen), dict(models_seen),
+            stats["total_tokens"],
         )
 
     async def test_system_prompt_forwarded_to_strong_tier(self):
@@ -859,3 +902,301 @@ class TestRandomRoutingE2EToolCalls:
             sum(1 for r in results if r["tier"] == "strong" and r["tool_call_count"] > 0),
             sum(1 for r in results if r["tier"] == "weak" and r["tool_call_count"] > 0),
         )
+
+
+# ================================================================== #
+# Stats & cost accounting — end-to-end validation that the stats
+# recorder survives live HTTP round trips, that Anthropic's
+# three-bucket cache accounting works on native /v1/messages traffic,
+# that opt-in streaming usage capture behaves, and that the
+# downstream cost estimator consumes the live stats shape without
+# an adapter.
+# ================================================================== #
+
+
+@pytest.mark.skipif(not _nvidia["api_key"], reason=_skip_reason)
+class TestRandomRoutingE2EStats:
+    """Live assertions on :class:`RoutingStats` semantics.
+
+    Each test fires a small number of real requests (one or two) and
+    then inspects the backend's snapshot to prove the stats wire
+    shape + invariants hold end-to-end.  These tests are the bridge
+    between the offline unit tests in ``tests/test_random_routing_stats.py``
+    (which canned every SDK shape) and production traffic — a green
+    run here means the extraction logic survives whatever the NVIDIA
+    Inference Hub actually returns on the day.
+
+    Keeping the request count tiny (1–3) per test keeps the suite
+    under the existing 90-second pytest-timeout budget even when
+    upstream is slow.
+    """
+
+    async def test_anthropic_native_three_bucket_cache_invariants(self):
+        """Anthropic-native tier populates the three-bucket input counters.
+
+        Verifies — without assuming any specific cache regime on the
+        NVIDIA-hosted Bedrock endpoint:
+
+        * ``prompt_tokens`` is strictly positive (the request
+          obviously consumed some input).
+        * The subset invariant ``cached_tokens + cache_creation_tokens
+          <= prompt_tokens`` holds — otherwise V1 is wrong about
+          Anthropic semantics.
+        * ``completion_tokens`` is non-negative (reasoning-only
+          responses may be 0 before content, which is fine).
+        * The bucket is attributed to the strong tier and the
+          correct model name.
+
+        This is the live mirror of
+        ``TestAnthropicUsageExtraction.test_all_three_cache_buckets_sum_into_prompt_tokens``
+        from the offline unit tests.
+        """
+        config = RandomRoutingConfig(
+            strong=RandomRoutingTier(
+                model=STRONG_MODEL,
+                backend_format=BackendFormat.ANTHROPIC,
+                api_key=_nvidia["api_key"],
+                base_url=NVIDIA_BASE_URL,
+                timeout=HTTP_TIMEOUT_S,
+                tuning=LLMBackendTuning(max_output_tokens=2048),
+            ),
+            weak=RandomRoutingTier(
+                model=WEAK_MODEL,
+                backend_format=BackendFormat.OPENAI,
+                api_key=_nvidia["api_key"],
+                base_url=NVIDIA_BASE_URL,
+                timeout=HTTP_TIMEOUT_S,
+            ),
+            strong_probability=1.0,
+        )
+        backend = RandomRoutingLLMBackend(config, rng=random.Random(7))
+
+        ctx = ProxyContext()
+        response = await backend.call(ctx, _chat_request())
+
+        assert isinstance(response, AnthropicChatResponse), (
+            f"Expected Anthropic-native response; got {type(response).__name__}"
+        )
+
+        stats = backend.get_routing_stats()
+        assert stats["total_requests"] == 1
+        bucket = stats["models"][STRONG_MODEL]
+        assert bucket["tier"] == "strong"
+        assert bucket["calls"] == 1
+
+        prompt = bucket["prompt_tokens"]
+        cached = bucket["cached_tokens"]
+        cache_creation = bucket["cache_creation_tokens"]
+        completion = bucket["completion_tokens"]
+
+        assert prompt > 0, (
+            f"Anthropic prompt_tokens should be >0 on any real "
+            f"request; bucket={bucket!r}"
+        )
+        # Subset invariant: cached + creation <= prompt.  This is the
+        # semantic fix vs V1, which silently undercounted prompt on
+        # any cache activity.
+        assert cached + cache_creation <= prompt, (
+            f"Anthropic three-bucket invariant violated: cached={cached} "
+            f"+ cache_creation={cache_creation} > prompt={prompt}. "
+            f"bucket={bucket!r}"
+        )
+        assert completion >= 0
+
+        logger.info(
+            "  [RandomRouting][stats][anthropic] prompt=%d "
+            "(cached=%d + creation=%d + base=%d) completion=%d",
+            prompt, cached, cache_creation,
+            prompt - cached - cache_creation, completion,
+        )
+
+    async def test_streaming_opt_in_records_only_with_include_usage(self):
+        """OpenAI streaming records usage only when ``include_usage`` is set.
+
+        Two consecutive calls against the same backend:
+
+        1. ``stream=True`` **without** ``stream_options`` — the SDK
+           emits no usage-bearing chunk.  Post-drain, the stats
+           recorder must show ``calls=1`` but
+           ``prompt_tokens=completion_tokens=0``.
+        2. ``stream=True`` **with** ``stream_options.include_usage=True``
+           — the SDK emits exactly one usage-bearing chunk at the
+           end.  Post-drain, the second call's token counters must
+           increase.
+
+        Validates the opt-in contract documented on
+        ``RandomRoutingLLMBackend._install_openai_chat_stream_tap``
+        against the live OpenAI-compat SDK.
+        """
+        config = _openai_compat_config(strong_probability=1.0)
+        backend = RandomRoutingLLMBackend(config, rng=random.Random(7))
+
+        # --- Call 1: stream without include_usage.
+        ctx = ProxyContext()
+        response = await backend.call(ctx, _chat_request(stream=True))
+        assert isinstance(response, StreamingChatResponse)
+        async for _ in response.stream:
+            pass
+
+        stats_after_opt_out = backend.get_routing_stats()
+        assert stats_after_opt_out["total_requests"] == 1
+        bucket = stats_after_opt_out["models"][STRONG_MODEL]
+        assert bucket["calls"] == 1
+        opt_out_prompt = bucket["prompt_tokens"]
+        opt_out_completion = bucket["completion_tokens"]
+        # The router's tap only records when a usage-bearing chunk
+        # arrives — the SDK emits one iff the caller opted in.
+        assert opt_out_prompt == 0 and opt_out_completion == 0, (
+            f"Expected zero tokens recorded on opt-out stream, got "
+            f"prompt={opt_out_prompt} completion={opt_out_completion}"
+        )
+
+        # --- Call 2: stream with include_usage.
+        ctx2 = ProxyContext()
+        response2 = await backend.call(
+            ctx2,
+            _chat_request(stream=True, stream_options={"include_usage": True}),
+        )
+        assert isinstance(response2, StreamingChatResponse)
+        async for _ in response2.stream:
+            pass
+
+        stats_after_opt_in = backend.get_routing_stats()
+        assert stats_after_opt_in["total_requests"] == 2
+        bucket_after = stats_after_opt_in["models"][STRONG_MODEL]
+        assert bucket_after["calls"] == 2
+        # The opt-in chunk must have added tokens for the second call.
+        assert bucket_after["prompt_tokens"] > opt_out_prompt, (
+            f"Expected prompt_tokens to increase after include_usage "
+            f"stream; before={opt_out_prompt} after={bucket_after['prompt_tokens']}"
+        )
+
+        logger.info(
+            "  [RandomRouting][stats][stream-opt-in] "
+            "opt_out=(prompt=%d completion=%d) "
+            "opt_in=(prompt=%d completion=%d)",
+            opt_out_prompt, opt_out_completion,
+            bucket_after["prompt_tokens"], bucket_after["completion_tokens"],
+        )
+
+    async def test_reset_clears_counters_after_live_call(self):
+        """``reset_routing_stats()`` zeroes the state but preserves shape."""
+        config = _openai_compat_config(strong_probability=0.0)  # weak-only
+        backend = RandomRoutingLLMBackend(config, rng=random.Random(7))
+
+        ctx = ProxyContext()
+        response = await backend.call(ctx, _chat_request())
+        assert isinstance(response, CompletionChatResponse)
+
+        populated = backend.get_routing_stats()
+        assert populated["total_requests"] == 1
+        assert populated["models"][WEAK_MODEL]["calls"] == 1
+
+        backend.reset_routing_stats()
+
+        empty = backend.get_routing_stats()
+        assert empty["total_requests"] == 0
+        assert empty["models"] == {}
+        # Tier summary must still name the configured models even
+        # after reset — the summary is rebuilt from config, not from
+        # accumulated state.
+        assert empty["tiers"]["strong"]["model"] == STRONG_MODEL
+        assert empty["tiers"]["weak"]["model"] == WEAK_MODEL
+
+        logger.info(
+            "  [RandomRouting][stats][reset] pre=%r post=%r",
+            populated["total_tokens"], empty["total_tokens"],
+        )
+
+    async def test_cost_estimator_consumes_live_stats_shape(self):
+        """``estimate_cost(stats['models'])`` works directly on live output.
+
+        End-to-end integration between the stats layer and the cost
+        estimator — no adapter, no field renaming.  After one call
+        each to the weak and strong tier (OpenAI-compat both), the
+        estimator returns a non-negative total cost with sensible
+        per-model breakdowns.
+
+        The absolute price only shows up in ``MODEL_PRICING`` when
+        the model name matches an entry; both models in this test
+        (``aws/anthropic/bedrock-claude-opus-4-7`` and
+        ``nvidia/nvidia/nemotron-3-super-v3``) are priced, so we
+        expect ``total_cost > 0``.
+        """
+        # Force both tiers to fire exactly once via two configs (p=0
+        # then p=1) rather than hoping a seeded 50/50 split lands on
+        # each.  Deterministic and cheap.
+        config = _openai_compat_config(strong_probability=0.0)
+        backend = RandomRoutingLLMBackend(config, rng=random.Random(7))
+
+        # Weak call.
+        await backend.call(ProxyContext(), _chat_request())
+        # Swap strong_probability to 1.0 for the second call.  We
+        # can reuse the same backend — the ``rng.random() <
+        # strong_probability`` check reads ``_config`` live, so
+        # replacing just the config reference routes the next call
+        # to strong.
+        #
+        # Using a fresh config avoids frozen-dataclass mutation —
+        # dataclasses.replace returns a new ``RandomRoutingConfig``
+        # with ``strong_probability`` flipped.
+        import dataclasses
+        backend._config = dataclasses.replace(
+            backend._config, strong_probability=1.0,
+        )
+        await backend.call(ProxyContext(), _chat_request())
+
+        stats = backend.get_routing_stats()
+        assert stats["total_requests"] == 2
+        assert stats["models"][STRONG_MODEL]["calls"] == 1
+        assert stats["models"][WEAK_MODEL]["calls"] == 1
+
+        cost = estimate_cost(stats["models"])
+        assert STRONG_MODEL in cost["models"]
+        assert WEAK_MODEL in cost["models"]
+        # Every cost must be non-negative — the three-bucket math
+        # clamps base_input to max(..., 0) so no negatives even when
+        # an upstream reports inconsistent usage.
+        for model, breakdown in cost["models"].items():
+            assert breakdown["total_cost"] >= 0, (
+                f"Negative cost for {model}: {breakdown!r}"
+            )
+            assert breakdown["input_cost"] >= 0
+            assert breakdown["output_cost"] >= 0
+        # Total cost must be > 0 because both models are priced
+        # entries and we saw positive tokens.
+        assert cost["total_cost"] > 0, (
+            f"Expected positive total_cost across priced models; cost={cost!r}"
+        )
+
+        logger.info(
+            "  [RandomRouting][stats][cost] total=$%.6f strong=$%.6f weak=$%.6f",
+            cost["total_cost"],
+            cost["models"][STRONG_MODEL]["total_cost"],
+            cost["models"][WEAK_MODEL]["total_cost"],
+        )
+
+    def test_get_endpoint_returns_routing_stats_endpoint_with_live_config(self):
+        """Sanity: a real RandomRoutingConfig produces a mountable endpoint.
+
+        Pure-configuration smoke that doesn't hit the network — lives
+        in this integration file to keep the stats-plumbing story in
+        one place alongside the traffic-generating tests.  Belongs
+        here rather than a unit test because the skip-on-no-key
+        guard at the class level means we only assert this when a
+        real integration run is expected to fire the other stats
+        tests.
+        """
+        config = _openai_compat_config(strong_probability=0.5)
+        backend = RandomRoutingLLMBackend(config)
+
+        endpoint = backend.get_endpoint()
+        assert isinstance(endpoint, RoutingStatsEndpoint)
+
+        # ``enable_stats=False`` must suppress the route entirely.
+        disabled = _openai_compat_config(strong_probability=0.5)
+        # dataclasses.replace to flip enable_stats without rebuilding
+        # the whole config by hand.
+        import dataclasses
+        disabled = dataclasses.replace(disabled, enable_stats=False)
+        assert RandomRoutingLLMBackend(disabled).get_endpoint() is None

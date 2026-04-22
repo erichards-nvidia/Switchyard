@@ -121,6 +121,16 @@ class RandomRoutingConfig:
             knob has the intuitive polarity (higher = more strong).
             To port a V1 config: ``strong_probability = 1.0 -
             v1_threshold``.
+        enable_stats: When ``True`` (default), the backend records
+            per-model + per-tier token usage in a
+            :class:`RoutingStats` instance and exposes it over HTTP
+            via ``GET /v1/routing/stats`` /
+            ``POST /v1/routing/stats/reset`` (the endpoint is
+            contributed automatically through the backend's
+            ``get_endpoint()``).  Setting ``False`` skips all
+            recording (hot path is one ``if``) and suppresses the HTTP
+            endpoint — useful for micro-benchmarks that want to
+            eliminate the lock contention entirely.
 
     Raises:
         ValueError: If :attr:`strong_probability` is outside
@@ -130,6 +140,7 @@ class RandomRoutingConfig:
     strong: RandomRoutingTier
     weak: RandomRoutingTier
     strong_probability: float = 0.5
+    enable_stats: bool = True
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.strong_probability <= 1.0:

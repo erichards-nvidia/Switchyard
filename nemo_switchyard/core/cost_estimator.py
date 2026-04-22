@@ -1,7 +1,18 @@
 """Token cost estimation for LLM models.
 
-Pricing is per 1 million tokens.  Cached-input pricing applies to the
-subset of prompt tokens served from the provider's prompt cache.
+Pricing is per 1 million tokens.  Each model entry carries four keys:
+
+* ``input`` — base input price (fresh tokens that hit the model).
+* ``output`` — output / completion price.
+* ``cached`` — cache-read price (prompt cache *hit*).  On Anthropic
+  this is 0.1× the base input price; on OpenAI the provider applies
+  the discount automatically when ``prompt_tokens_details.cached_tokens``
+  is non-zero.
+* ``cache_write`` — cache-write price (prompt cache *creation*).  On
+  Anthropic the 5-minute TTL is 1.25× base input; the 1-hour TTL is
+  2× base input (use a separate model entry if you need the
+  long-TTL rate).  OpenAI has no cache-write premium — the entry
+  equals ``input`` so the math falls through to the base price.
 
 Usage::
 
@@ -10,32 +21,120 @@ Usage::
     stats = requests.get("http://localhost:4000/v1/routing/stats").json()
     breakdown = estimate_cost(stats["models"])
     print(f"Total: ${breakdown['total_cost']:.4f}")
+
+See ``docs.anthropic.com/en/docs/about-claude/pricing`` for the
+up-to-date Anthropic multipliers that back the Claude entries below.
 """
 
 from __future__ import annotations
 
-from typing import Any
-
+# Anthropic multipliers: 5m cache write = 1.25x base input, 1h cache
+# write = 2x base input, cache read = 0.1x base input.  The entries
+# below use the 5m TTL prices because that is what our random router
+# gets by default (no explicit ``cache_control.type = "ephemeral_1h"``
+# on the request path).  Add per-tier overrides in
+# :class:`RandomRoutingTier` when we start pinning the 1h TTL.
 MODEL_PRICING: dict[str, dict[str, float]] = {
+    # --- OpenAI / NVIDIA Inference Hub (OpenAI wire format) ---
+    # OpenAI caching has no write premium; ``cache_write`` = ``input``.
     "openai/openai/gpt-5.2": {
         "input": 1.75,
         "output": 14.00,
         "cached": 0.175,
+        "cache_write": 1.75,
     },
     "openai/openai/openai/gpt-5.2": {
         "input": 1.75,
         "output": 14.00,
         "cached": 0.175,
+        "cache_write": 1.75,
     },
     "nvidia/nvidia/nemotron-3-super-v3": {
         "input": 0.10,
         "output": 0.50,
         "cached": 0.01,
+        "cache_write": 0.10,
     },
     "openai/nvidia/nvidia/nemotron-3-super-v3": {
         "input": 0.10,
         "output": 0.50,
         "cached": 0.01,
+        "cache_write": 0.10,
+    },
+    # --- Anthropic Claude on AWS Bedrock (via NVIDIA Inference Hub) ---
+    # 5-minute cache write = 1.25x input; cache read = 0.1x input.
+    "aws/anthropic/bedrock-claude-opus-4-7": {
+        "input": 5.00,
+        "output": 25.00,
+        "cached": 0.50,
+        "cache_write": 6.25,
+    },
+    "aws/anthropic/bedrock-claude-opus-4-6": {
+        "input": 5.00,
+        "output": 25.00,
+        "cached": 0.50,
+        "cache_write": 6.25,
+    },
+    "aws/anthropic/bedrock-claude-opus-4-5": {
+        "input": 5.00,
+        "output": 25.00,
+        "cached": 0.50,
+        "cache_write": 6.25,
+    },
+    "aws/anthropic/bedrock-claude-sonnet-4-6": {
+        "input": 3.00,
+        "output": 15.00,
+        "cached": 0.30,
+        "cache_write": 3.75,
+    },
+    "aws/anthropic/bedrock-claude-sonnet-4-5": {
+        "input": 3.00,
+        "output": 15.00,
+        "cached": 0.30,
+        "cache_write": 3.75,
+    },
+    "aws/anthropic/bedrock-claude-haiku-4-5": {
+        "input": 1.00,
+        "output": 5.00,
+        "cached": 0.10,
+        "cache_write": 1.25,
+    },
+    # --- Anthropic direct API aliases (no AWS prefix) ---
+    "claude-opus-4-7": {
+        "input": 5.00,
+        "output": 25.00,
+        "cached": 0.50,
+        "cache_write": 6.25,
+    },
+    "claude-opus-4-6": {
+        "input": 5.00,
+        "output": 25.00,
+        "cached": 0.50,
+        "cache_write": 6.25,
+    },
+    "claude-opus-4-5": {
+        "input": 5.00,
+        "output": 25.00,
+        "cached": 0.50,
+        "cache_write": 6.25,
+    },
+    "claude-sonnet-4-6": {
+        "input": 3.00,
+        "output": 15.00,
+        "cached": 0.30,
+        "cache_write": 3.75,
+    },
+    "claude-sonnet-4-5": {
+        "input": 3.00,
+        "output": 15.00,
+        "cached": 0.30,
+        "cache_write": 3.75,
+    },
+    "claude-haiku-4-5": {
+        "input": 1.00,
+        "output": 5.00,
+        "cached": 0.10,
+        "cache_write": 1.25,
     },
 }
 
@@ -45,19 +144,65 @@ def estimate_model_cost(
     prompt_tokens: int,
     completion_tokens: int,
     cached_tokens: int = 0,
+    cache_creation_tokens: int = 0,
     pricing: dict[str, dict[str, float]] | None = None,
 ) -> dict[str, float]:
     """Estimate cost for a single model's token usage.
 
-    Returns a dict with ``input_cost``, ``output_cost``, and ``total_cost``.
-    Unknown models are treated as free (all zeros).
+    Splits input tokens into three priced buckets:
+
+    * **Base input** = ``prompt_tokens - cached_tokens -
+      cache_creation_tokens`` at the ``input`` rate.
+    * **Cached** = ``cached_tokens`` at the ``cached`` rate (0.1×
+      base on Anthropic, typically 10 % of base on OpenAI).
+    * **Cache creation** = ``cache_creation_tokens`` at the
+      ``cache_write`` rate (1.25× base on Anthropic 5m TTL; equal to
+      ``input`` on OpenAI where there is no write premium).
+
+    Args:
+        model: Model name (looked up in *pricing*, defaults to
+            :data:`MODEL_PRICING`).
+        prompt_tokens: **Total** input tokens billed.  Must include
+            the cached and cache-creation subsets — V2 stats
+            normalise Anthropic's three sibling counters into this
+            semantic.
+        completion_tokens: Output tokens.
+        cached_tokens: Subset of ``prompt_tokens`` served from
+            prompt cache (cache *read* / hit).
+        cache_creation_tokens: Subset of ``prompt_tokens`` written
+            to prompt cache (cache *write*).  0 for OpenAI
+            responses.  Anthropic-only.
+        pricing: Optional per-model price table override.  Defaults
+            to :data:`MODEL_PRICING`.
+
+    Returns:
+        Dict with the three input-bucket sub-costs plus totals:
+        ``base_input_cost``, ``cached_input_cost``,
+        ``cache_write_cost``, ``input_cost`` (sum of the three),
+        ``output_cost``, ``total_cost``.  Unknown models get zero
+        prices and therefore zero costs across the board.
     """
-    prices = (pricing or MODEL_PRICING).get(model, {"input": 0, "output": 0, "cached": 0})
-    uncached_input = prompt_tokens - cached_tokens
-    input_cost = (uncached_input / 1e6) * prices.get("input", 0) + \
-                 (cached_tokens / 1e6) * prices.get("cached", 0)
-    output_cost = (completion_tokens / 1e6) * prices.get("output", 0)
+    prices = (pricing or MODEL_PRICING).get(
+        model,
+        {"input": 0.0, "output": 0.0, "cached": 0.0, "cache_write": 0.0},
+    )
+    # ``cache_write`` is optional in custom pricing tables — fall
+    # back to the base input price so unknown caching shapes don't
+    # mysteriously over- or under-count.
+    base_price = prices.get("input", 0.0)
+    cached_price = prices.get("cached", 0.0)
+    cache_write_price = prices.get("cache_write", base_price)
+
+    base_input = max(prompt_tokens - cached_tokens - cache_creation_tokens, 0)
+    base_cost = (base_input / 1e6) * base_price
+    cached_cost = (cached_tokens / 1e6) * cached_price
+    cache_write_cost = (cache_creation_tokens / 1e6) * cache_write_price
+    input_cost = base_cost + cached_cost + cache_write_cost
+    output_cost = (completion_tokens / 1e6) * prices.get("output", 0.0)
     return {
+        "base_input_cost": round(base_cost, 6),
+        "cached_input_cost": round(cached_cost, 6),
+        "cache_write_cost": round(cache_write_cost, 6),
         "input_cost": round(input_cost, 6),
         "output_cost": round(output_cost, 6),
         "total_cost": round(input_cost + output_cost, 6),
@@ -65,77 +210,142 @@ def estimate_model_cost(
 
 
 def estimate_cost(
-    models_stats: dict[str, dict[str, Any]],
+    models_stats: dict[str, dict[str, object]],
     pricing: dict[str, dict[str, float]] | None = None,
-) -> dict[str, Any]:
-    """Estimate cost from an orchestrator or routing stats ``models`` dict.
+) -> dict[str, object]:
+    """Estimate cost from a routing-stats ``models`` dict.
 
     Args:
-        models_stats: The ``"models"`` dict from ``GET /v1/routing/stats``.
-            Each key is a model ID, each value has ``prompt_tokens``,
-            ``completion_tokens``, and optionally ``cached_tokens``.
-        pricing: Custom pricing table.  Defaults to :data:`MODEL_PRICING`.
+        models_stats: The ``"models"`` dict from
+            ``GET /v1/routing/stats``.  Each key is a model ID; each
+            value has ``prompt_tokens`` + ``completion_tokens`` and
+            (optionally) ``cached_tokens`` + ``cache_creation_tokens``.
+            Missing optional fields default to 0 — so older stats
+            dumps still compute, they just don't get the new
+            cache-write accuracy benefit.  Value type is
+            ``dict[str, object]`` because the routing-stats JSON
+            mixes ints / floats / strings (``tier`` label) under
+            the same mapping; callers should read token counters
+            with :func:`int` coercion.
+        pricing: Custom pricing table.  Defaults to
+            :data:`MODEL_PRICING`.
 
     Returns:
-        A dict with per-model breakdowns and a ``total_cost`` key.
+        A dict with ``{"models": {<name>: <breakdown>}, "total_cost":
+        float}`` where each ``<breakdown>`` is the return value of
+        :func:`estimate_model_cost`.
     """
-    result: dict[str, Any] = {"models": {}, "total_cost": 0.0}
+    models_out: dict[str, dict[str, float]] = {}
+    total_cost = 0.0
     for model, data in models_stats.items():
         breakdown = estimate_model_cost(
             model=model,
-            prompt_tokens=data.get("prompt_tokens", 0),
-            completion_tokens=data.get("completion_tokens", 0),
-            cached_tokens=data.get("cached_tokens", 0),
+            prompt_tokens=_as_int(data.get("prompt_tokens", 0)),
+            completion_tokens=_as_int(data.get("completion_tokens", 0)),
+            cached_tokens=_as_int(data.get("cached_tokens", 0)),
+            cache_creation_tokens=_as_int(data.get("cache_creation_tokens", 0)),
             pricing=pricing,
         )
-        result["models"][model] = breakdown
-        result["total_cost"] += breakdown["total_cost"]
-    result["total_cost"] = round(result["total_cost"], 6)
-    return result
+        models_out[model] = breakdown
+        total_cost += breakdown["total_cost"]
+    return {
+        "models": models_out,
+        "total_cost": round(total_cost, 6),
+    }
+
+
+def _as_int(value: object) -> int:
+    """Best-effort coercion to ``int`` for values read out of a
+    ``dict[str, object]`` stats mapping.
+
+    Values that arrive as integers stay as integers; ``float`` gets
+    truncated with :func:`int`; anything else returns 0 so malformed
+    input silently degrades to "no-op" rather than raising.  The
+    project's ``disallow_any_explicit`` mypy setting means we can't
+    type the dict as ``dict[str, Any]`` and call ``data.get(...) + 0``
+    directly.
+    """
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value)
+    return 0
+
+
+def _as_float(value: object) -> float:
+    """Best-effort coercion to ``float`` (mirror of :func:`_as_int`)."""
+    if isinstance(value, (int, float)):
+        return float(value)
+    return 0.0
 
 
 def format_cost_report(
-    stats: dict[str, Any],
+    stats: dict[str, object],
     pricing: dict[str, dict[str, float]] | None = None,
 ) -> str:
     """Format a human-readable cost report from routing stats.
 
     Args:
         stats: The full response from ``GET /v1/routing/stats``.
-        pricing: Custom pricing table.  Defaults to :data:`MODEL_PRICING`.
+        pricing: Custom pricing table.  Defaults to
+            :data:`MODEL_PRICING`.
 
     Returns:
         Multi-line string suitable for printing.
     """
-    models_stats = stats.get("models", {})
+    models_raw = stats.get("models", {})
+    models_stats: dict[str, dict[str, object]] = (
+        models_raw if isinstance(models_raw, dict) else {}
+    )
     cost = estimate_cost(models_stats, pricing)
+    cost_models_raw = cost.get("models", {})
+    cost_models: dict[str, dict[str, float]] = (
+        cost_models_raw if isinstance(cost_models_raw, dict) else {}
+    )
+
+    totals_raw = stats.get("total_tokens", {})
+    totals: dict[str, object] = (
+        totals_raw if isinstance(totals_raw, dict) else {}
+    )
+
     lines: list[str] = []
-    lines.append(f"Requests: {stats.get('total_requests', 0)}")
-    totals = stats.get("total_tokens", {})
+    lines.append(f"Requests: {_as_int(stats.get('total_requests', 0))}")
     lines.append(
-        f"Tokens:   {totals.get('total', 0):,} "
-        f"(prompt: {totals.get('prompt', 0):,}, "
-        f"completion: {totals.get('completion', 0):,})"
+        f"Tokens:   {_as_int(totals.get('total', 0)):,} "
+        f"(prompt: {_as_int(totals.get('prompt', 0)):,}, "
+        f"completion: {_as_int(totals.get('completion', 0)):,})"
     )
     lines.append("")
     for model, data in models_stats.items():
-        model_cost = cost["models"].get(model, {})
-        cached = data.get("cached_tokens", 0)
-        uncached = data.get("prompt_tokens", 0) - cached
-        tok_total = data.get("total_tokens", 0)
-        tok_pct = data.get("token_pct", 0)
-        comp_tok = data.get("completion_tokens", 0)
-        in_cost = model_cost.get("input_cost", 0)
-        out_cost = model_cost.get("output_cost", 0)
-        m_total = model_cost.get("total_cost", 0)
+        model_cost = cost_models.get(model, {})
+        cached = _as_int(data.get("cached_tokens", 0))
+        cache_create = _as_int(data.get("cache_creation_tokens", 0))
+        base_in = _as_int(data.get("prompt_tokens", 0)) - cached - cache_create
+        tok_total = _as_int(data.get("total_tokens", 0))
+        tok_pct = _as_float(data.get("token_pct", 0))
+        comp_tok = _as_int(data.get("completion_tokens", 0))
+        in_cost = model_cost.get("input_cost", 0.0)
+        out_cost = model_cost.get("output_cost", 0.0)
+        m_total = model_cost.get("total_cost", 0.0)
         lines.append(f"  {model}:")
-        lines.append(f"    Calls:       {data.get('calls', 0)}")
+        lines.append(f"    Calls:       {_as_int(data.get('calls', 0))}")
         lines.append(f"    Tokens:      {tok_total:,}  ({tok_pct:.1f}%)")
-        lines.append(f"    Input cost:  ${in_cost:,.4f}  "
-                      f"({uncached:,} uncached + {cached:,} cached)")
+        # Break down the input token counts only when cache activity
+        # happened — keeps the report terse on plain traffic.
+        if cached or cache_create:
+            lines.append(
+                f"    Input cost:  ${in_cost:,.4f}  "
+                f"({base_in:,} base + {cache_create:,} cache-write "
+                f"+ {cached:,} cache-read)"
+            )
+        else:
+            lines.append(
+                f"    Input cost:  ${in_cost:,.4f}  "
+                f"({base_in:,} tokens)"
+            )
         lines.append(f"    Output cost: ${out_cost:,.4f}  "
                       f"({comp_tok:,} tokens)")
         lines.append(f"    Model total: ${m_total:,.4f}")
         lines.append("")
-    lines.append(f"  TOTAL COST: ${cost['total_cost']:,.4f}")
+    lines.append(f"  TOTAL COST: ${_as_float(cost['total_cost']):,.4f}")
     return "\n".join(lines)
