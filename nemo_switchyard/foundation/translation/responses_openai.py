@@ -24,7 +24,8 @@ Mapping summary (response):
 
 import json
 import uuid
-from typing import Any, AsyncGenerator
+from collections.abc import AsyncGenerator
+from typing import Any
 
 # -----------------------------------------------------------------------------
 # Responses API -> Chat Completions (Request)

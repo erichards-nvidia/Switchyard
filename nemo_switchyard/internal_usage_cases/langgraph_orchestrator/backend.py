@@ -131,7 +131,7 @@ class LangGraphOrchestratorLLMBackend(LLMBackend):
         """Graph speaks OpenAI Chat Completions natively."""
         return [ChatRequestType.OPENAI_CHAT]
 
-    async def call(self, ctx: "ProxyContext", request: ChatRequest) -> ChatResponse:
+    async def call(self, ctx: ProxyContext, request: ChatRequest) -> ChatResponse:
         """Run the graph for a single request and return a typed response.
 
         Non-streaming requests return a :class:`CompletionChatResponse`
@@ -362,7 +362,7 @@ class LangGraphOrchestratorLLMBackend(LLMBackend):
     # ------------------------------------------------------------------
 
     async def _call_non_streaming(
-        self, ctx: "ProxyContext", data: dict[str, Any], graph: Any,
+        self, ctx: ProxyContext, data: dict[str, Any], graph: Any,
     ) -> ChatCompletion:
         """Non-streaming execution path — returns a raw ``ChatCompletion``."""
         from langgraph.types import Command
@@ -401,8 +401,8 @@ class LangGraphOrchestratorLLMBackend(LLMBackend):
     # ------------------------------------------------------------------
 
     async def _astream(
-        self, ctx: "ProxyContext", data: dict[str, Any], graph: Any,
-    ) -> "AsyncIterator[ChatCompletionChunk]":
+        self, ctx: ProxyContext, data: dict[str, Any], graph: Any,
+    ) -> AsyncIterator[ChatCompletionChunk]:
         """Streaming execution path — yields ChatCompletionChunk objects.
 
         Consumed by :class:`ResponseStream` via ``StreamingChatResponse``.
@@ -574,7 +574,7 @@ class LangGraphOrchestratorLLMBackend(LLMBackend):
             self._stats.reset()
         logger.info("LangGraph orchestrator stats reset")
 
-    def get_endpoint(self) -> "NemoSwitchyardEndpoint | None":
+    def get_endpoint(self) -> NemoSwitchyardEndpoint | None:
         """Contribute the ``/v1/routing/stats`` endpoint.
 
         Picked up by ``NemoSwitchyardServer`` during V2 app setup —

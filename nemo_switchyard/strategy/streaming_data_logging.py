@@ -7,9 +7,10 @@ import queue
 import threading
 import time
 import uuid as uuid_lib
+from collections.abc import AsyncIterator, Callable
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, AsyncIterator, Callable
+from typing import TYPE_CHECKING, Any
 
 from nemo_switchyard.config.streaming_data_logging import (
     LogFormatterType,

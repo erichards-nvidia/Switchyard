@@ -413,7 +413,7 @@ def build_switchyard(
     api_key: str | None = None,
     base_url: str | None = None,
     max_iterations: int = 25,
-) -> "SwitchyardV2":
+) -> SwitchyardV2:
     """Build a ``SwitchyardV2`` around the LangGraph orchestrator backend.
 
     V2 counterpart to the (removed) V1 ``orchestrator_langgraph_recipe``.

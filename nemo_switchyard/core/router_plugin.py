@@ -66,7 +66,7 @@ class NemoSwitchyardRouterPlugin(ABC):
         """
         return self.__class__.__name__
 
-    def initialize(self) -> None:
+    def initialize(self) -> None:  # noqa: B027
         """Optional setup hook called once before the first request.
 
         Use this for expensive one-time work: loading models, warming
@@ -137,14 +137,14 @@ class NemoSwitchyardRouterPlugin(ABC):
         """
         return None
 
-    def reset_stats(self) -> None:
+    def reset_stats(self) -> None:  # noqa: B027
         """Reset router-specific statistics.
 
         Override alongside :meth:`get_stats` when your router tracks
         internal metrics.  The default is a no-op.
         """
 
-    def shutdown(self) -> None:
+    def shutdown(self) -> None:  # noqa: B027
         """Cleanup hook called when the strategy is being torn down.
 
         Close connections, release resources, etc.  Default is a no-op.

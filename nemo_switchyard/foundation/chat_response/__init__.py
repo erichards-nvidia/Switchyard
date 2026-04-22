@@ -5,8 +5,6 @@ OpenAI Chat Completions, OpenAI Responses API, and Anthropic Messages,
 each with non-streaming and streaming variants.
 """
 
-from typing import Union
-
 from nemo_switchyard.foundation.chat_response.anthropic import (
     AnthropicChatResponse,
     AnthropicResponseStream,
@@ -24,7 +22,7 @@ from nemo_switchyard.foundation.chat_response.openai_responses import (
     ResponsesApiStreamingChatResponse,
 )
 
-AnyResponseStream = Union[ResponseStream, ResponsesApiStream, AnthropicResponseStream]
+AnyResponseStream = ResponseStream | ResponsesApiStream | AnthropicResponseStream
 
 __all__ = [
     "AnyResponseStream",

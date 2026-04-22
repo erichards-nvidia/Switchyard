@@ -8,8 +8,9 @@ and uvicorn execution.  Works with both V1 ``NemoSwitchyard`` and V2
 
 import asyncio
 import logging
+from collections.abc import AsyncGenerator, Iterable
 from contextlib import asynccontextmanager
-from typing import Any, AsyncGenerator, ClassVar, Iterable, Protocol, runtime_checkable
+from typing import Any, ClassVar, Protocol, runtime_checkable
 
 # Import OpenAI exceptions for error mapping.
 # These are always available since openai is a required dependency.

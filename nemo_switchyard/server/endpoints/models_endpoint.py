@@ -32,7 +32,7 @@ class ModelsEndpoint(NemoSwitchyardEndpoint):
         - ``GET /v1/models`` — list all configured clients across strategies
     """
 
-    def register(self, app: "FastAPI") -> None:
+    def register(self, app: FastAPI) -> None:
         _api_routes = APIRouter()
 
         @_api_routes.get("/v1/models")

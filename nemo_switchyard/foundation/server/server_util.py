@@ -325,11 +325,11 @@ def ensure_openai_api_key_env(api_key: str | None) -> None:
 
 def build_and_serve(
     args: argparse.Namespace,
-    switchyard: "ServableSwitchyard",
+    switchyard: ServableSwitchyard,
     *,
     inbound_default: str = "openai",
     disable_backend_streaming: bool = False,
-    extra_endpoints: "list[NemoSwitchyardEndpoint] | None" = None,
+    extra_endpoints: list[NemoSwitchyardEndpoint] | None = None,
 ) -> None:
     """Wire endpoints + server config + uvicorn around *switchyard* and run.
 

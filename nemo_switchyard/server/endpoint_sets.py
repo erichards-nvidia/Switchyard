@@ -51,7 +51,7 @@ class InboundFormat(str, Enum):
 def build_endpoints(
     inbound: InboundFormat,
     *,
-    switchyard: "ServableSwitchyard | None" = None,
+    switchyard: ServableSwitchyard | None = None,
     disable_backend_streaming: bool = False,
 ) -> list[NemoSwitchyardEndpoint]:
     """Build the endpoint list for *inbound* and the given switchyard kind.
@@ -82,7 +82,7 @@ def build_endpoints(
     )
 
 
-def _is_v2(switchyard: "ServableSwitchyard | None") -> bool:
+def _is_v2(switchyard: ServableSwitchyard | None) -> bool:
     """Return whether *switchyard* is a V2 chain executor.
 
     Uses duck-typing on ``state_key`` rather than ``isinstance`` to

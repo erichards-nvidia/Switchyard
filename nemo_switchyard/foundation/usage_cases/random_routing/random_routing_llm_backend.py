@@ -260,8 +260,8 @@ class RandomRoutingLLMBackend(LLMBackend):
     # ------------------------------------------------------------------
 
     async def call(
-        self, ctx: "ProxyContext", request: "ChatRequest",
-    ) -> "ChatResponse":
+        self, ctx: ProxyContext, request: ChatRequest,
+    ) -> ChatResponse:
         use_strong = self._rng.random() < self._config.strong_probability
         tier = self._config.strong if use_strong else self._config.weak
         backend = (
@@ -300,7 +300,7 @@ class RandomRoutingLLMBackend(LLMBackend):
     # ------------------------------------------------------------------
 
     def _attach_usage_recording(
-        self, response: "ChatResponse", model: str, tier: str,
+        self, response: ChatResponse, model: str, tier: str,
     ) -> None:
         """Record usage for *response*, or install a tap on the stream.
 
@@ -471,7 +471,7 @@ class RandomRoutingLLMBackend(LLMBackend):
         """
         committed = {"done": False}
 
-        async def tap(chunk: "ChatCompletionChunk") -> None:
+        async def tap(chunk: ChatCompletionChunk) -> None:
             if committed["done"]:
                 return
             usage = getattr(chunk, "usage", None)
@@ -512,7 +512,7 @@ class RandomRoutingLLMBackend(LLMBackend):
         """
         committed = {"done": False}
 
-        async def tap(event: "ResponseStreamEvent") -> None:
+        async def tap(event: ResponseStreamEvent) -> None:
             if committed["done"]:
                 return
             inner = getattr(event, "response", None)
@@ -586,7 +586,7 @@ class RandomRoutingLLMBackend(LLMBackend):
                 if isinstance(value, int):
                     acc[key] = value
 
-        async def tap(event: "RawMessageStreamEvent") -> None:
+        async def tap(event: RawMessageStreamEvent) -> None:
             if committed["done"]:
                 return
             event_type = getattr(event, "type", None)
@@ -692,7 +692,7 @@ class RandomRoutingLLMBackend(LLMBackend):
             )
         log.info("RandomRoutingLLMBackend: stats reset")
 
-    def get_endpoint(self) -> "NemoSwitchyardEndpoint | None":
+    def get_endpoint(self) -> NemoSwitchyardEndpoint | None:
         """Contribute the ``/v1/routing/stats`` HTTP endpoint.
 
         :class:`NemoSwitchyardServer` iterates

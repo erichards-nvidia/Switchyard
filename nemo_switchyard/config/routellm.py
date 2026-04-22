@@ -215,7 +215,7 @@ class NemoSwitchyardRouteLLMStrategyConfig:
     @classmethod
     def from_preset(
         cls, preset: RouteLLMConfigPreset, **overrides: Any
-    ) -> "NemoSwitchyardRouteLLMStrategyConfig":
+    ) -> NemoSwitchyardRouteLLMStrategyConfig:
         """Create a config from a named preset, with optional field overrides.
 
         Args:

@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61.0", "wheel"]
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,17 +7,15 @@ name = "nemo-switchyard"
 version = "0.2.0.dev0"
 description = "A chainable LLM routing service with strategy pattern for intelligent model switching"
 readme = "README.md"
-license = {text = "MIT"}
+license = "MIT"
 requires-python = ">=3.10"
-authors = [
-    {name = "Your Name", email = "your.email@example.com"}
-]
+authors = [{ name = "NVIDIA Corporation" }]
+maintainers = [{ name = "NVIDIA Corporation" }]
 keywords = ["llm", "switchyard", "routing", "routellm", "openai", "nemo"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
-    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -30,14 +28,14 @@ dependencies = [
     "fastapi>=0.109.0,<1.0",
     "uvicorn[standard]>=0.27.0,<1.0",
     "sse-starlette>=2.0.0,<3.0",
-    "routellm[serve]>=0.1.0,<1.0",
-    "openai-agents>=0.13.0,<1.0",
-    "python-docx>=1.1.0,<2.0",
-    "docx>=0.2.4,<1.0",
     "anthropic>=0.94.1",
 ]
 
 [project.optional-dependencies]
+v1 = [
+    "routellm[serve]>=0.1.0,<1.0",
+    "openai-agents>=0.13.0,<1.0",
+]
 benchmark = [
     "harbor @ git+https://github.com/laude-institute/harbor.git@edff2f966ad398a5b2bf9d97f2f17c59c54c4065 ; python_version >= '3.12'",
 ]
@@ -121,5 +119,5 @@ line-length = 100
 target-version = "py310"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "W"]
+select = ["E", "F", "I", "W", "UP", "B", "C4"]
 ignore = ["E501"]

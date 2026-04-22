@@ -87,7 +87,7 @@ def _state_schema() -> type:
 
     from langgraph.graph import add_messages
 
-    _OrchestratorState = TypedDict("_OrchestratorState", {
+    _OrchestratorState = TypedDict("_OrchestratorState", {  # noqa: UP013
         "messages": Annotated[list, add_messages],
         "client_tools": list[dict],
         "internal_tool_names": set[str],
@@ -144,7 +144,7 @@ def _plan_execute_state_schema() -> type:
 
     from langgraph.graph import add_messages
 
-    _PlanExecuteState = TypedDict("_PlanExecuteState", {
+    _PlanExecuteState = TypedDict("_PlanExecuteState", {  # noqa: UP013
         "messages": Annotated[list, add_messages],
         "client_tools": list[dict],
         "internal_tool_names": set[str],
@@ -178,7 +178,7 @@ def _reflexion_state_schema() -> type:
 
     from langgraph.graph import add_messages
 
-    _ReflexionState = TypedDict("_ReflexionState", {
+    _ReflexionState = TypedDict("_ReflexionState", {  # noqa: UP013
         "messages": Annotated[list, add_messages],
         "client_tools": list[dict],
         "internal_tool_names": set[str],

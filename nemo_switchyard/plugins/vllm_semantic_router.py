@@ -45,7 +45,7 @@ Example::
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 
 import httpx
 
@@ -108,8 +108,8 @@ class VLLMSemanticRouterPlugin(NemoSwitchyardRouterPlugin):
 
     def __init__(self, config: VLLMSemanticRouterConfig) -> None:
         self.config = config
-        self._client: Optional[httpx.Client] = None
-        self._async_client: Optional[httpx.AsyncClient] = None
+        self._client: httpx.Client | None = None
+        self._async_client: httpx.AsyncClient | None = None
         self._classify_count = 0
         self._classify_errors = 0
         self._total_latency_ms = 0.0
@@ -206,7 +206,7 @@ class VLLMSemanticRouterPlugin(NemoSwitchyardRouterPlugin):
 
     def route(
         self,
-        prompt: Optional[str],
+        prompt: str | None,
         messages: list[dict[str, Any]],
         **kwargs: Any,
     ) -> RoutingDecision:
@@ -251,7 +251,7 @@ class VLLMSemanticRouterPlugin(NemoSwitchyardRouterPlugin):
 
     async def aroute(
         self,
-        prompt: Optional[str],
+        prompt: str | None,
         messages: list[dict[str, Any]],
         **kwargs: Any,
     ) -> RoutingDecision:

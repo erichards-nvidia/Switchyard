@@ -301,9 +301,9 @@ class NemoSwitchyardRecipes:
     def orchestrator_recipe(
         *,
         preset: str | None = None,
-        config: "NemoSwitchyardAgentsSdkOrchestratorStrategyConfig | None" = None,
+        config: NemoSwitchyardAgentsSdkOrchestratorStrategyConfig | None = None,
         orchestrator_model: str | None = None,
-        available_models: list["ModelDescriptor"] | None = None,
+        available_models: list[ModelDescriptor] | None = None,
         orchestrator_api_key: str | None = None,
         orchestrator_base_url: str | None = None,
         max_delegation_depth: int = 3,

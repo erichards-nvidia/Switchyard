@@ -245,7 +245,7 @@ class NemoSwitchyardLatencyRoutingStrategy(NemoSwitchyardStrategy):
             if is_streaming:
                 return LatencyMeasuringStream(
                     response,
-                    lambda latency: self._record(endpoint_id, latency),
+                    lambda latency, eid=endpoint_id: self._record(eid, latency),
                     start,
                 )
             else:
@@ -280,7 +280,7 @@ class NemoSwitchyardLatencyRoutingStrategy(NemoSwitchyardStrategy):
             if is_streaming:
                 return LatencyMeasuringStream(
                     response,
-                    lambda latency: self._record(endpoint_id, latency),
+                    lambda latency, eid=endpoint_id: self._record(eid, latency),
                     start,
                 )
             else:

@@ -18,8 +18,8 @@ Mapping summary:
 import json
 import logging
 import uuid
-from collections.abc import Iterable, Mapping
-from typing import Any, AsyncGenerator
+from collections.abc import AsyncGenerator, Iterable, Mapping
+from typing import Any
 
 from anthropic._types import SequenceNotStr
 from anthropic.types import (
@@ -34,6 +34,8 @@ from openai.types.chat import (
     ChatCompletionToolUnionParam,
 )
 from openai.types.chat.completion_create_params import CompletionCreateParamsBase
+
+log = logging.getLogger(__name__)
 
 # -----------------------------------------------------------------------------
 # Anthropic → OpenAI (Request)

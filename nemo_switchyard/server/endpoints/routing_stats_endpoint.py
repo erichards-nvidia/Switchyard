@@ -46,7 +46,7 @@ class RoutingStatsEndpoint(NemoSwitchyardEndpoint):
     def __init__(self, strategy: RoutingStatsProvider) -> None:
         self._strategy = strategy
 
-    def register(self, app: "FastAPI") -> None:
+    def register(self, app: FastAPI) -> None:
         """Register routing stats routes onto the FastAPI app."""
         _api_routes = APIRouter()
         strategy = self._strategy
