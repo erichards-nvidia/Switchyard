@@ -20,9 +20,6 @@ include:
         - if: $CI_COMMIT_TAG
           variables:
             REMOTE_TAG: ${CI_COMMIT_TAG}
-        - when: on_success
-          variables:
-            REMOTE_TAG: ${CI_COMMIT_SHORT_SHA}
   - component: $CI_SERVER_FQDN/dl/ai-services/gitlab-components/nemo-artifact/python-publish@7.1
     inputs:
       pypi_dests:
@@ -42,8 +39,6 @@ variables:
 lint:
   extends: .python-setup
   stage: lint
-  rules:
-    - when: on_success
   # uv sync installs tools into .venv/ but doesn't activate it, so `ruff`
   # and `mypy` aren't on $PATH at job-script time — `uv run` executes
   # them inside the project's venv.
@@ -60,8 +55,6 @@ lint:
 test:
   extends: .python-setup
   stage: test
-  rules:
-    - when: on_success
   script:
     - uv run pytest tests/ -v --ignore=tests/offline_production_tests
   # Same rationale as `lint`: pre-existing test failures (e.g.
@@ -73,7 +66,18 @@ test:
 switchyard:docker:
   needs: []
   rules:
-    - when: on_success
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_TAG
+    - if: $CI_MERGE_REQUEST_IID
+      changes:
+        - "Dockerfile"
+        - ".dockerignore"
+        - ".gitlab-ci.yml"
+        - "pyproject.toml"
+        - "uv.lock"
+        - "README.md"
+        - "nemo_switchyard/**/*"
+        - "benchmark/**/*"
 
 switchyard:publish:
   stage: publish
