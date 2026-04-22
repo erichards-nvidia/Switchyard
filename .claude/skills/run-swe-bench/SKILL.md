@@ -59,13 +59,6 @@ export HOSTED_VLLM_API_KEY="dummy"
 ./run_swe_bench_harbor.sh --agent swe-agent --n-tasks 50 --port 4000
 ```
 
-### All-in-one (server + benchmark, single process)
-
-```bash
-uv run python run_proxy_benchmark.py --benchmark swebench \
-  --recipe openai --port 4004 --n-tasks 10
-```
-
 ## Workflow
 
 ### Step 1: Verify server health
@@ -142,7 +135,6 @@ for m, c in models.most_common():
 | File | Purpose |
 |------|---------|
 | `run_swe_bench_harbor.sh` | Standalone SWE-bench runner (server must be running) |
-| `run_proxy_benchmark.py` | All-in-one: starts server + runs benchmark |
 | `benchmark/custom_agent.py` | `CustomMiniSweAgent` — forwards `OPENAI_BASE_URL` into Docker |
 | `benchmark/uv_docker_environment.py` | `UvDockerEnvironment` — installs uv in SWE-bench Docker containers for grading |
 | `benchmark/runners/swebench_runner.py` | Harbor invocation logic |

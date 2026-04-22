@@ -4,7 +4,7 @@ Step-by-step guide to benchmark the nemo-switchyard router on TerminalBench 2.0.
 
 The router dynamically routes each LLM request to either a strong (expensive) or weak (cheap) model. This benchmark measures whether routing preserves task completion quality compared to always using the strong model.
 
-> **Note (2026-04).** The primary path is now the V2 `RandomRoutingLLMBackend` (a weighted-coin router with no RouteLLM / HuggingFace / LiteLLM dependency). See [`docs/terminal_bench_testing.md`](../docs/terminal_bench_testing.md) for the canonical workflow and configuration reference. This document covers the same flow at a glance plus a pointer to the legacy automated harness.
+> **Quick reference.** See [`docs/terminal_bench_testing.md`](../docs/terminal_bench_testing.md) for the canonical workflow and full configuration reference. This document is a condensed version of the same two-terminal flow.
 
 ## Architecture
 
@@ -139,26 +139,6 @@ lsof -ti:4000 | xargs kill -9
 - `0.5` — balanced 50/50 (good starting point for agentic / coding workloads)
 - `0.3` — mostly weak (~30% strong)
 - `0.0` — all requests go to weak (lower-bound score)
-
-> Migrating from V1? V1's `--threshold` used the inverted polarity. Port V1 configs with `strong_probability = 1.0 - v1_threshold`.
-
-## Automated benchmark harness (legacy)
-
-[`benchmark/run_proxy.py`](run_proxy.py) automates the two-terminal flow in a single command (subprocess-managed proxy + benchmark in one process). It still drives the V1 `nemo-switchyard routellm` CLI internally (including `--router-type` / `--threshold`), so it remains useful for running the V1 path end-to-end during the V2 migration. A V2 port is a dedicated follow-up.
-
-Run it like:
-
-```bash
-uv run python benchmark/run_proxy.py \
-    --benchmark terminalbench2 \
-    --recipe routellm \
-    --strong-model gpt-4o \
-    --weak-model gpt-4o-mini \
-    --threshold 0.3 \
-    --smoke-test
-```
-
-For the full invocation surface, see the module's `--help` output. New benchmark work should prefer the V2 two-terminal flow above.
 
 ## See also
 

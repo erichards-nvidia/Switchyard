@@ -20,7 +20,7 @@ Terminal 1: nemo-switchyard-v2 random-routing --port 4000
   +--> Weak   model (tier wire format: openai | anthropic)
 ```
 
-TerminalBench runs tasks inside Docker containers. The Terminus-2 agent makes LLM calls via `OPENAI_BASE_URL`. The V2 random-routing server sits at that URL and routes each request to the strong or weak tier via a weighted coin toss — simple, deterministic, and V1-independent (no RouteLLM Controller, no HuggingFace download, no LiteLLM dependency).
+TerminalBench runs tasks inside Docker containers. The Terminus-2 agent makes LLM calls via `OPENAI_BASE_URL`. The V2 random-routing server sits at that URL and routes each request to the strong or weak tier via a weighted coin toss — simple, deterministic, no RouteLLM Controller, no HuggingFace download, no LiteLLM dependency.
 
 You run the server in one terminal and `run_terminal_bench_harbor.sh` in another. This way you get full real-time progress output from `harbor` and can restart either side independently.
 
@@ -282,8 +282,6 @@ The script performs pre-flight checks (Harbor CLI, Docker, server health), reset
 | `0.3` | Mostly weak | Cost-saving exploration |
 | `0.0` | All requests go to weak | Lower-bound score |
 
-> **Migration note from V1.** V1's `--threshold` had the inverted polarity (`threshold=0.3` = most traffic to strong, `threshold=0.7` = most traffic to weak). Port V1 configs with `strong_probability = 1.0 - v1_threshold`.
-
 To sweep across probabilities:
 
 ```bash
@@ -373,6 +371,6 @@ If Docker restarts mid-run, `harbor` will fail on the current task. Stop `harbor
 ## See also
 
 - [`docs/random_routing_v2_design.md`](random_routing_v2_design.md) — V2 random-routing design doc (stats wire shape, Anthropic cache accounting, tuning layer)
-- [`benchmark/run_router_benchmark.md`](../benchmark/run_router_benchmark.md) — automated benchmark workflow via `benchmark/run_proxy.py`
+- [`benchmark/run_router_benchmark.md`](../benchmark/run_router_benchmark.md) — quick-reference card for the same two-terminal flow
 - [`tests/offline_production_tests/v2/test_random_routing_llm_backend.py`](../tests/offline_production_tests/v2/test_random_routing_llm_backend.py) — integration tests that hit live NVIDIA Inference Hub through the V2 random router
 - [`secrets/README.md`](../secrets/README.md) — secrets setup and format

@@ -7,7 +7,7 @@ description: Run a TerminalBench 2.0 experiment against a SwitchyardV2 random-ro
 
 Run a TerminalBench 2.0 benchmark end-to-end: start a `nemo-switchyard-v2 random-routing` server, execute the Harbor benchmark, display results, and clean up.
 
-This skill targets the V2 `RandomRoutingLLMBackend` — a weighted-coin router across two tiers (strong + weak), with no RouteLLM / HuggingFace / LiteLLM dependency. V1's BERT / `causal_llm` / `mf` / `sw_ranking` routers and `--threshold` flag are gone; use `--strong-probability` instead.
+This skill targets the V2 `RandomRoutingLLMBackend` — a weighted-coin router across two tiers (strong + weak), with no RouteLLM / HuggingFace / LiteLLM dependency. The tuning knob is `--strong-probability` (polarity: higher = more strong traffic).
 
 ## Parameters
 
@@ -19,7 +19,7 @@ Extract these from the user's request. Use defaults if not specified:
 | `weak_model` | `openai/nvidia/nvidia/nemotron-3-super-v3` | Weak/cheap model |
 | `strong_backend_format` | `openai` | Wire format: `openai` (Chat Completions) or `anthropic` (`/v1/messages`) |
 | `weak_backend_format` | `openai` | Wire format for weak tier |
-| `strong_probability` | `0.5` | Probability of routing to strong, in [0.0, 1.0]. `1.0` = all strong, `0.0` = all weak, `0.5` = balanced. Inverted vs V1: `strong_probability = 1.0 - v1_threshold`. |
+| `strong_probability` | `0.5` | Probability of routing to strong, in [0.0, 1.0]. `1.0` = all strong, `0.0` = all weak, `0.5` = balanced. |
 | `strong_reasoning_effort` | `none` | `none` (passthrough), `disabled`, `low`, `medium`, `high`, `xhigh` (Anthropic Opus 4.7 only), `max` (Anthropic 4.6+) |
 | `weak_reasoning_effort` | `disabled` | Same choices as strong |
 | `reasoning_effort` | `medium` | Client-side reasoning effort forwarded to Harbor (`--ak reasoning_effort=...`) |
@@ -27,6 +27,13 @@ Extract these from the user's request. Use defaults if not specified:
 | `weak_max_output_tokens` | `128000` | Same for the weak tier |
 | `port` | `4000` | Server port |
 | `smoke` | `false` | If true, run smoke test only (hello-world, single task) |
+| `n_concurrent` | `4` | Harbor concurrent trials (`-n`) |
+| `n_tasks` | _(none)_ | Harbor `--n-tasks` cap; empty = run the whole dataset |
+| `task_id` | _(none)_ | Harbor `--task-id` — run a single task by name (e.g. `nginx-request-logging`) |
+| `agent` | `terminus-2` | Harbor `--agent` |
+| `dataset` | `terminal-bench@2.0` | Harbor `--dataset` (rarely overridden; `--smoke` switches to `hello-world@1.0` automatically) |
+| `harbor_model` | `openai/gpt-5.2` | Harbor `--model` for bookkeeping only — the server rewrites it per tier |
+| `session_id` | _(none)_ | Harbor `--ak session_id=…` passthrough |
 
 ## Workflow
 
@@ -47,6 +54,9 @@ Experiment Configuration:
   Weak max output tokens:   128000
   Client reasoning effort:  medium
   Port:                     4000
+  Agent:                    terminus-2
+  Dataset:                  terminal-bench@2.0
+  Concurrency:              4
   Mode:                     Full run
 ```
 
@@ -95,16 +105,27 @@ If the server doesn't become healthy within 120s, check the background task outp
 
 ### Step 4: Run the benchmark
 
-Execute the Harbor benchmark script:
+Execute the Harbor benchmark script, threading through the Harbor-level knobs:
 
 ```bash
 ./benchmark/run_terminal_bench_harbor.sh \
     --port ${port} \
     --strong-probability ${strong_probability} \
-    --reasoning-effort ${reasoning_effort}
+    --reasoning-effort ${reasoning_effort} \
+    --agent ${agent} \
+    --dataset ${dataset} \
+    --model ${harbor_model} \
+    -n ${n_concurrent}
 ```
 
-Add `--smoke` if smoke test mode is requested. Add `--task-id <NAME>` to run a single task.
+Optional flags to add based on the user's request:
+
+- `--smoke` if smoke test mode is requested
+- `--task-id ${task_id}` to run a single task
+- `--n-tasks ${n_tasks}` to cap the run at N tasks
+- `--session-id ${session_id}` to tag a Harbor session
+
+Skip a flag entirely when its parameter is unset/default rather than passing an empty string.
 
 This command may run for a long time (2-6 hours for full runs, ~2 min for smoke). Use a generous timeout or `run_in_background` for full runs.
 
@@ -131,7 +152,7 @@ lsof -ti:${port} | xargs kill -9 2>/dev/null || true
 
 - The router server must be started BEFORE running the benchmark script.
 - The benchmark script checks server health at startup and will fail if the server isn't ready.
-- `--strong-probability` is the tuning knob (polarity: higher = more strong traffic). V1's `--threshold` had the inverted polarity — migrate with `strong_probability = 1.0 - v1_threshold`.
+- `--strong-probability` is the tuning knob: higher = more strong traffic.
 - The `reasoning_effort` parameter passed to the harbor script is what the *client* (Harbor) sends to the proxy. The `strong_reasoning_effort` / `weak_reasoning_effort` flags on the server control whether the proxy rewrites that field before forwarding to the upstream model.
 - Stats are auto-saved to `tmp/router_runs/stats_YYYY-MM-DD_HH-MM-SS.json` with cost estimates already computed (`cost_estimate` block in the saved JSON).
 - If you disabled stats at server start (`--disable-stats`), the script will warn that it couldn't fetch stats and skip the summary — but the Harbor run itself still succeeds.
