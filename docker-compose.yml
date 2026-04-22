@@ -6,7 +6,7 @@ services:
     image: nemo-switchyard:local
     ports:
       - "${SWITCHYARD_PORT:-4000}:4000"
-    # Put OPENAI_API_KEY, OPENAI_BASE_URL, HF_TOKEN, etc. in this file.
+    # Put OPENAI_API_KEY, HF_TOKEN, etc. in this file.
     # Compose injects those values without baking credentials into the image.
     env_file:
       - path: ${SWITCHYARD_ENV_FILE:-.env}
@@ -25,6 +25,8 @@ services:
       - "4000"
       - --router-type
       - bert
+      - --api-base
+      - ${SWITCHYARD_API_BASE:-https://inference-api.nvidia.com/v1}
       - --strong-model
       - ${SWITCHYARD_STRONG_MODEL:-openai/openai/openai/gpt-5.2}
       - --weak-model
