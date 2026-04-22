@@ -22,8 +22,10 @@ weighted coin toss.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
+
+from nemo_switchyard.foundation.infra.llm_backend_tuning import LLMBackendTuning
 
 
 class BackendFormat(str, Enum):
@@ -51,10 +53,12 @@ class BackendFormat(str, Enum):
 class RandomRoutingTier:
     """One tier of random routing — which model on which backend format.
 
-    The tier is pure configuration: model name, wire format, and
-    connection params.  :class:`RandomRoutingLLMBackend` turns each
-    tier into a concrete inner :class:`LLMBackend` on construction,
-    dispatching on :attr:`backend_format`.
+    The tier is pure configuration: model name, wire format, connection
+    params, and per-tier :class:`LLMBackendTuning`.
+    :class:`RandomRoutingLLMBackend` turns each tier into a concrete
+    inner :class:`LLMBackend` on construction, dispatching on
+    :attr:`backend_format` and forwarding :attr:`tuning` to the
+    backend's constructor.
 
     Attributes:
         model: Model name written into ``request.body["model"]`` before
@@ -73,6 +77,12 @@ class RandomRoutingTier:
             ``base_url`` value works for both formats.
         timeout: Request timeout in seconds.  ``None`` uses the SDK's
             default.
+        tuning: Optional :class:`LLMBackendTuning` applied by the inner
+            backend on every request (``max_output_tokens`` fallback +
+            cross-format reasoning-effort policy).  Defaults to an
+            empty tuning object (``max_output_tokens=None`` +
+            ``reasoning_effort=None``) that behaves as a pure
+            passthrough.
     """
 
     model: str
@@ -80,6 +90,7 @@ class RandomRoutingTier:
     api_key: str | None = None
     base_url: str | None = None
     timeout: float | None = None
+    tuning: LLMBackendTuning = field(default_factory=LLMBackendTuning)
 
     def __post_init__(self) -> None:
         if not self.model:

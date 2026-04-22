@@ -154,3 +154,63 @@ class TestConfigFrozenSemantics:
         cfg = RandomRoutingConfig(strong=_tier(), weak=_tier())
         with pytest.raises(dataclasses.FrozenInstanceError):
             cfg.strong_probability = 0.9  # type: ignore[misc]
+
+
+# ---------------------------------------------------------------------------
+# Tier tuning field
+# ---------------------------------------------------------------------------
+
+
+class TestTierTuningField:
+    def test_default_tuning_is_empty(self):
+        from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+            LLMBackendTuning,
+        )
+
+        tier = RandomRoutingTier(model="m")
+        assert tier.tuning == LLMBackendTuning()
+        assert tier.tuning.max_output_tokens is None
+        assert tier.tuning.reasoning_effort is None
+
+    def test_explicit_tuning_preserved(self):
+        from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+            LLMBackendTuning,
+            ReasoningEffort,
+        )
+
+        tuning = LLMBackendTuning(
+            max_output_tokens=16000,
+            reasoning_effort=ReasoningEffort.HIGH,
+        )
+        tier = RandomRoutingTier(model="m", tuning=tuning)
+        assert tier.tuning is tuning
+
+    def test_tuning_is_immutable(self):
+        from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+            LLMBackendTuning,
+        )
+
+        tier = RandomRoutingTier(model="m")
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            tier.tuning = LLMBackendTuning(max_output_tokens=100)  # type: ignore[misc]
+
+    def test_tuning_participates_in_equality(self):
+        from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+            LLMBackendTuning,
+            ReasoningEffort,
+        )
+
+        t1 = RandomRoutingTier(
+            model="m",
+            tuning=LLMBackendTuning(reasoning_effort=ReasoningEffort.LOW),
+        )
+        t2 = RandomRoutingTier(
+            model="m",
+            tuning=LLMBackendTuning(reasoning_effort=ReasoningEffort.LOW),
+        )
+        t3 = RandomRoutingTier(
+            model="m",
+            tuning=LLMBackendTuning(reasoning_effort=ReasoningEffort.HIGH),
+        )
+        assert t1 == t2
+        assert t1 != t3

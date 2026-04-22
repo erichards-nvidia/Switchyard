@@ -188,3 +188,212 @@ class TestAnthropicNativeLLMBackend:
             "caller_field": "caller_value",
             "context_management": {"strategy": "auto"},
         }
+
+
+# ---------------------------------------------------------------------------
+# AnthropicNativeLLMBackend tuning (LLMBackendTuning application)
+# ---------------------------------------------------------------------------
+
+
+def _request_with(**body_overrides) -> AnthropicChatRequest:
+    body: dict = {
+        "model": "claude-sonnet-4-5",
+        "messages": [{"role": "user", "content": "hi"}],
+        "max_tokens": 10000,
+    }
+    body.update(body_overrides)
+    return AnthropicChatRequest(body)  # type: ignore[arg-type]
+
+
+class TestAnthropicNativeLLMBackendTuning:
+    """Exercises ``_apply_tuning`` on the Anthropic-native backend path.
+
+    Each test patches the SDK client so the backend returns without
+    actually POSTing.  Then we read back the kwargs the backend
+    forwarded to ``messages.create`` via the recording spy.
+    """
+
+    async def test_reasoning_effort_always_stripped_regardless_of_tuning(self):
+        """``reasoning_effort`` is OpenAI-only and must never reach
+        the Anthropic SDK, even with a passthrough tuning."""
+        from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+            LLMBackendTuning,
+        )
+
+        client = _make_client()
+        backend = AnthropicNativeLLMBackend(client, tuning=LLMBackendTuning())
+
+        req = _request_with(reasoning_effort="high")  # OpenAI-only key
+        await backend.call(ProxyContext(), req)
+
+        call_kwargs = client.messages.create.spy.call_args.kwargs
+        # Should not appear as a top-level kwarg nor inside extra_body.
+        assert "reasoning_effort" not in call_kwargs
+        assert "reasoning_effort" not in call_kwargs.get("extra_body", {})
+
+    async def test_passthrough_leaves_client_thinking_untouched(self):
+        from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+            LLMBackendTuning,
+        )
+
+        client = _make_client()
+        backend = AnthropicNativeLLMBackend(
+            client,
+            tuning=LLMBackendTuning(reasoning_effort=None),
+        )
+
+        req = _request_with(
+            thinking={"type": "enabled", "budget_tokens": 500},
+        )
+        await backend.call(ProxyContext(), req)
+
+        call_kwargs = client.messages.create.spy.call_args.kwargs
+        # ``thinking`` is not in _sdk_known_kwargs for the fake
+        # signature, so it travels via extra_body — but the value
+        # must be what the client sent.
+        thinking_value = call_kwargs.get("thinking") or call_kwargs.get(
+            "extra_body", {},
+        ).get("thinking")
+        assert thinking_value == {"type": "enabled", "budget_tokens": 500}
+
+    async def test_disabled_sets_thinking_type_disabled(self):
+        """DISABLED is the explicit opt-out; maps to Anthropic's native
+        ``thinking.type = "disabled"``."""
+        from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+            LLMBackendTuning,
+            ReasoningEffort,
+        )
+
+        client = _make_client()
+        backend = AnthropicNativeLLMBackend(
+            client,
+            tuning=LLMBackendTuning(
+                reasoning_effort=ReasoningEffort.DISABLED,
+            ),
+        )
+        # Client body happened to specify a thinking block — we must
+        # overwrite with the disabled sentinel, not silently merge.
+        req = _request_with(
+            thinking={"type": "enabled", "budget_tokens": 8000},
+        )
+        await backend.call(ProxyContext(), req)
+
+        call_kwargs = client.messages.create.spy.call_args.kwargs
+        thinking_value = call_kwargs.get("thinking") or call_kwargs.get(
+            "extra_body", {},
+        ).get("thinking")
+        assert thinking_value == {"type": "disabled"}
+
+    @pytest.mark.parametrize(
+        "effort,expected_effort_value",
+        [
+            ("LOW", "low"),
+            ("MEDIUM", "medium"),
+            ("HIGH", "high"),
+            ("XHIGH", "xhigh"),
+            ("MAX", "max"),
+        ],
+    )
+    async def test_force_levels_emit_adaptive_plus_output_config_effort(
+        self, effort: str, expected_effort_value: str,
+    ):
+        """All five non-DISABLED levels must emit the modern Anthropic
+        wire shape: ``thinking: {type: adaptive}`` +
+        ``output_config: {effort: <value>}``."""
+        from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+            LLMBackendTuning,
+            ReasoningEffort,
+        )
+
+        client = _make_client()
+        backend = AnthropicNativeLLMBackend(
+            client,
+            tuning=LLMBackendTuning(
+                reasoning_effort=ReasoningEffort[effort],
+            ),
+        )
+
+        req = _request_with()  # no thinking on the client body
+        await backend.call(ProxyContext(), req)
+
+        call_kwargs = client.messages.create.spy.call_args.kwargs
+
+        thinking_value = call_kwargs.get("thinking") or call_kwargs.get(
+            "extra_body", {},
+        ).get("thinking")
+        assert thinking_value == {"type": "adaptive"}
+
+        output_config = call_kwargs.get("output_config") or call_kwargs.get(
+            "extra_body", {},
+        ).get("output_config")
+        assert output_config == {"effort": expected_effort_value}
+
+    async def test_preserves_caller_output_config_siblings(self):
+        """If the caller pre-filled ``output_config`` with other keys,
+        we merge ``effort`` in rather than clobbering the dict."""
+        from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+            LLMBackendTuning,
+            ReasoningEffort,
+        )
+
+        client = _make_client()
+        backend = AnthropicNativeLLMBackend(
+            client,
+            tuning=LLMBackendTuning(
+                reasoning_effort=ReasoningEffort.MEDIUM,
+            ),
+        )
+
+        req = _request_with(
+            output_config={"some_other_knob": "value", "effort": "low"},
+        )
+        await backend.call(ProxyContext(), req)
+
+        call_kwargs = client.messages.create.spy.call_args.kwargs
+        output_config = call_kwargs.get("output_config") or call_kwargs.get(
+            "extra_body", {},
+        ).get("output_config")
+        # Sibling key preserved; effort overridden by the tuning.
+        assert output_config == {
+            "some_other_knob": "value",
+            "effort": "medium",
+        }
+
+    async def test_max_output_tokens_injected_when_client_omits(self):
+        from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+            LLMBackendTuning,
+        )
+
+        client = _make_client()
+        backend = AnthropicNativeLLMBackend(
+            client,
+            tuning=LLMBackendTuning(max_output_tokens=32000),
+        )
+
+        # Client omits max_tokens (would be a 400 from Anthropic
+        # without the safety net).
+        req = AnthropicChatRequest({
+            "model": "claude-sonnet-4-5",
+            "messages": [{"role": "user", "content": "hi"}],
+        })  # type: ignore[typeddict-item]
+        await backend.call(ProxyContext(), req)
+
+        call_kwargs = client.messages.create.spy.call_args.kwargs
+        assert call_kwargs["max_tokens"] == 32000
+
+    async def test_client_max_tokens_wins_over_tuning(self):
+        from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+            LLMBackendTuning,
+        )
+
+        client = _make_client()
+        backend = AnthropicNativeLLMBackend(
+            client,
+            tuning=LLMBackendTuning(max_output_tokens=32000),
+        )
+
+        req = _request_with(max_tokens=500)
+        await backend.call(ProxyContext(), req)
+
+        call_kwargs = client.messages.create.spy.call_args.kwargs
+        assert call_kwargs["max_tokens"] == 500

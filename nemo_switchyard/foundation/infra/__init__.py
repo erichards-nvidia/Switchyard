@@ -7,6 +7,10 @@ from nemo_switchyard.foundation.infra.app import build_switchyard_v2_app
 from nemo_switchyard.foundation.infra.default_response_translator import (
     DefaultResponseTranslator,
 )
+from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+    LLMBackendTuning,
+    ReasoningEffort,
+)
 from nemo_switchyard.foundation.infra.openai_chat_endpoint import (
     SwitchyardV2OpenAIChatEndpoint,
 )
@@ -26,7 +30,9 @@ from nemo_switchyard.foundation.infra.switchyard_v2 import SwitchyardV2
 __all__ = [
     "DefaultResponseTranslator",
     "LLMBackend",
+    "LLMBackendTuning",
     "OpenAILLMBackend",
+    "ReasoningEffort",
     "RequestProcessor",
     "ResponseProcessor",
     "ResponseTranslator",

@@ -145,11 +145,14 @@ class RandomRoutingLLMBackend(LLMBackend):
                 OpenAILLMBackend,
             )
 
-            return OpenAILLMBackend(OpenAILLMClient(
-                api_key=tier.api_key,
-                base_url=tier.base_url,
-                timeout=tier.timeout,
-            ))
+            return OpenAILLMBackend(
+                OpenAILLMClient(
+                    api_key=tier.api_key,
+                    base_url=tier.base_url,
+                    timeout=tier.timeout,
+                ),
+                tuning=tier.tuning,
+            )
 
         if tier.backend_format is BackendFormat.ANTHROPIC:
             from anthropic import AsyncAnthropic
@@ -187,7 +190,7 @@ class RandomRoutingLLMBackend(LLMBackend):
                     base_url=base_url,
                     timeout=tier.timeout,
                 )
-            return AnthropicNativeLLMBackend(client)
+            return AnthropicNativeLLMBackend(client, tuning=tier.tuning)
 
         raise ValueError(
             f"Unsupported backend_format: {tier.backend_format!r}"

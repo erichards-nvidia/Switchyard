@@ -69,7 +69,9 @@ from nemo_switchyard.foundation.chat_response import (
 from nemo_switchyard.foundation.infra import (
     DefaultResponseTranslator,
     LLMBackend,
+    LLMBackendTuning,
     OpenAILLMBackend,
+    ReasoningEffort,
     RequestProcessor,
     ResponseProcessor,
     ResponseTranslator,
@@ -137,6 +139,8 @@ __all__ = [
     "SwitchyardV2Recipes",
     "RequestProcessor",
     "LLMBackend",
+    "LLMBackendTuning",
+    "ReasoningEffort",
     "ResponseProcessor",
     "ResponseTranslator",
     "OpenAILLMBackend",

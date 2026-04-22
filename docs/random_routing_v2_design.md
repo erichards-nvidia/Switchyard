@@ -248,6 +248,181 @@ class RandomRoutingLLMBackend(LLMBackend):
   reproducible distribution assertions; default is a fresh
   per-instance RNG so tests don't collide on module-level state.
 
+### 3.6 Backend tuning
+
+Two per-tier concerns land on the LLM backend itself (not on the
+router or the tier) so they apply uniformly whether the backend is
+used inside `random_routing_recipe`, inside `passthrough_recipe`, or
+hand-wired by a caller:
+
+1. **`max_output_tokens` fallback.** NVIDIA NIM returns 32-token
+   completions when `max_tokens` is omitted. `OpenAILLMBackend`
+   injects `body["max_tokens"] = tuning.max_output_tokens` only when
+   the caller's body has neither `max_tokens` nor
+   `max_completion_tokens`. `AnthropicNativeLLMBackend` does the
+   equivalent check against `max_tokens` alone (Anthropic requires
+   it). A client-supplied cap is **never** overridden.
+2. **Reasoning effort.** A cross-format `ReasoningEffort` enum —
+   `DISABLED / LOW / MEDIUM / HIGH / XHIGH / MAX` — that each backend
+   translates to its native wire field. The tuning field is nullable
+   so `None` means "passthrough" (leave the body's reasoning fields
+   alone); this distinguishes "respect client intent" from
+   `ReasoningEffort.DISABLED` which forces thinking off explicitly.
+   Values match the wire strings used by both OpenAI
+   (`reasoning_effort`) and Anthropic (`output_config.effort`),
+   so no translation table is needed — each backend just passes the
+   enum's `.value` through.
+
+```python
+# foundation/infra/llm_backend_tuning.py
+
+class ReasoningEffort(str, Enum):
+    DISABLED = "disabled"
+    LOW      = "low"
+    MEDIUM   = "medium"
+    HIGH     = "high"
+    XHIGH    = "xhigh"   # Anthropic Opus 4.7 only
+    MAX      = "max"     # Anthropic Opus 4.6 / 4.7 / Sonnet 4.6
+
+
+@dataclass(frozen=True)
+class LLMBackendTuning:
+    max_output_tokens: int | None = None
+    reasoning_effort: ReasoningEffort | None = None
+```
+
+Per-format mapping of `tuning.reasoning_effort`:
+
+| tuning value | OpenAI backend | Anthropic backend |
+|---|---|---|
+| `None` (passthrough) | body untouched | body["thinking"] and body["output_config"] untouched; body["reasoning_effort"] always stripped (not an Anthropic field) |
+| `DISABLED` | pop `reasoning_effort` | `thinking = {"type": "disabled"}` |
+| `LOW` | `reasoning_effort = "low"` | `thinking = {"type": "adaptive"}` + `output_config["effort"] = "low"` |
+| `MEDIUM` | `reasoning_effort = "medium"` | `thinking = {"type": "adaptive"}` + `output_config["effort"] = "medium"` |
+| `HIGH` | `reasoning_effort = "high"` | `thinking = {"type": "adaptive"}` + `output_config["effort"] = "high"` |
+| `XHIGH` | **ValueError** at `OpenAILLMBackend(...)` construction | `thinking = {"type": "adaptive"}` + `output_config["effort"] = "xhigh"` |
+| `MAX` | **ValueError** at `OpenAILLMBackend(...)` construction | `thinking = {"type": "adaptive"}` + `output_config["effort"] = "max"` |
+
+**Why adaptive + `output_config.effort` on Anthropic.** The older
+`thinking = {"type": "enabled", "budget_tokens": N}` pattern is
+deprecated on Claude Opus 4.6 / Sonnet 4.6 and **returns a 400 on
+Claude Opus 4.7 and later**. Anthropic's replacement is adaptive
+thinking combined with the new top-level `output_config.effort`
+parameter, which affects all output tokens (thinking, text, tool
+calls) — matching the high-level "effort" concept that OpenAI's
+`reasoning_effort` also expresses. The tuning layer targets these
+new-generation models; a caller with an older Claude model sets
+`reasoning_effort=None` and writes `body["thinking"]` explicitly.
+
+**Why OpenAI throws on XHIGH / MAX.** OpenAI's `reasoning_effort`
+top-level value tops out at `"high"` — passing `"xhigh"` or `"max"`
+would either be silently ignored or 400 depending on the server. We
+prefer the misconfiguration to surface at backend construction
+(recipe wiring / test setup) rather than at first request. Callers
+who need those levels either move the tier to
+`BackendFormat.ANTHROPIC`, cap at `HIGH`, or set `reasoning_effort=None`
+and write the custom field directly (escape hatch for any
+OpenAI-compat server with non-standard reasoning knobs).
+
+**Supported models.** This tuning layer targets Claude Opus 4.6,
+Claude Opus 4.7, and Claude Sonnet 4.6 on the Anthropic side — the
+"4.6/4.7 generation". `XHIGH` is Opus 4.7 only; older Claude 4
+models (Opus 4.5 and earlier) reject the adaptive thinking mode and
+should be driven with `reasoning_effort=None` plus a caller-supplied
+`body["thinking"]`. On the OpenAI side, any model that understands
+`reasoning_effort` works (GPT-5.x, o-series, newer NIM deployments).
+
+### 3.7 NVIDIA Inference Hub examples
+
+Three practical configurations against `inference-api.nvidia.com`:
+
+**Example 1 — Claude Opus 4.7 via Anthropic-native with HIGH effort:**
+
+```python
+strong_tier = RandomRoutingTier(
+    model="aws/anthropic/bedrock-claude-opus-4-7",
+    backend_format=BackendFormat.ANTHROPIC,
+    api_key=nvidia_api_key,
+    base_url="https://inference-api.nvidia.com/v1",
+    tuning=LLMBackendTuning(
+        max_output_tokens=32000,
+        reasoning_effort=ReasoningEffort.HIGH,
+    ),
+)
+# Outgoing Anthropic body carries:
+#   max_tokens    = 32000   (when client omits it)
+#   thinking      = {"type": "adaptive"}
+#   output_config = {"effort": "high"}
+#   reasoning_effort stripped regardless
+```
+
+**Example 1a — Maximum-effort coding / deep-reasoning tier on Opus 4.7:**
+
+```python
+strong_tier = RandomRoutingTier(
+    model="aws/anthropic/bedrock-claude-opus-4-7",
+    backend_format=BackendFormat.ANTHROPIC,
+    api_key=nvidia_api_key,
+    base_url="https://inference-api.nvidia.com/v1",
+    tuning=LLMBackendTuning(
+        max_output_tokens=65536,
+        reasoning_effort=ReasoningEffort.XHIGH,   # Opus 4.7 only
+    ),
+)
+# Anthropic's own guidance for Opus 4.7: "Start with xhigh for coding
+# and agentic use cases."  The MAX level is reserved for frontier
+# problems; on most workloads it adds cost without meaningful gain.
+```
+
+**Example 2 — Nemotron Super (open-source, reasoning baked in at model
+level):**
+
+```python
+weak_tier = RandomRoutingTier(
+    model="nvidia/nvidia/nemotron-3-super-v3",
+    backend_format=BackendFormat.OPENAI,
+    api_key=nvidia_api_key,
+    base_url="https://inference-api.nvidia.com/v1",
+    tuning=LLMBackendTuning(
+        max_output_tokens=16000,
+        reasoning_effort=ReasoningEffort.DISABLED,
+    ),
+)
+# Outgoing OpenAI body carries:
+#   max_tokens = 16000   (when client omits both caps)
+#   reasoning_effort stripped
+# Server ignores the strip (Nemotron's reasoning is baked in); the
+# strip is defensive against clients that happen to send one.
+```
+
+**Example 3 — Qwen3-style open-source with a non-standard thinking
+field (`extra_body.chat_template_kwargs.enable_thinking: bool`):**
+
+```python
+weak_tier = RandomRoutingTier(
+    model="alibaba/qwen/qwen3-32b",
+    backend_format=BackendFormat.OPENAI,
+    api_key=nvidia_api_key,
+    base_url="https://inference-api.nvidia.com/v1",
+    tuning=LLMBackendTuning(
+        max_output_tokens=16000,
+        reasoning_effort=None,            # passthrough — don't touch
+    ),
+)
+
+# Caller (or a RequestProcessor earlier in the chain) sets the
+# Qwen-specific field on the request body directly:
+#   request.body["extra_body"] = {
+#       "chat_template_kwargs": {"enable_thinking": True},
+#   }
+# The OpenAI backend forwards extra_body unchanged because tuning is
+# None; nothing fights for the reasoning slot.
+```
+
+The third pattern — tuning yields control, caller supplies custom
+wire shape — is the escape hatch for any OSS server whose reasoning
+field doesn't match OpenAI's `reasoning_effort` convention.
+
 ---
 
 ## 4. File Layout
@@ -271,7 +446,12 @@ Plus:
 
 - `nemo_switchyard/__init__.py` adds `BackendFormat`,
   `RandomRoutingConfig`, `RandomRoutingTier`,
-  `RandomRoutingLLMBackend` to `__all__`.
+  `RandomRoutingLLMBackend`, `LLMBackendTuning`, `ReasoningEffort` to
+  `__all__`.
+- `nemo_switchyard/foundation/infra/llm_backend_tuning.py` — new
+  module housing the tuning dataclass + enum + Anthropic thinking-budget
+  constants. Sits alongside the other infra primitives because the
+  tuning is a backend-level contract, not a random-routing-level one.
 - `nemo_switchyard/foundation/infra/recipes.py` adds
   `SwitchyardV2Recipes.random_routing_recipe`.
 
@@ -357,6 +537,51 @@ touches the request shape.
 
 Unit-only, no live API, placed under `tests/`:
 
+### `tests/test_llm_backend_tuning.py`
+
+- `ReasoningEffort` — str inheritance, value strings (`"disabled"`,
+  `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"`), constructible
+  from string, rejects unknown values.
+- `OPENAI_UNSUPPORTED_REASONING_EFFORTS` — contract: exactly `XHIGH`
+  and `MAX` are flagged; `DISABLED / LOW / MEDIUM / HIGH` must stay
+  valid.
+- `LLMBackendTuning` — default empty is passthrough; all-field
+  construction; frozen semantics; equality. The dataclass itself
+  accepts every enum level (backend-specific rejection happens
+  downstream).
+
+### `tests/test_switchyard_v2.py` (`TestOpenAILLMBackendTuning`)
+
+- Default tuning is passthrough (no `max_tokens`, no
+  `reasoning_effort` injection; caller body not mutated).
+- `max_output_tokens` injected only when both `max_tokens` and
+  `max_completion_tokens` are absent on the caller's body; parametrised
+  over both client-provided variants.
+- `reasoning_effort=DISABLED` strips the caller's `reasoning_effort`.
+- `reasoning_effort=LOW/MEDIUM/HIGH` writes the matching wire value.
+- `reasoning_effort=None` passes the caller's value through unchanged.
+- Caller body is not mutated across two back-to-back calls.
+- `reasoning_effort=XHIGH / MAX` raises `ValueError` at
+  `OpenAILLMBackend(...)` construction (parametrised); message
+  mentions "Anthropic-only".
+- All supported levels (`DISABLED / LOW / MEDIUM / HIGH`) construct
+  cleanly (parametrised).
+
+### `tests/test_anthropic_native_llm_backend.py` (`TestAnthropicNativeLLMBackendTuning`)
+
+- `reasoning_effort` is stripped unconditionally, even with passthrough
+  tuning.
+- Passthrough + caller `thinking={...}` → caller value preserved.
+- `DISABLED` sets `body["thinking"] = {"type": "disabled"}` even when
+  the caller had supplied a different `thinking` block.
+- `LOW / MEDIUM / HIGH / XHIGH / MAX` all emit
+  `body["thinking"] = {"type": "adaptive"}` and
+  `body["output_config"] = {"effort": <level>}` (parametrised).
+- Caller-supplied `output_config` siblings are preserved; only the
+  `effort` key is set by the tuning (merge, not clobber).
+- `max_output_tokens` injected when client omits `max_tokens`;
+  client-supplied `max_tokens` wins.
+
 ### `tests/test_random_routing_config.py`
 
 - `BackendFormat` — value names match V1 strings (`"openai"`,
@@ -367,6 +592,8 @@ Unit-only, no live API, placed under `tests/`:
   out-of-range probabilities (parametrised over `{-0.1, -1.0, 1.1, 2.0,
   inf}`); accepts valid probabilities (parametrised over
   `{0.0, 0.25, 0.5, 0.75, 1.0}`); frozen semantics.
+- Tier `tuning` field — default is empty `LLMBackendTuning()`, explicit
+  value preserved, immutable, participates in equality.
 
 ### `tests/test_random_routing_llm_backend.py`
 
@@ -375,6 +602,9 @@ Unit-only, no live API, placed under `tests/`:
   `AnthropicNativeLLMBackend`; Anthropic's `/v1` suffix is stripped;
   `None` values for `base_url` / `timeout` are omitted from the
   `AsyncAnthropic` call (not passed as `None`).
+- **Tuning propagation.** Custom per-tier `LLMBackendTuning` flows
+  through `_build_backend` into the inner backend's constructor
+  (`tuning=tier.tuning`) for both OPENAI and ANTHROPIC paths.
 - **Distribution sanity.** Seeded `random.Random(seed=42)` + 10k draws.
   Two mock `LLMBackend`s (`_RecordingBackend`). Assert strong share
   falls within `strong_probability ± 0.02` for `p ∈ {0.25, 0.5, 0.75}`.

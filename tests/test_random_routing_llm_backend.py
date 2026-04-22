@@ -181,7 +181,10 @@ class TestBuildBackend:
             base_url="https://api.anthropic.com",
             timeout=30.0,
         )
-        mock_backend_cls.assert_called_once_with("mock-anthropic-client")
+        # Tier's (default-empty) tuning propagates to the backend ctor.
+        mock_backend_cls.assert_called_once_with(
+            "mock-anthropic-client", tuning=tier.tuning,
+        )
         assert result == "mock-backend-instance"
 
     def test_anthropic_without_base_url_omits_base_url_kwarg(self):
@@ -217,6 +220,75 @@ class TestBuildBackend:
         mock_async_anth.assert_called_once_with(
             api_key="sk-ant",
             base_url="https://api.anthropic.com",
+        )
+
+
+# ---------------------------------------------------------------------------
+# Tier tuning propagation
+# ---------------------------------------------------------------------------
+
+
+class TestTuningPropagation:
+    """The tier's ``LLMBackendTuning`` must flow through ``_build_backend``
+    into the inner backend's constructor.  Random routing itself doesn't
+    apply the tuning — each inner backend does — but we assert the
+    wiring here so the contract stays verifiable."""
+
+    def test_openai_receives_tier_tuning(self):
+        from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+            LLMBackendTuning,
+            ReasoningEffort,
+        )
+
+        tuning = LLMBackendTuning(
+            max_output_tokens=16000,
+            reasoning_effort=ReasoningEffort.HIGH,
+        )
+        tier = RandomRoutingTier(
+            model="gpt-5.2",
+            backend_format=BackendFormat.OPENAI,
+            api_key="sk-openai",
+            base_url="https://openai.test/v1",
+            tuning=tuning,
+        )
+        with patch(
+            "nemo_switchyard.core.llm_client.OpenAILLMClient"
+        ) as mock_client_cls, patch(
+            "nemo_switchyard.foundation.infra.openai_llm_backend.OpenAILLMBackend"
+        ) as mock_backend_cls:
+            mock_client_cls.return_value = "mock-openai-client"
+            RandomRoutingLLMBackend._build_backend(tier)
+
+        mock_backend_cls.assert_called_once_with(
+            "mock-openai-client", tuning=tuning,
+        )
+
+    def test_anthropic_receives_tier_tuning(self):
+        from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+            LLMBackendTuning,
+            ReasoningEffort,
+        )
+
+        tuning = LLMBackendTuning(
+            max_output_tokens=32000,
+            reasoning_effort=ReasoningEffort.MEDIUM,
+        )
+        tier = RandomRoutingTier(
+            model="claude-opus-4-6",
+            backend_format=BackendFormat.ANTHROPIC,
+            api_key="sk-ant",
+            base_url="https://api.anthropic.com/v1",
+            tuning=tuning,
+        )
+        with patch("anthropic.AsyncAnthropic") as mock_async_anth, patch(
+            "nemo_switchyard.foundation.infra.anthropic_native_llm_backend"
+            ".AnthropicNativeLLMBackend"
+        ) as mock_backend_cls:
+            mock_async_anth.return_value = "mock-anthropic-client"
+            RandomRoutingLLMBackend._build_backend(tier)
+
+        mock_backend_cls.assert_called_once_with(
+            "mock-anthropic-client", tuning=tuning,
         )
 
 
