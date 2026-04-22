@@ -1,18 +1,8 @@
 """Token cost estimation for LLM models.
 
-Pricing is per 1 million tokens.  Each model entry carries four keys:
-
-* ``input`` — base input price (fresh tokens that hit the model).
-* ``output`` — output / completion price.
-* ``cached`` — cache-read price (prompt cache *hit*).  On Anthropic
-  this is 0.1× the base input price; on OpenAI the provider applies
-  the discount automatically when ``prompt_tokens_details.cached_tokens``
-  is non-zero.
-* ``cache_write`` — cache-write price (prompt cache *creation*).  On
-  Anthropic the 5-minute TTL is 1.25× base input; the 1-hour TTL is
-  2× base input (use a separate model entry if you need the
-  long-TTL rate).  OpenAI has no cache-write premium — the entry
-  equals ``input`` so the math falls through to the base price.
+Pricing is per 1 million tokens, stored on :class:`ModelPriceData`
+so callers get attribute-level autocompletion and mypy-checked
+field names instead of stringly-typed dict lookups.
 
 Usage::
 
@@ -28,115 +18,98 @@ up-to-date Anthropic multipliers that back the Claude entries below.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class ModelPriceData:
+    """Per-model pricing, priced in USD per 1 million tokens.
+
+    Attributes:
+        input: Base input price (fresh tokens that hit the model).
+        output: Output / completion price.
+        cached: Cache-read price (prompt cache *hit*).  On Anthropic
+            this is 0.1× the base input price; on OpenAI the
+            provider applies the discount automatically when
+            ``prompt_tokens_details.cached_tokens`` is non-zero.
+        cache_write: Cache-write price (prompt cache *creation*).
+            On Anthropic the 5-minute TTL is 1.25× base input; the
+            1-hour TTL is 2× base input (use a separate entry if
+            you need the long-TTL rate).  OpenAI has no cache-write
+            premium — set this equal to ``input`` so the math
+            falls through to the base price.  Defaults to 0.0 for
+            providers that do not bill cache-writes separately.
+    """
+
+    input: float
+    output: float
+    cached: float
+    cache_write: float = 0.0
+
+
 # Anthropic multipliers: 5m cache write = 1.25x base input, 1h cache
 # write = 2x base input, cache read = 0.1x base input.  The entries
 # below use the 5m TTL prices because that is what our random router
 # gets by default (no explicit ``cache_control.type = "ephemeral_1h"``
 # on the request path).  Add per-tier overrides in
 # :class:`RandomRoutingTier` when we start pinning the 1h TTL.
-MODEL_PRICING: dict[str, dict[str, float]] = {
+MODEL_PRICING: dict[str, ModelPriceData] = {
     # --- OpenAI / NVIDIA Inference Hub (OpenAI wire format) ---
     # OpenAI caching has no write premium; ``cache_write`` = ``input``.
-    "openai/openai/gpt-5.2": {
-        "input": 1.75,
-        "output": 14.00,
-        "cached": 0.175,
-        "cache_write": 1.75,
-    },
-    "openai/openai/openai/gpt-5.2": {
-        "input": 1.75,
-        "output": 14.00,
-        "cached": 0.175,
-        "cache_write": 1.75,
-    },
-    "nvidia/nvidia/nemotron-3-super-v3": {
-        "input": 0.10,
-        "output": 0.50,
-        "cached": 0.01,
-        "cache_write": 0.10,
-    },
-    "openai/nvidia/nvidia/nemotron-3-super-v3": {
-        "input": 0.10,
-        "output": 0.50,
-        "cached": 0.01,
-        "cache_write": 0.10,
-    },
+    "openai/openai/gpt-5.2": ModelPriceData(
+        input=1.75, output=14.00, cached=0.175, cache_write=1.75,
+    ),
+    "openai/openai/openai/gpt-5.2": ModelPriceData(
+        input=1.75, output=14.00, cached=0.175, cache_write=1.75,
+    ),
+    "nvidia/nvidia/nemotron-3-super-v3": ModelPriceData(
+        input=0.10, output=0.50, cached=0.01, cache_write=0.10,
+    ),
+    "openai/nvidia/nvidia/nemotron-3-super-v3": ModelPriceData(
+        input=0.10, output=0.50, cached=0.01, cache_write=0.10,
+    ),
     # --- Anthropic Claude on AWS Bedrock (via NVIDIA Inference Hub) ---
     # 5-minute cache write = 1.25x input; cache read = 0.1x input.
-    "aws/anthropic/bedrock-claude-opus-4-7": {
-        "input": 5.00,
-        "output": 25.00,
-        "cached": 0.50,
-        "cache_write": 6.25,
-    },
-    "aws/anthropic/bedrock-claude-opus-4-6": {
-        "input": 5.00,
-        "output": 25.00,
-        "cached": 0.50,
-        "cache_write": 6.25,
-    },
-    "aws/anthropic/bedrock-claude-opus-4-5": {
-        "input": 5.00,
-        "output": 25.00,
-        "cached": 0.50,
-        "cache_write": 6.25,
-    },
-    "aws/anthropic/bedrock-claude-sonnet-4-6": {
-        "input": 3.00,
-        "output": 15.00,
-        "cached": 0.30,
-        "cache_write": 3.75,
-    },
-    "aws/anthropic/bedrock-claude-sonnet-4-5": {
-        "input": 3.00,
-        "output": 15.00,
-        "cached": 0.30,
-        "cache_write": 3.75,
-    },
-    "aws/anthropic/bedrock-claude-haiku-4-5": {
-        "input": 1.00,
-        "output": 5.00,
-        "cached": 0.10,
-        "cache_write": 1.25,
-    },
+    "aws/anthropic/bedrock-claude-opus-4-7": ModelPriceData(
+        input=5.00, output=25.00, cached=0.50, cache_write=6.25,
+    ),
+    "aws/anthropic/bedrock-claude-opus-4-6": ModelPriceData(
+        input=5.00, output=25.00, cached=0.50, cache_write=6.25,
+    ),
+    "aws/anthropic/bedrock-claude-opus-4-5": ModelPriceData(
+        input=5.00, output=25.00, cached=0.50, cache_write=6.25,
+    ),
+    "aws/anthropic/bedrock-claude-sonnet-4-6": ModelPriceData(
+        input=3.00, output=15.00, cached=0.30, cache_write=3.75,
+    ),
+    "aws/anthropic/bedrock-claude-sonnet-4-5": ModelPriceData(
+        input=3.00, output=15.00, cached=0.30, cache_write=3.75,
+    ),
+    "aws/anthropic/bedrock-claude-haiku-4-5": ModelPriceData(
+        input=1.00, output=5.00, cached=0.10, cache_write=1.25,
+    ),
     # --- Anthropic direct API aliases (no AWS prefix) ---
-    "claude-opus-4-7": {
-        "input": 5.00,
-        "output": 25.00,
-        "cached": 0.50,
-        "cache_write": 6.25,
-    },
-    "claude-opus-4-6": {
-        "input": 5.00,
-        "output": 25.00,
-        "cached": 0.50,
-        "cache_write": 6.25,
-    },
-    "claude-opus-4-5": {
-        "input": 5.00,
-        "output": 25.00,
-        "cached": 0.50,
-        "cache_write": 6.25,
-    },
-    "claude-sonnet-4-6": {
-        "input": 3.00,
-        "output": 15.00,
-        "cached": 0.30,
-        "cache_write": 3.75,
-    },
-    "claude-sonnet-4-5": {
-        "input": 3.00,
-        "output": 15.00,
-        "cached": 0.30,
-        "cache_write": 3.75,
-    },
-    "claude-haiku-4-5": {
-        "input": 1.00,
-        "output": 5.00,
-        "cached": 0.10,
-        "cache_write": 1.25,
-    },
+    "claude-opus-4-7": ModelPriceData(
+        input=5.00, output=25.00, cached=0.50, cache_write=6.25,
+    ),
+    "claude-opus-4-6": ModelPriceData(
+        input=5.00, output=25.00, cached=0.50, cache_write=6.25,
+    ),
+    "claude-opus-4-5": ModelPriceData(
+        input=5.00, output=25.00, cached=0.50, cache_write=6.25,
+    ),
+    "claude-sonnet-4-6": ModelPriceData(
+        input=3.00, output=15.00, cached=0.30, cache_write=3.75,
+    ),
+    "claude-sonnet-4-5": ModelPriceData(
+        input=3.00, output=15.00, cached=0.30, cache_write=3.75,
+    ),
+    "claude-haiku-4-5": ModelPriceData(
+        input=1.00, output=5.00, cached=0.10, cache_write=1.25,
+    ),
 }
+
+_UNKNOWN_MODEL_PRICE = ModelPriceData(input=0.0, output=0.0, cached=0.0)
 
 
 def estimate_model_cost(
@@ -145,7 +118,7 @@ def estimate_model_cost(
     completion_tokens: int,
     cached_tokens: int = 0,
     cache_creation_tokens: int = 0,
-    pricing: dict[str, dict[str, float]] | None = None,
+    pricing: dict[str, ModelPriceData] | None = None,
 ) -> dict[str, float]:
     """Estimate cost for a single model's token usage.
 
@@ -182,23 +155,14 @@ def estimate_model_cost(
         ``output_cost``, ``total_cost``.  Unknown models get zero
         prices and therefore zero costs across the board.
     """
-    prices = (pricing or MODEL_PRICING).get(
-        model,
-        {"input": 0.0, "output": 0.0, "cached": 0.0, "cache_write": 0.0},
-    )
-    # ``cache_write`` is optional in custom pricing tables — fall
-    # back to the base input price so unknown caching shapes don't
-    # mysteriously over- or under-count.
-    base_price = prices.get("input", 0.0)
-    cached_price = prices.get("cached", 0.0)
-    cache_write_price = prices.get("cache_write", base_price)
+    prices = (pricing or MODEL_PRICING).get(model, _UNKNOWN_MODEL_PRICE)
 
     base_input = max(prompt_tokens - cached_tokens - cache_creation_tokens, 0)
-    base_cost = (base_input / 1e6) * base_price
-    cached_cost = (cached_tokens / 1e6) * cached_price
-    cache_write_cost = (cache_creation_tokens / 1e6) * cache_write_price
+    base_cost = (base_input / 1e6) * prices.input
+    cached_cost = (cached_tokens / 1e6) * prices.cached
+    cache_write_cost = (cache_creation_tokens / 1e6) * prices.cache_write
     input_cost = base_cost + cached_cost + cache_write_cost
-    output_cost = (completion_tokens / 1e6) * prices.get("output", 0.0)
+    output_cost = (completion_tokens / 1e6) * prices.output
     return {
         "base_input_cost": round(base_cost, 6),
         "cached_input_cost": round(cached_cost, 6),
@@ -211,7 +175,7 @@ def estimate_model_cost(
 
 def estimate_cost(
     models_stats: dict[str, dict[str, object]],
-    pricing: dict[str, dict[str, float]] | None = None,
+    pricing: dict[str, ModelPriceData] | None = None,
 ) -> dict[str, object]:
     """Estimate cost from a routing-stats ``models`` dict.
 
@@ -281,7 +245,7 @@ def _as_float(value: object) -> float:
 
 def format_cost_report(
     stats: dict[str, object],
-    pricing: dict[str, dict[str, float]] | None = None,
+    pricing: dict[str, ModelPriceData] | None = None,
 ) -> str:
     """Format a human-readable cost report from routing stats.
 

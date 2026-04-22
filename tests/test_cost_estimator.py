@@ -14,6 +14,7 @@ import pytest
 
 from nemo_switchyard.core.cost_estimator import (
     MODEL_PRICING,
+    ModelPriceData,
     estimate_cost,
     estimate_model_cost,
     format_cost_report,
@@ -161,10 +162,17 @@ class TestEstimateModelCostEdgeCases:
         assert r["cached_input_cost"] > 0
         assert r["cache_write_cost"] > 0
 
-    def test_unknown_cache_write_key_falls_back_to_input_price(self) -> None:
-        """Custom pricing tables without ``cache_write`` use ``input`` price."""
+    def test_cache_write_defaults_to_zero_when_omitted(self) -> None:
+        """Custom ``ModelPriceData`` without ``cache_write`` bills no premium.
+
+        The dataclass default is ``cache_write=0.0``, so callers who
+        forget the field get no cache-write cost at all — the
+        previous stringly-typed fallback (silently reuse the input
+        price) is gone.  Explicit ``cache_write=<input>`` is the
+        correct way to match OpenAI-style "no premium" pricing.
+        """
         custom = {
-            "my-model": {"input": 10.0, "output": 20.0, "cached": 1.0},
+            "my-model": ModelPriceData(input=10.0, output=20.0, cached=1.0),
         }
         r = estimate_model_cost(
             "my-model",
@@ -173,7 +181,23 @@ class TestEstimateModelCostEdgeCases:
             cache_creation_tokens=100,
             pricing=custom,
         )
-        # cache_write price defaults to input (10.0) → 100 * 10/1e6 = 0.001
+        assert r["cache_write_cost"] == 0.0
+
+    def test_cache_write_matches_input_when_explicit(self) -> None:
+        """OpenAI-style 'no premium' pricing — set ``cache_write=input``."""
+        custom = {
+            "my-model": ModelPriceData(
+                input=10.0, output=20.0, cached=1.0, cache_write=10.0,
+            ),
+        }
+        r = estimate_model_cost(
+            "my-model",
+            prompt_tokens=1000,
+            completion_tokens=500,
+            cache_creation_tokens=100,
+            pricing=custom,
+        )
+        # 100 * 10 / 1e6 = 0.001
         assert r["cache_write_cost"] == pytest.approx(0.001, abs=1e-6)
 
 
@@ -293,9 +317,9 @@ class TestModelPricingTable:
     def test_anthropic_entries_have_cache_write_premium(self, model: str) -> None:
         """Anthropic entries must have cache_write > input (1.25x rule)."""
         prices = MODEL_PRICING[model]
-        assert prices["cache_write"] > prices["input"], model
+        assert prices.cache_write > prices.input, model
         # And cached should be a significant discount from input.
-        assert prices["cached"] < prices["input"] * 0.2, model
+        assert prices.cached < prices.input * 0.2, model
 
     @pytest.mark.parametrize("model", [
         "openai/openai/gpt-5.2",
@@ -304,4 +328,4 @@ class TestModelPricingTable:
     def test_openai_entries_have_no_cache_write_premium(self, model: str) -> None:
         """OpenAI-style entries: cache_write == input (no write charge)."""
         prices = MODEL_PRICING[model]
-        assert prices["cache_write"] == prices["input"], model
+        assert prices.cache_write == prices.input, model
