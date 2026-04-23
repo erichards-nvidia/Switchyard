@@ -766,3 +766,218 @@ def test_public_api_exposes_random_routing_types():
     assert _Config.__name__ == "RandomRoutingConfig"
     assert _Backend is RandomRoutingLLMBackend
     assert _Tier.__name__ == "RandomRoutingTier"
+
+
+# ---------------------------------------------------------------------------
+# ``launch claude`` subcommand — parser + dispatch
+# ---------------------------------------------------------------------------
+
+
+class TestLaunchClaudeParsing:
+    """Flag layout for ``nemo-switchyard-v2 launch claude``."""
+
+    def test_model_and_preset_both_optional_at_parse_time(self):
+        """Parser allows missing both — validation happens in ``_cmd_launch_claude``."""
+        parser = _build_parser()
+        args = parser.parse_args(["launch", "claude"])
+        assert args.model is None
+        assert args.preset is None
+
+    def test_model_alone_parses(self):
+        parser = _build_parser()
+        args = parser.parse_args([
+            "launch", "claude", "--model", "nvidia/moonshotai/kimi-k2.5",
+        ])
+        assert args.model == "nvidia/moonshotai/kimi-k2.5"
+        assert args.preset is None
+
+    @pytest.mark.parametrize("recipe_id", RandomRoutingPresets.RECIPES)
+    def test_every_preset_accepted(self, recipe_id):
+        parser = _build_parser()
+        args = parser.parse_args(["launch", "claude", "--preset", recipe_id])
+        assert args.preset == recipe_id
+        assert args.model is None
+
+    def test_unknown_preset_rejected_by_choices(self):
+        parser = _build_parser()
+        with pytest.raises(SystemExit):
+            parser.parse_args(["launch", "claude", "--preset", "bogus_pair"])
+
+    def test_strong_probability_default(self):
+        parser = _build_parser()
+        args = parser.parse_args([
+            "launch", "claude", "--preset", "opus_kimi",
+        ])
+        assert args.strong_probability == 0.5
+
+    def test_strong_probability_override(self):
+        parser = _build_parser()
+        args = parser.parse_args([
+            "launch", "claude", "--preset", "opus_kimi",
+            "--strong-probability", "0.25",
+        ])
+        assert args.strong_probability == 0.25
+
+
+@pytest.fixture
+def _launch_patched(monkeypatch):
+    """Stub credential resolution + both launch entrypoints.
+
+    Neither ``launch_claude`` (passthrough) nor
+    ``launch_claude_random_routing`` (presets) is allowed to actually
+    start uvicorn in tests — we patch both and return the mock pair
+    so assertions can inspect which one was called with which args.
+    """
+    monkeypatch.setattr(
+        "nemo_switchyard.foundation.server.run_server_v2.resolve_config_with_secrets",
+        lambda args, **_kw: (getattr(args, "api_key", None),
+                             getattr(args, "api_base", None)),
+    )
+    mock_passthrough = MagicMock(return_value=0)
+    mock_random = MagicMock(return_value=0)
+    monkeypatch.setattr(
+        "nemo_switchyard.foundation.server.launch_claude.launch_claude",
+        mock_passthrough,
+    )
+    monkeypatch.setattr(
+        "nemo_switchyard.foundation.server.launch_claude.launch_claude_random_routing",
+        mock_random,
+    )
+    return mock_passthrough, mock_random
+
+
+class TestLaunchClaudeDispatch:
+    """``_cmd_launch_claude`` routes to the right launcher by flag combo."""
+
+    def test_model_dispatches_to_passthrough_launcher(self, _launch_patched):
+        mock_passthrough, mock_random = _launch_patched
+        parser = _build_parser()
+        args = parser.parse_args([
+            "launch", "claude",
+            "--model", "nvidia/moonshotai/kimi-k2.5",
+            "--api-key", "sk-test",
+        ])
+        with pytest.raises(SystemExit) as exc_info:
+            args.func(args)
+        # Successful dispatch — SystemExit carries the launcher's return
+        # code (0 from the mock).  Non-zero would signal an error path.
+        assert exc_info.value.code == 0
+
+        assert mock_passthrough.called
+        assert not mock_random.called
+        kwargs = mock_passthrough.call_args.kwargs
+        assert kwargs["model"] == "nvidia/moonshotai/kimi-k2.5"
+        assert kwargs["api_key"] == "sk-test"
+
+    def test_preset_dispatches_to_random_routing_launcher(self, _launch_patched):
+        mock_passthrough, mock_random = _launch_patched
+        parser = _build_parser()
+        args = parser.parse_args([
+            "launch", "claude",
+            "--preset", "opus_kimi",
+            "--api-key", "sk-test",
+            "--strong-probability", "0.25",
+        ])
+        with pytest.raises(SystemExit) as exc_info:
+            args.func(args)
+        assert exc_info.value.code == 0
+
+        assert mock_random.called
+        assert not mock_passthrough.called
+        kwargs = mock_random.call_args.kwargs
+        config = kwargs["config"]
+        # Preset identity: opus_kimi pair with the CLI's probability.
+        expected = RandomRoutingPresets.opus_kimi(
+            api_key="sk-test", strong_probability=0.25,
+        )
+        assert config.strong.model == expected.strong.model
+        assert config.weak.model == expected.weak.model
+        assert config.strong_probability == 0.25
+        assert config.strong.api_key == "sk-test"
+
+    def test_preset_with_explicit_base_url_passes_through(self, _launch_patched):
+        _, mock_random = _launch_patched
+        parser = _build_parser()
+        args = parser.parse_args([
+            "launch", "claude",
+            "--preset", "opus_kimi",
+            "--api-key", "sk-test",
+            "--base-url", "https://custom.example/v1",
+        ])
+        with pytest.raises(SystemExit):
+            args.func(args)
+
+        config = mock_random.call_args.kwargs["config"]
+        assert config.strong.base_url == "https://custom.example/v1"
+        assert config.weak.base_url == "https://custom.example/v1"
+
+    def test_preset_without_base_url_keeps_preset_default(self, _launch_patched):
+        _, mock_random = _launch_patched
+        parser = _build_parser()
+        args = parser.parse_args([
+            "launch", "claude",
+            "--preset", "opus_kimi",
+            "--api-key", "sk-test",
+        ])
+        with pytest.raises(SystemExit):
+            args.func(args)
+
+        # Preset's declared default is the NVIDIA Inference Hub URL —
+        # the CLI must not silently shadow that with its own default
+        # when the user didn't pass ``--base-url``.
+        expected = RandomRoutingPresets.opus_kimi(api_key="sk-test")
+        config = mock_random.call_args.kwargs["config"]
+        assert config.strong.base_url == expected.strong.base_url
+        assert config.weak.base_url == expected.weak.base_url
+
+    def test_model_and_preset_conflict_raises(self, _launch_patched):
+        parser = _build_parser()
+        args = parser.parse_args([
+            "launch", "claude",
+            "--model", "foo",
+            "--preset", "opus_kimi",
+            "--api-key", "sk-test",
+        ])
+        with pytest.raises(SystemExit) as exc_info:
+            args.func(args)
+        assert "mutually exclusive" in str(exc_info.value)
+
+    def test_missing_model_and_preset_raises(self, _launch_patched):
+        parser = _build_parser()
+        args = parser.parse_args([
+            "launch", "claude",
+            "--api-key", "sk-test",
+        ])
+        with pytest.raises(SystemExit) as exc_info:
+            args.func(args)
+        # Error must name both alternatives so the user knows their fix.
+        msg = str(exc_info.value)
+        assert "--model" in msg
+        assert "--preset" in msg
+
+    def test_claude_args_forwarded_in_passthrough_mode(self, _launch_patched):
+        mock_passthrough, _ = _launch_patched
+        parser = _build_parser()
+        args = parser.parse_args([
+            "launch", "claude",
+            "--model", "foo",
+            "--api-key", "sk-test",
+            "--", "--version",
+        ])
+        with pytest.raises(SystemExit):
+            args.func(args)
+        # Leading ``--`` sentinel is stripped before forwarding.
+        assert mock_passthrough.call_args.kwargs["claude_args"] == ["--version"]
+
+    def test_claude_args_forwarded_in_preset_mode(self, _launch_patched):
+        _, mock_random = _launch_patched
+        parser = _build_parser()
+        args = parser.parse_args([
+            "launch", "claude",
+            "--preset", "opus_kimi",
+            "--api-key", "sk-test",
+            "--", "--help",
+        ])
+        with pytest.raises(SystemExit):
+            args.func(args)
+        assert mock_random.call_args.kwargs["claude_args"] == ["--help"]

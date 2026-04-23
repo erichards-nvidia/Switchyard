@@ -5,8 +5,9 @@ Subcommands:
     passthrough     Direct proxy to a single OpenAI-compatible backend.
     random-routing  Weighted-coin strong/weak routing for benchmarks
                     (TerminalBench, PinchBench, SWE-bench).
-    launch claude   One-command UX — start a passthrough proxy and spawn
-                    Claude Code against it in the same terminal.
+    launch claude   One-command UX — start a passthrough or random-routing
+                    proxy and spawn Claude Code against it in the same
+                    terminal.
 
 Examples::
 
@@ -19,6 +20,7 @@ Examples::
     nemo-switchyard-v2 random-routing \\
         --preset opus_nemotron_super --strong-probability 0.5 --port 4000
     nemo-switchyard-v2 launch claude --model nvidia/moonshotai/kimi-k2.5
+    nemo-switchyard-v2 launch claude --preset opus_kimi --strong-probability 0.5
 
 V2 is intentionally lean — each subcommand delegates to
 :class:`SwitchyardV2Recipes`, which owns chain assembly.  Shared CLI
@@ -363,8 +365,49 @@ _DEFAULT_INFERENCE_HUB_BASE_URL = "https://inference-api.nvidia.com/v1"
 
 
 def _cmd_launch_claude(args: argparse.Namespace) -> None:
-    """One-command UX: start a V2 passthrough proxy and spawn ``claude`` against it."""
-    from nemo_switchyard.foundation.server.launch_claude import launch_claude
+    """One-command UX: start a V2 proxy and spawn ``claude`` against it.
+
+    Two modes selected by mutually-exclusive flags:
+
+    * ``--model``  → single-model passthrough (the original UX).  Each
+      ``/v1/messages`` request has its model rewritten to ``--model``
+      and forwarded to ``--base-url`` through the probe-selected
+      native / translated chain.
+    * ``--preset`` → random routing via a named
+      :class:`RandomRoutingPresets` pair (e.g. ``opus_kimi``).  Each
+      request rolls a weighted coin inside the
+      :class:`RandomRoutingLLMBackend`; the picked tier decides the
+      model and wire format per request.  ``--strong-probability``
+      tunes the coin bias (default 0.5).
+
+    Other tier-level flags (``--strong-model`` / ``--weak-model`` +
+    per-tier tuning) intentionally aren't exposed here — callers who
+    need that surface should use the standalone
+    ``random-routing`` subcommand and launch ``claude`` themselves
+    with ``ANTHROPIC_BASE_URL`` pointed at the long-running server.
+    """
+    from nemo_switchyard.foundation.server.launch_claude import (
+        launch_claude,
+        launch_claude_random_routing,
+    )
+
+    # ---- Mutual exclusion ---------------------------------------------
+    # argparse can't express "exactly one of --model / --preset" nicely
+    # when both are optional, so the check lives here.  Doing it before
+    # credential resolution keeps the error loud and fast for users who
+    # type the wrong flag combo on a machine without NVIDIA_API_KEY.
+    if args.model and args.preset:
+        raise SystemExit(
+            "launch claude: --model and --preset are mutually exclusive. "
+            "Use --model <name> for single-model passthrough, or "
+            "--preset <id> for random routing."
+        )
+    if not args.model and not args.preset:
+        raise SystemExit(
+            "launch claude: requires either --model <name> for passthrough "
+            f"or --preset <id> for random routing (presets: "
+            f"{', '.join(RandomRoutingPresets.RECIPES)})."
+        )
 
     # Inference Hub API keys live under NVIDIA_API_KEY in practice; fall
     # back to OPENAI_API_KEY (and ANTHROPIC_API_KEY for completeness).
@@ -378,7 +421,6 @@ def _cmd_launch_claude(args: argparse.Namespace) -> None:
         secrets_section_priority=("nvidia",),
     )
 
-    resolved_base_url = base_url or _DEFAULT_INFERENCE_HUB_BASE_URL
     if not api_key:
         logger.warning(
             "No API key resolved. Set --api-key, NVIDIA_API_KEY, OPENAI_API_KEY, "
@@ -394,12 +436,47 @@ def _cmd_launch_claude(args: argparse.Namespace) -> None:
     if claude_args and claude_args[0] == "--":
         claude_args = claude_args[1:]
 
-    raise SystemExit(launch_claude(
-        model=args.model,
-        base_url=resolved_base_url,
-        api_key=api_key,
+    # -------------------- Passthrough path ----------------------------
+    if args.model:
+        resolved_base_url = base_url or _DEFAULT_INFERENCE_HUB_BASE_URL
+        raise SystemExit(launch_claude(
+            model=args.model,
+            base_url=resolved_base_url,
+            api_key=api_key,
+            port=args.port,
+            timeout=args.timeout,
+            claude_args=claude_args,
+        ))
+
+    # -------------------- Random-routing path -------------------------
+    # Mirrors ``_build_preset_config``: omit ``base_url`` when the
+    # caller didn't supply one (env var / --base-url) so the preset's
+    # declared default (currently NVIDIA Inference Hub) keeps the
+    # canonical URL in one place.  Same handling for ``api_key`` — each
+    # preset tolerates ``None`` and lets downstream backend construction
+    # surface the credential miss.
+    factory = RandomRoutingPresets.get(args.preset)
+    if base_url:
+        config = factory(
+            api_key=api_key,
+            base_url=base_url,
+            strong_probability=args.strong_probability,
+        )
+    else:
+        config = factory(
+            api_key=api_key,
+            strong_probability=args.strong_probability,
+        )
+
+    logger.info(
+        "launch claude: random-routing preset=%s strong=%s weak=%s p_strong=%.3f",
+        args.preset, config.strong.model, config.weak.model,
+        config.strong_probability,
+    )
+
+    raise SystemExit(launch_claude_random_routing(
+        config=config,
         port=args.port,
-        timeout=args.timeout,
         claude_args=claude_args,
     ))
 
@@ -616,26 +693,60 @@ def _build_parser() -> argparse.ArgumentParser:
     # -- launch claude --
     lc = launch_sub.add_parser(
         "claude",
-        help="Launch Claude Code with a V2 passthrough proxy (one terminal, one command)",
+        help="Launch Claude Code with a V2 proxy (one terminal, one command)",
         description=(
-            "Starts a V2 passthrough proxy on an auto-picked free local "
-            "port, then spawns `claude` with ANTHROPIC_BASE_URL, "
-            "ANTHROPIC_AUTH_TOKEN, and ANTHROPIC_MODEL preset (ollama-style). "
-            "Every request's model field is rewritten to --model and "
-            "forwarded to --base-url (default: NVIDIA Inference Hub). "
-            "Proxy shuts down when claude exits."
+            "Starts a V2 proxy on an auto-picked free local port, then "
+            "spawns `claude` with ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN, "
+            "and ANTHROPIC_MODEL preset (ollama-style).  Proxy shuts down "
+            "when claude exits.\n\n"
+            "Two modes (exactly one required):\n"
+            "  --model X   single-model passthrough — every request is "
+            "rewritten to model=X and forwarded to --base-url.\n"
+            "  --preset X  random routing via a named strong/weak preset "
+            "(e.g. opus_kimi) — each request rolls a weighted coin "
+            "(--strong-probability) between the preset's strong and weak "
+            "tiers.  Model identity and per-tier tuning come from the "
+            "preset; callers only vary --api-key / --base-url / "
+            "--strong-probability."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    # ``--model`` and ``--preset`` are mutually exclusive but neither is
+    # argparse-required: the ``launch claude --help`` path should show
+    # both options side-by-side.  Exact-one-of validation lives in
+    # :func:`_cmd_launch_claude` so the error can quote the user's flag
+    # combo.
+    lc.add_argument(
+        "--model", type=str, default=None,
+        help=(
+            "Passthrough mode: model name on the backend "
+            "(e.g. nvidia/moonshotai/kimi-k2.5).  Mutually exclusive "
+            "with --preset."
         ),
     )
     lc.add_argument(
-        "--model", required=True,
-        help="Model name on the backend (e.g. nvidia/moonshotai/kimi-k2.5)",
+        "--preset", type=str, default=None,
+        choices=RandomRoutingPresets.RECIPES,
+        help=(
+            "Random-routing mode: named strong/weak preset from "
+            "RandomRoutingPresets.  Mutually exclusive with --model."
+        ),
+    )
+    lc.add_argument(
+        "--strong-probability", type=float, default=0.5,
+        help=(
+            "Random-routing mode: probability of picking the strong "
+            "tier, in [0.0, 1.0].  Ignored when --model is used "
+            "(default: 0.5)."
+        ),
     )
     lc.add_argument(
         "--base-url", type=str, default=None,
         help=(
             "Backend base URL (default: "
             f"{_DEFAULT_INFERENCE_HUB_BASE_URL}, or NVIDIA_BASE_URL / "
-            "OPENAI_BASE_URL env var)"
+            "OPENAI_BASE_URL env var).  For --preset, omitting this "
+            "lets the preset's declared default win."
         ),
     )
     lc.add_argument(
@@ -648,7 +759,10 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     lc.add_argument(
         "--timeout", type=float, default=None,
-        help="Request timeout in seconds for the backend LLM client",
+        help=(
+            "Request timeout in seconds for the backend LLM client "
+            "(passthrough mode only; presets use their own default)"
+        ),
     )
     lc.add_argument(
         "claude_args", nargs=argparse.REMAINDER,

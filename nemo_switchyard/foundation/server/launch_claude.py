@@ -1,24 +1,25 @@
-"""One-command `claude` + V2 passthrough proxy supervisor.
+"""One-command `claude` + V2 proxy supervisor.
 
-Implements the ``nemo-switchyard-v2 launch claude --model <name>`` UX:
-spin up an in-process V2 passthrough proxy on a free local port, wait
-for it to be ready, then spawn ``claude`` as a foreground child with
-``ANTHROPIC_BASE_URL`` / ``ANTHROPIC_AUTH_TOKEN`` / ``ANTHROPIC_MODEL``
-preset (ollama convention) so Claude Code talks to the proxy without
-going through its own auth setup wizard. When ``claude`` exits (or
-Ctrl-C), the proxy is torn down cleanly.
+Implements two UXes on top of a single chain-agnostic runner:
 
-Every ``/v1/messages`` request from Claude Code is force-rewritten to
-carry ``--model`` regardless of what Claude Code sent, so the user's
-chosen model on the backend (e.g. NVIDIA Inference Hub) is always what
-runs — mirroring the ``ollama launch claude --model X`` mental model.
+* ``nemo-switchyard-v2 launch claude --model <name>`` — single-model
+  passthrough.  Spin up an in-process V2 passthrough proxy on a free
+  local port, probe the backend for native ``POST /v1/messages``
+  support, build the matching chain
+  (:class:`AnthropicNativeLLMBackend` or :class:`OpenAILLMBackend`
+  with translation), then spawn ``claude`` against the proxy.
+* ``nemo-switchyard-v2 launch claude --preset <id>`` — weighted-coin
+  random routing across the preset's strong / weak tiers.  Same
+  supervisor loop, different chain: the
+  :class:`RandomRoutingLLMBackend` picks a tier per request so every
+  Claude Code call is a fresh coin toss, while ``ANTHROPIC_MODEL`` is
+  pinned to the preset's strong model for display purposes only (the
+  router rewrites ``body["model"]`` regardless).
 
-Routing mode is auto-selected at startup: if the backend accepts
-``POST /v1/messages`` natively (probed via :func:`probe_anthropic_messages_support`),
-requests flow through :class:`AnthropicNativeLLMBackend` with zero
-format translation. Otherwise the chain falls back to
-:class:`OpenAILLMBackend` with the existing Anthropic ↔ OpenAI Chat
-translation.
+In both modes ``ANTHROPIC_BASE_URL`` / ``ANTHROPIC_AUTH_TOKEN`` /
+``ANTHROPIC_MODEL`` are preset (ollama convention) so Claude Code
+talks to the proxy without going through its own auth setup wizard.
+When ``claude`` exits (or Ctrl-C), the proxy is torn down cleanly.
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import uvicorn
 from anthropic import AsyncAnthropic
@@ -53,6 +55,11 @@ from nemo_switchyard.foundation.server.anthropic_probe import (
     probe_anthropic_messages_support,
     strip_v1_suffix,
 )
+
+if TYPE_CHECKING:
+    from nemo_switchyard.foundation.usage_cases.random_routing import (
+        RandomRoutingConfig,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -259,19 +266,27 @@ def _supervise_claude(
         return _EXIT_SIGINT
 
 
-def launch_claude(
+def _run_claude_with_switchyard(
+    switchyard: SwitchyardV2,
     *,
-    model: str,
-    base_url: str,
-    api_key: str,
+    display_model: str,
     port: int | None,
-    timeout: float | None,
     claude_args: list[str],
 ) -> int:
-    """Start a V2 passthrough proxy and run ``claude`` against it.
+    """Chain-agnostic supervisor: host ``switchyard`` then spawn claude.
 
-    Returns the ``claude`` process's exit code (or ``127`` if the
-    binary wasn't found, ``130`` on Ctrl-C).
+    Takes a pre-built :class:`SwitchyardV2` and a display-only model
+    name.  The caller decides what's in the chain (single-model
+    passthrough, random routing across a preset, latency-service
+    pool, …) — this function owns only the uvicorn-in-a-thread +
+    ``claude`` supervision + env-var injection boilerplate that is
+    identical across those modes.
+
+    ``display_model`` is forwarded to ``ANTHROPIC_MODEL`` /
+    ``ANTHROPIC_SMALL_FAST_MODEL`` so Claude Code's ``/model`` picker
+    and status line show something sensible.  For random-routing
+    chains it's cosmetic — the actual per-request model is decided
+    inside the chain's :class:`LLMBackend`.
     """
     claude_bin = _find_claude_binary()
     if claude_bin is None:
@@ -285,7 +300,8 @@ def launch_claude(
     # Silence INFO chatter from every logger that shares our stderr with
     # Claude Code's TUI. Without this, each of the following interleaves
     # with the interactive UI and corrupts the rendering:
-    #   * nemo_switchyard.* — endpoint registration, client init
+    #   * nemo_switchyard.* — endpoint registration, client init, router
+    #     picks
     #   * httpx — one INFO line per upstream HTTP call (spams constantly
     #     as the user types in the shell)
     #   * uvicorn / uvicorn.access — HTTP access log per request
@@ -300,12 +316,6 @@ def launch_claude(
     logger.setLevel(logging.INFO)
 
     resolved_port = port if port is not None else _find_free_port()
-    # Probe first, then build the right chain. ``asyncio.run`` is fine
-    # here — we're on the main thread with no existing event loop, and
-    # uvicorn's own loop runs in a separate thread later.
-    switchyard = asyncio.run(
-        _select_and_build_switchyard(model, api_key, base_url, timeout),
-    )
     server, thread = _spawn_proxy_thread(switchyard, resolved_port)
 
     try:
@@ -317,8 +327,76 @@ def launch_claude(
             return 1
 
         # One concise status line before handing off to claude.
-        logger.info("switchyard → %s (proxy :%d)", model, resolved_port)
-        return _supervise_claude(claude_bin, claude_args, resolved_port, model)
+        logger.info(
+            "switchyard → %s (proxy :%d)", display_model, resolved_port,
+        )
+        return _supervise_claude(
+            claude_bin, claude_args, resolved_port, display_model,
+        )
     finally:
         server.should_exit = True
         thread.join(timeout=_SHUTDOWN_JOIN_S)
+
+
+def launch_claude(
+    *,
+    model: str,
+    base_url: str,
+    api_key: str,
+    port: int | None,
+    timeout: float | None,
+    claude_args: list[str],
+) -> int:
+    """Start a V2 passthrough proxy and run ``claude`` against it.
+
+    Single-model UX — every ``/v1/messages`` request is rewritten to
+    carry ``model`` and forwarded to ``base_url`` via the probe-selected
+    chain (native Anthropic if the backend speaks it, OpenAI Chat
+    translation otherwise).
+
+    Returns the ``claude`` process's exit code (or ``127`` if the
+    binary wasn't found, ``130`` on Ctrl-C).
+    """
+    # Probe first, then build the right chain. ``asyncio.run`` is fine
+    # here — we're on the main thread with no existing event loop, and
+    # uvicorn's own loop runs in a separate thread inside the runner.
+    switchyard = asyncio.run(
+        _select_and_build_switchyard(model, api_key, base_url, timeout),
+    )
+    return _run_claude_with_switchyard(
+        switchyard,
+        display_model=model,
+        port=port,
+        claude_args=claude_args,
+    )
+
+
+def launch_claude_random_routing(
+    *,
+    config: "RandomRoutingConfig",
+    port: int | None,
+    claude_args: list[str],
+) -> int:
+    """Start a V2 random-routing proxy and run ``claude`` against it.
+
+    Each request rolls ``rng.random() < strong_probability`` inside
+    the :class:`RandomRoutingLLMBackend`; the picked tier's model
+    and wire format are used for that request only.  The
+    ``ANTHROPIC_MODEL`` env var is pinned to ``config.strong.model``
+    (cosmetic only — the router rewrites the body model per request).
+
+    Returns the ``claude`` process's exit code (or ``127`` if the
+    binary wasn't found, ``130`` on Ctrl-C).
+    """
+    # Local import mirrors how recipes module defers its own
+    # random-routing import: keeps ``launch_claude`` fast to load in
+    # passthrough-only test environments that don't need the router.
+    from nemo_switchyard.foundation.infra.recipes import SwitchyardV2Recipes
+
+    switchyard = SwitchyardV2Recipes.random_routing_recipe(config)
+    return _run_claude_with_switchyard(
+        switchyard,
+        display_model=config.strong.model,
+        port=port,
+        claude_args=claude_args,
+    )
