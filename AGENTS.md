@@ -167,6 +167,9 @@ uv sync --extra dev     # Dev
 
 ## Commands
 
+### Basic Python and Linting
+When working with Python, invoke the relevant /astral:<skill> for uv, ty, and ruff to ensure best practices are followed.
+
 ### Running the V2 server (preferred)
 
 ```bash
