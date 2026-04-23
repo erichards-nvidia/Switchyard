@@ -225,13 +225,15 @@ pytest tests/test_processors.py::test_message_history_processor -v
 pytest tests/offline_production_tests/ -v -x
 pytest tests/offline_production_tests/v2/ -v -x
 
-# Lint / type check
-ruff check .
-ruff check nemo_switchyard/path/to/file.py
-mypy nemo_switchyard
+# Lint / type check — run these before every commit
+uv run ruff check .               # must be zero errors
+uv run ruff check nemo_switchyard/path/to/file.py  # targeted check
+uv run mypy nemo_switchyard       # type check (strict)
 ```
 
 All tests stop on first failure by default (`addopts = -x` in `pyproject.toml`). Override with `--no-x`. Async test mode is `auto` — no `@pytest.mark.asyncio` decorators needed.
+
+> **Pre-commit gate**: `uv run ruff check .` **must pass with zero errors** before any commit or push. The CI lint job runs the same command. Lint failures in CI are embarrassing and avoidable — always run ruff locally first.
 
 ### Benchmarks
 
@@ -347,7 +349,7 @@ Credentials can also be loaded from `secrets/secrets.json` — the server CLI re
 
 - Build new features on V2 (`foundation/`), not V1.
 - Match file names to the class they export (snake_case). Rename bad names when you touch them.
-- Run `ruff check .` and `pytest tests/` before considering work complete.
+- Run `uv run ruff check .` (must be zero errors) and `pytest tests/` before considering work complete. Never push code that fails `ruff check`.
 - Export new public classes from `__init__.py` with `__all__`.
 - Write unit tests for new roles (V2) and strategies (V1 bug fixes).
 - Use `ProxyContext.metadata` for cross-component state within a request.

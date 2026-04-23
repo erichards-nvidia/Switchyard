@@ -2962,7 +2962,7 @@ class TestLangGraphRecipeFactory:
         )
         assert "nemotron" in reviewer_id or "claude" in reviewer_id, (
             "Default reviewer should be a different-family model for "
-            "independent failure modes; got {!r}".format(reviewer_id)
+            f"independent failure modes; got {reviewer_id!r}"
         )
 
     def test_evaluator_optimizer_reviewer_uses_structured_json_prompt(self):

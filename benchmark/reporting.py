@@ -8,7 +8,6 @@ import json
 import logging
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
 
 from benchmark.config import BenchmarkConfig, BenchmarkResult, BenchmarkType
 
@@ -17,7 +16,7 @@ logger = logging.getLogger(__name__)
 
 def load_results_from_directory(
     results_dir: Path,
-    benchmark_filter: Optional[BenchmarkType] = None,
+    benchmark_filter: BenchmarkType | None = None,
 ) -> list[BenchmarkResult]:
     """Load all benchmark results from a directory.
 
@@ -127,8 +126,8 @@ def compare_primary_baseline(
 
 def generate_summary_report(
     results: list[BenchmarkResult],
-    comparisons: Optional[list[dict]] = None,
-    config: Optional[BenchmarkConfig] = None,
+    comparisons: list[dict] | None = None,
+    config: BenchmarkConfig | None = None,
 ) -> str:
     """Generate a comprehensive markdown summary report.
 
@@ -174,7 +173,7 @@ def generate_summary_report(
     lines.extend([
         "## Executive Summary",
         "",
-        f"- **Benchmarks Run:** {len(set(r.benchmark for r in results))}",
+        f"- **Benchmarks Run:** {len({r.benchmark for r in results})}",
         success_rate_line,
     ])
 
@@ -354,8 +353,8 @@ def generate_summary_report(
 
 def generate_json_report(
     results: list[BenchmarkResult],
-    comparisons: Optional[list[dict]] = None,
-    config: Optional[BenchmarkConfig] = None,
+    comparisons: list[dict] | None = None,
+    config: BenchmarkConfig | None = None,
 ) -> dict:
     """Generate a JSON formatted report.
 
@@ -377,7 +376,7 @@ def generate_json_report(
         "results": [r.to_dict() for r in results],
         "comparisons": comparisons or [],
         "summary": {
-            "total_benchmarks": len(set(r.benchmark for r in results)),
+            "total_benchmarks": len({r.benchmark for r in results}),
             "primary_results": len([r for r in results if not r.is_baseline]),
             "baseline_results": len([r for r in results if r.is_baseline]),
             "success_rate": sum(1 for r in results if r.success) / len(results) if results else 0,

@@ -14,7 +14,6 @@ import re
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
 
 from benchmark.config import BenchmarkConfig, BenchmarkResult, BenchmarkType
 from benchmark.utils import run_subprocess_with_progress, timed_execution
@@ -55,7 +54,7 @@ def _check_harbor_installed() -> tuple[bool, str]:
 
 def _parse_harbor_progress(
     line: str,
-) -> Optional[tuple[Optional[int], Optional[int], str]]:
+) -> tuple[int | None, int | None, str] | None:
     """Parse ``harbor run`` progress output.
 
     Harbor emits lines like::

@@ -8,7 +8,6 @@ Agent:     terminus-2 (built-in Harbor agent, no custom import needed)
 """
 
 import logging
-from typing import Optional
 
 from benchmark.config import BenchmarkConfig, BenchmarkResult, BenchmarkType
 from benchmark.runners.harbor_runner import HarborRunConfig, run_harbor
@@ -25,8 +24,8 @@ SMOKE_TEST_N_TASKS = 1
 def run_terminalbench(
     config: BenchmarkConfig,
     smoke_test: bool = False,
-    n_tasks: Optional[int] = None,
-    task_name: Optional[str] = None,
+    n_tasks: int | None = None,
+    task_name: str | None = None,
     benchmark_type: BenchmarkType = BenchmarkType.TERMINALBENCH2,
 ) -> BenchmarkResult:
     """Run TerminalBench via Harbor.

@@ -16,7 +16,6 @@ import json
 import logging
 import re
 from pathlib import Path
-from typing import Optional
 
 from benchmark.config import BenchmarkConfig, BenchmarkResult, BenchmarkType
 from benchmark.utils import timed_execution
@@ -39,17 +38,17 @@ def check_hle_dependencies() -> tuple[bool, str]:
     missing = []
 
     try:
-        import openai
+        import openai  # noqa: F401
     except ImportError:
         missing.append("openai")
 
     try:
-        from datasets import load_dataset
+        from datasets import load_dataset  # noqa: F401
     except ImportError:
         missing.append("datasets")
 
     try:
-        from tqdm.asyncio import tqdm_asyncio
+        from tqdm.asyncio import tqdm_asyncio  # noqa: F401
     except ImportError:
         missing.append("tqdm")
 
@@ -77,9 +76,9 @@ def _load_cached_predictions(cache_path: Path) -> dict[str, dict]:
     """
     if cache_path.exists():
         try:
-            with open(cache_path, "r") as f:
+            with open(cache_path) as f:
                 return json.load(f)
-        except (json.JSONDecodeError, IOError) as e:
+        except (OSError, json.JSONDecodeError) as e:
             logger.warning(f"Failed to load cache from {cache_path}: {e}")
     return {}
 
@@ -94,13 +93,13 @@ def _save_cached_predictions(cache_path: Path, predictions: dict[str, dict]) -> 
     try:
         with open(cache_path, "w") as f:
             json.dump(predictions, f, indent=2)
-    except IOError as e:
+    except OSError as e:
         logger.warning(f"Failed to save cache to {cache_path}: {e}")
 
 
 def run_hle(
     config: BenchmarkConfig,
-    max_samples: Optional[int] = None,
+    max_samples: int | None = None,
     smoke_test: bool = False,
     num_workers: int = DEFAULT_NUM_WORKERS,
     max_completion_tokens: int = DEFAULT_MAX_COMPLETION_TOKENS,
@@ -134,7 +133,7 @@ def run_hle(
 
 async def _run_hle_async(
     config: BenchmarkConfig,
-    max_samples: Optional[int] = None,
+    max_samples: int | None = None,
     smoke_test: bool = False,
     num_workers: int = DEFAULT_NUM_WORKERS,
     max_completion_tokens: int = DEFAULT_MAX_COMPLETION_TOKENS,
@@ -173,7 +172,7 @@ async def _run_hle_async(
             dataset = dataset.select(range(min(max_samples, len(dataset))))
 
         # Convert to list for easier handling
-        questions = [dict(zip(dataset.column_names, values)) for values in zip(*[dataset[col] for col in dataset.column_names])]
+        questions = [dict(zip(dataset.column_names, values, strict=False)) for values in zip(*[dataset[col] for col in dataset.column_names], strict=False)]
 
         cache_path = _get_cache_path(config)
         predictions: dict[str, dict] = {}
@@ -369,7 +368,7 @@ async def _evaluate_sample_async(
     return result
 
 
-def _extract_answer_from_response(response: str) -> Optional[str]:
+def _extract_answer_from_response(response: str) -> str | None:
     """Extract the answer from a structured response.
 
     Args:
@@ -385,7 +384,7 @@ def _extract_answer_from_response(response: str) -> Optional[str]:
     return None
 
 
-def _extract_confidence(response: str) -> Optional[float]:
+def _extract_confidence(response: str) -> float | None:
     """Extract confidence score from response.
 
     Args:
@@ -449,7 +448,7 @@ def _check_answer(prediction: str, answer: str, question_type: str) -> bool:
     return False
 
 
-def _extract_first_number(text: str) -> Optional[float]:
+def _extract_first_number(text: str) -> float | None:
     """Extract the first numeric value from a string, if present."""
     match = re.search(r"-?\d+\.?\d*", text)
     if not match:
@@ -460,7 +459,7 @@ def _extract_first_number(text: str) -> Optional[float]:
         return None
 
 
-def _calculate_calibration_error(results: list[dict]) -> Optional[float]:
+def _calculate_calibration_error(results: list[dict]) -> float | None:
     """Calculate Expected Calibration Error (ECE).
 
     Args:

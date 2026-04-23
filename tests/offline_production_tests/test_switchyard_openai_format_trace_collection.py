@@ -46,10 +46,6 @@ import json
 import time
 
 import pytest
-
-# Mark all tests in this module as integration tests
-pytestmark = pytest.mark.integration
-
 import requests
 
 from tests.offline_production_tests.conftest import (
@@ -61,6 +57,9 @@ from tests.offline_production_tests.conftest import (
     parse_tool_arguments,
     verify_tool_call_structure,
 )
+
+# Mark all tests in this module as integration tests
+pytestmark = pytest.mark.integration
 
 # ============================================================================
 # TestModelsEndpoint — /v1/models pass-through via strategy
@@ -177,7 +176,7 @@ class TestTraceValidation:
         """Trace messages should include at least one user and one assistant message."""
         initial_count = len(get_all_traces(direct_proxy_server["rl_dir"], wait=0))
         harness.chat("Say yes.")
-        for i, trace in enumerate(get_all_traces(direct_proxy_server["rl_dir"])[initial_count:]):
+        for trace in get_all_traces(direct_proxy_server["rl_dir"])[initial_count:]:
             assert len(get_messages_by_role(trace, "user")) >= 1
             asst = get_messages_by_role(trace, "assistant")
             assert len(asst) >= 1
@@ -197,7 +196,7 @@ class TestTraceValidation:
         """Non-streaming traces should have token_count with valid values."""
         initial_count = len(get_all_traces(direct_proxy_server["rl_dir"], wait=0))
         harness.chat("Count to 3.")
-        for i, trace in enumerate(get_all_traces(direct_proxy_server["rl_dir"])[initial_count:]):
+        for trace in get_all_traces(direct_proxy_server["rl_dir"])[initial_count:]:
             if "token_count" in trace:
                 tc = trace["token_count"]
                 assert isinstance(tc, dict)

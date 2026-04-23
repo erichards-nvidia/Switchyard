@@ -35,13 +35,13 @@ def _make_strategy(
         NemoSwitchyardRouteLLMStrategy,
     )
 
-    defaults = dict(
-        router_type="random",
-        strong_model="strong-model",
-        weak_model="weak-model",
-        threshold=0.5,
-        enable_stats=False,
-    )
+    defaults = {
+        "router_type": "random",
+        "strong_model": "strong-model",
+        "weak_model": "weak-model",
+        "threshold": 0.5,
+        "enable_stats": False,
+    }
     defaults.update(overrides)
 
     if strong_backend is not None:

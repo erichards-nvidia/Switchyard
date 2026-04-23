@@ -2,7 +2,7 @@
 
 import json
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -22,27 +22,27 @@ from nemo_switchyard.server.endpoints.openai_responses_endpoint import (
 
 @dataclass
 class MockFunction:
-    name: Optional[str] = None
-    arguments: Optional[str] = None
+    name: str | None = None
+    arguments: str | None = None
 
 
 @dataclass
 class MockToolCallDelta:
     index: int = 0
-    id: Optional[str] = None
-    function: Optional[MockFunction] = None
+    id: str | None = None
+    function: MockFunction | None = None
 
 
 @dataclass
 class MockDelta:
-    content: Optional[str] = None
-    tool_calls: Optional[list[MockToolCallDelta]] = None
+    content: str | None = None
+    tool_calls: list[MockToolCallDelta] | None = None
 
 
 @dataclass
 class MockChoice:
-    delta: Optional[MockDelta] = None
-    finish_reason: Optional[str] = None
+    delta: MockDelta | None = None
+    finish_reason: str | None = None
 
 
 @dataclass
@@ -54,13 +54,13 @@ class MockUsage:
 
 @dataclass
 class MockChunk:
-    choices: Optional[list[MockChoice]] = None
-    usage: Optional[MockUsage] = None
+    choices: list[MockChoice] | None = None
+    usage: MockUsage | None = None
 
 
 async def _collect_events(
     chat_chunks: list[MockChunk],
-    body: Optional[dict[str, Any]] = None,
+    body: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Run stream_chat_to_responses_sse and collect all parsed events."""
     if body is None:

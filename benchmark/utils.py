@@ -4,10 +4,10 @@ import json
 import logging
 import subprocess
 import time
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Generator, Optional
 from urllib.parse import urlparse
 
 import httpx
@@ -153,7 +153,7 @@ def save_result(result: BenchmarkResult, path: Path) -> None:
     logger.info(f"Saved result to {path}")
 
 
-def load_result(path: Path) -> Optional[BenchmarkResult]:
+def load_result(path: Path) -> BenchmarkResult | None:
     """Load a benchmark result from a JSON file.
 
     Args:
@@ -234,8 +234,8 @@ def compare_results(
 
 def generate_report(
     results: list[BenchmarkResult],
-    comparisons: Optional[list[dict]] = None,
-    output_path: Optional[Path] = None
+    comparisons: list[dict] | None = None,
+    output_path: Path | None = None
 ) -> str:
     """Generate a markdown report from benchmark results.
 
@@ -318,8 +318,8 @@ def generate_report(
 
 def run_subprocess(
     cmd: list[str],
-    env: Optional[dict] = None,
-    timeout: Optional[float] = None,
+    env: dict | None = None,
+    timeout: float | None = None,
     capture_output: bool = True
 ) -> subprocess.CompletedProcess:
     """Run a subprocess with proper error handling.
@@ -359,9 +359,9 @@ def run_subprocess(
 def run_subprocess_with_progress(
     cmd: list[str],
     desc: str,
-    env: Optional[dict] = None,
-    timeout: Optional[float] = None,
-    parse_progress: Optional[Callable[[str], Optional[tuple]]] = None,
+    env: dict | None = None,
+    timeout: float | None = None,
+    parse_progress: Callable[[str], tuple | None] | None = None,
 ) -> subprocess.CompletedProcess:
     r"""Run a subprocess with streaming output and progress display.
 

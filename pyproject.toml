@@ -117,6 +117,7 @@ ignore_errors = true
 [tool.ruff]
 line-length = 100
 target-version = "py310"
+exclude = [".claude", ".worktrees"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "W", "UP", "B", "C4"]

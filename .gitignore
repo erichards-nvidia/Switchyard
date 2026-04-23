@@ -142,3 +142,6 @@ scratch/
 bench_results*/
 jobs/**/*.*
 pytest-of-*/
+
+# canonical location for git worktrees
+.worktrees/

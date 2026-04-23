@@ -24,10 +24,6 @@ Test Categories:
 import json
 
 import pytest
-
-# Mark all tests in this module as integration tests
-pytestmark = pytest.mark.integration
-
 import requests
 
 from tests.offline_production_tests.conftest import (
@@ -35,6 +31,9 @@ from tests.offline_production_tests.conftest import (
     get_latest_claude_trace,
     run_claude_cli,
 )
+
+# Mark all tests in this module as integration tests
+pytestmark = pytest.mark.integration
 
 
 class TestClaudeModelsEndpoint:

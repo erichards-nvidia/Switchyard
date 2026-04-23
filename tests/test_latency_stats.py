@@ -98,13 +98,13 @@ def _make_strategy(**overrides):
         NemoSwitchyardRouteLLMStrategy,
     )
 
-    defaults = dict(
-        router_type="random",
-        strong_model="strong-model",
-        weak_model="weak-model",
-        threshold=0.5,
-        enable_stats=True,
-    )
+    defaults = {
+        "router_type": "random",
+        "strong_model": "strong-model",
+        "weak_model": "weak-model",
+        "threshold": 0.5,
+        "enable_stats": True,
+    }
     defaults.update(overrides)
     config = NemoSwitchyardRouteLLMStrategyConfig(**defaults)
     with patch(_RESOLVE_PATCH, return_value=("test", None)):

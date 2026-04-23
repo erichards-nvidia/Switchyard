@@ -6,8 +6,8 @@ Provides tqdm-based progress bars with live accuracy display for benchmarks.
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Iterator, Optional
 
 from tqdm import tqdm
 
@@ -96,7 +96,7 @@ class ProgressTracker:
         self.pbar.set_description(desc)
 
     @property
-    def accuracy(self) -> Optional[float]:
+    def accuracy(self) -> float | None:
         """Current running accuracy (0-1 scale)."""
         if self.processed == 0:
             return None
@@ -141,7 +141,7 @@ class SpinnerProgress:
         self.show_elapsed = show_elapsed
         self.status = ""
         self._running = False
-        self._thread: Optional[threading.Thread] = None
+        self._thread: threading.Thread | None = None
         self._spinner_idx = 0
         self._start_time = 0.0
         self._lock = threading.Lock()
@@ -179,7 +179,7 @@ class SpinnerProgress:
         self._thread = threading.Thread(target=self._spin, daemon=True)
         self._thread.start()
 
-    def stop(self, final_message: Optional[str] = None) -> None:
+    def stop(self, final_message: str | None = None) -> None:
         """Stop the spinner animation.
 
         Args:
@@ -216,7 +216,7 @@ class SpinnerProgress:
 @contextmanager
 def streaming_progress(
     desc: str,
-    parse_progress: Optional[callable] = None,
+    parse_progress: callable | None = None,
 ) -> Iterator["StreamingProgress"]:
     """Context manager for streaming subprocess output with progress.
 
@@ -255,7 +255,7 @@ class StreamingProgress:
     def __init__(
         self,
         desc: str,
-        parse_progress: Optional[callable] = None,
+        parse_progress: callable | None = None,
     ):
         """Initialize streaming progress.
 
@@ -266,7 +266,7 @@ class StreamingProgress:
         self.desc = desc
         self.parse_progress = parse_progress
         self.spinner = SpinnerProgress(desc)
-        self.pbar: Optional[tqdm] = None
+        self.pbar: tqdm | None = None
         self._total_detected = False
         self._output_lines: list[str] = []
 
@@ -274,7 +274,7 @@ class StreamingProgress:
         """Start the progress display."""
         self.spinner.start()
 
-    def stop(self, final_message: Optional[str] = None) -> None:
+    def stop(self, final_message: str | None = None) -> None:
         """Stop the progress display."""
         if self.pbar:
             self.pbar.close()

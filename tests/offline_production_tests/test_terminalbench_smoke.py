@@ -42,8 +42,8 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Generator
 from pathlib import Path
-from typing import Generator
 
 import pytest
 
@@ -560,10 +560,7 @@ class TestTerminalBenchHarborSmoke:
         evals = stats.get("evals", {})
 
         # Find the eval entry (key format: agent__model__dataset)
-        eval_entry = None
-        for key, value in evals.items():
-            eval_entry = value
-            break
+        eval_entry = next(iter(evals.values()), None)
 
         assert eval_entry is not None, (
             f"No eval entry found in result.json. Keys: {list(evals.keys())}"

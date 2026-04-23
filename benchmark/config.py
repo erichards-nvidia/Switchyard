@@ -4,7 +4,6 @@ import os
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Optional
 
 
 class BenchmarkType(Enum):
@@ -39,7 +38,7 @@ class BenchmarkConfig:
     """
     endpoint_url: str = "http://localhost:4000/v1"
     model: str = "gpt-4o"
-    api_key: Optional[str] = None
+    api_key: str | None = None
 
     agent_import_path: str = DEFAULT_AGENT_IMPORT_PATH
     registry_path: str = DEFAULT_REGISTRY_PATH
@@ -79,11 +78,11 @@ class BenchmarkResult:
     """
     benchmark: BenchmarkType
     model: str
-    score: Optional[float] = None
+    score: float | None = None
     metrics: dict = field(default_factory=dict)
     is_baseline: bool = False
-    duration_seconds: Optional[float] = None
-    error: Optional[str] = None
+    duration_seconds: float | None = None
+    error: str | None = None
 
     @property
     def success(self) -> bool:

@@ -60,14 +60,12 @@ Trace File Behavior:
 
 import json
 import re
+import subprocess
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
-
-# Mark all tests in this module as integration tests
-pytestmark = pytest.mark.integration
 
 from tests.offline_production_tests.conftest import (
     cli_has_subagent_invocation,
@@ -84,6 +82,9 @@ from tests.offline_production_tests.conftest import (
     run_opencode_cli,
     verify_tool_call_structure,
 )
+
+# Mark all tests in this module as integration tests
+pytestmark = pytest.mark.integration
 
 # ============================================================================
 # TestOpenCodeProxy — basic single-turn proxy tests

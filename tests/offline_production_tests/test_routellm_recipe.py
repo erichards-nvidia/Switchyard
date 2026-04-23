@@ -48,10 +48,10 @@ import time
 
 import pytest
 
+from tests.offline_production_tests.conftest import get_nvidia_config
+
 # Mark all tests in this module as integration tests
 pytestmark = pytest.mark.integration
-
-from tests.offline_production_tests.conftest import get_nvidia_config
 
 logger = logging.getLogger("offline_tests.routellm")
 

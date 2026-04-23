@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Generator
+from collections.abc import Generator
 
 import pytest
 import requests

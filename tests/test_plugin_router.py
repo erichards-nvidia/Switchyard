@@ -7,7 +7,7 @@ Tests cover:
 4. RoutingStatsEndpoint compatibility with both strategy types
 """
 
-from typing import Any, Optional
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -45,7 +45,7 @@ class SimpleTestRouter(NemoSwitchyardRouterPlugin):
 
     def route(
         self,
-        prompt: Optional[str],
+        prompt: str | None,
         messages: list[dict[str, Any]],
         **kwargs: Any,
     ) -> RoutingDecision:

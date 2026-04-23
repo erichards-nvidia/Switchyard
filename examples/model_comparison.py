@@ -159,7 +159,7 @@ async def run_examples():
         print(f"Log file: {log_file}")
         print()
 
-        with open(log_file, "r") as f:
+        with open(log_file) as f:
             for i, line in enumerate(f):
                 if i >= 2:  # Show max 2 entries
                     print("... more entries in log file")

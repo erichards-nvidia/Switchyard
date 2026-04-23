@@ -7,7 +7,6 @@ Agent:     benchmark.custom_agent:CustomMiniSweAgent
 """
 
 import logging
-from typing import Optional
 
 from benchmark.config import BenchmarkConfig, BenchmarkResult, BenchmarkType
 from benchmark.runners.harbor_runner import HarborRunConfig, run_harbor
@@ -22,8 +21,8 @@ SMOKE_TEST_N_TASKS = 3
 def run_bfcl(
     config: BenchmarkConfig,
     smoke_test: bool = False,
-    n_tasks: Optional[int] = None,
-    task_name: Optional[str] = None,
+    n_tasks: int | None = None,
+    task_name: str | None = None,
 ) -> BenchmarkResult:
     """Run the BFCL benchmark via Harbor.
 

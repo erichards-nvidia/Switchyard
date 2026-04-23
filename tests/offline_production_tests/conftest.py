@@ -8,9 +8,9 @@ import socket
 import subprocess
 import sys
 import time
+from collections.abc import Generator
 from datetime import datetime
 from pathlib import Path
-from typing import Generator
 
 import pytest
 
@@ -98,7 +98,7 @@ def wait_for_server(port: int, timeout: float = 30.0, server_name: str = "server
                 s.connect(("127.0.0.1", port))
                 logger.info(f"  {server_name} ready after {elapsed:.1f}s (attempt {attempt})")
                 return True
-        except (socket.timeout, ConnectionRefusedError, OSError):
+        except (TimeoutError, ConnectionRefusedError, OSError):
             # Log progress every 5 seconds to show we're still waiting
             if time.time() - last_log_time >= 5.0:
                 logger.info(f"  Still waiting for {server_name}... ({elapsed:.1f}s elapsed, attempt {attempt})")
@@ -743,13 +743,13 @@ def run_claude_cli(
                 stdout=stdout,
                 stderr=stderr,
             )
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
             elapsed = time.time() - start_time
             if elapsed >= timeout:
                 logger.warning(f"  [Claude CLI] Timeout after {elapsed:.1f}s, killing process...")
                 proc.kill()
                 stdout, stderr = proc.communicate()
-                raise subprocess.TimeoutExpired(cmd, timeout, output=stdout, stderr=stderr)
+                raise subprocess.TimeoutExpired(cmd, timeout, output=stdout, stderr=stderr) from exc
             # Log progress every 10 seconds
             if time.time() - last_log_time >= 10.0:
                 logger.info(f"  [Claude CLI] Still running... ({elapsed:.1f}s elapsed, waiting for API response)")
@@ -971,13 +971,13 @@ def run_opencode_cli(
                 stdout=stdout,
                 stderr=stderr,
             )
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
             elapsed = time.time() - start_time
             if elapsed >= timeout:
                 logger.warning(f"  [OpenCode CLI] Timeout after {elapsed:.1f}s, killing process...")
                 proc.kill()
                 stdout, stderr = proc.communicate()
-                raise subprocess.TimeoutExpired(cmd, timeout, output=stdout, stderr=stderr)
+                raise subprocess.TimeoutExpired(cmd, timeout, output=stdout, stderr=stderr) from exc
             # Log progress every 10 seconds
             if time.time() - last_log_time >= 10.0:
                 logger.info(f"  [OpenCode CLI] Still running... ({elapsed:.1f}s elapsed, waiting for API response)")
@@ -1424,13 +1424,13 @@ def _create_opencode_config(
     # Load API key from secrets or environment variable
     nvidia_config = get_nvidia_config()
     if nvidia_config.get("api_key"):
-        for provider_name, provider_config in config.get("provider", {}).items():
+        for _, provider_config in config.get("provider", {}).items():
             if isinstance(provider_config, dict) and "options" in provider_config:
                 provider_config["options"]["apiKey"] = nvidia_config["api_key"]
 
     # Handle proxy_x_session_id header
     # Headers are specified in options.headers for @ai-sdk/openai-compatible
-    for provider_name, provider_config in config.get("provider", {}).items():
+    for _, provider_config in config.get("provider", {}).items():
         if isinstance(provider_config, dict) and "options" in provider_config:
             options = provider_config["options"]
             if proxy_session_id is not None:
