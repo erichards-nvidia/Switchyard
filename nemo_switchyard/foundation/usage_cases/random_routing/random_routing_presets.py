@@ -81,14 +81,18 @@ class RandomRoutingPresetFactory(Protocol):
 # when pointing at a different gateway.
 _INFERENCE_HUB_BASE_URL = "https://inference-api.nvidia.com/v1"
 
-# Canonical model strings.  The triple-``openai/`` prefix pattern is
-# what Inference Hub's OpenAI-compatible endpoint expects for
-# first-party routing; see ``nemo_switchyard/core/cost_estimator.py``
-# for the pricing registry keyed on these exact strings.
-_MODEL_OPUS_4_6 = "openai/aws/anthropic/bedrock-claude-opus-4-6"
+# Canonical Inference Hub model strings.  Anthropic / Moonshot /
+# MiniMax models are routed without the legacy ``openai/`` prefix —
+# the Inference Hub gateway accepts the ``<cloud>/<org>/<model>`` form
+# directly for these providers.  NVIDIA first-party and OpenAI-native
+# models (GPT-5.2, Nemotron) still carry the ``openai/`` prefix in
+# the current deployment; if that changes, drop the prefix here and
+# update ``core/cost_estimator.py`` keys in lockstep.
+_MODEL_OPUS_4_7 = "aws/anthropic/bedrock-claude-opus-4-7"
 _MODEL_GPT_5_2 = "openai/openai/openai/gpt-5.2"
 _MODEL_NEMOTRON_SUPER_V3 = "openai/nvidia/nvidia/nemotron-3-super-v3"
-_MODEL_KIMI_K2_5 = "openai/nvidia/moonshotai/kimi-k2.5"
+_MODEL_KIMI_K2_6 = "nvidia/moonshotai/kimi-k2.6"
+_MODEL_MINIMAX_M2_7 = "nvidia/minimaxai/minimax-m2.7"
 
 # Canonical per-tier output budget.  Matches
 # ``nemo-switchyard-v2 random-routing`` CLI defaults.  Servers clamp
@@ -134,11 +138,15 @@ class RandomRoutingPresets:
 
     #: Canonical preset ids.  Kept as a class attribute so CLI parsers
     #: can use ``argparse(choices=RandomRoutingPresets.RECIPES)`` and
-    #: help text auto-lists the available presets.
+    #: help text auto-lists the available presets.  Presets are named
+    #: by their model pair (not by workload) so the same pair can
+    #: back Claude Code, PinchBench, SWE-bench, etc. without
+    #: workload-specific aliases.
     RECIPES: list[str] = [
         "opus_nemotron_super",
         "gpt5_nemotron_super",
         "opus_kimi",
+        "opus_minimax",
     ]
 
     @classmethod
@@ -174,14 +182,16 @@ class RandomRoutingPresets:
         base_url: str = _INFERENCE_HUB_BASE_URL,
         strong_probability: float = 0.5,
     ) -> RandomRoutingConfig:
-        """Claude Opus 4.6 (strong) + Nemotron-3 Super v3 (weak).
+        """Claude Opus 4.7 (strong) + Nemotron-3 Super v3 (weak).
 
         The flagship Inference Hub pair — strong-signal reasoning from
         Opus for multi-step work, cheap reasoning from Nemotron for
-        straightforward calls.  Matches V1's
-        :meth:`NemoSwitchyardRecipes.claude_code_recipe` defaults at
-        50/50 split.  PinchBench: 90.0% top accuracy vs 88.7%
-        all-strong — indistinguishable from direct Opus, ~5x cheaper.
+        straightforward calls.  V2-native upgrade of V1's
+        :meth:`NemoSwitchyardRecipes.claude_code_recipe` at a 50/50
+        split.  PinchBench on the predecessor pair (Opus 4.6 +
+        Nemotron) showed balanced routing matching all-strong
+        accuracy — the 4.7 pair preserves that property at higher
+        absolute quality.
 
         Tuning: both tiers use :attr:`ReasoningEffort.HIGH` with a
         128k ``max_output_tokens`` fallback.  Coding-heavy workloads
@@ -190,7 +200,7 @@ class RandomRoutingPresets:
         """
         return RandomRoutingConfig(
             strong=RandomRoutingTier(
-                model=_MODEL_OPUS_4_6,
+                model=_MODEL_OPUS_4_7,
                 backend_format=BackendFormat.OPENAI,
                 api_key=api_key,
                 base_url=base_url,
@@ -250,39 +260,71 @@ class RandomRoutingPresets:
         base_url: str = _INFERENCE_HUB_BASE_URL,
         strong_probability: float = 0.5,
     ) -> RandomRoutingConfig:
-        """Claude Opus 4.6 (strong) + Moonshot Kimi K2.5 (weak).
+        """Claude Opus 4.7 (strong) + Moonshot Kimi K2.6 (weak).
 
-        Opus on the strong side paired with Kimi K2.5 (non-reasoning)
-        on the weak side — the latency-focused alternative to
-        :meth:`opus_nemotron_super`.  Kimi hits ``/v1/chat/completions``
-        without a thinking pass so weak-picked calls finish in a
-        single round trip, trading some quality for faster time-to-first-token
-        on easy prompts.
+        Opus on the strong side paired with Kimi K2.6 on the weak
+        side — the Moonshot-weak-tier alternative to
+        :meth:`opus_nemotron_super`.  Useful when Kimi's training mix
+        better matches your workload's prompt style or language
+        coverage than Nemotron's.
 
-        Tuning: strong uses :attr:`ReasoningEffort.HIGH` (Opus natively
-        supports the full reasoning range); weak uses
-        :attr:`ReasoningEffort.DISABLED` so any ``reasoning_effort``
-        the client sent is explicitly stripped before hitting Kimi
-        (not just dropped silently).  Both tiers keep the 128k
-        ``max_output_tokens`` fallback.
+        Tuning: both tiers use :attr:`ReasoningEffort.HIGH` with a
+        128k ``max_output_tokens`` fallback.  Kimi K2.6 supports
+        reasoning natively, so the weak tier gets real thinking
+        tokens on multi-step prompts rather than a forced strip.
         """
         return RandomRoutingConfig(
             strong=RandomRoutingTier(
-                model=_MODEL_OPUS_4_6,
+                model=_MODEL_OPUS_4_7,
                 backend_format=BackendFormat.OPENAI,
                 api_key=api_key,
                 base_url=base_url,
                 tuning=_tuning_reasoning_high(),
             ),
             weak=RandomRoutingTier(
-                model=_MODEL_KIMI_K2_5,
+                model=_MODEL_KIMI_K2_6,
                 backend_format=BackendFormat.OPENAI,
                 api_key=api_key,
                 base_url=base_url,
-                tuning=LLMBackendTuning(
-                    max_output_tokens=_DEFAULT_MAX_OUTPUT_TOKENS,
-                    reasoning_effort=ReasoningEffort.DISABLED,
-                ),
+                tuning=_tuning_reasoning_high(),
+            ),
+            strong_probability=strong_probability,
+        )
+
+    @staticmethod
+    def opus_minimax(
+        *,
+        api_key: str | None = None,
+        base_url: str = _INFERENCE_HUB_BASE_URL,
+        strong_probability: float = 0.5,
+    ) -> RandomRoutingConfig:
+        """Claude Opus 4.7 (strong) + MiniMax M2.7 (weak).
+
+        Same strong tier as :meth:`opus_kimi`; swaps the Moonshot weak
+        tier for MiniMax M2.7.  Use when MiniMax has better coverage
+        for your workload's languages or prompt styles, or when you
+        want to compare two reasoning-capable weak tiers side-by-side
+        at the same split.
+
+        Tuning: both tiers use :attr:`ReasoningEffort.HIGH` with a
+        128k ``max_output_tokens`` fallback.  MiniMax M2.7 supports
+        reasoning natively so the weak tier contributes real thinking
+        tokens, not a forced strip.
+        """
+        return RandomRoutingConfig(
+            strong=RandomRoutingTier(
+                model=_MODEL_OPUS_4_7,
+                backend_format=BackendFormat.OPENAI,
+                api_key=api_key,
+                base_url=base_url,
+                tuning=_tuning_reasoning_high(),
+            ),
+            weak=RandomRoutingTier(
+                model=_MODEL_MINIMAX_M2_7,
+                backend_format=BackendFormat.OPENAI,
+                api_key=api_key,
+                base_url=base_url,
+                tuning=_tuning_reasoning_high(),
             ),
             strong_probability=strong_probability,
         )

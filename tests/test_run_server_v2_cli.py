@@ -451,7 +451,12 @@ class TestRandomRoutingExecution:
         forwarded_args = called_args[0]
         switchyard = called_args[1]
         assert forwarded_args is args
-        assert called_kwargs["inbound_default"] == "openai"
+        # ``random-routing`` mounts every inbound endpoint by default
+        # so Claude Code (``/v1/messages``), OpenAI chat clients, and
+        # OpenAI Responses clients can all hit the same server
+        # without the operator having to remember ``--inbound both``.
+        # See :func:`_cmd_random_routing`'s inline justification.
+        assert called_kwargs["inbound_default"] == "both"
         # Shape: SwitchyardV2 with RandomRoutingLLMBackend.
         assert isinstance(switchyard, SwitchyardV2)
         backend = switchyard._backend  # type: ignore[attr-defined]
@@ -583,15 +588,27 @@ class TestRandomRoutingExecution:
         # server therefore doesn't mount ``/v1/routing/stats``.
         assert backend.get_endpoint() is None
 
-    def test_inbound_default_openai(self, _patched):
-        """Default ``--inbound`` is None → build_and_serve gets ``openai``."""
+    def test_inbound_default_both(self, _patched):
+        """Default ``--inbound`` is None → build_and_serve gets ``both``.
+
+        Was ``openai`` historically, which silently 404'd
+        ``/v1/messages`` for Claude Code clients — see the regression
+        commit for the preset UX fix.
+        """
         parser = _build_parser()
         args = parser.parse_args([*_MIN_ARGS, "--api-key", "sk-test"])
         args.func(args)
-        assert _patched.call_args.kwargs["inbound_default"] == "openai"
+        assert _patched.call_args.kwargs["inbound_default"] == "both"
 
     def test_inbound_override_honoured(self, _patched):
-        """Explicit ``--inbound anthropic`` flows through."""
+        """Explicit ``--inbound anthropic`` reaches ``build_and_serve``.
+
+        After the preset UX fix, the CLI always passes ``inbound_default=
+        "both"`` and ``build_and_serve`` resolves the final value via
+        ``args.inbound or inbound_default``.  So the override is
+        honoured via the forwarded ``args.inbound`` attribute, not the
+        ``inbound_default`` kwarg.
+        """
         parser = _build_parser()
         args = parser.parse_args([
             *_MIN_ARGS,
@@ -599,7 +616,10 @@ class TestRandomRoutingExecution:
             "--api-key", "sk-test",
         ])
         args.func(args)
-        assert _patched.call_args.kwargs["inbound_default"] == "anthropic"
+        forwarded_args = _patched.call_args[0][0]
+        assert forwarded_args.inbound == "anthropic"
+        # Fallback remains ``both`` — only kicks in when args.inbound is None.
+        assert _patched.call_args.kwargs["inbound_default"] == "both"
 
 
 # ---------------------------------------------------------------------------
@@ -650,6 +670,75 @@ class TestCredentialResolution:
             "NVIDIA_BASE_URL", "OPENAI_BASE_URL",
         )
         assert captured["kwargs"]["secrets_section_priority"] == ("nvidia",)
+
+
+# ---------------------------------------------------------------------------
+# End-to-end: a preset-built server serves all three V2 inbound endpoints
+# ---------------------------------------------------------------------------
+
+
+class TestPresetMountsAllInboundEndpoints:
+    """Regression: a CLI preset invocation must mount ``/v1/messages``.
+
+    The preset use case is overwhelmingly "point Claude Code at the
+    router".  A silent default of ``--inbound openai`` dropped
+    ``/v1/messages`` from the route table and produced a 404 on every
+    Claude Code request — making the preset feel broken.  This test
+    reconstructs the exact server wiring the CLI would use and
+    asserts all three V2 inbound endpoints are on the app.
+    """
+
+    def test_preset_server_exposes_openai_anthropic_and_responses(self, _patched):
+        # Drive the CLI exactly as an operator would.
+        parser = _build_parser()
+        args = parser.parse_args([
+            "random-routing",
+            "--preset", "opus_nemotron_super",
+            "--api-key", "sk-test",
+        ])
+        args.func(args)
+
+        # Pull what ``_cmd_random_routing`` handed to ``build_and_serve``.
+        # ``inbound_default`` is the piece the CLI controls; the endpoint
+        # factory below derives the mount set from it.
+        called_args, called_kwargs = _patched.call_args
+        switchyard = called_args[1]
+        inbound_default = called_kwargs["inbound_default"]
+
+        # Recreate the exact ``build_endpoints`` call
+        # :func:`build_and_serve` would have made — same dispatch,
+        # zero mocks in the endpoint path.  This is the integration
+        # point that broke before the ``inbound_default="both"`` fix.
+        from nemo_switchyard.server.endpoint_sets import (
+            InboundFormat,
+            build_endpoints,
+        )
+        endpoints = build_endpoints(
+            InboundFormat(inbound_default), switchyard=switchyard,
+        )
+
+        # Mount the endpoint set on a real FastAPI app and inspect the
+        # final route table — this is what a live Claude Code request
+        # would actually reach.
+        from nemo_switchyard.server.server import NemoSwitchyardServer
+        from nemo_switchyard.server.server_config import (
+            NemoSwitchyardServerConfig,
+        )
+        app = NemoSwitchyardServer(
+            switchyard=switchyard,
+            endpoints=endpoints,
+            config=NemoSwitchyardServerConfig(host="127.0.0.1", port=0),
+        ).create_app()
+
+        registered_paths = {
+            route.path for route in app.routes if hasattr(route, "path")
+        }
+        assert "/v1/chat/completions" in registered_paths
+        assert "/v1/messages" in registered_paths, (
+            "Preset CLI invocation must mount /v1/messages — otherwise "
+            "Claude Code clients (the flagship preset use case) 404."
+        )
+        assert "/v1/responses" in registered_paths
 
 
 # ---------------------------------------------------------------------------

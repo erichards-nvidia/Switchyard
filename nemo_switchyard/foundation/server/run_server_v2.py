@@ -209,11 +209,22 @@ def _build_preset_config(
         )
 
     factory = RandomRoutingPresets.get(args.preset)
-    config = factory(
-        api_key=shared_api_key,
-        base_url=shared_api_base or "https://inference-api.nvidia.com/v1",
-        strong_probability=args.strong_probability,
-    )
+    # ``base_url`` is only forwarded when the shared credential
+    # resolution produced a non-empty value.  Omitting it lets each
+    # preset's declared default (currently NVIDIA Inference Hub) take
+    # over — that keeps the canonical URL in exactly one place
+    # (``random_routing_presets.py``) instead of duplicated here.
+    if shared_api_base:
+        config = factory(
+            api_key=shared_api_key,
+            base_url=shared_api_base,
+            strong_probability=args.strong_probability,
+        )
+    else:
+        config = factory(
+            api_key=shared_api_key,
+            strong_probability=args.strong_probability,
+        )
     # Stats toggle is preset-agnostic — rebuild with the CLI's
     # --disable-stats verdict applied since the preset factories use
     # the :class:`RandomRoutingConfig` default (enabled).
@@ -329,7 +340,18 @@ def _cmd_random_routing(args: argparse.Namespace) -> None:
         "off" if args.disable_stats else "on",
     )
 
-    build_and_serve(args, switchyard, inbound_default=args.inbound or "openai")
+    # ``random-routing`` is wire-format-agnostic — each picked tier's
+    # inner backend owns its own translation via
+    # :class:`ChatRequestTranslationEngine`, so mounting every inbound
+    # endpoint adds zero per-request cost and makes the server useful
+    # for OpenAI Chat, OpenAI Responses, and Anthropic Messages
+    # clients simultaneously.  Most practical deployments (Claude Code
+    # routing, PinchBench-via-openclaw, SWE-bench-via-Harbor) speak
+    # Anthropic Messages, so defaulting to "openai" would silently
+    # 404 ``/v1/messages`` and make the preset path feel broken.
+    # Callers who want a restricted surface can still pass
+    # ``--inbound openai`` / ``--inbound anthropic`` explicitly.
+    build_and_serve(args, switchyard, inbound_default="both")
 
 
 # ---------------------------------------------------------------------------

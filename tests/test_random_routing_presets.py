@@ -31,11 +31,13 @@ from nemo_switchyard.foundation.usage_cases.random_routing import (
 # module-private constants) so tests catch *accidental* model-string
 # edits in ``random_routing_presets.py`` — the tests should fail
 # loudly if anyone silently swaps the weak tier from Nemotron to
-# something else.
-_MODEL_OPUS_4_6 = "openai/aws/anthropic/bedrock-claude-opus-4-6"
+# something else, or regresses an ``openai/`` prefix onto a
+# provider whose Inference Hub route uses the bare form.
+_MODEL_OPUS_4_7 = "aws/anthropic/bedrock-claude-opus-4-7"
 _MODEL_GPT_5_2 = "openai/openai/openai/gpt-5.2"
 _MODEL_NEMOTRON_SUPER_V3 = "openai/nvidia/nvidia/nemotron-3-super-v3"
-_MODEL_KIMI_K2_5 = "openai/nvidia/moonshotai/kimi-k2.5"
+_MODEL_KIMI_K2_6 = "nvidia/moonshotai/kimi-k2.6"
+_MODEL_MINIMAX_M2_7 = "nvidia/minimaxai/minimax-m2.7"
 
 _INFERENCE_HUB = "https://inference-api.nvidia.com/v1"
 
@@ -62,6 +64,7 @@ class TestRecipesRegistry:
             "opus_nemotron_super",
             "gpt5_nemotron_super",
             "opus_kimi",
+            "opus_minimax",
         }
 
 
@@ -71,10 +74,7 @@ class TestRecipesRegistry:
 
 
 class TestGetDispatch:
-    @pytest.mark.parametrize(
-        "recipe_id",
-        ["opus_nemotron_super", "gpt5_nemotron_super", "opus_kimi"],
-    )
+    @pytest.mark.parametrize("recipe_id", RandomRoutingPresets.RECIPES)
     def test_known_recipe_returns_factory(self, recipe_id):
         factory = RandomRoutingPresets.get(recipe_id)
         # Factory takes only kwargs; a bare invocation should produce a
@@ -99,11 +99,11 @@ class TestGetDispatch:
 
 
 class TestOpusNemotronSuperContract:
-    """The flagship pair — Opus 4.6 strong, Nemotron-3 Super v3 weak."""
+    """The flagship pair — Opus 4.7 strong, Nemotron-3 Super v3 weak."""
 
     def test_default_config(self):
         config = RandomRoutingPresets.opus_nemotron_super()
-        assert config.strong.model == _MODEL_OPUS_4_6
+        assert config.strong.model == _MODEL_OPUS_4_7
         assert config.weak.model == _MODEL_NEMOTRON_SUPER_V3
         assert config.strong.backend_format is BackendFormat.OPENAI
         assert config.weak.backend_format is BackendFormat.OPENAI
@@ -184,33 +184,63 @@ class TestGpt5NemotronSuperContract:
 
 
 class TestOpusKimiContract:
-    """Opus 4.6 strong + Kimi K2.5 weak — weak tier explicitly non-reasoning."""
+    """Opus 4.7 strong + Kimi K2.6 weak — both tiers reasoning-capable."""
 
     def test_default_config(self):
         config = RandomRoutingPresets.opus_kimi()
-        assert config.strong.model == _MODEL_OPUS_4_6
-        assert config.weak.model == _MODEL_KIMI_K2_5
+        assert config.strong.model == _MODEL_OPUS_4_7
+        assert config.weak.model == _MODEL_KIMI_K2_6
         assert config.strong.backend_format is BackendFormat.OPENAI
         assert config.weak.backend_format is BackendFormat.OPENAI
         assert config.strong_probability == 0.5
 
-    def test_strong_tuning_high_reasoning(self):
+    def test_default_tuning_high_reasoning_128k_budget(self):
+        """Kimi K2.6 supports reasoning natively — weak tier gets HIGH too."""
         config = RandomRoutingPresets.opus_kimi()
-        assert config.strong.tuning == LLMBackendTuning(
+        expected = LLMBackendTuning(
             max_output_tokens=128_000,
             reasoning_effort=ReasoningEffort.HIGH,
         )
-
-    def test_weak_tuning_disabled_reasoning(self):
-        """Kimi is non-reasoning; weak tier must explicitly strip thinking."""
-        config = RandomRoutingPresets.opus_kimi()
-        assert config.weak.tuning == LLMBackendTuning(
-            max_output_tokens=128_000,
-            reasoning_effort=ReasoningEffort.DISABLED,
-        )
+        assert config.strong.tuning == expected
+        assert config.weak.tuning == expected
 
     def test_credential_overrides_reach_both_tiers(self):
         config = RandomRoutingPresets.opus_kimi(
+            api_key="sk-test",
+            base_url="https://custom.example/v1",
+        )
+        assert config.strong.api_key == "sk-test"
+        assert config.weak.api_key == "sk-test"
+
+
+# ---------------------------------------------------------------------------
+# opus_minimax
+# ---------------------------------------------------------------------------
+
+
+class TestOpusMinimaxContract:
+    """Opus 4.7 strong + MiniMax M2.7 weak — parallel to ``opus_kimi``."""
+
+    def test_default_config(self):
+        config = RandomRoutingPresets.opus_minimax()
+        assert config.strong.model == _MODEL_OPUS_4_7
+        assert config.weak.model == _MODEL_MINIMAX_M2_7
+        assert config.strong.backend_format is BackendFormat.OPENAI
+        assert config.weak.backend_format is BackendFormat.OPENAI
+        assert config.strong_probability == 0.5
+
+    def test_default_tuning_high_reasoning_128k_budget(self):
+        """MiniMax M2.7 supports reasoning natively — weak tier gets HIGH too."""
+        config = RandomRoutingPresets.opus_minimax()
+        expected = LLMBackendTuning(
+            max_output_tokens=128_000,
+            reasoning_effort=ReasoningEffort.HIGH,
+        )
+        assert config.strong.tuning == expected
+        assert config.weak.tuning == expected
+
+    def test_credential_overrides_reach_both_tiers(self):
+        config = RandomRoutingPresets.opus_minimax(
             api_key="sk-test",
             base_url="https://custom.example/v1",
         )
@@ -231,10 +261,7 @@ class TestStrictness:
     enforcement mechanism, so these tests pin the surface area.
     """
 
-    @pytest.mark.parametrize(
-        "recipe_id",
-        ["opus_nemotron_super", "gpt5_nemotron_super", "opus_kimi"],
-    )
+    @pytest.mark.parametrize("recipe_id", RandomRoutingPresets.RECIPES)
     @pytest.mark.parametrize(
         "forbidden_kwarg",
         [
@@ -253,10 +280,7 @@ class TestStrictness:
         with pytest.raises(TypeError):
             factory(**{forbidden_kwarg: "anything"})
 
-    @pytest.mark.parametrize(
-        "recipe_id",
-        ["opus_nemotron_super", "gpt5_nemotron_super", "opus_kimi"],
-    )
+    @pytest.mark.parametrize("recipe_id", RandomRoutingPresets.RECIPES)
     def test_preset_rejects_positional_args(self, recipe_id):
         factory = RandomRoutingPresets.get(recipe_id)
         with pytest.raises(TypeError):
