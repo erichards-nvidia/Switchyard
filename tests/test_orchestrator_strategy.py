@@ -1232,7 +1232,7 @@ class TestOrchestratorStats:
         with patch(_RUNNER) as MockRunner:
             MockRunner.run = AsyncMock(return_value=mock_result)
             import asyncio
-            asyncio.get_event_loop().run_until_complete(
+            asyncio.run(
                 strategy.aprocess(ctx, {
                     "model": "gpt-4o",
                     "messages": [{"role": "user", "content": "Hello"}],

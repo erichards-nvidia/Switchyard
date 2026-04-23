@@ -6,7 +6,7 @@ Provides tqdm-based progress bars with live accuracy display for benchmarks.
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
 from tqdm import tqdm
@@ -216,7 +216,7 @@ class SpinnerProgress:
 @contextmanager
 def streaming_progress(
     desc: str,
-    parse_progress: callable | None = None,
+    parse_progress: Callable | None = None,
 ) -> Iterator["StreamingProgress"]:
     """Context manager for streaming subprocess output with progress.
 
@@ -255,7 +255,7 @@ class StreamingProgress:
     def __init__(
         self,
         desc: str,
-        parse_progress: callable | None = None,
+        parse_progress: Callable | None = None,
     ):
         """Initialize streaming progress.
 
