@@ -79,6 +79,16 @@ MODEL_PRICING: dict[str, ModelPriceData] = {
     "aws/anthropic/bedrock-claude-opus-4-5": ModelPriceData(
         input=5.00, output=25.00, cached=0.50, cache_write=6.25,
     ),
+    # --- Anthropic Claude on Azure (via NVIDIA Inference Hub) ---
+    # Same per-token pricing as the Bedrock tier at parity versions;
+    # listed separately so routing decisions that pick the Azure-hosted
+    # variant don't silently report $0 in cost dashboards.  Used by
+    # ``RandomRoutingPresets.opus_kimi`` as the Bedrock-avoidance path
+    # for Claude Code (Bedrock's 64-char ``toolSpec.name`` cap breaks
+    # on auto-injected MCP tool names).
+    "azure/anthropic/claude-opus-4-6": ModelPriceData(
+        input=5.00, output=25.00, cached=0.50, cache_write=6.25,
+    ),
     "aws/anthropic/bedrock-claude-sonnet-4-6": ModelPriceData(
         input=3.00, output=15.00, cached=0.30, cache_write=3.75,
     ),

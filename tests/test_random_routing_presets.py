@@ -33,7 +33,16 @@ from nemo_switchyard.foundation.usage_cases.random_routing import (
 # loudly if anyone silently swaps the weak tier from Nemotron to
 # something else, or regresses an ``openai/`` prefix onto a
 # provider whose Inference Hub route uses the bare form.
-_MODEL_OPUS_4_7 = "aws/anthropic/bedrock-claude-opus-4-7"
+# All three Opus presets use version 4.6 — benchmark history
+# (PinchBench on Opus 4.6 + Nemotron) is built around this version
+# and newer point releases haven't shifted the routing sweet spot
+# enough to justify chasing them.  The ``opus_kimi`` preset routes
+# via Azure to dodge AWS Bedrock's 64-char ``toolSpec.name`` cap
+# that Claude Code's MCP tool names regularly trip; the benchmark-
+# focused ``opus_nemotron_super`` / ``opus_minimax`` presets stay
+# on Bedrock because their workloads don't inject MCP tools.
+_MODEL_OPUS_4_6_BEDROCK = "aws/anthropic/bedrock-claude-opus-4-6"
+_MODEL_OPUS_4_6_AZURE = "azure/anthropic/claude-opus-4-6"
 _MODEL_GPT_5_2 = "openai/openai/openai/gpt-5.2"
 _MODEL_NEMOTRON_SUPER_V3 = "openai/nvidia/nvidia/nemotron-3-super-v3"
 _MODEL_KIMI_K2_6 = "nvidia/moonshotai/kimi-k2.6"
@@ -99,11 +108,11 @@ class TestGetDispatch:
 
 
 class TestOpusNemotronSuperContract:
-    """The flagship pair — Opus 4.7 strong, Nemotron-3 Super v3 weak."""
+    """The flagship pair — Opus 4.6 (Bedrock) strong, Nemotron-3 Super v3 weak."""
 
     def test_default_config(self):
         config = RandomRoutingPresets.opus_nemotron_super()
-        assert config.strong.model == _MODEL_OPUS_4_7
+        assert config.strong.model == _MODEL_OPUS_4_6_BEDROCK
         assert config.weak.model == _MODEL_NEMOTRON_SUPER_V3
         assert config.strong.backend_format is BackendFormat.OPENAI
         assert config.weak.backend_format is BackendFormat.OPENAI
@@ -184,11 +193,20 @@ class TestGpt5NemotronSuperContract:
 
 
 class TestOpusKimiContract:
-    """Opus 4.7 strong + Kimi K2.6 weak — both tiers reasoning-capable."""
+    """Opus 4.6 (Azure) strong + Kimi K2.6 weak — both tiers reasoning-capable.
+
+    Strong tier uses the Azure-hosted Opus deployment instead of
+    Bedrock so Claude Code's long MCP tool names (``mcp__<server>__<tool>``,
+    routinely > 64 chars) don't trigger Bedrock's ``toolSpec.name``
+    validation.  See :meth:`RandomRoutingPresets.opus_kimi`'s docstring
+    for the rationale — this contract test pins the Azure string so
+    anyone reverting the preset to Bedrock fails here instead of
+    silently shipping the regression.
+    """
 
     def test_default_config(self):
         config = RandomRoutingPresets.opus_kimi()
-        assert config.strong.model == _MODEL_OPUS_4_7
+        assert config.strong.model == _MODEL_OPUS_4_6_AZURE
         assert config.weak.model == _MODEL_KIMI_K2_6
         assert config.strong.backend_format is BackendFormat.OPENAI
         assert config.weak.backend_format is BackendFormat.OPENAI
@@ -219,11 +237,11 @@ class TestOpusKimiContract:
 
 
 class TestOpusMinimaxContract:
-    """Opus 4.7 strong + MiniMax M2.7 weak — parallel to ``opus_kimi``."""
+    """Opus 4.6 (Bedrock) strong + MiniMax M2.7 weak — parallel to ``opus_nemotron_super``."""
 
     def test_default_config(self):
         config = RandomRoutingPresets.opus_minimax()
-        assert config.strong.model == _MODEL_OPUS_4_7
+        assert config.strong.model == _MODEL_OPUS_4_6_BEDROCK
         assert config.weak.model == _MODEL_MINIMAX_M2_7
         assert config.strong.backend_format is BackendFormat.OPENAI
         assert config.weak.backend_format is BackendFormat.OPENAI

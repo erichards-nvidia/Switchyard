@@ -88,7 +88,24 @@ _INFERENCE_HUB_BASE_URL = "https://inference-api.nvidia.com/v1"
 # models (GPT-5.2, Nemotron) still carry the ``openai/`` prefix in
 # the current deployment; if that changes, drop the prefix here and
 # update ``core/cost_estimator.py`` keys in lockstep.
-_MODEL_OPUS_4_7 = "aws/anthropic/bedrock-claude-opus-4-7"
+# Bedrock-hosted Claude Opus 4.6, used by :meth:`opus_nemotron_super`
+# and :meth:`opus_minimax`.  Both presets target benchmark workloads
+# (PinchBench / SWE-bench) that don't inject MCP tool names via
+# Claude Code, so Bedrock's 64-char ``toolSpec.name`` cap doesn't
+# bite — keeping them on Bedrock matches where the matching pricing
+# entry already lives in ``core/cost_estimator.py`` and where most
+# Inference Hub benchmark tooling expects Opus to live.
+_MODEL_OPUS_4_6_BEDROCK = "aws/anthropic/bedrock-claude-opus-4-6"
+# Azure-hosted Claude Opus 4.6, used by :meth:`opus_kimi`.  AWS
+# Bedrock caps ``toolSpec.name`` at 64 characters; Claude Code
+# auto-injects MCP tool names (``mcp__<server>__<tool>``) that
+# routinely breach that limit, producing ``BedrockException`` 400s
+# mid-session.  The Azure passthrough on NVIDIA Inference Hub
+# doesn't enforce that cap, so routing Opus via Azure keeps
+# ``opus_kimi`` usable as the default Claude Code preset without a
+# tool-name rewriter in the chain.  Pricing matches Bedrock Opus 4.6
+# (see ``core/cost_estimator.py``).
+_MODEL_OPUS_4_6_AZURE = "azure/anthropic/claude-opus-4-6"
 _MODEL_GPT_5_2 = "openai/openai/openai/gpt-5.2"
 _MODEL_NEMOTRON_SUPER_V3 = "openai/nvidia/nvidia/nemotron-3-super-v3"
 _MODEL_KIMI_K2_6 = "nvidia/moonshotai/kimi-k2.6"
@@ -182,16 +199,16 @@ class RandomRoutingPresets:
         base_url: str = _INFERENCE_HUB_BASE_URL,
         strong_probability: float = 0.5,
     ) -> RandomRoutingConfig:
-        """Claude Opus 4.7 (strong) + Nemotron-3 Super v3 (weak).
+        """Claude Opus 4.6 (strong) + Nemotron-3 Super v3 (weak).
 
         The flagship Inference Hub pair — strong-signal reasoning from
         Opus for multi-step work, cheap reasoning from Nemotron for
         straightforward calls.  V2-native upgrade of V1's
         :meth:`NemoSwitchyardRecipes.claude_code_recipe` at a 50/50
-        split.  PinchBench on the predecessor pair (Opus 4.6 +
-        Nemotron) showed balanced routing matching all-strong
-        accuracy — the 4.7 pair preserves that property at higher
-        absolute quality.
+        split.  PinchBench on the original Opus 4.6 + Nemotron pair
+        showed balanced routing matching all-strong accuracy, which is
+        why this preset stays on 4.6 rather than chasing the latest
+        point release.
 
         Tuning: both tiers use :attr:`ReasoningEffort.HIGH` with a
         128k ``max_output_tokens`` fallback.  Coding-heavy workloads
@@ -200,7 +217,7 @@ class RandomRoutingPresets:
         """
         return RandomRoutingConfig(
             strong=RandomRoutingTier(
-                model=_MODEL_OPUS_4_7,
+                model=_MODEL_OPUS_4_6_BEDROCK,
                 backend_format=BackendFormat.OPENAI,
                 api_key=api_key,
                 base_url=base_url,
@@ -260,13 +277,25 @@ class RandomRoutingPresets:
         base_url: str = _INFERENCE_HUB_BASE_URL,
         strong_probability: float = 0.5,
     ) -> RandomRoutingConfig:
-        """Claude Opus 4.7 (strong) + Moonshot Kimi K2.6 (weak).
+        """Claude Opus 4.6 via Azure (strong) + Moonshot Kimi K2.6 (weak).
 
-        Opus on the strong side paired with Kimi K2.6 on the weak
-        side — the Moonshot-weak-tier alternative to
-        :meth:`opus_nemotron_super`.  Useful when Kimi's training mix
-        better matches your workload's prompt style or language
-        coverage than Nemotron's.
+        Moonshot-weak-tier alternative to :meth:`opus_nemotron_super`
+        — useful when Kimi's training mix better matches your
+        workload's prompt style or language coverage than Nemotron's.
+
+        Strong-tier model routes through the **Azure** Anthropic
+        deployment (``azure/anthropic/claude-opus-4-6``) rather than
+        AWS Bedrock.  AWS Bedrock caps ``toolSpec.name`` at 64
+        characters, and Claude Code's MCP bridge auto-injects tool
+        names shaped like ``mcp__<server>__<tool>`` that routinely
+        exceed that limit (e.g. `plugin-microsoft-docs` ships
+        ``mcp__plugin_microsoft_docs_microsoft_learn__microsoft_code_sample_search``
+        at 72 characters).  Azure's passthrough doesn't enforce the
+        64-char cap, so the preset stays usable as the default
+        Claude Code pair without a request-side tool-name rewriter.
+        The sister presets (``opus_nemotron_super``, ``opus_minimax``)
+        stay on Bedrock/4.7 because their typical workloads (PinchBench,
+        SWE-bench) don't hit Claude Code's MCP tool-name path.
 
         Tuning: both tiers use :attr:`ReasoningEffort.HIGH` with a
         128k ``max_output_tokens`` fallback.  Kimi K2.6 supports
@@ -275,7 +304,7 @@ class RandomRoutingPresets:
         """
         return RandomRoutingConfig(
             strong=RandomRoutingTier(
-                model=_MODEL_OPUS_4_7,
+                model=_MODEL_OPUS_4_6_AZURE,
                 backend_format=BackendFormat.OPENAI,
                 api_key=api_key,
                 base_url=base_url,
@@ -298,13 +327,17 @@ class RandomRoutingPresets:
         base_url: str = _INFERENCE_HUB_BASE_URL,
         strong_probability: float = 0.5,
     ) -> RandomRoutingConfig:
-        """Claude Opus 4.7 (strong) + MiniMax M2.7 (weak).
+        """Claude Opus 4.6 (strong) + MiniMax M2.7 (weak).
 
-        Same strong tier as :meth:`opus_kimi`; swaps the Moonshot weak
-        tier for MiniMax M2.7.  Use when MiniMax has better coverage
-        for your workload's languages or prompt styles, or when you
-        want to compare two reasoning-capable weak tiers side-by-side
-        at the same split.
+        Same Opus 4.6 strong tier as :meth:`opus_nemotron_super`;
+        swaps Nemotron for MiniMax M2.7 on the weak side.  Use when
+        MiniMax has better coverage for your workload's languages or
+        prompt styles, or when you want to compare two reasoning-
+        capable weak tiers side-by-side at the same split.  Unlike
+        :meth:`opus_kimi` the strong tier stays on AWS Bedrock —
+        benchmark workloads on this pair don't bump into the
+        ``toolSpec.name`` length cap that motivates the Azure split
+        for Claude Code.
 
         Tuning: both tiers use :attr:`ReasoningEffort.HIGH` with a
         128k ``max_output_tokens`` fallback.  MiniMax M2.7 supports
@@ -313,7 +346,7 @@ class RandomRoutingPresets:
         """
         return RandomRoutingConfig(
             strong=RandomRoutingTier(
-                model=_MODEL_OPUS_4_7,
+                model=_MODEL_OPUS_4_6_BEDROCK,
                 backend_format=BackendFormat.OPENAI,
                 api_key=api_key,
                 base_url=base_url,
