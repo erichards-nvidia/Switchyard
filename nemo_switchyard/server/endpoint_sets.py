@@ -11,8 +11,9 @@ on each switchyard class):
   ``nemo_switchyard.server.endpoints`` (health, models, OpenAI Chat,
   OpenAI Responses, Anthropic Messages).
 - V2 (``state_key == "switchyard_v2"``) → endpoints under
-  ``nemo_switchyard.foundation.infra`` (the three V2 inbound handlers;
-  health / models omitted until they become version-agnostic).
+  ``nemo_switchyard.foundation.infra`` (the three V2 inbound handlers),
+  plus ``HealthEndpoint`` from the shared ``server.endpoints`` package.
+  ``ModelsEndpoint`` is omitted until it becomes version-agnostic.
 
 Callers that don't pass a ``switchyard`` get V1 behavior for backward
 compatibility.
@@ -60,8 +61,8 @@ def build_endpoints(
     for backward compatibility with existing callers.
 
     ``GET /v1/models`` + ``GET /health`` are always included for V1.
-    V2 omits them for now (they reach into V1-specific attributes like
-    ``strategies`` / ``get_client_info``).
+    V2 includes ``GET /health`` but omits ``ModelsEndpoint`` for now
+    (it reaches into V1-specific attributes like ``get_client_info``).
 
     Args:
         inbound: Which API format(s) to expose.

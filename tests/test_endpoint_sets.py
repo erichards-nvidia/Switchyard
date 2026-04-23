@@ -108,6 +108,7 @@ class TestBuildEndpointsV2Dispatch:
         )
         types = [type(e) for e in eps]
         assert types == [
+            HealthEndpoint,
             SwitchyardV2OpenAIChatEndpoint,
             SwitchyardV2ResponsesEndpoint,
         ]
@@ -117,7 +118,7 @@ class TestBuildEndpointsV2Dispatch:
             InboundFormat.ANTHROPIC, switchyard=_make_v2_switchyard(),
         )
         types = [type(e) for e in eps]
-        assert types == [SwitchyardV2AnthropicMessagesEndpoint]
+        assert types == [HealthEndpoint, SwitchyardV2AnthropicMessagesEndpoint]
 
     def test_v2_both_returns_all_three_v2_endpoints(self):
         eps = build_endpoints(
@@ -125,18 +126,24 @@ class TestBuildEndpointsV2Dispatch:
         )
         types = [type(e) for e in eps]
         assert types == [
+            HealthEndpoint,
             SwitchyardV2OpenAIChatEndpoint,
             SwitchyardV2ResponsesEndpoint,
             SwitchyardV2AnthropicMessagesEndpoint,
         ]
 
-    def test_v2_skips_health_and_models(self):
-        """V2 endpoints omit Health/Models until they become version-agnostic."""
+    def test_v2_includes_health_but_skips_models(self):
+        """V2 endpoints include Health (always first) but omit Models for now.
+
+        ``HealthEndpoint`` was promoted to the V2 endpoint set in commit
+        bd4bc39; ``ModelsEndpoint`` still reaches into V1-only attrs so
+        it remains V1-only until it becomes version-agnostic.
+        """
         eps = build_endpoints(
             InboundFormat.BOTH, switchyard=_make_v2_switchyard(),
         )
         types = [type(e) for e in eps]
-        assert HealthEndpoint not in types
+        assert types[0] is HealthEndpoint
         assert ModelsEndpoint not in types
 
     def test_v2_does_not_return_v1_classes(self):
@@ -183,6 +190,7 @@ class TestSwitchyardV2RecipesDispatchIntegration:
         eps = build_endpoints(InboundFormat.BOTH, switchyard=switchyard)
         types = [type(e) for e in eps]
         assert types == [
+            HealthEndpoint,
             SwitchyardV2OpenAIChatEndpoint,
             SwitchyardV2ResponsesEndpoint,
             SwitchyardV2AnthropicMessagesEndpoint,
