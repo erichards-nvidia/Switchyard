@@ -12,13 +12,12 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from benchmark.perf.perf_config import PerfScenario
+from benchmark.perf.scenarios.scenarios import MESSAGE_SIZES
 from nemo_switchyard.foundation.chat_request.anthropic import AnthropicChatRequest
 from nemo_switchyard.foundation.chat_request.base import ChatRequest
 from nemo_switchyard.foundation.chat_request.openai_chat import OpenAIChatRequest
 from nemo_switchyard.foundation.chat_request.openai_responses import ResponsesChatRequest
-
-from benchmark.perf.perf_config import PerfScenario
-from benchmark.perf.scenarios.scenarios import MESSAGE_SIZES
 
 
 def generate_message_content(size: str) -> str:

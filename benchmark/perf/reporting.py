@@ -1,6 +1,5 @@
 """Performance test reporting and visualization."""
 
-from typing import Optional
 
 from benchmark.perf.perf_config import PerfResult
 

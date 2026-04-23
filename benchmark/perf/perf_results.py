@@ -4,7 +4,6 @@ import json
 import subprocess
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
 
 from benchmark.perf.perf_config import PerfResult
 
@@ -25,7 +24,7 @@ class ResultsStore:
         self.results_dir = results_dir
         self.results_dir.mkdir(parents=True, exist_ok=True)
 
-    def save(self, results: list[PerfResult], filename: Optional[str] = None) -> Path:
+    def save(self, results: list[PerfResult], filename: str | None = None) -> Path:
         """Save performance results to JSON file.
 
         Args:
@@ -85,7 +84,7 @@ class ResultsStore:
 
         return [PerfResult.from_dict(r) for r in data["results"]]
 
-    def load_latest(self) -> Optional[list[PerfResult]]:
+    def load_latest(self) -> list[PerfResult] | None:
         """Load most recent results.
 
         Returns:
@@ -109,7 +108,7 @@ class ResultsStore:
         result_files = list(self.results_dir.glob("*_perf.json"))
         return sorted(result_files, key=lambda p: p.stat().st_mtime, reverse=True)
 
-    def _get_git_commit(self) -> Optional[str]:
+    def _get_git_commit(self) -> str | None:
         """Get current git commit hash."""
         try:
             result = subprocess.run(
@@ -123,7 +122,7 @@ class ResultsStore:
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError):
             return None
 
-    def _get_git_branch(self) -> Optional[str]:
+    def _get_git_branch(self) -> str | None:
         """Get current git branch name."""
         try:
             result = subprocess.run(

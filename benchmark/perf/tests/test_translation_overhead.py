@@ -29,7 +29,7 @@ def test_anthropic_in_openai_out_translation_overhead():
     result = runner.run_scenario(SCENARIOS["anthropic_in_openai_out"])
 
     backend_ms = result.component_breakdown.get("backend", 0.0)
-    print(f"\nAnthropic -> OpenAI translation:")
+    print("\nAnthropic -> OpenAI translation:")
     print(f"  Mean total: {result.mean_ms:.2f}ms")
     print(f"  Backend (incl. translation): {backend_ms:.4f}ms")
 
@@ -52,7 +52,7 @@ def test_openai_in_anthropic_out_translation_overhead():
     result = runner.run_scenario(SCENARIOS["openai_in_anthropic_out"])
 
     backend_ms = result.component_breakdown.get("backend", 0.0)
-    print(f"\nOpenAI -> Anthropic translation:")
+    print("\nOpenAI -> Anthropic translation:")
     print(f"  Mean total: {result.mean_ms:.2f}ms")
     print(f"  Backend (incl. translation): {backend_ms:.4f}ms")
 
@@ -75,7 +75,7 @@ def test_responses_in_openai_out_translation_overhead():
     result = runner.run_scenario(SCENARIOS["responses_in_openai_out"])
 
     backend_ms = result.component_breakdown.get("backend", 0.0)
-    print(f"\nResponses -> OpenAI translation:")
+    print("\nResponses -> OpenAI translation:")
     print(f"  Mean total: {result.mean_ms:.2f}ms")
     print(f"  Backend (incl. translation): {backend_ms:.4f}ms")
 
@@ -115,7 +115,7 @@ def test_translation_adds_overhead_vs_passthrough():
     passthrough_ms = passthrough.component_breakdown.get("backend", 0.0)
     translated_ms = translated.component_breakdown.get("backend", 0.0)
 
-    print(f"\nPassthrough vs translation:")
+    print("\nPassthrough vs translation:")
     print(f"  Passthrough (OpenAI -> OpenAI): {passthrough_ms:.4f}ms")
     print(f"  Translation (Anthropic -> OpenAI): {translated_ms:.4f}ms")
 

@@ -3,7 +3,6 @@
 import statistics
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
 
 #: Valid V2 inbound request formats for the offline profiling harness.
 #: Values match ``PerfScenario.request_format``; the runner dispatches
@@ -140,8 +139,8 @@ class RequestMetrics:
     translation_ms: float = 0.0
     deepcopy_ms: float = 0.0
     logging_ms: float = 0.0
-    first_chunk_ms: Optional[float] = None
-    avg_chunk_latency_ms: Optional[float] = None
+    first_chunk_ms: float | None = None
+    avg_chunk_latency_ms: float | None = None
     request_size_bytes: int = 0
     response_size_bytes: int = 0
 

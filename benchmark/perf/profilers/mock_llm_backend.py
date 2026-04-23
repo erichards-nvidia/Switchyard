@@ -100,7 +100,7 @@ class MockLLMBackend(LLMBackend):
         """Accept every inbound format — we synthesise each one directly."""
         return list(ChatRequestType)
 
-    async def call(self, ctx: "ProxyContext", request: ChatRequest) -> ChatResponse:
+    async def call(self, ctx: ProxyContext, request: ChatRequest) -> ChatResponse:
         # Mirror the production convention of stamping the actual
         # model on the context — response translators read from the
         # request body, so we only need ``ctx.metadata`` for parity.

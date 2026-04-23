@@ -32,7 +32,7 @@ def test_backend_scaling_is_sub_quadratic():
     minimal_backend = minimal.component_breakdown.get("backend", 0.0)
     large_backend = large.component_breakdown.get("backend", 0.0)
 
-    print(f"\nBackend synthesis overhead:")
+    print("\nBackend synthesis overhead:")
     print(f"  Minimal (1 msg): {minimal_backend:.4f}ms")
     print(f"  Standard (10 msg): {standard.component_breakdown.get('backend', 0.0):.4f}ms")
     print(f"  Large (50 msg): {large_backend:.4f}ms")
@@ -64,7 +64,7 @@ def test_streaming_overhead_bounded():
     small = runner.run_scenario(SCENARIOS["streaming_small"])
     large = runner.run_scenario(SCENARIOS["streaming_large"])
 
-    print(f"\nStreaming overhead:")
+    print("\nStreaming overhead:")
     print(f"  Small: Mean {small.mean_ms:.2f}ms, P95 {small.p95_ms:.2f}ms")
     print(f"  Large: Mean {large.mean_ms:.2f}ms, P95 {large.p95_ms:.2f}ms")
 
@@ -85,7 +85,7 @@ def test_tools_overhead_bounded():
     tools = runner.run_scenario(SCENARIOS["tools_heavy"])
 
     overhead_ms = tools.mean_ms - minimal.mean_ms
-    print(f"\nTools overhead:")
+    print("\nTools overhead:")
     print(f"  Minimal (0 tools): {minimal.mean_ms:.2f}ms")
     print(f"  Heavy (20 tools, 8 calls): {tools.mean_ms:.2f}ms")
     print(f"  Tool overhead: {overhead_ms:.2f}ms")
@@ -101,7 +101,7 @@ def test_component_breakdown_sum_bounded_by_total():
     result = runner.run_scenario(SCENARIOS["standard"])
 
     component_total = sum(result.component_breakdown.values())
-    print(f"\nComponent breakdown validation:")
+    print("\nComponent breakdown validation:")
     print(f"  Total latency: {result.mean_ms:.4f}ms")
     print(f"  Component sum: {component_total:.4f}ms")
     for component, ms in result.component_breakdown.items():

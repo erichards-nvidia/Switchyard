@@ -373,7 +373,7 @@ def launch_claude(
 
 def launch_claude_random_routing(
     *,
-    config: "RandomRoutingConfig",
+    config: RandomRoutingConfig,
     port: int | None,
     claude_args: list[str],
 ) -> int:

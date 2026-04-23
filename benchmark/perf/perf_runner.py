@@ -21,6 +21,21 @@ from collections.abc import AsyncIterable
 from pathlib import Path
 from typing import Any
 
+from benchmark.perf.perf_config import PerfConfig, PerfResult, PerfScenario, RequestMetrics
+from benchmark.perf.perf_results import ResultsStore
+from benchmark.perf.profilers.instrumented import (
+    AnyInstrumented,
+    InstrumentedLLMBackend,
+    InstrumentedRequestProcessor,
+    InstrumentedResponseTranslator,
+)
+from benchmark.perf.profilers.mock_llm_backend import MockLLMBackend
+from benchmark.perf.scenarios.scenarios import get_scenario
+from benchmark.perf.test_data import (
+    calculate_request_size,
+    calculate_response_size,
+    generate_chat_request,
+)
 from nemo_switchyard.foundation.chat_request.base import ChatRequest, ChatRequestType
 from nemo_switchyard.foundation.chat_response.base import ChatResponse
 from nemo_switchyard.foundation.infra.default_response_translator import (
@@ -35,23 +50,6 @@ from nemo_switchyard.foundation.infra.roles import (
 from nemo_switchyard.foundation.infra.switchyard_v2 import SwitchyardV2
 from nemo_switchyard.foundation.translation.request_engine import (
     ChatRequestTranslationEngine,
-)
-
-from benchmark.perf.perf_config import PerfConfig, PerfResult, PerfScenario, RequestMetrics
-from benchmark.perf.perf_results import ResultsStore
-from benchmark.perf.profilers.instrumented import (
-    AnyInstrumented,
-    InstrumentedLLMBackend,
-    InstrumentedRequestProcessor,
-    InstrumentedResponseProcessor,
-    InstrumentedResponseTranslator,
-)
-from benchmark.perf.profilers.mock_llm_backend import MockLLMBackend
-from benchmark.perf.scenarios.scenarios import get_scenario
-from benchmark.perf.test_data import (
-    calculate_request_size,
-    calculate_response_size,
-    generate_chat_request,
 )
 
 

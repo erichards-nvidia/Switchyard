@@ -24,7 +24,7 @@ def test_context_creation_overhead():
         timings.append((time.perf_counter() - t0) * 1000)
 
     mean_ms = sum(timings) / len(timings)
-    print(f"\nProxyContext creation overhead:")
+    print("\nProxyContext creation overhead:")
     print(f"  Mean: {mean_ms:.4f}ms")
 
     assert mean_ms < 0.1, (
@@ -39,7 +39,7 @@ def test_minimal_scenario_overhead():
     runner = PerfRunner(config)
     result = runner.run_scenario(SCENARIOS["minimal"])
 
-    print(f"\nMinimal scenario overhead:")
+    print("\nMinimal scenario overhead:")
     print(f"  Mean: {result.mean_ms:.2f}ms")
     print(f"  P95: {result.p95_ms:.2f}ms")
     print(f"  P99: {result.p99_ms:.2f}ms")
