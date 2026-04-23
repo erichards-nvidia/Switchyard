@@ -23,7 +23,7 @@ These are not optional — any one missing → 0% on the whole run.
 Harbor 0.1.44's `docker-compose-base.yaml` doesn't include `network_mode: host`, so the agent container can't reach the switchyard on `127.0.0.1:<port>`. Patch the venv copy:
 
 ```bash
-VENV_SITE=".venv-swebench/lib/python3.12/site-packages/harbor"
+VENV_SITE=".venv-swebench/lib/$(python3 -c 'import sys; print(f"python{sys.version_info.major}.{sys.version_info.minor}")')/site-packages/harbor"
 # Add `network_mode: host` under services.main in:
 #   $VENV_SITE/environments/docker/docker-compose-base.yaml
 ```
