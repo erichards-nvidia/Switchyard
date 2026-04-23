@@ -1,66 +1,62 @@
-"""OpenAI-compatible endpoint for /v1/chat/completions."""
+"""OpenAI-compatible endpoint for /v1/chat/completions.
+
+Provides the OpenAIChatEndpoint composable endpoint module.
+
+This is a **proxy** endpoint: the incoming JSON body is forwarded to
+the downstream LLM provider as-is (after model routing).  We
+intentionally avoid strict Pydantic parsing so that any
+provider-specific fields the client includes (``extra_body``,
+``thinking``, ``cache_control``, etc.) pass through transparently.
+
+Error handling strategy:
+    * Non-streaming requests let exceptions propagate to the global
+      exception handler registered in NemoSwitchyardServer, which maps
+      upstream errors (auth, rate-limit, timeout, etc.) to correct HTTP
+      status codes.
+    * For streaming requests the ``proxy.acompletion()`` call is made
+      *before* the StreamingResponse is created.  If it fails, the
+      exception propagates normally (HTTP error with correct status).
+      Only errors that occur *during* chunk iteration are sent as SSE
+      error events (mid-stream errors cannot change the HTTP status).
+"""
 
 import json
 import logging
-from typing import Any, AsyncGenerator, Optional
+import time
+import uuid
+from typing import TYPE_CHECKING, Any, AsyncGenerator, AsyncIterator
 
-from fastapi import APIRouter, Request, HTTPException
+from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel
+
+from nemo_switchyard.server.endpoints.endpoint_base import NemoSwitchyardEndpoint
+
+if TYPE_CHECKING:
+    from fastapi import FastAPI
+
+from nemo_switchyard.server.endpoints._header_utils import redact_headers
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
+# Internal APIRouter -- implementation detail, not part of public API.
+_api_routes = APIRouter()
 
 
-class ChatMessage(BaseModel):
-    """OpenAI chat message format."""
-    role: str
-    content: str | list[Any] | None = None
-    name: Optional[str] = None
-    tool_calls: Optional[list[Any]] = None
-    tool_call_id: Optional[str] = None
-
-
-class ChatCompletionRequest(BaseModel):
-    """OpenAI ChatCompletion request format."""
-    model: str
-    messages: list[ChatMessage]
-    temperature: Optional[float] = None
-    top_p: Optional[float] = None
-    n: Optional[int] = None
-    stream: Optional[bool] = False
-    stop: Optional[str | list[str]] = None
-    max_tokens: Optional[int] = None
-    max_completion_tokens: Optional[int] = None
-    presence_penalty: Optional[float] = None
-    frequency_penalty: Optional[float] = None
-    logit_bias: Optional[dict[str, float]] = None
-    user: Optional[str] = None
-    tools: Optional[list[Any]] = None
-    tool_choice: Optional[str | dict[str, Any]] = None
-    response_format: Optional[dict[str, Any]] = None
-    seed: Optional[int] = None
-    
-    class Config:
-        extra = "allow"  # Allow additional fields for forward compatibility
-
-
-async def _stream_response(
-    proxy: Any,
-    request_dict: dict[str, Any],
-    model: str,
+async def _stream_chunks(
+    response: AsyncIterator[Any],
 ) -> AsyncGenerator[str, None]:
-    """Stream the response using SSE format.
-    
-    Simply forwards chunks from the backend LLM, serializing them directly.
-    This ensures all fields (content, tool_calls, etc.) are preserved.
+    """Iterate chunks from an already-established stream and yield SSE events.
+
+    The ``proxy.acompletion()`` call that creates *response* is made by the
+    endpoint handler **before** the StreamingResponse is created.  This means
+    initial failures (auth, connection, etc.) are raised as normal exceptions
+    and handled by the global exception handler with correct HTTP status codes.
+
+    Only errors that occur **during** chunk iteration land here.  Because the
+    HTTP 200 status has already been sent at that point, the best we can do is
+    emit an SSE error event so the client can react.
     """
     try:
-        # Call the proxy with streaming enabled
-        request_dict["stream"] = True
-        response = await proxy.acompletion(**request_dict)
-        
         async for chunk in response:
             # Serialize the chunk directly - preserves all fields including tool_calls
             if hasattr(chunk, "model_dump"):
@@ -70,100 +66,193 @@ async def _stream_response(
             else:
                 # Fallback for dict-like objects
                 chunk_dict = dict(chunk) if hasattr(chunk, "__iter__") else {"data": str(chunk)}
-            
+
             yield f"data: {json.dumps(chunk_dict)}\n\n"
-        
+
         # Send the final [DONE] message
         yield "data: [DONE]\n\n"
-        
+
     except Exception as e:
-        logger.error(f"Error during streaming: {type(e).__name__}: {e}")
-        # Send error as a stream event
+        logger.error("Error during streaming: %s: %s", type(e).__name__, e)
+        # Mid-stream error: HTTP 200 is already sent, so emit an SSE error event.
         error_data = {
             "error": {
                 "message": str(e),
-                "type": "server_error",
+                "type": type(e).__name__,
             }
         }
         yield f"data: {json.dumps(error_data)}\n\n"
 
 
-@router.post("/v1/chat/completions", response_model=None)
-async def chat_completions(
-    request: Request,
-    body: ChatCompletionRequest,
-):
-    """
-    OpenAI-compatible chat completions endpoint.
-    
-    Accepts standard OpenAI ChatCompletion requests and routes them
+def _create_completion_response(
+    text: str,
+    model: str,
+    finish_reason: str = "stop",
+) -> dict[str, Any]:
+    """Create a standard OpenAI Completion response."""
+    return {
+        "id": f"cmpl-{uuid.uuid4().hex[:24]}",
+        "object": "text_completion",
+        "created": int(time.time()),
+        "model": model,
+        "choices": [
+            {
+                "index": 0,
+                "text": text,
+                "logprobs": None,
+                "finish_reason": finish_reason,
+            }
+        ],
+        "usage": {
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+        },
+    }
+
+
+@_api_routes.post("/v1/completions", response_model=None)
+async def completions(request: Request):
+    """OpenAI-compatible legacy completions endpoint.
+
+    Converts completion requests to chat format internally, then routes
     through the NemoSwitchyard strategy chain.
     """
-    # DEBUG: Log all incoming headers to find session-related info
-    logger.info("=" * 60)
-    logger.info("INCOMING REQUEST HEADERS:")
-    for header_name, header_value in request.headers.items():
-        # Mask authorization header value for security
-        if header_name.lower() == "authorization":
-            logger.info(f"  {header_name}: [MASKED]")
-        else:
-            logger.info(f"  {header_name}: {header_value}")
-    logger.info("=" * 60)
-    
-    # Get the proxy instance from app state
     proxy = request.app.state.proxy
-    
-    # Convert Pydantic model to dict for the proxy
-    request_dict = body.model_dump(exclude_none=True)
-    
-    # Convert messages to the format expected by the proxy
-    request_dict["messages"] = [
-        msg.model_dump(exclude_none=True) for msg in body.messages
-    ]
-    
-    # Extract proxy_x_session_id from headers if present
-    # This allows clients to specify session ID via custom header
-    # Stored in request_dict with _proxy_ prefix - will be:
-    # 1. Saved by RequestBufferStrategy to ctx.metadata["original_request"]
-    # 2. Stripped by OpenAIClientStrategy before sending to backend
-    # 3. Read by PairProcessor for trace logging
-    proxy_session_id = request.headers.get("proxy_x_session_id") or request.headers.get("proxy-x-session-id")
+    body = await request.json()
+
+    # Convert prompt to chat messages format
+    prompt = body.get("prompt", "")
+    if isinstance(prompt, list):
+        prompt = prompt[0] if prompt else ""
+
+    # Build a chat completion request; carry over all original fields
+    # so provider-specific extras pass through.
+    request_dict: dict[str, Any] = {
+        **body,
+        "messages": [{"role": "user", "content": prompt}],
+    }
+    request_dict.pop("prompt", None)
+    request_dict.pop("suffix", None)
+    request_dict.pop("echo", None)
+
+    response = await proxy.acompletion(**request_dict)
+
+    # Extract the generated text from chat response
+    if hasattr(response, "choices") and response.choices:
+        choice = response.choices[0]
+        if hasattr(choice, "message") and choice.message:
+            text = choice.message.content or ""
+        else:
+            text = ""
+        finish_reason = getattr(choice, "finish_reason", "stop") or "stop"
+    else:
+        text = ""
+        finish_reason = "stop"
+
+    return JSONResponse(content=_create_completion_response(
+        text=text,
+        model=body.get("model", ""),
+        finish_reason=finish_reason,
+    ))
+
+
+@_api_routes.post("/v1/chat/completions", response_model=None)
+async def chat_completions(request: Request):
+    """OpenAI-compatible chat completions endpoint.
+
+    Reads the raw JSON body and forwards it through the strategy chain
+    as-is.  This ensures any provider-specific fields (``extra_body``,
+    ``thinking``, ``cache_control``, etc.) are preserved transparently.
+    """
+    proxy = request.app.state.proxy
+
+    # Read the raw JSON — no Pydantic parsing, nothing dropped.
+    # We intentionally avoid strict Pydantic models so provider-specific
+    # fields pass through, but we validate the minimum required structure.
+    request_dict: dict[str, Any] = await request.json()
+
+    if not isinstance(request_dict, dict):
+        return JSONResponse(
+            status_code=400,
+            content={"error": {"message": "Request body must be a JSON object", "type": "invalid_request_error"}},
+        )
+    if "model" not in request_dict:
+        return JSONResponse(
+            status_code=400,
+            content={"error": {"message": "'model' is a required field", "type": "invalid_request_error"}},
+        )
+    if "messages" not in request_dict:
+        return JSONResponse(
+            status_code=400,
+            content={"error": {"message": "'messages' is a required field", "type": "invalid_request_error"}},
+        )
+    if not isinstance(request_dict["messages"], list):
+        return JSONResponse(
+            status_code=400,
+            content={"error": {"message": "'messages' must be an array", "type": "invalid_request_error"}},
+        )
+
+    logger.info(
+        "Chat completions request: model=%s, stream=%s",
+        request_dict.get("model"),
+        request_dict.get("stream", False),
+    )
+
+    # Resolve session ID for trace grouping, stripping it from the request
+    # so it is never forwarded upstream (OpenAI rejects unknown parameters).
+    # Priority:
+    #   1. explicit HTTP header (proxy_x_session_id / proxy-x-session-id)
+    #   2. top-level session_id — injected by Harbor via --ak "session_id=..."
+    #   3. extra_body.session_id — fallback for other LiteLLM callers
+    proxy_session_id = (
+        request.headers.get("proxy_x_session_id")
+        or request.headers.get("proxy-x-session-id")
+    )
+    if not proxy_session_id:
+        proxy_session_id = request_dict.pop("session_id", None)
+    if not proxy_session_id:
+        extra_body = request_dict.get("extra_body")
+        if isinstance(extra_body, dict):
+            proxy_session_id = extra_body.pop("session_id", None)
     if proxy_session_id:
         request_dict["_proxy_session_id"] = proxy_session_id
-        logger.info(f"Using session ID from header: {proxy_session_id}")
-    
-    stream = body.stream or False
-    model = body.model
-    
+        logger.info(f"Using session ID: {proxy_session_id}")
+
+    # Capture HTTP headers (with sensitive values redacted) for trace logging.
+    request_dict["_proxy_headers"] = redact_headers(request.headers)
+
+    stream = request_dict.get("stream", False)
+
     if stream:
-        # Return streaming response using StreamingResponse
-        # We format SSE manually in _stream_response
+        request_dict["stream"] = True
+        response = await proxy.acompletion(**request_dict)
         return StreamingResponse(
-            _stream_response(proxy, request_dict, model),
+            _stream_chunks(response),
             media_type="text/event-stream",
         )
-    
-    try:
-        # Non-streaming: call proxy and return response
-        response = await proxy.acompletion(**request_dict)
-        
-        # If the response is already a dict-like object, convert it
-        if hasattr(response, "model_dump"):
-            return JSONResponse(content=response.model_dump())
-        elif hasattr(response, "__dict__"):
-            # Handle response objects with to_dict method
-            return JSONResponse(content=response.to_dict() if hasattr(response, "to_dict") else dict(response))
-        else:
-            # Assume it's already serializable
-            return JSONResponse(content=response)
-            
-    except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail={
-                "error": {
-                    "message": str(e),
-                    "type": "server_error",
-                }
-            }
-        )
+
+    response = await proxy.acompletion(**request_dict)
+
+    if hasattr(response, "model_dump"):
+        return JSONResponse(content=response.model_dump())
+    elif hasattr(response, "to_dict"):
+        return JSONResponse(content=response.to_dict())
+    elif hasattr(response, "__dict__"):
+        return JSONResponse(content=dict(response))
+    else:
+        return JSONResponse(content=response)
+
+
+class OpenAIChatEndpoint(NemoSwitchyardEndpoint):
+    """
+    Composable endpoint module for OpenAI-compatible chat API surface.
+
+    Registers the following routes:
+    - POST /v1/chat/completions
+    - POST /v1/completions (legacy)
+    """
+
+    def register(self, app: "FastAPI") -> None:
+        """Register OpenAI-compatible routes onto the FastAPI app."""
+        app.include_router(_api_routes, tags=["OpenAI Compatible"])

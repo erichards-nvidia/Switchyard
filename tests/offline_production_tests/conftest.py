@@ -8,7 +8,6 @@ import socket
 import subprocess
 import sys
 import time
-import uuid as uuid_lib
 from datetime import datetime
 from pathlib import Path
 from typing import Generator
@@ -110,11 +109,154 @@ def wait_for_server(port: int, timeout: float = 30.0, server_name: str = "server
     return False
 
 
+# ---------------------------------------------------------------------------
+# Shared HTTP retry + subprocess helpers
+# ---------------------------------------------------------------------------
+# These helpers were originally local to ``test_orchestrator_e2e.py``.
+# They are promoted here so multiple integration-test files (e.g. the
+# LangGraph orchestrator e2e tests) can share the same retry policy,
+# rate-limit cadence, and subprocess teardown without copy-pasting.
+
+HTTP_TIMEOUT = 120
+HTTP_MAX_RETRIES = 3
+HTTP_RETRY_BACKOFF = 10
+SERVER_STARTUP_TIMEOUT = 120.0
+RATE_LIMIT_DELAY_SECONDS = 5.0
+
+
+def post_with_retry(
+    url: str,
+    json_body: dict,
+    headers: dict | None = None,
+    timeout: int = HTTP_TIMEOUT,
+    max_retries: int = HTTP_MAX_RETRIES,
+    backoff: int = HTTP_RETRY_BACKOFF,
+):
+    """Send a POST request with retry on 429 / 5xx / timeouts.
+
+    Lives in ``conftest.py`` so every integration test file can reuse
+    the same retry cadence.  Imported by both
+    ``test_orchestrator_e2e.py`` and
+    ``test_langgraph_orchestrator_e2e.py``.
+    """
+    import requests
+
+    last_exc: Exception | None = None
+    response = None
+    for attempt in range(1, max_retries + 1):
+        try:
+            response = requests.post(url, json=json_body, headers=headers, timeout=timeout)
+            if response.status_code == 429 or response.status_code >= 500:
+                logger.warning(
+                    f"  [Retry] Attempt {attempt}/{max_retries}: "
+                    f"HTTP {response.status_code}, retrying in {backoff}s..."
+                )
+                time.sleep(backoff)
+                continue
+            return response
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as exc:
+            last_exc = exc
+            logger.warning(
+                f"  [Retry] Attempt {attempt}/{max_retries}: "
+                f"{type(exc).__name__}, retrying in {backoff}s..."
+            )
+            time.sleep(backoff)
+
+    if last_exc is not None:
+        raise last_exc
+    return response
+
+
+def stop_server_subprocess(proc: subprocess.Popen, kill_timeout: float = 5.0) -> None:
+    """Gracefully terminate a subprocess, force-killing if it hangs."""
+    if proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=kill_timeout)
+    except subprocess.TimeoutExpired:
+        logger.warning("[Subprocess] Did not stop gracefully, killing...")
+        proc.kill()
+        proc.wait()
+
+
+@pytest.fixture
+def rate_limit_between_tests():
+    """Opt-in rate-limit fixture.
+
+    Usage::
+
+        @pytest.fixture(autouse=True)
+        def _rate_limit(rate_limit_between_tests):
+            yield
+
+    Sleeps ``RATE_LIMIT_DELAY_SECONDS`` AFTER each test to stay inside
+    the NVIDIA inference-hub quota.  Kept opt-in so fast unit-style
+    integration tests don't pay the cost.
+    """
+    yield
+    logger.debug(f"  [RateLimit] Sleeping {RATE_LIMIT_DELAY_SECONDS}s between tests...")
+    time.sleep(RATE_LIMIT_DELAY_SECONDS)
+
+
 # Default port that matches OpenCode's configuration
 DEFAULT_PROXY_PORT = 4000
 
 # Default port for Claude Code proxy (Anthropic format)
 DEFAULT_CLAUDE_PROXY_PORT = 8080
+
+# Path to the streamable-HTTP MCP test server
+MCP_HTTP_SERVER_PATH = Path(__file__).parent / "mcp_http_server.py"
+
+
+@pytest.fixture(scope="module")
+def mcp_http_server() -> Generator[dict, None, None]:
+    """Boot a streamable-HTTP MCP test server on a free port.
+
+    Yields ``{"url", "port", "process"}``.  The URL is ready to paste
+    into an :class:`MCPServerSpec`::
+
+        MCPServerSpec(
+            name="test-tools",
+            transport="streamable_http",
+            url=mcp_http_server["url"],
+        )
+
+    Tools available on the server are ``calculate``, ``get_weather``,
+    and ``echo`` (see ``mcp_http_server.py``).
+    """
+    port = find_free_port()
+    env = os.environ.copy()
+    env["MCP_HOST"] = "127.0.0.1"
+    env["MCP_PORT"] = str(port)
+
+    logger.info(f"[MCP-HTTP] Starting test MCP server on port {port}...")
+    proc = subprocess.Popen(
+        [sys.executable, str(MCP_HTTP_SERVER_PATH)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+    )
+
+    server_ready = wait_for_server(port, timeout=15.0, server_name="MCP-HTTP")
+    if not server_ready:
+        proc.terminate()
+        proc.wait()
+        stdout = proc.stdout.read().decode() if proc.stdout else ""
+        stderr = proc.stderr.read().decode() if proc.stderr else ""
+        pytest.fail(
+            f"MCP HTTP test server failed to start on port {port}.\n"
+            f"stdout: {stdout[:1000]}\nstderr: {stderr[:1000]}"
+        )
+
+    url = f"http://127.0.0.1:{port}/mcp"
+    logger.info(f"[MCP-HTTP] Ready at {url}")
+
+    yield {"url": url, "port": port, "process": proc}
+
+    logger.info("[MCP-HTTP] Shutting down test MCP server...")
+    stop_server_subprocess(proc)
+    logger.info("[MCP-HTTP] Test MCP server stopped")
 
 
 @pytest.fixture(scope="module")
@@ -133,7 +275,7 @@ def module_test_root(request) -> Generator[Path, None, None]:
     root_dir.mkdir(parents=True, exist_ok=True)
 
     module_name = request.module.__name__.split(".")[-1]
-    logger.info(f"")
+    logger.info("")
     logger.info(f"[TestRoot] {'='*60}")
     logger.info(f"[TestRoot] Module: {module_name}")
     logger.info(f"[TestRoot] Root directory: {root_dir}")
@@ -182,7 +324,7 @@ def module_proxy_server(request, module_test_root: Path) -> Generator[dict, None
     port = DEFAULT_PROXY_PORT
 
     # Start the proxy server
-    logger.info(f"")
+    logger.info("")
     logger.info(f"[Proxy] {'='*60}")
     logger.info(f"[Proxy] Starting MODULE-SCOPED proxy for: {module_name}")
     logger.info(f"[Proxy] {'='*60}")
@@ -278,7 +420,7 @@ def proxy_server(request, module_proxy_server: dict, module_test_root: Path) -> 
     test_name = test_name.replace("[", "_").replace("]", "_").replace("/", "_")
 
     # Log which test is running
-    logger.info(f"")
+    logger.info("")
     logger.info(f"[Test] {'='*60}")
     logger.info(f"[Test] Running: {test_name}")
     logger.info(f"[Test] {'='*60}")
@@ -332,7 +474,7 @@ def proxy_server_python_script(request, module_test_root: Path) -> Generator[dic
     port = DEFAULT_PROXY_PORT
 
     # Start the proxy server using Python script
-    logger.info(f"")
+    logger.info("")
     logger.info(f"[Proxy-Script] {'='*60}")
     logger.info(f"[Proxy-Script] Test: {test_name}")
     logger.info(f"[Proxy-Script] {'='*60}")
@@ -438,7 +580,7 @@ def claude_proxy_server(request, module_test_root: Path) -> Generator[dict, None
     port = DEFAULT_CLAUDE_PROXY_PORT
 
     # Start the Anthropic proxy server
-    logger.info(f"")
+    logger.info("")
     logger.info(f"[ClaudeProxy] {'='*60}")
     logger.info(f"[ClaudeProxy] Test: {test_name}")
     logger.info(f"[ClaudeProxy] {'='*60}")
@@ -691,7 +833,7 @@ def get_claude_traces(rl_dir: Path) -> list[dict]:
     Get all traces from the Claude proxy RL data directory.
 
     Supports both:
-    - JSONL format (one JSON object per line) from RLDataLoggingStrategy
+    - JSONL format (one JSON object per line)
     - JSON format (single JSON object per file) from StreamingDataLoggingStrategy
 
     Traces are normalized to a common format for test compatibility.
@@ -774,7 +916,7 @@ def run_opencode_cli(
 
     Returns:
         CompletedProcess with stdout, stderr, and return code
-        
+
     Raises:
         pytest.skip: If OpenCode has a known startup bug (not a proxy issue)
     """
@@ -790,6 +932,8 @@ def run_opencode_cli(
 
     # Set up environment with optional custom config
     env = os.environ.copy()
+    # CI=true prevents OpenCode from blocking on interactive TTY detection
+    env["CI"] = "true"
     if config_file:
         env["OPENCODE_CONFIG"] = str(config_file)
 
@@ -802,8 +946,10 @@ def run_opencode_cli(
     start_time = time.time()
 
     # Use Popen for better progress monitoring on long-running commands
+    # stdin=DEVNULL + CI=true prevent OpenCode from blocking on TTY detection
     proc = subprocess.Popen(
         cmd,
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -818,7 +964,7 @@ def run_opencode_cli(
             elapsed = time.time() - start_time
             status = "OK" if proc.returncode == 0 else f"FAILED (code={proc.returncode})"
             logger.info(f"  [OpenCode CLI] {status} in {elapsed:.1f}s")
-            
+
             return subprocess.CompletedProcess(
                 args=cmd,
                 returncode=proc.returncode,
@@ -938,7 +1084,7 @@ def wait_for_traces(rl_dir: Path, expected_count: int, timeout: float = 10.0) ->
     return traces
 
 
-def get_latest_trace(rl_dir: Path, wait: float = 1.0) -> dict | None:
+def get_latest_trace(rl_dir: Path, wait: float = 5.0) -> dict | None:
     """
     Get the most recent trace from the RL data directory.
 
@@ -965,7 +1111,7 @@ def get_latest_trace(rl_dir: Path, wait: float = 1.0) -> dict | None:
         return normalize_trace(json.load(f))
 
 
-def get_all_traces(rl_dir: Path, wait: float = 1.0) -> list[dict]:
+def get_all_traces(rl_dir: Path, wait: float = 5.0) -> list[dict]:
     """
     Get all traces from the RL data directory.
 
@@ -1082,6 +1228,117 @@ def parse_tool_arguments(tool_call: dict) -> dict:
     return args
 
 
+def parse_cli_events(result: subprocess.CompletedProcess) -> list[dict]:
+    """
+    Parse JSONL events from OpenCode CLI --format json output.
+
+    OpenCode CLI with --format json writes one JSON object per line (JSONL)
+    to stdout. Each line has a 'type' field indicating the event type:
+    step_start, tool_use, text, step_finish, error.
+
+    Args:
+        result: CompletedProcess from run_opencode_cli (must use --format json)
+
+    Returns:
+        List of parsed event dictionaries
+    """
+    events = []
+    if not result.stdout:
+        return events
+    for line in result.stdout.strip().split("\n"):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            events.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return events
+
+
+def cli_has_subagent_invocation(result: subprocess.CompletedProcess) -> bool:
+    """
+    Check if the CLI output contains a 'task' tool_use event (sub-agent spawn).
+
+    When a primary agent invokes a sub-agent (e.g., @explore, @general),
+    it uses the 'task' tool. This function checks for completed 'task'
+    tool_use events in the CLI JSON output.
+
+    Args:
+        result: CompletedProcess from run_opencode_cli (must use --format json)
+
+    Returns:
+        True if a 'task' tool invocation was found, False otherwise
+    """
+    for event in parse_cli_events(result):
+        if (event.get("type") == "tool_use"
+                and event.get("part", {}).get("tool") == "task"):
+            return True
+    return False
+
+
+def get_cli_task_tool_events(result: subprocess.CompletedProcess) -> list[dict]:
+    """
+    Extract all 'task' tool_use events from CLI output.
+
+    Each event contains the sub-agent invocation details including
+    the agent type, prompt, and output.
+
+    Args:
+        result: CompletedProcess from run_opencode_cli (must use --format json)
+
+    Returns:
+        List of task tool_use event dictionaries
+    """
+    return [
+        event for event in parse_cli_events(result)
+        if (event.get("type") == "tool_use"
+            and event.get("part", {}).get("tool") == "task")
+    ]
+
+
+def get_cli_session_ids(result: subprocess.CompletedProcess) -> set[str]:
+    """
+    Extract all unique session IDs from CLI JSON output.
+
+    When sub-agents are spawned, they create child sessions with different
+    session IDs. Multiple session IDs indicate sub-agent invocation.
+
+    Args:
+        result: CompletedProcess from run_opencode_cli (must use --format json)
+
+    Returns:
+        Set of unique session ID strings
+    """
+    session_ids = set()
+    for event in parse_cli_events(result):
+        sid = event.get("sessionID")
+        if sid:
+            session_ids.add(sid)
+    return session_ids
+
+
+def get_cli_text_content(result: subprocess.CompletedProcess) -> str:
+    """
+    Extract all text content from CLI JSON output.
+
+    Concatenates all 'text' events to reconstruct the full assistant response.
+
+    Args:
+        result: CompletedProcess from run_opencode_cli (must use --format json)
+
+    Returns:
+        Combined text content string
+    """
+    texts = []
+    for event in parse_cli_events(result):
+        if event.get("type") == "text":
+            text = event.get("part", {}).get("text", "")
+            if text:
+                texts.append(text)
+    return "\n".join(texts)
+
+
 @pytest.fixture(scope="function")
 def test_workspace(tmp_path) -> Path:
     """
@@ -1125,8 +1382,8 @@ def test_workspace(tmp_path) -> Path:
     return workspace
 
 
-# Path to integration test OpenCode config template (in project/data_collection/)
-OPENCODE_CONFIG_TEMPLATE = REPO_ROOT / "project" / "data_collection" / "opencode_integration_tests.json"
+# Path to integration test OpenCode config template
+OPENCODE_CONFIG_TEMPLATE = Path(__file__).parent / "opencode_integration_tests.json"
 
 
 def _create_opencode_config(
@@ -1136,16 +1393,16 @@ def _create_opencode_config(
 ) -> Path:
     """
     Create an OpenCode configuration file from the template.
-    
+
     The template already includes permissions for non-interactive test execution.
     See: https://opencode.ai/docs/permissions/
-    
+
     Args:
         tmp_path: Temp directory to write the config file to
         include_mcp: If True, include MCP tools config; if False, remove it
         proxy_session_id: If provided, set the proxy_x_session_id header in config.
             If None, removes the header from config.
-        
+
     Returns:
         Path to the configuration file
     """
@@ -1201,13 +1458,13 @@ def _create_opencode_config(
 def create_opencode_config_with_session_id(tmp_path: Path, session_id: str) -> Path:
     """
     Create an OpenCode configuration file with a specific proxy_x_session_id.
-    
+
     This is a convenience function for tests that need to verify session ID behavior.
-    
+
     Args:
         tmp_path: Temp directory to write the config file to
         session_id: The session ID to set in the proxy_x_session_id header
-        
+
     Returns:
         Path to the configuration file
     """
@@ -1240,3 +1497,618 @@ def mcp_config_file(tmp_path, proxy_server) -> Path:
         Path to the configuration file
     """
     return _create_opencode_config(tmp_path, include_mcp=True)
+
+
+# ---------------------------------------------------------------------------
+# Direct-requester proxy fixtures (no CLI intermediary)
+# ---------------------------------------------------------------------------
+# These fixtures start a switchyard proxy using the OpenAI client strategy
+# and provide an OpenAI SDK client for sending requests directly.
+# This gives full control over request parameters (stream, messages, etc.)
+
+# Default port for the direct-requester proxy
+DEFAULT_DIRECT_PROXY_PORT = 4001
+
+
+@pytest.fixture(scope="module")
+def module_direct_proxy_server(request, module_test_root: Path) -> Generator[dict, None, None]:
+    """
+    Start a proxy server using the OpenAI client strategy (no LiteLLM).
+
+    This server is shared across all tests in the module.  Unlike the
+    opencode/claude proxy fixtures it is intended for *direct* HTTP
+    requests via the OpenAI Python SDK — no CLI intermediary.
+
+    The strategy chain is:
+        Debug -> RequestBuffer -> OpenAIClient -> StreamingDataLogging -> Debug
+
+    Configuration sources (in priority order):
+    1. Environment variables: NVIDIA_API_KEY, NVIDIA_BASE_URL, NVIDIA_MODEL
+    2. Secrets file: secrets/secrets.json
+    """
+    config = get_nvidia_config()
+    api_key = config["api_key"]
+    base_url = config["base_url"]
+    model = config["model"]
+
+    if not api_key:
+        pytest.skip(
+            "NVIDIA API key not found. Set NVIDIA_API_KEY environment variable "
+            "or create secrets/secrets.json (copy from secrets/secrets.template.json)"
+        )
+
+    module_name = request.module.__name__.split(".")[-1]
+    rl_dir = module_test_root
+    port = find_free_port()
+
+    logger.info("")
+    logger.info(f"[DirectProxy] {'='*60}")
+    logger.info(f"[DirectProxy] Starting MODULE-SCOPED direct proxy for: {module_name}")
+    logger.info(f"[DirectProxy] {'='*60}")
+    logger.info(f"[DirectProxy] Port: {port}")
+    logger.info(f"[DirectProxy] RL data dir: {rl_dir}")
+    logger.info(f"[DirectProxy] Model: {model}")
+
+    # Use nemo-switchyard-opencode entry point (OpenAI client strategy stack)
+    opencode_cmd = REPO_ROOT / ".venv" / "bin" / "nemo-switchyard-opencode"
+
+    processor_type = os.environ.get("PROCESSOR_TYPE", "pair")
+    provider_id = os.environ.get("PROVIDER_ID", "openai")
+    agent = os.environ.get("AGENT", "assistant")
+
+    cmd = [
+        str(opencode_cmd),
+        "--host", "127.0.0.1",
+        "--port", str(port),
+        "--api-key", api_key,
+        "--base-url", base_url,
+        "--model", model,
+        "--rl-log-dir", str(rl_dir),
+        "--processor-type", processor_type,
+        "--provider-id", provider_id,
+        "--agent", agent,
+    ]
+
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+
+    logger.info("[DirectProxy] Waiting for server to be ready...")
+    server_ready = wait_for_server(port, timeout=30.0, server_name="DirectProxy")
+    if not server_ready:
+        proc.terminate()
+        proc.wait()
+        stdout, stderr = proc.communicate()
+        pytest.fail(
+            f"Direct proxy server failed to start within timeout.\n"
+            f"stdout: {stdout.decode()}\n"
+            f"stderr: {stderr.decode()}"
+        )
+
+    logger.info(f"[DirectProxy] Server ready at http://127.0.0.1:{port}")
+
+    yield {
+        "process": proc,
+        "port": port,
+        "rl_dir": rl_dir,
+        "base_url": f"http://127.0.0.1:{port}",
+        "model": model,
+        "module_name": module_name,
+    }
+
+    logger.info(f"[DirectProxy] Shutting down module proxy for {module_name}...")
+    proc.terminate()
+    try:
+        proc.wait(timeout=5.0)
+    except subprocess.TimeoutExpired:
+        logger.warning("[DirectProxy] Server did not stop gracefully, killing...")
+        proc.kill()
+        proc.wait()
+    logger.info("[DirectProxy] Module proxy stopped")
+
+
+@pytest.fixture(scope="function")
+def direct_proxy_server(request, module_direct_proxy_server: dict, module_test_root: Path) -> Generator[dict, None, None]:
+    """
+    Provide a direct-requester proxy for each test, reusing the module server.
+
+    Similar to ``proxy_server`` but backed by ``module_direct_proxy_server``.
+    Each test gets its own metadata while sharing the same running server.
+    """
+    test_name = request.node.name
+    if request.node.cls:
+        test_name = f"{request.node.cls.__name__}__{test_name}"
+    test_name = test_name.replace("[", "_").replace("]", "_").replace("/", "_")
+
+    logger.info("")
+    logger.info(f"[Test] {'='*60}")
+    logger.info(f"[Test] Running (direct): {test_name}")
+    logger.info(f"[Test] {'='*60}")
+
+    yield {
+        "process": module_direct_proxy_server["process"],
+        "port": module_direct_proxy_server["port"],
+        "rl_dir": module_direct_proxy_server["rl_dir"],
+        "base_url": module_direct_proxy_server["base_url"],
+        "model": module_direct_proxy_server["model"],
+        "test_name": test_name,
+    }
+
+    logger.info(f"[Test] Completed (direct): {test_name}")
+
+
+@pytest.fixture(scope="function")
+def harness(direct_proxy_server: dict) -> "SwitchyardDummyHarness":
+    """Provide a SwitchyardDummyHarness connected to the module proxy server.
+
+    This is the recommended way to interact with the proxy in tests::
+
+        def test_something(self, harness):
+            result = harness.chat("Say hello")
+            assert result["content"]
+    """
+    return SwitchyardDummyHarness(
+        base_url=direct_proxy_server["base_url"],
+        model=direct_proxy_server["model"],
+    )
+
+
+class SwitchyardDummyHarness:
+    """A test harness that sends requests to the switchyard proxy and handles responses.
+
+    This replaces CLI-based harnesses (OpenCode, Claude) with a direct
+    OpenAI SDK client.  It can:
+
+    - Send single-shot requests (``chat``)
+    - Run a full agentic tool-calling loop (``chat_with_tools``)
+    - Control streaming/non-streaming per request
+    - Track session IDs via the ``proxy_x_session_id`` header
+
+    Usage::
+
+        harness = SwitchyardDummyHarness(base_url="http://127.0.0.1:4001", model="gpt-4")
+
+        # Simple request
+        result = harness.chat("Say hello")
+
+        # With tools
+        harness.register_tool(
+            name="get_weather",
+            description="Get weather for a city.",
+            parameters={...},
+            handler=lambda args: json.dumps({"temp": "22C"}),
+        )
+        result = harness.chat_with_tools("What is the weather in Tokyo?")
+    """
+
+    def __init__(
+        self,
+        base_url: str,
+        model: str,
+        timeout: float = 120.0,
+        session_id: str | None = None,
+    ) -> None:
+        import openai
+
+        self.base_url = base_url
+        self.model = model
+        self.timeout = timeout
+        self.session_id = session_id
+
+        extra_headers = {}
+        if session_id:
+            extra_headers["proxy_x_session_id"] = session_id
+
+        self._client = openai.OpenAI(
+            base_url=f"{base_url}/v1",
+            api_key="not-used-proxy-handles-auth",
+            timeout=timeout,
+            max_retries=0,
+            default_headers=extra_headers,
+        )
+
+        # Tool registry: name -> {definition, handler}
+        self._tools: dict[str, dict] = {}
+
+    # ------------------------------------------------------------------
+    # Tool registration
+    # ------------------------------------------------------------------
+
+    def register_tool(
+        self,
+        name: str,
+        description: str,
+        parameters: dict,
+        handler: object,  # Callable[[dict], str]
+    ) -> "SwitchyardDummyHarness":
+        """Register a tool with its definition and handler.
+
+        Args:
+            name: Function name (e.g. "get_weather")
+            description: Human-readable description
+            parameters: JSON Schema for the function parameters
+            handler: Callable that receives parsed args dict and returns a string
+
+        Returns:
+            self (for chaining)
+        """
+        self._tools[name] = {
+            "definition": {
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "description": description,
+                    "parameters": parameters,
+                },
+            },
+            "handler": handler,
+        }
+        return self
+
+    def clear_tools(self) -> "SwitchyardDummyHarness":
+        """Remove all registered tools."""
+        self._tools.clear()
+        return self
+
+    @property
+    def tool_definitions(self) -> list[dict]:
+        """Return OpenAI-format tool definitions for all registered tools."""
+        return [t["definition"] for t in self._tools.values()]
+
+    # ------------------------------------------------------------------
+    # Simple chat (single request, no tool resolution)
+    # ------------------------------------------------------------------
+
+    def chat(
+        self,
+        messages: str | list[dict],
+        stream: bool = False,
+        **kwargs,
+    ) -> dict:
+        """Send a single chat completion request.  Does NOT resolve tool calls.
+
+        Args:
+            messages: Either a plain string (wrapped as a user message)
+                or a list of message dicts.
+            stream: Whether to request a streaming response.
+            **kwargs: Additional keyword arguments forwarded to the SDK
+                (e.g. ``tools``, ``tool_choice``, ``temperature``).
+
+        Returns:
+            For non-streaming: dict with ``content``, ``role``,
+            ``tool_calls``, ``usage``, ``raw``.
+            For streaming: dict with ``content``, ``chunks``, ``usage``.
+        """
+        if isinstance(messages, str):
+            messages = [{"role": "user", "content": messages}]
+
+        prompt_preview = str(messages[-1].get("content", ""))[:60]
+        logger.info(f"  [Harness] Sending {'streaming' if stream else 'non-streaming'} request: {prompt_preview}...")
+
+        start_time = time.time()
+
+        if stream:
+            response_stream = self._client.chat.completions.create(
+                model=self.model,
+                messages=messages,
+                stream=True,
+                **kwargs,
+            )
+            content_parts: list[str] = []
+            chunks: list = []
+            usage = None
+            for chunk in response_stream:
+                chunks.append(chunk)
+                if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
+                    content_parts.append(chunk.choices[0].delta.content)
+                if hasattr(chunk, "usage") and chunk.usage:
+                    usage = {
+                        "prompt_tokens": chunk.usage.prompt_tokens or 0,
+                        "completion_tokens": chunk.usage.completion_tokens or 0,
+                        "total_tokens": chunk.usage.total_tokens or 0,
+                    }
+
+            elapsed = time.time() - start_time
+            logger.info(f"  [Harness] Streaming done in {elapsed:.1f}s ({len(chunks)} chunks)")
+            return {
+                "content": "".join(content_parts),
+                "chunks": chunks,
+                "usage": usage,
+            }
+        else:
+            response = self._client.chat.completions.create(
+                model=self.model,
+                messages=messages,
+                stream=False,
+                **kwargs,
+            )
+            elapsed = time.time() - start_time
+            logger.info(f"  [Harness] Non-streaming done in {elapsed:.1f}s")
+
+            choice = response.choices[0]
+            return {
+                "content": choice.message.content or "",
+                "role": choice.message.role,
+                "tool_calls": [tc.model_dump() for tc in choice.message.tool_calls] if choice.message.tool_calls else None,
+                "usage": {
+                    "prompt_tokens": response.usage.prompt_tokens,
+                    "completion_tokens": response.usage.completion_tokens,
+                    "total_tokens": response.usage.total_tokens,
+                } if response.usage else None,
+                "raw": response,
+            }
+
+    # ------------------------------------------------------------------
+    # Agentic chat (tool-calling loop with automatic resolution)
+    # ------------------------------------------------------------------
+
+    def chat_with_tools(
+        self,
+        messages: str | list[dict],
+        stream: bool = False,
+        tools: list[dict] | None = None,
+        tool_handlers: dict[str, object] | None = None,
+        max_turns: int = 10,
+        **kwargs,
+    ) -> dict:
+        """Send a request and automatically resolve tool calls in a loop.
+
+        The agentic loop:
+        1. Send request with tool definitions
+        2. If the model returns tool_calls, execute each via the handler
+        3. Append assistant message + tool results to the conversation
+        4. Send again — repeat until the model responds with text or max_turns
+
+        Each iteration produces a separate trace file in the proxy.
+
+        Args:
+            messages: Plain string (wrapped as user message) or message list.
+            stream: Whether to use streaming for each turn.
+            tools: OpenAI-format tool definitions.  If None, uses tools
+                registered via ``register_tool``.
+            tool_handlers: Dict mapping function names to callables.
+                If None, uses handlers from ``register_tool``.
+            max_turns: Maximum number of LLM round-trips (safety limit).
+            **kwargs: Additional kwargs forwarded to the SDK
+                (e.g. ``tool_choice``).
+
+        Returns:
+            dict with:
+            - ``content`` (str): Final assistant text response
+            - ``turns`` (list[dict]): Per-turn results with ``role``,
+              ``content``, ``tool_calls``, ``tool_results``
+            - ``messages`` (list[dict]): Full conversation history
+            - ``total_usage`` (dict): Aggregated token usage
+
+        Raises:
+            ValueError: If a tool call has no matching handler
+            RuntimeError: If max_turns exceeded without a final response
+        """
+        if isinstance(messages, str):
+            messages = [{"role": "user", "content": messages}]
+
+        # Resolve tools and handlers
+        if tools is None:
+            tools = self.tool_definitions
+        if tool_handlers is None:
+            tool_handlers = {name: t["handler"] for name, t in self._tools.items()}
+
+        conversation = list(messages)
+        turns: list[dict] = []
+        total_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+
+        start_time = time.time()
+
+        for turn_num in range(1, max_turns + 1):
+            prompt_preview = str(conversation[-1].get("content", ""))[:60]
+            logger.info(
+                f"  [Harness] Turn {turn_num}/{max_turns} "
+                f"({'streaming' if stream else 'non-streaming'}): {prompt_preview}..."
+            )
+
+            turn_start = time.time()
+
+            if stream:
+                content, tool_calls_list, finish_reason = self._stream_turn(
+                    conversation, tools, total_usage, **kwargs
+                )
+            else:
+                content, tool_calls_list, finish_reason = self._non_stream_turn(
+                    conversation, tools, total_usage, **kwargs
+                )
+
+            turn_elapsed = time.time() - turn_start
+            logger.info(
+                f"  [Harness] Turn {turn_num} done in {turn_elapsed:.1f}s "
+                f"(finish_reason={finish_reason}, "
+                f"tool_calls={len(tool_calls_list) if tool_calls_list else 0})"
+            )
+
+            # --- If no tool calls, we're done ---
+            if not tool_calls_list:
+                turns.append({
+                    "role": "assistant",
+                    "content": content,
+                    "tool_calls": None,
+                    "tool_results": None,
+                })
+                conversation.append({"role": "assistant", "content": content})
+                break
+
+            # --- Resolve tool calls ---
+            conversation.append({
+                "role": "assistant",
+                "content": content or None,
+                "tool_calls": tool_calls_list,
+            })
+
+            tool_results = self._resolve_tool_calls(
+                tool_calls_list, tool_handlers, conversation
+            )
+
+            turns.append({
+                "role": "assistant",
+                "content": content,
+                "tool_calls": tool_calls_list,
+                "tool_results": tool_results,
+            })
+        else:
+            raise RuntimeError(
+                f"Agentic loop did not complete within {max_turns} turns. "
+                f"Last turn had {len(tool_calls_list) if tool_calls_list else 0} tool calls."
+            )
+
+        total_elapsed = time.time() - start_time
+        logger.info(
+            f"  [Harness] Completed in {total_elapsed:.1f}s "
+            f"({len(turns)} turns, {total_usage['total_tokens']} total tokens)"
+        )
+
+        return {
+            "content": turns[-1]["content"] if turns else "",
+            "turns": turns,
+            "messages": conversation,
+            "total_usage": total_usage,
+        }
+
+    # ------------------------------------------------------------------
+    # Internal helpers
+    # ------------------------------------------------------------------
+
+    def _stream_turn(self, conversation, tools, total_usage, **kwargs):
+        """Execute one streaming turn, returning (content, tool_calls, finish_reason)."""
+        response_stream = self._client.chat.completions.create(
+            model=self.model,
+            messages=conversation,
+            tools=tools,
+            stream=True,
+            **kwargs,
+        )
+
+        content_parts: list[str] = []
+        tool_calls_by_index: dict[int, dict] = {}
+        finish_reason = None
+
+        for chunk in response_stream:
+            if not chunk.choices:
+                continue
+            delta = chunk.choices[0].delta
+            if delta and delta.content:
+                content_parts.append(delta.content)
+            if delta and delta.tool_calls:
+                for tc_delta in delta.tool_calls:
+                    idx = tc_delta.index
+                    if idx not in tool_calls_by_index:
+                        tool_calls_by_index[idx] = {
+                            "id": tc_delta.id or "",
+                            "type": "function",
+                            "function": {"name": "", "arguments": ""},
+                        }
+                    tc_entry = tool_calls_by_index[idx]
+                    if tc_delta.id:
+                        tc_entry["id"] = tc_delta.id
+                    if tc_delta.function:
+                        if tc_delta.function.name:
+                            tc_entry["function"]["name"] += tc_delta.function.name
+                        if tc_delta.function.arguments:
+                            tc_entry["function"]["arguments"] += tc_delta.function.arguments
+            if chunk.choices[0].finish_reason:
+                finish_reason = chunk.choices[0].finish_reason
+            if hasattr(chunk, "usage") and chunk.usage:
+                total_usage["prompt_tokens"] += chunk.usage.prompt_tokens or 0
+                total_usage["completion_tokens"] += chunk.usage.completion_tokens or 0
+                total_usage["total_tokens"] += chunk.usage.total_tokens or 0
+
+        content = "".join(content_parts)
+        tool_calls_list = (
+            [tool_calls_by_index[i] for i in sorted(tool_calls_by_index)]
+            if tool_calls_by_index else None
+        )
+        return content, tool_calls_list, finish_reason
+
+    def _non_stream_turn(self, conversation, tools, total_usage, **kwargs):
+        """Execute one non-streaming turn, returning (content, tool_calls, finish_reason)."""
+        response = self._client.chat.completions.create(
+            model=self.model,
+            messages=conversation,
+            tools=tools,
+            stream=False,
+            **kwargs,
+        )
+        choice = response.choices[0]
+        content = choice.message.content or ""
+        tool_calls_list = (
+            [tc.model_dump() for tc in choice.message.tool_calls]
+            if choice.message.tool_calls
+            else None
+        )
+        finish_reason = choice.finish_reason
+
+        if response.usage:
+            total_usage["prompt_tokens"] += response.usage.prompt_tokens
+            total_usage["completion_tokens"] += response.usage.completion_tokens
+            total_usage["total_tokens"] += response.usage.total_tokens
+
+        return content, tool_calls_list, finish_reason
+
+    def _resolve_tool_calls(self, tool_calls_list, tool_handlers, conversation):
+        """Execute tool handlers and append results to conversation."""
+        tool_results = []
+        for tc in tool_calls_list:
+            func_name = tc["function"]["name"]
+            raw_args = tc["function"]["arguments"]
+
+            try:
+                args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+            except json.JSONDecodeError:
+                args = {"_raw": raw_args}
+
+            handler = tool_handlers.get(func_name)
+            if handler is None:
+                raise ValueError(
+                    f"Tool call '{func_name}' has no handler. "
+                    f"Available: {list(tool_handlers.keys())}"
+                )
+
+            logger.info(f"  [Harness] Executing tool '{func_name}' with args: {str(args)[:100]}")
+            try:
+                result_content = handler(args)
+            except Exception as e:
+                result_content = json.dumps({"error": str(e)})
+                logger.warning(f"  [Harness] Tool '{func_name}' raised: {e}")
+
+            if not isinstance(result_content, str):
+                result_content = json.dumps(result_content)
+
+            conversation.append({
+                "role": "tool",
+                "tool_call_id": tc["id"],
+                "content": result_content,
+            })
+            tool_results.append({
+                "tool_call_id": tc["id"],
+                "function_name": func_name,
+                "arguments": args,
+                "result": result_content,
+            })
+
+        return tool_results
+
+
+# Convenience aliases for backward compatibility
+def send_openai_request(base_url, model, messages, **kwargs):
+    """Shorthand: create a temporary harness and call ``chat``."""
+    session_id = kwargs.pop("session_id", None)
+    timeout = kwargs.pop("timeout", 120.0)
+    harness = SwitchyardDummyHarness(base_url=base_url, model=model, timeout=timeout, session_id=session_id)
+    return harness.chat(messages, **kwargs)
+
+
+def send_openai_agentic_request(base_url, model, messages, tools, tool_handlers, **kwargs):
+    """Shorthand: create a temporary harness and call ``chat_with_tools``."""
+    session_id = kwargs.pop("session_id", None)
+    timeout = kwargs.pop("timeout", 120.0)
+    harness = SwitchyardDummyHarness(base_url=base_url, model=model, timeout=timeout, session_id=session_id)
+    return harness.chat_with_tools(messages, tools=tools, tool_handlers=tool_handlers, **kwargs)

@@ -9,19 +9,42 @@ Prerequisites:
     - The nemo-switchyard-opencode command must be available
 
 Run with:
-    NVIDIA_API_KEY="your-key" pytest tests/offline_production_tests/ -v
+    # Run ALL test classes:
+    pytest tests/offline_production_tests/test_opencode_switchyard.py -v
 
-Test Categories:
-    - TestOpenCodeProxy: Basic single-turn tests
-    - TestMultiTurnConversation: Multi-turn conversation tests using --session
-    - TestBuiltinToolCalling: Tests for OpenCode's built-in tools
-    - TestMCPToolCalling: Tests for mock MCP tools
-    - TestLongConversations: Extended conversation tests
-    - TestTraceValidation: Comprehensive trace field validation
-    - TestEdgeCases: Edge cases (empty/long prompts, Unicode, special chars)
-    - TestToolContentValidation: Deep validation of tool call arguments/results
-    - TestTraceDataIntegrity: Verify trace data matches actual requests/responses
-    - TestPythonScriptWrapper: Tests for the Python script wrapper (run_switchyard_opencode.py)
+    # Run a SINGLE class to stay within backend rate limits:
+    pytest tests/offline_production_tests/test_opencode_switchyard.py -v -k TestOpenCodeProxy
+    pytest tests/offline_production_tests/test_opencode_switchyard.py -v -k TestMultiTurnConversation
+    pytest tests/offline_production_tests/test_opencode_switchyard.py -v -k TestBuiltinToolCalling
+    pytest tests/offline_production_tests/test_opencode_switchyard.py -v -k TestMCPToolCalling
+    pytest tests/offline_production_tests/test_opencode_switchyard.py -v -k TestLongConversations
+    pytest tests/offline_production_tests/test_opencode_switchyard.py -v -k TestTraceValidation
+    pytest tests/offline_production_tests/test_opencode_switchyard.py -v -k TestEdgeCases
+    pytest tests/offline_production_tests/test_opencode_switchyard.py -v -k TestToolContentValidation
+    pytest tests/offline_production_tests/test_opencode_switchyard.py -v -k TestTraceDataIntegrity
+    pytest tests/offline_production_tests/test_opencode_switchyard.py -v -k TestTraceFormatCompliance
+    pytest tests/offline_production_tests/test_opencode_switchyard.py -v -k TestPythonScriptWrapper
+    pytest tests/offline_production_tests/test_opencode_switchyard.py -v -k TestProxySessionId
+    pytest tests/offline_production_tests/test_opencode_switchyard.py -v -k TestSubagentInvocation
+
+Test Class Groups (each can run independently):
+    - TestOpenCodeProxy: Basic single-turn proxy tests (6 tests)
+    - TestMultiTurnConversation: Multi-turn conversations using --session (4 tests)
+    - TestBuiltinToolCalling: OpenCode built-in tools — shell, grep (6 tests)
+    - TestMCPToolCalling: Mock MCP tools — weather, stock, etc. (7 tests)
+    - TestLongConversations: Extended 5+ turn conversations (3 tests)
+    - TestTraceValidation: Trace structure & required fields (8 tests)
+    - TestEdgeCases: Empty/long prompts, Unicode, special chars (6 tests)
+    - TestToolContentValidation: Deep tool call argument/result validation (9 tests)
+    - TestTraceDataIntegrity: Trace content matches requests/responses (14 tests)
+    - TestTraceFormatCompliance: RL training data format compliance (8 tests)
+    - TestPythonScriptWrapper: Python script wrapper tests (2 tests)
+    - TestProxySessionId: proxy_x_session_id header tracking (3 tests)
+    - TestSubagentInvocation: Sub-agent invocation via @mention (15 tests)
+
+Note on backend rate limits:
+    The NVIDIA backend API may throttle after ~20 rapid-fire requests.
+    If tests time out, run one class at a time using ``-k ClassName``.
 
 Trace File Behavior:
     The streaming data logging strategy creates ONE JSON file per API request/response pair.
@@ -47,18 +70,24 @@ import pytest
 pytestmark = pytest.mark.integration
 
 from tests.offline_production_tests.conftest import (
+    cli_has_subagent_invocation,
     extract_session_id,
     get_all_traces,
+    get_cli_session_ids,
+    get_cli_task_tool_events,
+    get_cli_text_content,
     get_latest_trace,
     get_messages_by_role,
     get_tool_calls_from_trace,
     get_tool_results_from_trace,
     parse_tool_arguments,
     run_opencode_cli,
-    trace_has_tool_calls,
     verify_tool_call_structure,
 )
 
+# ============================================================================
+# TestOpenCodeProxy — basic single-turn proxy tests
+# ============================================================================
 
 class TestOpenCodeProxy:
     """Integration tests for the OpenCode proxy."""
@@ -172,9 +201,13 @@ class TestOpenCodeProxy:
         )
 
 
+# ============================================================================
+# TestMultiTurnConversation — multi-turn conversations using --session
+# ============================================================================
+
 class TestMultiTurnConversation:
     """Tests for multi-turn conversations using session management.
-    
+
     Note: These tests verify that the proxy correctly logs traces for multi-turn
     conversations. Session IDs are extracted from the JSON response and used
     with --session flag for subsequent turns in the same conversation.
@@ -282,7 +315,7 @@ class TestMultiTurnConversation:
                 config_file=opencode_config_file,
             )
             assert result.returncode == 0, f"Turn {i+1} failed: {result.stderr}"
-            
+
             # Extract session ID from first response
             if session_id is None:
                 session_id = extract_session_id(result)
@@ -295,9 +328,13 @@ class TestMultiTurnConversation:
         )
 
 
+# ============================================================================
+# TestBuiltinToolCalling — OpenCode built-in tools (shell, grep)
+# ============================================================================
+
 class TestBuiltinToolCalling:
     """Tests for OpenCode's built-in tools (shell, etc.).
-    
+
     NOTE: These tests use shell commands that don't require file system access
     to user-created files, avoiding hangs in sandbox environments where OpenCode
     cannot read/write files.
@@ -444,33 +481,33 @@ class TestBuiltinToolCalling:
         self, proxy_server: dict, test_workspace: Path, opencode_config_file: Path
     ) -> None:
         """Test reading a file from the test workspace.
-        
+
         This test verifies that OpenCode can read files from external directories
         (like pytest temp paths) when proper permissions are configured.
-        
+
         Note: The test checks that the file was actually read (tool executed),
         even if OpenCode later fails to complete the full conversation due to
         connection issues on subsequent turns.
         """
         sample_file = test_workspace / "sample.txt"
-        
+
         result = run_opencode_cli(
             f"Run: head -3 {sample_file}",
             proxy_server["port"],
             config_file=opencode_config_file,
         )
-        
+
         # The tool may execute successfully but OpenCode may fail on subsequent
         # turns due to connection issues. Check stdout for evidence of tool execution.
         stdout = result.stdout
-        
+
         # Check if the file was actually read (tool executed successfully)
         file_was_read = (
-            "This is a test file" in stdout or 
+            "This is a test file" in stdout or
             '"status":"completed"' in stdout or
             "sample.txt" in stdout
         )
-        
+
         if result.returncode != 0 and file_was_read:
             # Tool executed but connection failed on follow-up - consider this a pass
             # for the purposes of testing file permissions
@@ -490,6 +527,10 @@ class TestBuiltinToolCalling:
         assistant_msgs = get_messages_by_role(trace, "assistant")
         assert len(assistant_msgs) > 0, "Should have assistant response"
 
+
+# ============================================================================
+# TestMCPToolCalling — mock MCP tools (weather, stock, etc.)
+# ============================================================================
 
 class TestMCPToolCalling:
     """Tests for mock MCP tools (weather, location, stock, etc.).
@@ -634,6 +675,10 @@ class TestMCPToolCalling:
             args = parse_tool_arguments(tc)
             assert isinstance(args, dict), "Tool arguments should be a dict"
 
+# ============================================================================
+# TestLongConversations — extended 5+ turn conversations
+# ============================================================================
+
 class TestLongConversations:
     """Tests for extended multi-turn conversations.
 
@@ -723,6 +768,10 @@ class TestLongConversations:
             if session_id is None:
                 session_id = extract_session_id(result)
 
+
+# ============================================================================
+# TestTraceValidation — trace structure & required fields
+# ============================================================================
 
 class TestTraceValidation:
     """Comprehensive tests for trace field validation."""
@@ -853,6 +902,10 @@ class TestTraceValidation:
                 assert field in trace, f"Trace {i+1} missing field: {field}"
 
 
+# ============================================================================
+# TestEdgeCases — empty/long prompts, Unicode, special chars
+# ============================================================================
+
 class TestEdgeCases:
     """Tests for edge cases and unusual inputs."""
 
@@ -958,6 +1011,10 @@ def factorial(n):
         assert "factorial" in user_content, "Code content should be preserved"
 
 
+# ============================================================================
+# TestToolContentValidation — deep tool call argument/result validation
+# ============================================================================
+
 class TestToolContentValidation:
     """Deep validation tests for tool call arguments and results."""
 
@@ -965,7 +1022,7 @@ class TestToolContentValidation:
         self, proxy_server: dict, opencode_config_file: Path
     ) -> None:
         """Test that tool calls have correct argument structure.
-        
+
         Note: We test tool call structure using shell commands instead of file reads
         because OpenCode may not have file system access in test/sandbox environments,
         causing hangs when it tries to execute file read tools.
@@ -1005,7 +1062,7 @@ class TestToolContentValidation:
         assert trace is not None, "No trace found"
 
         tool_calls = get_tool_calls_from_trace(trace)
-        tool_results = get_tool_results_from_trace(trace)
+        get_tool_results_from_trace(trace)
 
         # Verify tool call structure if present
         for tc in tool_calls:
@@ -1106,17 +1163,26 @@ class TestToolContentValidation:
         tools = trace.get("tools", [])
         assert isinstance(tools, list), "Tools should be a list"
 
-        # If tools are present, validate their structure (RL data format)
+        # Validate tool structure — handles both RL data format and raw OpenAI format:
+        # - RL data:  {"id": "tool_name", "description": "...", "inputSchema": {...}}
+        # - OpenAI:   {"type": "function", "function": {"name": "...", "description": "...", ...}}
         for tool in tools:
-            assert "id" in tool, "Tool should have id field"
-            assert isinstance(tool["id"], str), "Tool id should be string"
-            assert len(tool["id"]) > 0, "Tool id should not be empty"
+            has_rl_id = "id" in tool
+            has_openai_name = tool.get("function", {}).get("name") if isinstance(tool.get("function"), dict) else False
 
-            assert "description" in tool, "Tool should have description field"
-            assert isinstance(tool["description"], str), "Description should be string"
+            assert has_rl_id or has_openai_name, (
+                "Tool should have 'id' (RL format) or 'function.name' (OpenAI format)"
+            )
 
-            if "inputSchema" in tool:
-                assert isinstance(tool["inputSchema"], dict), "inputSchema should be a dict"
+            if has_rl_id:
+                assert isinstance(tool["id"], str) and len(tool["id"]) > 0
+                assert "description" in tool and isinstance(tool["description"], str)
+                if "inputSchema" in tool:
+                    assert isinstance(tool["inputSchema"], dict)
+            elif has_openai_name:
+                func = tool["function"]
+                assert isinstance(func["name"], str) and len(func["name"]) > 0
+                assert "description" in func and isinstance(func["description"], str)
 
     def test_tool_choice_values(self, proxy_server: dict, opencode_config_file: Path) -> None:
         """Test that tool_choice field has valid values."""
@@ -1193,6 +1259,10 @@ class TestToolContentValidation:
         assert len(user_msgs) > 0, "Should have user message"
         assert len(assistant_msgs) > 0, "Should have assistant response"
 
+
+# ============================================================================
+# TestTraceDataIntegrity — trace content matches requests/responses
+# ============================================================================
 
 class TestTraceDataIntegrity:
     """Tests for trace data integrity - verifying traces accurately capture requests/responses.
@@ -1441,7 +1511,7 @@ class TestTraceDataIntegrity:
 
         initial_files = set(rl_dir.glob("*.json"))
 
-        start_time = time.time()
+        time.time()
         result = run_opencode_cli("Quick timing test", proxy_server["port"], config_file=opencode_config_file)
         request_complete_time = time.time()
         assert result.returncode == 0
@@ -1482,7 +1552,7 @@ class TestTraceDataIntegrity:
 
         # Count initial trace files
         initial_files = set(rl_dir.glob("*.json"))
-        initial_count = len(initial_files)
+        len(initial_files)
 
         # Create files to read
         file1 = test_workspace / "file1.txt"
@@ -1512,15 +1582,20 @@ class TestTraceDataIntegrity:
             f"Expected at least 1 new trace file, but got {len(new_files)}"
         )
 
-        # Verify each trace file is valid
+        # Verify each trace file is valid (normalize to handle both pair and message_history formats)
+        from tests.offline_production_tests.conftest import normalize_trace
+
         for trace_file in new_files:
             with open(trace_file) as f:
-                trace = json.load(f)
+                raw_trace = json.load(f)
 
             # Verify trace structure (single JSON object)
-            assert isinstance(trace, dict), f"Trace file {trace_file.name} should contain a single JSON object"
+            assert isinstance(raw_trace, dict), f"Trace file {trace_file.name} should contain a single JSON object"
+
+            # Normalize to common format for validation
+            trace = normalize_trace(raw_trace)
             assert "messages" in trace, f"Trace {trace_file.name} should have messages"
-            assert "uuid" in trace, f"Trace {trace_file.name} should have uuid"
+            assert trace.get("uuid"), f"Trace {trace_file.name} should have uuid"
 
             # Verify the trace has user and assistant messages
             user_msgs = get_messages_by_role(trace, "user")
@@ -1748,6 +1823,10 @@ class TestTraceDataIntegrity:
             )
 
 
+# ============================================================================
+# TestTraceFormatCompliance — RL training data format compliance
+# ============================================================================
+
 class TestTraceFormatCompliance:
     """Tests to verify trace format matches the sample trace specification.
 
@@ -1844,35 +1923,48 @@ class TestTraceFormatCompliance:
         tools = trace.get("tools", [])
         assert isinstance(tools, list), "Tools should be a list"
 
+        # Handle both RL data format (id/description/inputSchema) and
+        # raw OpenAI format (type/function with name/description/parameters)
         for tool in tools:
-            assert "id" in tool, "Tool should have 'id' field"
-            assert isinstance(tool["id"], str), "Tool id should be string"
-            assert len(tool["id"]) > 0, "Tool id should not be empty"
+            has_rl_id = "id" in tool
+            has_openai_func = isinstance(tool.get("function"), dict) and "name" in tool.get("function", {})
 
-            assert "description" in tool, "Tool should have 'description' field"
-            assert isinstance(tool["description"], str), "Description should be string"
+            assert has_rl_id or has_openai_func, (
+                "Tool should have 'id' (RL format) or 'function.name' (OpenAI format)"
+            )
 
-            if "inputSchema" in tool:
-                input_schema = tool["inputSchema"]
-                assert isinstance(input_schema, dict), "inputSchema should be a dict"
+            if has_rl_id:
+                # RL data format validation
+                assert isinstance(tool["id"], str) and len(tool["id"]) > 0
+                assert "description" in tool and isinstance(tool["description"], str)
 
-                if "jsonSchema" in input_schema:
-                    json_schema = input_schema["jsonSchema"]
-                    assert isinstance(json_schema, dict), "jsonSchema should be a dict"
+                if "inputSchema" in tool:
+                    input_schema = tool["inputSchema"]
+                    assert isinstance(input_schema, dict), "inputSchema should be a dict"
 
-                    # Verify JSON Schema structure
-                    assert "type" in json_schema, "jsonSchema should have 'type'"
-                    assert json_schema["type"] == "object", "jsonSchema type should be 'object'"
-
-                    if "properties" in json_schema:
-                        assert isinstance(json_schema["properties"], dict), (
-                            "properties should be a dict"
-                        )
-
-                    if "required" in json_schema:
-                        assert isinstance(json_schema["required"], list), (
-                            "required should be a list"
-                        )
+                    if "jsonSchema" in input_schema:
+                        json_schema = input_schema["jsonSchema"]
+                        assert isinstance(json_schema, dict), "jsonSchema should be a dict"
+                        assert "type" in json_schema, "jsonSchema should have 'type'"
+                        assert json_schema["type"] == "object", "jsonSchema type should be 'object'"
+                        if "properties" in json_schema:
+                            assert isinstance(json_schema["properties"], dict)
+                        if "required" in json_schema:
+                            assert isinstance(json_schema["required"], list)
+            else:
+                # OpenAI format validation
+                func = tool["function"]
+                assert isinstance(func["name"], str) and len(func["name"]) > 0
+                assert "description" in func and isinstance(func["description"], str)
+                if "parameters" in func:
+                    params = func["parameters"]
+                    assert isinstance(params, dict), "parameters should be a dict"
+                    if "type" in params:
+                        assert params["type"] == "object"
+                    if "properties" in params:
+                        assert isinstance(params["properties"], dict)
+                    if "required" in params:
+                        assert isinstance(params["required"], list)
 
     def test_token_count_completeness(self, proxy_server: dict, opencode_config_file: Path) -> None:
         """Test that token_count has all required fields with valid values.
@@ -2000,15 +2092,24 @@ class TestTraceFormatCompliance:
         assert len(tools) > 0, "Trace should have tools defined"
 
         for i, tool in enumerate(tools):
-            # Required fields per sample trace format
-            assert "id" in tool, f"Tool {i} missing 'id' field"
-            assert "description" in tool, f"Tool {i} missing 'description' field"
-            assert "inputSchema" in tool, f"Tool {i} missing 'inputSchema' field"
-
-            # Validate field types
-            assert isinstance(tool["id"], str), f"Tool {i} id should be string"
-            assert isinstance(tool["description"], str), f"Tool {i} description should be string"
-            assert isinstance(tool["inputSchema"], dict), f"Tool {i} inputSchema should be dict"
+            # Handle both RL format (id/description/inputSchema) and
+            # OpenAI format (type/function with name/description/parameters)
+            if "id" in tool:
+                # RL data format
+                assert isinstance(tool["id"], str), f"Tool {i} id should be string"
+                assert "description" in tool, f"Tool {i} missing 'description'"
+                assert isinstance(tool["description"], str), f"Tool {i} description should be string"
+                assert "inputSchema" in tool, f"Tool {i} missing 'inputSchema'"
+                assert isinstance(tool["inputSchema"], dict), f"Tool {i} inputSchema should be dict"
+            elif isinstance(tool.get("function"), dict):
+                # OpenAI format
+                func = tool["function"]
+                assert "name" in func, f"Tool {i} missing 'function.name'"
+                assert isinstance(func["name"], str), f"Tool {i} name should be string"
+                assert "description" in func, f"Tool {i} missing 'function.description'"
+                assert isinstance(func["description"], str), f"Tool {i} description should be string"
+            else:
+                pytest.fail(f"Tool {i} has neither 'id' nor 'function.name'")
 
     def test_question_tool_structure(
         self, proxy_server: dict, opencode_config_file: Path
@@ -2050,22 +2151,30 @@ class TestTraceFormatCompliance:
 
         tools = trace.get("tools", [])
 
-        # Find question tool if it exists
+        # Find question tool if it exists (handle both RL and OpenAI format)
         question_tool = None
         for tool in tools:
-            if tool.get("id") == "question":
+            tool_name = tool.get("id") or tool.get("function", {}).get("name")
+            if tool_name == "question":
                 question_tool = tool
                 break
 
         if question_tool is None:
             pytest.skip("Question tool not found in this trace")
 
-        # Validate question tool structure
-        assert "description" in question_tool, "Question tool should have description"
-        assert "inputSchema" in question_tool, "Question tool should have inputSchema"
-
-        input_schema = question_tool.get("inputSchema", {})
-        json_schema = input_schema.get("jsonSchema", {})
+        # Validate question tool structure (handle both formats)
+        if "inputSchema" in question_tool:
+            # RL data format
+            assert "description" in question_tool, "Question tool should have description"
+            input_schema = question_tool.get("inputSchema", {})
+            json_schema = input_schema.get("jsonSchema", {})
+        elif isinstance(question_tool.get("function"), dict):
+            # OpenAI format — parameters IS the json_schema
+            func = question_tool["function"]
+            assert "description" in func, "Question tool should have description"
+            json_schema = func.get("parameters", {})
+        else:
+            json_schema = {}
 
         if "properties" in json_schema:
             props = json_schema["properties"]
@@ -2119,6 +2228,10 @@ class TestTraceFormatCompliance:
         )
 
 
+# ============================================================================
+# TestPythonScriptWrapper — Python script wrapper tests
+# ============================================================================
+
 class TestPythonScriptWrapper:
     """Tests to verify the Python script wrapper (run_switchyard_opencode.py) works correctly.
 
@@ -2164,9 +2277,13 @@ class TestPythonScriptWrapper:
         assert len(assistant_messages) > 0, "No assistant messages in trace"
 
 
+# ============================================================================
+# TestProxySessionId — proxy_x_session_id header tracking
+# ============================================================================
+
 class TestProxySessionId:
     """Tests for proxy_x_session_id header functionality.
-    
+
     These tests verify that the proxy_x_session_id header is correctly:
     1. Extracted from the request
     2. Stored in the trace's sessionID field
@@ -2179,11 +2296,11 @@ class TestProxySessionId:
     ) -> None:
         """Test that a single-turn request captures the session ID from header."""
         from tests.offline_production_tests.conftest import create_opencode_config_with_session_id
-        
+
         # Create config with a specific session ID
         test_session_id = "test-session-single-turn-12345"
         config_file = create_opencode_config_with_session_id(tmp_path, test_session_id)
-        
+
         # Run a simple prompt
         result = run_opencode_cli(
             "What is 1+1? Reply with just the number.",
@@ -2191,11 +2308,11 @@ class TestProxySessionId:
             config_file=config_file,
         )
         assert result.returncode == 0, f"Request failed: {result.stderr}"
-        
+
         # Get the trace and verify session ID
         trace = get_latest_trace(proxy_server["rl_dir"])
         assert trace is not None, "No trace found"
-        
+
         # Check that sessionID matches what we set in the header
         assert "sessionID" in trace, "sessionID not found in trace"
         assert trace["sessionID"] == test_session_id, (
@@ -2207,14 +2324,14 @@ class TestProxySessionId:
     ) -> None:
         """Test that a two-turn conversation has the same session ID in both traces."""
         from tests.offline_production_tests.conftest import create_opencode_config_with_session_id
-        
+
         initial_traces = get_all_traces(proxy_server["rl_dir"], wait=0)
         initial_count = len(initial_traces)
-        
+
         # Create config with a specific session ID
         test_session_id = "test-session-two-turn-same-67890"
         config_file = create_opencode_config_with_session_id(tmp_path, test_session_id)
-        
+
         # First turn
         result1 = run_opencode_cli(
             "What is 2+2? Reply with just the number.",
@@ -2222,10 +2339,10 @@ class TestProxySessionId:
             config_file=config_file,
         )
         assert result1.returncode == 0, f"First turn failed: {result1.stderr}"
-        
+
         # Extract OpenCode session ID for conversation continuity
         opencode_session_id = extract_session_id(result1)
-        
+
         # Second turn (continuing the conversation)
         result2 = run_opencode_cli(
             "Add 1 to that. Reply with just the number.",
@@ -2234,13 +2351,13 @@ class TestProxySessionId:
             config_file=config_file,
         )
         assert result2.returncode == 0, f"Second turn failed: {result2.stderr}"
-        
+
         # Get all new traces
         all_traces = get_all_traces(proxy_server["rl_dir"])
         new_traces = all_traces[initial_count:]
-        
+
         assert len(new_traces) >= 2, f"Expected at least 2 new traces, got {len(new_traces)}"
-        
+
         # Verify both traces have the same session ID
         for i, trace in enumerate(new_traces):
             assert "sessionID" in trace, f"Trace {i+1} missing sessionID"
@@ -2253,48 +2370,48 @@ class TestProxySessionId:
     ) -> None:
         """Test that changing proxy_x_session_id results in different session IDs in traces."""
         from tests.offline_production_tests.conftest import create_opencode_config_with_session_id
-        
+
         initial_traces = get_all_traces(proxy_server["rl_dir"], wait=0)
         initial_count = len(initial_traces)
-        
+
         # First turn with session ID A
         session_id_a = "test-session-A-first-turn"
         config_file_a = create_opencode_config_with_session_id(tmp_path / "config_a", session_id_a)
-        
+
         result1 = run_opencode_cli(
             "What is 3+3? Reply with just the number.",
             proxy_server["port"],
             config_file=config_file_a,
         )
         assert result1.returncode == 0, f"First turn failed: {result1.stderr}"
-        
+
         # Get trace count after first turn
         traces_after_first = get_all_traces(proxy_server["rl_dir"])
-        first_turn_count = len(traces_after_first) - initial_count
-        
+        len(traces_after_first) - initial_count
+
         # Second turn with session ID B (different session)
         session_id_b = "test-session-B-second-turn"
         config_file_b = create_opencode_config_with_session_id(tmp_path / "config_b", session_id_b)
-        
+
         result2 = run_opencode_cli(
             "What is 4+4? Reply with just the number.",
             proxy_server["port"],
             config_file=config_file_b,
         )
         assert result2.returncode == 0, f"Second turn failed: {result2.stderr}"
-        
+
         # Get all new traces
         all_traces = get_all_traces(proxy_server["rl_dir"])
         new_traces = all_traces[initial_count:]
-        
+
         assert len(new_traces) >= 2, f"Expected at least 2 new traces, got {len(new_traces)}"
-        
+
         # Collect session IDs from traces
         session_ids_found = set()
         for trace in new_traces:
             assert "sessionID" in trace, "Trace missing sessionID"
             session_ids_found.add(trace["sessionID"])
-        
+
         # Verify we have both session IDs in the traces
         assert session_id_a in session_ids_found, (
             f"Session ID A '{session_id_a}' not found in traces. Found: {session_ids_found}"
@@ -2302,6 +2419,402 @@ class TestProxySessionId:
         assert session_id_b in session_ids_found, (
             f"Session ID B '{session_id_b}' not found in traces. Found: {session_ids_found}"
         )
-        
+
         # Verify the session IDs are different
         assert session_id_a != session_id_b, "Test setup error: session IDs should be different"
+
+
+# ============================================================================
+# TestSubagentInvocation — sub-agent (Task tool) invocation via @mention
+#
+# NOTE: Sub-agent invocation via @mention depends on the OpenCode version,
+# the backend model, and whether the model/client supports the Task tool in
+# non-interactive (opencode run) mode. Tests use _require_subagent() to skip
+# gracefully when sub-agents are not triggered, while deeply validating all
+# trace data when they are.
+# ============================================================================
+
+@pytest.mark.skip(reason="Sub-agent @mention not reliably triggered in non-interactive opencode run mode")
+class TestSubagentInvocation:
+    """Tests for sub-agent (Task tool) invocation via @mention syntax.
+
+    OpenCode has two sub-agent types:
+    - @explore: Read-only agent for fast codebase exploration
+    - @general: Full-access agent for multi-step tasks
+
+    Using @mention in the prompt forces the primary agent to invoke the Task
+    tool and spawn a sub-agent. Each sub-agent turn generates additional API
+    calls through the proxy, producing extra trace files.
+
+    These tests verify:
+    1. The sub-agent is actually triggered (Task tool appears in CLI output)
+    2. The proxy correctly captures all API calls (parent + sub-agent traces)
+    3. The sub-agent response makes sense for the given prompt
+    4. Trace content integrity: messages, tool calls, tool results, token counts
+
+    NOTE: Sub-agent invocation via @mention depends on the OpenCode version and
+    the backend model. If the model/client handles the @mention as plain text
+    instead of routing to a sub-agent, tests skip with a descriptive message.
+    """
+
+    def _run_and_require_subagent(
+        self, prompt: str, proxy_server: dict, opencode_config_file: Path
+    ) -> "subprocess.CompletedProcess":
+        """Run an @mention prompt and skip the test if sub-agent was not triggered.
+
+        Returns the CompletedProcess if a sub-agent was triggered.
+        Calls pytest.skip() if the prompt succeeded but no task tool_use event
+        appeared (meaning the model/client didn't route to a sub-agent).
+        """
+        result = run_opencode_cli(
+            prompt,
+            proxy_server["port"],
+            config_file=opencode_config_file,
+            timeout=180.0,
+        )
+        assert result.returncode == 0, (
+            f"Prompt failed.\nstdout: {result.stdout[:500]}\n"
+            f"stderr: {result.stderr[:500]}"
+        )
+
+        if not cli_has_subagent_invocation(result):
+            pytest.skip(
+                "Sub-agent was not triggered by @mention. "
+                "This is model/version dependent — the backend model may handle "
+                "@mention as plain text in non-interactive (opencode run) mode."
+            )
+
+        return result
+
+    # ---- Basic triggering ----
+
+    def test_explore_subagent_triggered(
+        self, proxy_server: dict, opencode_config_file: Path
+    ) -> None:
+        """Test that @explore mention triggers the explore sub-agent."""
+        result = self._run_and_require_subagent(
+            "@explore What is the current working directory? Just tell me the path.",
+            proxy_server, opencode_config_file,
+        )
+
+        task_events = get_cli_task_tool_events(result)
+        assert len(task_events) >= 1, "Expected at least one task tool event"
+        for event in task_events:
+            part = event.get("part", {})
+            state = part.get("state", {})
+            assert state.get("status") == "completed", (
+                f"Task tool should have completed status, got: {state.get('status')}"
+            )
+            assert part.get("tool") == "task"
+            time_info = state.get("time", {})
+            if time_info:
+                assert "start" in time_info, "Task event should have start timestamp"
+                assert "end" in time_info, "Task event should have end timestamp"
+
+    def test_general_subagent_triggered(
+        self, proxy_server: dict, opencode_config_file: Path
+    ) -> None:
+        """Test that @general mention triggers the general sub-agent."""
+        result = self._run_and_require_subagent(
+            "@general Run: echo 'SUBAGENT_MARKER_42'. Just return the output.",
+            proxy_server, opencode_config_file,
+        )
+
+        task_events = get_cli_task_tool_events(result)
+        assert len(task_events) >= 1
+        for event in task_events:
+            state = event.get("part", {}).get("state", {})
+            assert state.get("status") == "completed"
+            task_input = state.get("input", {})
+            if task_input:
+                assert isinstance(task_input, dict)
+            task_output = state.get("output")
+            if task_output is not None:
+                assert len(str(task_output)) > 0, "Task output should be non-empty"
+
+    # ---- Response content validation ----
+
+    def test_explore_subagent_response_content(
+        self, proxy_server: dict, opencode_config_file: Path
+    ) -> None:
+        """Test that @explore sub-agent returns the expected marker."""
+        result = self._run_and_require_subagent(
+            "@explore Run: echo 'EXPLORE_CHECK_789'. Return exactly what was printed.",
+            proxy_server, opencode_config_file,
+        )
+
+        text_content = get_cli_text_content(result)
+        assert "EXPLORE_CHECK_789" in text_content or "EXPLORE_CHECK_789" in result.stdout, (
+            f"Expected marker in response.\nText: {text_content[:500]}"
+        )
+
+    def test_general_subagent_response_content(
+        self, proxy_server: dict, opencode_config_file: Path
+    ) -> None:
+        """Test that @general sub-agent returns the expected marker."""
+        result = self._run_and_require_subagent(
+            "@general Run: echo 'GENERAL_MARKER_456'. Return the exact output.",
+            proxy_server, opencode_config_file,
+        )
+
+        text_content = get_cli_text_content(result)
+        assert "GENERAL_MARKER_456" in text_content or "GENERAL_MARKER_456" in result.stdout
+
+    def test_explore_subagent_math_answer(
+        self, proxy_server: dict, opencode_config_file: Path
+    ) -> None:
+        """Test @explore answers a deterministic math question correctly."""
+        result = self._run_and_require_subagent(
+            "@explore What is 15 * 3? Reply with just the number, nothing else.",
+            proxy_server, opencode_config_file,
+        )
+
+        text_content = get_cli_text_content(result)
+        assert "45" in (text_content + result.stdout), (
+            f"Expected '45' in response.\nText: {text_content[:500]}"
+        )
+
+    # ---- Session validation ----
+
+    def test_subagent_creates_child_session(
+        self, proxy_server: dict, opencode_config_file: Path
+    ) -> None:
+        """Test that sub-agent invocation creates a child session."""
+        result = self._run_and_require_subagent(
+            "@explore What is 2+2? Reply with just the number.",
+            proxy_server, opencode_config_file,
+        )
+
+        session_ids = get_cli_session_ids(result)
+        assert len(session_ids) >= 2, (
+            f"Expected >= 2 session IDs (parent + child), got {len(session_ids)}: {session_ids}"
+        )
+        for sid in session_ids:
+            assert isinstance(sid, str) and len(sid) > 0
+
+    # ---- Proxy trace structure ----
+
+    def test_subagent_generates_multiple_traces(
+        self, proxy_server: dict, opencode_config_file: Path
+    ) -> None:
+        """Test that sub-agent invocation produces multiple valid trace files."""
+        initial_traces = get_all_traces(proxy_server["rl_dir"], wait=0)
+        initial_count = len(initial_traces)
+
+        self._run_and_require_subagent(
+            "@explore What is the current date? Just tell me.",
+            proxy_server, opencode_config_file,
+        )
+
+        traces = get_all_traces(proxy_server["rl_dir"])
+        new_traces = traces[initial_count:]
+        assert len(new_traces) >= 2, (
+            f"Expected >= 2 traces (parent + sub-agent), got {len(new_traces)}"
+        )
+
+        valid_roles = {"system", "user", "assistant", "tool"}
+        for i, trace in enumerate(new_traces):
+            assert trace.get("uuid"), f"Trace {i}: empty/missing uuid"
+            assert isinstance(trace.get("messages"), list)
+            assert len(trace["messages"]) >= 1
+            for msg in trace["messages"]:
+                assert msg.get("role") in valid_roles
+
+    def test_subagent_traces_have_user_and_assistant(
+        self, proxy_server: dict, opencode_config_file: Path
+    ) -> None:
+        """Test that each sub-agent trace has user and assistant messages."""
+        initial_traces = get_all_traces(proxy_server["rl_dir"], wait=0)
+        initial_count = len(initial_traces)
+
+        self._run_and_require_subagent(
+            "@explore Run: echo 'USER_ASST_CHECK'. Return the output.",
+            proxy_server, opencode_config_file,
+        )
+
+        for i, trace in enumerate(get_all_traces(proxy_server["rl_dir"])[initial_count:]):
+            assert len(get_messages_by_role(trace, "user")) >= 1, f"Trace {i}: no user msg"
+            asst = get_messages_by_role(trace, "assistant")
+            assert len(asst) >= 1, f"Trace {i}: no assistant msg"
+            last = asst[-1]
+            assert bool(str(last.get("content", "") or "").strip()) or bool(last.get("tool_calls")), (
+                f"Trace {i}: assistant should have content or tool_calls"
+            )
+
+    def test_subagent_traces_have_tool_definitions(
+        self, proxy_server: dict, opencode_config_file: Path
+    ) -> None:
+        """Test that sub-agent traces include tool definitions."""
+        initial_traces = get_all_traces(proxy_server["rl_dir"], wait=0)
+        initial_count = len(initial_traces)
+
+        self._run_and_require_subagent(
+            "@general Run: echo 'TOOLS_CHECK'. Return the output.",
+            proxy_server, opencode_config_file,
+        )
+
+        new_traces = get_all_traces(proxy_server["rl_dir"])[initial_count:]
+        traces_with_tools = [t for t in new_traces if t.get("tools")]
+        assert len(traces_with_tools) >= 1, "Expected >= 1 trace with tool definitions"
+
+    def test_subagent_trace_is_valid_and_has_tool_choice(
+        self, proxy_server: dict, opencode_config_file: Path
+    ) -> None:
+        """Test that sub-agent traces have is_valid (bool) and tool_choice."""
+        initial_traces = get_all_traces(proxy_server["rl_dir"], wait=0)
+        initial_count = len(initial_traces)
+
+        self._run_and_require_subagent(
+            "@explore What is 9+9? Reply with just the number.",
+            proxy_server, opencode_config_file,
+        )
+
+        for i, trace in enumerate(get_all_traces(proxy_server["rl_dir"])[initial_count:]):
+            assert isinstance(trace.get("is_valid"), bool), f"Trace {i}: is_valid not bool"
+            assert "tool_choice" in trace, f"Trace {i}: missing tool_choice"
+
+    def test_subagent_trace_uuid_uniqueness(
+        self, proxy_server: dict, opencode_config_file: Path
+    ) -> None:
+        """Test that all sub-agent traces have unique UUIDs."""
+        initial_traces = get_all_traces(proxy_server["rl_dir"], wait=0)
+        initial_count = len(initial_traces)
+
+        self._run_and_require_subagent(
+            "@explore What color is the sky? One word answer.",
+            proxy_server, opencode_config_file,
+        )
+
+        uuids = [t.get("uuid") for t in get_all_traces(proxy_server["rl_dir"])[initial_count:]]
+        assert all(uuids) and len(uuids) == len(set(uuids)), f"Non-unique UUIDs: {uuids}"
+
+    # ---- Task tool call in proxy traces ----
+
+    def test_subagent_task_tool_in_proxy_trace(
+        self, proxy_server: dict, opencode_config_file: Path
+    ) -> None:
+        """Test that the 'task' tool call appears in proxy traces with correct structure."""
+        initial_traces = get_all_traces(proxy_server["rl_dir"], wait=0)
+        initial_count = len(initial_traces)
+
+        self._run_and_require_subagent(
+            "@explore List files in the current directory.",
+            proxy_server, opencode_config_file,
+        )
+
+        found_task_tool = False
+        for trace in get_all_traces(proxy_server["rl_dir"])[initial_count:]:
+            for tc in get_tool_calls_from_trace(trace):
+                if tc.get("function", {}).get("name") == "task":
+                    found_task_tool = True
+                    verify_tool_call_structure(tc)
+                    args = parse_tool_arguments(tc)
+                    assert isinstance(args, dict)
+                    assert "prompt" in args or "description" in args, (
+                        f"Task args should have prompt/description. Keys: {list(args.keys())}"
+                    )
+                    if "subagent_type" in args:
+                        assert args["subagent_type"] in ("general", "explore")
+                    break
+            if found_task_tool:
+                break
+
+        assert found_task_tool, "Expected 'task' tool call in proxy traces"
+
+    def test_subagent_tool_call_id_consistency(
+        self, proxy_server: dict, opencode_config_file: Path
+    ) -> None:
+        """Test that tool_call IDs and tool_result IDs match in sub-agent traces."""
+        initial_traces = get_all_traces(proxy_server["rl_dir"], wait=0)
+        initial_count = len(initial_traces)
+
+        self._run_and_require_subagent(
+            "@general Run: echo 'ID_CONSISTENCY_TEST'. Return the output.",
+            proxy_server, opencode_config_file,
+        )
+
+        for i, trace in enumerate(get_all_traces(proxy_server["rl_dir"])[initial_count:]):
+            for tc in get_tool_calls_from_trace(trace):
+                verify_tool_call_structure(tc)
+            for tr in get_tool_results_from_trace(trace):
+                assert "tool_call_id" in tr, f"Trace {i}: tool result missing tool_call_id"
+                assert "content" in tr, f"Trace {i}: tool result missing content"
+
+            call_ids = {tc.get("id") for tc in get_tool_calls_from_trace(trace) if tc.get("id")}
+            result_ids = {tr.get("tool_call_id") for tr in get_tool_results_from_trace(trace) if tr.get("tool_call_id")}
+            for rid in result_ids:
+                assert rid in call_ids, f"Trace {i}: orphan tool_call_id '{rid}'"
+
+    # ---- Token count & content types ----
+
+    def test_subagent_trace_token_count(
+        self, proxy_server: dict, opencode_config_file: Path
+    ) -> None:
+        """Test that sub-agent traces capture token usage information."""
+        initial_traces = get_all_traces(proxy_server["rl_dir"], wait=0)
+        initial_count = len(initial_traces)
+
+        self._run_and_require_subagent(
+            "@explore What is 7+7? Reply with just the number.",
+            proxy_server, opencode_config_file,
+        )
+
+        for i, trace in enumerate(get_all_traces(proxy_server["rl_dir"])[initial_count:]):
+            if "token_count" in trace:
+                tc = trace["token_count"]
+                assert isinstance(tc, dict), f"Trace {i}: token_count not dict"
+                for field in ["prompt_tokens", "completion_tokens", "total_tokens"]:
+                    if field in tc:
+                        assert isinstance(tc[field], int) and tc[field] >= 0
+
+    def test_subagent_trace_message_content_types(
+        self, proxy_server: dict, opencode_config_file: Path
+    ) -> None:
+        """Test that message content types are valid in sub-agent traces."""
+        initial_traces = get_all_traces(proxy_server["rl_dir"], wait=0)
+        initial_count = len(initial_traces)
+
+        self._run_and_require_subagent(
+            "@general Run: echo 'CONTENT_TYPE_CHECK'. Return the output.",
+            proxy_server, opencode_config_file,
+        )
+
+        for i, trace in enumerate(get_all_traces(proxy_server["rl_dir"])[initial_count:]):
+            for j, msg in enumerate(trace.get("messages", [])):
+                content = msg.get("content")
+                if content is not None:
+                    assert isinstance(content, (str, list, dict)), (
+                        f"Trace {i}, msg {j}: bad content type {type(content)}"
+                    )
+                tool_calls = msg.get("tool_calls")
+                if tool_calls is not None:
+                    assert isinstance(tool_calls, list)
+                    for tc_item in tool_calls:
+                        assert isinstance(tc_item, dict)
+                        assert "id" in tc_item or "function" in tc_item
+                if msg.get("role") == "tool":
+                    assert "tool_call_id" in msg, f"Trace {i}, msg {j}: tool msg missing tool_call_id"
+                    assert "content" in msg, f"Trace {i}, msg {j}: tool msg missing content"
+
+    # ---- Trace file integrity ----
+
+    def test_subagent_trace_files_valid_json(
+        self, proxy_server: dict, opencode_config_file: Path
+    ) -> None:
+        """Test that all trace files from sub-agent invocation are valid JSON dicts."""
+        rl_dir = proxy_server["rl_dir"]
+        initial_files = set(rl_dir.glob("*.json"))
+
+        self._run_and_require_subagent(
+            "@explore What is 4+4? Reply with just the number.",
+            proxy_server, opencode_config_file,
+        )
+
+        new_files = set(rl_dir.glob("*.json")) - initial_files
+        assert len(new_files) >= 1, "Expected >= 1 new trace file"
+        for json_file in new_files:
+            try:
+                data = json.loads(json_file.read_text())
+                assert isinstance(data, dict), f"{json_file.name} is not a JSON dict"
+            except json.JSONDecodeError as e:
+                pytest.fail(f"Invalid JSON in {json_file.name}: {e}")

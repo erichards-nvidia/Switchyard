@@ -491,10 +491,29 @@ tests/offline_production_tests/
 ├── test_opencode_switchyard.py  # OpenCode proxy tests (OpenAI format)
 ├── test_claude_switchyard.py    # Claude Code proxy tests (Anthropic format)
 ├── run_claude_trace.sh          # Standalone Claude trace collection script
+├── v2/                          # V2 (SwitchyardV2) production e2e tests
+│   └── __init__.py              # Inherits fixtures from parent conftest.py
 └── README.md                    # This file
 
 project/data_collection/
 └── opencode_integration_tests.json  # OpenCode config template for tests
+```
+
+### V2 Production E2E Tests (`v2/`)
+
+The `v2/` subfolder groups end-to-end tests that exercise the
+`SwitchyardV2` chain through the `nemo-switchyard-v2` CLI
+(`run_server_v2.py`) — parallel to the V1 subprocess-based tests in
+this directory. Pytest fixtures defined in `conftest.py` (credential
+loading, free-port discovery, server wait/retry helpers, rate-limit
+delays) are inherited by `v2/` automatically:
+
+```bash
+# Run V1 production e2e tests only (opencode, claude, orchestrator, routellm, etc.)
+pytest tests/offline_production_tests/ -v --ignore=tests/offline_production_tests/v2
+
+# Run V2 production e2e tests only
+pytest tests/offline_production_tests/v2/ -v
 ```
 
 ### OpenCode Config for Tests

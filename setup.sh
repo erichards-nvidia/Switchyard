@@ -213,20 +213,15 @@ print_usage() {
     echo "Usage: $0 [OPTIONS]"
     echo ""
     echo "Options:"
-    echo "  --dev         Install with development dependencies"
-    echo "  --benchmark   Install with benchmark dependencies"
-    echo "  --routellm    Install with RouteLLM support"
-    echo "  --test        Install with test dependencies (includes Claude CLI and OpenCode CLI)"
-    echo "  --all         Install all optional dependencies"
+    echo "  --dev         Install with development & benchmark dependencies"
+    echo "  --test        Install with dev dependencies + Claude CLI and OpenCode CLI"
     echo "  --python VER  Specify Python version (e.g., 3.11, 3.12)"
     echo "  --help        Show this help message"
     echo ""
     echo "Examples:"
     echo "  $0              # Basic installation"
     echo "  $0 --dev        # Development installation"
-    echo "  $0 --benchmark  # Benchmark installation"
-    echo "  $0 --test       # Test installation with Claude CLI"
-    echo "  $0 --all        # Full installation with all extras"
+    echo "  $0 --test       # Test installation with Claude CLI and OpenCode CLI"
     echo "  $0 --python 3.12 --dev  # Dev install with Python 3.12"
     echo ""
     echo "Supported platforms: macOS, Linux"
@@ -238,20 +233,8 @@ while [[ $# -gt 0 ]]; do
             INSTALL_MODE="dev"
             shift
             ;;
-        --benchmark)
-            INSTALL_MODE="benchmark"
-            shift
-            ;;
-        --routellm)
-            INSTALL_MODE="routellm"
-            shift
-            ;;
         --test)
             INSTALL_MODE="test"
-            shift
-            ;;
-        --all)
-            INSTALL_MODE="all"
             shift
             ;;
         --python)
@@ -283,19 +266,10 @@ case $INSTALL_MODE in
     dev)
         $UV_SYNC_CMD --extra dev
         ;;
-    benchmark)
-        $UV_SYNC_CMD --extra benchmark
-        ;;
-    routellm)
-        $UV_SYNC_CMD --extra routellm
-        ;;
     test)
         $UV_SYNC_CMD --extra dev
         install_claude_cli
         install_opencode_cli
-        ;;
-    all)
-        $UV_SYNC_CMD --all-extras
         ;;
     *)
         $UV_SYNC_CMD
@@ -313,9 +287,10 @@ else
 fi
 echo ""
 echo "To run the server:"
-echo -e "  ${YELLOW}nemo-switchyard-openai --port 4000${NC}"
-echo -e "  ${YELLOW}nemo-switchyard-anthropic --port 4000${NC}"
-echo -e "  ${YELLOW}nemo-switchyard-opencode --port 4000${NC}  (with RL logging)"
+echo -e "  ${YELLOW}nemo-switchyard passthrough --port 4000${NC}"
+echo -e "  ${YELLOW}nemo-switchyard passthrough --inbound anthropic --port 4000${NC}"
+echo -e "  ${YELLOW}nemo-switchyard opencode --port 4000${NC}  (with RL logging)"
+echo -e "  ${YELLOW}nemo-switchyard routellm --port 4000${NC}  (RouteLLM routing)"
 echo ""
 echo "To run tests (if dev dependencies installed):"
 echo -e "  ${YELLOW}pytest${NC}"

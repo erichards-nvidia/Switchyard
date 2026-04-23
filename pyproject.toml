@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nemo-switchyard"
-version = "0.1.0"
+version = "0.2.0.dev0"
 description = "A chainable LLM routing service with strategy pattern for intelligent model switching"
 readme = "README.md"
 license = {text = "MIT"}
@@ -12,7 +12,7 @@ requires-python = ">=3.10"
 authors = [
     {name = "Your Name", email = "your.email@example.com"}
 ]
-keywords = ["llm", "switchyard", "routing", "litellm", "routellm", "openai", "nemo"]
+keywords = ["llm", "switchyard", "routing", "routellm", "openai", "nemo"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
@@ -26,20 +26,25 @@ classifiers = [
 ]
 
 dependencies = [
-    "openai>=1.0.0",
-    "fastapi>=0.109.0",
-    "uvicorn[standard]>=0.27.0",
+    "openai>=2.30.0,<3.0",
+    "fastapi>=0.109.0,<1.0",
+    "uvicorn[standard]>=0.27.0,<1.0",
+    "sse-starlette>=2.0.0,<3.0",
+    "routellm[serve]>=0.1.0,<1.0",
+    "openai-agents>=0.13.0,<1.0",
+    "python-docx>=1.1.0,<2.0",
+    "docx>=0.2.4,<1.0",
+    "anthropic>=0.94.1",
 ]
 
 [project.optional-dependencies]
-litellm = [
-    "litellm>=1.0.0",
+benchmark = [
+    "harbor @ git+https://github.com/laude-institute/harbor.git@edff2f966ad398a5b2bf9d97f2f17c59c54c4065 ; python_version >= '3.12'",
 ]
-routellm = [
-    "routellm[serve]>=0.1.0",
-]
-anthropic = [
-    "sse-starlette>=2.0.0",
+langgraph = [
+    "langgraph>=0.3",
+    "langchain-mcp-adapters>=0.1",
+    "langchain-openai>=0.3",
 ]
 dev = [
     "pytest>=7.4.0",
@@ -51,18 +56,12 @@ dev = [
     "ruff>=0.1.0",
     "mypy>=1.0.0",
     "httpx>=0.28.0",
-]
-benchmark = [
-    "bfcl-eval>=2025.1.0",
-    "inspect_ai>=0.3.0",
-    "datasets>=2.14.0",
-    "swebench>=2.0.0",
-]
-all = [
-    "nemo-switchyard[litellm,routellm,anthropic,dev,benchmark]",
+    "socksio>=1.0.0",
 ]
 
 [project.scripts]
+nemo-switchyard = "nemo_switchyard.server.run_server:main"
+nemo-switchyard-v2 = "nemo_switchyard.foundation.server.run_server_v2:main"
 nemo-switchyard-openai = "nemo_switchyard.server.run_openai_server:main"
 nemo-switchyard-anthropic = "nemo_switchyard.server.run_anthropic_server:main"
 nemo-switchyard-opencode = "nemo_switchyard.server.run_opencode_server:main"
@@ -76,6 +75,7 @@ Issues = "https://gitlab-master.nvidia.com/aire/agents/nemo-switchyard/-/issues"
 
 [tool.setuptools.packages.find]
 where = ["."]
+include = ["nemo_switchyard*", "benchmark*"]
 
 [tool.setuptools.package-data]
 nemo_switchyard = ["py.typed"]
@@ -91,6 +91,30 @@ markers = [
 # For integration/production tests, recommend using -x to stop on first failure:
 #   pytest tests/offline_production_tests/ -v -x
 addopts = "-x"  # Stop on first failure by default (use --no-x to override)
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_return_any = true
+warn_unused_configs = true
+warn_unreachable = true
+ignore_missing_imports = true
+
+# Problem 2 scoreboard: every `data: Any` annotation is a tracked error.
+# 303 violations today — each one fixed = one step toward typed chain.
+disallow_any_explicit = true
+
+# Readability
+pretty = true
+show_error_codes = true
+show_column_numbers = true
+
+# TODO: enable after Phase 6 migration (3,271 violations today)
+# disallow_any_expr = true
+
+[[tool.mypy.overrides]]
+module = "tests.*"
+ignore_errors = true
 
 [tool.ruff]
 line-length = 100

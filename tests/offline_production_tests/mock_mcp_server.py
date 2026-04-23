@@ -102,7 +102,7 @@ def calculate(expression: str) -> str:
         # Only allow safe mathematical operations
         allowed_chars = set("0123456789+-*/.(). ")
         if not all(c in allowed_chars for c in expression):
-            return f"Error: Invalid characters in expression"
+            return "Error: Invalid characters in expression"
         result = eval(expression, {"__builtins__": {}}, {})
         return f"Result: {expression} = {result}"
     except Exception as e:

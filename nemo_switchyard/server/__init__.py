@@ -4,8 +4,9 @@ The run_openai_main and run_anthropic_main entry points use lazy imports
 to avoid loading dependencies until actually needed.
 """
 
-from nemo_switchyard.server.nemo_switchyard_server import create_app, run_server
-from nemo_switchyard.server.nemo_switchyard_server_config import NemoSwitchyardServerConfig, ApiFormat
+from nemo_switchyard.server.endpoint_sets import InboundFormat, build_endpoints
+from nemo_switchyard.server.server import NemoSwitchyardServer
+from nemo_switchyard.server.server_config import NemoSwitchyardServerConfig
 
 
 def __getattr__(name: str):
@@ -20,10 +21,10 @@ def __getattr__(name: str):
 
 
 __all__ = [
-    "create_app",
-    "run_server",
+    "InboundFormat",
+    "NemoSwitchyardServer",
     "NemoSwitchyardServerConfig",
-    "ApiFormat",
+    "build_endpoints",
     "run_openai_main",
     "run_anthropic_main",
 ]

@@ -126,3 +126,19 @@ tmp/*
 benchmark/perf/results/*
 !benchmark/perf/results/.gitkeep
 benchmark/perf/example_report.md
+
+swebench_runs*.json
+**/results/*
+**/result/*
+**/score/*
+**/.file_locks/*
+runs/**/*.*
+third party/**/*.*
+
+# Scratch / local working files
+scratch/
+
+# Benchmark result directories
+bench_results*/
+jobs/**/*.*
+pytest-of-*/

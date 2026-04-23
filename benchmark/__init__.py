@@ -1,14 +1,14 @@
-"""Benchmark suite for adaptive-inference-proxy.
+"""Benchmark suite for OpenAI-compatible endpoints via Harbor.
 
-This module provides tools to run various LLM benchmarks through the proxy
-and compare results against direct API baselines.
+Runs LLM benchmarks by delegating to Harbor for task execution,
+containerisation, and structured output.
 
 Supported benchmarks:
-- BFCL (Berkeley Function Calling Leaderboard): Tests function calling correctness
-- HLE (Humanity's Last Exam): Tests raw model capability
-- GAIA: Tests multi-step agent reasoning
-- TerminalBench: Tests terminal/CLI capabilities
-- SWE-bench: Tests software engineering capabilities
+- BFCL (Berkeley Function Calling Leaderboard): Function calling correctness
+- HLE (Humanity's Last Exam): Raw model capability (direct API)
+- GAIA: Multi-step agent reasoning
+- TerminalBench: Terminal/CLI capabilities
+- SWE-bench Verified: Software engineering tasks
 """
 
 from benchmark.config import BenchmarkConfig, BenchmarkType

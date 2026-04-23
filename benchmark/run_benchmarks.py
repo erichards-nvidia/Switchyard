@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
-"""CLI entry point for running benchmarks against the proxy.
+"""CLI entry point for running benchmarks via Harbor.
 
 Usage:
+    # Run a specific benchmark
+    uv run python -m benchmark.run_benchmarks --benchmark bfcl
+
     # Run all benchmarks
     uv run python -m benchmark.run_benchmarks --all
-    
-    # Run specific benchmark
-    uv run python -m benchmark.run_benchmarks --benchmark bfcl --model gpt-4o
-    
-    # Run with baseline comparison
-    uv run python -m benchmark.run_benchmarks --benchmark hle --compare-baseline
-    
+
     # Quick smoke test (minimal samples)
-    uv run python -m benchmark.run_benchmarks --smoke-test
-    
+    uv run python -m benchmark.run_benchmarks --benchmark bfcl --smoke-test
+
+    # Custom endpoint and model
+    uv run python -m benchmark.run_benchmarks -b terminalbench2 \
+        -u https://api.example.com/v1 -m openai/gpt-4o --n-concurrent 10
+
     # List available benchmarks
     uv run python -m benchmark.run_benchmarks --list
 """
@@ -23,21 +24,15 @@ import json
 import logging
 import sys
 from pathlib import Path
-from typing import Optional
 
 from benchmark.config import BenchmarkConfig, BenchmarkResult, BenchmarkType
 from benchmark.reporting import generate_json_report, generate_summary_report
-from benchmark.utils import (
-    check_proxy_health,
-    compare_results,
-    save_result,
-)
+from benchmark.utils import save_result
 
 logger = logging.getLogger(__name__)
 
 
 def setup_logging(verbose: bool = False) -> None:
-    """Configure logging for the benchmark CLI."""
     level = logging.DEBUG if verbose else logging.INFO
     logging.basicConfig(
         level=level,
@@ -50,277 +45,218 @@ def run_benchmark(
     benchmark_type: BenchmarkType,
     config: BenchmarkConfig,
     smoke_test: bool = False,
-) -> tuple[BenchmarkResult, Optional[BenchmarkResult]]:
-    """Run a specific benchmark with optional baseline comparison.
-    
-    Args:
-        benchmark_type: Which benchmark to run
-        config: Benchmark configuration
-        smoke_test: If True, run minimal samples
-        
-    Returns:
-        Tuple of (proxy_result, baseline_result or None)
-    """
+    n_tasks: int | None = None,
+    task_name: str | None = None,
+) -> BenchmarkResult:
+    """Run a specific benchmark and return its result."""
+
     if benchmark_type == BenchmarkType.BFCL:
-        from benchmark.runners.bfcl_runner import run_bfcl_comparison
-        return run_bfcl_comparison(config, smoke_test=smoke_test)
-    
+        from benchmark.runners.bfcl_runner import run_bfcl
+        return run_bfcl(config, smoke_test=smoke_test)
+
     elif benchmark_type == BenchmarkType.HLE:
-        from benchmark.runners.hle_runner import run_hle_comparison
-        return run_hle_comparison(config, smoke_test=smoke_test)
-    
+        from benchmark.runners.hle_runner import run_hle
+        return run_hle(config, smoke_test=smoke_test)
+
     elif benchmark_type == BenchmarkType.GAIA:
-        from benchmark.runners.gaia_runner import run_gaia_comparison
-        return run_gaia_comparison(config, smoke_test=smoke_test)
-    
-    elif benchmark_type == BenchmarkType.TERMINALBENCH:
-        from benchmark.runners.terminalbench_runner import run_terminalbench_comparison
-        return run_terminalbench_comparison(config, smoke_test=smoke_test)
-    
+        from benchmark.runners.gaia_runner import run_gaia
+        return run_gaia(config, smoke_test=smoke_test)
+
+    elif benchmark_type in (BenchmarkType.TERMINALBENCH, BenchmarkType.TERMINALBENCH2):
+        from benchmark.runners.terminalbench_runner import run_terminalbench
+        return run_terminalbench(
+            config,
+            smoke_test=smoke_test,
+            benchmark_type=benchmark_type,
+            n_tasks=n_tasks,
+            task_name=task_name,
+        )
+
     elif benchmark_type == BenchmarkType.SWEBENCH:
-        from benchmark.runners.swebench_runner import run_swebench_comparison
-        return run_swebench_comparison(config, smoke_test=smoke_test)
-    
+        from benchmark.runners.swebench_runner import run_swebench
+        return run_swebench(
+            config,
+            smoke_test=smoke_test,
+            n_tasks=n_tasks,
+            task_name=task_name,
+        )
+
     else:
         raise ValueError(f"Unknown benchmark type: {benchmark_type}")
 
 
 def main() -> int:
-    """Main entry point for the benchmark CLI."""
     parser = argparse.ArgumentParser(
-        description="Run benchmarks against the adaptive-inference-proxy",
+        description="Run benchmarks via Harbor against an OpenAI-compatible endpoint",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
-    
-    # Benchmark selection
+
     parser.add_argument(
         "--benchmark", "-b",
         type=str,
         choices=[b.value for b in BenchmarkType],
         help="Specific benchmark to run",
     )
+    parser.add_argument("--all", action="store_true", help="Run all available benchmarks")
+    parser.add_argument("--list", action="store_true", help="List available benchmarks and exit")
+
+    parser.add_argument("--model", "-m", type=str, default="gpt-4o", help="Model identifier")
     parser.add_argument(
-        "--all",
-        action="store_true",
-        help="Run all available benchmarks",
-    )
-    parser.add_argument(
-        "--list",
-        action="store_true",
-        help="List available benchmarks and exit",
-    )
-    
-    # Configuration
-    parser.add_argument(
-        "--model", "-m",
-        type=str,
-        default="gpt-4o",
-        help="Model to use for benchmarks (default: gpt-4o)",
-    )
-    parser.add_argument(
-        "--proxy-url",
+        "--endpoint-url", "-u",
         type=str,
         default="http://localhost:4000/v1",
-        help="Proxy server URL (default: http://localhost:4000/v1)",
+        help="OpenAI-compatible endpoint URL (default: http://localhost:4000/v1)",
+    )
+
+    parser.add_argument(
+        "--n-concurrent", "-n",
+        type=int,
+        default=4,
+        help="Number of concurrent Harbor trials (default: 4)",
     )
     parser.add_argument(
-        "--direct-url",
+        "--registry-path",
         type=str,
-        default="https://api.openai.com/v1",
-        help="Direct API URL for baseline (default: https://api.openai.com/v1)",
+        default="benchmark/registry.json",
+        help="Path to Harbor dataset registry (default: benchmark/registry.json)",
+    )
+    parser.add_argument(
+        "--agent-import-path",
+        type=str,
+        default="benchmark.custom_agent:CustomMiniSweAgent",
+        help="Python import path for the custom Harbor agent",
+    )
+    parser.add_argument(
+        "--jobs-dir",
+        type=str,
+        default="./jobs",
+        help="Directory for Harbor job output (default: ./jobs)",
     )
     parser.add_argument(
         "--results-dir",
         type=str,
         default="./benchmark/results",
-        help="Directory to store results (default: ./benchmark/results)",
-    )
-    
-    # Run options
-    parser.add_argument(
-        "--smoke-test",
-        action="store_true",
-        help="Run minimal samples for quick validation",
+        help="Directory for result summaries (default: ./benchmark/results)",
     )
     parser.add_argument(
-        "--compare-baseline",
-        action="store_true",
-        help="Also run benchmark directly against API for comparison",
+        "--n-tasks",
+        type=int,
+        default=None,
+        help="Run at most N tasks (Harbor; for swebench/terminalbench subset runs)",
     )
     parser.add_argument(
-        "--no-baseline",
-        action="store_true",
-        help="Skip baseline comparison",
-    )
-    parser.add_argument(
-        "--skip-proxy-check",
-        action="store_true",
-        help="Skip proxy health check before running",
-    )
-    
-    # Output options
-    parser.add_argument(
-        "--verbose", "-v",
-        action="store_true",
-        help="Enable verbose logging",
-    )
-    parser.add_argument(
-        "--output", "-o",
+        "--task-name",
         type=str,
-        help="Output file for report (default: print to stdout)",
+        default=None,
+        help="Run a specific task by name or glob (Harbor; for swebench/terminalbench)",
     )
+
+    parser.add_argument("--smoke-test", action="store_true", help="Run minimal samples")
     parser.add_argument(
-        "--json",
-        action="store_true",
-        help="Output results as JSON instead of markdown",
+        "--skip-health-check", action="store_true",
+        help="Skip endpoint health check before running",
     )
-    
+
+    parser.add_argument("--verbose", "-v", action="store_true", help="Enable verbose logging")
+    parser.add_argument("--output", "-o", type=str, help="Output file for report")
+    parser.add_argument("--json", action="store_true", help="Output results as JSON")
+
     args = parser.parse_args()
-    
-    # Setup logging
     setup_logging(args.verbose)
-    
-    # Handle --list
+
     if args.list:
-        print("Available benchmarks:")
-        print()
+        print("Available benchmarks:\n")
         benchmarks_info = [
-            ("bfcl", "Berkeley Function Calling Leaderboard", "Tests function calling correctness"),
-            ("hle", "Humanity's Last Exam", "Tests raw model capability with expert questions"),
-            ("gaia", "GAIA", "Tests multi-step agent reasoning (requires Docker)"),
-            ("terminalbench", "TerminalBench", "Tests terminal/CLI capabilities (requires Docker)"),
-            ("swebench", "SWE-bench", "Tests software engineering capabilities"),
+            ("bfcl", "BFCL", "Function calling correctness (Harbor)"),
+            ("hle", "HLE", "Humanity's Last Exam (OpenAI API direct)"),
+            ("gaia", "GAIA", "Multi-step agent reasoning (Harbor)"),
+            ("terminalbench", "TerminalBench v1", "Terminal/CLI capabilities, terminus agent (Harbor)"),
+            ("terminalbench2", "TerminalBench v2", "Terminal/CLI capabilities, terminus-2 agent (Harbor)"),
+            ("swebench", "SWE-bench Verified", "Software engineering tasks (Harbor)"),
         ]
         for name, full_name, desc in benchmarks_info:
             print(f"  {name:15} - {full_name}")
-            print(f"                    {desc}")
-            print()
+            print(f"                    {desc}\n")
         return 0
-    
-    # Validate arguments
+
     if not args.benchmark and not args.all:
         parser.error("Must specify --benchmark or --all")
-    
-    # Create configuration
+
     config = BenchmarkConfig(
-        proxy_url=args.proxy_url,
-        direct_url=args.direct_url,
+        endpoint_url=args.endpoint_url,
         model=args.model,
+        agent_import_path=args.agent_import_path,
+        registry_path=args.registry_path,
+        n_concurrent=args.n_concurrent,
+        jobs_dir=args.jobs_dir,
         results_dir=args.results_dir,
-        run_baseline=args.compare_baseline and not args.no_baseline,
     )
 
-    if config.run_baseline:
-        api_key_error = config.direct_api_key_error()
-        if api_key_error:
-            logger.error(api_key_error)
-            return 1
-    
-    # Check proxy health
-    if not args.skip_proxy_check:
-        logger.info(f"Checking proxy health at {config.proxy_url}")
-        if not check_proxy_health(config):
+    if not args.skip_health_check:
+        from benchmark.utils import check_endpoint_health
+        logger.info("Checking endpoint health at %s", config.endpoint_url)
+        if not check_endpoint_health(config):
             logger.error(
-                f"Proxy not available at {config.proxy_url}. "
-                "Start the proxy with ./run_proxy_openai.sh or use --skip-proxy-check"
+                "Endpoint not available at %s. "
+                "Ensure it is running or use --skip-health-check",
+                config.endpoint_url,
             )
             return 1
-        logger.info("Proxy is healthy")
-    
-    # Determine which benchmarks to run
-    if args.all:
-        benchmarks = list(BenchmarkType)
-    else:
-        benchmarks = [BenchmarkType(args.benchmark)]
-    
-    # Run benchmarks
+        logger.info("Endpoint is healthy")
+
+    benchmarks = list(BenchmarkType) if args.all else [BenchmarkType(args.benchmark)]
+
     all_results: list[BenchmarkResult] = []
-    all_comparisons: list[dict] = []
-    
+
     for benchmark_type in benchmarks:
-        logger.info(f"{'='*60}")
-        logger.info(f"Running {benchmark_type.value} benchmark")
-        logger.info(f"{'='*60}")
-        
+        logger.info("=" * 60)
+        logger.info("Running %s benchmark", benchmark_type.value)
+        logger.info("=" * 60)
+
         try:
-            proxy_result, baseline_result = run_benchmark(
+            result = run_benchmark(
                 benchmark_type,
                 config,
                 smoke_test=args.smoke_test,
+                n_tasks=args.n_tasks,
+                task_name=args.task_name,
             )
-            
-            all_results.append(proxy_result)
-            
-            # Save proxy result
-            save_result(
-                proxy_result,
-                config.get_results_path(benchmark_type, "proxy"),
-            )
-            
-            if proxy_result.success:
-                logger.info(f"{benchmark_type.value} (proxy): {proxy_result.score:.2%}")
+            all_results.append(result)
+
+            save_result(result, config.get_results_path(benchmark_type))
+
+            if result.success:
+                logger.info("%s: %.2f%%", benchmark_type.value, result.score * 100)
             else:
-                logger.error(f"{benchmark_type.value} (proxy) failed: {proxy_result.error}")
-            
-            # Handle baseline
-            if baseline_result:
-                all_results.append(baseline_result)
-                save_result(
-                    baseline_result,
-                    config.get_results_path(benchmark_type, "baseline"),
-                )
-                
-                if baseline_result.success:
-                    logger.info(f"{benchmark_type.value} (baseline): {baseline_result.score:.2%}")
-                else:
-                    logger.error(f"{benchmark_type.value} (baseline) failed: {baseline_result.error}")
-                
-                # Compare results
-                if proxy_result.success and baseline_result.success:
-                    comparison = compare_results(proxy_result, baseline_result)
-                    all_comparisons.append(comparison)
-                    
-                    delta = comparison.get("score_delta_percent")
-                    if delta is not None:
-                        logger.info(f"Score delta: {delta:+.2f}%")
-        
+                logger.error("%s failed: %s", benchmark_type.value, result.error)
+
         except Exception as e:
-            logger.exception(f"Failed to run {benchmark_type.value}")
+            logger.exception("Failed to run %s", benchmark_type.value)
             all_results.append(
-                BenchmarkResult(
-                    benchmark=benchmark_type,
-                    model=config.model,
-                    error=str(e),
-                )
+                BenchmarkResult(benchmark=benchmark_type, model=config.model, error=str(e))
             )
-    
-    # Generate report
+
     if args.json:
-        output = json.dumps(
-            generate_json_report(all_results, all_comparisons, config),
-            indent=2,
-        )
+        output = json.dumps(generate_json_report(all_results, config=config), indent=2)
     else:
-        output = generate_summary_report(all_results, all_comparisons, config)
-    
-    # Output report
+        output = generate_summary_report(all_results, config=config)
+
     if args.output:
         output_path = Path(args.output)
         output_path.parent.mkdir(parents=True, exist_ok=True)
         with open(output_path, "w") as f:
             f.write(output)
-        logger.info(f"Report saved to {output_path}")
+        logger.info("Report saved to %s", output_path)
     else:
         print()
         print(output)
-    
-    # Return exit code based on results
+
     failed = sum(1 for r in all_results if not r.success)
     if failed > 0:
-        logger.warning(f"{failed} benchmark(s) failed")
+        logger.warning("%d benchmark(s) failed", failed)
         return 1
-    
+
     return 0
 
 
