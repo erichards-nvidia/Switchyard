@@ -5,6 +5,28 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+#: Valid V2 inbound request formats for the offline profiling harness.
+#: Values match ``PerfScenario.request_format``; the runner dispatches
+#: request-body generation and response shape on this key.
+VALID_REQUEST_FORMATS = frozenset({"openai_chat", "anthropic", "responses"})
+
+#: Valid entries for :attr:`PerfConfig.profile_stages`.  Each stage
+#: corresponds to one of the four V2 role seats — disabling a stage
+#: removes its instrumented wrapper from the chain (that role's real
+#: implementation still runs, just without timing).
+VALID_PROFILE_STAGES = frozenset({
+    "request_processors",
+    "backend",
+    "response_processors",
+    "translator",
+})
+
+#: Backend-format options for :attr:`PerfScenario.backend_format`.
+#: The runner uses this to decide whether the scenario exercises
+#: cross-format translation in the V2 backend's
+#: :meth:`ChatRequestTranslationEngine.to_any_of` path.
+VALID_BACKEND_FORMATS = frozenset({"mock_any", "mock_openai_chat", "mock_anthropic"})
+
 
 @dataclass
 class PerfScenario:
@@ -19,6 +41,17 @@ class PerfScenario:
         streaming: Whether to test streaming responses
         iterations: Number of measurement iterations
         warmup_iterations: Number of warmup iterations before measurement
+        request_format: Inbound V2 wire format
+            (``"openai_chat"`` | ``"anthropic"`` | ``"responses"``).
+            Drives which :class:`ChatRequest` subclass the runner
+            constructs and which mock response shape the backend
+            returns.
+        backend_format: Request formats the backend claims to support.
+            ``"mock_any"`` accepts every format (cheap passthrough);
+            ``"mock_openai_chat"`` / ``"mock_anthropic"`` constrain
+            support so that non-matching inbound formats exercise the
+            :class:`ChatRequestTranslationEngine` translation cost
+            that V2 introduces.
     """
     name: str
     message_count: int
@@ -28,6 +61,20 @@ class PerfScenario:
     streaming: bool
     iterations: int = 100
     warmup_iterations: int = 10
+    request_format: str = "openai_chat"
+    backend_format: str = "mock_any"
+
+    def __post_init__(self) -> None:
+        if self.request_format not in VALID_REQUEST_FORMATS:
+            raise ValueError(
+                f"PerfScenario.request_format={self.request_format!r} "
+                f"is not one of {sorted(VALID_REQUEST_FORMATS)}"
+            )
+        if self.backend_format not in VALID_BACKEND_FORMATS:
+            raise ValueError(
+                f"PerfScenario.backend_format={self.backend_format!r} "
+                f"is not one of {sorted(VALID_BACKEND_FORMATS)}"
+            )
 
 
 @dataclass
@@ -35,19 +82,38 @@ class PerfConfig:
     """Configuration for performance test runner.
 
     Attributes:
-        mock_backend: Use mock LLM to eliminate API latency
+        mock_backend: Always ``True`` today.  Reserved for a future
+            real-LLM mode; kept on the config so callers who hard-code
+            ``mock_backend=True`` don't break when that mode arrives.
         scenarios: List of scenario names to run
         output_dir: Directory for results storage
         threshold_ms: Per-component latency thresholds
+        profile_stages: Subset of V2 role seats to wrap with
+            instrumented timers.  Defaults to the full set — drop
+            entries to skip wrappers you don't care about (e.g. only
+            time the backend).  Principle #2 ("turn off via config"):
+            an empty set disables all timing wrappers, letting the
+            harness measure the chain with zero profiling overhead as
+            a baseline.
     """
     mock_backend: bool = True
     scenarios: list[str] = field(default_factory=list)
     output_dir: Path = field(default_factory=lambda: Path("benchmark/perf/results"))
     threshold_ms: dict[str, float] = field(default_factory=dict)
+    profile_stages: set[str] = field(
+        default_factory=lambda: set(VALID_PROFILE_STAGES)
+    )
 
-    def __post_init__(self):
-        """Ensure output directory exists."""
+    def __post_init__(self) -> None:
+        """Ensure output directory exists and ``profile_stages`` is valid."""
         self.output_dir.mkdir(parents=True, exist_ok=True)
+        unknown = self.profile_stages - VALID_PROFILE_STAGES
+        if unknown:
+            raise ValueError(
+                f"PerfConfig.profile_stages contains unknown entries: "
+                f"{sorted(unknown)}.  Valid entries: "
+                f"{sorted(VALID_PROFILE_STAGES)}"
+            )
 
 
 @dataclass

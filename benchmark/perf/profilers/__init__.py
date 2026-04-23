@@ -1,9 +1,19 @@
-"""Profiling and instrumentation tools."""
+"""Profiling and instrumentation tools for the V2 chain."""
 
-from benchmark.perf.profilers.mock_llm_strategy import MockLLMStrategy
-from benchmark.perf.profilers.strategy_profiler import InstrumentedStrategy
+from benchmark.perf.profilers.instrumented import (
+    AnyInstrumented,
+    InstrumentedLLMBackend,
+    InstrumentedRequestProcessor,
+    InstrumentedResponseProcessor,
+    InstrumentedResponseTranslator,
+)
+from benchmark.perf.profilers.mock_llm_backend import MockLLMBackend
 
 __all__ = [
-    "InstrumentedStrategy",
-    "MockLLMStrategy",
+    "AnyInstrumented",
+    "InstrumentedLLMBackend",
+    "InstrumentedRequestProcessor",
+    "InstrumentedResponseProcessor",
+    "InstrumentedResponseTranslator",
+    "MockLLMBackend",
 ]

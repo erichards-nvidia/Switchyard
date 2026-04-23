@@ -1,145 +1,174 @@
-# Performance Testing Suite
+# Performance Testing Suite (V2)
 
-A comprehensive performance testing framework for identifying and analyzing overhead in the nemo-switchyard library.
+Offline benchmark harness for measuring overhead in the nemo-switchyard
+V2 chain. Wraps the four V2 role seats
+(`RequestProcessor` / `LLMBackend` / `ResponseProcessor` /
+`ResponseTranslator`) with instrumented timing wrappers and drives
+them with a mock LLM backend that returns real SDK-typed responses
+— no network, no V1 strategies.
 
 ## Overview
 
-This suite measures latency at each layer of the proxy chain:
-- **Request buffering** - deepcopy overhead
-- **Translation** - API format conversion
-- **Streaming** - per-chunk processing
-- **Logging** - data serialization
+The suite measures latency at each layer of the V2 chain:
 
-The suite uses instrumented strategy wrappers and mock LLM backends to eliminate network latency, providing precise measurements of library overhead.
+- **Request processing** — per-request mutation / tagging
+- **Backend call** — `LLMBackend.call` (including any
+  `ChatRequestTranslationEngine.to_any_of` translation)
+- **Response processing** — per-response post-processing
+- **Response translation** — `ResponseTranslator.translate`
+  (including `ChatResponseTranslationEngine` work for
+  cross-format responses)
+
+No production code under `nemo_switchyard/foundation/` is modified —
+profiling is entirely opt-in and lives in this package.
 
 ## Quick Start
 
-### Run All Scenarios
+### Run all scenarios
 
 ```bash
-# Using the CLI script
 python -m benchmark.perf.perf_runner --report
-
-# Or using pytest
-pytest benchmark/perf/tests/ -v
 ```
 
-### Run Specific Scenarios
+### Run specific scenarios
 
 ```bash
-# Run minimal scenario only
-python -m benchmark.perf.perf_runner --scenarios minimal --report
+# Baseline scenarios (OpenAI Chat on both ends)
+python -m benchmark.perf.perf_runner --scenarios minimal,standard --report
 
-# Run multiple scenarios
-python -m benchmark.perf.perf_runner --scenarios minimal,standard,large_history --report
+# Cross-format scenarios (exercise ChatRequestTranslationEngine)
+python -m benchmark.perf.perf_runner \
+  --scenarios anthropic_in_openai_out,openai_in_anthropic_out \
+  --report
+
+# Streaming scenarios
+python -m benchmark.perf.perf_runner \
+  --scenarios streaming_small,streaming_large \
+  --report
 ```
 
-### Save Results
+### Pytest
 
 ```bash
-# Save with custom filename
-python -m benchmark.perf.perf_runner --output baseline_v1.json
+# All perf tests
+pytest -m perf -v
 
-# Results are also automatically saved to latest.json
+# Deselect in regular runs
+pytest -m "not perf"
+```
+
+### Save results
+
+```bash
+python -m benchmark.perf.perf_runner --output baseline_v2.json
 cat benchmark/perf/results/latest.json | jq .
 ```
 
-## Available Scenarios
+### Disable profiling wrappers
 
-| Scenario | Messages | Size | Tools | Tool Calls | Streaming | Purpose |
-|----------|----------|------|-------|------------|-----------|---------|
-| `minimal` | 1 | small | 0 | 0 | No | Baseline overhead |
-| `standard` | 10 | medium | 5 | 2 | No | Typical usage |
-| `large_history` | 50 | large | 10 | 5 | No | Deepcopy scaling test |
-| `streaming_small` | 5 | small | 0 | 0 | Yes | Streaming overhead |
-| `streaming_large` | 20 | large | 10 | 3 | Yes | Heavy streaming load |
-| `tools_heavy` | 10 | medium | 20 | 8 | No | Tool translation overhead |
+Use `--profile-stages` to profile a subset of seats. Passing `none`
+disables every wrapper — the chain still runs, but nothing is timed
+per-component (useful as a zero-overhead baseline):
 
-Message sizes (approximate):
-- **small**: 50 characters
-- **medium**: 500 characters
-- **large**: 5000 characters
+```bash
+python -m benchmark.perf.perf_runner --scenarios minimal --profile-stages none
+python -m benchmark.perf.perf_runner --scenarios minimal --profile-stages backend,translator
+```
+
+## Scenarios
+
+| Scenario | Messages | Size | Request format | Backend format | Streaming | Purpose |
+|----------|---------:|------|----------------|----------------|-----------|---------|
+| `minimal` | 1 | small | openai_chat | mock_any | No | Baseline overhead |
+| `standard` | 10 | medium | openai_chat | mock_any | No | Typical usage |
+| `large_history` | 50 | large | openai_chat | mock_any | No | Scaling test |
+| `streaming_small` | 5 | small | openai_chat | mock_any | Yes | Streaming baseline |
+| `streaming_large` | 20 | large | openai_chat | mock_any | Yes | Heavy streaming |
+| `tools_heavy` | 10 | medium | openai_chat | mock_any | No | Tool translation |
+| `anthropic_in_openai_out` | 10 | medium | anthropic | mock_openai_chat | No | V2 translation cost |
+| `openai_in_anthropic_out` | 10 | medium | openai_chat | mock_anthropic | No | V2 translation cost |
+| `responses_in_openai_out` | 10 | medium | responses | mock_openai_chat | No | V2 translation cost |
+
+Message sizes: `small`=50 chars, `medium`=500 chars, `large`=5000 chars.
 
 ## Architecture
-
-### Directory Structure
 
 ```
 benchmark/perf/
 ├── __init__.py              # Package exports
 ├── README.md                # This file
-├── perf_config.py           # Configuration models
-├── perf_runner.py           # Main orchestrator + CLI
-├── perf_results.py          # Result storage/loading
-├── test_data.py             # Test data generation
-├── reporting.py             # Report generation
+├── perf_config.py           # PerfConfig / PerfScenario / PerfResult / RequestMetrics
+├── perf_runner.py           # Runner + CLI entry point
+├── perf_results.py          # JSON persistence
+├── test_data.py             # ChatRequest body generators (per format)
+├── reporting.py             # Markdown report builder
 ├── scenarios/
-│   ├── __init__.py
-│   └── scenarios.py         # Predefined test scenarios
+│   └── scenarios.py         # Named scenarios
 ├── profilers/
-│   ├── __init__.py
-│   ├── strategy_profiler.py # Instrumented strategy wrapper
-│   └── mock_llm_strategy.py # Mock LLM backend
-├── tests/
-│   ├── __init__.py
-│   ├── test_baseline_overhead.py
-│   ├── test_strategy_overhead.py
-│   └── test_translation_overhead.py
-└── results/
-    ├── latest.json          # Most recent results
-    └── YYYY-MM-DD_HH-MM-SS_perf.json  # Timestamped results
+│   ├── instrumented.py      # 4 async wrappers, one per V2 role
+│   └── mock_llm_backend.py  # V2 LLMBackend returning SDK-typed responses
+└── tests/
+    ├── test_baseline_overhead.py
+    ├── test_backend_overhead.py
+    └── test_translation_overhead.py
 ```
 
-### Key Components
+### Instrumented wrappers
 
-#### InstrumentedStrategy
-
-Non-invasive wrapper that times strategy execution:
-
-```python
-from benchmark.perf.profilers import InstrumentedStrategy
-from nemo_switchyard.strategy import NemoSwitchyardRequestBufferStrategy
-
-strategy = NemoSwitchyardRequestBufferStrategy()
-instrumented = InstrumentedStrategy(strategy, "request_buffer")
-
-# Timings are automatically collected
-result = instrumented.process(ctx, data)
-print(f"Took {instrumented.get_latest_timing():.2f}ms")
-```
-
-#### MockLLMStrategy
-
-Eliminates API latency for pure library overhead measurement:
+`profilers/instrumented.py` supplies four thin async wrappers, one per
+V2 role ABC. Each records `time.perf_counter()` around the single
+inner call and exposes a uniform `timings` / `get_latest_timing()`
+API so the runner can treat every wrapper the same way.
 
 ```python
-from benchmark.perf.profilers import MockLLMStrategy
-
-mock_llm = MockLLMStrategy(
-    response_tokens=100,  # Response size
-    chunk_count=10,       # Streaming chunks
+from benchmark.perf.profilers import (
+    InstrumentedLLMBackend,
+    InstrumentedRequestProcessor,
+    InstrumentedResponseProcessor,
+    InstrumentedResponseTranslator,
 )
+from nemo_switchyard.foundation.infra.openai_llm_backend import OpenAILLMBackend
+
+real_backend = OpenAILLMBackend(my_client)
+timed = InstrumentedLLMBackend(real_backend, "backend")
+# slot ``timed`` into SwitchyardV2(backend=timed, ...) — behaviour is unchanged,
+# but ``timed.timings`` now contains per-call timings in milliseconds
 ```
 
-#### PerfRunner
+### Mock backend
 
-Orchestrates test execution:
+`profilers/mock_llm_backend.py` provides `MockLLMBackend`, a V2
+`LLMBackend` that accepts all three inbound formats (OpenAI Chat,
+Anthropic, Responses API) and returns real SDK-typed `ChatResponse`
+subclasses for both streaming and non-streaming modes. The
+translator runs against realistic shapes without a network roundtrip.
 
 ```python
-from benchmark.perf import PerfRunner, PerfConfig
-from benchmark.perf.scenarios import get_scenario
+from benchmark.perf.profilers import MockLLMBackend
 
-config = PerfConfig(mock_backend=True, scenarios=["minimal"])
-runner = PerfRunner(config)
-
-result = runner.run_scenario(get_scenario("minimal"))
-print(f"Mean: {result.mean_ms:.2f}ms")
-print(f"P95: {result.p95_ms:.2f}ms")
+mock = MockLLMBackend(response_tokens=100, chunk_count=10)
 ```
 
-## Understanding Results
+### Runner
 
-### Example Output
+`PerfRunner.run_scenario` assembles a `SwitchyardV2` chain with
+instrumented wrappers around the seats listed in
+`config.profile_stages`, warms it up, and records per-seat timings
+for each measured iteration.
+
+```python
+from benchmark.perf import PerfConfig, PerfRunner
+from benchmark.perf.scenarios.scenarios import get_scenario
+
+config = PerfConfig(scenarios=["minimal"])
+runner = PerfRunner(config)
+result = runner.run_scenario(get_scenario("minimal"))
+print(f"Mean: {result.mean_ms:.2f}ms  P95: {result.p95_ms:.2f}ms")
+```
+
+## Understanding results
+
+### Example output
 
 ```
 # Performance Test Results
@@ -148,224 +177,102 @@ print(f"P95: {result.p95_ms:.2f}ms")
 
 | Scenario | Mean (ms) | P95 (ms) | P99 (ms) | Requests/sec |
 |----------|-----------|----------|----------|--------------|
-| minimal | 0.01 | 0.01 | 0.02 | 100000 |
-| large_history | 0.15 | 0.18 | 0.20 | 6500 |
+| minimal | 0.13 | 0.14 | 0.19 | 7783 |
 
 ## Detailed Results
 
-### large_history
+### minimal
 
 **Component Breakdown:**
 
-request_buffer       ███████████████████░  95.3% (0.14ms)
-mock_llm             ░░░░░░░░░░░░░░░░░░░░   4.7% (0.01ms)
-
-## Bottleneck Analysis
-
-⚠️ **large_history**: request_buffer accounts for 95.3% of overhead (0.14ms)
-
-## Optimization Recommendations
-
-- RequestBufferStrategy deepcopy overhead is significant in 'large_history' (0.14ms).
-  Consider shallow copy for read-only fields.
+backend              ███████████████████░  95.2% (0.01ms)
+translator           ░░░░░░░░░░░░░░░░░░░░   3.1% (0.00ms)
+request_processor    ░░░░░░░░░░░░░░░░░░░░   1.7% (0.00ms)
 ```
 
-### Metrics Explained
+### Metrics
 
-- **Mean**: Average latency across all iterations
-- **Median**: Middle value (less sensitive to outliers)
-- **P95/P99**: 95th/99th percentile (worst-case performance)
-- **StdDev**: Standard deviation (consistency indicator)
-- **Throughput**: Requests per second (1000 / mean_ms)
+- **Mean** — average latency across iterations.
+- **Median** — middle value; less sensitive to outliers.
+- **P95/P99** — 95th/99th percentile, representing tail latency.
+- **StdDev** — consistency indicator.
+- **Throughput** — `1000 / mean_ms`.
 
-### Component Breakdown
+### Component breakdown
 
-The ASCII bar chart shows time attribution:
-- Each █ represents ~5% of total time
-- Percentages may sum to >100% due to measurement overhead
-- Focus on components with >30% overhead
+Each component bar represents roughly 5% of total time. Summed
+components may fall below total latency because the async scheduler
+work and object construction happen outside any wrapped seat.
 
-## Integration with pytest
+## Extending the suite
 
-The suite integrates with pytest using the `@pytest.mark.perf` marker:
+### Adding scenarios
 
-```bash
-# Run only perf tests
-pytest -m perf
-
-# Exclude perf tests from regular runs
-pytest -m "not perf"
-
-# Run specific test
-pytest benchmark/perf/tests/test_baseline_overhead.py::test_minimal_scenario_overhead -v
-```
-
-## Extending the Suite
-
-### Adding New Scenarios
-
-Edit `benchmark/perf/scenarios/scenarios.py`:
+Edit [scenarios/scenarios.py](scenarios/scenarios.py):
 
 ```python
-SCENARIOS = {
-    # ... existing scenarios ...
-    "custom_scenario": PerfScenario(
-        name="custom_scenario",
-        message_count=15,
-        message_size="medium",
-        tools_count=3,
-        tool_calls_count=1,
-        streaming=False,
-        iterations=50,
-        warmup_iterations=10,
-    ),
-}
+SCENARIOS["my_new_scenario"] = PerfScenario(
+    name="my_new_scenario",
+    message_count=15,
+    message_size="medium",
+    tools_count=3,
+    tool_calls_count=1,
+    streaming=False,
+    iterations=50,
+    warmup_iterations=10,
+    request_format="openai_chat",     # or "anthropic" / "responses"
+    backend_format="mock_any",        # or "mock_openai_chat" / "mock_anthropic"
+)
 ```
 
-### Adding New Strategies to the Chain
+### Adding processors to the chain
 
-Edit `PerfRunner._build_instrumented_chain()` in `perf_runner.py`:
+Edit `PerfRunner._build_instrumented_chain()` in
+[perf_runner.py](perf_runner.py) — add your new
+`RequestProcessor` / `ResponseProcessor`, wrap it with the matching
+`InstrumentedRequestProcessor` / `InstrumentedResponseProcessor`, and
+append to the `wrappers` list so its timing appears in the report.
 
-```python
-def _build_instrumented_chain(self) -> list[InstrumentedStrategy]:
-    strategies = []
+### Adding tests
 
-    # Add your strategy
-    from nemo_switchyard.strategy import MyNewStrategy
-    my_strategy = MyNewStrategy()
-    strategies.append(InstrumentedStrategy(my_strategy, "my_strategy"))
-
-    # ... rest of chain ...
-    return strategies
-```
-
-### Adding New Tests
-
-Create a new test file in `benchmark/perf/tests/`:
+Create a new test file in [tests/](tests/):
 
 ```python
 import pytest
-from benchmark.perf import PerfRunner, PerfConfig
-from benchmark.perf.scenarios import SCENARIOS
+from benchmark.perf import PerfConfig, PerfRunner
+from benchmark.perf.scenarios.scenarios import SCENARIOS
 
 @pytest.mark.perf
 def test_my_custom_measurement():
-    """Test description."""
-    config = PerfConfig(mock_backend=True, scenarios=["minimal"])
+    config = PerfConfig(scenarios=["minimal"])
     runner = PerfRunner(config)
     result = runner.run_scenario(SCENARIOS["minimal"])
-
-    # Your assertions
     assert result.mean_ms < 1.0
 ```
 
-## Comparing Results
+## Comparing results
 
 ```python
 from benchmark.perf.perf_results import ResultsStore
 from benchmark.perf.reporting import compare_results
 
 store = ResultsStore("benchmark/perf/results")
-
-baseline = store.load("2026-01-15_baseline.json")
+baseline = store.load("2026-04-22_baseline.json")
 current = store.load("latest.json")
 
-report = compare_results(current, baseline)
-print(report)
+print(compare_results(current, baseline))
 ```
 
-Output:
-```
-# Performance Comparison
+## Tips
 
-| Scenario | Current (ms) | Baseline (ms) | Change | Status |
-|----------|--------------|---------------|--------|--------|
-| minimal | 0.01 | 0.02 | -50.0% | ✓✓ |
-| standard | 0.06 | 0.06 | +0.0% | ✓ |
-| large_history | 0.20 | 0.15 | +33.3% | ⚠️ |
-```
-
-## CI Integration (Future)
-
-Example GitHub Actions workflow:
-
-```yaml
-- name: Run performance tests
-  run: |
-    python -m benchmark.perf.perf_runner --scenarios minimal,standard
-
-- name: Check for regressions
-  run: |
-    python -m benchmark.perf.compare_with_baseline \
-      --current results/latest.json \
-      --baseline results/baseline.json \
-      --max-regression-pct 10
-```
-
-## Tips & Best Practices
-
-### Accurate Measurements
-
-1. **Close background apps** - Browser, IDE, etc. can affect timing
-2. **Run warmup iterations** - Let JIT compilation settle
-3. **Use sufficient iterations** - More iterations = more stable results
-4. **Avoid low-battery** - Thermal throttling affects results
-
-### Interpreting Results
-
-1. **Focus on P95/P99** - These represent worst-case user experience
-2. **Look for O(n²) scaling** - Compare minimal vs large_history
-3. **Check coefficient of variation** - High CV (>30%) means unstable results
-4. **Component breakdown** - Components >30% are optimization targets
-
-### When to Run
-
-- **Before optimization** - Establish baseline
-- **After optimization** - Verify improvement
-- **Before releases** - Catch performance regressions
-- **When adding features** - Understand overhead impact
-
-## Troubleshooting
-
-### Tests failing with timeout
-
-Increase iterations or timeout in scenario definition:
-
-```python
-PerfScenario(
-    name="slow_test",
-    iterations=10,  # Reduce from 100
-    # ...
-)
-```
-
-### High variance in results
-
-- Close background applications
-- Disable CPU frequency scaling
-- Run more warmup iterations
-
-### Import errors
-
-Ensure you're in the repo root and have dependencies installed:
-
-```bash
-cd /path/to/nemo-switchyard
-pip install -e .
-```
-
-## Future Enhancements
-
-Phase 2 and beyond (not yet implemented):
-
-- **Memory profiling** - `tracemalloc` integration
-- **CPU profiling** - `cProfile` flamegraphs
-- **Load testing** - Concurrent request handling
-- **Regression detection** - Automatic baseline comparison
-- **Visualization** - Time-series graphs
+- Close background apps to reduce variance.
+- Let warmup iterations run so Python caches stabilize.
+- Use enough iterations (20+ for streaming, 50+ for non-streaming).
+- Compare `anthropic_in_openai_out` against `standard` to see the
+  absolute cost added by `ChatRequestTranslationEngine.to_any_of`.
 
 ## References
 
-- Plan document: See implementation plan in project root
-- Strategy pattern: `nemo_switchyard/strategy/`
-- Proxy architecture: `nemo_switchyard/nemo_switchyard.py`
+- V2 chain executor: [nemo_switchyard/foundation/infra/switchyard_v2.py](../../nemo_switchyard/foundation/infra/switchyard_v2.py)
+- V2 role ABCs: [nemo_switchyard/foundation/infra/roles.py](../../nemo_switchyard/foundation/infra/roles.py)
+- Translation engine: [nemo_switchyard/foundation/translation/request_engine.py](../../nemo_switchyard/foundation/translation/request_engine.py)

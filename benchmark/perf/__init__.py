@@ -1,18 +1,32 @@
-"""Performance testing suite for nemo-switchyard.
+"""Performance testing suite for nemo-switchyard V2.
 
-This package provides tools for measuring and analyzing performance
-overhead at each layer of the nemo-switchyard proxy.
+Offline benchmark harness that assembles a ``SwitchyardV2`` chain
+in-process with instrumented role wrappers around a mock LLM backend
+and measures per-component overhead.  Lives entirely under
+``benchmark/perf/`` — nothing under ``nemo_switchyard/foundation/``
+is touched.
 """
 
-from benchmark.perf.perf_config import PerfConfig, PerfResult, PerfScenario, RequestMetrics
+from benchmark.perf.perf_config import (
+    VALID_BACKEND_FORMATS,
+    VALID_PROFILE_STAGES,
+    VALID_REQUEST_FORMATS,
+    PerfConfig,
+    PerfResult,
+    PerfScenario,
+    RequestMetrics,
+)
 from benchmark.perf.perf_results import ResultsStore
 from benchmark.perf.perf_runner import PerfRunner
 
 __all__ = [
     "PerfConfig",
     "PerfResult",
+    "PerfRunner",
     "PerfScenario",
     "RequestMetrics",
     "ResultsStore",
-    "PerfRunner",
+    "VALID_BACKEND_FORMATS",
+    "VALID_PROFILE_STAGES",
+    "VALID_REQUEST_FORMATS",
 ]
