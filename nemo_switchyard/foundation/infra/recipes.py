@@ -27,6 +27,13 @@ from nemo_switchyard.foundation.infra.default_response_translator import (
     DefaultResponseTranslator,
 )
 from nemo_switchyard.foundation.infra.openai_llm_backend import OpenAILLMBackend
+from nemo_switchyard.foundation.infra.stats_accumulator import StatsAccumulator
+from nemo_switchyard.foundation.infra.stats_request_processor import (
+    StatsRequestProcessor,
+)
+from nemo_switchyard.foundation.infra.stats_response_processor import (
+    StatsResponseProcessor,
+)
 from nemo_switchyard.foundation.infra.switchyard_v2 import SwitchyardV2
 
 if TYPE_CHECKING:
@@ -65,6 +72,7 @@ class SwitchyardV2Recipes:
         api_key: str | None = None,
         base_url: str | None = None,
         timeout: float | None = None,
+        enable_stats: bool = True,
     ) -> SwitchyardV2:
         """Direct proxy to an OpenAI-compatible endpoint.
 
@@ -96,9 +104,26 @@ class SwitchyardV2Recipes:
             base_url=base_url,
             timeout=timeout,
         )
+        # Always strip params that known-incompatible models reject outright
+        # (Bedrock Opus 4.x rejects `temperature`, GPT-5 rejects non-default
+        # `temperature`). Without this processor, every Opus 4.x request 400s.
+        request_processors: list = []
+        response_processors: list = []
+        backend = OpenAILLMBackend(client)
+        if enable_stats:
+            from nemo_switchyard.foundation.infra.stats_llm_backend import (
+                StatsLLMBackend,
+            )
+
+            accumulator = StatsAccumulator()
+            backend = StatsLLMBackend(backend, accumulator)
+            request_processors.append(StatsRequestProcessor())
+            response_processors.append(StatsResponseProcessor(accumulator))
         return SwitchyardV2(
-            backend=OpenAILLMBackend(client),
+            backend=backend,
             translator=DefaultResponseTranslator(),
+            request_processors=request_processors,
+            response_processors=response_processors or None,
         )
 
     # ------------------------------------------------------------------
