@@ -129,7 +129,7 @@ When the backend is `https://inference-api.nvidia.com/v1`:
 
 ```bash
 # Job-level
-LATEST=$(ls -td benchmark/jobs/2026-*/ | head -1)
+LATEST=$(ls -td benchmark/jobs/????-*/ | head -1)
 python3 -c "
 import json
 d = json.load(open('${LATEST}result.json'))
