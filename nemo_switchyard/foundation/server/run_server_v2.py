@@ -8,6 +8,8 @@ Subcommands:
     launch claude   One-command UX — start a passthrough or random-routing
                     proxy and spawn Claude Code against it in the same
                     terminal.
+    launch codex    One-command UX — start a passthrough proxy and spawn
+                    OpenAI Codex CLI against it in the same terminal.
 
 Examples::
 
@@ -21,6 +23,7 @@ Examples::
         --preset opus_nemotron_super --strong-probability 0.5 --port 4000
     nemo-switchyard-v2 launch claude --model nvidia/moonshotai/kimi-k2.5
     nemo-switchyard-v2 launch claude --preset opus_kimi --strong-probability 0.5
+    nemo-switchyard-v2 launch codex --model nvidia/moonshotai/kimi-k2.5
 
 V2 is intentionally lean — each subcommand delegates to
 :class:`SwitchyardV2Recipes`, which owns chain assembly.  Shared CLI
@@ -482,6 +485,70 @@ def _cmd_launch_claude(args: argparse.Namespace) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Subcommand: launch codex
+# ---------------------------------------------------------------------------
+
+
+def _cmd_launch_codex(args: argparse.Namespace) -> None:
+    """One-command UX: start a V2 proxy and spawn ``codex`` against it.
+
+    Single-mode UX (passthrough only) — every ``/v1/responses`` request
+    has its model rewritten to ``--model`` and forwarded to
+    ``--base-url`` through the OpenAI translation chain.  Codex doesn't
+    have a Claude-Code-style "official Anthropic backend" to fall through
+    to, so the launch_claude probe / native-passthrough path doesn't
+    apply here; the chain is always the OpenAI-translation chain.
+
+    Random-routing presets aren't exposed on this subcommand today.
+    Callers who need the random-routing surface should use the standalone
+    ``random-routing`` subcommand and launch ``codex`` themselves with
+    its provider config pointed at the long-running server.
+    """
+    from nemo_switchyard.foundation.server.launch_codex import launch_codex
+
+    if not args.model:
+        raise SystemExit(
+            "launch codex: --model is required (e.g. "
+            "--model nvidia/moonshotai/kimi-k2.5)."
+        )
+
+    # Inference Hub API keys live under NVIDIA_API_KEY in practice; fall
+    # back to OPENAI_API_KEY.  ``api_base`` is the legacy arg name
+    # ``resolve_config_with_secrets`` expects; map it from ``--base-url``.
+    args.api_base = args.base_url
+    api_key, base_url = resolve_config_with_secrets(
+        args,
+        api_key_env_vars=("NVIDIA_API_KEY", "OPENAI_API_KEY"),
+        base_url_env_vars=("NVIDIA_BASE_URL", "OPENAI_BASE_URL"),
+        secrets_section_priority=("nvidia",),
+    )
+
+    if not api_key:
+        logger.warning(
+            "No API key resolved. Set --api-key, NVIDIA_API_KEY, OPENAI_API_KEY, "
+            "or add secrets/secrets.json. Using 'dummy' as placeholder.",
+        )
+        api_key = "dummy"
+
+    # ``argparse.REMAINDER`` keeps the ``--`` sentinel in the list, so
+    # ``nemo-switchyard-v2 launch codex ... -- exec "hi"`` yields
+    # ``['--', 'exec', 'hi']``. Strip the leading ``--`` before forwarding.
+    codex_args = args.codex_args or []
+    if codex_args and codex_args[0] == "--":
+        codex_args = codex_args[1:]
+
+    resolved_base_url = base_url or _DEFAULT_INFERENCE_HUB_BASE_URL
+    raise SystemExit(launch_codex(
+        model=args.model,
+        base_url=resolved_base_url,
+        api_key=api_key,
+        port=args.port,
+        timeout=args.timeout,
+        codex_args=codex_args,
+    ))
+
+
+# ---------------------------------------------------------------------------
 # Argument parser construction
 # ---------------------------------------------------------------------------
 
@@ -769,6 +836,58 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Args forwarded to claude (prefix with `--`, e.g. `-- --version`)",
     )
     lc.set_defaults(func=_cmd_launch_claude)
+
+    # -- launch codex --
+    cx = launch_sub.add_parser(
+        "codex",
+        help="Launch OpenAI Codex CLI with a V2 proxy (one terminal, one command)",
+        description=(
+            "Starts a V2 proxy on an auto-picked free local port, then "
+            "spawns `codex` with a transient `switchyard` provider injected "
+            "via repeated `-c` flags (no edits to ~/.codex/config.toml).\n\n"
+            "Codex talks to the proxy via OpenAI Responses API "
+            "(/v1/responses); the chain translates that to OpenAI Chat "
+            "Completions for the upstream backend.  Proxy shuts down when "
+            "codex exits.\n\n"
+            "Single-mode UX (passthrough only): every request is rewritten "
+            "to model=X and forwarded to --base-url.  Random-routing isn't "
+            "wired in here yet — use the standalone `random-routing` "
+            "subcommand if you need it."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    cx.add_argument(
+        "--model", type=str, default=None,
+        help=(
+            "Model name on the backend (e.g. nvidia/moonshotai/kimi-k2.5). "
+            "Required."
+        ),
+    )
+    cx.add_argument(
+        "--base-url", type=str, default=None,
+        help=(
+            "Backend base URL (default: "
+            f"{_DEFAULT_INFERENCE_HUB_BASE_URL}, or NVIDIA_BASE_URL / "
+            "OPENAI_BASE_URL env var)."
+        ),
+    )
+    cx.add_argument(
+        "--api-key", type=str, default=None,
+        help="API key (falls back to NVIDIA_API_KEY, OPENAI_API_KEY, secrets.json)",
+    )
+    cx.add_argument(
+        "--port", type=int, default=None,
+        help="Proxy port (default: auto-pick free port)",
+    )
+    cx.add_argument(
+        "--timeout", type=float, default=None,
+        help="Request timeout in seconds for the backend LLM client",
+    )
+    cx.add_argument(
+        "codex_args", nargs=argparse.REMAINDER,
+        help="Args forwarded to codex (prefix with `--`, e.g. `-- exec \"hi\"`)",
+    )
+    cx.set_defaults(func=_cmd_launch_codex)
 
     def _launch_help(args: argparse.Namespace) -> None:  # noqa: ARG001
         launch.print_help()
