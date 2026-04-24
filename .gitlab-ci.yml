@@ -82,6 +82,56 @@ test:
   # get the red signal here, just without gating publish.
   allow_failure: true
 
+# Regression guard: the default ``pip install nemo-switchyard`` must not
+# drag in torch / transformers / routellm / litellm / openai-agents /
+# docx. If a new module accidentally does ``import routellm`` at load
+# time somewhere on the ``launch claude`` / ``passthrough`` path, this
+# job catches it before users feel the ~1 GB install bloat.
+slim-install-smoke:
+  stage: test
+  image: python:3.12
+  rules:
+    - if: $CI_MERGE_REQUEST_IID
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_TAG
+  script:
+    # pip <25 has a known bug parsing extras in METADATA
+    # (``InvalidVersion: 'gpu'`` for requirements like
+    # ``uvicorn[standard]<1.0,>=0.27.0; extra == "gpu"``). We ship a
+    # METADATA that pip 25+ handles fine; older pip installs need an
+    # upgrade first. This matches real user flow — most distros ship
+    # recent pip and users upgrade freely.
+    - pip install --upgrade "pip>=25"
+    - pip install .
+    # Imports must work and CLIs must print help without pulling in
+    # anything from the heavy extras. Also exercise ``--preset`` so
+    # we catch regressions where a new preset would accidentally
+    # import routellm / litellm / torch at module-load time (the V2
+    # random-routing module is deliberately a from-scratch
+    # lightweight reimplementation that does not need the GPU stack).
+    - python -c "import nemo_switchyard; print('import OK, version:', nemo_switchyard.__version__)"
+    - nemo-switchyard-v2 launch claude --help > /dev/null
+    - nemo-switchyard-v2 launch claude --help 2>&1 | grep -q "\-\-preset" || (echo "FAIL: --preset flag missing from help"; exit 1)
+    - nemo-switchyard-v2 passthrough --help > /dev/null
+    # Direct import of the preset module — must not pull heavy deps.
+    - python -c "from nemo_switchyard.foundation.usage_cases.random_routing import RandomRoutingPresets; print('preset import OK:', sorted(RandomRoutingPresets.RECIPES))"
+    # Hard assert that heavy packages are absent from the environment.
+    - |
+      python - <<'PY'
+      import importlib.util, sys
+      forbidden = [
+          "torch", "transformers", "huggingface_hub", "routellm", "litellm",
+          "datasets", "tokenizers", "safetensors", "pyarrow",
+          "agents", "mcp", "docx",
+      ]
+      missing = [m for m in forbidden if importlib.util.find_spec(m) is None]
+      extra = [m for m in forbidden if m not in missing]
+      if extra:
+          print(f"FAIL: heavy packages pulled into default install: {extra}")
+          sys.exit(1)
+      print(f"OK: all {len(forbidden)} heavy packages absent from default install.")
+      PY
+
 switchyard:docker:
   needs: []
   rules:

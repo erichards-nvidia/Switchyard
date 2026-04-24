@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nemo-switchyard"
-version = "0.2.0.dev0"
+version = "0.2.0.dev1"
 description = "A chainable LLM routing service with strategy pattern for intelligent model switching"
 readme = "README.md"
 license = "MIT"
@@ -23,19 +23,50 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 
+# Core dependencies — everything `nemo-switchyard-v2 launch claude`,
+# `passthrough`, and the V1 pure-passthrough subcommands need. No ML /
+# GPU / orchestrator packages. Heavy deps live in optional extras below.
 dependencies = [
     "openai>=2.30.0,<3.0",
+    "anthropic>=0.94.1,<1.0",
     "fastapi>=0.109.0,<1.0",
     "uvicorn[standard]>=0.27.0,<1.0",
     "sse-starlette>=2.0.0,<3.0",
-    "anthropic>=0.94.1",
+    "httpx>=0.28.0,<1.0",
 ]
 
 [project.optional-dependencies]
+# GPU / ML stack needed for V1 RouteLLM strong/weak routing and the V2
+# random-routing usage-case (used by ``launch claude --preset``).
+# Drags torch, transformers, scikit-learn, scipy, tokenizers, datasets,
+# pandas, pyarrow, numpy — ~800 MB of wheels. Named ``gpu`` because
+# that's the real cost the user opts into (today pulled in by RouteLLM;
+# future GPU-accelerated features would land under the same extra).
+gpu = [
+    "routellm[serve]>=0.1.0,<1.0",
+]
+
+# V1 OpenAI Agents-SDK orchestrator (under
+# ``nemo_switchyard.deprecated.agents_sdk``). Drags mcp, typer,
+# griffelib, docstring-parser. Kept optional since the V2 langgraph
+# orchestrator is the recommended replacement.
+agents = [
+    "openai-agents>=0.13.0,<1.0",
+]
+
+# V1 umbrella — pulls every heavy dep the legacy paths need (GPU stack
+# + Agents-SDK). Convenient single extra for "give me everything V1
+# needs".
+#
+# Deps are listed inline rather than via self-references
+# (``nemo-switchyard[gpu,agents]``) because pip <25 mis-parses that
+# form at METADATA load time (``InvalidVersion: 'gpu'``) and refuses
+# to install the wheel. Keep in sync with ``[gpu]`` and ``[agents]``.
 v1 = [
     "routellm[serve]>=0.1.0,<1.0",
     "openai-agents>=0.13.0,<1.0",
 ]
+
 benchmark = [
     "harbor @ git+https://github.com/laude-institute/harbor.git@edff2f966ad398a5b2bf9d97f2f17c59c54c4065 ; python_version >= '3.12'",
 ]

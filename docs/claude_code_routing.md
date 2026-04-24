@@ -6,6 +6,24 @@ Route Claude Code traffic through Switchyard for cost-optimized routing between 
 
 The package is published to NVIDIA's company-wide Artifactory (`nv-shared` PyPI) and the project's GitLab PyPI registry.
 
+### Default install is slim
+
+The default install is ~64 MB and covers the V2 hot paths: `launch claude` (including `--preset opus_kimi` and friends — V2 random-routing is a from-scratch lightweight reimplementation, doesn't need RouteLLM), `passthrough`, and the V1 pure-passthrough compat wrappers. **No torch, no transformers, no huggingface, no routellm, no openai-agents** — those live in optional extras and only get pulled in when you explicitly opt in.
+
+| What you want to run | Install command |
+|---|---|
+| `nemo-switchyard-v2 launch claude` (incl. all `--preset` options), `passthrough` | `pip install nemo-switchyard` |
+| V1 RouteLLM strong/weak routing (`recipe claude-code`, `routellm` subcommand) | `pip install 'nemo-switchyard[gpu]'` |
+| V1 OpenAI Agents-SDK orchestrator (deprecated) | `pip install 'nemo-switchyard[agents]'` |
+| Both V1 heavy paths at once | `pip install 'nemo-switchyard[v1]'` |
+| V2 LangGraph orchestrator | `pip install 'nemo-switchyard[langgraph]'` |
+| Benchmarks (harbor, swe-bench, …) | `pip install 'nemo-switchyard[benchmark]'` |
+| Everything | `pip install 'nemo-switchyard[v1,langgraph,benchmark]'` |
+
+Extras compose — combine any of the above in one command with commas.
+
+> **Requires pip ≥ 25.** Older pip (24.x) has a known bug parsing this project's `METADATA` (`InvalidVersion: 'gpu'`). If install fails with that error, run `pip install --upgrade pip` and retry.
+
 ### Option A: Install from nv-shared Artifactory (recommended)
 
 ```bash

@@ -37,14 +37,16 @@ from nemo_switchyard.core.exceptions import (
 )
 from nemo_switchyard.core.nemo_switchyard import NemoSwitchyard
 from nemo_switchyard.core.recipes import NemoSwitchyardRecipes, RecipeName
-from nemo_switchyard.deprecated.agents_sdk import (
-    ModelDescriptor,
-    NemoSwitchyardAgentsSdkOrchestratorStrategy,
-    NemoSwitchyardAgentsSdkOrchestratorStrategyConfig,
-    OrchestratorRecipeFactory,
-    OrchestratorRoles,
-    SpecialistAgentSpec,
-)
+
+# NOTE on agents-SDK symbols:
+# ``nemo_switchyard.deprecated.agents_sdk.strategy`` imports the external
+# ``agents`` package at module load time. Eagerly re-exporting its
+# symbols from this file would force every ``import nemo_switchyard``
+# user to install ``openai-agents`` even if they never touch the
+# deprecated orchestrator. The re-exports are preserved for backward
+# compatibility via PEP 562 ``__getattr__`` below — they load lazily
+# on first access, and raise a clear install-hint when the ``[agents]``
+# extra is absent.
 from nemo_switchyard.foundation.chat_request import (
     AnthropicChatRequest,
     ChatRequest,
@@ -233,4 +235,57 @@ __all__ = [
     "NemoSwitchyardStrategyNotFoundError",
 ]
 
-__version__ = "0.2.0.dev0"
+__version__ = "0.2.0.dev1"
+
+
+# ---------------------------------------------------------------------------
+# PEP 562 lazy re-exports for optional-extras-gated symbols.
+#
+# Motivation: the default install (``pip install nemo-switchyard``) must
+# not require the ``openai-agents`` SDK. The ``deprecated.agents_sdk``
+# module imports the external ``agents`` package at load time, so
+# eagerly importing from it would crash ``import nemo_switchyard`` on a
+# slim install. Lazy-loading these symbols preserves the historical
+# top-level API while gating the dependency behind the ``[agents]``
+# extra.
+# ---------------------------------------------------------------------------
+
+_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    # agents-SDK deprecated orchestrator → pip install nemo-switchyard[agents]
+    "ModelDescriptor": ("nemo_switchyard.deprecated.agents_sdk", "agents"),
+    "NemoSwitchyardAgentsSdkOrchestratorStrategy": (
+        "nemo_switchyard.deprecated.agents_sdk", "agents",
+    ),
+    "NemoSwitchyardAgentsSdkOrchestratorStrategyConfig": (
+        "nemo_switchyard.deprecated.agents_sdk", "agents",
+    ),
+    "OrchestratorRecipeFactory": ("nemo_switchyard.deprecated.agents_sdk", "agents"),
+    "OrchestratorRoles": ("nemo_switchyard.deprecated.agents_sdk", "agents"),
+    "SpecialistAgentSpec": ("nemo_switchyard.deprecated.agents_sdk", "agents"),
+}
+
+
+def __getattr__(name: str):  # type: ignore[no-untyped-def]
+    """Lazily resolve optional-extras-gated re-exports.
+
+    First-access fetches the symbol from its source module. Caches the
+    result on the module so subsequent lookups bypass this hook. On
+    ``ImportError``, rewrites the exception with a concrete install
+    hint for the matching extra.
+    """
+    if name in _LAZY_EXPORTS:
+        import importlib
+
+        source_module, extra = _LAZY_EXPORTS[name]
+        try:
+            module = importlib.import_module(source_module)
+        except ImportError as e:
+            raise ImportError(
+                f"{name} requires the optional '[{extra}]' dependency group. "
+                f"Install with: pip install 'nemo-switchyard[{extra}]'",
+            ) from e
+        value = getattr(module, name)
+        # Cache for future attribute accesses.
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module 'nemo_switchyard' has no attribute {name!r}")
