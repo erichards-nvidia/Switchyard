@@ -182,6 +182,85 @@ class TestOpenAILLMBackend:
         await backend.call(ctx, make_request(model="gpt-4o-mini"))
         assert ctx.metadata["_proxy_actual_model"] == "gpt-4o-mini"
 
+    async def test_streaming_injects_include_usage(self):
+        """Streaming requests must opt in to ``stream_options.include_usage``.
+
+        Without this the downstream Responses API translator sees
+        usage=0 and codex displays "tokens used: 0".
+        """
+        import openai
+
+        mock_client = MagicMock()
+        stream_mock = MagicMock(spec=openai.AsyncStream)
+        mock_client.acompletion = AsyncMock(return_value=stream_mock)
+
+        backend = OpenAILLMBackend(mock_client)
+        req = OpenAIChatRequest({
+            "model": "gpt-4o",
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": True,
+        })
+        await backend.call(ProxyContext(), req)
+
+        call_kwargs = mock_client.acompletion.call_args.kwargs
+        assert call_kwargs["stream_options"] == {"include_usage": True}
+
+    async def test_non_streaming_does_not_inject_stream_options(self):
+        """No ``stream_options`` for non-streaming requests — usage
+        comes back on the response body directly."""
+        mock_client = MagicMock()
+        mock_client.acompletion = AsyncMock(return_value=make_completion())
+
+        backend = OpenAILLMBackend(mock_client)
+        await backend.call(ProxyContext(), make_request())
+
+        call_kwargs = mock_client.acompletion.call_args.kwargs
+        assert "stream_options" not in call_kwargs
+
+    async def test_streaming_respects_caller_opt_out(self):
+        """Caller-supplied ``include_usage=False`` wins over the default."""
+        import openai
+
+        mock_client = MagicMock()
+        stream_mock = MagicMock(spec=openai.AsyncStream)
+        mock_client.acompletion = AsyncMock(return_value=stream_mock)
+
+        backend = OpenAILLMBackend(mock_client)
+        req = OpenAIChatRequest({
+            "model": "gpt-4o",
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": True,
+            "stream_options": {"include_usage": False},
+        })
+        await backend.call(ProxyContext(), req)
+
+        call_kwargs = mock_client.acompletion.call_args.kwargs
+        assert call_kwargs["stream_options"] == {"include_usage": False}
+
+    async def test_streaming_preserves_other_stream_options(self):
+        """Other caller keys in ``stream_options`` round-trip unchanged."""
+        import openai
+
+        mock_client = MagicMock()
+        stream_mock = MagicMock(spec=openai.AsyncStream)
+        mock_client.acompletion = AsyncMock(return_value=stream_mock)
+
+        backend = OpenAILLMBackend(mock_client)
+        req = OpenAIChatRequest({
+            "model": "gpt-4o",
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": True,
+            "stream_options": {"continuous_usage_stats": True},
+        })
+        await backend.call(ProxyContext(), req)
+
+        call_kwargs = mock_client.acompletion.call_args.kwargs
+        # Both the caller's key and our default include_usage survive.
+        assert call_kwargs["stream_options"] == {
+            "continuous_usage_stats": True,
+            "include_usage": True,
+        }
+
 
 # ---------------------------------------------------------------------------
 # OpenAILLMBackend tuning (LLMBackendTuning application)

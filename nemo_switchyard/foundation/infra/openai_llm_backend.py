@@ -99,6 +99,7 @@ class OpenAILLMBackend(LLMBackend):
         # ``disallow_any_explicit`` rule allows.
         body: dict[str, object] = dict(openai_request.body)
         self._apply_tuning(body)
+        self._ensure_stream_usage(body)
 
         model = body.get("model", "<unknown>")
         ctx.metadata["_proxy_actual_model"] = model
@@ -153,3 +154,38 @@ class OpenAILLMBackend(LLMBackend):
             "OpenAILLMBackend: set reasoning_effort=%r (tuning)",
             effort.value,
         )
+
+    # ------------------------------------------------------------------
+    # Streaming usage opt-in (private)
+    # ------------------------------------------------------------------
+
+    def _ensure_stream_usage(self, body: dict[str, object]) -> None:
+        """Opt the outgoing streaming request into usage reporting.
+
+        OpenAI Chat Completions streaming emits ``usage`` on the final
+        chunk only when the caller sets
+        ``stream_options.include_usage=True``.  Without this,
+        downstream Responses API translation
+        (:func:`stream_chat_to_responses_sse`) never receives a
+        usage-bearing chunk and reports ``{input,output,total}_tokens=0``
+        — surfaces in OpenAI Codex CLI as ``tokens used: 0``.
+
+        We opt in by default but respect an explicit caller opt-out
+        (``include_usage=False`` on the client-supplied
+        ``stream_options``).  Non-streaming requests are left alone —
+        usage always comes back on the response body there.
+
+        The ``{"include_usage": True, **existing}`` merge order lets
+        the caller's value win on key collision; if they didn't set
+        ``include_usage`` at all, our ``True`` default applies.
+        """
+        if not body.get("stream"):
+            return
+        existing = body.get("stream_options")
+        if isinstance(existing, dict):
+            # Mutate in place — ``existing`` is the same reference
+            # ``body["stream_options"]`` points at.  ``setdefault``
+            # leaves a caller-supplied ``include_usage`` untouched.
+            existing.setdefault("include_usage", True)
+        else:
+            body["stream_options"] = {"include_usage": True}
