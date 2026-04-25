@@ -111,26 +111,17 @@ slim-install-smoke:
     # lightweight reimplementation that does not need the GPU stack).
     - python -c "import nemo_switchyard; print('import OK, version:', nemo_switchyard.__version__)"
     - nemo-switchyard-v2 launch claude --help > /dev/null
-    - nemo-switchyard-v2 launch claude --help 2>&1 | grep -q "\-\-preset" || (echo "FAIL: --preset flag missing from help"; exit 1)
+    - 'nemo-switchyard-v2 launch claude --help 2>&1 | grep -q "\-\-preset" || (echo "FAIL: --preset flag missing from help"; exit 1)'
+
     - nemo-switchyard-v2 passthrough --help > /dev/null
     # Direct import of the preset module — must not pull heavy deps.
     - python -c "from nemo_switchyard.foundation.usage_cases.random_routing import RandomRoutingPresets; print('preset import OK:', sorted(RandomRoutingPresets.RECIPES))"
     # Hard assert that heavy packages are absent from the environment.
-    - |
-      python - <<'PY'
-      import importlib.util, sys
-      forbidden = [
-          "torch", "transformers", "huggingface_hub", "routellm", "litellm",
-          "datasets", "tokenizers", "safetensors", "pyarrow",
-          "agents", "mcp", "docx",
-      ]
-      missing = [m for m in forbidden if importlib.util.find_spec(m) is None]
-      extra = [m for m in forbidden if m not in missing]
-      if extra:
-          print(f"FAIL: heavy packages pulled into default install: {extra}")
-          sys.exit(1)
-      print(f"OK: all {len(forbidden)} heavy packages absent from default install.")
-      PY
+    # (Inline ``python -c`` instead of a heredoc-in-block-scalar because
+    # GitLab CI's script schema rejects the latter as "not a string or
+    # nested array of strings".)
+    -     - 'python -c "import importlib.util, sys; forbidden = [''torch'', ''transformers'', ''huggingface_hub'', ''routellm'', ''litellm'', ''datasets'', ''tokenizers'', ''safetensors'', ''pyarrow'', ''agents'', ''mcp'', ''docx'']; extra = [m for m in forbidden if importlib.util.find_spec(m) is not None]; sys.exit(f''FAIL: heavy packages pulled into default install: {extra}'') if extra else print(f''OK: all {len(forbidden)} heavy packages absent from default install.'')"'
+
 
 switchyard:docker:
   needs: []
