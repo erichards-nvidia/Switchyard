@@ -8,6 +8,7 @@ spawn a child process.
 
 from __future__ import annotations
 
+import logging
 import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -26,6 +27,7 @@ from nemo_switchyard.foundation.server.launch_claude import (
     _find_claude_binary,
     _find_free_port,
     _ModelRewriteRequestProcessor,
+    _print_ready_banner,
     launch_claude,
 )
 
@@ -438,3 +440,38 @@ class TestLaunchClaude:
         )
         assert exit_code == 1
         assert fake_server.should_exit is True
+
+
+# ---------------------------------------------------------------------------
+# _print_ready_banner
+# ---------------------------------------------------------------------------
+
+
+class TestPrintReadyBanner:
+    """Banner must surface the proxy URL + stats curl on stderr unconditionally.
+
+    Critical because Claude Code's TUI takeover plus the silencer that drops
+    ``nemo_switchyard`` to WARNING was hiding the previous logger-based
+    status line entirely.
+    """
+
+    def test_includes_proxy_url_and_stats_curl(self, capsys):
+        _print_ready_banner(46385, "azure/anthropic/claude-opus-4-6")
+        err = capsys.readouterr().err
+        assert "http://127.0.0.1:46385" in err
+        assert "curl -s http://127.0.0.1:46385/v1/routing/stats" in err
+        assert "azure/anthropic/claude-opus-4-6" in err
+
+    def test_writes_to_stderr_not_stdout(self, capsys):
+        _print_ready_banner(4000, "m")
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "switchyard ready" in captured.err
+
+    def test_survives_logger_silencing(self, capsys):
+        logging.getLogger("nemo_switchyard").setLevel(logging.WARNING)
+        try:
+            _print_ready_banner(4000, "m")
+        finally:
+            logging.getLogger("nemo_switchyard").setLevel(logging.NOTSET)
+        assert "http://127.0.0.1:4000" in capsys.readouterr().err

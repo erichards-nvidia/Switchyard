@@ -30,6 +30,7 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -266,6 +267,20 @@ def _supervise_claude(
         return _EXIT_SIGINT
 
 
+def _print_ready_banner(port: int, display_model: str) -> None:
+    """Write the ready banner to stderr, bypassing the logger silencer above."""
+    base = f"http://127.0.0.1:{port}"
+    lines = [
+        "",
+        f"  switchyard ready → {display_model}",
+        f"    proxy:  {base}",
+        f"    stats:  curl -s {base}/v1/routing/stats | python3 -m json.tool",
+        "",
+    ]
+    sys.stderr.write("\n".join(lines) + "\n")
+    sys.stderr.flush()
+
+
 def _run_claude_with_switchyard(
     switchyard: SwitchyardV2,
     *,
@@ -326,10 +341,7 @@ def _run_claude_with_switchyard(
             )
             return 1
 
-        # One concise status line before handing off to claude.
-        logger.info(
-            "switchyard → %s (proxy :%d)", display_model, resolved_port,
-        )
+        _print_ready_banner(resolved_port, display_model)
         return _supervise_claude(
             claude_bin, claude_args, resolved_port, display_model,
         )
