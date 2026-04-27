@@ -12,11 +12,11 @@ from openai.types.chat.chat_completion import Choice
 from openai.types.chat.chat_completion_message import ChatCompletionMessage
 
 from nemo_switchyard.foundation.chat_request import OpenAIChatRequest
-from nemo_switchyard.foundation.infra.default_response_translator import (
-    DefaultResponseTranslator,
-)
 from nemo_switchyard.foundation.infra.recipes import SwitchyardV2Recipes
 from nemo_switchyard.foundation.infra.switchyard_v2 import SwitchyardV2
+from nemo_switchyard.foundation.infra.translators.default_response_translator import (
+    DefaultResponseTranslator,
+)
 from nemo_switchyard.foundation.usage_cases.random_routing import (
     BackendFormat,
     RandomRoutingConfig,

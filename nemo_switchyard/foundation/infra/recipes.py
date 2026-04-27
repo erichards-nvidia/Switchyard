@@ -23,18 +23,18 @@ from __future__ import annotations
 import random
 from typing import TYPE_CHECKING
 
-from nemo_switchyard.foundation.infra.default_response_translator import (
-    DefaultResponseTranslator,
-)
-from nemo_switchyard.foundation.infra.openai_llm_backend import OpenAILLMBackend
-from nemo_switchyard.foundation.infra.stats_accumulator import StatsAccumulator
-from nemo_switchyard.foundation.infra.stats_request_processor import (
+from nemo_switchyard.foundation.infra.backends.openai_llm_backend import OpenAILLMBackend
+from nemo_switchyard.foundation.infra.processors.stats_request_processor import (
     StatsRequestProcessor,
 )
-from nemo_switchyard.foundation.infra.stats_response_processor import (
+from nemo_switchyard.foundation.infra.processors.stats_response_processor import (
     StatsResponseProcessor,
 )
+from nemo_switchyard.foundation.infra.stats_accumulator import StatsAccumulator
 from nemo_switchyard.foundation.infra.switchyard_v2 import SwitchyardV2
+from nemo_switchyard.foundation.infra.translators.default_response_translator import (
+    DefaultResponseTranslator,
+)
 
 if TYPE_CHECKING:
     from nemo_switchyard.foundation.usage_cases.latency_service import (
@@ -111,7 +111,7 @@ class SwitchyardV2Recipes:
         response_processors: list = []
         backend = OpenAILLMBackend(client)
         if enable_stats:
-            from nemo_switchyard.foundation.infra.stats_llm_backend import (
+            from nemo_switchyard.foundation.infra.backends.stats_llm_backend import (
                 StatsLLMBackend,
             )
 

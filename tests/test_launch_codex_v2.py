@@ -427,7 +427,7 @@ class TestLaunchCodex:
         """Codex always speaks Responses API → backend always
         ``OpenAILLMBackend`` (no probe, no native passthrough).
         """
-        from nemo_switchyard.foundation.infra.openai_llm_backend import (
+        from nemo_switchyard.foundation.infra.backends.openai_llm_backend import (
             OpenAILLMBackend,
         )
 

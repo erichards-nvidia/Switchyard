@@ -68,10 +68,11 @@ class BackgroundFileWriter:
         self._shutdown = False
         self._lock = threading.Lock()
 
-        # Start the background writer thread.  Non-daemon so that atexit
-        # handlers (and the shutdown() method) can join the thread and flush
-        # remaining entries before the process exits.
-        self._thread = threading.Thread(target=self._writer_loop, daemon=False)
+        # Daemon thread so the process can exit even if callers forget to call
+        # shutdown(). The atexit handler still runs first and joins with a
+        # timeout to flush pending entries; daemon=True just ensures a leaked
+        # writer can never block interpreter shutdown.
+        self._thread = threading.Thread(target=self._writer_loop, daemon=True)
         self._thread.start()
 
         # Register shutdown handler to flush remaining entries

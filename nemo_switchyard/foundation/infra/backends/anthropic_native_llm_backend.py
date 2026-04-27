@@ -31,7 +31,7 @@ from nemo_switchyard.foundation.chat_response.anthropic import (
     AnthropicStreamingChatResponse,
 )
 from nemo_switchyard.foundation.chat_response.base import ChatResponse
-from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
     LLMBackendTuning,
     ReasoningEffort,
 )

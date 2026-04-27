@@ -38,9 +38,6 @@ from benchmark.perf.test_data import (
 )
 from nemo_switchyard.foundation.chat_request.base import ChatRequest, ChatRequestType
 from nemo_switchyard.foundation.chat_response.base import ChatResponse
-from nemo_switchyard.foundation.infra.default_response_translator import (
-    DefaultResponseTranslator,
-)
 from nemo_switchyard.foundation.infra.roles import (
     LLMBackend,
     RequestProcessor,
@@ -48,6 +45,9 @@ from nemo_switchyard.foundation.infra.roles import (
     ResponseTranslator,
 )
 from nemo_switchyard.foundation.infra.switchyard_v2 import SwitchyardV2
+from nemo_switchyard.foundation.infra.translators.default_response_translator import (
+    DefaultResponseTranslator,
+)
 from nemo_switchyard.foundation.translation.request_engine import (
     ChatRequestTranslationEngine,
 )

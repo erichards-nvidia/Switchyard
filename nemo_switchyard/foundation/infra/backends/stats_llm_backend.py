@@ -12,7 +12,10 @@ from __future__ import annotations
 import time
 
 from nemo_switchyard.core.proxy_context import CTX_PROXY_ACTUAL_MODEL, ProxyContext
+from nemo_switchyard.foundation.chat_request.anthropic import AnthropicChatRequest
 from nemo_switchyard.foundation.chat_request.base import ChatRequest, ChatRequestType
+from nemo_switchyard.foundation.chat_request.openai_chat import OpenAIChatRequest
+from nemo_switchyard.foundation.chat_request.openai_responses import ResponsesChatRequest
 from nemo_switchyard.foundation.chat_response.base import ChatResponse
 from nemo_switchyard.foundation.infra.roles import LLMBackend
 from nemo_switchyard.foundation.infra.stats_accumulator import StatsAccumulator
@@ -37,7 +40,7 @@ class StatsLLMBackend(LLMBackend):
         return self._inner.supported_request_types
 
     async def call(self, ctx: ProxyContext, request: ChatRequest) -> ChatResponse:
-        model = str(request.body.get("model", "<unknown>"))
+        model = _request_model(request)
         start = time.perf_counter()
         try:
             response = await self._inner.call(ctx, request)
@@ -56,3 +59,10 @@ class StatsLLMBackend(LLMBackend):
             model=actual_model, backend_latency_ms=backend_latency_ms,
         )
         return response
+
+
+def _request_model(request: ChatRequest) -> str:
+    """Return the request's model label for stats/error attribution."""
+    if isinstance(request, (AnthropicChatRequest, OpenAIChatRequest, ResponsesChatRequest)):
+        return str(request.body.get("model", "<unknown>"))
+    return "<unknown>"

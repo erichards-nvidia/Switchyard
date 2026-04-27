@@ -25,7 +25,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 
-from nemo_switchyard.foundation.infra.llm_backend_tuning import LLMBackendTuning
+from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import LLMBackendTuning
 
 
 class BackendFormat(str, Enum):

@@ -29,7 +29,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from openai.types.chat.completion_create_params import CompletionCreateParamsBase
 
 from nemo_switchyard.foundation.chat_request.openai_chat import OpenAIChatRequest
-from nemo_switchyard.foundation.infra.sse_helpers import iter_chat_completion_sse
+from nemo_switchyard.foundation.infra.endpoints.sse_helpers import iter_chat_completion_sse
 from nemo_switchyard.server.endpoints.endpoint_base import NemoSwitchyardEndpoint
 
 if TYPE_CHECKING:

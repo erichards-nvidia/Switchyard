@@ -30,7 +30,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from nemo_switchyard.foundation.chat_request.anthropic import AnthropicChatRequest
-from nemo_switchyard.foundation.infra.sse_helpers import iter_anthropic_sse
+from nemo_switchyard.foundation.infra.endpoints.sse_helpers import iter_anthropic_sse
 from nemo_switchyard.server.endpoints.endpoint_base import NemoSwitchyardEndpoint
 
 if TYPE_CHECKING:

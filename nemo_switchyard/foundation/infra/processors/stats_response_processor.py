@@ -20,11 +20,11 @@ from nemo_switchyard.foundation.chat_response.openai_chat import (
     CompletionChatResponse,
     StreamingChatResponse,
 )
+from nemo_switchyard.foundation.infra.backends.stats_llm_backend import STATS_BACKEND_LATENCY_MS_KEY
+from nemo_switchyard.foundation.infra.endpoints.stats_endpoint import StatsEndpoint
+from nemo_switchyard.foundation.infra.processors.stats_request_processor import STATS_STARTED_AT_KEY
 from nemo_switchyard.foundation.infra.roles import ResponseProcessor
 from nemo_switchyard.foundation.infra.stats_accumulator import StatsAccumulator
-from nemo_switchyard.foundation.infra.stats_endpoint import StatsEndpoint
-from nemo_switchyard.foundation.infra.stats_llm_backend import STATS_BACKEND_LATENCY_MS_KEY
-from nemo_switchyard.foundation.infra.stats_request_processor import STATS_STARTED_AT_KEY
 
 log = logging.getLogger(__name__)
 

@@ -22,7 +22,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
     LLMBackendTuning,
     ReasoningEffort,
 )

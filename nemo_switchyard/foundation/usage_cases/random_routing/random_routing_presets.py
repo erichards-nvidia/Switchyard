@@ -47,7 +47,7 @@ from __future__ import annotations
 
 from typing import Protocol, cast
 
-from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
     LLMBackendTuning,
     ReasoningEffort,
 )

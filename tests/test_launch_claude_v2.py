@@ -324,7 +324,7 @@ class TestLaunchClaude:
 
     def test_selects_native_backend_when_probe_true(self, monkeypatch):
         """Probe returning True → chain uses AnthropicNativeLLMBackend."""
-        from nemo_switchyard.foundation.infra.anthropic_native_llm_backend import (
+        from nemo_switchyard.foundation.infra.backends.anthropic_native_llm_backend import (
             AnthropicNativeLLMBackend,
         )
 
@@ -370,7 +370,7 @@ class TestLaunchClaude:
 
     def test_selects_translated_backend_when_probe_false(self, monkeypatch):
         """Probe returning False → chain uses OpenAILLMBackend (current behavior)."""
-        from nemo_switchyard.foundation.infra.openai_llm_backend import (
+        from nemo_switchyard.foundation.infra.backends.openai_llm_backend import (
             OpenAILLMBackend,
         )
         # Default autouse fixture already sets probe to False; no override needed.

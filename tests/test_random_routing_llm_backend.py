@@ -17,7 +17,7 @@ from nemo_switchyard.foundation.chat_response.base import (
     ChatResponse,
     ChatResponseType,
 )
-from nemo_switchyard.foundation.infra.openai_llm_backend import OpenAILLMBackend
+from nemo_switchyard.foundation.infra.backends.openai_llm_backend import OpenAILLMBackend
 from nemo_switchyard.foundation.infra.roles import LLMBackend
 from nemo_switchyard.foundation.usage_cases.random_routing import (
     BackendFormat,
@@ -168,7 +168,7 @@ class TestBuildBackend:
         # wiring, not ``AnthropicNativeLLMBackend.__init__``'s SDK
         # introspection.
         with patch("anthropic.AsyncAnthropic") as mock_async_anth, patch(
-            "nemo_switchyard.foundation.infra.anthropic_native_llm_backend"
+            "nemo_switchyard.foundation.infra.backends.anthropic_native_llm_backend"
             ".AnthropicNativeLLMBackend"
         ) as mock_backend_cls:
             mock_async_anth.return_value = "mock-anthropic-client"
@@ -195,7 +195,7 @@ class TestBuildBackend:
             # no base_url → SDK default
         )
         with patch("anthropic.AsyncAnthropic") as mock_async_anth, patch(
-            "nemo_switchyard.foundation.infra.anthropic_native_llm_backend"
+            "nemo_switchyard.foundation.infra.backends.anthropic_native_llm_backend"
             ".AnthropicNativeLLMBackend"
         ):
             RandomRoutingLLMBackend._build_backend(tier)
@@ -212,7 +212,7 @@ class TestBuildBackend:
             base_url="https://api.anthropic.com",
         )
         with patch("anthropic.AsyncAnthropic") as mock_async_anth, patch(
-            "nemo_switchyard.foundation.infra.anthropic_native_llm_backend"
+            "nemo_switchyard.foundation.infra.backends.anthropic_native_llm_backend"
             ".AnthropicNativeLLMBackend"
         ):
             RandomRoutingLLMBackend._build_backend(tier)
@@ -235,7 +235,7 @@ class TestTuningPropagation:
     wiring here so the contract stays verifiable."""
 
     def test_openai_receives_tier_tuning(self):
-        from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
             LLMBackendTuning,
             ReasoningEffort,
         )
@@ -254,7 +254,7 @@ class TestTuningPropagation:
         with patch(
             "nemo_switchyard.core.llm_client.OpenAILLMClient"
         ) as mock_client_cls, patch(
-            "nemo_switchyard.foundation.infra.openai_llm_backend.OpenAILLMBackend"
+            "nemo_switchyard.foundation.infra.backends.openai_llm_backend.OpenAILLMBackend"
         ) as mock_backend_cls:
             mock_client_cls.return_value = "mock-openai-client"
             RandomRoutingLLMBackend._build_backend(tier)
@@ -264,7 +264,7 @@ class TestTuningPropagation:
         )
 
     def test_anthropic_receives_tier_tuning(self):
-        from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
             LLMBackendTuning,
             ReasoningEffort,
         )
@@ -281,7 +281,7 @@ class TestTuningPropagation:
             tuning=tuning,
         )
         with patch("anthropic.AsyncAnthropic") as mock_async_anth, patch(
-            "nemo_switchyard.foundation.infra.anthropic_native_llm_backend"
+            "nemo_switchyard.foundation.infra.backends.anthropic_native_llm_backend"
             ".AnthropicNativeLLMBackend"
         ) as mock_backend_cls:
             mock_async_anth.return_value = "mock-anthropic-client"

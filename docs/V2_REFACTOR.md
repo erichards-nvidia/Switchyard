@@ -753,6 +753,46 @@ Implement only when a GPU strategy is added.
 
 ---
 
+## `foundation/infra/` physical layout
+
+The chain executor, role ABCs, and built-in implementations live under
+`foundation/infra/`. The folder is organized by **role** (not by feature) so
+a file's location answers "what kind of thing is this?" at a glance:
+
+```
+foundation/infra/
+├── __init__.py              # public re-exports (stable surface)
+├── roles.py                 # the 4 role ABCs — chain contract
+├── switchyard_v2.py         # chain executor
+├── recipes.py               # SwitchyardV2Recipes
+├── stats_accumulator.py     # shared state (no role) — top-level
+│
+├── backends/                # LLMBackend implementations + LLMBackendTuning config
+│   ├── openai_llm_backend.py
+│   ├── anthropic_native_llm_backend.py
+│   ├── stats_llm_backend.py
+│   └── llm_backend_tuning.py
+├── translators/             # ResponseTranslator implementations
+│   └── default_response_translator.py
+├── processors/              # Request/Response processor implementations
+│   ├── stats_request_processor.py
+│   └── stats_response_processor.py
+└── endpoints/               # HTTP endpoint classes + their SSE helpers
+    ├── openai_chat_endpoint.py
+    ├── anthropic_messages_endpoint.py
+    ├── responses_endpoint.py
+    ├── stats_endpoint.py
+    └── sse_helpers.py
+```
+
+The FastAPI app factory (`build_switchyard_v2_app`) lives at
+`foundation/server/switchyard_v2_app.py` alongside the V2 CLI, not under
+`infra/` — infra is the chain; server is the HTTP layer.
+
+Rule of thumb when adding a new class: file name = snake_case of the class;
+place it next to files of the same role. Feature-bundled folders belong
+under `foundation/usage_cases/`, not inside `infra/`.
+
 ## Reference
 
 - Experiment 06: single-worker Python baseline

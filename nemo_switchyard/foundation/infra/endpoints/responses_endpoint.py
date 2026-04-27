@@ -28,7 +28,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from openai.types.responses.response_create_params import ResponseCreateParamsBase
 
 from nemo_switchyard.foundation.chat_request.openai_responses import ResponsesChatRequest
-from nemo_switchyard.foundation.infra.sse_helpers import iter_preframed_sse
+from nemo_switchyard.foundation.infra.endpoints.sse_helpers import iter_preframed_sse
 from nemo_switchyard.server.endpoints.endpoint_base import NemoSwitchyardEndpoint
 
 if TYPE_CHECKING:

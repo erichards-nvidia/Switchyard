@@ -40,13 +40,13 @@ import uvicorn
 from nemo_switchyard.core.llm_client import OpenAILLMClient
 from nemo_switchyard.core.proxy_context import ProxyContext
 from nemo_switchyard.foundation.chat_request.base import ChatRequest
-from nemo_switchyard.foundation.infra.app import build_switchyard_v2_app
-from nemo_switchyard.foundation.infra.default_response_translator import (
-    DefaultResponseTranslator,
-)
-from nemo_switchyard.foundation.infra.openai_llm_backend import OpenAILLMBackend
+from nemo_switchyard.foundation.infra.backends.openai_llm_backend import OpenAILLMBackend
 from nemo_switchyard.foundation.infra.roles import RequestProcessor
 from nemo_switchyard.foundation.infra.switchyard_v2 import SwitchyardV2
+from nemo_switchyard.foundation.infra.translators.default_response_translator import (
+    DefaultResponseTranslator,
+)
+from nemo_switchyard.foundation.server.switchyard_v2_app import build_switchyard_v2_app
 
 logger = logging.getLogger(__name__)
 

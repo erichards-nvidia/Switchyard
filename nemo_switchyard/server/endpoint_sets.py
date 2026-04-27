@@ -126,13 +126,13 @@ def _build_v2_endpoints(
     Imports V2 endpoint classes lazily so that the ``foundation.infra``
     dependency only loads when a V2 switchyard is actually served.
     """
-    from nemo_switchyard.foundation.infra.anthropic_messages_endpoint import (
+    from nemo_switchyard.foundation.infra.endpoints.anthropic_messages_endpoint import (
         SwitchyardV2AnthropicMessagesEndpoint,
     )
-    from nemo_switchyard.foundation.infra.openai_chat_endpoint import (
+    from nemo_switchyard.foundation.infra.endpoints.openai_chat_endpoint import (
         SwitchyardV2OpenAIChatEndpoint,
     )
-    from nemo_switchyard.foundation.infra.responses_endpoint import (
+    from nemo_switchyard.foundation.infra.endpoints.responses_endpoint import (
         SwitchyardV2ResponsesEndpoint,
     )
 

@@ -445,10 +445,10 @@ def build_switchyard(
         A ready-to-serve :class:`SwitchyardV2` whose backend is a
         :class:`LangGraphOrchestratorLLMBackend`.
     """
-    from nemo_switchyard.foundation.infra.default_response_translator import (
+    from nemo_switchyard.foundation.infra.switchyard_v2 import SwitchyardV2
+    from nemo_switchyard.foundation.infra.translators.default_response_translator import (
         DefaultResponseTranslator,
     )
-    from nemo_switchyard.foundation.infra.switchyard_v2 import SwitchyardV2
     from nemo_switchyard.internal_usage_cases.langgraph_orchestrator.backend import (
         LangGraphOrchestratorLLMBackend,
     )

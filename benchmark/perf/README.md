@@ -127,7 +127,7 @@ from benchmark.perf.profilers import (
     InstrumentedResponseProcessor,
     InstrumentedResponseTranslator,
 )
-from nemo_switchyard.foundation.infra.openai_llm_backend import OpenAILLMBackend
+from nemo_switchyard.foundation.infra.backends.openai_llm_backend import OpenAILLMBackend
 
 real_backend = OpenAILLMBackend(my_client)
 timed = InstrumentedLLMBackend(real_backend, "backend")

@@ -16,7 +16,7 @@ from nemo_switchyard.foundation.chat_response.openai_chat import (
     ResponseStream,
     StreamingChatResponse,
 )
-from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
     OPENAI_UNSUPPORTED_REASONING_EFFORTS,
     LLMBackendTuning,
     ReasoningEffort,

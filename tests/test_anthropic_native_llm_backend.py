@@ -22,7 +22,7 @@ from nemo_switchyard.foundation.chat_response.anthropic import (
     AnthropicChatResponse,
     AnthropicStreamingChatResponse,
 )
-from nemo_switchyard.foundation.infra.anthropic_native_llm_backend import (
+from nemo_switchyard.foundation.infra.backends.anthropic_native_llm_backend import (
     AnthropicNativeLLMBackend,
 )
 
@@ -216,7 +216,7 @@ class TestAnthropicNativeLLMBackendTuning:
     async def test_reasoning_effort_always_stripped_regardless_of_tuning(self):
         """``reasoning_effort`` is OpenAI-only and must never reach
         the Anthropic SDK, even with a passthrough tuning."""
-        from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
             LLMBackendTuning,
         )
 
@@ -232,7 +232,7 @@ class TestAnthropicNativeLLMBackendTuning:
         assert "reasoning_effort" not in call_kwargs.get("extra_body", {})
 
     async def test_passthrough_leaves_client_thinking_untouched(self):
-        from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
             LLMBackendTuning,
         )
 
@@ -259,7 +259,7 @@ class TestAnthropicNativeLLMBackendTuning:
     async def test_disabled_sets_thinking_type_disabled(self):
         """DISABLED is the explicit opt-out; maps to Anthropic's native
         ``thinking.type = "disabled"``."""
-        from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
             LLMBackendTuning,
             ReasoningEffort,
         )
@@ -300,7 +300,7 @@ class TestAnthropicNativeLLMBackendTuning:
         """All five non-DISABLED levels must emit the modern Anthropic
         wire shape: ``thinking: {type: adaptive}`` +
         ``output_config: {effort: <value>}``."""
-        from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
             LLMBackendTuning,
             ReasoningEffort,
         )
@@ -331,7 +331,7 @@ class TestAnthropicNativeLLMBackendTuning:
     async def test_preserves_caller_output_config_siblings(self):
         """If the caller pre-filled ``output_config`` with other keys,
         we merge ``effort`` in rather than clobbering the dict."""
-        from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
             LLMBackendTuning,
             ReasoningEffort,
         )
@@ -360,7 +360,7 @@ class TestAnthropicNativeLLMBackendTuning:
         }
 
     async def test_max_output_tokens_injected_when_client_omits(self):
-        from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
             LLMBackendTuning,
         )
 
@@ -382,7 +382,7 @@ class TestAnthropicNativeLLMBackendTuning:
         assert call_kwargs["max_tokens"] == 32000
 
     async def test_client_max_tokens_wins_over_tuning(self):
-        from nemo_switchyard.foundation.infra.llm_backend_tuning import (
+        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
             LLMBackendTuning,
         )
 

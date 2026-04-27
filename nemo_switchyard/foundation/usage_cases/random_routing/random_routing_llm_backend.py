@@ -200,7 +200,7 @@ class RandomRoutingLLMBackend(LLMBackend):
         """
         if tier.backend_format is BackendFormat.OPENAI:
             from nemo_switchyard.core.llm_client import OpenAILLMClient
-            from nemo_switchyard.foundation.infra.openai_llm_backend import (
+            from nemo_switchyard.foundation.infra.backends.openai_llm_backend import (
                 OpenAILLMBackend,
             )
 
@@ -216,7 +216,7 @@ class RandomRoutingLLMBackend(LLMBackend):
         if tier.backend_format is BackendFormat.ANTHROPIC:
             from anthropic import AsyncAnthropic
 
-            from nemo_switchyard.foundation.infra.anthropic_native_llm_backend import (
+            from nemo_switchyard.foundation.infra.backends.anthropic_native_llm_backend import (
                 AnthropicNativeLLMBackend,
             )
             from nemo_switchyard.foundation.server.anthropic_probe import (
