@@ -1,4 +1,4 @@
-"""Tests for the ``nemo-switchyard-v2`` CLI (``run_server_v2.py``).
+"""Tests for the ``nemo-switchyard`` CLI (``run_server_v2.py``).
 
 Exercises the V2 unified CLI:
 
@@ -774,7 +774,7 @@ def test_public_api_exposes_random_routing_types():
 
 
 class TestLaunchClaudeParsing:
-    """Flag layout for ``nemo-switchyard-v2 launch claude``."""
+    """Flag layout for ``nemo-switchyard launch claude``."""
 
     def test_model_and_preset_both_optional_at_parse_time(self):
         """Parser allows missing both — validation happens in ``_cmd_launch_claude``."""

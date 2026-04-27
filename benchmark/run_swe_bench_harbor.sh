@@ -166,7 +166,7 @@ if ! docker info &>/dev/null 2>&1; then
 fi
 success "Docker is running"
 
-# /health is V1-only. V2 (nemo-switchyard-v2 passthrough) doesn't expose it and
+# /health is V1-only. V2 (nemo-switchyard passthrough) doesn't expose it and
 # returns 404. Treat 200 and 404 as "server reachable"; anything else (or curl
 # failure — connection refused) is fatal.
 HEALTH_CODE=$(curl -s -o /dev/null -w "%{http_code}" "${BASE_URL}/health" 2>/dev/null || echo "000")
@@ -177,8 +177,8 @@ case "$HEALTH_CODE" in
         success "Server reachable at ${BASE_URL} (V2 passthrough — /health unsupported)" ;;
     *)
         error "Server not reachable at ${BASE_URL} (status=${HEALTH_CODE})"
-        info  "V1: nemo-switchyard passthrough --port ${PORT} ..."
-        info  "V2: nemo-switchyard-v2 passthrough --port ${PORT} --base-url ... --api-key ..."
+        info  "V1: nemo-switchyard-v1 passthrough --port ${PORT} ..."
+        info  "V2: nemo-switchyard passthrough --port ${PORT} --base-url ... --api-key ..."
         exit 1 ;;
 esac
 

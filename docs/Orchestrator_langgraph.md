@@ -23,7 +23,7 @@ pattern to the V2 `LLMBackend` role and now lives under
 
 The V1 paths (`strategy/orchestrator/`, `config/orchestrator/`) and the
 V1 recipe `orchestrator_langgraph_recipe` have been removed.  The CLI
-`nemo-switchyard orchestrator --engine langgraph` now constructs a
+`nemo-switchyard-v1 orchestrator --engine langgraph` now constructs a
 `SwitchyardV2` via `build_switchyard(...)` and serves it through the V2
 endpoint set (which omits `/health` and `/v1/models` until they become
 version-agnostic).
@@ -286,7 +286,7 @@ def _result_to_chat_completion(state: OrchestratorState, model: str) -> ChatComp
 
 ```bash
 # Plug into a Switchyard chain and hit the endpoint
-nemo-switchyard orchestrator --engine langgraph --orchestrator-model gpt-4o
+nemo-switchyard-v1 orchestrator --engine langgraph --orchestrator-model gpt-4o
 curl -X POST http://localhost:4000/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{"model": "gpt-4o", "messages": [{"role": "user", "content": "Hello"}]}'
@@ -785,11 +785,11 @@ class OrchestratorRecipeFactory:
 
 ```bash
 # New --engine flag (default: agents-sdk for backward compat)
-nemo-switchyard orchestrator --preset tb2 --engine langgraph
-nemo-switchyard orchestrator --preset swe_bench --engine langgraph
+nemo-switchyard-v1 orchestrator --preset tb2 --engine langgraph
+nemo-switchyard-v1 orchestrator --preset swe_bench --engine langgraph
 
 # Existing commands unchanged
-nemo-switchyard orchestrator --preset tb2  # still uses Agents SDK
+nemo-switchyard-v1 orchestrator --preset tb2  # still uses Agents SDK
 ```
 
 In `run_server.py`:
@@ -830,7 +830,7 @@ Add to `nemo_switchyard/__init__.py` `__all__`:
 ### Verify
 
 ```bash
-nemo-switchyard orchestrator --preset tb2 --engine langgraph --port 4000
+nemo-switchyard-v1 orchestrator --preset tb2 --engine langgraph --port 4000
 curl http://localhost:4000/v1/health  # → 200
 curl -X POST http://localhost:4000/v1/chat/completions \
   -d '{"model":"gpt-4o","messages":[{"role":"user","content":"hello"}]}'

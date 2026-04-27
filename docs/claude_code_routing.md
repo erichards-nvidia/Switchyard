@@ -12,7 +12,7 @@ The default install is ~64 MB and covers the V2 hot paths: `launch claude` (incl
 
 | What you want to run | Install command |
 |---|---|
-| `nemo-switchyard-v2 launch claude` (incl. all `--preset` options), `passthrough` | `pip install nemo-switchyard` |
+| `nemo-switchyard launch claude` (incl. all `--preset` options), `passthrough` | `pip install nemo-switchyard` |
 | V1 RouteLLM strong/weak routing (`recipe claude-code`, `routellm` subcommand) | `pip install 'nemo-switchyard[gpu]'` |
 | V1 OpenAI Agents-SDK orchestrator (deprecated) | `pip install 'nemo-switchyard[agents]'` |
 | Both V1 heavy paths at once | `pip install 'nemo-switchyard[v1]'` |
@@ -90,7 +90,7 @@ One command, one terminal:
 
 ```bash
 export NVIDIA_API_KEY="your-nvidia-api-key"
-nemo-switchyard-v2 launch claude --model nvidia/moonshotai/kimi-k2.5
+nemo-switchyard launch claude --model nvidia/moonshotai/kimi-k2.5
 ```
 
 Switchyard starts a V2 passthrough proxy on an auto-picked free local port, spawns `claude` against it with the right env vars preset, and drops you straight into the Claude Code interactive shell. Exit claude → proxy shuts down automatically.
@@ -147,7 +147,7 @@ The `launch claude` command:
 ## CLI Options (`launch claude`)
 
 ```
-nemo-switchyard-v2 launch claude [OPTIONS] [-- CLAUDE_ARGS...]
+nemo-switchyard launch claude [OPTIONS] [-- CLAUDE_ARGS...]
 ```
 
 | Flag | Default | Description |
@@ -168,7 +168,7 @@ Two-terminal flow:
 ```bash
 # Terminal A
 export NVIDIA_API_KEY="your-nvidia-api-key"
-nemo-switchyard recipe claude-code
+nemo-switchyard-v1 recipe claude-code
 
 # Terminal B
 export ANTHROPIC_BASE_URL=http://localhost:4000
@@ -233,19 +233,19 @@ If no base URL is provided, it defaults to `https://inference-api.nvidia.com/v1`
 
 ```bash
 # 70% strong, 30% weak
-nemo-switchyard recipe claude-code --threshold 0.3
+nemo-switchyard-v1 recipe claude-code --threshold 0.3
 
 # All strong (no cost savings, full quality)
-nemo-switchyard recipe claude-code --threshold 0.0
+nemo-switchyard-v1 recipe claude-code --threshold 0.0
 
 # All weak (maximum cost savings)
-nemo-switchyard recipe claude-code --threshold 1.0
+nemo-switchyard-v1 recipe claude-code --threshold 1.0
 ```
 
 ### Use different models
 
 ```bash
-nemo-switchyard recipe claude-code \
+nemo-switchyard-v1 recipe claude-code \
   --strong-model openai/openai/gpt-5.2 \
   --weak-model openai/nvidia/nvidia/llama-3.3-nemotron-super-49b-v1.5
 ```
@@ -254,7 +254,7 @@ nemo-switchyard recipe claude-code \
 
 ```bash
 # Expose both /v1/messages (Anthropic) and /v1/chat/completions (OpenAI)
-nemo-switchyard recipe claude-code --inbound both
+nemo-switchyard-v1 recipe claude-code --inbound both
 ```
 
 ### Use the RouteLLM subcommand for advanced routing
@@ -262,7 +262,7 @@ nemo-switchyard recipe claude-code --inbound both
 For BERT-based intelligent routing (instead of random), use the `routellm` subcommand directly:
 
 ```bash
-nemo-switchyard routellm \
+nemo-switchyard-v1 routellm \
   --inbound anthropic \
   --router-type bert \
   --threshold 0.6 \

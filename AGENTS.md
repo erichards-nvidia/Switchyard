@@ -69,7 +69,7 @@ nemo_switchyard/
 │   │   ├── sse_helpers.py                  # SSE streaming helpers
 │   │   └── app.py                          # build_switchyard_v2_app factory (rename pending)
 │   ├── server/                             # V2 CLI entry point + shared server plumbing
-│   │   ├── run_server_v2.py                # nemo-switchyard-v2 CLI
+│   │   ├── run_server_v2.py                # nemo-switchyard CLI (V2 default)
 │   │   └── server_util.py                  # Arg parsing, secrets, credential resolution (shared with V1)
 │   └── usage_cases/                        # Production-grade wirings that compose V2 roles
 │       └── latency_service/                # Health-aware multi-endpoint routing
@@ -115,7 +115,7 @@ nemo_switchyard/
 │   ├── server.py                           # NemoSwitchyardServer — app factory, lifespan, CORS, exception handlers
 │   ├── server_config.py                    # NemoSwitchyardServerConfig
 │   ├── endpoint_sets.py                    # InboundFormat + build_endpoints() factory
-│   ├── run_server.py                       # Unified CLI: nemo-switchyard (passthrough, opencode, routellm, orchestrator, vllm-router, recipe)
+│   ├── run_server.py                       # Unified CLI: nemo-switchyard-v1 (passthrough, opencode, routellm, orchestrator, vllm-router, recipe)
 │   ├── run_openai_server.py                # Back-compat wrapper
 │   ├── run_anthropic_server.py             # Back-compat wrapper
 │   ├── run_opencode_server.py              # Back-compat wrapper
@@ -177,38 +177,40 @@ export OPENAI_API_KEY="your-key"   # or NVIDIA_API_KEY, ANTHROPIC_API_KEY
 
 # Passthrough — single OpenAI-compatible backend, all three inbound formats at once.
 # Serves /v1/chat/completions, /v1/responses, and /v1/messages simultaneously.
-nemo-switchyard-v2 passthrough --port 4000
-nemo-switchyard-v2 passthrough --inbound anthropic --port 4000
-nemo-switchyard-v2 passthrough --inbound both --base-url https://... --api-key sk-...
+nemo-switchyard passthrough --port 4000
+nemo-switchyard passthrough --inbound anthropic --port 4000
+nemo-switchyard passthrough --inbound both --base-url https://... --api-key sk-...
 ```
 
-The V2 CLI is intentionally lean today — it currently exposes only the `passthrough` subcommand. Add new subcommands as new V2 recipes land in `foundation/infra/recipes.py`.
+`nemo-switchyard` (no suffix) is the V2 CLI. Add new subcommands as new V2 recipes land in `foundation/infra/recipes.py`.
 
 ### Running the V1 server (legacy, still supported)
 
+The legacy V1 CLI is exposed as `nemo-switchyard-v1` for the subcommands that haven't been ported to V2 yet (`opencode`, `routellm`, `orchestrator`, `vllm-router`, `recipe`).
+
 ```bash
 # Direct passthrough (OpenAI or Anthropic inbound format)
-nemo-switchyard passthrough --port 4000                      # OpenAI format (default)
-nemo-switchyard passthrough --inbound anthropic --port 4000  # Anthropic format
-nemo-switchyard passthrough --inbound both --port 4000       # Both formats
+nemo-switchyard-v1 passthrough --port 4000                      # OpenAI format (default)
+nemo-switchyard-v1 passthrough --inbound anthropic --port 4000  # Anthropic format
+nemo-switchyard-v1 passthrough --inbound both --port 4000       # Both formats
 
 # OpenCode trace collection (always-on RL logging)
-nemo-switchyard opencode --port 4000
+nemo-switchyard-v1 opencode --port 4000
 
 # RouteLLM strong/weak routing
-nemo-switchyard routellm --strong-model gpt-4o --weak-model gpt-4o-mini
+nemo-switchyard-v1 routellm --strong-model gpt-4o --weak-model gpt-4o-mini
 
 # vLLM Semantic Router
-nemo-switchyard vllm-router --classification-url http://localhost:8080/api/v1/classify/intent
+nemo-switchyard-v1 vllm-router --classification-url http://localhost:8080/api/v1/classify/intent
 
 # LangGraph orchestrator (specialist-as-tool pattern)
-nemo-switchyard orchestrator --preset tb2
+nemo-switchyard-v1 orchestrator --preset tb2
 
 # Named recipes (currently: claude-code)
-nemo-switchyard recipe claude-code --strong-model opus --weak-model nemotron
+nemo-switchyard-v1 recipe claude-code --strong-model opus --weak-model nemotron
 ```
 
-Back-compat wrappers still work: `nemo-switchyard-openai`, `nemo-switchyard-anthropic`, `nemo-switchyard-opencode`.
+Back-compat wrappers still work and continue to invoke the V1 stack: `nemo-switchyard-openai`, `nemo-switchyard-anthropic`, `nemo-switchyard-opencode`.
 
 ### Testing
 
@@ -304,7 +306,7 @@ uvicorn.run(build_switchyard_v2_app(switchyard), port=4000)
 
 V1 uses a single `NemoSwitchyardStrategy` ABC (`strategy/base.py`) with `process()` / `aprocess()` methods and untyped `data: Any`. Strategies are chained linearly via `NemoSwitchyard` (`core/nemo_switchyard.py`). Each strategy owns its own LLM client instances (no shared pool or service locator).
 
-V1 is still the default CLI (`nemo-switchyard`) and exposes mature subcommands — passthrough, opencode, routellm, orchestrator, vllm-router, recipe. Do not delete or rename its public API; only bug-fix or port-forward to V2.
+V1 is now exposed as `nemo-switchyard-v1` (V2 owns the bare `nemo-switchyard` command) and still provides mature subcommands — passthrough, opencode, routellm, orchestrator, vllm-router, recipe. Do not delete or rename its public API; only bug-fix or port-forward to V2.
 
 ## Code Style
 

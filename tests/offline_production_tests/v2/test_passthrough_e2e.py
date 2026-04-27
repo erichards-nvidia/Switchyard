@@ -2,7 +2,7 @@
 
 Exercises the real V2 production path end-to-end::
 
-    openai SDK → HTTP (127.0.0.1) → nemo-switchyard-v2 passthrough
+    openai SDK → HTTP (127.0.0.1) → nemo-switchyard passthrough
                → real NVIDIA API → response
 
 Uses the official ``openai`` Python SDK as the client so we're

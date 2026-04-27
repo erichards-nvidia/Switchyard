@@ -23,7 +23,7 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 
-# Core dependencies — everything `nemo-switchyard-v2 launch claude`,
+# Core dependencies — everything `nemo-switchyard launch claude`,
 # `passthrough`, and the V1 pure-passthrough subcommands need. No ML /
 # GPU / orchestrator packages. Heavy deps live in optional extras below.
 dependencies = [
@@ -89,8 +89,8 @@ dev = [
 ]
 
 [project.scripts]
-nemo-switchyard = "nemo_switchyard.server.run_server:main"
-nemo-switchyard-v2 = "nemo_switchyard.foundation.server.run_server_v2:main"
+nemo-switchyard = "nemo_switchyard.foundation.server.run_server_v2:main"
+nemo-switchyard-v1 = "nemo_switchyard.server.run_server:main"
 nemo-switchyard-openai = "nemo_switchyard.server.run_openai_server:main"
 nemo-switchyard-anthropic = "nemo_switchyard.server.run_anthropic_server:main"
 nemo-switchyard-opencode = "nemo_switchyard.server.run_opencode_server:main"

@@ -22,4 +22,4 @@ ENV PATH="/app/.venv/bin:${PATH}"
 
 EXPOSE 4000
 
-CMD ["nemo-switchyard-v2", "passthrough", "--inbound", "both", "--host", "0.0.0.0", "--port", "4000"]
+CMD ["nemo-switchyard", "passthrough", "--inbound", "both", "--host", "0.0.0.0", "--port", "4000"]

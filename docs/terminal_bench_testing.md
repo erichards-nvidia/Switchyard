@@ -10,7 +10,7 @@ Terminal 2: ./benchmark/run_terminal_bench_harbor.sh
   | runs harbor with OPENAI_BASE_URL=http://127.0.0.1:4000/v1
   | prints routing stats + cost breakdown when done
   v
-Terminal 1: nemo-switchyard-v2 random-routing --port 4000
+Terminal 1: nemo-switchyard random-routing --port 4000
   |
   | RandomRoutingLLMBackend flips a weighted coin:
   |   rng.random() < strong_probability  ->  strong tier
@@ -33,7 +33,7 @@ cd nemo-switchyard
 uv pip install -e ".[dev]"
 ```
 
-This installs `nemo-switchyard-v2` on your PATH via the entry point declared in `pyproject.toml`.
+This installs `nemo-switchyard` (the V2 CLI) on your PATH via the entry point declared in `pyproject.toml`.
 
 ### 2. Harbor
 
@@ -79,7 +79,7 @@ cp secrets/secrets.template.json secrets/secrets.json
 ### Step 1: Start the server
 
 ```bash
-nemo-switchyard-v2 random-routing \
+nemo-switchyard random-routing \
     --strong-model openai/openai/openai/gpt-5.2 \
     --weak-model openai/nvidia/nvidia/nemotron-3-super-v3 \
     --strong-probability 0.5 \
@@ -245,7 +245,7 @@ lsof -ti:4000 | xargs kill -9
 
 ## Server Options
 
-`nemo-switchyard-v2 random-routing` accepts the following flags (see `nemo-switchyard-v2 random-routing --help` for the full list):
+`nemo-switchyard random-routing` accepts the following flags (see `nemo-switchyard random-routing --help` for the full list):
 
 | Flag | Default | Description |
 |------|---------|-------------|
@@ -306,7 +306,7 @@ To sweep across probabilities:
 for p in 0.0 0.3 0.5 0.7 1.0; do
     echo "=== strong_probability: $p ==="
     lsof -ti:4000 | xargs kill -9 2>/dev/null || true
-    nemo-switchyard-v2 random-routing \
+    nemo-switchyard random-routing \
         --strong-model openai/openai/openai/gpt-5.2 \
         --weak-model openai/nvidia/nvidia/nemotron-3-super-v3 \
         --strong-probability $p \
@@ -332,7 +332,7 @@ Each run resets stats before starting, so the printed numbers and the saved `rep
 The strong and weak tiers don't have to share a wire format. For example, Claude Opus on Anthropic-native `/v1/messages` as strong, Nemotron on OpenAI Chat Completions as weak:
 
 ```bash
-nemo-switchyard-v2 random-routing \
+nemo-switchyard random-routing \
     --strong-model claude-opus-4-7 \
     --strong-backend-format anthropic \
     --strong-api-base https://api.anthropic.com \
@@ -365,7 +365,7 @@ sudo systemctl start docker
 ```bash
 lsof -i :4000
 # Kill the existing process, or use a different port:
-nemo-switchyard-v2 random-routing ... --port 4001
+nemo-switchyard random-routing ... --port 4001
 ```
 
 Update the script to match: `./benchmark/run_terminal_bench_harbor.sh --port 4001`.

@@ -1,7 +1,7 @@
 """V2 production end-to-end tests.
 
 Tests in this subpackage exercise the ``SwitchyardV2`` chain end-to-end
-through the ``nemo-switchyard-v2`` CLI / ``run_server_v2`` entry point,
+through the ``nemo-switchyard`` CLI / ``run_server_v2`` entry point,
 parallel to the V1 integration tests that live one directory up.
 
 Shared fixtures (``get_nvidia_config``, ``find_free_port``,

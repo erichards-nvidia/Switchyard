@@ -1,7 +1,7 @@
 """Shared fixtures for V2 passthrough e2e tests.
 
 Hosts the ``v2_passthrough_server`` fixture — a single subprocess-launched
-``nemo-switchyard-v2 passthrough`` server, reused across every file in
+``nemo-switchyard passthrough`` server, reused across every file in
 this package so the server starts once per pytest session rather than
 once per file.  Three sibling test files (Chat Completions, Responses,
 Anthropic Messages) share the same running server.
@@ -35,10 +35,10 @@ def _start_v2_passthrough_server(
     api_key: str,
     base_url: str,
 ) -> subprocess.Popen:
-    """Launch ``nemo-switchyard-v2 passthrough`` as a subprocess.
+    """Launch ``nemo-switchyard passthrough`` as a subprocess.
 
     Invoked via ``python -m nemo_switchyard.foundation.server.run_server_v2``
-    (not ``.venv/bin/nemo-switchyard-v2``) so the tests are independent of
+    (not ``.venv/bin/nemo-switchyard``) so the tests are independent of
     whether the editable-install script shim has been regenerated.
 
     Uses ``--inbound both`` so the one server exposes all three V2

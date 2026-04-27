@@ -185,4 +185,4 @@ Before publishing a release:
 3. Version bumped in both `pyproject.toml` and `__init__.py`
 4. Wheel builds successfully: `uv build` or `python -m build`
 5. Install works in a clean venv from the built wheel
-6. `nemo-switchyard --help` and `nemo-switchyard recipe claude-code --help` work from the installed package
+6. `nemo-switchyard --help` (V2) and `nemo-switchyard-v1 recipe claude-code --help` (V1) work from the installed package

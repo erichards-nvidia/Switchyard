@@ -642,7 +642,7 @@ Unit-only, no live API, placed under `tests/`:
   `ctx.metadata["_random_routing_tier"]`, aggregates stats, and exposes
   `get_endpoint()` so `SwitchyardV2.iter_components()` picks it up
   automatically — same hook the V1 strategy uses today.
-- **V2 CLI subcommand.** No `nemo-switchyard-v2 random-route ...` in
+- **V2 CLI subcommand.** No `nemo-switchyard random-routing ...` in
   this scope. `run_server_v2.py` stays lean; the library API
   (recipe plus direct assembly) covers us until there's real user
   demand.

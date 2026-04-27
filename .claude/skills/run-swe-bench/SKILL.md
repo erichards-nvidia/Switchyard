@@ -5,13 +5,13 @@ description: Run SWE-bench Verified benchmarks via Harbor against a nemo-switchy
 
 # Run SWE-bench Verified
 
-Run SWE-bench Verified (500 tasks) via Harbor against a nemo-switchyard server. Supports V1 (routellm) and V2 (passthrough) paths, multiple agents, and routing strategy comparison.
+Run SWE-bench Verified (500 tasks) via Harbor against a nemo-switchyard server. Supports V1 (`nemo-switchyard-v1 routellm`) and V2 (`nemo-switchyard passthrough`) paths, multiple agents, and routing strategy comparison.
 
 ## Prerequisites
 
 1. Docker running (`docker info`)
 2. Harbor installed (via the `.venv-swebench` venv with `[benchmark]` extras)
-3. Server running on target port — V1 `nemo-switchyard routellm` or V2 `nemo-switchyard-v2 passthrough`
+3. Server running on target port — V1 `nemo-switchyard-v1 routellm` or V2 `nemo-switchyard passthrough`
 4. `OPENAI_API_KEY` set on host (any non-empty string — see "Harbor preflight" below)
 
 ## Mandatory setup (do once per fresh venv)
@@ -58,7 +58,7 @@ The committed `benchmark/run_swe_bench_harbor.sh` adds this automatically whenev
 ```bash
 # Start V2 passthrough (one-shot; replace with your production-priority key)
 export NVIDIA_API_KEY="sk-..."
-nemo-switchyard-v2 passthrough \
+nemo-switchyard passthrough \
   --host 0.0.0.0 --port 4000 \
   --base-url https://inference-api.nvidia.com/v1 \
   --api-key "$NVIDIA_API_KEY" --timeout 300
@@ -90,7 +90,7 @@ cd benchmark && harbor run \
 ### V1 routellm path (for strong/weak routing experiments)
 
 ```bash
-nemo-switchyard routellm --port 4000 \
+nemo-switchyard-v1 routellm --port 4000 \
   --router-type random --threshold 0.5 \
   --strong-model openai/aws/anthropic/bedrock-claude-opus-4-7 \
   --strong-model-name aws/anthropic/bedrock-claude-opus-4-7 \

@@ -3,7 +3,7 @@
 Sibling of :mod:`nemo_switchyard.foundation.server.launch_claude`, but
 spawns the OpenAI Codex CLI instead of Claude Code:
 
-* ``nemo-switchyard-v2 launch codex --model <name>`` — single-model
+* ``nemo-switchyard launch codex --model <name>`` — single-model
   passthrough.  Spin up an in-process V2 passthrough proxy on a free
   local port, wire up an OpenAI Chat backend with a model-rewrite
   request processor, then spawn ``codex`` against the proxy.

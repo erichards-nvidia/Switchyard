@@ -5,7 +5,7 @@ description: Run a TerminalBench 2.0 experiment against a SwitchyardV2 random-ro
 
 # Run TerminalBench Experiment
 
-Run a TerminalBench 2.0 benchmark end-to-end: start a `nemo-switchyard-v2 random-routing` server, execute the Harbor benchmark, display results, and clean up.
+Run a TerminalBench 2.0 benchmark end-to-end: start a `nemo-switchyard random-routing` server, execute the Harbor benchmark, display results, and clean up.
 
 This skill targets the V2 `RandomRoutingLLMBackend` — a weighted-coin router across two tiers (strong + weak), with no RouteLLM / HuggingFace / LiteLLM dependency. The tuning knob is `--strong-probability` (polarity: higher = more strong traffic).
 
@@ -48,7 +48,7 @@ A full day of empirical sweeps narrowed down the right knob settings for benchma
 ```bash
 # Server: opus_47_minimax preset's strong tier, but reasoning_effort
 # overridden to DISABLED (preset locks tuning so use raw flags here)
-nemo-switchyard-v2 random-routing \
+nemo-switchyard random-routing \
     --strong-model "aws/anthropic/bedrock-claude-opus-4-7" \
     --strong-backend-format anthropic \
     --strong-reasoning-effort disabled \
@@ -207,7 +207,7 @@ lsof -ti:${port} | xargs kill -9 2>/dev/null || true
 
 # Start the server (run_in_background=true).  Credentials resolve from
 # NVIDIA_API_KEY / OPENAI_API_KEY / secrets.json automatically.
-nemo-switchyard-v2 random-routing \
+nemo-switchyard random-routing \
     --strong-model "${strong_model}" \
     --weak-model "${weak_model}" \
     --strong-backend-format ${strong_backend_format} \
@@ -310,7 +310,7 @@ Trigger this flow when the user asks for any of:
 - "sweep the traffic split" / "compare routing ratios" / "cost-accuracy curve"
 - Repeated runs of the same probability for variance (e.g. `strong_probabilities=0.5,0.5,0.5`)
 
-The pattern is **sequential teardown + re-launch** between points: `--strong-probability` is baked in at server startup (`nemo-switchyard-v2 random-routing` has no runtime endpoint to change the coin bias), so each new point needs a fresh server. Restarting also resets `GET /v1/routing/stats` and guarantees no in-flight requests leak across points.
+The pattern is **sequential teardown + re-launch** between points: `--strong-probability` is baked in at server startup (`nemo-switchyard random-routing` has no runtime endpoint to change the coin bias), so each new point needs a fresh server. Restarting also resets `GET /v1/routing/stats` and guarantees no in-flight requests leak across points.
 
 The sweep runs **serially** — one TB run at `-n 4` already saturates a single Docker host, so stacking sweeps in parallel thrashes the machine.
 
@@ -360,7 +360,7 @@ for p in $(echo "${strong_probabilities}" | tr ',' ' '); do
 
     # (b) Launch a fresh router with this point's probability.
     #     Background it so the shell can poll /health below.
-    nemo-switchyard-v2 random-routing \
+    nemo-switchyard random-routing \
         --strong-model "${strong_model}" \
         --weak-model "${weak_model}" \
         --strong-backend-format "${strong_backend_format}" \

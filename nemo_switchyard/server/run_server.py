@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """Unified CLI entry point for NemoSwitchyard (V1) server.
 
+Exposed as the ``nemo-switchyard-v1`` console script.  ``nemo-switchyard``
+(no suffix) is now the V2 CLI; this V1 binary is kept under the explicit
+``-v1`` suffix because several subcommands have not been ported yet
+(``opencode``, ``routellm``, ``orchestrator``, ``vllm-router``,
+``recipe``).
+
 Subcommands:
     passthrough    Direct proxy to a single LLM backend (OpenAI SDK).
     opencode       Passthrough with always-on trace collection.
@@ -16,13 +22,13 @@ final server wire-up) lives in
 
 Examples::
 
-    nemo-switchyard passthrough --port 4000
-    nemo-switchyard passthrough --inbound anthropic --port 4000
-    nemo-switchyard routellm --strong-model gpt-4o --weak-model gpt-4o-mini
-    nemo-switchyard opencode --port 4000
-    nemo-switchyard vllm-router --classification-url http://localhost:8080/api/v1/classify/intent
-    nemo-switchyard orchestrator --preset tb2
-    nemo-switchyard recipe claude-code --strong-model opus --weak-model nemotron
+    nemo-switchyard-v1 passthrough --port 4000
+    nemo-switchyard-v1 passthrough --inbound anthropic --port 4000
+    nemo-switchyard-v1 routellm --strong-model gpt-4o --weak-model gpt-4o-mini
+    nemo-switchyard-v1 opencode --port 4000
+    nemo-switchyard-v1 vllm-router --classification-url http://localhost:8080/api/v1/classify/intent
+    nemo-switchyard-v1 orchestrator --preset tb2
+    nemo-switchyard-v1 recipe claude-code --strong-model opus --weak-model nemotron
 """
 
 from __future__ import annotations
@@ -650,8 +656,8 @@ def _cmd_recipe_claude_code(args: argparse.Namespace) -> None:
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="nemo-switchyard",
-        description="NemoSwitchyard — unified LLM proxy server CLI",
+        prog="nemo-switchyard-v1",
+        description="NemoSwitchyard V1 — unified LLM proxy server CLI (legacy)",
     )
     subparsers = parser.add_subparsers(dest="command", help="Server mode")
 

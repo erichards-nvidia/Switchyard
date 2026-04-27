@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """CLI entry point for running NemoSwitchyard with the vLLM Semantic Router plugin.
 
-Backward-compatible wrapper — delegates to the unified CLI:
-    nemo-switchyard vllm-router [args...]
+Backward-compatible wrapper — delegates to the V1 unified CLI:
+    nemo-switchyard-v1 vllm-router [args...]
 """
 
 import sys
@@ -13,7 +13,7 @@ def main() -> None:
     from nemo_switchyard.server.run_server import main as unified_main
 
     original = sys.argv[1:]
-    sys.argv = ["nemo-switchyard", "vllm-router"] + original
+    sys.argv = ["nemo-switchyard-v1", "vllm-router"] + original
     try:
         unified_main()
     finally:

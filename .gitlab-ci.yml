@@ -110,10 +110,10 @@ slim-install-smoke:
     # random-routing module is deliberately a from-scratch
     # lightweight reimplementation that does not need the GPU stack).
     - python -c "import nemo_switchyard; print('import OK, version:', nemo_switchyard.__version__)"
-    - nemo-switchyard-v2 launch claude --help > /dev/null
-    - 'nemo-switchyard-v2 launch claude --help 2>&1 | grep -q "\-\-preset" || (echo "FAIL: --preset flag missing from help"; exit 1)'
+    - nemo-switchyard launch claude --help > /dev/null
+    - 'nemo-switchyard launch claude --help 2>&1 | grep -q "\-\-preset" || (echo "FAIL: --preset flag missing from help"; exit 1)'
 
-    - nemo-switchyard-v2 passthrough --help > /dev/null
+    - nemo-switchyard passthrough --help > /dev/null
     # Direct import of the preset module — must not pull heavy deps.
     - python -c "from nemo_switchyard.foundation.usage_cases.random_routing import RandomRoutingPresets; print('preset import OK:', sorted(RandomRoutingPresets.RECIPES))"
     # Hard assert that heavy packages are absent from the environment.

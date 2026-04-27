@@ -6,7 +6,7 @@
 # Prerequisites:
 #   1. The random-routing server must be running, e.g.:
 #
-#        nemo-switchyard-v2 random-routing \
+#        nemo-switchyard random-routing \
 #            --strong-model openai/openai/openai/gpt-5.2 \
 #            --weak-model openai/nvidia/nvidia/nemotron-3-super-v3 \
 #            --strong-probability 0.5 \
@@ -122,7 +122,7 @@ while [[ $# -gt 0 ]]; do
 Usage: ./run_terminal_bench_harbor.sh [OPTIONS]
 
 Run TerminalBench 2.0 via Harbor against a running SwitchyardV2
-random-routing server (nemo-switchyard-v2 random-routing ...).
+random-routing server (nemo-switchyard random-routing ...).
 
 Options:
   --smoke            Run smoke test only (hello-world dataset, ~2 min)
@@ -199,7 +199,7 @@ success "Docker is running"
 if ! curl -sf "${BASE_URL}/health" >/dev/null 2>&1; then
     error "Router server not reachable at ${BASE_URL}/health"
     info  "Start the V2 random-routing server first, e.g.:"
-    info  "  nemo-switchyard-v2 random-routing \\"
+    info  "  nemo-switchyard random-routing \\"
     info  "      --strong-model openai/openai/openai/gpt-5.2 \\"
     info  "      --weak-model openai/nvidia/nvidia/nemotron-3-super-v3 \\"
     info  "      --strong-probability 0.5 \\"

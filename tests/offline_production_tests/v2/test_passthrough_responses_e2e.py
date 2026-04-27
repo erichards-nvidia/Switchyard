@@ -3,7 +3,7 @@
 Exercises the cross-format V2 production path end-to-end::
 
     openai SDK (responses.create) → HTTP (127.0.0.1)
-        → nemo-switchyard-v2 passthrough
+        → nemo-switchyard passthrough
             → ChatRequestTranslationEngine.to_openai_chat (Responses → Chat)
             → real NVIDIA API (Chat Completions)
             → ChatResponseTranslationEngine.to_responses (Chat → Responses)

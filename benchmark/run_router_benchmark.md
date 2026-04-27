@@ -13,7 +13,7 @@ harbor run (Terminus-2 agent)
   |
   | OPENAI_BASE_URL=http://localhost:4000/v1
   v
-nemo-switchyard-v2 random-routing (:4000)
+nemo-switchyard random-routing (:4000)
   |
   | RandomRoutingLLMBackend flips a weighted coin:
   |   rng.random() < strong_probability  ->  strong tier
@@ -34,7 +34,7 @@ cd nemo-switchyard
 uv pip install -e ".[dev,benchmark]"
 ```
 
-This installs the core library plus Harbor (from the `benchmark` extra) and the `nemo-switchyard-v2` CLI entry point.
+This installs the core library plus Harbor (from the `benchmark` extra) and the `nemo-switchyard` CLI entry point.
 
 ### 2. Docker
 
@@ -68,7 +68,7 @@ The server resolves credentials in this order (see `foundation/server/server_uti
 ### Terminal 1: Start the V2 random-routing server
 
 ```bash
-nemo-switchyard-v2 random-routing \
+nemo-switchyard random-routing \
     --strong-model openai/openai/openai/gpt-5.2 \
     --weak-model openai/nvidia/nvidia/nemotron-3-super-v3 \
     --strong-probability 0.5 \

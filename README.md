@@ -65,41 +65,41 @@ uv sync --extra dev     # Development dependencies
 
 ### Run the Server
 
-The unified `nemo-switchyard` CLI provides four subcommands:
+The default `nemo-switchyard` CLI is the V2 stack:
 
-| Subcommand | Description | Default Inbound | Use With |
-|------------|-------------|-----------------|----------|
-| `passthrough` | Direct proxy to a single LLM backend | OpenAI | OpenAI clients, Claude Code |
-| `opencode` | Passthrough with always-on trace collection | OpenAI | OpenCode CLI |
-| `routellm` | RouteLLM routing between strong/weak models | OpenAI | Cost-optimized routing |
-| `vllm-router` | vLLM Semantic Router plugin | OpenAI | Signal-based classification |
-| `recipe` | Pre-built recipes (e.g., `claude-code`) | Varies | Claude Code, future recipes |
+| Subcommand | Description | Use With |
+|------------|-------------|----------|
+| `passthrough` | Direct proxy to a single OpenAI-compatible backend (serves OpenAI Chat, Responses, and Anthropic Messages simultaneously) | OpenAI clients, Codex, Claude Code |
+| `random-routing` | Weighted-coin strong/weak routing for benchmarks | TerminalBench, PinchBench, SWE-bench |
+| `launch claude` | Start a proxy + spawn Claude Code in one terminal | Claude Code |
+| `launch codex` | Start a proxy + spawn OpenAI Codex CLI in one terminal | Codex |
+| `verify {proxy,claude,codex}` | E2E install checklist (pass/fail per step) | Smoke tests, CI readiness |
 
-Each subcommand accepts `--inbound {openai,anthropic,both}` to select the API format.
+Subcommands that are still V1-only (`opencode`, `routellm`, `orchestrator`, `vllm-router`, `recipe`) live under `nemo-switchyard-v1` until they're ported.
 
 ```bash
 export OPENAI_API_KEY="your-api-key"
 
-# OpenAI-compatible passthrough
+# OpenAI-compatible passthrough (V2 default)
 nemo-switchyard passthrough --port 4000
 
-# Anthropic-compatible passthrough
+# Anthropic-compatible passthrough (V2 default)
 nemo-switchyard passthrough --inbound anthropic --port 4000
 
-# Both OpenAI and Anthropic endpoints
+# Both OpenAI and Anthropic endpoints (V2 default)
 nemo-switchyard passthrough --inbound both --port 4000
 
-# OpenCode server (RL logging enabled by default)
-nemo-switchyard opencode --port 4000
+# OpenCode server (V1 only — RL logging enabled by default)
+nemo-switchyard-v1 opencode --port 4000
 
-# RouteLLM routing
-nemo-switchyard routellm --strong-model gpt-4o --weak-model gpt-4o-mini --port 4000
+# RouteLLM routing (V1 only)
+nemo-switchyard-v1 routellm --strong-model gpt-4o --weak-model gpt-4o-mini --port 4000
 
-# vLLM Semantic Router
-nemo-switchyard vllm-router --api-key $OPENAI_API_KEY --port 4000
+# vLLM Semantic Router (V1 only)
+nemo-switchyard-v1 vllm-router --api-key $OPENAI_API_KEY --port 4000
 
-# Claude Code recipe (random 50/50 routing, one-liner)
-nemo-switchyard recipe claude-code --api-key $NVIDIA_API_KEY
+# Claude Code recipe (V1 — random 50/50 routing, one-liner)
+nemo-switchyard-v1 recipe claude-code --api-key $NVIDIA_API_KEY
 ```
 
 ### Claude Code Integration
@@ -113,7 +113,7 @@ pip install nemo-switchyard \
 
 # Terminal 1: Start the proxy
 export NVIDIA_API_KEY="your-nvidia-api-key"
-nemo-switchyard recipe claude-code
+nemo-switchyard-v1 recipe claude-code
 
 # Terminal 2: Point Claude Code at the proxy
 export ANTHROPIC_BASE_URL=http://localhost:4000
@@ -125,12 +125,12 @@ PinchBench shows 50/50 random routing achieves 90.0% top accuracy vs 88.7% all-s
 
 See [docs/claude_code_routing.md](docs/claude_code_routing.md) for full options, installation, and configuration.
 
-Legacy entry points still work as backward-compatible wrappers:
+Legacy entry points still work as backward-compatible wrappers (they invoke V1):
 
 ```bash
-nemo-switchyard-openai --port 4000       # → passthrough --inbound openai
-nemo-switchyard-anthropic --port 4000    # → passthrough --inbound anthropic
-nemo-switchyard-opencode --port 4000     # → opencode
+nemo-switchyard-openai --port 4000       # → nemo-switchyard-v1 passthrough --inbound openai
+nemo-switchyard-anthropic --port 4000    # → nemo-switchyard-v1 passthrough --inbound anthropic
+nemo-switchyard-opencode --port 4000     # → nemo-switchyard-v1 opencode
 ```
 
 #### RL Logging with NVIDIA Backend
@@ -138,7 +138,7 @@ nemo-switchyard-opencode --port 4000     # → opencode
 ```bash
 export OPENAI_API_KEY="your-nvidia-api-key"
 
-nemo-switchyard passthrough \
+nemo-switchyard-v1 passthrough \
   --inbound anthropic \
   --port 8080 \
   --base-url "https://integrate.api.nvidia.com/v1" \
@@ -328,7 +328,7 @@ nemo-switchyard/
 │   │   └── nemo_switchyard_*_config.py
 │   ├── server/
 │   │   ├── nemo_switchyard_server.py      # FastAPI app factory and uvicorn launcher
-│   │   ├── run_server.py                  # Unified CLI: nemo-switchyard
+│   │   ├── run_server.py                  # Unified V1 CLI: nemo-switchyard-v1
 │   │   ├── endpoint_sets.py               # InboundFormat enum + build_endpoints()
 │   │   └── endpoints/
 │   │       ├── openai_endpoint.py         # /v1/chat/completions

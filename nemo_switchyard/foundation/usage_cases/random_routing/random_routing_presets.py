@@ -126,7 +126,7 @@ _MODEL_KIMI_K2_6 = "nvidia/moonshotai/kimi-k2.6"
 _MODEL_MINIMAX_M2_7 = "nvidia/minimaxai/minimax-m2.7"
 
 # Canonical per-tier output budget.  Matches
-# ``nemo-switchyard-v2 random-routing`` CLI defaults.  Servers clamp
+# ``nemo-switchyard random-routing`` CLI defaults.  Servers clamp
 # to the model's real ceiling so oversizing is safe **for most
 # models**; Nemotron is the documented exception (see
 # :data:`_NEMOTRON_MAX_OUTPUT_TOKENS`).  Undersizing silently truncates
@@ -301,7 +301,7 @@ class RandomRoutingPresets:
         for GPT-5.2 on the strong side.  Matches the default
         strong+weak pair in V1's
         :meth:`NemoSwitchyardRecipes.default_routellm_recipe` and the
-        CLI example in ``nemo-switchyard-v2 random-routing``'s
+        CLI example in ``nemo-switchyard random-routing``'s
         docstring.
 
         Tuning: both tiers use :attr:`ReasoningEffort.HIGH` with a

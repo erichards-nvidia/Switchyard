@@ -502,7 +502,7 @@ project/data_collection/
 ### V2 Production E2E Tests (`v2/`)
 
 The `v2/` subfolder groups end-to-end tests that exercise the
-`SwitchyardV2` chain through the `nemo-switchyard-v2` CLI
+`SwitchyardV2` chain through the `nemo-switchyard` CLI
 (`run_server_v2.py`) — parallel to the V1 subprocess-based tests in
 this directory. Pytest fixtures defined in `conftest.py` (credential
 loading, free-port discovery, server wait/retry helpers, rate-limit

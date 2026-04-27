@@ -268,7 +268,7 @@ echo -e "  ${YELLOW}uv run python -m pytest tests/offline_production_tests/test_
 echo ""
 echo "To run a quick TerminalBench smoke test manually (two terminals):"
 echo -e "  ${YELLOW}# Terminal 1:${NC}"
-echo -e "  ${YELLOW}nemo-switchyard-v2 random-routing \\${NC}"
+echo -e "  ${YELLOW}nemo-switchyard random-routing \\${NC}"
 echo -e "  ${YELLOW}  --strong-model openai/openai/openai/gpt-5.2 \\${NC}"
 echo -e "  ${YELLOW}  --weak-model openai/nvidia/nvidia/nemotron-3-super-v3 \\${NC}"
 echo -e "  ${YELLOW}  --strong-probability 0.5 --port 4000${NC}"

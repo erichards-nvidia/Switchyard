@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Unified CLI entry point for the V2 (``SwitchyardV2``) server.
 
+Exposed as the ``nemo-switchyard`` console script — V2 is the default
+stack; the legacy V1 CLI lives under ``nemo-switchyard-v1`` for
+subcommands that haven't been ported yet.
+
 Subcommands:
     passthrough     Direct proxy to a single OpenAI-compatible backend.
     random-routing  Weighted-coin strong/weak routing for benchmarks
@@ -10,20 +14,26 @@ Subcommands:
                     terminal.
     launch codex    One-command UX — start a passthrough proxy and spawn
                     OpenAI Codex CLI against it in the same terminal.
+    verify proxy    Run the proxy-only e2e checklist (no harness binary).
+    verify claude   Run the full ``claude`` e2e checklist.
+    verify codex    Run the full ``codex`` e2e checklist.
 
 Examples::
 
-    nemo-switchyard-v2 passthrough --port 4000 --api-key sk-...
-    nemo-switchyard-v2 passthrough --inbound anthropic --base-url https://...
-    nemo-switchyard-v2 random-routing \\
+    nemo-switchyard passthrough --port 4000 --api-key sk-...
+    nemo-switchyard passthrough --inbound anthropic --base-url https://...
+    nemo-switchyard random-routing \\
         --strong-model openai/openai/openai/gpt-5.2 \\
         --weak-model openai/nvidia/nvidia/nemotron-3-super-v3 \\
         --strong-probability 0.5 --port 4000
-    nemo-switchyard-v2 random-routing \\
+    nemo-switchyard random-routing \\
         --preset opus_nemotron_super --strong-probability 0.5 --port 4000
-    nemo-switchyard-v2 launch claude --model nvidia/moonshotai/kimi-k2.5
-    nemo-switchyard-v2 launch claude --preset opus_kimi --strong-probability 0.5
-    nemo-switchyard-v2 launch codex --model nvidia/moonshotai/kimi-k2.5
+    nemo-switchyard launch claude --model nvidia/moonshotai/kimi-k2.5
+    nemo-switchyard launch claude --preset opus_kimi --strong-probability 0.5
+    nemo-switchyard launch codex --model nvidia/moonshotai/kimi-k2.5
+    nemo-switchyard verify proxy --model openai/openai/gpt-5.2
+    nemo-switchyard verify claude --model nvidia/moonshotai/kimi-k2.5
+    nemo-switchyard verify codex  --model nvidia/moonshotai/kimi-k2.5
 
 V2 is intentionally lean — each subcommand delegates to
 :class:`SwitchyardV2Recipes`, which owns chain assembly.  Shared CLI
@@ -36,7 +46,9 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 from collections.abc import Mapping
+from dataclasses import dataclass
 
 from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
     LLMBackendTuning,
@@ -44,6 +56,7 @@ from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
 )
 from nemo_switchyard.foundation.infra.recipes import SwitchyardV2Recipes
 from nemo_switchyard.foundation.server.server_util import (
+    DEFAULT_SECRETS_FILE,
     add_common_args,
     add_transport_args,
     build_and_serve,
@@ -250,7 +263,7 @@ def _build_preset_config(
 def _cmd_random_routing(args: argparse.Namespace) -> None:
     """Weighted-coin routing between two tiers via ``SwitchyardV2``.
 
-    V2 counterpart to V1's ``nemo-switchyard routellm --router-type
+    V2 counterpart to V1's ``nemo-switchyard-v1 routellm --router-type
     random`` flow.  Uses :class:`RandomRoutingLLMBackend` — no RouteLLM
     Controller, no HuggingFace download, no LiteLLM client pool.
 
@@ -437,7 +450,7 @@ def _cmd_launch_claude(args: argparse.Namespace) -> None:
         api_key = "dummy"
 
     # ``argparse.REMAINDER`` keeps the ``--`` sentinel itself in the list, so
-    # ``nemo-switchyard-v2 launch claude ... -- --version`` yields
+    # ``nemo-switchyard launch claude ... -- --version`` yields
     # ``['--', '--version']``. Strip the leading ``--`` before forwarding —
     # some CLI tools treat a bare ``--`` as a meaningful argument.
     claude_args = args.claude_args or []
@@ -536,7 +549,7 @@ def _cmd_launch_codex(args: argparse.Namespace) -> None:
         api_key = "dummy"
 
     # ``argparse.REMAINDER`` keeps the ``--`` sentinel in the list, so
-    # ``nemo-switchyard-v2 launch codex ... -- exec "hi"`` yields
+    # ``nemo-switchyard launch codex ... -- exec "hi"`` yields
     # ``['--', 'exec', 'hi']``. Strip the leading ``--`` before forwarding.
     codex_args = args.codex_args or []
     if codex_args and codex_args[0] == "--":
@@ -554,13 +567,283 @@ def _cmd_launch_codex(args: argparse.Namespace) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Subcommand: verify {proxy,claude,codex}
+# ---------------------------------------------------------------------------
+
+
+# Default verify model.  Matches ``tests/offline_production_tests/conftest.py``
+# (NVIDIA inference-api) so a user with secrets/secrets.json wired up can
+# run ``nemo-switchyard verify proxy`` with no args at all and get a
+# meaningful pass/fail.
+_DEFAULT_VERIFY_MODEL = "openai/openai/gpt-5.2"
+
+# Env vars and secrets-section priority verified by ``verify``.  Same
+# resolution order as :func:`_resolve_verify_credentials` uses through
+# ``resolve_config_with_secrets`` — kept as module constants so the
+# diagnostic helper can iterate them in the same order without importing
+# private helper internals.
+_VERIFY_API_KEY_ENV_VARS: tuple[str, ...] = (
+    "NVIDIA_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
+)
+_VERIFY_SECRETS_PRIORITY: tuple[str, ...] = ("nvidia",)
+
+
+@dataclass
+class _CredentialAttempt:
+    """One row of the credential-resolution diagnostic.
+
+    ``label`` is a stable short token (``"--api-key"`` /
+    ``"$NVIDIA_API_KEY"`` / ``"secrets.json[nvidia]"``) suitable for
+    both the user-facing error table and the ``key_source`` label
+    forwarded into :func:`verify_proxy` (which surfaces it in
+    step 1's success line and step 2's 401 hint).
+
+    ``status`` is the human-readable verdict for that source:
+    ``"not provided"``, ``"set (32 chars)"``, ``"file not found"``,
+    ``"missing 'api_key' field"``, etc.
+
+    ``has_value`` is True iff the source produced a non-empty key.
+    The first :class:`_CredentialAttempt` with ``has_value=True`` is
+    the resolved key — same waterfall as
+    :func:`resolve_config_with_secrets`.
+    """
+
+    label: str
+    status: str
+    has_value: bool
+
+
+def _redact_status(value: str | None) -> str:
+    """Render an env-var / secrets-field value as a status string.
+
+    ``None`` ⇒ ``"not set"``.  Empty string ⇒ ``"empty (0 chars)"`` so
+    the user notices an env var that was set but exported as empty
+    (a common subtle bug).  Otherwise ``"set (N chars)"`` — the char
+    count helps the user spot truncation without exposing the secret.
+    """
+    if value is None:
+        return "not set"
+    if not value:
+        return "empty (0 chars)"
+    return f"set ({len(value)} chars)"
+
+
+def _diagnose_credential_resolution(
+    args: argparse.Namespace,
+) -> tuple[str | None, str | None, str | None, list[_CredentialAttempt]]:
+    """Walk the same waterfall as ``_resolve_verify_credentials`` but
+    record every source we touched along the way.
+
+    Returns ``(api_key, base_url, key_source, attempts)``:
+
+    * ``api_key`` / ``base_url`` — same values
+      :func:`resolve_config_with_secrets` would return.
+    * ``key_source`` — the ``label`` of the first attempt whose
+      ``has_value`` is True, or ``None`` when nothing produced a key.
+    * ``attempts`` — every source we considered, in resolution order.
+      Always non-empty.  Used to build the tabulated error message
+      when no source produced a key.
+
+    The walk *parallels* :func:`resolve_config_with_secrets` rather
+    than wrapping it because the underlying helper only returns the
+    final ``(key, url)`` tuple — it has no notion of "which source
+    won".  Duplication here is bounded (one waterfall, six sources)
+    and the diagnostic UX is the whole point of the wrapper.
+    """
+    attempts: list[_CredentialAttempt] = []
+    resolved_key: str | None = None
+    key_source: str | None = None
+
+    def _record(label: str, value: str | None, status: str) -> None:
+        """Append a row to ``attempts`` and pin the resolved key on
+        the first non-empty value.  ``status`` is overridable so
+        secrets-file rows can carry per-section context (file
+        missing vs. field missing vs. set).
+        """
+        nonlocal resolved_key, key_source
+        has_value = bool(value)
+        attempts.append(_CredentialAttempt(label, status, has_value))
+        if has_value and resolved_key is None:
+            resolved_key = value
+            key_source = label
+
+    # 1. --api-key
+    cli_key = args.api_key
+    _record(
+        "--api-key",
+        cli_key,
+        "provided" if cli_key else "not provided",
+    )
+
+    # 2. env vars (in order)
+    for env_var in _VERIFY_API_KEY_ENV_VARS:
+        env_value = os.environ.get(env_var)
+        _record(f"${env_var}", env_value, _redact_status(env_value))
+
+    # 3. secrets.json — break down failure modes so the user knows
+    # whether the file is missing, the section is missing, or the
+    # field is missing.  Each is a different fix.
+    secrets_path = DEFAULT_SECRETS_FILE
+    if not secrets_path.exists():
+        for section_name in _VERIFY_SECRETS_PRIORITY:
+            _record(
+                f"secrets.json[{section_name}.api_key]",
+                None,
+                f"file not found ({secrets_path})",
+            )
+    else:
+        secrets = load_secrets()
+        for section_name in _VERIFY_SECRETS_PRIORITY:
+            section_body = secrets.get(section_name)
+            label = f"secrets.json[{section_name}.api_key]"
+            # ``SecretsFile`` types every section as a Mapping, so the
+            # only structural failures we surface are "section missing"
+            # and "section present but no api_key field".  A malformed
+            # JSON file would have crashed in :func:`load_secrets`
+            # already, so we don't double-check the section's type here.
+            if section_body is None:
+                _record(label, None, f"section '{section_name}' missing")
+                continue
+            value = section_body.get("api_key")
+            if not isinstance(value, str):
+                _record(label, None, "field missing")
+                continue
+            _record(label, value, _redact_status(value))
+
+    # base_url has its own waterfall (CLI / env / secrets) but verify's
+    # error story doesn't need a per-source breakdown — the launchers
+    # default to NVIDIA Inference Hub when nothing is supplied, and
+    # that fallback is correct for ~all users.  So we just resolve via
+    # the existing helper for the URL side; the diagnostic above
+    # already gives us the key.
+    args.api_base = args.base_url
+    _, base_url = resolve_config_with_secrets(
+        args,
+        api_key_env_vars=_VERIFY_API_KEY_ENV_VARS,
+        base_url_env_vars=("NVIDIA_BASE_URL", "OPENAI_BASE_URL"),
+        secrets_section_priority=_VERIFY_SECRETS_PRIORITY,
+    )
+
+    return resolved_key, base_url, key_source, attempts
+
+
+def _format_credential_failure(attempts: list[_CredentialAttempt]) -> str:
+    """Render the multi-line tabulated diagnostic for the no-key case.
+
+    Goal: the user sees, at a glance, *every* source verify checked
+    and *what was wrong with each one*, plus a concrete "to fix:"
+    pointer for the most common case.  Aligning the labels makes the
+    table scannable in dark-mode terminals where the eye is doing
+    column scanning, not word reading.
+    """
+    width = max(len(a.label) for a in attempts) + 2
+    lines = [
+        "verify: no API key resolved.  Tried:",
+    ]
+    for attempt in attempts:
+        lines.append(f"  {attempt.label.ljust(width)}{attempt.status}")
+    lines.append("")
+    lines.append(
+        "To fix, set ONE of the above sources.  Most common:",
+    )
+    lines.append(
+        "  export NVIDIA_API_KEY=sk-...   "
+        "# (or any other env var listed above)",
+    )
+    lines.append(
+        "  cp secrets/secrets.template.json secrets/secrets.json   "
+        "# then edit it",
+    )
+    return "\n".join(lines)
+
+
+def _resolve_verify_credentials(
+    args: argparse.Namespace,
+) -> tuple[str, str, str | None]:
+    """Common credential resolution for all three ``verify`` modes.
+
+    Mirrors :func:`_cmd_launch_claude` / :func:`_cmd_launch_codex`:
+    ``--api-key`` / ``NVIDIA_API_KEY`` / ``OPENAI_API_KEY`` /
+    ``ANTHROPIC_API_KEY`` / secrets.json waterfall; ``--base-url`` /
+    ``NVIDIA_BASE_URL`` / ``OPENAI_BASE_URL`` waterfall; defaults to
+    NVIDIA Inference Hub when the user didn't supply one.
+
+    Unlike the launchers, this helper raises ``SystemExit`` with a
+    *tabulated* error rather than warning + injecting a ``"dummy"``
+    placeholder.  Verify is *the* command that confirms credential
+    resolution works — silently masking a missing key would defeat
+    the whole purpose, and a generic "set one of these" hint makes
+    the user check every source instead of pointing them at the one
+    they actually broke.
+
+    Returns ``(api_key, base_url, key_source)`` where ``key_source``
+    is the human label of the source that produced the key (e.g.
+    ``"$NVIDIA_API_KEY"``).  Forwarded to the verify orchestrators
+    so the credential-step's success line and the backend-reach
+    step's 401 hint can name the source by hand.
+    """
+    api_key, base_url, key_source, attempts = (
+        _diagnose_credential_resolution(args)
+    )
+    resolved_base_url = base_url or _DEFAULT_INFERENCE_HUB_BASE_URL
+    if not api_key:
+        raise SystemExit(_format_credential_failure(attempts))
+    return api_key, resolved_base_url, key_source
+
+
+def _cmd_verify_proxy(args: argparse.Namespace) -> None:
+    """Run the proxy-only verify checklist."""
+    from nemo_switchyard.foundation.server.verify import verify_proxy
+
+    api_key, base_url, key_source = _resolve_verify_credentials(args)
+    raise SystemExit(verify_proxy(
+        model=args.model,
+        base_url=base_url,
+        api_key=api_key,
+        port=args.port,
+        timeout=args.timeout,
+        key_source=key_source,
+    ))
+
+
+def _cmd_verify_claude(args: argparse.Namespace) -> None:
+    """Run the full ``claude`` e2e verify checklist."""
+    from nemo_switchyard.foundation.server.verify import verify_claude
+
+    api_key, base_url, key_source = _resolve_verify_credentials(args)
+    raise SystemExit(verify_claude(
+        model=args.model,
+        base_url=base_url,
+        api_key=api_key,
+        port=args.port,
+        timeout=args.timeout,
+        key_source=key_source,
+    ))
+
+
+def _cmd_verify_codex(args: argparse.Namespace) -> None:
+    """Run the full ``codex`` e2e verify checklist."""
+    from nemo_switchyard.foundation.server.verify import verify_codex
+
+    api_key, base_url, key_source = _resolve_verify_credentials(args)
+    raise SystemExit(verify_codex(
+        model=args.model,
+        base_url=base_url,
+        api_key=api_key,
+        port=args.port,
+        timeout=args.timeout,
+        key_source=key_source,
+    ))
+
+
+# ---------------------------------------------------------------------------
 # Argument parser construction
 # ---------------------------------------------------------------------------
 
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="nemo-switchyard-v2",
+        prog="nemo-switchyard",
         description="NemoSwitchyard V2 — chain-based LLM proxy server CLI",
     )
     subparsers = parser.add_subparsers(dest="command", help="Server mode")
@@ -591,7 +874,7 @@ def _build_parser() -> argparse.ArgumentParser:
         description=(
             "Route each request to one of two tiers via a weighted coin "
             "toss (``rng.random() < strong_probability``).  V2 "
-            "replacement for ``nemo-switchyard routellm --router-type "
+            "replacement for ``nemo-switchyard-v1 routellm --router-type "
             "random`` — no RouteLLM Controller, no HuggingFace download, "
             "no LiteLLM dependency.  Per-tier token usage is exposed at "
             "``GET /v1/routing/stats`` (disable with ``--disable-stats``). "
@@ -898,6 +1181,128 @@ def _build_parser() -> argparse.ArgumentParser:
         launch.print_help()
         raise SystemExit(1)
     launch.set_defaults(func=_launch_help)
+
+    # -- verify --
+    verify = subparsers.add_parser(
+        "verify",
+        help="Run the e2e installation checklist (smoke test for users)",
+        description=(
+            "Sequenced pass/fail checklist that confirms a user's "
+            "switchyard install works end-to-end.  Three modes:\n\n"
+            "  proxy   — backend + chain only, no harness binary required.\n"
+            "  claude  — full e2e: proxy + spawn `claude -p \"...\"`.\n"
+            "  codex   — full e2e: proxy + spawn `codex exec \"...\"`.\n\n"
+            "Doubles as the offline e2e production gate: each mode is "
+            "covered by an opt-in pytest test in "
+            "tests/offline_production_tests/v2/test_verify_e2e.py that "
+            "shells out to this same CLI and asserts exit 0."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    verify_sub = verify.add_subparsers(dest="verify_target", help="Mode to verify")
+
+    # Common verify-mode args — same shape across all three sub-modes.
+    # Factored into a helper rather than a parent argparse parser
+    # because each sub-mode wants its own help blurb on these flags
+    # without parent-parser inheritance making the help messy.
+    def _add_verify_args(p: argparse.ArgumentParser) -> None:
+        p.add_argument(
+            "--model", type=str, default=_DEFAULT_VERIFY_MODEL,
+            help=(
+                "Model to verify against the backend (default: "
+                f"{_DEFAULT_VERIFY_MODEL}, matches the e2e test default)."
+            ),
+        )
+        p.add_argument(
+            "--base-url", type=str, default=None,
+            help=(
+                "Backend base URL (default: "
+                f"{_DEFAULT_INFERENCE_HUB_BASE_URL}, or NVIDIA_BASE_URL "
+                "/ OPENAI_BASE_URL env var)."
+            ),
+        )
+        p.add_argument(
+            "--api-key", type=str, default=None,
+            help=(
+                "API key (falls back to NVIDIA_API_KEY, OPENAI_API_KEY, "
+                "secrets.json).  No 'dummy' placeholder fallback — verify "
+                "fails fast on a missing key by design."
+            ),
+        )
+        p.add_argument(
+            "--port", type=int, default=None,
+            help="Proxy port (default: auto-pick free port)",
+        )
+        p.add_argument(
+            "--timeout", type=float, default=None,
+            help="Request timeout in seconds for the backend LLM client",
+        )
+
+    # -- verify proxy --
+    vp = verify_sub.add_parser(
+        "proxy",
+        help="Verify proxy + backend only (no harness binary required)",
+        description=(
+            "Run the proxy-only checklist:\n"
+            "  1. Resolve credentials\n"
+            "  2. Reach backend (GET /models)\n"
+            "  3. Probe /v1/messages support (informational)\n"
+            "  4. Start V2 proxy on a free port\n"
+            "  5. Round-trip a chat completion through the chain\n"
+            "  6. Tear down proxy\n\n"
+            "Fast (~1-3s on a healthy stack), no extra dependencies. "
+            "Suitable for K8s readiness probes and pre-deployment "
+            "smoke tests."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    _add_verify_args(vp)
+    vp.set_defaults(func=_cmd_verify_proxy)
+
+    # -- verify claude --
+    vc = verify_sub.add_parser(
+        "claude",
+        help="Verify the full launch-claude path end-to-end",
+        description=(
+            "Run the proxy-only checklist plus:\n"
+            "  + Locate the `claude` binary on PATH or fallback paths\n"
+            "  + Spawn `claude -p \"<smoke prompt>\" --max-turns 1` "
+            "against the proxy with the same env-var contract "
+            "launch_claude uses\n"
+            "  + Validate exit 0 + non-empty stdout\n\n"
+            "Requires `claude` to be installed (curl -fsSL "
+            "https://claude.ai/install.sh | bash)."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    _add_verify_args(vc)
+    vc.set_defaults(func=_cmd_verify_claude)
+
+    # -- verify codex --
+    vx = verify_sub.add_parser(
+        "codex",
+        help="Verify the full launch-codex path end-to-end",
+        description=(
+            "Run the proxy-only checklist plus:\n"
+            "  + Locate the `codex` binary on PATH or fallback paths\n"
+            "  + Spawn `codex exec \"<smoke prompt>\"` against the "
+            "proxy with the same six -c provider overrides launch_codex "
+            "uses\n"
+            "  + Validate exit 0 + non-empty stdout\n\n"
+            "Requires `codex` to be installed "
+            "(npm install -g @openai/codex).  Skips the Anthropic "
+            "/v1/messages probe step — codex always uses the OpenAI "
+            "translation chain."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    _add_verify_args(vx)
+    vx.set_defaults(func=_cmd_verify_codex)
+
+    def _verify_help(args: argparse.Namespace) -> None:  # noqa: ARG001
+        verify.print_help()
+        raise SystemExit(1)
+    verify.set_defaults(func=_verify_help)
 
     return parser
 
