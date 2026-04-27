@@ -336,7 +336,12 @@ def _cmd_random_routing(args: argparse.Namespace) -> None:
             enable_stats=not args.disable_stats,
         )
 
-    switchyard = SwitchyardV2Recipes.random_routing_recipe(config)
+    # ``args.preset`` is truthy only on the preset CLI path; raw-flag
+    # invocations leave it ``None`` so ``_server_config.preset`` in
+    # saved stats.json reflects that accurately.
+    switchyard = SwitchyardV2Recipes.random_routing_recipe(
+        config, preset=args.preset or None,
+    )
 
     logger.info(
         "SwitchyardV2 random-routing: strong=%s weak=%s p_strong=%.3f stats=%s",

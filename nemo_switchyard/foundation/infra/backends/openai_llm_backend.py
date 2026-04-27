@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
+from typing import Any
 
 from openai import AsyncStream
 
@@ -80,6 +82,54 @@ class OpenAILLMBackend(LLMBackend):
             )
         self._client = client
         self._tuning = effective_tuning
+        # Discover the installed SDK's accepted ``chat.completions.create``
+        # kwargs once.  ``AsyncCompletions.create`` validates kwargs at
+        # call time and raises ``TypeError`` for unknown fields —
+        # upstream clients like Harbor's terminus-2 agent inject non-SDK
+        # metadata (e.g. ``session_id`` via ``--ak``) into the request
+        # body, which would crash the call.  Anything the SDK doesn't
+        # name we shuttle through ``extra_body`` (the SDK forwards it to
+        # the server verbatim without validation).  Mirrors
+        # ``AnthropicNativeLLMBackend._split_kwargs``.
+        #
+        # ``None`` disables filtering: if the underlying callable accepts
+        # ``**kwargs`` (mocked client in tests, or a future SDK that
+        # drops kwarg validation) there is nothing to filter against, so
+        # we pass the body through unchanged.  Real ``AsyncOpenAI``
+        # clients enumerate their named kwargs and do *not* accept
+        # ``**kwargs``, so the introspection below yields a concrete
+        # whitelist.
+        self._sdk_known_kwargs: frozenset[str] | None = (
+            self._introspect_sdk_kwargs(client)
+        )
+
+    @staticmethod
+    def _introspect_sdk_kwargs(
+        client: OpenAILLMClient,
+    ) -> frozenset[str] | None:
+        """Return SDK-accepted kwargs, or ``None`` if introspection is unreliable.
+
+        Unreliable means: the callable accepts ``**kwargs`` (mock
+        clients in tests report exactly this shape) — no filtering is
+        possible, so callers should pass the body through untouched.
+        """
+        try:
+            sig = inspect.signature(
+                client.async_client.chat.completions.create,
+            )
+        except (AttributeError, TypeError, ValueError):
+            # ``AttributeError`` covers tests that pass a stub object
+            # without the real client's attribute chain; ``TypeError`` /
+            # ``ValueError`` cover callables that ``inspect`` cannot
+            # signature (builtins, C-accelerated mocks, etc.).
+            return None
+        has_var_keyword = any(
+            p.kind is inspect.Parameter.VAR_KEYWORD
+            for p in sig.parameters.values()
+        )
+        if has_var_keyword:
+            return None
+        return frozenset(sig.parameters.keys())
 
     @property
     def supported_request_types(self) -> list[ChatRequestType]:
@@ -108,11 +158,46 @@ class OpenAILLMBackend(LLMBackend):
             model, body.get("stream"),
         )
 
-        result = await self._client.acompletion(**body)
+        kwargs = self._split_kwargs(body)
+        result = await self._client.acompletion(**kwargs)
 
         if isinstance(result, AsyncStream):
             return StreamingChatResponse(ResponseStream(result))
         return CompletionChatResponse(result)
+
+    def _split_kwargs(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Route unknown-to-SDK fields through ``extra_body``.
+
+        Keeps every field the SDK recognizes as a direct kwarg (so the
+        SDK can validate, URL-construct, etc.). Everything else
+        (Harbor's ``session_id`` agent-kwarg, LiteLLM's proxy metadata,
+        anything the installed SDK version is behind on) lands in
+        ``extra_body``, which the SDK forwards to the server verbatim.
+        Mirrors ``AnthropicNativeLLMBackend._split_kwargs``.
+
+        When :attr:`_sdk_known_kwargs` is ``None`` (unintrospectable
+        callable — mocks in tests, ``**kwargs``-accepting wrappers)
+        the body is returned as-is: there is nothing to validate
+        against, and filtering into ``extra_body`` would silently lose
+        real parameters the caller intended to pass through.
+        """
+        if self._sdk_known_kwargs is None:
+            return dict(body)
+        kwargs: dict[str, Any] = {}
+        extras: dict[str, Any] = {}
+        for key, value in body.items():
+            if key in self._sdk_known_kwargs:
+                kwargs[key] = value
+            else:
+                extras[key] = value
+        if extras:
+            # Preserve any user-supplied extra_body instead of stomping.
+            existing = kwargs.get("extra_body")
+            if isinstance(existing, dict):
+                kwargs["extra_body"] = {**existing, **extras}
+            else:
+                kwargs["extra_body"] = extras
+        return kwargs
 
     # ------------------------------------------------------------------
     # Tuning application (private)

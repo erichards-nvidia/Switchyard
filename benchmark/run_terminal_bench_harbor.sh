@@ -50,6 +50,22 @@ N_CONCURRENT=4
 N_TASKS=""
 REASONING_EFFORT="high"
 SESSION_ID=""
+# 2 retries (= up to 3 total attempts) on Harbor-classified transient
+# failures.  Targeted at infra flakes — npm install / curl install /
+# docker compose / setup-stage timeouts that account for ~10% of TB2.0
+# trials in the wild — without trying to recover model-side failures.
+# 0 disables retries entirely.  See ``harbor run --help`` for the
+# default retry-include / retry-exclude exception lists.
+MAX_RETRIES=2
+# Multiplier on Harbor's per-task agent execution timeout.  Default
+# 1.0 = no change (matches Anthropic's published "1× guaranteed"
+# methodology).  Tasks have intrinsic budgets (900s / 1200s / 1800s
+# / 3600s) set by terminal-bench; >=1.5 helps recover borderline
+# tasks that hit the cap with claude-code or terminus-2 + Bedrock
+# latency, at the cost of longer wall time on slow tasks.  Common
+# values: 1.0 (rigorous comparison), 1.5 (catch-up), 2.0 (chase
+# every long task).
+AGENT_TIMEOUT_MULTIPLIER=1.0
 # Display-only — the server decides the actual split via its own
 # --strong-probability flag.  We echo the value into the saved _meta
 # block so historical runs remember the configuration.
@@ -95,6 +111,10 @@ while [[ $# -gt 0 ]]; do
             REASONING_EFFORT="$2"; shift 2 ;;
         --n-tasks)
             N_TASKS="$2"; shift 2 ;;
+        --max-retries)
+            MAX_RETRIES="$2"; shift 2 ;;
+        --agent-timeout-multiplier)
+            AGENT_TIMEOUT_MULTIPLIER="$2"; shift 2 ;;
         --session-id)
             SESSION_ID="$2"; shift 2 ;;
         -h|--help)
@@ -118,6 +138,19 @@ Options:
                      stats _meta; does not reconfigure the server.
   --reasoning-effort Reasoning effort forwarded to Harbor (default: high)
   --n-tasks N        Run at most N tasks (Harbor --n-tasks)
+  --max-retries N    Retry on Harbor-classified transient failures
+                     (default: 2 = up to 3 total attempts).  Targets
+                     infra flakes (npm/curl/docker-compose), not model
+                     failures.  Pass 0 to disable retries entirely.
+  --agent-timeout-multiplier FLOAT
+                     Multiplier on Harbor's per-task agent execution
+                     timeout (default: 1.0 = no change).  Each task has
+                     an intrinsic budget set by terminal-bench (900s /
+                     1200s / 1800s / 3600s); higher multipliers recover
+                     borderline tasks that hit the cap, at the cost of
+                     wall time on slow tasks.  Common values: 1.0
+                     (matches Anthropic's published methodology), 1.5
+                     (gentle catch-up), 2.0 (chase every long task).
   --session-id ID    Optional Harbor session id (passed as --ak session_id=...)
   -h, --help         Show this help message
 
@@ -203,6 +236,17 @@ if [[ -n "$N_TASKS" ]]; then
     HARBOR_CMD+=(--n-tasks "$N_TASKS")
 fi
 
+# ``harbor run --max-retries 0`` is the documented "no retries" form;
+# we always pass it explicitly so the saved trial logs unambiguously
+# record the policy used (default 2, but callers can pass 0 for clean
+# pass@1 runs or higher for very flaky base images).
+HARBOR_CMD+=(--max-retries "$MAX_RETRIES")
+
+# Always pass the timeout multiplier explicitly so saved logs record
+# the resource policy.  Default 1.0 means "use task-defined timeouts
+# verbatim" (the Anthropic-published methodology baseline).
+HARBOR_CMD+=(--agent-timeout-multiplier "$AGENT_TIMEOUT_MULTIPLIER")
+
 # ---- Banner ---------------------------------------------------------------
 
 WIDTH=60
@@ -218,6 +262,8 @@ if [[ -n "$STRONG_PROBABILITY" ]]; then
 fi
 printf "  %-20s %s\n" "Reasoning" "${REASONING_EFFORT}"
 printf "  %-20s %s\n" "Concurrency" "${N_CONCURRENT}"
+printf "  %-20s %s\n" "Max retries" "${MAX_RETRIES}"
+printf "  %-20s %s\n" "Agent timeout ×" "${AGENT_TIMEOUT_MULTIPLIER}"
 if [[ -n "$N_TASKS" ]]; then
     printf "  %-20s %s\n" "Tasks" "${N_TASKS}"
 fi
@@ -247,8 +293,29 @@ fi
 
 step "Running: ${HARBOR_CMD[*]}"
 
+# Harbor's LiteLLM picks a provider implementation from the ``--model``
+# prefix.  We export base-URL env vars for both providers so that an
+# ``openai/...`` or ``anthropic/...`` model string lands on our
+# switchyard either way (otherwise an ``anthropic/...`` request would
+# silently route to api.anthropic.com and bypass the proxy entirely).
+#
+# ``OPENAI_BASE_URL`` includes ``/v1`` (the OpenAI SDK appends
+# ``/chat/completions`` to it).  ``ANTHROPIC_BASE_URL`` is the bare
+# host:port (the Anthropic SDK appends ``/v1/messages`` itself).
+#
+# Host selection differs by agent runtime: ``claude-code`` launches
+# the Claude CLI inside a Harbor Docker trial container that needs
+# ``host.docker.internal`` to reach the proxy on the host.
+# Everything else (``terminus-2``, ``codex``, etc.) runs LiteLLM in
+# Harbor's host process and reaches the proxy via loopback.
 export OPENAI_BASE_URL="${API_URL}"
 export OPENAI_API_KEY="dummy"
+if [[ "$AGENT" == "claude-code" ]]; then
+    export ANTHROPIC_BASE_URL="http://host.docker.internal:${PORT}"
+else
+    export ANTHROPIC_BASE_URL="http://127.0.0.1:${PORT}"
+fi
+export ANTHROPIC_API_KEY="dummy"
 
 HARBOR_EXIT=0
 "${HARBOR_CMD[@]}" || HARBOR_EXIT=$?
@@ -294,8 +361,6 @@ print(
     f'(prompt: {tt.get(\"prompt\", 0):,}, '
     f'completion: {tt.get(\"completion\", 0):,})'
 )
-if tt.get('reasoning', 0):
-    print(f'    Reasoning:    {tt[\"reasoning\"]:,}  (subset of completion)')
 if tt.get('cached', 0):
     print(f'    Cached:       {tt[\"cached\"]:,}  (subset of prompt, cache reads)')
 if tt.get('cache_creation', 0):
@@ -352,7 +417,20 @@ stats['_meta'] = {
     'agent': '${AGENT}',
     'model': '${MODEL}',
     'n_concurrent': ${N_CONCURRENT},
-    'reasoning_effort': '${REASONING_EFFORT}',
+    # Retries on Harbor-classified transient failures (npm /
+    # apt-get / docker compose flakes).  Pinned in _meta so a
+    # reviewer comparing two stats.json files knows whether one
+    # got a retry budget the other didn't.
+    'max_retries': ${MAX_RETRIES},
+    # Multiplier on Harbor's per-task agent timeout.  Pinned in
+    # ``_meta`` so a reviewer comparing two stats.json files can
+    # tell whether one had a longer per-task budget than the other.
+    'agent_timeout_multiplier': ${AGENT_TIMEOUT_MULTIPLIER},
+    # Harbor-side (client) reasoning_effort sent via --ak. The
+    # matching server-side tuning lives in stats.json's
+    # _server_config.{strong,weak}.reasoning_effort; keep the names
+    # distinct so readers can tell client knob vs server knob apart.
+    'client_reasoning_effort': '${REASONING_EFFORT}',
     'port': ${PORT},
     'server_url': '${BASE_URL}',
     'smoke': smoke_val,

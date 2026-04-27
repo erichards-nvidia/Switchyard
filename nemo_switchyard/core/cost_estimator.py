@@ -85,7 +85,10 @@ MODEL_PRICING: dict[str, ModelPriceData] = {
     # variant don't silently report $0 in cost dashboards.  Used by
     # ``RandomRoutingPresets.opus_kimi`` as the Bedrock-avoidance path
     # for Claude Code (Bedrock's 64-char ``toolSpec.name`` cap breaks
-    # on auto-injected MCP tool names).
+    # on auto-injected MCP tool names).  No Azure 4.7 entry because
+    # Inference Hub only ships Opus 4.7 via Bedrock today — add one
+    # here if/when that changes and a ``opus_47_kimi``-style Azure
+    # preset follows.
     "azure/anthropic/claude-opus-4-6": ModelPriceData(
         input=5.00, output=25.00, cached=0.50, cache_write=6.25,
     ),

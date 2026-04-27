@@ -1,0 +1,97 @@
+{
+  "total_requests": 2146,
+  "total_tokens": {
+    "prompt": 80736853,
+    "completion": 1081343,
+    "total": 81818196,
+    "cached": 0,
+    "cache_creation": 0
+  },
+  "models": {
+    "aws/anthropic/bedrock-claude-opus-4-7": {
+      "tier": "strong",
+      "calls": 2146,
+      "prompt_tokens": 80736853,
+      "completion_tokens": 1081343,
+      "total_tokens": 81818196,
+      "cached_tokens": 0,
+      "cache_creation_tokens": 0,
+      "token_pct": 100.0
+    }
+  },
+  "tiers": {
+    "strong": {
+      "model": "aws/anthropic/bedrock-claude-opus-4-7",
+      "calls": 2146,
+      "request_pct": 100.0,
+      "total_tokens": 81818196,
+      "token_pct": 100.0
+    },
+    "weak": {
+      "model": "nvidia/minimaxai/minimax-m2.7",
+      "calls": 0,
+      "request_pct": 0.0,
+      "total_tokens": 0,
+      "token_pct": 0.0
+    }
+  },
+  "_server_config": {
+    "preset": null,
+    "strong_probability": 1.0,
+    "enable_stats": true,
+    "switchyard_version": "0.2.0.dev1",
+    "strong": {
+      "model": "aws/anthropic/bedrock-claude-opus-4-7",
+      "backend_format": "anthropic",
+      "reasoning_effort": "disabled",
+      "max_output_tokens": 128000,
+      "base_url": "https://inference-api.nvidia.com/v1",
+      "has_api_key": true
+    },
+    "weak": {
+      "model": "nvidia/minimaxai/minimax-m2.7",
+      "backend_format": "openai",
+      "reasoning_effort": "disabled",
+      "max_output_tokens": 128000,
+      "base_url": "https://inference-api.nvidia.com/v1",
+      "has_api_key": true
+    }
+  },
+  "_meta": {
+    "timestamp": "2026-04-26_03-32-42",
+    "server_flavor": "switchyard_v2_random_routing",
+    "strong_probability": 1.0,
+    "dataset": "terminal-bench@2.0",
+    "agent": "terminus-2",
+    "model": "openai/gpt-5.2",
+    "n_concurrent": 4,
+    "max_retries": 2,
+    "agent_timeout_multiplier": 2.0,
+    "client_reasoning_effort": "disabled",
+    "port": 4000,
+    "server_url": "http://127.0.0.1:4000",
+    "smoke": false,
+    "task_id": null,
+    "n_tasks": null,
+    "harbor_exit_code": 0,
+    "git_branch": "linj_refactor_20",
+    "git_commit": "668bae9",
+    "git_dirty": false,
+    "hostname": "CLPW4W5QDN",
+    "python_version": "3.12.12",
+    "user": "linj"
+  },
+  "cost_estimate": {
+    "models": {
+      "aws/anthropic/bedrock-claude-opus-4-7": {
+        "base_input_cost": 403.684265,
+        "cached_input_cost": 0.0,
+        "cache_write_cost": 0.0,
+        "input_cost": 403.684265,
+        "output_cost": 27.033575,
+        "total_cost": 430.71784
+      }
+    },
+    "total_cost": 430.71784
+  }
+}

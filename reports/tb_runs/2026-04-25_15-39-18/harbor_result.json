@@ -1,0 +1,30 @@
+{
+    "id": "e652e83b-cfd8-48fd-b7a3-1e7407a46841",
+    "started_at": "2026-04-25T15:38:22.610181",
+    "finished_at": "2026-04-25T15:39:18.504785",
+    "n_total_trials": 1,
+    "stats": {
+        "n_trials": 1,
+        "n_errors": 0,
+        "evals": {
+            "terminus-2__gpt-5.2__hello-world": {
+                "n_trials": 1,
+                "n_errors": 0,
+                "metrics": [
+                    {
+                        "mean": 1.0
+                    }
+                ],
+                "pass_at_k": {},
+                "reward_stats": {
+                    "reward": {
+                        "1.0": [
+                            "hello-world__HFNx3wS"
+                        ]
+                    }
+                },
+                "exception_stats": {}
+            }
+        }
+    }
+}

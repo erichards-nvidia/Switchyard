@@ -133,6 +133,13 @@ class RandomRoutingLLMBackend(LLMBackend):
             deterministic tests.  When ``None``, a fresh per-instance
             :class:`random.Random` is constructed so tests don't
             collide on the module-level RNG.
+        preset: Optional name of the :class:`RandomRoutingPresets`
+            factory that produced ``config``.  Purely informational —
+            surfaced back through :meth:`get_routing_stats` under
+            ``_server_config.preset`` so post-run review of a saved
+            ``stats.json`` can tell at a glance which shipping model
+            pair (if any) was used.  ``None`` when the router was
+            built from raw flags.
     """
 
     def __init__(
@@ -140,8 +147,10 @@ class RandomRoutingLLMBackend(LLMBackend):
         config: RandomRoutingConfig,
         *,
         rng: random.Random | None = None,
+        preset: str | None = None,
     ) -> None:
         self._config = config
+        self._preset = preset
         self._strong_backend = self._build_backend(config.strong)
         self._weak_backend = self._build_backend(config.weak)
         self._rng = rng if rng is not None else random.Random()
@@ -353,7 +362,6 @@ class RandomRoutingLLMBackend(LLMBackend):
         Reads the canonical OpenAI shape:
         ``usage.prompt_tokens`` (includes cached),
         ``usage.completion_tokens``,
-        ``usage.completion_tokens_details.reasoning_tokens``,
         ``usage.prompt_tokens_details.cached_tokens``.  OpenAI has no
         cache-creation counter so ``cache_creation_tokens`` stays 0.
         """
@@ -362,11 +370,7 @@ class RandomRoutingLLMBackend(LLMBackend):
             return
         prompt = getattr(usage, "prompt_tokens", 0) or 0
         completion = getattr(usage, "completion_tokens", 0) or 0
-        reasoning = 0
         cached = 0
-        details = getattr(usage, "completion_tokens_details", None)
-        if details is not None:
-            reasoning = getattr(details, "reasoning_tokens", 0) or 0
         prompt_details = getattr(usage, "prompt_tokens_details", None)
         if prompt_details is not None:
             cached = getattr(prompt_details, "cached_tokens", 0) or 0
@@ -374,7 +378,6 @@ class RandomRoutingLLMBackend(LLMBackend):
             model, tier,
             prompt_tokens=prompt,
             completion_tokens=completion,
-            reasoning_tokens=reasoning,
             cached_tokens=cached,
         )
 
@@ -395,11 +398,7 @@ class RandomRoutingLLMBackend(LLMBackend):
             return
         prompt = getattr(usage, "input_tokens", 0) or 0
         completion = getattr(usage, "output_tokens", 0) or 0
-        reasoning = 0
         cached = 0
-        out_details = getattr(usage, "output_tokens_details", None)
-        if out_details is not None:
-            reasoning = getattr(out_details, "reasoning_tokens", 0) or 0
         in_details = getattr(usage, "input_tokens_details", None)
         if in_details is not None:
             cached = getattr(in_details, "cached_tokens", 0) or 0
@@ -407,7 +406,6 @@ class RandomRoutingLLMBackend(LLMBackend):
             model, tier,
             prompt_tokens=prompt,
             completion_tokens=completion,
-            reasoning_tokens=reasoning,
             cached_tokens=cached,
         )
 
@@ -427,9 +425,10 @@ class RandomRoutingLLMBackend(LLMBackend):
           price).  ``None`` when no reads happened.
 
         To align with the OpenAI-shaped ``prompt_tokens`` semantics
-        (total input billed) we sum the three.  Anthropic's Messages
-        API does not expose a thinking-token count, so
-        ``reasoning_tokens`` stays 0 for this tier.
+        (total input billed) we sum the three.  ``output_tokens``
+        already folds thinking into the total billed output — the
+        Messages API doesn't break it out and we don't try to
+        estimate.
         """
         usage = getattr(response.body, "usage", None)
         if usage is None:
@@ -442,7 +441,6 @@ class RandomRoutingLLMBackend(LLMBackend):
             model, tier,
             prompt_tokens=input_tok + cache_create + cache_read,
             completion_tokens=completion,
-            reasoning_tokens=0,
             cached_tokens=cache_read,
             cache_creation_tokens=cache_create,
         )
@@ -479,11 +477,7 @@ class RandomRoutingLLMBackend(LLMBackend):
                 return
             prompt = getattr(usage, "prompt_tokens", 0) or 0
             completion = getattr(usage, "completion_tokens", 0) or 0
-            reasoning = 0
             cached = 0
-            details = getattr(usage, "completion_tokens_details", None)
-            if details is not None:
-                reasoning = getattr(details, "reasoning_tokens", 0) or 0
             prompt_details = getattr(usage, "prompt_tokens_details", None)
             if prompt_details is not None:
                 cached = getattr(prompt_details, "cached_tokens", 0) or 0
@@ -491,7 +485,6 @@ class RandomRoutingLLMBackend(LLMBackend):
                 model, tier,
                 prompt_tokens=prompt,
                 completion_tokens=completion,
-                reasoning_tokens=reasoning,
                 cached_tokens=cached,
             )
             committed["done"] = True
@@ -523,11 +516,7 @@ class RandomRoutingLLMBackend(LLMBackend):
                 return
             prompt = getattr(usage, "input_tokens", 0) or 0
             completion = getattr(usage, "output_tokens", 0) or 0
-            reasoning = 0
             cached = 0
-            out_details = getattr(usage, "output_tokens_details", None)
-            if out_details is not None:
-                reasoning = getattr(out_details, "reasoning_tokens", 0) or 0
             in_details = getattr(usage, "input_tokens_details", None)
             if in_details is not None:
                 cached = getattr(in_details, "cached_tokens", 0) or 0
@@ -535,7 +524,6 @@ class RandomRoutingLLMBackend(LLMBackend):
                 model, tier,
                 prompt_tokens=prompt,
                 completion_tokens=completion,
-                reasoning_tokens=reasoning,
                 cached_tokens=cached,
             )
             committed["done"] = True
@@ -611,7 +599,6 @@ class RandomRoutingLLMBackend(LLMBackend):
                     model, tier,
                     prompt_tokens=input_tok + cache_create + cache_read,
                     completion_tokens=completion,
-                    reasoning_tokens=0,
                     cached_tokens=cache_read,
                     cache_creation_tokens=cache_create,
                 )
@@ -628,7 +615,6 @@ class RandomRoutingLLMBackend(LLMBackend):
         *,
         prompt_tokens: int,
         completion_tokens: int,
-        reasoning_tokens: int = 0,
         cached_tokens: int = 0,
         cache_creation_tokens: int = 0,
     ) -> None:
@@ -645,16 +631,14 @@ class RandomRoutingLLMBackend(LLMBackend):
                 model, tier,
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,
-                reasoning_tokens=reasoning_tokens,
                 cached_tokens=cached_tokens,
                 cache_creation_tokens=cache_creation_tokens,
             )
         log.debug(
             "RandomRoutingLLMBackend: recorded usage tier=%s model=%s "
-            "prompt=%d completion=%d reasoning=%d cached=%d "
-            "cache_creation=%d",
+            "prompt=%d completion=%d cached=%d cache_creation=%d",
             tier, model, prompt_tokens, completion_tokens,
-            reasoning_tokens, cached_tokens, cache_creation_tokens,
+            cached_tokens, cache_creation_tokens,
         )
 
     # ------------------------------------------------------------------
@@ -662,18 +646,82 @@ class RandomRoutingLLMBackend(LLMBackend):
     # ------------------------------------------------------------------
 
     def get_routing_stats(self) -> dict[str, object]:
-        """Return a snapshot of accumulated routing statistics.
+        """Return a snapshot of accumulated statistics + server config.
 
-        Wire shape documented in
-        :mod:`nemo_switchyard.foundation.usage_cases.random_routing.random_routing_stats`.
-        When ``config.enable_stats`` is ``False``, returns a
-        well-formed but empty snapshot (all counters zero, ``models``
-        dict empty, ``tiers`` summary populated with the configured
-        model names) — callers don't have to special-case a disabled
-        router.
+        Two sections: the counters built by
+        :meth:`RoutingStats.to_dict` (documented in
+        :mod:`nemo_switchyard.foundation.usage_cases.random_routing.random_routing_stats`),
+        plus a ``_server_config`` block describing the immutable
+        launch configuration (preset, per-tier model / backend_format
+        / reasoning_effort / max_output_tokens / base_url, coin
+        bias, package version).  The leading underscore mirrors
+        ``_meta`` convention in the harness-written ``stats.json`` —
+        metadata, not counters.
+
+        ``_server_config`` is included even when ``enable_stats`` is
+        off; it's the answer to "what was this server configured to
+        do", which stays useful regardless of whether we're counting.
         """
         with self._stats_lock:
-            return self._stats.to_dict()
+            snapshot = self._stats.to_dict()
+        snapshot["_server_config"] = self._server_config_dict()
+        return snapshot
+
+    def _server_config_dict(self) -> dict[str, object]:
+        """Structured snapshot of the immutable launch config.
+
+        The single most useful review artifact from a benchmark run:
+        answers "what backend_format / reasoning_effort / model was
+        each tier running under" without the reviewer having to
+        re-derive it from the CLI flags, the preset source, or the
+        git commit.  A bug like routing Opus 4.7 via the OpenAI Chat
+        Completions path (which LiteLLM translates to a shape
+        Bedrock rejects) becomes visible at a glance.
+
+        ``api_key`` is deliberately **not** emitted — callers don't
+        need it for postmortem review and stats.json gets committed
+        to the repo under ``reports/tb_runs/``.  ``has_api_key`` is
+        a lossless-enough proxy for "was a key supplied explicitly vs
+        resolved from env / SDK default".
+        """
+        def _tier(tier: RandomRoutingTier) -> dict[str, object]:
+            tuning = tier.tuning
+            # ``ReasoningEffort`` inherits ``str`` so ``.value`` round-
+            # trips as a plain string; ``None`` stays ``None`` to
+            # distinguish "passthrough" from any concrete level.
+            effort = (
+                tuning.reasoning_effort.value
+                if tuning.reasoning_effort is not None
+                else None
+            )
+            return {
+                "model": tier.model,
+                "backend_format": tier.backend_format.value,
+                "reasoning_effort": effort,
+                "max_output_tokens": tuning.max_output_tokens,
+                "base_url": tier.base_url,
+                "has_api_key": tier.api_key is not None,
+            }
+
+        # Package version — useful when the run is from a pip-
+        # installed wheel and ``git_commit`` in the harness's
+        # ``_meta`` isn't meaningful.  Import locally so module load
+        # stays fast and a packaging-metadata import failure doesn't
+        # take out the whole stats endpoint.
+        try:
+            from importlib.metadata import PackageNotFoundError, version
+            switchyard_version: str | None = version("nemo-switchyard")
+        except (ImportError, PackageNotFoundError):
+            switchyard_version = None
+
+        return {
+            "preset": self._preset,
+            "strong_probability": self._config.strong_probability,
+            "enable_stats": self._config.enable_stats,
+            "switchyard_version": switchyard_version,
+            "strong": _tier(self._config.strong),
+            "weak": _tier(self._config.weak),
+        }
 
     def reset_routing_stats(self) -> None:
         """Reset all accumulated statistics to zero.

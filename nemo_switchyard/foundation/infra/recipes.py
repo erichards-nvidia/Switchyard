@@ -195,6 +195,7 @@ class SwitchyardV2Recipes:
         config: RandomRoutingConfig,
         *,
         rng: random.Random | None = None,
+        preset: str | None = None,
     ) -> SwitchyardV2:
         """Weighted-coin routing across two configured tiers.
 
@@ -269,6 +270,13 @@ class SwitchyardV2Recipes:
             rng: Optional pre-seeded :class:`random.Random` for
                 deterministic tests or reproducible A/B runs.  ``None``
                 creates a fresh per-instance RNG.
+            preset: Optional name of the
+                :class:`RandomRoutingPresets` factory that produced
+                ``config``.  Surfaced back through
+                ``GET /v1/routing/stats`` as
+                ``_server_config.preset`` so saved ``stats.json``
+                files self-document which shipping pair was used
+                (``None`` when the router was built from raw flags).
         """
         # Local import mirrors ``passthrough_recipe`` — keeps
         # ``SwitchyardV2Recipes`` light at module load time.
@@ -277,6 +285,6 @@ class SwitchyardV2Recipes:
         )
 
         return SwitchyardV2(
-            backend=RandomRoutingLLMBackend(config, rng=rng),
+            backend=RandomRoutingLLMBackend(config, rng=rng, preset=preset),
             translator=DefaultResponseTranslator(),
         )

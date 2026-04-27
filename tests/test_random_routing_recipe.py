@@ -125,6 +125,31 @@ class TestRecipeStructure:
         )
         assert rr_backend._rng is rng
 
+    def test_preset_forwarded_to_backend(self):
+        """Preset name reaches the backend so ``_server_config`` records it.
+
+        Guards the wiring between the CLI (sets ``args.preset``), the
+        recipe (accepts ``preset=``), and the backend (stores
+        ``self._preset`` for ``get_routing_stats`` to emit).
+        """
+        switchyard = SwitchyardV2Recipes.random_routing_recipe(
+            _openai_config(), preset="opus_47_minimax",
+        )
+        rr_backend = next(
+            c for c in switchyard.iter_components()
+            if isinstance(c, RandomRoutingLLMBackend)
+        )
+        assert rr_backend._preset == "opus_47_minimax"
+
+    def test_preset_defaults_to_none(self):
+        """No ``preset=`` kwarg → backend records ``None``."""
+        switchyard = SwitchyardV2Recipes.random_routing_recipe(_openai_config())
+        rr_backend = next(
+            c for c in switchyard.iter_components()
+            if isinstance(c, RandomRoutingLLMBackend)
+        )
+        assert rr_backend._preset is None
+
 
 # ---------------------------------------------------------------------------
 # Validation passthrough (all validation lives on the config dataclass)

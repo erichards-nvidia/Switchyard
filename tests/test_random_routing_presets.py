@@ -33,18 +33,24 @@ from nemo_switchyard.foundation.usage_cases.random_routing import (
 # loudly if anyone silently swaps the weak tier from Nemotron to
 # something else, or regresses an ``openai/`` prefix onto a
 # provider whose Inference Hub route uses the bare form.
-# All three Opus presets use version 4.6 — benchmark history
-# (PinchBench on Opus 4.6 + Nemotron) is built around this version
-# and newer point releases haven't shifted the routing sweet spot
-# enough to justify chasing them.  The ``opus_kimi`` preset routes
-# via Azure to dodge AWS Bedrock's 64-char ``toolSpec.name`` cap
-# that Claude Code's MCP tool names regularly trip; the benchmark-
-# focused ``opus_nemotron_super`` / ``opus_minimax`` presets stay
-# on Bedrock because their workloads don't inject MCP tools.
+#
+# We ship Opus 4.6 and 4.7 variants side-by-side — benchmark history
+# (PinchBench on Opus 4.6 + Nemotron) is built around 4.6, so that
+# pair stays the default-tested balance; ``*_47_*`` variants exist
+# for callers who want the newer generation and are willing to
+# re-validate the routing sweet spot.  The 4.6 ``opus_kimi`` preset
+# routes via Azure to dodge AWS Bedrock's 64-char ``toolSpec.name``
+# cap that Claude Code's MCP tool names regularly trip; no Azure
+# 4.7 deployment exists on Inference Hub today, so every 4.7
+# preset stays on Bedrock and Claude Code callers fall back to
+# ``opus_kimi`` when the cap bites.  The benchmark-focused
+# ``*_nemotron_super`` / ``*_minimax`` presets stay on Bedrock
+# because their workloads don't inject MCP tools.
 _MODEL_OPUS_4_6_BEDROCK = "aws/anthropic/bedrock-claude-opus-4-6"
 _MODEL_OPUS_4_6_AZURE = "azure/anthropic/claude-opus-4-6"
+_MODEL_OPUS_4_7_BEDROCK = "aws/anthropic/bedrock-claude-opus-4-7"
 _MODEL_GPT_5_2 = "openai/openai/openai/gpt-5.2"
-_MODEL_NEMOTRON_SUPER_V3 = "openai/nvidia/nvidia/nemotron-3-super-v3"
+_MODEL_NEMOTRON_SUPER_V3 = "nvidia/nvidia/nemotron-3-super-v3"
 _MODEL_KIMI_K2_6 = "nvidia/moonshotai/kimi-k2.6"
 _MODEL_MINIMAX_M2_7 = "nvidia/minimaxai/minimax-m2.7"
 
@@ -74,6 +80,9 @@ class TestRecipesRegistry:
             "gpt5_nemotron_super",
             "opus_kimi",
             "opus_minimax",
+            "opus_47_nemotron_super",
+            "opus_47_kimi",
+            "opus_47_minimax",
         }
 
 
@@ -123,14 +132,24 @@ class TestOpusNemotronSuperContract:
         assert config.weak.api_key is None
         assert config.weak.base_url == _INFERENCE_HUB
 
-    def test_default_tuning_high_reasoning_128k_budget(self):
+    def test_default_tuning_high_reasoning(self):
+        """Strong = 128k output budget; Nemotron weak tier gets 8192.
+
+        Nemotron Super v3 enforces ``prompt + max_tokens ≤ 131072`` —
+        the 128k fallback that works for Opus / MiniMax / Kimi leaves
+        only 3,072 prompt budget on Nemotron, which terminus-2 blows
+        past within a few turns.  Weak-tier tuning is
+        :func:`_tuning_nemotron` (8,192 output budget).
+        """
         config = RandomRoutingPresets.opus_nemotron_super()
-        expected = LLMBackendTuning(
+        assert config.strong.tuning == LLMBackendTuning(
             max_output_tokens=128_000,
             reasoning_effort=ReasoningEffort.HIGH,
         )
-        assert config.strong.tuning == expected
-        assert config.weak.tuning == expected
+        assert config.weak.tuning == LLMBackendTuning(
+            max_output_tokens=8_192,
+            reasoning_effort=ReasoningEffort.HIGH,
+        )
 
     def test_credential_overrides_reach_both_tiers(self):
         config = RandomRoutingPresets.opus_nemotron_super(
@@ -169,14 +188,17 @@ class TestGpt5NemotronSuperContract:
         assert config.strong.base_url == _INFERENCE_HUB
         assert config.weak.base_url == _INFERENCE_HUB
 
-    def test_default_tuning_high_reasoning_128k_budget(self):
+    def test_default_tuning_high_reasoning(self):
+        """Same asymmetry as ``opus_nemotron_super``: 128k strong, 8k Nemotron weak."""
         config = RandomRoutingPresets.gpt5_nemotron_super()
-        expected = LLMBackendTuning(
+        assert config.strong.tuning == LLMBackendTuning(
             max_output_tokens=128_000,
             reasoning_effort=ReasoningEffort.HIGH,
         )
-        assert config.strong.tuning == expected
-        assert config.weak.tuning == expected
+        assert config.weak.tuning == LLMBackendTuning(
+            max_output_tokens=8_192,
+            reasoning_effort=ReasoningEffort.HIGH,
+        )
 
     def test_credential_overrides_reach_both_tiers(self):
         config = RandomRoutingPresets.gpt5_nemotron_super(
@@ -259,6 +281,135 @@ class TestOpusMinimaxContract:
 
     def test_credential_overrides_reach_both_tiers(self):
         config = RandomRoutingPresets.opus_minimax(
+            api_key="sk-test",
+            base_url="https://custom.example/v1",
+        )
+        assert config.strong.api_key == "sk-test"
+        assert config.weak.api_key == "sk-test"
+
+
+# ---------------------------------------------------------------------------
+# opus_47_nemotron_super
+# ---------------------------------------------------------------------------
+
+
+class TestOpus47NemotronSuperContract:
+    """4.7 Bedrock counterpart to ``opus_nemotron_super``."""
+
+    def test_default_config(self):
+        config = RandomRoutingPresets.opus_47_nemotron_super()
+        assert config.strong.model == _MODEL_OPUS_4_7_BEDROCK
+        assert config.weak.model == _MODEL_NEMOTRON_SUPER_V3
+        # Strong tier runs on the Anthropic-native path — Opus 4.7 on
+        # Bedrock requires ``thinking.type=adaptive`` + ``output_config.effort``,
+        # which only :class:`AnthropicNativeLLMBackend` emits.  The
+        # OpenAI path's LiteLLM translation of ``reasoning_effort`` emits
+        # ``thinking.type=enabled`` which Opus 4.7 rejects.
+        assert config.strong.backend_format is BackendFormat.ANTHROPIC
+        assert config.weak.backend_format is BackendFormat.OPENAI
+        assert config.strong_probability == 0.5
+        assert config.strong.api_key is None
+        assert config.strong.base_url == _INFERENCE_HUB
+        assert config.weak.api_key is None
+        assert config.weak.base_url == _INFERENCE_HUB
+
+    def test_default_tuning_high_reasoning(self):
+        """Same asymmetry as ``opus_nemotron_super``: 128k strong, 8k Nemotron weak."""
+        config = RandomRoutingPresets.opus_47_nemotron_super()
+        assert config.strong.tuning == LLMBackendTuning(
+            max_output_tokens=128_000,
+            reasoning_effort=ReasoningEffort.HIGH,
+        )
+        assert config.weak.tuning == LLMBackendTuning(
+            max_output_tokens=8_192,
+            reasoning_effort=ReasoningEffort.HIGH,
+        )
+
+    def test_credential_overrides_reach_both_tiers(self):
+        config = RandomRoutingPresets.opus_47_nemotron_super(
+            api_key="sk-test",
+            base_url="https://custom.example/v1",
+        )
+        assert config.strong.api_key == "sk-test"
+        assert config.strong.base_url == "https://custom.example/v1"
+        assert config.weak.api_key == "sk-test"
+        assert config.weak.base_url == "https://custom.example/v1"
+
+
+# ---------------------------------------------------------------------------
+# opus_47_kimi
+# ---------------------------------------------------------------------------
+
+
+class TestOpus47KimiContract:
+    """4.7 Bedrock counterpart to ``opus_kimi``.
+
+    Unlike the 4.6 sibling — which routes via Azure to dodge
+    Bedrock's 64-char ``toolSpec.name`` cap — the 4.7 variant
+    stays on Bedrock because Inference Hub only ships Opus 4.7 via
+    Bedrock (no ``azure/anthropic/claude-opus-4-7`` route exists).
+    This test pins that split so a well-meaning "harmonise with
+    opus_kimi" cleanup fails here loudly rather than silently
+    shipping a model string the hub returns 404 on.
+    """
+
+    def test_default_config(self):
+        config = RandomRoutingPresets.opus_47_kimi()
+        assert config.strong.model == _MODEL_OPUS_4_7_BEDROCK
+        assert config.weak.model == _MODEL_KIMI_K2_6
+        # See TestOpus47NemotronSuperContract.test_default_config for
+        # why the strong tier runs on the Anthropic-native path.
+        assert config.strong.backend_format is BackendFormat.ANTHROPIC
+        assert config.weak.backend_format is BackendFormat.OPENAI
+        assert config.strong_probability == 0.5
+
+    def test_default_tuning_high_reasoning_128k_budget(self):
+        config = RandomRoutingPresets.opus_47_kimi()
+        expected = LLMBackendTuning(
+            max_output_tokens=128_000,
+            reasoning_effort=ReasoningEffort.HIGH,
+        )
+        assert config.strong.tuning == expected
+        assert config.weak.tuning == expected
+
+    def test_credential_overrides_reach_both_tiers(self):
+        config = RandomRoutingPresets.opus_47_kimi(
+            api_key="sk-test",
+            base_url="https://custom.example/v1",
+        )
+        assert config.strong.api_key == "sk-test"
+        assert config.weak.api_key == "sk-test"
+
+
+# ---------------------------------------------------------------------------
+# opus_47_minimax
+# ---------------------------------------------------------------------------
+
+
+class TestOpus47MinimaxContract:
+    """4.7 Bedrock counterpart to ``opus_minimax``."""
+
+    def test_default_config(self):
+        config = RandomRoutingPresets.opus_47_minimax()
+        assert config.strong.model == _MODEL_OPUS_4_7_BEDROCK
+        assert config.weak.model == _MODEL_MINIMAX_M2_7
+        # See TestOpus47NemotronSuperContract.test_default_config for
+        # why the strong tier runs on the Anthropic-native path.
+        assert config.strong.backend_format is BackendFormat.ANTHROPIC
+        assert config.weak.backend_format is BackendFormat.OPENAI
+        assert config.strong_probability == 0.5
+
+    def test_default_tuning_high_reasoning_128k_budget(self):
+        config = RandomRoutingPresets.opus_47_minimax()
+        expected = LLMBackendTuning(
+            max_output_tokens=128_000,
+            reasoning_effort=ReasoningEffort.HIGH,
+        )
+        assert config.strong.tuning == expected
+        assert config.weak.tuning == expected
+
+    def test_credential_overrides_reach_both_tiers(self):
+        config = RandomRoutingPresets.opus_47_minimax(
             api_key="sk-test",
             base_url="https://custom.example/v1",
         )

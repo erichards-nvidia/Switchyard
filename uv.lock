@@ -2409,17 +2409,21 @@ wheels = [
 
 [[package]]
 name = "nemo-switchyard"
-version = "0.2.0.dev0"
+version = "0.2.0.dev1"
 source = { editable = "." }
 dependencies = [
     { name = "anthropic" },
     { name = "fastapi" },
+    { name = "httpx" },
     { name = "openai" },
     { name = "sse-starlette" },
     { name = "uvicorn", extra = ["standard"] },
 ]
 
 [package.optional-dependencies]
+agents = [
+    { name = "openai-agents" },
+]
 benchmark = [
     { name = "harbor", marker = "python_full_version >= '3.12'" },
 ]
@@ -2435,6 +2439,9 @@ dev = [
     { name = "ruff" },
     { name = "socksio" },
 ]
+gpu = [
+    { name = "routellm", extra = ["serve"] },
+]
 langgraph = [
     { name = "langchain-mcp-adapters" },
     { name = "langchain-openai" },
@@ -2447,15 +2454,17 @@ v1 = [
 
 [package.metadata]
 requires-dist = [
-    { name = "anthropic", specifier = ">=0.94.1" },
+    { name = "anthropic", specifier = ">=0.94.1,<1.0" },
     { name = "fastapi", specifier = ">=0.109.0,<1.0" },
     { name = "harbor", marker = "python_full_version >= '3.12' and extra == 'benchmark'", git = "https://github.com/laude-institute/harbor.git?rev=edff2f966ad398a5b2bf9d97f2f17c59c54c4065" },
+    { name = "httpx", specifier = ">=0.28.0,<1.0" },
     { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.28.0" },
     { name = "langchain-mcp-adapters", marker = "extra == 'langgraph'", specifier = ">=0.1" },
     { name = "langchain-openai", marker = "extra == 'langgraph'", specifier = ">=0.3" },
     { name = "langgraph", marker = "extra == 'langgraph'", specifier = ">=0.3" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.0.0" },
     { name = "openai", specifier = ">=2.30.0,<3.0" },
+    { name = "openai-agents", marker = "extra == 'agents'", specifier = ">=0.13.0,<1.0" },
     { name = "openai-agents", marker = "extra == 'v1'", specifier = ">=0.13.0,<1.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=7.4.0" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.21.0" },
@@ -2463,13 +2472,14 @@ requires-dist = [
     { name = "pytest-mock", marker = "extra == 'dev'", specifier = ">=3.12.0" },
     { name = "pytest-timeout", marker = "extra == 'dev'", specifier = ">=2.2.0" },
     { name = "respx", marker = "extra == 'dev'", specifier = ">=0.20.0" },
+    { name = "routellm", extras = ["serve"], marker = "extra == 'gpu'", specifier = ">=0.1.0,<1.0" },
     { name = "routellm", extras = ["serve"], marker = "extra == 'v1'", specifier = ">=0.1.0,<1.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.1.0" },
     { name = "socksio", marker = "extra == 'dev'", specifier = ">=1.0.0" },
     { name = "sse-starlette", specifier = ">=2.0.0,<3.0" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.27.0,<1.0" },
 ]
-provides-extras = ["v1", "benchmark", "langgraph", "dev"]
+provides-extras = ["gpu", "agents", "v1", "benchmark", "langgraph", "dev"]
 
 [[package]]
 name = "networkx"

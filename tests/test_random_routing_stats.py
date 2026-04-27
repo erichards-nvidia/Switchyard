@@ -39,7 +39,6 @@ from openai.types.chat.chat_completion_chunk import Choice as ChunkChoice
 from openai.types.chat.chat_completion_chunk import ChoiceDelta
 from openai.types.chat.chat_completion_message import ChatCompletionMessage
 from openai.types.completion_usage import (
-    CompletionTokensDetails,
     CompletionUsage,
     PromptTokensDetails,
 )
@@ -98,21 +97,18 @@ class TestModelTokenStats:
         bucket.record_usage(
             prompt_tokens=100,
             completion_tokens=50,
-            reasoning_tokens=10,
             cached_tokens=20,
             cache_creation_tokens=5,
         )
         bucket.record_usage(
             prompt_tokens=200,
             completion_tokens=80,
-            reasoning_tokens=15,
             cached_tokens=0,
             cache_creation_tokens=0,
         )
         assert bucket.prompt_tokens == 300
         assert bucket.completion_tokens == 130
         assert bucket.total_tokens == 430
-        assert bucket.reasoning_tokens == 25
         assert bucket.cached_tokens == 20
         assert bucket.cache_creation_tokens == 5
 
@@ -154,7 +150,7 @@ class TestRoutingStats:
         assert snap["total_requests"] == 0
         assert snap["total_tokens"] == {
             "prompt": 0, "completion": 0, "total": 0,
-            "reasoning": 0, "cached": 0, "cache_creation": 0,
+            "cached": 0, "cache_creation": 0,
         }
         assert snap["models"] == {}
         # Tiers summary is populated even with zero traffic.
@@ -306,12 +302,11 @@ def _make_request() -> OpenAIChatRequest:
 
 
 class TestOpenAIChatUsageExtraction:
-    async def test_records_prompt_completion_reasoning_cached(self) -> None:
+    async def test_records_prompt_completion_cached(self) -> None:
         usage = CompletionUsage(
             prompt_tokens=1000,
             completion_tokens=500,
             total_tokens=1500,
-            completion_tokens_details=CompletionTokensDetails(reasoning_tokens=120),
             prompt_tokens_details=PromptTokensDetails(cached_tokens=200),
         )
         completion = ChatCompletion(
@@ -333,7 +328,6 @@ class TestOpenAIChatUsageExtraction:
         m = snap["models"]["strong-model"]
         assert m["prompt_tokens"] == 1000
         assert m["completion_tokens"] == 500
-        assert m["reasoning_tokens"] == 120
         assert m["cached_tokens"] == 200
         # OpenAI has no cache-write counter.
         assert m["cache_creation_tokens"] == 0
@@ -392,7 +386,6 @@ class TestOpenAIResponsesUsageExtraction:
         m = backend.get_routing_stats()["models"]["strong-model"]
         assert m["prompt_tokens"] == 800
         assert m["completion_tokens"] == 400
-        assert m["reasoning_tokens"] == 90
         assert m["cached_tokens"] == 150  # would be 0 under V1's buggy path
         assert m["cache_creation_tokens"] == 0
 
@@ -447,8 +440,6 @@ class TestAnthropicUsageExtraction:
         assert m["completion_tokens"] == 300
         assert m["cached_tokens"] == 400
         assert m["cache_creation_tokens"] == 200
-        # Anthropic has no reasoning-token counter on Messages API.
-        assert m["reasoning_tokens"] == 0
 
     async def test_none_cache_counters_default_to_zero(self) -> None:
         """Anthropic SDK sends ``None`` when no caching happened."""
@@ -640,7 +631,6 @@ class TestOpenAIResponsesStreamingCapture:
         assert m["prompt_tokens"] == 400
         assert m["completion_tokens"] == 200
         assert m["cached_tokens"] == 100
-        assert m["reasoning_tokens"] == 60
 
 
 # ---------------------------------------------------------------------------

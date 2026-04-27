@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import random
-from typing import Any
+from typing import Any, cast
 from unittest.mock import patch
 
 import pytest
@@ -16,6 +16,10 @@ from nemo_switchyard.foundation.chat_request import (
 from nemo_switchyard.foundation.chat_response.base import (
     ChatResponse,
     ChatResponseType,
+)
+from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
+    LLMBackendTuning,
+    ReasoningEffort,
 )
 from nemo_switchyard.foundation.infra.backends.openai_llm_backend import OpenAILLMBackend
 from nemo_switchyard.foundation.infra.roles import LLMBackend
@@ -493,3 +497,137 @@ class TestHeterogeneousTiers:
             c["body_snapshot"]["model"] == "gpt-4o-mini"
             for c in weak.calls
         )
+
+
+# ---------------------------------------------------------------------------
+# _server_config in get_routing_stats()
+# ---------------------------------------------------------------------------
+
+
+class TestServerConfigInStats:
+    """``get_routing_stats()`` surfaces the immutable launch config.
+
+    Regression guard for the TB2 postmortem that motivated the
+    feature: a run that silently used the wrong ``backend_format``
+    on an Anthropic-only model had no visible signal in saved
+    ``stats.json``.  ``_server_config.{strong,weak}.backend_format``
+    now makes that mismatch dispositive at review time.
+    """
+
+    def test_server_config_block_present_with_expected_fields(self):
+        """Heterogeneous config, non-None preset + tuning — full shape."""
+        strong_tier = RandomRoutingTier(
+            model="aws/anthropic/bedrock-claude-opus-4-7",
+            backend_format=BackendFormat.ANTHROPIC,
+            api_key="strong-k",
+            base_url="https://inference-api.nvidia.com/v1",
+            tuning=LLMBackendTuning(
+                max_output_tokens=128_000,
+                reasoning_effort=ReasoningEffort.HIGH,
+            ),
+        )
+        weak_tier = RandomRoutingTier(
+            model="nvidia/minimaxai/minimax-m2.7",
+            backend_format=BackendFormat.OPENAI,
+            api_key="weak-k",
+            base_url="https://inference-api.nvidia.com/v1",
+            tuning=LLMBackendTuning(
+                max_output_tokens=64_000,
+                reasoning_effort=ReasoningEffort.MEDIUM,
+            ),
+        )
+        config = RandomRoutingConfig(
+            strong=strong_tier, weak=weak_tier,
+            strong_probability=0.75,
+        )
+        with patch.object(
+            RandomRoutingLLMBackend, "_build_backend",
+            side_effect=[_RecordingBackend(tag="s"), _RecordingBackend(tag="w")],
+        ):
+            router = RandomRoutingLLMBackend(
+                config, preset="opus_47_minimax",
+            )
+
+        snapshot = router.get_routing_stats()
+        cfg = cast("dict[str, Any]", snapshot["_server_config"])
+        assert cfg["preset"] == "opus_47_minimax"
+        assert cfg["strong_probability"] == 0.75
+        assert cfg["enable_stats"] is True
+        # Version may be None in editable installs without metadata;
+        # the key must exist either way so consumers can rely on the
+        # shape without guarding each access.
+        assert "switchyard_version" in cfg
+
+        assert cfg["strong"] == {
+            "model": "aws/anthropic/bedrock-claude-opus-4-7",
+            "backend_format": "anthropic",
+            "reasoning_effort": "high",
+            "max_output_tokens": 128_000,
+            "base_url": "https://inference-api.nvidia.com/v1",
+            "has_api_key": True,
+        }
+        assert cfg["weak"] == {
+            "model": "nvidia/minimaxai/minimax-m2.7",
+            "backend_format": "openai",
+            "reasoning_effort": "medium",
+            "max_output_tokens": 64_000,
+            "base_url": "https://inference-api.nvidia.com/v1",
+            "has_api_key": True,
+        }
+
+    def test_preset_none_and_passthrough_tuning(self):
+        """Raw-flag launch: ``preset`` is None; tuning fields are None."""
+        router = _make_router()  # no preset, default LLMBackendTuning
+        snapshot = router.get_routing_stats()
+        cfg = cast("dict[str, Any]", snapshot["_server_config"])
+        assert cfg["preset"] is None
+        # Default LLMBackendTuning → both effort and budget are None.
+        assert cfg["strong"]["reasoning_effort"] is None
+        assert cfg["strong"]["max_output_tokens"] is None
+        assert cfg["weak"]["reasoning_effort"] is None
+
+    def test_api_key_absent_flagged_as_false(self):
+        """No explicit key → ``has_api_key: False`` (never leaks the key itself)."""
+        config = RandomRoutingConfig(
+            strong=RandomRoutingTier(
+                model="s", backend_format=BackendFormat.OPENAI,
+                api_key=None, base_url=None,
+            ),
+            weak=RandomRoutingTier(
+                model="w", backend_format=BackendFormat.OPENAI,
+                api_key=None, base_url=None,
+            ),
+        )
+        with patch.object(
+            RandomRoutingLLMBackend, "_build_backend",
+            side_effect=[_RecordingBackend(tag="s"), _RecordingBackend(tag="w")],
+        ):
+            router = RandomRoutingLLMBackend(config)
+        cfg = cast("dict[str, Any]", router.get_routing_stats()["_server_config"])
+        assert cfg["strong"]["has_api_key"] is False
+        assert cfg["weak"]["has_api_key"] is False
+        # Belt-and-braces: neither tier emits a raw ``api_key`` field
+        # (the boolean ``has_api_key`` is the only acceptable surface).
+        # Done with explicit key membership rather than substring match
+        # since ``has_api_key`` contains ``api_key`` as a substring.
+        assert "api_key" not in cfg["strong"]
+        assert "api_key" not in cfg["weak"]
+
+    def test_counters_and_config_coexist_in_one_snapshot(self):
+        """Config block must not displace existing ``tiers`` / ``models`` keys."""
+        router = _make_router()
+        snapshot = router.get_routing_stats()
+        # Existing shape from RoutingStats.to_dict is intact.
+        assert "total_requests" in snapshot
+        assert "total_tokens" in snapshot
+        assert "models" in snapshot
+        assert "tiers" in snapshot
+        assert "_server_config" in snapshot
+
+
+# NOTE: ``stream_options.include_usage=True`` injection now lives in
+# :class:`OpenAILLMBackend` itself (``_ensure_stream_usage``), covering
+# every consumer of the backend — passthrough, latency-service, codex,
+# claude-code launches, and random routing.  See
+# ``tests/test_switchyard_v2.py::TestOpenAILLMBackend`` for the
+# canonical regression tests.

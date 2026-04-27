@@ -184,6 +184,44 @@ class TestOpenAILLMBackend:
         await backend.call(ctx, make_request(model="gpt-4o-mini"))
         assert ctx.metadata["_proxy_actual_model"] == "gpt-4o-mini"
 
+    async def test_unknown_body_fields_are_routed_to_extra_body(self):
+        """Harbor's ``--ak session_id=...`` lands as an extra field on
+        the request body.  ``AsyncCompletions.create`` rejects unknown
+        kwargs with ``TypeError``, so the backend must shuttle
+        non-SDK fields through ``extra_body`` (which the SDK forwards
+        to the server verbatim).  Regression test for the p=0.5 TB2.0
+        sweep where every weak-tier call 500'd on ``session_id``.
+        """
+        from openai import AsyncOpenAI
+
+        from nemo_switchyard.core.llm_client import OpenAILLMClient
+
+        # Build a real OpenAILLMClient so the backend introspects the
+        # real ``AsyncOpenAI.chat.completions.create`` signature.  Then
+        # stub ``acompletion`` so nothing hits the network.
+        real_client = OpenAILLMClient(api_key="sk-test", base_url="http://127.0.0.1")
+        assert isinstance(real_client.async_client, AsyncOpenAI)
+        real_client.acompletion = AsyncMock(return_value=make_completion())  # type: ignore[method-assign]
+
+        backend = OpenAILLMBackend(real_client)
+        # Harbor-style body: known SDK fields + an unknown ``session_id``.
+        req = OpenAIChatRequest({
+            "model": "gpt-4o",
+            "messages": [{"role": "user", "content": "hi"}],
+            "session_id": "tb-sweep-p0.5",  # the smoking gun
+        })
+
+        await backend.call(ProxyContext(), req)
+
+        call_kwargs = real_client.acompletion.call_args.kwargs
+        # The SDK's named kwargs flow through directly.
+        assert call_kwargs["model"] == "gpt-4o"
+        assert call_kwargs["messages"] == [{"role": "user", "content": "hi"}]
+        # ``session_id`` must NOT appear as a direct kwarg (would TypeError).
+        assert "session_id" not in call_kwargs
+        # It landed in extra_body instead, so the upstream still sees it.
+        assert call_kwargs["extra_body"] == {"session_id": "tb-sweep-p0.5"}
+
     async def test_streaming_injects_include_usage(self):
         """Streaming requests must opt in to ``stream_options.include_usage``.
 

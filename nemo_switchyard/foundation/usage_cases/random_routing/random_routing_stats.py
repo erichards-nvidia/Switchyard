@@ -18,7 +18,6 @@ The wire shape returned by :meth:`RoutingStats.to_dict`::
         "total_requests": int,
         "total_tokens": {
             "prompt": int, "completion": int, "total": int,
-            "reasoning": int,                # subset of completion
             "cached": int,                   # subset of prompt (cache reads)
             "cache_creation": int,           # subset of prompt (cache writes)
         },
@@ -29,7 +28,6 @@ The wire shape returned by :meth:`RoutingStats.to_dict`::
                 "prompt_tokens": int,
                 "completion_tokens": int,
                 "total_tokens": int,
-                "reasoning_tokens": int,
                 "cached_tokens": int,
                 "cache_creation_tokens": int,
                 "token_pct": float,          # share of total tokens
@@ -72,15 +70,18 @@ class ModelTokenStats:
       uniform across backends.
     * ``completion_tokens`` — total output tokens.  OpenAI
       ``completion_tokens`` / Responses ``output_tokens`` / Anthropic
-      ``output_tokens``.
+      ``output_tokens``.  On providers that expose reasoning tokens
+      (OpenAI o-series, GPT-5) those are already counted here — the
+      field is the total billed output regardless of how much of it
+      was chain-of-thought.  Anthropic's ``output_tokens`` similarly
+      folds thinking into the single output count.  We deliberately
+      don't split reasoning out: the Anthropic Messages API doesn't
+      expose the breakdown, and most OpenAI-compatible hosts
+      (MiniMax / Nemotron / Kimi / generic vLLM) leave
+      ``completion_tokens_details.reasoning_tokens`` unpopulated —
+      so a "reasoning" field would be zero on ~every tier we ship.
+      Re-add if a tier lands where the provider actually reports it.
     * ``total_tokens`` — ``prompt_tokens + completion_tokens``.
-    * ``reasoning_tokens`` — subset of ``completion_tokens`` spent on
-      thinking / chain-of-thought.  Reported by OpenAI (Chat +
-      Responses) when the provider fills
-      ``completion_tokens_details.reasoning_tokens`` /
-      ``output_tokens_details.reasoning_tokens``.  Anthropic does not
-      expose a thinking-token count on the Messages API so this stays
-      at 0 for Anthropic tiers.
     * ``cached_tokens`` — subset of ``prompt_tokens`` served from the
       provider's prompt cache (cache *read* / hit).  Priced at 0.1× on
       Anthropic.
@@ -96,7 +97,6 @@ class ModelTokenStats:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     total_tokens: int = 0
-    reasoning_tokens: int = 0       # subset of completion_tokens
     cached_tokens: int = 0          # subset of prompt_tokens (cache reads)
     cache_creation_tokens: int = 0  # subset of prompt_tokens (cache writes)
 
@@ -105,7 +105,6 @@ class ModelTokenStats:
         *,
         prompt_tokens: int,
         completion_tokens: int,
-        reasoning_tokens: int = 0,
         cached_tokens: int = 0,
         cache_creation_tokens: int = 0,
     ) -> None:
@@ -135,7 +134,6 @@ class ModelTokenStats:
         self.prompt_tokens += prompt_tokens
         self.completion_tokens += completion_tokens
         self.total_tokens += prompt_tokens + completion_tokens
-        self.reasoning_tokens += reasoning_tokens
         self.cached_tokens += cached_tokens
         self.cache_creation_tokens += cache_creation_tokens
 
@@ -200,7 +198,6 @@ class RoutingStats:
         *,
         prompt_tokens: int,
         completion_tokens: int,
-        reasoning_tokens: int = 0,
         cached_tokens: int = 0,
         cache_creation_tokens: int = 0,
     ) -> None:
@@ -208,7 +205,6 @@ class RoutingStats:
         self.ensure_model(model, tier).record_usage(
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
-            reasoning_tokens=reasoning_tokens,
             cached_tokens=cached_tokens,
             cache_creation_tokens=cache_creation_tokens,
         )
@@ -254,7 +250,6 @@ class RoutingStats:
                 "prompt_tokens": bucket.prompt_tokens,
                 "completion_tokens": bucket.completion_tokens,
                 "total_tokens": bucket.total_tokens,
-                "reasoning_tokens": bucket.reasoning_tokens,
                 "cached_tokens": bucket.cached_tokens,
                 "cache_creation_tokens": bucket.cache_creation_tokens,
                 "token_pct": round(
@@ -279,7 +274,6 @@ class RoutingStats:
                 "prompt": total_prompt,
                 "completion": total_completion,
                 "total": total_tokens,
-                "reasoning": self._sum("reasoning_tokens"),
                 "cached": self._sum("cached_tokens"),
                 "cache_creation": self._sum("cache_creation_tokens"),
             },

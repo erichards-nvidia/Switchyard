@@ -133,9 +133,16 @@ class TestAnthropicNativeLLMBackend:
 
     async def test_unknown_body_fields_routed_through_extra_body(self):
         """Fields Claude Code sends that aren't in the installed SDK's
-        ``messages.create`` signature (``context_management``, new beta
-        fields, etc.) must land in ``extra_body`` — the SDK raises
-        ``TypeError`` on unknown kwargs at runtime.
+        ``messages.create`` signature (new beta fields, etc.) must
+        land in ``extra_body`` — the SDK raises ``TypeError`` on
+        unknown kwargs at runtime.
+
+        ``context_management`` would historically be the canonical
+        example here, but it's now stripped unconditionally for
+        Bedrock compatibility (see
+        :attr:`AnthropicNativeLLMBackend._STRIPPED_REQUEST_FIELDS`),
+        so we use a generic future-beta-field for the extra_body
+        routing test.
         """
         client = _make_client()
         backend = AnthropicNativeLLMBackend(client)
@@ -147,7 +154,6 @@ class TestAnthropicNativeLLMBackend:
             # Known to the fake SDK signature — should stay as kwargs:
             "temperature": 0.7,
             # Unknown — should be bundled into extra_body:
-            "context_management": {"strategy": "auto"},
             "future_beta_field": "x",
         })
         await backend.call(ProxyContext(), req)
@@ -157,14 +163,39 @@ class TestAnthropicNativeLLMBackend:
         assert call_kwargs["model"] == "claude-sonnet-4-5"
         assert call_kwargs["temperature"] == 0.7
         # Unknown fields bundled into extra_body.
-        assert call_kwargs["extra_body"] == {
-            "context_management": {"strategy": "auto"},
-            "future_beta_field": "x",
-        }
+        assert call_kwargs["extra_body"] == {"future_beta_field": "x"}
         # Unknown fields must NOT also appear as top-level kwargs
         # (that's what triggers the TypeError in real usage).
-        assert "context_management" not in call_kwargs
         assert "future_beta_field" not in call_kwargs
+
+    async def test_context_management_is_stripped_for_bedrock_compat(self):
+        """``context_management`` is unconditionally stripped before
+        the SDK call.
+
+        Bedrock's Opus deployment rejects this Anthropic-native field
+        with ``"context_management: Extra inputs are not permitted"``
+        — observed during a Claude Code 2.1.119 smoke test against
+        ``aws/anthropic/bedrock-claude-opus-4-7``.  We don't know at
+        backend-construction time whether the upstream is Bedrock or
+        native, so we strip on every call.
+        """
+        client = _make_client()
+        backend = AnthropicNativeLLMBackend(client)
+
+        req = AnthropicChatRequest({
+            "model": "claude-sonnet-4-5",
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 100,
+            "context_management": {"strategy": "auto"},
+        })
+        await backend.call(ProxyContext(), req)
+
+        call_kwargs = client.messages.create.spy.call_args.kwargs
+        # Stripped from direct kwargs.
+        assert "context_management" not in call_kwargs
+        # And not silently shuttled through extra_body either —
+        # ``extra_body`` should be absent (no other unknowns).
+        assert "extra_body" not in call_kwargs
 
     async def test_caller_supplied_extra_body_is_preserved(self):
         """If the request body already carries ``extra_body`` (e.g. a
@@ -179,14 +210,14 @@ class TestAnthropicNativeLLMBackend:
             "messages": [{"role": "user", "content": "hi"}],
             "max_tokens": 100,
             "extra_body": {"caller_field": "caller_value"},
-            "context_management": {"strategy": "auto"},
+            "future_beta_field": "x",
         })
         await backend.call(ProxyContext(), req)
 
         call_kwargs = client.messages.create.spy.call_args.kwargs
         assert call_kwargs["extra_body"] == {
             "caller_field": "caller_value",
-            "context_management": {"strategy": "auto"},
+            "future_beta_field": "x",
         }
 
 

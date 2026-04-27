@@ -1,0 +1,94 @@
+{
+  "total_requests": 2823,
+  "total_tokens": {
+    "prompt": 23223837,
+    "completion": 1294323,
+    "total": 24518160,
+    "reasoning": 0,
+    "cached": 0,
+    "cache_creation": 0
+  },
+  "models": {
+    "nvidia/minimaxai/minimax-m2.7": {
+      "tier": "weak",
+      "calls": 1465,
+      "prompt_tokens": 0,
+      "completion_tokens": 0,
+      "total_tokens": 0,
+      "reasoning_tokens": 0,
+      "cached_tokens": 0,
+      "cache_creation_tokens": 0,
+      "token_pct": 0.0
+    },
+    "aws/anthropic/bedrock-claude-opus-4-7": {
+      "tier": "strong",
+      "calls": 1358,
+      "prompt_tokens": 23223837,
+      "completion_tokens": 1294323,
+      "total_tokens": 24518160,
+      "reasoning_tokens": 0,
+      "cached_tokens": 0,
+      "cache_creation_tokens": 0,
+      "token_pct": 100.0
+    }
+  },
+  "tiers": {
+    "strong": {
+      "model": "aws/anthropic/bedrock-claude-opus-4-7",
+      "calls": 1358,
+      "request_pct": 48.1,
+      "total_tokens": 24518160,
+      "token_pct": 100.0
+    },
+    "weak": {
+      "model": "nvidia/minimaxai/minimax-m2.7",
+      "calls": 1465,
+      "request_pct": 51.9,
+      "total_tokens": 0,
+      "token_pct": 0.0
+    }
+  },
+  "_meta": {
+    "timestamp": "2026-04-24_08-45-29",
+    "server_flavor": "switchyard_v2_random_routing",
+    "strong_probability": 0.5,
+    "dataset": "terminal-bench@2.0",
+    "agent": "terminus-2",
+    "model": "openai/gpt-5.2",
+    "n_concurrent": 4,
+    "reasoning_effort": "high",
+    "port": 4000,
+    "server_url": "http://127.0.0.1:4000",
+    "smoke": false,
+    "task_id": null,
+    "n_tasks": null,
+    "harbor_exit_code": 0,
+    "git_branch": "linj_refactor_20",
+    "git_commit": "9c47f7d",
+    "git_dirty": true,
+    "hostname": "CLPW4W5QDN",
+    "python_version": "3.12.12",
+    "user": "linj"
+  },
+  "cost_estimate": {
+    "models": {
+      "nvidia/minimaxai/minimax-m2.7": {
+        "base_input_cost": 0.0,
+        "cached_input_cost": 0.0,
+        "cache_write_cost": 0.0,
+        "input_cost": 0.0,
+        "output_cost": 0.0,
+        "total_cost": 0.0
+      },
+      "aws/anthropic/bedrock-claude-opus-4-7": {
+        "base_input_cost": 116.119185,
+        "cached_input_cost": 0.0,
+        "cache_write_cost": 0.0,
+        "input_cost": 116.119185,
+        "output_cost": 32.358075,
+        "total_cost": 148.47726
+      }
+    },
+    "total_cost": 148.47726
+  }
+}

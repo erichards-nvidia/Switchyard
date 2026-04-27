@@ -29,11 +29,19 @@ cost estimate appended. Top-level keys:
 - `total_requests`, `total_tokens` — router totals
 - `tiers.strong`, `tiers.weak` — per-tier `{model, calls, request_pct, total_tokens, token_pct}`
 - `models.<name>` — per-model token breakdown (`prompt_tokens`, `completion_tokens`,
-  `reasoning_tokens`, `cached_tokens`, `cache_creation_tokens`, `token_pct`)
+  `cached_tokens`, `cache_creation_tokens`, `token_pct`)
 - `cost_estimate` — USD totals from `nemo_switchyard.core.cost_estimator.estimate_cost`
 - `_meta` — `timestamp`, `strong_probability`, dataset / agent / model,
-  `n_concurrent`, `reasoning_effort`, `harbor_exit_code`, `git_branch`,
-  `git_commit`, `git_dirty`, `hostname`, `user`, Python version
+  `n_concurrent`, `client_reasoning_effort` (Harbor-side knob), `harbor_exit_code`,
+  `git_branch`, `git_commit`, `git_dirty`, `hostname`, `user`, Python version
+- `_server_config` — immutable launch config the server was running under:
+  `preset` (or null), `strong_probability`, `enable_stats`, `switchyard_version`,
+  and per-tier `strong.{model, backend_format, reasoning_effort, max_output_tokens,
+  base_url, has_api_key}` / `weak.{...}`. Written by the server and surfaced
+  through `GET /v1/routing/stats`; this is the answer to "what did each tier
+  actually run as?" — the bug vector that routed Opus 4.7 through the OpenAI
+  Chat Completions path would show as `strong.backend_format="openai"` on an
+  `aws/anthropic/*` model
 
 ### `harbor_result.json`
 
