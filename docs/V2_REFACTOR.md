@@ -238,6 +238,36 @@ everyone runs mypy, and the YAML config path bypasses types entirely.
 The builder is the last line of defense: illegal states are caught at
 construction time, not request time.
 
+Before the full builder lands, the same shape exists as first-class
+pipeline sugar. The pipelines are composites that implement the same
+role ABCs as their children, so `SwitchyardV2` does not need separate
+constructor parameters for them:
+
+```python
+request_processors = (
+    RequestPipeline()
+    .then(RequestBufferProcessor())
+    .then(RouteLLMProcessor(routellm_config))
+)
+
+response_processors = (
+    ResponsePipeline()
+    .then(StatsResponseProcessor(stats_accumulator))
+    .then(StreamingDataLoggingProcessor(trace_config))
+)
+
+switchyard = SwitchyardV2(
+    request_processors=request_processors,
+    backend=OpenAILLMBackend(config),
+    response_processors=response_processors,
+    translator=DefaultResponseTranslator(),
+)
+```
+
+Each pipeline validates its children at construction time and in
+`.then()`, then runs them in order via the role method:
+`RequestPipeline.process()` or `ResponsePipeline.process()`.
+
 Per-middleware `timeout_s` overrides let a routing classifier request processor
 use 500ms while a request buffer uses the default 5s.
 
@@ -763,6 +793,8 @@ a file's location answers "what kind of thing is this?" at a glance:
 foundation/infra/
 ├── __init__.py              # public re-exports (stable surface)
 ├── roles.py                 # the 4 role ABCs — chain contract
+├── request_pipeline.py      # RequestPipeline composite
+├── response_pipeline.py     # ResponsePipeline composite
 ├── switchyard_v2.py         # chain executor
 ├── recipes.py               # SwitchyardV2Recipes
 ├── stats_accumulator.py     # shared state (no role) — top-level

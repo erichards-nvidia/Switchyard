@@ -10,10 +10,13 @@ Runs the chain end-to-end for a single request.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from typing import ClassVar
 
 from nemo_switchyard.core.proxy_context import ProxyContext
 from nemo_switchyard.foundation.chat_request.base import ChatRequest
+from nemo_switchyard.foundation.infra.request_pipeline import RequestPipeline
+from nemo_switchyard.foundation.infra.response_pipeline import ResponsePipeline
 from nemo_switchyard.foundation.infra.roles import (
     LLMBackend,
     RequestProcessor,
@@ -42,14 +45,14 @@ class SwitchyardV2:
     def __init__(
         self,
         *,
-        request_processors: list[RequestProcessor] | None = None,
+        request_processors: Iterable[RequestProcessor] | None = None,
         backend: LLMBackend,
-        response_processors: list[ResponseProcessor] | None = None,
+        response_processors: Iterable[ResponseProcessor] | None = None,
         translator: ResponseTranslator,
     ) -> None:
-        self._request_processors = request_processors or []
+        self._request_pipeline = RequestPipeline(request_processors)
         self._backend = backend
-        self._response_processors = response_processors or []
+        self._response_pipeline = ResponsePipeline(response_processors)
         self._translator = translator
 
     def iter_components(
@@ -67,9 +70,9 @@ class SwitchyardV2:
         backend, response processors, and the terminal translator.
         """
         return [
-            *self._request_processors,
+            *self._request_pipeline.iter_processors(),
             self._backend,
-            *self._response_processors,
+            *self._response_pipeline.iter_processors(),
             self._translator,
         ]
 
@@ -82,12 +85,10 @@ class SwitchyardV2:
         """
         ctx = ProxyContext()
 
-        for req_proc in self._request_processors:
-            request = await req_proc.process(ctx, request)
+        request = await self._request_pipeline.process(ctx, request)
 
         response = await self._backend.call(ctx, request)
 
-        for resp_proc in self._response_processors:
-            response = await resp_proc.process(ctx, response)
+        response = await self._response_pipeline.process(ctx, response)
 
         return await self._translator.translate(ctx, request, response)

@@ -1,13 +1,18 @@
 """Tests for nemo_switchyard.foundation.infra — role ABCs."""
 
 import pytest
+from openai.types.chat import ChatCompletion
+from openai.types.chat.chat_completion import Choice
+from openai.types.chat.chat_completion_message import ChatCompletionMessage
 
 from nemo_switchyard.core.proxy_context import ProxyContext
 from nemo_switchyard.foundation.chat_request import ChatRequestType, OpenAIChatRequest
 from nemo_switchyard.foundation.chat_response import CompletionChatResponse
 from nemo_switchyard.foundation.infra import (
     LLMBackend,
+    RequestPipeline,
     RequestProcessor,
+    ResponsePipeline,
     ResponseProcessor,
     ResponseTranslator,
 )
@@ -58,6 +63,15 @@ class PassthroughProcessor(RequestProcessor):
         return request
 
 
+class TaggedRequestProcessor(RequestProcessor):
+    def __init__(self, tag: str) -> None:
+        self._tag = tag
+
+    async def process(self, ctx, request):
+        ctx.metadata.setdefault("request_order", []).append(self._tag)
+        return request
+
+
 class EchoBackend(LLMBackend):
     @property
     def supported_request_types(self):
@@ -92,6 +106,15 @@ class NoopResponseProcessor(ResponseProcessor):
         return response
 
 
+class TaggedResponseProcessor(ResponseProcessor):
+    def __init__(self, tag: str) -> None:
+        self._tag = tag
+
+    async def process(self, ctx, response):
+        ctx.metadata.setdefault("response_order", []).append(self._tag)
+        return response
+
+
 class PassthroughTranslator(ResponseTranslator):
     async def translate(self, ctx, request, response):
         return response
@@ -108,6 +131,53 @@ class TestRequestProcessor:
         req = make_request()
         result = await proc.process(make_ctx(), req)
         assert result is req
+
+
+# ---------------------------------------------------------------------------
+# RequestPipeline
+# ---------------------------------------------------------------------------
+
+
+class TestRequestPipeline:
+    def test_is_request_processor(self):
+        assert isinstance(RequestPipeline(), RequestProcessor)
+
+    async def test_empty_pipeline_is_identity(self):
+        pipeline = RequestPipeline()
+        req = make_request()
+        result = await pipeline.process(make_ctx(), req)
+        assert result is req
+
+    async def test_runs_processors_in_order(self):
+        pipeline = RequestPipeline([
+            TaggedRequestProcessor("first"),
+        ]).then(TaggedRequestProcessor("second"))
+        ctx = make_ctx()
+
+        await pipeline.process(ctx, make_request())
+
+        assert ctx.metadata["request_order"] == ["first", "second"]
+
+    def test_rejects_wrong_role_at_construction(self):
+        with pytest.raises(
+            TypeError,
+            match="RequestPipeline processor at index 0 must be RequestProcessor",
+        ):
+            RequestPipeline([NoopResponseProcessor()])  # type: ignore[list-item]
+
+    def test_rejects_wrong_role_in_then(self):
+        with pytest.raises(
+            TypeError,
+            match="RequestPipeline processor at index 0 must be RequestProcessor",
+        ):
+            RequestPipeline().then(NoopResponseProcessor())  # type: ignore[arg-type]
+
+    def test_iter_processors_flattens_nested_pipelines(self):
+        first = TaggedRequestProcessor("first")
+        second = TaggedRequestProcessor("second")
+        pipeline = RequestPipeline([RequestPipeline([first]), second])
+
+        assert list(pipeline.iter_processors()) == [first, second]
 
 
 # ---------------------------------------------------------------------------
@@ -143,6 +213,64 @@ class TestResponseProcessor:
         proc = NoopResponseProcessor()
         result = await proc.process(make_ctx(), resp)
         assert result is resp
+
+
+# ---------------------------------------------------------------------------
+# ResponsePipeline
+# ---------------------------------------------------------------------------
+
+
+class TestResponsePipeline:
+    def test_is_response_processor(self):
+        assert isinstance(ResponsePipeline(), ResponseProcessor)
+
+    async def test_empty_pipeline_is_identity(self):
+        pipeline = ResponsePipeline()
+        resp = CompletionChatResponse(
+            ChatCompletion(
+                id="test", object="chat.completion", created=0, model="m",
+                choices=[Choice(index=0, message=ChatCompletionMessage(role="assistant", content="x"), finish_reason="stop")],
+            )
+        )
+        result = await pipeline.process(make_ctx(), resp)
+        assert result is resp
+
+    async def test_runs_processors_in_order(self):
+        pipeline = ResponsePipeline([
+            TaggedResponseProcessor("first"),
+        ]).then(TaggedResponseProcessor("second"))
+        ctx = make_ctx()
+        resp = CompletionChatResponse(
+            ChatCompletion(
+                id="test", object="chat.completion", created=0, model="m",
+                choices=[Choice(index=0, message=ChatCompletionMessage(role="assistant", content="x"), finish_reason="stop")],
+            )
+        )
+
+        await pipeline.process(ctx, resp)
+
+        assert ctx.metadata["response_order"] == ["first", "second"]
+
+    def test_rejects_wrong_role_at_construction(self):
+        with pytest.raises(
+            TypeError,
+            match="ResponsePipeline processor at index 0 must be ResponseProcessor",
+        ):
+            ResponsePipeline([PassthroughProcessor()])  # type: ignore[list-item]
+
+    def test_rejects_wrong_role_in_then(self):
+        with pytest.raises(
+            TypeError,
+            match="ResponsePipeline processor at index 0 must be ResponseProcessor",
+        ):
+            ResponsePipeline().then(PassthroughProcessor())  # type: ignore[arg-type]
+
+    def test_iter_processors_flattens_nested_pipelines(self):
+        first = TaggedResponseProcessor("first")
+        second = TaggedResponseProcessor("second")
+        pipeline = ResponsePipeline([ResponsePipeline([first]), second])
+
+        assert list(pipeline.iter_processors()) == [first, second]
 
 
 # ---------------------------------------------------------------------------

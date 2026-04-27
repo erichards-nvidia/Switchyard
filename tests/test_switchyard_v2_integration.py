@@ -32,10 +32,22 @@ from openai.types.completion_usage import CompletionUsage
 from nemo_switchyard.foundation.infra import (
     DefaultResponseTranslator,
     OpenAILLMBackend,
+    RequestPipeline,
+    RequestProcessor,
+    ResponsePipeline,
+    ResponseProcessor,
     SwitchyardV2,
     SwitchyardV2OpenAIChatEndpoint,
     build_switchyard_v2_app,
 )
+from nemo_switchyard.foundation.infra.backends.stats_llm_backend import StatsLLMBackend
+from nemo_switchyard.foundation.infra.processors.stats_request_processor import (
+    StatsRequestProcessor,
+)
+from nemo_switchyard.foundation.infra.processors.stats_response_processor import (
+    StatsResponseProcessor,
+)
+from nemo_switchyard.foundation.infra.stats_accumulator import StatsAccumulator
 from nemo_switchyard.server.server import NemoSwitchyardServer
 
 # ---------------------------------------------------------------------------
@@ -77,6 +89,62 @@ def _build_app_with_canned_reply(reply: str) -> tuple[FastAPI, MagicMock]:
     switchyard, mock_client = _build_switchyard_with_canned_reply(reply)
     app = build_switchyard_v2_app(switchyard)
     return app, mock_client
+
+
+def _build_stats_pipeline_app(reply: str) -> tuple[FastAPI, MagicMock]:
+    """Build a V2 app with stats wired through request/response pipelines."""
+    accumulator = StatsAccumulator()
+    mock_client = MagicMock()
+    mock_client.acompletion = AsyncMock(return_value=_canned_completion(reply))
+
+    request_pipeline = RequestPipeline().then(StatsRequestProcessor())
+    response_pipeline = ResponsePipeline().then(StatsResponseProcessor(accumulator))
+    switchyard = SwitchyardV2(
+        request_processors=[request_pipeline],
+        backend=StatsLLMBackend(OpenAILLMBackend(mock_client), accumulator),
+        response_processors=[response_pipeline],
+        translator=DefaultResponseTranslator(),
+    )
+    return build_switchyard_v2_app(switchyard), mock_client
+
+
+class _ModelRewriteRequestProcessor(RequestProcessor):
+    def __init__(self, model: str) -> None:
+        self._model = model
+
+    async def process(self, ctx, request):
+        request.body["model"] = self._model
+        return request
+
+
+class _UppercaseResponseProcessor(ResponseProcessor):
+    async def process(self, ctx, response):
+        from nemo_switchyard.foundation.chat_response import CompletionChatResponse
+
+        if isinstance(response, CompletionChatResponse):
+            choice = response.body.choices[0]
+            choice.message.content = (choice.message.content or "").upper()
+        return response
+
+
+def _build_request_response_pipeline_app() -> tuple[FastAPI, MagicMock]:
+    """Build a V2 app whose request and response processors are pipelines."""
+    mock_client = MagicMock()
+
+    async def _acompletion(**kwargs):
+        return _canned_completion(str(kwargs["model"]))
+
+    mock_client.acompletion = AsyncMock(side_effect=_acompletion)
+
+    switchyard = SwitchyardV2(
+        request_processors=RequestPipeline().then(
+            _ModelRewriteRequestProcessor("rewritten-model"),
+        ),
+        backend=OpenAILLMBackend(mock_client),
+        response_processors=ResponsePipeline().then(_UppercaseResponseProcessor()),
+        translator=DefaultResponseTranslator(),
+    )
+    return build_switchyard_v2_app(switchyard), mock_client
 
 
 class _FakeAsyncStream(openai.AsyncStream):
@@ -172,6 +240,68 @@ class TestSwitchyardV2ChatCompletionsEndpoint:
         body = response.json()
         assert body["choices"][0]["message"]["content"] == "hi"
         assert body["choices"][0]["message"]["role"] == "assistant"
+
+    def test_request_and_response_pipelines_run_over_http(self):
+        app, mock_client = _build_request_response_pipeline_app()
+
+        with TestClient(app) as client:
+            response = client.post(
+                "/v1/chat/completions",
+                json={
+                    "model": "client-model",
+                    "messages": [{"role": "user", "content": "hi"}],
+                },
+            )
+
+        assert response.status_code == 200, response.text
+        assert response.json()["choices"][0]["message"]["content"] == "REWRITTEN-MODEL"
+        call_kwargs = mock_client.acompletion.call_args.kwargs
+        assert call_kwargs["model"] == "rewritten-model"
+
+    def test_stats_endpoint_registered_from_response_pipeline(self):
+        """StatsResponseProcessor contributes /v1/stats through a pipeline.
+
+        This guards the composite-pipeline path: the server discovers
+        component endpoints through ``SwitchyardV2.iter_components()``, so
+        response pipelines must expose their leaf processors there.
+        """
+        app, _ = _build_stats_pipeline_app("hi")
+
+        with TestClient(app) as client:
+            response = client.post(
+                "/v1/chat/completions",
+                json={
+                    "model": "gpt-4o",
+                    "messages": [{"role": "user", "content": "hi"}],
+                },
+            )
+            stats_response = client.get("/v1/stats")
+            routing_stats_response = client.get("/v1/routing/stats")
+
+        assert response.status_code == 200, response.text
+        assert stats_response.status_code == 200, stats_response.text
+        assert routing_stats_response.status_code == 200, routing_stats_response.text
+
+        stats = stats_response.json()
+        assert routing_stats_response.json() == stats
+        assert stats["total_requests"] == 1
+        assert stats["total_errors"] == 0
+        assert stats["total_tokens"] == {
+            "prompt": 1,
+            "completion": 1,
+            "cached": 0,
+            "cache_creation": 0,
+            "reasoning": 0,
+            "total": 2,
+        }
+
+        model_stats = stats["models"]["gpt-4o"]
+        assert model_stats["calls"] == 1
+        assert model_stats["prompt_tokens"] == 1
+        assert model_stats["completion_tokens"] == 1
+        assert model_stats["model_call_latency"]["count"] == 1
+        assert model_stats["total_latency"]["count"] == 1
+        assert stats["routing_overhead"]["count"] == 1
 
     def test_request_reaches_backend_with_original_fields(self):
         """The OpenAI body unpacks verbatim into ``acompletion`` — nothing dropped."""

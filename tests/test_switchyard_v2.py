@@ -23,7 +23,9 @@ from nemo_switchyard.foundation.chat_response import (
 )
 from nemo_switchyard.foundation.infra import (
     OpenAILLMBackend,
+    RequestPipeline,
     RequestProcessor,
+    ResponsePipeline,
     ResponseProcessor,
     ResponseTranslator,
     SwitchyardV2,
@@ -566,6 +568,38 @@ class TestSwitchyardV2:
         )
         result = await chain.call(make_request())
         assert result.choices[0].message.content == "BASE"
+
+    async def test_accepts_pipeline_objects_via_processor_slots(self):
+        """Pipelines are role objects, so SwitchyardV2 needs no special args."""
+        request_pipeline = RequestPipeline().then(
+            ModelOverrideProcessor("gpt-4o-mini"),
+        )
+        response_pipeline = ResponsePipeline().then(ContentUpperProcessor())
+        chain = self._make_chain(
+            request_processors=request_pipeline,
+            response_processors=response_pipeline,
+        )
+
+        result = await chain.call(make_request(model="gpt-4o"))
+
+        assert result.choices[0].message.content == "BASE"
+        call_kwargs = chain._backend._client.acompletion.call_args.kwargs
+        assert call_kwargs["model"] == "gpt-4o-mini"
+
+    def test_iter_components_flattens_pipeline_objects(self):
+        request_processor = ModelOverrideProcessor("gpt-4o-mini")
+        response_processor = ContentUpperProcessor()
+        chain = self._make_chain(
+            request_processors=[RequestPipeline([request_processor])],
+            response_processors=[ResponsePipeline([response_processor])],
+        )
+
+        components = chain.iter_components()
+
+        assert components[0] is request_processor
+        assert components[1] is chain._backend
+        assert components[2] is response_processor
+        assert components[3] is chain._translator
 
     async def test_empty_processors_ok(self):
         chain = self._make_chain(
