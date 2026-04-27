@@ -37,7 +37,7 @@ def _start_v2_passthrough_server(
 ) -> subprocess.Popen:
     """Launch ``nemo-switchyard passthrough`` as a subprocess.
 
-    Invoked via ``python -m nemo_switchyard.foundation.server.run_server_v2``
+    Invoked via ``python -m nemo_switchyard.foundation.cli.switchyard_v2_cli``
     (not ``.venv/bin/nemo-switchyard``) so the tests are independent of
     whether the editable-install script shim has been regenerated.
 
@@ -49,7 +49,7 @@ def _start_v2_passthrough_server(
     cmd = [
         sys.executable,
         "-m",
-        "nemo_switchyard.foundation.server.run_server_v2",
+        "nemo_switchyard.foundation.cli.switchyard_v2_cli",
         "passthrough",
         "--host", "127.0.0.1",
         "--port", str(port),

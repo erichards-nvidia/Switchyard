@@ -1020,7 +1020,7 @@ def _isolate_credentials(monkeypatch, *, secrets_exists: bool = False,
     from pathlib import Path as _Path
 
     monkeypatch.setattr(
-        "nemo_switchyard.foundation.server.run_server_v2.DEFAULT_SECRETS_FILE",
+        "nemo_switchyard.foundation.cli.switchyard_v2_cli.DEFAULT_SECRETS_FILE",
         _Path(fake_path),
     )
     # ``load_secrets`` reads from ``DEFAULT_SECRETS_FILE`` in the
@@ -1066,7 +1066,7 @@ class TestDiagnoseCredentialResolution:
         )
 
     def test_no_sources_returns_none_with_full_attempt_list(self, monkeypatch):
-        from nemo_switchyard.foundation.server.run_server_v2 import (
+        from nemo_switchyard.foundation.cli.switchyard_v2_cli import (
             _diagnose_credential_resolution,
         )
         _isolate_credentials(monkeypatch)
@@ -1099,7 +1099,7 @@ class TestDiagnoseCredentialResolution:
             )
 
     def test_cli_api_key_wins(self, monkeypatch):
-        from nemo_switchyard.foundation.server.run_server_v2 import (
+        from nemo_switchyard.foundation.cli.switchyard_v2_cli import (
             _diagnose_credential_resolution,
         )
         _isolate_credentials(monkeypatch)
@@ -1116,7 +1116,7 @@ class TestDiagnoseCredentialResolution:
         assert key_source == "--api-key"
 
     def test_env_var_wins_when_no_cli(self, monkeypatch):
-        from nemo_switchyard.foundation.server.run_server_v2 import (
+        from nemo_switchyard.foundation.cli.switchyard_v2_cli import (
             _diagnose_credential_resolution,
         )
         _isolate_credentials(monkeypatch)
@@ -1133,7 +1133,7 @@ class TestDiagnoseCredentialResolution:
         assert key_source == "$NVIDIA_API_KEY"
 
     def test_secrets_file_wins_when_no_cli_or_env(self, monkeypatch):
-        from nemo_switchyard.foundation.server.run_server_v2 import (
+        from nemo_switchyard.foundation.cli.switchyard_v2_cli import (
             _diagnose_credential_resolution,
         )
         _isolate_credentials(
@@ -1160,7 +1160,7 @@ class TestDiagnoseCredentialResolution:
         The diagnostic must distinguish "file not found" from
         "section missing" — they're different fixes.
         """
-        from nemo_switchyard.foundation.server.run_server_v2 import (
+        from nemo_switchyard.foundation.cli.switchyard_v2_cli import (
             _diagnose_credential_resolution,
         )
         _isolate_credentials(
@@ -1180,7 +1180,7 @@ class TestDiagnoseCredentialResolution:
         """``nvidia`` section exists but has no ``api_key`` field —
         another distinct failure mode requiring its own status string.
         """
-        from nemo_switchyard.foundation.server.run_server_v2 import (
+        from nemo_switchyard.foundation.cli.switchyard_v2_cli import (
             _diagnose_credential_resolution,
         )
         _isolate_credentials(
@@ -1203,7 +1203,7 @@ class TestDiagnoseCredentialResolution:
         chars)"`` rather than ``"not set"`` so the user sees the
         difference.
         """
-        from nemo_switchyard.foundation.server.run_server_v2 import (
+        from nemo_switchyard.foundation.cli.switchyard_v2_cli import (
             _diagnose_credential_resolution,
         )
         _isolate_credentials(monkeypatch)
@@ -1219,7 +1219,7 @@ class TestDiagnoseCredentialResolution:
         """A set env var should advertise its length — useful for
         spotting truncated keys without ever exposing the secret.
         """
-        from nemo_switchyard.foundation.server.run_server_v2 import (
+        from nemo_switchyard.foundation.cli.switchyard_v2_cli import (
             _diagnose_credential_resolution,
         )
         _isolate_credentials(monkeypatch)
@@ -1248,7 +1248,7 @@ class TestFormatCredentialFailure:
     """
 
     def test_all_attempts_appear_in_output(self):
-        from nemo_switchyard.foundation.server.run_server_v2 import (
+        from nemo_switchyard.foundation.cli.switchyard_v2_cli import (
             _CredentialAttempt,
             _format_credential_failure,
         )
@@ -1293,7 +1293,7 @@ class TestVerifyCliHandlers:
         see exactly which knob to turn instead of paging through
         docs to figure out what env var to set.
         """
-        from nemo_switchyard.foundation.server.run_server_v2 import (
+        from nemo_switchyard.foundation.cli.switchyard_v2_cli import (
             _build_parser,
             _cmd_verify_proxy,
         )
@@ -1321,7 +1321,7 @@ class TestVerifyCliHandlers:
         api_key / base_url / port / timeout / key_source) so a
         regression silently dropping any of them surfaces here.
         """
-        from nemo_switchyard.foundation.server.run_server_v2 import (
+        from nemo_switchyard.foundation.cli.switchyard_v2_cli import (
             _build_parser,
             _cmd_verify_proxy,
         )

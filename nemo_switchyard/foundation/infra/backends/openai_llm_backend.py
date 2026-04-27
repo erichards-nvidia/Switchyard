@@ -6,7 +6,7 @@ import inspect
 import logging
 from typing import Any
 
-from openai import AsyncStream
+from openai import AsyncStream, BadRequestError
 
 from nemo_switchyard.core.llm_client import OpenAILLMClient
 from nemo_switchyard.core.proxy_context import ProxyContext
@@ -27,6 +27,53 @@ from nemo_switchyard.foundation.infra.roles import LLMBackend
 from nemo_switchyard.foundation.translation.request_engine import ChatRequestTranslationEngine
 
 log = logging.getLogger(__name__)
+
+_REASONING_REJECTION_MARKERS = (
+    "unsupported",
+    "not supported",
+    "unrecognized",
+    "unknown",
+    "extra",
+    "invalid",
+    "not permitted",
+)
+
+
+def _bad_request_mentions_reasoning_effort(exc: BadRequestError) -> bool:
+    """Return whether a 400 appears to reject the reasoning-effort field."""
+
+    parts = [str(exc)]
+    body = getattr(exc, "body", None)
+    if body is not None:
+        parts.append(repr(body))
+    text = " ".join(parts).lower()
+    if "reasoning_effort" in text:
+        return True
+    if "reasoning effort" in text:
+        return True
+    return "reasoning" in text and any(
+        marker in text for marker in _REASONING_REJECTION_MARKERS
+    )
+
+
+def _reasoning_reconfiguration_message(
+    *,
+    model: str,
+    effort: object,
+    upstream_error: BadRequestError,
+) -> str:
+    return (
+        f"Model {model!r} rejected Switchyard's configured "
+        f"reasoning_effort={effort!r}. Reconfigure this LLM to use a model "
+        "that supports that reasoning level, or disable Switchyard reasoning "
+        "tuning for this route. For Claude Code passthrough: "
+        "`nemo-switchyard configure --target claude "
+        "--claude-reasoning-effort none`, or one-off "
+        "`nemo-switchyard launch claude --reasoning-effort none`. "
+        "For random-routing, set the affected tier to "
+        "`--strong-reasoning-effort none` or `--weak-reasoning-effort none`. "
+        f"Upstream error: {upstream_error}"
+    )
 
 
 class OpenAILLMBackend(LLMBackend):
@@ -54,10 +101,13 @@ class OpenAILLMBackend(LLMBackend):
 
     Open-source models served behind this backend: servers that honor
     ``reasoning_effort`` pick it up natively; servers that ignore it
-    drop it silently.  Servers that need a non-standard reasoning
-    field (e.g. Qwen3's ``extra_body.chat_template_kwargs.enable_thinking``)
-    should use ``tuning.reasoning_effort=None`` and the caller sets
-    the custom field directly on the request body.
+    drop it silently. Servers that reject it surface a configuration
+    error telling the operator to choose a compatible model or set
+    ``tuning.reasoning_effort=None``. Servers that need a non-standard
+    reasoning field (e.g. Qwen3's
+    ``extra_body.chat_template_kwargs.enable_thinking``) should also
+    use ``tuning.reasoning_effort=None`` and have the caller set the
+    custom field directly on the request body.
     """
 
     def __init__(
@@ -159,11 +209,33 @@ class OpenAILLMBackend(LLMBackend):
         )
 
         kwargs = self._split_kwargs(body)
-        result = await self._client.acompletion(**kwargs)
+        try:
+            result = await self._client.acompletion(**kwargs)
+        except BadRequestError as exc:
+            if self._is_configured_reasoning_rejection(exc, body):
+                raise ValueError(
+                    _reasoning_reconfiguration_message(
+                        model=str(model),
+                        effort=body.get("reasoning_effort"),
+                        upstream_error=exc,
+                    ),
+                ) from exc
+            raise
 
         if isinstance(result, AsyncStream):
             return StreamingChatResponse(ResponseStream(result))
         return CompletionChatResponse(result)
+
+    def _is_configured_reasoning_rejection(
+        self,
+        exc: BadRequestError,
+        body: dict[str, object],
+    ) -> bool:
+        if self._tuning.reasoning_effort is None:
+            return False
+        if "reasoning_effort" not in body:
+            return False
+        return _bad_request_mentions_reasoning_effort(exc)
 
     def _split_kwargs(self, body: dict[str, Any]) -> dict[str, Any]:
         """Route unknown-to-SDK fields through ``extra_body``.

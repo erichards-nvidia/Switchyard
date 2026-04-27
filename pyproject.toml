@@ -33,6 +33,7 @@ dependencies = [
     "uvicorn[standard]>=0.27.0,<1.0",
     "sse-starlette>=2.0.0,<3.0",
     "httpx>=0.28.0,<1.0",
+    "prompt-toolkit>=3.0.52,<4.0",
 ]
 
 [project.optional-dependencies]
@@ -89,7 +90,7 @@ dev = [
 ]
 
 [project.scripts]
-nemo-switchyard = "nemo_switchyard.foundation.server.run_server_v2:main"
+nemo-switchyard = "nemo_switchyard.foundation.cli.switchyard_v2_cli:main"
 nemo-switchyard-v1 = "nemo_switchyard.server.run_server:main"
 nemo-switchyard-openai = "nemo_switchyard.server.run_openai_server:main"
 nemo-switchyard-anthropic = "nemo_switchyard.server.run_anthropic_server:main"

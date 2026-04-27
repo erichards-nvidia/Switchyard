@@ -7,12 +7,13 @@ mock httpx at the ``AsyncClient`` level.
 
 from __future__ import annotations
 
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
 
-from nemo_switchyard.foundation.server.anthropic_probe import (
+from nemo_switchyard.foundation.infra.backends.anthropic_messages_probe import (
     probe_anthropic_messages_support,
     strip_v1_suffix,
 )
@@ -87,6 +88,15 @@ class TestProbeAnthropicMessagesSupport:
             assert await probe_anthropic_messages_support(
                 base_url="https://x.example/v1", api_key="sk-test",
             ) is False
+
+    async def test_timeout_does_not_log_warning(self, caplog):
+        caplog.set_level(logging.WARNING)
+        with _patch_httpx(httpx.TimeoutException("slow")):
+            assert await probe_anthropic_messages_support(
+                base_url="https://x.example/v1", api_key="sk-test",
+            ) is False
+
+        assert "Anthropic /v1/messages probe" not in caplog.text
 
     async def test_connection_error_returns_false(self):
         with _patch_httpx(httpx.ConnectError("dns fail")):

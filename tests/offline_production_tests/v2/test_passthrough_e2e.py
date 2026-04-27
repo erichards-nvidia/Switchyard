@@ -13,7 +13,7 @@ for free.
 Unlike :mod:`tests.test_switchyard_v2_integration` — which uses
 FastAPI's ``TestClient`` in-process with a mocked ``acompletion`` —
 this test hits the real backend through the subprocess-launched
-``run_server_v2`` CLI entry point.
+``switchyard_v2_cli`` CLI entry point.
 
 The subprocess / server fixture lives in this package's
 ``conftest.py`` so the Responses and Anthropic sibling suites can share

@@ -1,4 +1,4 @@
-"""Tests for the ``nemo-switchyard`` CLI (``run_server_v2.py``).
+"""Tests for the ``nemo-switchyard`` V2 CLI.
 
 Exercises the V2 unified CLI:
 
@@ -22,16 +22,26 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from nemo_switchyard.foundation.cli.config.user_config import (
+    LaunchConfig,
+    ProviderConfig,
+    UserConfig,
+    UserCredentials,
+    load_user_config,
+    load_user_credentials,
+    save_user_config,
+    save_user_credentials,
+)
+from nemo_switchyard.foundation.cli.switchyard_v2_cli import (
+    _build_parser,
+    _build_random_routing_tier,
+    _parse_reasoning_effort,
+)
 from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
     LLMBackendTuning,
     ReasoningEffort,
 )
 from nemo_switchyard.foundation.infra.switchyard_v2 import SwitchyardV2
-from nemo_switchyard.foundation.server.run_server_v2 import (
-    _build_parser,
-    _build_random_routing_tier,
-    _parse_reasoning_effort,
-)
 from nemo_switchyard.foundation.usage_cases.random_routing import (
     BackendFormat,
     RandomRoutingLLMBackend,
@@ -66,6 +76,12 @@ class TestParserStructure:
         assert hasattr(args, "func")
         assert args.func.__name__ == "_cmd_random_routing"
 
+    def test_configure_subcommand_exists(self):
+        parser = _build_parser()
+        args = parser.parse_args(["configure", "--show"])
+        assert hasattr(args, "func")
+        assert args.func.__name__ == "_cmd_configure"
+
     def test_launch_claude_subcommand_exists(self):
         parser = _build_parser()
         args = parser.parse_args(["launch", "claude", "--model", "m"])
@@ -75,6 +91,73 @@ class TestParserStructure:
         parser = _build_parser()
         args = parser.parse_args([])
         assert not hasattr(args, "func")
+
+
+# ---------------------------------------------------------------------------
+# Configure subcommand
+# ---------------------------------------------------------------------------
+
+
+class TestConfigureCommand:
+    """``nemo-switchyard configure`` persists launcher defaults."""
+
+    def test_noninteractive_configure_with_explicit_values(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("NEMO_SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.cli.switchyard_v2_cli._is_interactive_terminal",
+            lambda: False,
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.cli.switchyard_v2_cli._discover_models",
+            lambda *_args, **_kwargs: [],
+        )
+
+        parser = _build_parser()
+        args = parser.parse_args([
+            "configure",
+            "--api-key", "sk-test",
+            "--base-url", "https://example.test/v1",
+            "--claude-model", "aws/anthropic/bedrock-claude-opus-4-7",
+            "--codex-model", "openai/openai/openai/gpt-5.5",
+            "--claude-reasoning-effort", "high",
+        ])
+        args.func(args)
+
+        config = load_user_config(tmp_path)
+        credentials = load_user_credentials(tmp_path)
+        assert config.provider("nvidia").base_url == "https://example.test/v1"
+        assert config.launch_target("claude").model == (
+            "aws/anthropic/bedrock-claude-opus-4-7"
+        )
+        assert config.launch_target("claude").reasoning_effort == "high"
+        assert config.launch_target("codex").model == "openai/openai/openai/gpt-5.5"
+        assert credentials.api_key("nvidia") == "sk-test"
+
+    def test_configure_target_claude_does_not_require_codex(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("NEMO_SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.cli.switchyard_v2_cli._is_interactive_terminal",
+            lambda: False,
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.cli.switchyard_v2_cli._discover_models",
+            lambda *_args, **_kwargs: [],
+        )
+
+        parser = _build_parser()
+        args = parser.parse_args([
+            "configure",
+            "--target", "claude",
+            "--api-key", "sk-test",
+            "--claude-model", "aws/anthropic/bedrock-claude-opus-4-7",
+        ])
+        args.func(args)
+
+        config = load_user_config(tmp_path)
+        assert config.launch_target("claude").model == (
+            "aws/anthropic/bedrock-claude-opus-4-7"
+        )
+        assert config.launch_target("codex").model is None
 
 
 # ---------------------------------------------------------------------------
@@ -93,12 +176,9 @@ class TestRandomRoutingArgs:
         assert args.strong_backend_format == "openai"
         assert args.weak_backend_format == "openai"
         assert args.strong_probability == 0.5
-        # Both tiers default to ``high`` — the proxy's primary workload
-        # is coding, and extra thinking tokens are typically worth the
-        # cost on both strong and weak.  Servers that don't honor
-        # ``reasoning_effort`` drop it silently (see
-        # :class:`OpenAILLMBackend` docstring), so oversizing is safe
-        # even for non-reasoning weak tiers like Nemotron.
+        # Both tiers default to ``high`` because coding is the primary
+        # workload. Models that reject reasoning tuning should be
+        # configured with ``--*-reasoning-effort none``.
         assert args.strong_reasoning_effort == "high"
         assert args.weak_reasoning_effort == "high"
         assert args.strong_max_output_tokens == 128000
@@ -424,12 +504,12 @@ def _patched(monkeypatch):
     """Patch secrets, env, and server wire-up so execution stays in-process."""
     # Don't let a real secrets.json or env var bleed into the test.
     monkeypatch.setattr(
-        "nemo_switchyard.foundation.server.run_server_v2.resolve_config_with_secrets",
+        "nemo_switchyard.foundation.cli.switchyard_v2_cli.resolve_config_with_secrets",
         lambda args, **_kw: (getattr(args, "api_key", None), getattr(args, "api_base", None)),
     )
     mock_serve = MagicMock()
     monkeypatch.setattr(
-        "nemo_switchyard.foundation.server.run_server_v2.build_and_serve",
+        "nemo_switchyard.foundation.cli.switchyard_v2_cli.build_and_serve",
         mock_serve,
     )
     return mock_serve
@@ -640,12 +720,12 @@ class TestCredentialResolution:
             return args.api_key, args.api_base
 
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.run_server_v2."
+            "nemo_switchyard.foundation.cli.switchyard_v2_cli."
             "resolve_config_with_secrets",
             fake_resolve,
         )
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.run_server_v2.build_and_serve",
+            "nemo_switchyard.foundation.cli.switchyard_v2_cli.build_and_serve",
             MagicMock(),
         )
 
@@ -820,7 +900,7 @@ class TestLaunchClaudeParsing:
 
 
 @pytest.fixture
-def _launch_patched(monkeypatch):
+def _launch_patched(monkeypatch, tmp_path):
     """Stub credential resolution + both launch entrypoints.
 
     Neither ``launch_claude`` (passthrough) nor
@@ -828,19 +908,22 @@ def _launch_patched(monkeypatch):
     start uvicorn in tests — we patch both and return the mock pair
     so assertions can inspect which one was called with which args.
     """
+    monkeypatch.setenv("NEMO_SWITCHYARD_CONFIG_DIR", str(tmp_path))
     monkeypatch.setattr(
-        "nemo_switchyard.foundation.server.run_server_v2.resolve_config_with_secrets",
-        lambda args, **_kw: (getattr(args, "api_key", None),
-                             getattr(args, "api_base", None)),
+        "nemo_switchyard.foundation.cli.switchyard_v2_cli._resolve_launch_connectivity",
+        lambda args, **_kw: (
+            getattr(args, "api_key", None),
+            getattr(args, "base_url", None) or "https://inference-api.nvidia.com/v1",
+        ),
     )
     mock_passthrough = MagicMock(return_value=0)
     mock_random = MagicMock(return_value=0)
     monkeypatch.setattr(
-        "nemo_switchyard.foundation.server.launch_claude.launch_claude",
+        "nemo_switchyard.foundation.launchers.claude_code_launcher.launch_claude",
         mock_passthrough,
     )
     monkeypatch.setattr(
-        "nemo_switchyard.foundation.server.launch_claude.launch_claude_random_routing",
+        "nemo_switchyard.foundation.launchers.claude_code_launcher.launch_claude_random_routing",
         mock_random,
     )
     return mock_passthrough, mock_random
@@ -868,6 +951,153 @@ class TestLaunchClaudeDispatch:
         kwargs = mock_passthrough.call_args.kwargs
         assert kwargs["model"] == "nvidia/moonshotai/kimi-k2.5"
         assert kwargs["api_key"] == "sk-test"
+
+    def test_configured_model_dispatches_to_passthrough_launcher(
+        self, monkeypatch, tmp_path,
+    ):
+        monkeypatch.setenv("NEMO_SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        save_user_config(
+            UserConfig(
+                providers={
+                    "nvidia": ProviderConfig(
+                        base_url="https://inference-api.nvidia.com/v1",
+                    ),
+                },
+                launch={
+                    "claude": LaunchConfig(
+                        model="aws/anthropic/bedrock-claude-opus-4-7",
+                        reasoning_effort="high",
+                    ),
+                },
+            ),
+            config_dir=tmp_path,
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.cli.switchyard_v2_cli._resolve_launch_connectivity",
+            lambda args, **_kw: ("sk-test", "https://inference-api.nvidia.com/v1"),
+        )
+        mock_passthrough = MagicMock(return_value=0)
+        mock_random = MagicMock(return_value=0)
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.launchers.claude_code_launcher.launch_claude",
+            mock_passthrough,
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.launchers.claude_code_launcher.launch_claude_random_routing",
+            mock_random,
+        )
+
+        parser = _build_parser()
+        args = parser.parse_args(["launch", "claude"])
+        with pytest.raises(SystemExit) as exc_info:
+            args.func(args)
+        assert exc_info.value.code == 0
+
+        kwargs = mock_passthrough.call_args.kwargs
+        assert kwargs["model"] == "aws/anthropic/bedrock-claude-opus-4-7"
+        assert kwargs["reasoning_effort"] is ReasoningEffort.HIGH
+        assert not mock_random.called
+
+    def test_missing_config_auto_runs_interactive_configure(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("NEMO_SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.cli.switchyard_v2_cli._is_interactive_terminal",
+            lambda: True,
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.cli.switchyard_v2_cli._discover_models",
+            lambda *_args, **_kwargs: [
+                "aws/anthropic/bedrock-claude-opus-4-7",
+                "openai/openai/openai/gpt-5.5",
+            ],
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.cli.switchyard_v2_cli.getpass.getpass",
+            lambda _prompt: "sk-test",
+        )
+        responses = iter(["", "", "", ""])
+        monkeypatch.setattr("builtins.input", lambda _prompt: next(responses))
+
+        mock_passthrough = MagicMock(return_value=0)
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.launchers.claude_code_launcher.launch_claude",
+            mock_passthrough,
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.launchers.claude_code_launcher.launch_claude_random_routing",
+            MagicMock(return_value=0),
+        )
+
+        parser = _build_parser()
+        args = parser.parse_args(["launch", "claude"])
+        with pytest.raises(SystemExit) as exc_info:
+            args.func(args)
+        assert exc_info.value.code == 0
+
+        config = load_user_config(tmp_path)
+        credentials = load_user_credentials(tmp_path)
+        assert config.launch_target("claude").model == (
+            "aws/anthropic/bedrock-claude-opus-4-7"
+        )
+        assert config.launch_target("codex").model is None
+        assert credentials.api_key("nvidia") == "sk-test"
+        assert mock_passthrough.call_args.kwargs["model"] == (
+            "aws/anthropic/bedrock-claude-opus-4-7"
+        )
+
+    def test_missing_codex_model_auto_configures_only_codex(
+        self, monkeypatch, tmp_path,
+    ):
+        monkeypatch.setenv("NEMO_SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        save_user_config(
+            UserConfig(
+                providers={
+                    "nvidia": ProviderConfig(
+                        base_url="https://inference-api.nvidia.com/v1",
+                    ),
+                },
+                launch={
+                    "claude": LaunchConfig(
+                        model="aws/anthropic/bedrock-claude-opus-4-7",
+                        reasoning_effort="high",
+                    ),
+                },
+            ),
+            config_dir=tmp_path,
+        )
+        save_user_credentials(
+            UserCredentials(api_keys={"nvidia": "sk-test"}),
+            config_dir=tmp_path,
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.cli.switchyard_v2_cli._is_interactive_terminal",
+            lambda: True,
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.cli.switchyard_v2_cli._discover_models",
+            lambda *_args, **_kwargs: ["openai/openai/openai/gpt-5.5"],
+        )
+        responses = iter([""])
+        monkeypatch.setattr("builtins.input", lambda _prompt: next(responses))
+
+        mock_codex = MagicMock(return_value=0)
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.launchers.codex_cli_launcher.launch_codex",
+            mock_codex,
+        )
+
+        parser = _build_parser()
+        args = parser.parse_args(["launch", "codex"])
+        with pytest.raises(SystemExit) as exc_info:
+            args.func(args)
+        assert exc_info.value.code == 0
+
+        config = load_user_config(tmp_path)
+        assert config.launch_target("claude").model == (
+            "aws/anthropic/bedrock-claude-opus-4-7"
+        )
+        assert config.launch_target("codex").model == "openai/openai/openai/gpt-5.5"
+        assert mock_codex.call_args.kwargs["model"] == "openai/openai/openai/gpt-5.5"
 
     def test_preset_dispatches_to_random_routing_launcher(self, _launch_patched):
         mock_passthrough, mock_random = _launch_patched

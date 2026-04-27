@@ -1,9 +1,9 @@
 """One-shot startup probe for `/v1/messages` support on a backend.
 
-Used by ``launch_claude`` to decide whether to route Claude Code
-traffic as a native Anthropic passthrough (when the upstream accepts
-``POST /v1/messages``) or translate through OpenAI Chat Completions
-(the fallback for OpenAI-only backends).
+Used by launchers and backend recipes to decide whether Claude-shaped
+traffic can use native Anthropic Messages passthrough (when the upstream
+accepts ``POST /v1/messages``) or should translate through OpenAI Chat
+Completions.
 
 Strategy: send a POST with an empty body and real auth. The server's
 response distinguishes "route not wired" (404) from "route wired, body
@@ -48,15 +48,19 @@ async def probe_anthropic_messages_support(
     Sends an empty-body probe POST with real auth. Response interpretation:
 
     * 404 → route not wired → return False (use translation)
-    * 401 → auth failed (bad ``api_key``) → return False + warn (user
-      issue, but we can still fall back to translation with the same
-      key — the OpenAI path doesn't use this header format, so the
-      translation fallback may succeed for the real traffic)
+    * 401 → return False (the OpenAI translation fallback uses a
+      different auth shape, so the real request path is still the right
+      place to validate credentials)
     * 400 / 422 → server validator ran → route exists → return True
     * 200 → server accepted even empty body → route exists → return True
-    * 5xx / timeout / network error → server or network issue → return
-      False + warn (safer to fall back to translation than to commit
-      claude traffic to a broken native path)
+    * 5xx / timeout / network error → return False (safer to fall
+      back to translation than to commit claude traffic to a broken
+      native path)
+
+    The probe is only an optimization for native passthrough. Failure is
+    expected for OpenAI-compatible providers, so misses are debug-level
+    only; the fallback path will surface real credential/network errors
+    if the actual request fails.
     """
     url = f"{strip_v1_suffix(base_url)}/v1/messages"
     headers = {
@@ -69,27 +73,31 @@ async def probe_anthropic_messages_support(
         async with httpx.AsyncClient(timeout=timeout_s) as client:
             resp = await client.post(url, headers=headers, json={})
     except (httpx.TimeoutException, httpx.NetworkError) as e:
-        log.warning(
-            "Anthropic /v1/messages probe failed (%s); "
-            "falling back to translation mode.",
+        log.debug(
+            "Anthropic /v1/messages probe unavailable (%s); "
+            "using OpenAI translation mode.",
             type(e).__name__,
         )
         return False
 
     status = resp.status_code
     if status == 404:
+        log.debug(
+            "Anthropic /v1/messages probe got HTTP 404; "
+            "using OpenAI translation mode.",
+        )
         return False
     if status == 401:
-        log.warning(
-            "Anthropic /v1/messages probe got HTTP 401 — check --api-key. "
-            "Falling back to translation mode.",
+        log.debug(
+            "Anthropic /v1/messages probe got HTTP 401; "
+            "using OpenAI translation mode.",
         )
         return False
     if 200 <= status < 500:
         return True
-    log.warning(
+    log.debug(
         "Anthropic /v1/messages probe got HTTP %d; "
-        "falling back to translation mode.",
+        "using OpenAI translation mode.",
         status,
     )
     return False

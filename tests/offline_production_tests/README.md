@@ -503,7 +503,7 @@ project/data_collection/
 
 The `v2/` subfolder groups end-to-end tests that exercise the
 `SwitchyardV2` chain through the `nemo-switchyard` CLI
-(`run_server_v2.py`) — parallel to the V1 subprocess-based tests in
+(`switchyard_v2_cli.py`) — parallel to the V1 subprocess-based tests in
 this directory. Pytest fixtures defined in `conftest.py` (credential
 loading, free-port discovery, server wait/retry helpers, rate-limit
 delays) are inherited by `v2/` automatically:

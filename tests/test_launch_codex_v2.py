@@ -1,4 +1,4 @@
-"""Tests for ``nemo_switchyard.foundation.server.launch_codex``.
+"""Tests for ``nemo_switchyard.foundation.launchers.codex_cli_launcher``.
 
 Exercises the public ``launch_codex`` entry, the private model-rewrite
 request processor, the codex provider override builder, and the
@@ -25,7 +25,7 @@ from nemo_switchyard.foundation.chat_request import (
     OpenAIChatRequest,
     ResponsesChatRequest,
 )
-from nemo_switchyard.foundation.server.launch_codex import (
+from nemo_switchyard.foundation.launchers.codex_cli_launcher import (
     _EXIT_BINARY_NOT_FOUND,
     _EXIT_SIGINT,
     _PROVIDER_ID,
@@ -197,15 +197,15 @@ class TestLaunchCodex:
         fake_server = _make_fake_server(started=True)
 
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_codex._find_codex_binary",
+            "nemo_switchyard.foundation.launchers.codex_cli_launcher._find_codex_binary",
             lambda: "/fake/bin/codex",
         )
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_codex._find_free_port",
+            "nemo_switchyard.foundation.launchers.codex_cli_launcher._find_free_port",
             lambda: 54321,
         )
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_codex._spawn_proxy_thread",
+            "nemo_switchyard.foundation.launchers.codex_cli_launcher._spawn_proxy_thread",
             _stub_spawn_proxy(fake_server),
         )
 
@@ -251,7 +251,7 @@ class TestLaunchCodex:
         fake_server = _make_fake_server(started=True)
 
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_codex._find_codex_binary",
+            "nemo_switchyard.foundation.launchers.codex_cli_launcher._find_codex_binary",
             lambda: "/fake/bin/codex",
         )
 
@@ -259,7 +259,7 @@ class TestLaunchCodex:
         def _should_not_be_called():
             raise AssertionError("_find_free_port called despite --port override")
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_codex._find_free_port",
+            "nemo_switchyard.foundation.launchers.codex_cli_launcher._find_free_port",
             _should_not_be_called,
         )
 
@@ -271,7 +271,7 @@ class TestLaunchCodex:
             return fake_server, thread
 
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_codex._spawn_proxy_thread",
+            "nemo_switchyard.foundation.launchers.codex_cli_launcher._spawn_proxy_thread",
             stub_spawn,
         )
 
@@ -294,7 +294,7 @@ class TestLaunchCodex:
 
     def test_missing_binary_returns_127(self, monkeypatch):
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_codex._find_codex_binary",
+            "nemo_switchyard.foundation.launchers.codex_cli_launcher._find_codex_binary",
             lambda: None,
         )
 
@@ -302,7 +302,7 @@ class TestLaunchCodex:
         def _should_not_spawn(*args, **kwargs):
             raise AssertionError("proxy spawned despite missing binary")
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_codex._spawn_proxy_thread",
+            "nemo_switchyard.foundation.launchers.codex_cli_launcher._spawn_proxy_thread",
             _should_not_spawn,
         )
 
@@ -316,15 +316,15 @@ class TestLaunchCodex:
         fake_server = _make_fake_server(started=True)
 
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_codex._find_codex_binary",
+            "nemo_switchyard.foundation.launchers.codex_cli_launcher._find_codex_binary",
             lambda: "/fake/bin/codex",
         )
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_codex._find_free_port",
+            "nemo_switchyard.foundation.launchers.codex_cli_launcher._find_free_port",
             lambda: 54321,
         )
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_codex._spawn_proxy_thread",
+            "nemo_switchyard.foundation.launchers.codex_cli_launcher._spawn_proxy_thread",
             _stub_spawn_proxy(fake_server),
         )
 
@@ -340,13 +340,13 @@ class TestLaunchCodex:
         assert exit_code == _EXIT_SIGINT
         assert fake_server.should_exit is True
 
-    def test_strips_leading_double_dash_from_codex_args(self, monkeypatch):
+    def test_strips_leading_double_dash_from_codex_args(self, monkeypatch, tmp_path):
         """``argparse.REMAINDER`` keeps the ``--`` sentinel in the captured
         list, so ``launch codex ... -- exec hi`` produces
         ``['--', 'exec', 'hi']``. The handler must strip the leading ``--``
         before forwarding so codex doesn't receive a bare ``--`` arg.
         """
-        from nemo_switchyard.foundation.server.run_server_v2 import (
+        from nemo_switchyard.foundation.cli.switchyard_v2_cli import (
             _build_parser,
             _cmd_launch_codex,
         )
@@ -366,8 +366,13 @@ class TestLaunchCodex:
             captured.update(kwargs)
             raise SystemExit(0)
 
+        monkeypatch.setenv("NEMO_SWITCHYARD_CONFIG_DIR", str(tmp_path))
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_codex.launch_codex",
+            "nemo_switchyard.foundation.cli.switchyard_v2_cli._resolve_launch_connectivity",
+            lambda args, **_kw: ("sk-test", "https://inference-api.nvidia.com/v1"),
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.launchers.codex_cli_launcher.launch_codex",
             fake_launch,
         )
 
@@ -377,38 +382,39 @@ class TestLaunchCodex:
         # Handler stripped the '--' before forwarding.
         assert captured["codex_args"] == ["exec", "hi"]
 
-    def test_missing_model_raises_systemexit(self):
-        """``--model`` is required; the handler must reject without one."""
-        from nemo_switchyard.foundation.server.run_server_v2 import (
+    def test_missing_model_raises_systemexit(self, monkeypatch, tmp_path):
+        """A configured model or ``--model`` is required."""
+        from nemo_switchyard.foundation.cli.switchyard_v2_cli import (
             _build_parser,
             _cmd_launch_codex,
         )
 
+        monkeypatch.setenv("NEMO_SWITCHYARD_CONFIG_DIR", str(tmp_path))
         parser = _build_parser()
         args = parser.parse_args([
             "launch", "codex", "--api-key", "sk-test",
         ])
-        with pytest.raises(SystemExit, match="--model is required"):
+        with pytest.raises(SystemExit, match="pass --model"):
             _cmd_launch_codex(args)
 
     def test_proxy_never_ready_returns_error(self, monkeypatch):
         fake_server = _make_fake_server(started=False)  # never flips to True
 
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_codex._find_codex_binary",
+            "nemo_switchyard.foundation.launchers.codex_cli_launcher._find_codex_binary",
             lambda: "/fake/bin/codex",
         )
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_codex._find_free_port",
+            "nemo_switchyard.foundation.launchers.codex_cli_launcher._find_free_port",
             lambda: 54321,
         )
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_codex._spawn_proxy_thread",
+            "nemo_switchyard.foundation.launchers.codex_cli_launcher._spawn_proxy_thread",
             _stub_spawn_proxy(fake_server),
         )
         # Shorten the readiness wait so the test doesn't sit for 10s
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_codex._READY_TIMEOUT_S",
+            "nemo_switchyard.foundation.launchers.codex_cli_launcher._READY_TIMEOUT_S",
             0.1,
         )
 
@@ -438,15 +444,15 @@ class TestLaunchCodex:
             return _make_fake_server(started=True), MagicMock()
 
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_codex._find_codex_binary",
+            "nemo_switchyard.foundation.launchers.codex_cli_launcher._find_codex_binary",
             lambda: "/fake/bin/codex",
         )
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_codex._find_free_port",
+            "nemo_switchyard.foundation.launchers.codex_cli_launcher._find_free_port",
             lambda: 54321,
         )
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_codex._spawn_proxy_thread",
+            "nemo_switchyard.foundation.launchers.codex_cli_launcher._spawn_proxy_thread",
             stub_spawn,
         )
         monkeypatch.setattr(

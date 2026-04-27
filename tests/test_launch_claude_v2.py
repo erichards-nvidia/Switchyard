@@ -1,4 +1,4 @@
-"""Tests for ``nemo_switchyard.foundation.server.launch_claude``.
+"""Tests for ``nemo_switchyard.foundation.launchers.claude_code_launcher``.
 
 Exercises the public ``launch_claude`` entry, the private model-rewrite
 request processor, and the ``claude`` binary lookup. Real uvicorn and
@@ -21,7 +21,7 @@ from nemo_switchyard.foundation.chat_request import (
     OpenAIChatRequest,
     ResponsesChatRequest,
 )
-from nemo_switchyard.foundation.server.launch_claude import (
+from nemo_switchyard.foundation.launchers.claude_code_launcher import (
     _EXIT_BINARY_NOT_FOUND,
     _EXIT_SIGINT,
     _find_claude_binary,
@@ -142,7 +142,7 @@ def _mock_probe(monkeypatch):
     async def _false(**_kwargs):
         return False
     monkeypatch.setattr(
-        "nemo_switchyard.foundation.server.launch_claude."
+        "nemo_switchyard.foundation.launchers.claude_code_launcher."
         "probe_anthropic_messages_support",
         _false,
     )
@@ -153,15 +153,15 @@ class TestLaunchClaude:
         fake_server = _make_fake_server(started=True)
 
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_claude._find_claude_binary",
+            "nemo_switchyard.foundation.launchers.claude_code_launcher._find_claude_binary",
             lambda: "/fake/bin/claude",
         )
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_claude._find_free_port",
+            "nemo_switchyard.foundation.launchers.claude_code_launcher._find_free_port",
             lambda: 54321,
         )
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_claude._spawn_proxy_thread",
+            "nemo_switchyard.foundation.launchers.claude_code_launcher._spawn_proxy_thread",
             _stub_spawn_proxy(fake_server),
         )
 
@@ -202,7 +202,7 @@ class TestLaunchClaude:
         fake_server = _make_fake_server(started=True)
 
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_claude._find_claude_binary",
+            "nemo_switchyard.foundation.launchers.claude_code_launcher._find_claude_binary",
             lambda: "/fake/bin/claude",
         )
 
@@ -210,7 +210,7 @@ class TestLaunchClaude:
         def _should_not_be_called():
             raise AssertionError("_find_free_port called despite --port override")
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_claude._find_free_port",
+            "nemo_switchyard.foundation.launchers.claude_code_launcher._find_free_port",
             _should_not_be_called,
         )
 
@@ -222,7 +222,7 @@ class TestLaunchClaude:
             return fake_server, thread
 
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_claude._spawn_proxy_thread",
+            "nemo_switchyard.foundation.launchers.claude_code_launcher._spawn_proxy_thread",
             stub_spawn,
         )
         monkeypatch.setattr(
@@ -240,7 +240,7 @@ class TestLaunchClaude:
 
     def test_missing_binary_returns_127(self, monkeypatch):
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_claude._find_claude_binary",
+            "nemo_switchyard.foundation.launchers.claude_code_launcher._find_claude_binary",
             lambda: None,
         )
 
@@ -248,7 +248,7 @@ class TestLaunchClaude:
         def _should_not_spawn(*args, **kwargs):
             raise AssertionError("proxy spawned despite missing binary")
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_claude._spawn_proxy_thread",
+            "nemo_switchyard.foundation.launchers.claude_code_launcher._spawn_proxy_thread",
             _should_not_spawn,
         )
 
@@ -262,15 +262,15 @@ class TestLaunchClaude:
         fake_server = _make_fake_server(started=True)
 
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_claude._find_claude_binary",
+            "nemo_switchyard.foundation.launchers.claude_code_launcher._find_claude_binary",
             lambda: "/fake/bin/claude",
         )
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_claude._find_free_port",
+            "nemo_switchyard.foundation.launchers.claude_code_launcher._find_free_port",
             lambda: 54321,
         )
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_claude._spawn_proxy_thread",
+            "nemo_switchyard.foundation.launchers.claude_code_launcher._spawn_proxy_thread",
             _stub_spawn_proxy(fake_server),
         )
 
@@ -286,14 +286,14 @@ class TestLaunchClaude:
         assert exit_code == _EXIT_SIGINT
         assert fake_server.should_exit is True
 
-    def test_strips_leading_double_dash_from_claude_args(self, monkeypatch):
+    def test_strips_leading_double_dash_from_claude_args(self, monkeypatch, tmp_path):
         """``argparse.REMAINDER`` keeps the ``--`` sentinel in the captured
         list, so ``launch claude ... -- --version`` produces
         ``['--', '--version']``. The handler must strip the leading ``--``
         before forwarding so ``subprocess.run`` doesn't receive a bare
         ``--`` as an arg.
         """
-        from nemo_switchyard.foundation.server.run_server_v2 import (
+        from nemo_switchyard.foundation.cli.switchyard_v2_cli import (
             _build_parser,
             _cmd_launch_claude,
         )
@@ -313,8 +313,13 @@ class TestLaunchClaude:
             captured.update(kwargs)
             raise SystemExit(0)
 
+        monkeypatch.setenv("NEMO_SWITCHYARD_CONFIG_DIR", str(tmp_path))
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_claude.launch_claude",
+            "nemo_switchyard.foundation.cli.switchyard_v2_cli._resolve_launch_connectivity",
+            lambda args, **_kw: ("sk-test", "https://inference-api.nvidia.com/v1"),
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.launchers.claude_code_launcher.launch_claude",
             fake_launch,
         )
 
@@ -333,7 +338,7 @@ class TestLaunchClaude:
         async def _true(**_kwargs):
             return True
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_claude."
+            "nemo_switchyard.foundation.launchers.claude_code_launcher."
             "probe_anthropic_messages_support",
             _true,
         )
@@ -346,15 +351,15 @@ class TestLaunchClaude:
             return fake_server, MagicMock()
 
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_claude._find_claude_binary",
+            "nemo_switchyard.foundation.launchers.claude_code_launcher._find_claude_binary",
             lambda: "/fake/bin/claude",
         )
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_claude._find_free_port",
+            "nemo_switchyard.foundation.launchers.claude_code_launcher._find_free_port",
             lambda: 54321,
         )
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_claude._spawn_proxy_thread",
+            "nemo_switchyard.foundation.launchers.claude_code_launcher._spawn_proxy_thread",
             stub_spawn,
         )
         monkeypatch.setattr(
@@ -385,15 +390,15 @@ class TestLaunchClaude:
             return fake_server, MagicMock()
 
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_claude._find_claude_binary",
+            "nemo_switchyard.foundation.launchers.claude_code_launcher._find_claude_binary",
             lambda: "/fake/bin/claude",
         )
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_claude._find_free_port",
+            "nemo_switchyard.foundation.launchers.claude_code_launcher._find_free_port",
             lambda: 54321,
         )
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_claude._spawn_proxy_thread",
+            "nemo_switchyard.foundation.launchers.claude_code_launcher._spawn_proxy_thread",
             stub_spawn,
         )
         monkeypatch.setattr(
@@ -413,20 +418,20 @@ class TestLaunchClaude:
         fake_server = _make_fake_server(started=False)  # never flips to True
 
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_claude._find_claude_binary",
+            "nemo_switchyard.foundation.launchers.claude_code_launcher._find_claude_binary",
             lambda: "/fake/bin/claude",
         )
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_claude._find_free_port",
+            "nemo_switchyard.foundation.launchers.claude_code_launcher._find_free_port",
             lambda: 54321,
         )
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_claude._spawn_proxy_thread",
+            "nemo_switchyard.foundation.launchers.claude_code_launcher._spawn_proxy_thread",
             _stub_spawn_proxy(fake_server),
         )
         # Shorten the readiness wait so the test doesn't sit for 10s
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.server.launch_claude._READY_TIMEOUT_S",
+            "nemo_switchyard.foundation.launchers.claude_code_launcher._READY_TIMEOUT_S",
             0.1,
         )
 

@@ -1,6 +1,6 @@
 """One-command ``codex`` + V2 proxy supervisor.
 
-Sibling of :mod:`nemo_switchyard.foundation.server.launch_claude`, but
+Sibling of :mod:`nemo_switchyard.foundation.launchers.claude_code_launcher`, but
 spawns the OpenAI Codex CLI instead of Claude Code:
 
 * ``nemo-switchyard launch codex --model <name>`` — single-model
@@ -16,10 +16,10 @@ custom endpoint requires defining a ``[model_providers.<id>]`` block in
 ``-c`` flags.  We use the second path so the user's existing
 ``config.toml`` is untouched and the proxy is fully self-contained.
 
-Deliberately a near-duplicate of ``launch_claude.py`` (file lookup,
-free-port scan, uvicorn-in-a-thread, supervised subprocess) rather than
-sharing helpers — keeping the working ``launch claude`` code path
-untouched is the explicit requirement.
+Deliberately a near-duplicate of ``claude_code_launcher.py`` (file
+lookup, free-port scan, uvicorn-in-a-thread, supervised subprocess)
+rather than sharing helpers — keeping the working ``launch claude``
+code path stable is the explicit requirement.
 
 When ``codex`` exits (or Ctrl-C), the proxy thread is torn down cleanly.
 """
@@ -64,8 +64,8 @@ _PROVIDER_ID = "switchyard"
 class _ModelRewriteRequestProcessor(RequestProcessor):
     """Force-rewrite ``request.body['model']`` to a fixed value.
 
-    Same shape as the namesake in ``launch_claude.py`` — duplicated on
-    purpose so this module is independent of any private symbol there.
+    Same shape as the namesake in ``claude_code_launcher.py`` — duplicated
+    on purpose so this module is independent of any private symbol there.
     """
 
     def __init__(self, model: str) -> None:

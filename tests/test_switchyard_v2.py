@@ -3,7 +3,9 @@
 from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
+from openai import BadRequestError
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from openai.types.chat.chat_completion import Choice
 from openai.types.chat.chat_completion_chunk import Choice as ChunkChoice
@@ -58,6 +60,14 @@ def make_request(*, model: str = "gpt-4o") -> OpenAIChatRequest:
         "model": model,
         "messages": [{"role": "user", "content": "hi"}],
     })
+
+
+def make_bad_request_error(message: str, body: object | None = None) -> BadRequestError:
+    response = httpx.Response(
+        400,
+        request=httpx.Request("POST", "https://example.test/v1/chat/completions"),
+    )
+    return BadRequestError(message, response=response, body=body)
 
 
 # ---------------------------------------------------------------------------
@@ -446,6 +456,56 @@ class TestOpenAILLMBackendTuning:
 
         call_kwargs = client.acompletion.call_args.kwargs
         assert call_kwargs["reasoning_effort"] == expected
+
+    async def test_reasoning_effort_rejection_recommends_reconfiguration(self):
+        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
+            LLMBackendTuning,
+            ReasoningEffort,
+        )
+
+        client = self._make_mock_client()
+        client.acompletion.side_effect = make_bad_request_error(
+            "Bad request",
+            body={"error": {"message": "reasoning_effort is not supported"}},
+        )
+        backend = OpenAILLMBackend(
+            client,
+            tuning=LLMBackendTuning(reasoning_effort=ReasoningEffort.HIGH),
+        )
+
+        with pytest.raises(ValueError) as exc_info:
+            await backend.call(ProxyContext(), make_request(model="some/model"))
+
+        assert client.acompletion.call_count == 1
+        first_kwargs = client.acompletion.call_args_list[0].kwargs
+        assert first_kwargs["reasoning_effort"] == "high"
+        assert first_kwargs["model"] == "some/model"
+        message = str(exc_info.value)
+        assert "reconfigure this llm" in message.lower()
+        assert "--claude-reasoning-effort none" in message
+        assert "--strong-reasoning-effort none" in message
+
+    async def test_reasoning_effort_bad_request_without_reasoning_marker_is_preserved(self):
+        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
+            LLMBackendTuning,
+            ReasoningEffort,
+        )
+
+        client = self._make_mock_client()
+        error = make_bad_request_error(
+            "Bad request",
+            body={"error": {"message": "model does not exist"}},
+        )
+        client.acompletion.side_effect = error
+        backend = OpenAILLMBackend(
+            client,
+            tuning=LLMBackendTuning(reasoning_effort=ReasoningEffort.HIGH),
+        )
+
+        with pytest.raises(BadRequestError):
+            await backend.call(ProxyContext(), make_request(model="missing/model"))
+
+        assert client.acompletion.call_count == 1
 
     async def test_reasoning_effort_none_is_passthrough(self):
         from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (

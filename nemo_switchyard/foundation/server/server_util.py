@@ -1,7 +1,7 @@
 """Shared CLI helpers for V1 and V2 ``run_server`` entry points.
 
 Hosts the bits that both ``nemo_switchyard.server.run_server`` (V1) and
-``nemo_switchyard.foundation.server.run_server_v2`` (V2) need:
+``nemo_switchyard.foundation.cli.switchyard_v2_cli`` (V2) need:
 
 - secrets-file loading
 - common argparse argument surface

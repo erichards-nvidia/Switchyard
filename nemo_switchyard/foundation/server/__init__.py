@@ -3,9 +3,9 @@
 Exposes:
 
 * ``server_util`` — CLI helpers used by both
-  :mod:`nemo_switchyard.server.run_server` (V1) and :mod:`.run_server_v2`
-  (V2, same package).
-* :mod:`.run_server_v2` — the ``nemo-switchyard`` CLI entry point.
+  :mod:`nemo_switchyard.server.run_server` (V1) and
+  :mod:`nemo_switchyard.foundation.cli.switchyard_v2_cli` (V2).
+* ``switchyard_v2_app`` — FastAPI app factory for a ``SwitchyardV2`` chain.
 
 ``NemoSwitchyardServer`` / ``NemoSwitchyardServerConfig`` / the
 ``ServableSwitchyard`` Protocol still live in ``nemo_switchyard.server``

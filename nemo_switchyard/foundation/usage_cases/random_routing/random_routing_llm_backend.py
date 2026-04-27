@@ -225,11 +225,11 @@ class RandomRoutingLLMBackend(LLMBackend):
         if tier.backend_format is BackendFormat.ANTHROPIC:
             from anthropic import AsyncAnthropic
 
+            from nemo_switchyard.foundation.infra.backends.anthropic_messages_probe import (
+                strip_v1_suffix,
+            )
             from nemo_switchyard.foundation.infra.backends.anthropic_native_llm_backend import (
                 AnthropicNativeLLMBackend,
-            )
-            from nemo_switchyard.foundation.server.anthropic_probe import (
-                strip_v1_suffix,
             )
 
             # ``AsyncAnthropic`` rejects ``base_url=None`` /
@@ -282,7 +282,7 @@ class RandomRoutingLLMBackend(LLMBackend):
         # ``body["model"]`` via its provider ``TypedDict``.  The
         # abstract base doesn't declare ``body``, so mypy can't see it
         # — same pattern as ``_ModelRewriteRequestProcessor`` in
-        # ``launch_claude.py``.
+        # ``claude_code_launcher.py``.
         request.body["model"] = tier.model  # type: ignore[attr-defined]
 
         ctx.metadata["_random_routing_tier"] = tier_label

@@ -82,7 +82,7 @@ import inspect
 import logging
 from typing import Any
 
-from anthropic import AsyncAnthropic
+from anthropic import AsyncAnthropic, BadRequestError
 
 from nemo_switchyard.core.proxy_context import ProxyContext
 from nemo_switchyard.foundation.chat_request.anthropic import AnthropicChatRequest
@@ -103,6 +103,46 @@ from nemo_switchyard.foundation.translation.request_engine import (
 )
 
 log = logging.getLogger(__name__)
+
+_THINKING_REJECTION_MARKERS = (
+    "adaptive thinking",
+    "thinking is not supported",
+    "thinking.type",
+    "output_config",
+    "effort",
+    "reasoning",
+)
+
+
+def _bad_request_mentions_thinking_effort(exc: BadRequestError) -> bool:
+    """Return whether a 400 appears to reject thinking/output effort."""
+
+    parts = [str(exc)]
+    body = getattr(exc, "body", None)
+    if body is not None:
+        parts.append(repr(body))
+    text = " ".join(parts).lower()
+    return any(marker in text for marker in _THINKING_REJECTION_MARKERS)
+
+
+def _thinking_reconfiguration_message(
+    *,
+    model: str,
+    effort: object,
+    upstream_error: BadRequestError,
+) -> str:
+    return (
+        f"Model {model!r} rejected Switchyard's configured Anthropic thinking "
+        f"tuning with effort={effort!r}. Reconfigure this LLM to use a model "
+        "that supports adaptive thinking/output_config.effort, or disable "
+        "Switchyard reasoning tuning for this route. For Claude Code "
+        "passthrough: `nemo-switchyard configure --target claude "
+        "--claude-reasoning-effort none`, or one-off "
+        "`nemo-switchyard launch claude --reasoning-effort none`. "
+        "For random-routing, set the affected tier to "
+        "`--strong-reasoning-effort none` or `--weak-reasoning-effort none`. "
+        f"Upstream error: {upstream_error}"
+    )
 
 
 class AnthropicNativeLLMBackend(LLMBackend):
@@ -223,11 +263,34 @@ class AnthropicNativeLLMBackend(LLMBackend):
 
         # ``**kwargs`` dispatch can't prove which create() overload it hits;
         # runtime shape matches and the SDK validates server-side.
-        result = await self._client.messages.create(**kwargs)
+        try:
+            result = await self._client.messages.create(**kwargs)
+        except BadRequestError as exc:
+            if self._is_configured_thinking_rejection(exc, body):
+                raise ValueError(
+                    _thinking_reconfiguration_message(
+                        model=str(model),
+                        effort=self._tuning.reasoning_effort.value
+                        if self._tuning.reasoning_effort is not None else None,
+                        upstream_error=exc,
+                    ),
+                ) from exc
+            raise
 
         if is_stream:
             return AnthropicStreamingChatResponse(AnthropicResponseStream(result))
         return AnthropicChatResponse(result)
+
+    def _is_configured_thinking_rejection(
+        self,
+        exc: BadRequestError,
+        body: dict[str, object],
+    ) -> bool:
+        if self._tuning.reasoning_effort is None:
+            return False
+        if "thinking" not in body and "output_config" not in body:
+            return False
+        return _bad_request_mentions_thinking_effort(exc)
 
     # ------------------------------------------------------------------
     # Tuning application (private)

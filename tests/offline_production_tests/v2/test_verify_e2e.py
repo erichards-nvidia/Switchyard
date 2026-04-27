@@ -73,7 +73,7 @@ def _run_verify(
     """
     cmd = [
         sys.executable,
-        "-m", "nemo_switchyard.foundation.server.run_server_v2",
+        "-m", "nemo_switchyard.foundation.cli.switchyard_v2_cli",
         "verify", mode,
         "--model", model,
         "--api-key", api_key,

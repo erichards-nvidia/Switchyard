@@ -18,7 +18,7 @@ Subcommands:
 Shared CLI plumbing (arg parsing, secrets loading, credential resolution,
 final server wire-up) lives in
 :mod:`nemo_switchyard.foundation.server.server_util` so V2's
-:mod:`nemo_switchyard.foundation.server.run_server_v2` can reuse it.
+:mod:`nemo_switchyard.foundation.cli.switchyard_v2_cli` can reuse it.
 
 Examples::
 

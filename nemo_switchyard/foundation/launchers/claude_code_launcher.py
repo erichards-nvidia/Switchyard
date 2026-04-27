@@ -42,18 +42,22 @@ from anthropic import AsyncAnthropic
 from nemo_switchyard.core.llm_client import OpenAILLMClient
 from nemo_switchyard.core.proxy_context import ProxyContext
 from nemo_switchyard.foundation.chat_request.base import ChatRequest
+from nemo_switchyard.foundation.infra.backends.anthropic_messages_probe import (
+    probe_anthropic_messages_support,
+    strip_v1_suffix,
+)
 from nemo_switchyard.foundation.infra.backends.anthropic_native_llm_backend import (
     AnthropicNativeLLMBackend,
+)
+from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
+    LLMBackendTuning,
+    ReasoningEffort,
 )
 from nemo_switchyard.foundation.infra.backends.openai_llm_backend import OpenAILLMBackend
 from nemo_switchyard.foundation.infra.roles import RequestProcessor
 from nemo_switchyard.foundation.infra.switchyard_v2 import SwitchyardV2
 from nemo_switchyard.foundation.infra.translators.default_response_translator import (
     DefaultResponseTranslator,
-)
-from nemo_switchyard.foundation.server.anthropic_probe import (
-    probe_anthropic_messages_support,
-    strip_v1_suffix,
 )
 from nemo_switchyard.foundation.server.switchyard_v2_app import build_switchyard_v2_app
 
@@ -68,6 +72,32 @@ _READY_TIMEOUT_S = 10.0
 _SHUTDOWN_JOIN_S = 3.0
 _EXIT_BINARY_NOT_FOUND = 127
 _EXIT_SIGINT = 130
+
+
+def _quiet_launch_loggers() -> None:
+    """Keep dependency chatter out of Claude Code's terminal UI."""
+
+    # Silence INFO chatter from every logger that shares our stderr with
+    # Claude Code's TUI. Without this, each of the following interleaves
+    # with the interactive UI and corrupts the rendering:
+    #   * nemo_switchyard.* — endpoint registration, client init, router picks
+    #   * httpx/httpcore — one INFO line per upstream HTTP call
+    #   * uvicorn / uvicorn.access — HTTP access log per request
+    #   * openai / anthropic — SDK retry / rate-limit chatter
+    # WARNING / ERROR still surface so real problems aren't hidden.
+    for noisy in (
+        "nemo_switchyard",
+        "httpx",
+        "httpcore",
+        "uvicorn",
+        "uvicorn.access",
+        "uvicorn.error",
+        "openai",
+        "anthropic",
+    ):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+    # Keep *this* module's logger at INFO so launch-ready status still renders.
+    logger.setLevel(logging.INFO)
 
 
 class _ModelRewriteRequestProcessor(RequestProcessor):
@@ -134,6 +164,7 @@ def _build_switchyard_native(
     api_key: str,
     base_url: str,
     timeout: float | None,
+    reasoning_effort: ReasoningEffort | None,
 ) -> SwitchyardV2:
     """Native chain: model-rewrite → Anthropic backend → default translator.
 
@@ -145,9 +176,13 @@ def _build_switchyard_native(
     client = AsyncAnthropic(
         api_key=api_key, base_url=strip_v1_suffix(base_url), timeout=timeout,
     )
+    tuning = (
+        LLMBackendTuning(reasoning_effort=reasoning_effort)
+        if reasoning_effort is not None else None
+    )
     return SwitchyardV2(
         request_processors=[_ModelRewriteRequestProcessor(model)],
-        backend=AnthropicNativeLLMBackend(client),
+        backend=AnthropicNativeLLMBackend(client, tuning=tuning),
         translator=DefaultResponseTranslator(),
     )
 
@@ -157,6 +192,7 @@ def _build_switchyard_translated(
     api_key: str,
     base_url: str,
     timeout: float | None,
+    reasoning_effort: ReasoningEffort | None,
 ) -> SwitchyardV2:
     """Translation chain: model-rewrite → OpenAI backend → default translator.
 
@@ -167,9 +203,13 @@ def _build_switchyard_translated(
     out.
     """
     client = OpenAILLMClient(api_key=api_key, base_url=base_url, timeout=timeout)
+    tuning = (
+        LLMBackendTuning(reasoning_effort=reasoning_effort)
+        if reasoning_effort is not None else None
+    )
     return SwitchyardV2(
         request_processors=[_ModelRewriteRequestProcessor(model)],
-        backend=OpenAILLMBackend(client),
+        backend=OpenAILLMBackend(client, tuning=tuning),
         translator=DefaultResponseTranslator(),
     )
 
@@ -179,6 +219,7 @@ async def _select_and_build_switchyard(
     api_key: str,
     base_url: str,
     timeout: float | None,
+    reasoning_effort: ReasoningEffort | None,
 ) -> SwitchyardV2:
     """Probe the backend and pick the right chain.
 
@@ -194,11 +235,15 @@ async def _select_and_build_switchyard(
         logger.info(
             "Backend supports /v1/messages natively — using Anthropic passthrough.",
         )
-        return _build_switchyard_native(model, api_key, base_url, timeout)
+        return _build_switchyard_native(
+            model, api_key, base_url, timeout, reasoning_effort,
+        )
     logger.info(
         "Backend does not support /v1/messages — using OpenAI translation.",
     )
-    return _build_switchyard_translated(model, api_key, base_url, timeout)
+    return _build_switchyard_translated(
+        model, api_key, base_url, timeout, reasoning_effort,
+    )
 
 
 def _spawn_proxy_thread(
@@ -312,23 +357,7 @@ def _run_claude_with_switchyard(
         )
         return _EXIT_BINARY_NOT_FOUND
 
-    # Silence INFO chatter from every logger that shares our stderr with
-    # Claude Code's TUI. Without this, each of the following interleaves
-    # with the interactive UI and corrupts the rendering:
-    #   * nemo_switchyard.* — endpoint registration, client init, router
-    #     picks
-    #   * httpx — one INFO line per upstream HTTP call (spams constantly
-    #     as the user types in the shell)
-    #   * uvicorn / uvicorn.access — HTTP access log per request
-    #   * openai — SDK retry / rate-limit chatter (translation mode)
-    #   * anthropic — SDK retry / rate-limit chatter (native mode)
-    # WARNING / ERROR still surface so real problems aren't hidden.
-    for noisy in ("nemo_switchyard", "httpx", "uvicorn", "uvicorn.access",
-                  "uvicorn.error", "openai", "anthropic"):
-        logging.getLogger(noisy).setLevel(logging.WARNING)
-    # Keep *this* module's logger at INFO so the launch-ready status line
-    # still renders. Only fires once before claude takes over the terminal.
-    logger.setLevel(logging.INFO)
+    _quiet_launch_loggers()
 
     resolved_port = port if port is not None else _find_free_port()
     server, thread = _spawn_proxy_thread(switchyard, resolved_port)
@@ -357,6 +386,7 @@ def launch_claude(
     api_key: str,
     port: int | None,
     timeout: float | None,
+    reasoning_effort: ReasoningEffort | None = None,
     claude_args: list[str],
 ) -> int:
     """Start a V2 passthrough proxy and run ``claude`` against it.
@@ -372,8 +402,11 @@ def launch_claude(
     # Probe first, then build the right chain. ``asyncio.run`` is fine
     # here — we're on the main thread with no existing event loop, and
     # uvicorn's own loop runs in a separate thread inside the runner.
+    _quiet_launch_loggers()
     switchyard = asyncio.run(
-        _select_and_build_switchyard(model, api_key, base_url, timeout),
+        _select_and_build_switchyard(
+            model, api_key, base_url, timeout, reasoning_effort,
+        ),
     )
     return _run_claude_with_switchyard(
         switchyard,

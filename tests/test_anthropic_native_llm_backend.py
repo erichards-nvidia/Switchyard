@@ -12,7 +12,9 @@ from __future__ import annotations
 import functools
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
+from anthropic import BadRequestError
 
 from nemo_switchyard.core.proxy_context import ProxyContext
 from nemo_switchyard.foundation.chat_request.anthropic import AnthropicChatRequest
@@ -70,6 +72,14 @@ def _make_client(return_value=None):
     client.messages.create = wrapped
     client.messages.create.spy = spy  # expose for .call_args
     return client
+
+
+def _make_bad_request_error(message: str, body: object | None = None) -> BadRequestError:
+    response = httpx.Response(
+        400,
+        request=httpx.Request("POST", "https://example.test/v1/messages"),
+    )
+    return BadRequestError(message, response=response, body=body)
 
 
 def _make_request(*, stream: bool = False) -> AnthropicChatRequest:
@@ -389,6 +399,69 @@ class TestAnthropicNativeLLMBackendTuning:
             "some_other_knob": "value",
             "effort": "medium",
         }
+
+    async def test_adaptive_thinking_rejection_recommends_reconfiguration(self):
+        """Older Claude models can reject adaptive thinking. The backend
+        should surface the configuration fix instead of silently changing
+        the request."""
+        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
+            LLMBackendTuning,
+            ReasoningEffort,
+        )
+
+        client = _make_client()
+        client.messages.create.spy.side_effect = _make_bad_request_error(
+            "Bad request",
+            body={
+                "error": {
+                    "message": "adaptive thinking is not supported on this model",
+                },
+            },
+        )
+        backend = AnthropicNativeLLMBackend(
+            client,
+            tuning=LLMBackendTuning(reasoning_effort=ReasoningEffort.HIGH),
+        )
+
+        with pytest.raises(ValueError) as exc_info:
+            await backend.call(
+                ProxyContext(),
+                _request_with(
+                    output_config={"some_other_knob": "value"},
+                ),
+            )
+
+        assert client.messages.create.spy.call_count == 1
+        first_kwargs = client.messages.create.spy.call_args_list[0].kwargs
+        assert (
+            first_kwargs.get("thinking")
+            or first_kwargs.get("extra_body", {}).get("thinking")
+        ) == {"type": "adaptive"}
+        message = str(exc_info.value)
+        assert "reconfigure this llm" in message.lower()
+        assert "--claude-reasoning-effort none" in message
+        assert "--weak-reasoning-effort none" in message
+
+    async def test_unrelated_bad_request_is_preserved(self):
+        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
+            LLMBackendTuning,
+            ReasoningEffort,
+        )
+
+        client = _make_client()
+        client.messages.create.spy.side_effect = _make_bad_request_error(
+            "Bad request",
+            body={"error": {"message": "model does not exist"}},
+        )
+        backend = AnthropicNativeLLMBackend(
+            client,
+            tuning=LLMBackendTuning(reasoning_effort=ReasoningEffort.HIGH),
+        )
+
+        with pytest.raises(BadRequestError):
+            await backend.call(ProxyContext(), _request_with())
+
+        assert client.messages.create.spy.call_count == 1
 
     async def test_max_output_tokens_injected_when_client_omits(self):
         from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
