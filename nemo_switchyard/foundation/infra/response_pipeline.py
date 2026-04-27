@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterable, Iterator
 
 from nemo_switchyard.core.proxy_context import ProxyContext
 from nemo_switchyard.foundation.chat_response.base import ChatResponse
 from nemo_switchyard.foundation.infra.roles import ResponseProcessor
+
+log = logging.getLogger(__name__)
 
 
 class ResponsePipeline(ResponseProcessor):
@@ -57,6 +60,41 @@ class ResponsePipeline(ResponseProcessor):
         for processor in self._processors:
             response = await processor.process(ctx, response)
         return response
+
+    async def startup(self) -> None:
+        """Run ``startup()`` on each leaf processor in execution order.
+
+        On failure, already-started processors are ``shutdown()`` in
+        reverse order before the exception propagates — partial pipelines
+        are not left half-initialised.
+        """
+        started: list[ResponseProcessor] = []
+        try:
+            for processor in self.iter_processors():
+                await processor.startup()
+                started.append(processor)
+        except BaseException:
+            for processor in reversed(started):
+                try:
+                    await processor.shutdown()
+                except Exception:
+                    pass
+            raise
+
+    async def shutdown(self) -> None:
+        """Run ``shutdown()`` on each leaf processor in reverse execution order.
+
+        Errors are swallowed and logged so one misbehaving processor doesn't
+        prevent the rest from cleaning up.
+        """
+        for processor in reversed(list(self.iter_processors())):
+            try:
+                await processor.shutdown()
+            except Exception:
+                log.exception(
+                    "ResponsePipeline: shutdown raised for %s",
+                    type(processor).__name__,
+                )
 
     @staticmethod
     def _validate_processor(

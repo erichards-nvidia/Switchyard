@@ -49,10 +49,30 @@ class RequestProcessor(ABC):
     Receives and returns ``ChatRequest`` (any subclass).
     Format-agnostic processors work with the abstract base;
     format-specific ones use ``isinstance`` or the translation engine.
+
+    Lifecycle:
+
+    * ``startup()`` — optional async hook. Callers (the IGW shim, the V2
+      FastAPI lifespan) MUST ``await`` it once after construction and
+      before the first request. Default no-op.
+    * ``shutdown()`` — optional async hook. Callers MUST ``await`` it once
+      before discarding the processor. Default no-op.
+
+    Processors that load expensive resources (classifiers, large HTTP
+    clients, background pollers) should acquire/release them through
+    :class:`~nemo_switchyard.foundation.infra.resource_cache.ResourceCache`
+    in these hooks so multiple processors with the same config share one
+    copy.
     """
 
     @abstractmethod
     async def process(self, ctx: ProxyContext, request: ChatRequest) -> ChatRequest: ...
+
+    async def startup(self) -> None:  # noqa: B027  # default no-op is the contract
+        """Optional async startup hook. Default no-op."""
+
+    async def shutdown(self) -> None:  # noqa: B027  # default no-op is the contract
+        """Optional async shutdown hook. Default no-op."""
 
 
 class LLMBackend(ABC):
@@ -95,10 +115,26 @@ class ResponseProcessor(ABC):
     Receives and returns ``ChatResponse``.  Dispatches via
     ``isinstance`` to handle completion vs streaming variants, and
     OpenAI vs Anthropic vs Responses API formats.
+
+    Lifecycle:
+
+    * ``startup()`` — optional async hook. Callers MUST ``await`` it once
+      after construction and before the first response. Default no-op.
+    * ``shutdown()`` — optional async hook. Callers MUST ``await`` it once
+      before discarding the processor. Default no-op.
+
+    See :class:`RequestProcessor` for the resource-sharing pattern via
+    :class:`~nemo_switchyard.foundation.infra.resource_cache.ResourceCache`.
     """
 
     @abstractmethod
     async def process(self, ctx: ProxyContext, response: ChatResponse) -> ChatResponse: ...
+
+    async def startup(self) -> None:  # noqa: B027  # default no-op is the contract
+        """Optional async startup hook. Default no-op."""
+
+    async def shutdown(self) -> None:  # noqa: B027  # default no-op is the contract
+        """Optional async shutdown hook. Default no-op."""
 
 
 class ResponseTranslator(ABC):

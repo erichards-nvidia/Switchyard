@@ -239,20 +239,44 @@ class NemoSwitchyardServer:
                 f"endpoints: {endpoint_names}"
             )
 
+            # Startup: V2 RequestProcessor / ResponseProcessor expose an
+            # optional ``async def startup(self) -> None`` lifecycle hook
+            # (default no-op). Run it for any component that defines one
+            # so processors backed by ``ResourceCache`` can acquire shared
+            # resources before serving the first request. Sync legacy
+            # ``startup()`` is also tolerated via ``iscoroutine``.
+            import inspect
+
+            for component in components:
+                startup = getattr(component, "startup", None)
+                if not callable(startup):
+                    continue
+                try:
+                    result = startup()
+                    if inspect.iscoroutine(result):
+                        await result
+                except Exception as e:
+                    logger.error(
+                        f"Error starting {type(component).__name__}: {e}"
+                    )
+                    raise
+
             yield
 
-            # Shutdown: call shutdown() on any component that exposes one.
             logger.info("Shutting down NemoSwitchyard server...")
             for component in components:
                 shutdown = getattr(component, "shutdown", None)
-                if callable(shutdown):
-                    try:
-                        logger.info(f"Shutting down component: {type(component).__name__}")
-                        shutdown()
-                    except Exception as e:
-                        logger.error(
-                            f"Error shutting down {type(component).__name__}: {e}"
-                        )
+                if not callable(shutdown):
+                    continue
+                try:
+                    logger.info(f"Shutting down component: {type(component).__name__}")
+                    result = shutdown()
+                    if inspect.iscoroutine(result):
+                        await result
+                except Exception as e:
+                    logger.error(
+                        f"Error shutting down {type(component).__name__}: {e}"
+                    )
 
         app = FastAPI(
             title="NemoSwitchyard Server",

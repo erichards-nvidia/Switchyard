@@ -16,6 +16,7 @@ from nemo_switchyard.foundation.infra.endpoints.responses_endpoint import (
 )
 from nemo_switchyard.foundation.infra.recipes import SwitchyardV2Recipes
 from nemo_switchyard.foundation.infra.request_pipeline import RequestPipeline
+from nemo_switchyard.foundation.infra.resource_cache import ResourceCache
 from nemo_switchyard.foundation.infra.response_pipeline import ResponsePipeline
 from nemo_switchyard.foundation.infra.roles import (
     LLMBackend,
@@ -37,6 +38,7 @@ __all__ = [
     "ReasoningEffort",
     "RequestPipeline",
     "RequestProcessor",
+    "ResourceCache",
     "ResponsePipeline",
     "ResponseProcessor",
     "ResponseTranslator",
