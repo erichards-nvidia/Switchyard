@@ -1,0 +1,130 @@
+{
+    "id": "20f7411e-fec2-45b6-af90-f343fd89fd5f",
+    "started_at": "2026-04-28T00:54:03.498488",
+    "finished_at": "2026-04-28T07:50:14.162738",
+    "n_total_trials": 89,
+    "stats": {
+        "n_trials": 89,
+        "n_errors": 11,
+        "evals": {
+            "terminus-2__gpt-5.2__terminal-bench": {
+                "n_trials": 83,
+                "n_errors": 11,
+                "metrics": [
+                    {
+                        "mean": 0.3595505617977528
+                    }
+                ],
+                "pass_at_k": {},
+                "reward_stats": {
+                    "reward": {
+                        "0.0": [
+                            "gpt2-codegolf__bU5KgVk",
+                            "reshard-c4-data__gemccoW",
+                            "write-compressor__Pf5qziB",
+                            "largest-eigenval__JSSA7sd",
+                            "password-recovery__F8SBwnm",
+                            "regex-chess__vsgoa49",
+                            "torch-tensor-parallelism__L7imez5",
+                            "path-tracing__MmKHgr8",
+                            "feal-linear-cryptanalysis__HLHSDWQ",
+                            "caffe-cifar-10__8GCnVUh",
+                            "mteb-retrieve__SLLYDT4",
+                            "pypi-server__KPm8XJT",
+                            "adaptive-rejection-sampler__LQmPoWX",
+                            "crack-7z-hash__H5RkABy",
+                            "chess-best-move__si89ewD",
+                            "polyglot-rust-c__DuxZX3C",
+                            "compile-compcert__jhpQ27f",
+                            "db-wal-recovery__LDzQ8Bo",
+                            "schemelike-metacircular-eval__33jCpyg",
+                            "qemu-startup__AdrfEXi",
+                            "build-pov-ray__DJhPPzY",
+                            "video-processing__HaKdUrj",
+                            "qemu-alpine-ssh__v5pUYxd",
+                            "install-windows-3.11__y3yWxAt",
+                            "torch-pipeline-parallelism__uxtEdXP",
+                            "extract-moves-from-video__JiQpdao",
+                            "gcode-to-text__4AJmvpn",
+                            "circuit-fibsqrt__74HP8FJ",
+                            "mteb-leaderboard__ufEvRmh",
+                            "raman-fitting__eUmZ3d5",
+                            "query-optimize__oufQ66g",
+                            "extract-elf__SpeZpwZ",
+                            "protein-assembly__P4zG2W4",
+                            "fix-code-vulnerability__CMqwnS5",
+                            "filter-js-from-html__Kiy2awC",
+                            "feal-differential-cryptanalysis__gce9rWe",
+                            "polyglot-c-py__M7gPLWP",
+                            "cancel-async-tasks__qNUgUpi",
+                            "bn-fit-modify__yJfFcqa",
+                            "build-cython-ext__xQKNNae",
+                            "sam-cell-seg__KgNRkzv",
+                            "model-extraction-relu-logits__sdtZVrd",
+                            "sparql-university__pnsrZrE",
+                            "large-scale-text-editing__Eh5SXds",
+                            "sqlite-db-truncate__BC2JVBW",
+                            "sanitize-git-repo__HJUUjJv",
+                            "rstan-to-pystan__Kc2jLCn",
+                            "sqlite-with-gcov__LHiSAZF",
+                            "openssl-selfsigned-cert__XBd35HF",
+                            "dna-insert__zLnmmtC",
+                            "dna-assembly__ZUGT5Vs"
+                        ],
+                        "1.0": [
+                            "merge-diff-arc-agi-task__nfdDCUE",
+                            "winning-avg-corewars__wmo2kAJ",
+                            "log-summary-date-ranges__9DV7bZr",
+                            "pytorch-model-cli__4bVwf5X",
+                            "portfolio-optimization__GbBsWoB",
+                            "modernize-scientific-stack__U5oje64",
+                            "prove-plus-comm__9wYyBiz",
+                            "distribution-search__7Upt5GB",
+                            "custom-memory-heap-crash__rmQpeuQ",
+                            "multi-source-data-merger__jhw7ws6",
+                            "configure-git-webserver__hsKeat3",
+                            "cobol-modernization__GabQSMQ",
+                            "overfull-hbox__EEMXK8H",
+                            "hf-model-inference__y86LbR5",
+                            "headless-terminal__TSMwAHs",
+                            "fix-git__4dKFiNT",
+                            "git-multibranch__h9RWj9J",
+                            "train-fasttext__7wZjc7J",
+                            "kv-store-grpc__5c6EYQS",
+                            "tune-mjcf__7TJo2mT",
+                            "count-dataset-tokens__QLrnWJk",
+                            "mailman__RLiuhnj",
+                            "financial-document-processor__h8XMksy",
+                            "mcmc-sampling-stan__cwNXnaN",
+                            "regex-log__mg6ptUG",
+                            "fix-ocaml-gc__Go2G2eo",
+                            "git-leak-recovery__vTxfQKr",
+                            "pytorch-model-recovery__4AJDNCe",
+                            "nginx-request-logging__EF3WJXp",
+                            "build-pmars__KgexUpF",
+                            "constraints-scheduling__3VyYChA",
+                            "vulnerable-secret__mXnUFYt"
+                        ]
+                    }
+                },
+                "exception_stats": {
+                    "BadRequestError": [
+                        "llm-inference-batching-scheduler__CmczADd",
+                        "break-filter-js-from-html__NsE5zjq",
+                        "path-tracing-reverse__nKB3zCV",
+                        "make-doom-for-mips__kuouagH",
+                        "make-mips-interpreter__5gnNWJb",
+                        "code-from-image__davorii"
+                    ],
+                    "AgentTimeoutError": [
+                        "write-compressor__Pf5qziB",
+                        "crack-7z-hash__H5RkABy",
+                        "polyglot-rust-c__DuxZX3C",
+                        "compile-compcert__jhpQ27f",
+                        "rstan-to-pystan__Kc2jLCn"
+                    ]
+                }
+            }
+        }
+    }
+}
