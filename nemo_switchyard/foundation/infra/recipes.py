@@ -23,14 +23,6 @@ from __future__ import annotations
 import random
 from typing import TYPE_CHECKING
 
-from nemo_switchyard.foundation.infra.backends.openai_llm_backend import OpenAILLMBackend
-from nemo_switchyard.foundation.infra.processors.stats_request_processor import (
-    StatsRequestProcessor,
-)
-from nemo_switchyard.foundation.infra.processors.stats_response_processor import (
-    StatsResponseProcessor,
-)
-from nemo_switchyard.foundation.infra.stats_accumulator import StatsAccumulator
 from nemo_switchyard.foundation.infra.switchyard_v2 import SwitchyardV2
 from nemo_switchyard.foundation.infra.translators.default_response_translator import (
     DefaultResponseTranslator,
@@ -85,46 +77,43 @@ class SwitchyardV2Recipes:
         the response back to the client's original format via
         :class:`ChatResponseTranslationEngine`.
 
-        V2 counterpart to V1's ``nemo-switchyard passthrough`` subcommand
-        (without the optional RL / trace logging — V2 doesn't yet have
-        native logging processors).
+        Thin wrapper around :class:`PassthroughFactory` — the factory is
+        the single source of truth for what a passthrough chain contains.
+        This recipe just maps kwargs to a :class:`PassthroughConfig` and
+        unwraps the resulting bundle into a runnable ``SwitchyardV2``.
 
         Args:
             api_key: API key for the backend LLM provider.
             base_url: Base URL for the backend LLM API (include ``/v1``).
             timeout: Request timeout in seconds, forwarded to the
                 underlying ``OpenAILLMClient``.
+            enable_stats: Wire stats processors + ``StatsLLMBackend``.
+                Defaults to ``True`` here (recipe path) where embedded
+                Python users typically want switchyard's stats endpoint;
+                the factory's :class:`PassthroughConfig` defaults to
+                ``False`` so config-driven hosts (NMP IGW) don't
+                double-count with their own observability.
         """
-        # Local import to keep ``SwitchyardV2Recipes`` lightweight at
-        # module load time — ``OpenAILLMClient`` pulls in the OpenAI SDK.
-        from nemo_switchyard.core.llm_client import OpenAILLMClient
-
-        client = OpenAILLMClient(
-            api_key=api_key,
-            base_url=base_url,
-            timeout=timeout,
+        # Local import: avoids pulling the factory (and the OpenAI SDK
+        # via its ``OpenAILLMClient`` import inside ``build_backend``)
+        # into module load, and avoids a circular import since
+        # ``factories.passthrough`` imports from ``foundation.infra``.
+        from nemo_switchyard.foundation.infra.backends.backend_tier import BackendTier
+        from nemo_switchyard.foundation.infra.factories.passthrough import (
+            PassthroughConfig,
+            PassthroughFactory,
         )
-        # Always strip params that known-incompatible models reject outright
-        # (Bedrock Opus 4.x rejects `temperature`, GPT-5 rejects non-default
-        # `temperature`). Without this processor, every Opus 4.x request 400s.
-        request_processors: list = []
-        response_processors: list = []
-        backend = OpenAILLMBackend(client)
-        if enable_stats:
-            from nemo_switchyard.foundation.infra.backends.stats_llm_backend import (
-                StatsLLMBackend,
-            )
+        from nemo_switchyard.foundation.infra.middleware_bundle import MiddlewareBundle
 
-            accumulator = StatsAccumulator()
-            backend = StatsLLMBackend(backend, accumulator)
-            request_processors.append(StatsRequestProcessor())
-            response_processors.append(StatsResponseProcessor(accumulator))
-        return SwitchyardV2(
-            backend=backend,
-            translator=DefaultResponseTranslator(),
-            request_processors=request_processors,
-            response_processors=response_processors or None,
+        config = PassthroughConfig(
+            tier=BackendTier(
+                api_key=api_key,
+                base_url=base_url,
+                timeout=timeout,
+            ),
+            enable_stats=enable_stats,
         )
+        return MiddlewareBundle.from_factory(PassthroughFactory(), config).to_switchyard_v2()
 
     # ------------------------------------------------------------------
     # Latency Service — health-aware routing across many endpoints

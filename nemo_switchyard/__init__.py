@@ -72,6 +72,8 @@ from nemo_switchyard.foundation.infra import (
     DefaultResponseTranslator,
     LLMBackend,
     LLMBackendTuning,
+    MiddlewareBundle,
+    MiddlewareFactory,
     OpenAILLMBackend,
     ReasoningEffort,
     RequestPipeline,
@@ -86,6 +88,15 @@ from nemo_switchyard.foundation.infra import (
     SwitchyardV2Recipes,
     SwitchyardV2ResponsesEndpoint,
     build_switchyard_v2_app,
+    discover,
+    lookup,
+    register,
+    registered_names,
+    unregister,
+)
+from nemo_switchyard.foundation.infra.factories import (
+    PassthroughConfig,
+    PassthroughFactory,
 )
 from nemo_switchyard.foundation.translation import (
     ChatRequestTranslationEngine,
@@ -160,6 +171,16 @@ __all__ = [
     "SwitchyardV2AnthropicMessagesEndpoint",
     "SwitchyardV2ResponsesEndpoint",
     "build_switchyard_v2_app",
+    # Middleware factory registry (V2)
+    "MiddlewareBundle",
+    "MiddlewareFactory",
+    "PassthroughConfig",
+    "PassthroughFactory",
+    "discover",
+    "lookup",
+    "register",
+    "registered_names",
+    "unregister",
     # Latency Service usage case (V2)
     "EndpointHealthStatus",
     "HealthPoller",
