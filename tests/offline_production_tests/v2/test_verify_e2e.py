@@ -255,6 +255,21 @@ class TestVerifyCodexE2E:
     ``codex exec "..."``.  Skipped when ``codex`` isn't installed.
     """
 
+    # Pinned model — overrides whatever the user has in
+    # ``secrets/secrets.json`` for this test only.  Codex sends a
+    # Responses API request whose ``input`` items can place a
+    # ``role: "system"`` message after the first user turn; strict
+    # providers (notably ``nvidia/qwen/qwen3.5-35b-a3b`` on the
+    # NVIDIA Inference Hub) reject that with HTTP 400 ``"System
+    # message must be at the beginning."``  Nemotron Super v3
+    # accepts it, so we hard-pin to that model so this test
+    # validates the codex e2e path independently of whatever the
+    # local default model happens to be.  The 131k input+output
+    # cap on the public hub (see AGENTS.md memory
+    # ``project_nemotron_super_v3_nim_131k_cap.md``) is irrelevant
+    # for the verify smoke prompt.
+    _CODEX_TEST_MODEL = "nvidia/nvidia/nemotron-3-super-v3"
+
     def test_verify_codex_passes(self, nvidia_config: dict) -> None:
         if not _is_codex_cli_available():
             pytest.skip(
@@ -266,7 +281,7 @@ class TestVerifyCodexE2E:
             "codex",
             api_key=nvidia_config["api_key"],
             base_url=nvidia_config["base_url"],
-            model=nvidia_config["model"],
+            model=self._CODEX_TEST_MODEL,
         )
         _assert_pass(result, "codex")
 
