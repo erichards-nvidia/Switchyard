@@ -315,7 +315,7 @@ class TestLaunchClaude:
 
         monkeypatch.setenv("NEMO_SWITCHYARD_CONFIG_DIR", str(tmp_path))
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.cli.switchyard_v2_cli._resolve_launch_connectivity",
+            "nemo_switchyard.foundation.cli.launch_command.resolve_launch_connectivity",
             lambda args, **_kw: ("sk-test", "https://inference-api.nvidia.com/v1"),
         )
         monkeypatch.setattr(

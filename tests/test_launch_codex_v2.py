@@ -34,6 +34,12 @@ from nemo_switchyard.foundation.launchers.codex_cli_launcher import (
     _ModelRewriteRequestProcessor,
     _provider_overrides,
     launch_codex,
+    launch_codex_random_routing,
+)
+from nemo_switchyard.foundation.usage_cases.random_routing import (
+    BackendFormat,
+    RandomRoutingConfig,
+    RandomRoutingTier,
 )
 
 # ---------------------------------------------------------------------------
@@ -368,7 +374,7 @@ class TestLaunchCodex:
 
         monkeypatch.setenv("NEMO_SWITCHYARD_CONFIG_DIR", str(tmp_path))
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.cli.switchyard_v2_cli._resolve_launch_connectivity",
+            "nemo_switchyard.foundation.cli.launch_command.resolve_launch_connectivity",
             lambda args, **_kw: ("sk-test", "https://inference-api.nvidia.com/v1"),
         )
         monkeypatch.setattr(
@@ -467,3 +473,51 @@ class TestLaunchCodex:
             port=None, timeout=None, codex_args=[],
         )
         assert isinstance(captured_switchyard["backend"], OpenAILLMBackend)
+
+    def test_random_routing_uses_random_backend(self, monkeypatch):
+        """Codex can launch against a random-routing Switchyard."""
+        from nemo_switchyard.foundation.usage_cases.random_routing import (
+            RandomRoutingLLMBackend,
+        )
+
+        captured_switchyard: dict = {}
+
+        def stub_spawn(switchyard, port):
+            captured_switchyard["backend"] = switchyard._backend
+            return _make_fake_server(started=True), MagicMock()
+
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.launchers.codex_cli_launcher._find_codex_binary",
+            lambda: "/fake/bin/codex",
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.launchers.codex_cli_launcher._find_free_port",
+            lambda: 54321,
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.launchers.codex_cli_launcher._spawn_proxy_thread",
+            stub_spawn,
+        )
+        monkeypatch.setattr(
+            subprocess, "run",
+            lambda cmd, env, check: subprocess.CompletedProcess(cmd, returncode=0),
+        )
+
+        config = RandomRoutingConfig(
+            strong=RandomRoutingTier(
+                model="strong/model",
+                backend_format=BackendFormat.OPENAI,
+                api_key="sk-test",
+                base_url="https://inference-api.nvidia.com/v1",
+            ),
+            weak=RandomRoutingTier(
+                model="weak/model",
+                backend_format=BackendFormat.OPENAI,
+                api_key="sk-test",
+                base_url="https://inference-api.nvidia.com/v1",
+            ),
+            strong_probability=0.25,
+        )
+        launch_codex_random_routing(config=config, port=None, codex_args=[])
+
+        assert isinstance(captured_switchyard["backend"], RandomRoutingLLMBackend)

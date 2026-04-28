@@ -22,6 +22,9 @@ CONFIG_FILENAME = "config.json"
 CREDENTIALS_FILENAME = "credentials.json"
 
 LaunchTarget = Literal["claude", "codex"]
+LaunchRouteType = Literal["single", "random"]
+PRIMARY_TIER = "primary"
+WEAK_TIER = "weak"
 
 
 class UserConfigError(RuntimeError):
@@ -36,11 +39,63 @@ class ProviderConfig:
 
 
 @dataclass(frozen=True)
+class LaunchTierEndpointConfig:
+    """Non-secret endpoint override for one launch route tier."""
+
+    base_url: str | None = None
+
+
+@dataclass(frozen=True)
+class LaunchRouteConfig:
+    """Per-harness route defaults.
+
+    ``single`` is the no-routing path: every request is rewritten to
+    ``model``.  ``random`` routes between ``model`` (strong/primary) and
+    ``weak_model`` with ``strong_probability``.
+    """
+
+    type: LaunchRouteType = "single"
+    model: str | None = None
+    weak_model: str | None = None
+    strong_probability: float = 0.5
+    reasoning_effort: str | None = None
+    weak_reasoning_effort: str | None = None
+    endpoints: dict[str, LaunchTierEndpointConfig] | None = None
+
+    def endpoint(self, tier: str) -> LaunchTierEndpointConfig:
+        """Return the endpoint override for *tier*, if configured."""
+
+        return (self.endpoints or {}).get(tier, LaunchTierEndpointConfig())
+
+
+@dataclass(frozen=True)
 class LaunchConfig:
     """Per-launcher defaults."""
 
     model: str | None = None
     reasoning_effort: str | None = None
+    route: LaunchRouteConfig | None = None
+
+    def effective_route(self) -> LaunchRouteConfig:
+        """Return the saved route, or a single-model route from legacy fields."""
+
+        if self.route:
+            return LaunchRouteConfig(
+                type=self.route.type,
+                model=self.route.model or self.model,
+                weak_model=self.route.weak_model,
+                strong_probability=self.route.strong_probability,
+                reasoning_effort=(
+                    self.route.reasoning_effort or self.reasoning_effort
+                ),
+                weak_reasoning_effort=self.route.weak_reasoning_effort,
+                endpoints=self.route.endpoints,
+            )
+        return LaunchRouteConfig(
+            type="single",
+            model=self.model,
+            reasoning_effort=self.reasoning_effort,
+        )
 
 
 @dataclass(frozen=True)
@@ -65,9 +120,24 @@ class UserCredentials:
     """Secret provider credentials stored separately from config."""
 
     api_keys: dict[str, str] | None = None
+    launch: dict[LaunchTarget, LaunchCredentials] | None = None
 
     def api_key(self, provider: str) -> str | None:
         return (self.api_keys or {}).get(provider)
+
+    def launch_target(self, target: LaunchTarget) -> LaunchCredentials:
+        launch = self.launch or {}
+        return launch.get(target, LaunchCredentials())
+
+
+@dataclass(frozen=True)
+class LaunchCredentials:
+    """Secret per-launcher tier credentials."""
+
+    api_keys: dict[str, str] | None = None
+
+    def api_key(self, tier: str = PRIMARY_TIER) -> str | None:
+        return (self.api_keys or {}).get(tier)
 
 
 @dataclass(frozen=True)
@@ -126,6 +196,110 @@ def _str_value(data: Mapping[str, object], key: str) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+def _float_value(
+    data: Mapping[str, object], key: str, default: float,
+) -> float:
+    value = data.get(key)
+    if isinstance(value, (int, float)):
+        return float(value)
+    return default
+
+
+def _route_type_value(data: Mapping[str, object], key: str) -> LaunchRouteType | None:
+    value = data.get(key)
+    if value in ("single", "random"):
+        return cast(LaunchRouteType, value)
+    return None
+
+
+def _parse_launch_route(raw_route: object) -> LaunchRouteConfig | None:
+    if not isinstance(raw_route, dict):
+        return None
+    route_data = cast(dict[str, object], raw_route)
+    route_type = _route_type_value(route_data, "type") or "single"
+    return LaunchRouteConfig(
+        type=route_type,
+        model=_str_value(route_data, "model"),
+        weak_model=_str_value(route_data, "weak_model"),
+        strong_probability=_float_value(route_data, "strong_probability", 0.5),
+        reasoning_effort=_str_value(route_data, "reasoning_effort"),
+        weak_reasoning_effort=_str_value(route_data, "weak_reasoning_effort"),
+        endpoints=_parse_launch_endpoints(route_data),
+    )
+
+
+def _parse_launch_endpoint(raw_endpoint: object) -> LaunchTierEndpointConfig | None:
+    if not isinstance(raw_endpoint, dict):
+        return None
+    endpoint_data = cast(dict[str, object], raw_endpoint)
+    base_url = _str_value(endpoint_data, "base_url")
+    if not base_url:
+        return None
+    return LaunchTierEndpointConfig(base_url=base_url)
+
+
+def _parse_launch_endpoints(
+    route_data: Mapping[str, object],
+) -> dict[str, LaunchTierEndpointConfig] | None:
+    raw_endpoints = route_data.get("endpoints")
+    endpoints_data = raw_endpoints if isinstance(raw_endpoints, dict) else {}
+    endpoints: dict[str, LaunchTierEndpointConfig] = {}
+    for tier, raw_endpoint in cast(dict[str, object], endpoints_data).items():
+        endpoint = _parse_launch_endpoint(raw_endpoint)
+        if endpoint:
+            endpoints[tier] = endpoint
+
+    # Transitional support for early local configs that used flat keys.
+    primary_base_url = _str_value(route_data, "base_url")
+    if primary_base_url:
+        endpoints[PRIMARY_TIER] = LaunchTierEndpointConfig(base_url=primary_base_url)
+    weak_base_url = _str_value(route_data, "weak_base_url")
+    if weak_base_url:
+        endpoints[WEAK_TIER] = LaunchTierEndpointConfig(base_url=weak_base_url)
+
+    return endpoints or None
+
+
+def _endpoint_to_json(endpoint: LaunchTierEndpointConfig) -> dict[str, object]:
+    body: dict[str, object] = {}
+    if endpoint.base_url:
+        body["base_url"] = endpoint.base_url
+    return body
+
+
+def _route_to_json(route: LaunchRouteConfig) -> dict[str, object]:
+    body: dict[str, object] = {"type": route.type}
+    if route.model:
+        body["model"] = route.model
+    if route.weak_model:
+        body["weak_model"] = route.weak_model
+    if route.type == "random":
+        body["strong_probability"] = route.strong_probability
+    if route.reasoning_effort:
+        body["reasoning_effort"] = route.reasoning_effort
+    if route.weak_reasoning_effort:
+        body["weak_reasoning_effort"] = route.weak_reasoning_effort
+    endpoints: dict[str, object] = {}
+    for tier, endpoint in (route.endpoints or {}).items():
+        endpoint_body = _endpoint_to_json(endpoint)
+        if endpoint_body:
+            endpoints[tier] = endpoint_body
+    if endpoints:
+        body["endpoints"] = endpoints
+    return body
+
+
+def _launch_config_to_json(target_config: LaunchConfig) -> dict[str, object]:
+    body: dict[str, object] = {}
+    route = target_config.effective_route()
+    if route.model:
+        body["model"] = route.model
+    if route.reasoning_effort:
+        body["reasoning_effort"] = route.reasoning_effort
+    body["route"] = _route_to_json(route)
+    return body
+
+
 def load_user_config(config_dir: Path | None = None) -> UserConfig:
     """Load non-secret user config, returning defaults when absent."""
 
@@ -148,6 +322,7 @@ def load_user_config(config_dir: Path | None = None) -> UserConfig:
         launch[target] = LaunchConfig(
             model=_str_value(target_data, "model"),
             reasoning_effort=_str_value(target_data, "reasoning_effort"),
+            route=_parse_launch_route(target_data.get("route")),
         )
 
     default_provider = _str_value(data, "default_provider") or DEFAULT_PROVIDER
@@ -171,7 +346,23 @@ def load_user_credentials(config_dir: Path | None = None) -> UserCredentials:
         api_key = _str_value(provider_data, "api_key")
         if api_key:
             api_keys[name] = api_key
-    return UserCredentials(api_keys=api_keys)
+
+    launch_data = _mapping_value(data, "launch")
+    launch: dict[LaunchTarget, LaunchCredentials] = {}
+    for target in ("claude", "codex"):
+        raw_launch = launch_data.get(target)
+        if not isinstance(raw_launch, dict):
+            continue
+        target_data = cast(dict[str, object], raw_launch)
+        tier_api_keys_data = _mapping_value(target_data, "api_keys")
+        tier_api_keys: dict[str, str] = {}
+        for tier, raw_api_key in tier_api_keys_data.items():
+            if isinstance(raw_api_key, str) and raw_api_key:
+                tier_api_keys[tier] = raw_api_key
+        if tier_api_keys:
+            launch[target] = LaunchCredentials(api_keys=tier_api_keys)
+
+    return UserCredentials(api_keys=api_keys, launch=launch)
 
 
 def _config_to_json(config: UserConfig) -> dict[str, object]:
@@ -184,12 +375,7 @@ def _config_to_json(config: UserConfig) -> dict[str, object]:
 
     launch: dict[str, object] = {}
     for target, target_config in (config.launch or {}).items():
-        body = {}
-        if target_config.model:
-            body["model"] = target_config.model
-        if target_config.reasoning_effort:
-            body["reasoning_effort"] = target_config.reasoning_effort
-        launch[target] = body
+        launch[target] = _launch_config_to_json(target_config)
 
     return {
         "default_provider": config.default_provider,
@@ -202,7 +388,21 @@ def _credentials_to_json(credentials: UserCredentials) -> dict[str, object]:
     providers: dict[str, object] = {}
     for name, api_key in (credentials.api_keys or {}).items():
         providers[name] = {"api_key": api_key}
-    return {"providers": providers}
+
+    launch: dict[str, object] = {}
+    for target, target_credentials in (credentials.launch or {}).items():
+        api_keys = {
+            tier: api_key
+            for tier, api_key in (target_credentials.api_keys or {}).items()
+            if api_key
+        }
+        if api_keys:
+            launch[target] = {"api_keys": api_keys}
+
+    body: dict[str, object] = {"providers": providers}
+    if launch:
+        body["launch"] = launch
+    return body
 
 
 def _write_json(path: Path, data: dict[str, object], *, private: bool) -> None:
@@ -276,11 +476,20 @@ def build_redacted_snapshot(config_dir: Path | None = None) -> dict[str, object]
 
     launch: dict[str, object] = {}
     for target, target_config in sorted((config.launch or {}).items()):
-        body = {}
-        if target_config.model:
-            body["model"] = target_config.model
-        if target_config.reasoning_effort:
-            body["reasoning_effort"] = target_config.reasoning_effort
+        body = _launch_config_to_json(target_config)
+        route = _mapping_value(body, "route")
+        launch_credentials = credentials.launch_target(target)
+        for tier, api_key in (launch_credentials.api_keys or {}).items():
+            redacted = redact_secret(api_key)
+            if not redacted:
+                continue
+            endpoints = route.setdefault("endpoints", {})
+            if not isinstance(endpoints, dict):
+                endpoints = {}
+                route["endpoints"] = endpoints
+            endpoint = endpoints.setdefault(tier, {})
+            if isinstance(endpoint, dict):
+                endpoint["api_key"] = redacted
         launch[target] = body
 
     return {
@@ -297,7 +506,7 @@ def get_configured_launch_model(
 ) -> str | None:
     """Return the configured default model for a launcher, if any."""
 
-    return load_user_config(config_dir).launch_target(target).model
+    return load_user_config(config_dir).launch_target(target).effective_route().model
 
 
 def _first_env_value(env_vars: tuple[str, ...]) -> str | None:

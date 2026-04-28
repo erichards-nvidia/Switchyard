@@ -18,12 +18,18 @@ switchyard + config it would have served.
 
 from __future__ import annotations
 
+import json
 from unittest.mock import MagicMock
 
 import pytest
 
 from nemo_switchyard.foundation.cli.config.user_config import (
+    PRIMARY_TIER,
+    WEAK_TIER,
     LaunchConfig,
+    LaunchCredentials,
+    LaunchRouteConfig,
+    LaunchTierEndpointConfig,
     ProviderConfig,
     UserConfig,
     UserCredentials,
@@ -87,6 +93,18 @@ class TestParserStructure:
         args = parser.parse_args(["launch", "claude", "--model", "m"])
         assert hasattr(args, "func")
 
+    def test_status_subcommand_exists(self):
+        parser = _build_parser()
+        args = parser.parse_args(["status"])
+        assert hasattr(args, "func")
+        assert args.func.__name__ == "_cmd_status"
+
+    def test_models_subcommand_exists(self):
+        parser = _build_parser()
+        args = parser.parse_args(["models"])
+        assert hasattr(args, "func")
+        assert args.func.__name__ == "_cmd_models"
+
     def test_no_subcommand_has_no_func(self):
         parser = _build_parser()
         args = parser.parse_args([])
@@ -104,11 +122,11 @@ class TestConfigureCommand:
     def test_noninteractive_configure_with_explicit_values(self, monkeypatch, tmp_path):
         monkeypatch.setenv("NEMO_SWITCHYARD_CONFIG_DIR", str(tmp_path))
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.cli.switchyard_v2_cli._is_interactive_terminal",
+            "nemo_switchyard.foundation.cli.configure_command.is_interactive_terminal",
             lambda: False,
         )
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.cli.switchyard_v2_cli._discover_models",
+            "nemo_switchyard.foundation.cli.configure_command.discover_models",
             lambda *_args, **_kwargs: [],
         )
 
@@ -130,17 +148,136 @@ class TestConfigureCommand:
             "aws/anthropic/bedrock-claude-opus-4-7"
         )
         assert config.launch_target("claude").reasoning_effort == "high"
+        assert config.launch_target("claude").effective_route().type == "single"
         assert config.launch_target("codex").model == "openai/openai/openai/gpt-5.5"
         assert credentials.api_key("nvidia") == "sk-test"
+
+    def test_noninteractive_configure_random_route(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("NEMO_SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.cli.configure_command.is_interactive_terminal",
+            lambda: False,
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.cli.configure_command.discover_models",
+            lambda *_args, **_kwargs: [],
+        )
+
+        parser = _build_parser()
+        args = parser.parse_args([
+            "configure",
+            "--target", "claude",
+            "--api-key", "sk-test",
+            "--claude-model", "strong/model",
+            "--claude-routing", "random",
+            "--claude-weak-model", "weak/model",
+            "--claude-strong-probability", "0.25",
+        ])
+        args.func(args)
+
+        route = load_user_config(tmp_path).launch_target("claude").effective_route()
+        assert route.type == "random"
+        assert route.model == "strong/model"
+        assert route.weak_model == "weak/model"
+        assert route.strong_probability == 0.25
+
+    def test_noninteractive_configure_random_route_endpoint_overrides(
+        self, monkeypatch, tmp_path,
+    ):
+        monkeypatch.setenv("NEMO_SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.cli.configure_command.is_interactive_terminal",
+            lambda: False,
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.cli.configure_command.discover_models",
+            lambda *_args, **_kwargs: [],
+        )
+
+        parser = _build_parser()
+        args = parser.parse_args([
+            "configure",
+            "--target", "codex",
+            "--api-key", "sk-default",
+            "--base-url", "https://default.example/v1",
+            "--codex-model", "strong/model",
+            "--codex-base-url", "https://strong.example/v1",
+            "--codex-api-key", "sk-strong",
+            "--codex-routing", "random",
+            "--codex-weak-model", "weak/model",
+            "--codex-weak-base-url", "https://weak.example/v1",
+            "--codex-weak-api-key", "sk-weak",
+        ])
+        args.func(args)
+
+        config = load_user_config(tmp_path)
+        credentials = load_user_credentials(tmp_path)
+        route = config.launch_target("codex").effective_route()
+        assert route.endpoint(PRIMARY_TIER).base_url == "https://strong.example/v1"
+        assert route.endpoint(WEAK_TIER).base_url == "https://weak.example/v1"
+        codex_credentials = credentials.launch_target("codex")
+        assert codex_credentials.api_key(PRIMARY_TIER) == "sk-strong"
+        assert codex_credentials.api_key(WEAK_TIER) == "sk-weak"
+
+    def test_configure_show_human_readable_by_default(
+        self, monkeypatch, tmp_path, capsys,
+    ):
+        monkeypatch.setenv("NEMO_SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        save_user_config(
+            UserConfig(
+                providers={"nvidia": ProviderConfig(base_url="https://example.test/v1")},
+                launch={
+                    "claude": LaunchConfig(
+                        route=LaunchRouteConfig(
+                            type="random",
+                            model="strong/model",
+                            weak_model="weak/model",
+                            strong_probability=0.5,
+                        ),
+                    ),
+                },
+            ),
+            config_dir=tmp_path,
+        )
+        save_user_credentials(
+            UserCredentials(api_keys={"nvidia": "sk-test"}),
+            config_dir=tmp_path,
+        )
+
+        parser = _build_parser()
+        args = parser.parse_args(["configure", "--show"])
+        args.func(args)
+        out = capsys.readouterr().out
+
+        assert "Switchyard config" in out
+        assert "Launch defaults" in out
+        assert "route: random" in out
+        assert "weak model: weak/model" in out
+
+    def test_configure_show_json_opt_in(self, monkeypatch, tmp_path, capsys):
+        monkeypatch.setenv("NEMO_SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        save_user_config(
+            UserConfig(
+                providers={"nvidia": ProviderConfig(base_url="https://example.test/v1")},
+            ),
+            config_dir=tmp_path,
+        )
+
+        parser = _build_parser()
+        args = parser.parse_args(["configure", "--show", "--json"])
+        args.func(args)
+        snapshot = json.loads(capsys.readouterr().out)
+
+        assert snapshot["default_provider"] == "nvidia"
 
     def test_configure_target_claude_does_not_require_codex(self, monkeypatch, tmp_path):
         monkeypatch.setenv("NEMO_SWITCHYARD_CONFIG_DIR", str(tmp_path))
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.cli.switchyard_v2_cli._is_interactive_terminal",
+            "nemo_switchyard.foundation.cli.configure_command.is_interactive_terminal",
             lambda: False,
         )
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.cli.switchyard_v2_cli._discover_models",
+            "nemo_switchyard.foundation.cli.configure_command.discover_models",
             lambda *_args, **_kwargs: [],
         )
 
@@ -753,6 +890,80 @@ class TestCredentialResolution:
 
 
 # ---------------------------------------------------------------------------
+# ``status`` and ``models`` commands
+# ---------------------------------------------------------------------------
+
+
+class TestStatusCommand:
+    def test_status_prints_saved_routes_and_binaries(self, monkeypatch, tmp_path, capsys):
+        monkeypatch.setenv("NEMO_SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        save_user_config(
+            UserConfig(
+                providers={"nvidia": ProviderConfig(base_url="https://example.test/v1")},
+                launch={
+                    "codex": LaunchConfig(
+                        route=LaunchRouteConfig(
+                            type="single",
+                            model="openai/openai/openai/gpt-5.5",
+                        ),
+                    ),
+                },
+            ),
+            config_dir=tmp_path,
+        )
+        save_user_credentials(
+            UserCredentials(api_keys={"nvidia": "sk-test"}),
+            config_dir=tmp_path,
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.cli.status._find_claude_binary",
+            lambda: "/bin/claude",
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.cli.status._find_codex_binary",
+            lambda: "/bin/codex",
+        )
+
+        parser = _build_parser()
+        args = parser.parse_args(["status"])
+        args.func(args)
+        out = capsys.readouterr().out
+
+        assert "Switchyard status" in out
+        assert "API key source: nvidia credentials" in out
+        assert "codex:" in out
+        assert "model: openai/openai/openai/gpt-5.5" in out
+        assert "claude: /bin/claude" in out
+        assert "codex: /bin/codex" in out
+
+
+class TestModelsCommand:
+    def test_models_lists_ranked_target_results(self, monkeypatch, capsys):
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.cli.switchyard_v2_cli.fetch_model_ids",
+            lambda **_kwargs: [
+                "nvidia/nvidia/nemotron-3-super-v3",
+                "azure/anthropic/claude-opus-4-7",
+                "openai/openai/openai/gpt-5.5",
+            ],
+        )
+
+        parser = _build_parser()
+        args = parser.parse_args([
+            "models",
+            "--target", "claude",
+            "--query", "claude",
+            "--api-key", "sk-test",
+        ])
+        args.func(args)
+        out = capsys.readouterr().out
+
+        assert "Models (claude)" in out
+        assert "azure/anthropic/claude-opus-4-7" in out
+        assert "openai/openai/openai/gpt-5.5" not in out
+
+
+# ---------------------------------------------------------------------------
 # End-to-end: a preset-built server serves all three V2 inbound endpoints
 # ---------------------------------------------------------------------------
 
@@ -888,7 +1099,7 @@ class TestLaunchClaudeParsing:
         args = parser.parse_args([
             "launch", "claude", "--preset", "opus_kimi",
         ])
-        assert args.strong_probability == 0.5
+        assert args.strong_probability is None
 
     def test_strong_probability_override(self):
         parser = _build_parser()
@@ -896,6 +1107,20 @@ class TestLaunchClaudeParsing:
             "launch", "claude", "--preset", "opus_kimi",
             "--strong-probability", "0.25",
         ])
+        assert args.strong_probability == 0.25
+
+    def test_manual_random_route_parses(self):
+        parser = _build_parser()
+        args = parser.parse_args([
+            "launch", "claude",
+            "--model", "strong/model",
+            "--routing", "random",
+            "--weak-model", "weak/model",
+            "--strong-probability", "0.25",
+        ])
+        assert args.routing == "random"
+        assert args.model == "strong/model"
+        assert args.weak_model == "weak/model"
         assert args.strong_probability == 0.25
 
 
@@ -910,7 +1135,7 @@ def _launch_patched(monkeypatch, tmp_path):
     """
     monkeypatch.setenv("NEMO_SWITCHYARD_CONFIG_DIR", str(tmp_path))
     monkeypatch.setattr(
-        "nemo_switchyard.foundation.cli.switchyard_v2_cli._resolve_launch_connectivity",
+        "nemo_switchyard.foundation.cli.launch_command.resolve_launch_connectivity",
         lambda args, **_kw: (
             getattr(args, "api_key", None),
             getattr(args, "base_url", None) or "https://inference-api.nvidia.com/v1",
@@ -952,6 +1177,43 @@ class TestLaunchClaudeDispatch:
         assert kwargs["model"] == "nvidia/moonshotai/kimi-k2.5"
         assert kwargs["api_key"] == "sk-test"
 
+    def test_claude_dry_run_prints_resolved_settings(
+        self, monkeypatch, tmp_path, capsys,
+    ):
+        monkeypatch.setenv("NEMO_SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.cli.launch_command.resolve_launch_connectivity",
+            lambda args, **_kw: ("sk-test", "https://inference-api.nvidia.com/v1"),
+        )
+        mock_passthrough = MagicMock()
+        mock_random = MagicMock()
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.launchers.claude_code_launcher.launch_claude",
+            mock_passthrough,
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.launchers.claude_code_launcher."
+            "launch_claude_random_routing",
+            mock_random,
+        )
+
+        parser = _build_parser()
+        args = parser.parse_args([
+            "launch", "claude",
+            "--model", "strong/model",
+            "--dry-run",
+            "--api-key", "sk-test",
+            "--", "--version",
+        ])
+        args.func(args)
+        out = capsys.readouterr().out
+
+        assert "Switchyard launch dry run: claude" in out
+        assert "model: strong/model" in out
+        assert "forwarded args: --version" in out
+        assert not mock_passthrough.called
+        assert not mock_random.called
+
     def test_configured_model_dispatches_to_passthrough_launcher(
         self, monkeypatch, tmp_path,
     ):
@@ -973,7 +1235,7 @@ class TestLaunchClaudeDispatch:
             config_dir=tmp_path,
         )
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.cli.switchyard_v2_cli._resolve_launch_connectivity",
+            "nemo_switchyard.foundation.cli.launch_command.resolve_launch_connectivity",
             lambda args, **_kw: ("sk-test", "https://inference-api.nvidia.com/v1"),
         )
         mock_passthrough = MagicMock(return_value=0)
@@ -998,24 +1260,124 @@ class TestLaunchClaudeDispatch:
         assert kwargs["reasoning_effort"] is ReasoningEffort.HIGH
         assert not mock_random.called
 
+    def test_configured_random_route_dispatches_to_random_launcher(
+        self, monkeypatch, tmp_path,
+    ):
+        monkeypatch.setenv("NEMO_SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        save_user_config(
+            UserConfig(
+                providers={
+                    "nvidia": ProviderConfig(
+                        base_url="https://inference-api.nvidia.com/v1",
+                    ),
+                },
+                launch={
+                    "claude": LaunchConfig(
+                        model="strong/model",
+                        route=LaunchRouteConfig(
+                            type="random",
+                            model="strong/model",
+                            weak_model="weak/model",
+                            strong_probability=0.25,
+                            reasoning_effort="high",
+                        ),
+                    ),
+                },
+            ),
+            config_dir=tmp_path,
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.cli.launch_command.resolve_launch_connectivity",
+            lambda args, **_kw: ("sk-test", "https://inference-api.nvidia.com/v1"),
+        )
+        mock_passthrough = MagicMock(return_value=0)
+        mock_random = MagicMock(return_value=0)
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.launchers.claude_code_launcher.launch_claude",
+            mock_passthrough,
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.launchers.claude_code_launcher."
+            "launch_claude_random_routing",
+            mock_random,
+        )
+
+        parser = _build_parser()
+        args = parser.parse_args(["launch", "claude"])
+        with pytest.raises(SystemExit) as exc_info:
+            args.func(args)
+        assert exc_info.value.code == 0
+
+        assert not mock_passthrough.called
+        config = mock_random.call_args.kwargs["config"]
+        assert config.strong.model == "strong/model"
+        assert config.weak.model == "weak/model"
+        assert config.strong_probability == 0.25
+
+    def test_single_override_uses_primary_model_from_random_config(
+        self, monkeypatch, tmp_path,
+    ):
+        monkeypatch.setenv("NEMO_SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        save_user_config(
+            UserConfig(
+                launch={
+                    "claude": LaunchConfig(
+                        route=LaunchRouteConfig(
+                            type="random",
+                            model="strong/model",
+                            weak_model="weak/model",
+                        ),
+                    ),
+                },
+            ),
+            config_dir=tmp_path,
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.cli.launch_command.resolve_launch_connectivity",
+            lambda args, **_kw: ("sk-test", "https://inference-api.nvidia.com/v1"),
+        )
+        mock_passthrough = MagicMock(return_value=0)
+        mock_random = MagicMock(return_value=0)
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.launchers.claude_code_launcher.launch_claude",
+            mock_passthrough,
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.launchers.claude_code_launcher."
+            "launch_claude_random_routing",
+            mock_random,
+        )
+
+        parser = _build_parser()
+        args = parser.parse_args(["launch", "claude", "--routing", "single"])
+        with pytest.raises(SystemExit):
+            args.func(args)
+
+        assert not mock_random.called
+        assert mock_passthrough.call_args.kwargs["model"] == "strong/model"
+
     def test_missing_config_auto_runs_interactive_configure(self, monkeypatch, tmp_path):
         monkeypatch.setenv("NEMO_SWITCHYARD_CONFIG_DIR", str(tmp_path))
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.cli.switchyard_v2_cli._is_interactive_terminal",
+            "nemo_switchyard.foundation.cli.configure_command.is_interactive_terminal",
             lambda: True,
         )
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.cli.switchyard_v2_cli._discover_models",
+            "nemo_switchyard.foundation.cli.launch_command.is_interactive_terminal",
+            lambda: True,
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.cli.configure_command.discover_models",
             lambda *_args, **_kwargs: [
                 "aws/anthropic/bedrock-claude-opus-4-7",
                 "openai/openai/openai/gpt-5.5",
             ],
         )
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.cli.switchyard_v2_cli.getpass.getpass",
+            "nemo_switchyard.foundation.cli.command_utils.getpass.getpass",
             lambda _prompt: "sk-test",
         )
-        responses = iter(["", "", "", ""])
+        responses = iter(["", "", "", "", ""])
         monkeypatch.setattr("builtins.input", lambda _prompt: next(responses))
 
         mock_passthrough = MagicMock(return_value=0)
@@ -1070,14 +1432,18 @@ class TestLaunchClaudeDispatch:
             config_dir=tmp_path,
         )
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.cli.switchyard_v2_cli._is_interactive_terminal",
+            "nemo_switchyard.foundation.cli.configure_command.is_interactive_terminal",
             lambda: True,
         )
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.cli.switchyard_v2_cli._discover_models",
+            "nemo_switchyard.foundation.cli.launch_command.is_interactive_terminal",
+            lambda: True,
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.cli.configure_command.discover_models",
             lambda *_args, **_kwargs: ["openai/openai/openai/gpt-5.5"],
         )
-        responses = iter([""])
+        responses = iter(["", "", ""])
         monkeypatch.setattr("builtins.input", lambda _prompt: next(responses))
 
         mock_codex = MagicMock(return_value=0)
@@ -1211,3 +1577,169 @@ class TestLaunchClaudeDispatch:
         with pytest.raises(SystemExit):
             args.func(args)
         assert mock_random.call_args.kwargs["claude_args"] == ["--help"]
+
+
+class TestLaunchCodexRouting:
+    """Codex gets the same first-pass single/random routing surface."""
+
+    def test_manual_random_route_parses(self):
+        parser = _build_parser()
+        args = parser.parse_args([
+            "launch", "codex",
+            "--model", "strong/model",
+            "--routing", "random",
+            "--weak-model", "weak/model",
+            "--strong-probability", "0.75",
+        ])
+        assert args.routing == "random"
+        assert args.model == "strong/model"
+        assert args.weak_model == "weak/model"
+        assert args.strong_probability == 0.75
+
+    def test_random_route_dispatches_to_codex_random_launcher(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("NEMO_SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.cli.launch_command.resolve_launch_connectivity",
+            lambda args, **_kw: ("sk-test", "https://inference-api.nvidia.com/v1"),
+        )
+        mock_single = MagicMock(return_value=0)
+        mock_random = MagicMock(return_value=0)
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.launchers.codex_cli_launcher.launch_codex",
+            mock_single,
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.launchers.codex_cli_launcher."
+            "launch_codex_random_routing",
+            mock_random,
+        )
+
+        parser = _build_parser()
+        args = parser.parse_args([
+            "launch", "codex",
+            "--model", "strong/model",
+            "--routing", "random",
+            "--weak-model", "weak/model",
+            "--strong-probability", "0.75",
+            "--api-key", "sk-test",
+        ])
+        with pytest.raises(SystemExit) as exc_info:
+            args.func(args)
+        assert exc_info.value.code == 0
+
+        assert not mock_single.called
+        config = mock_random.call_args.kwargs["config"]
+        assert config.strong.model == "strong/model"
+        assert config.weak.model == "weak/model"
+        assert config.strong_probability == 0.75
+
+    def test_configured_random_route_uses_per_tier_endpoints(
+        self, monkeypatch, tmp_path,
+    ):
+        monkeypatch.setenv("NEMO_SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        save_user_config(
+            UserConfig(
+                providers={
+                    "nvidia": ProviderConfig(
+                        base_url="https://default.example/v1",
+                    ),
+                },
+                launch={
+                    "codex": LaunchConfig(
+                        route=LaunchRouteConfig(
+                            type="random",
+                            model="strong/model",
+                            weak_model="weak/model",
+                            strong_probability=0.75,
+                            endpoints={
+                                PRIMARY_TIER: LaunchTierEndpointConfig(
+                                    base_url="https://strong.example/v1",
+                                ),
+                                WEAK_TIER: LaunchTierEndpointConfig(
+                                    base_url="https://weak.example/v1",
+                                ),
+                            },
+                        ),
+                    ),
+                },
+            ),
+            config_dir=tmp_path,
+        )
+        save_user_credentials(
+            UserCredentials(
+                api_keys={"nvidia": "sk-default"},
+                launch={
+                    "codex": LaunchCredentials(
+                        api_keys={
+                            PRIMARY_TIER: "sk-strong",
+                            WEAK_TIER: "sk-weak",
+                        },
+                    ),
+                },
+            ),
+            config_dir=tmp_path,
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.cli.launch_command.resolve_launch_connectivity",
+            lambda args, **_kw: ("sk-default", "https://default.example/v1"),
+        )
+        mock_single = MagicMock(return_value=0)
+        mock_random = MagicMock(return_value=0)
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.launchers.codex_cli_launcher.launch_codex",
+            mock_single,
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.launchers.codex_cli_launcher."
+            "launch_codex_random_routing",
+            mock_random,
+        )
+
+        parser = _build_parser()
+        args = parser.parse_args(["launch", "codex"])
+        with pytest.raises(SystemExit) as exc_info:
+            args.func(args)
+        assert exc_info.value.code == 0
+
+        assert not mock_single.called
+        config = mock_random.call_args.kwargs["config"]
+        assert config.strong.base_url == "https://strong.example/v1"
+        assert config.strong.api_key == "sk-strong"
+        assert config.weak.base_url == "https://weak.example/v1"
+        assert config.weak.api_key == "sk-weak"
+
+    def test_codex_dry_run_prints_random_route(self, monkeypatch, tmp_path, capsys):
+        monkeypatch.setenv("NEMO_SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.cli.launch_command.resolve_launch_connectivity",
+            lambda args, **_kw: ("sk-test", "https://inference-api.nvidia.com/v1"),
+        )
+        mock_single = MagicMock()
+        mock_random = MagicMock()
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.launchers.codex_cli_launcher.launch_codex",
+            mock_single,
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.launchers.codex_cli_launcher."
+            "launch_codex_random_routing",
+            mock_random,
+        )
+
+        parser = _build_parser()
+        args = parser.parse_args([
+            "launch", "codex",
+            "--model", "strong/model",
+            "--routing", "random",
+            "--weak-model", "weak/model",
+            "--dry-run",
+            "--api-key", "sk-test",
+        ])
+        args.func(args)
+        out = capsys.readouterr().out
+
+        assert "Switchyard launch dry run: codex" in out
+        assert "route: random" in out
+        assert "weak model: weak/model" in out
+        assert not mock_single.called
+        assert not mock_random.called

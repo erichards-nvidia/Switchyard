@@ -65,6 +65,9 @@ class ModelSelector:
     candidates: list[ModelCandidate]
     default: str | None = None
     allow_manual: bool = True
+    prompt_label: str = "model"
+    manual_entry_label: str = "model id"
+    cycle_label_plural: str = "models"
 
     def _ordered_candidates(self) -> list[ModelCandidate]:
         """Return candidates with the default value first when present."""
@@ -112,12 +115,14 @@ class ModelSelector:
             if len(candidates) > len(visible):
                 session.output_fn(
                     f"  ... {len(candidates) - len(visible)} more. "
-                    "Type a model id to use one not shown."
+                    f"Type a {self.manual_entry_label} to use one not shown."
                 )
 
         suffix = f" [{self.default}]" if self.default else ""
         value = str(
-            session.input_fn(f"{self.title}{suffix} (number or model id): ")
+            session.input_fn(
+                f"{self.title}{suffix} (number or {self.manual_entry_label}): "
+            )
         ).strip()
         if not value:
             if self.default:
@@ -157,10 +162,12 @@ class ModelSelector:
         if candidates:
             session.output_fn(
                 "Type to filter, use arrow keys to move, enter to select. "
-                "You can paste a model id directly."
+                f"You can paste a {self.manual_entry_label} directly."
             )
         else:
-            session.output_fn("No model catalog was discovered. Enter a model id.")
+            session.output_fn(
+                f"No catalog was discovered. Enter a {self.manual_entry_label}."
+            )
 
         meta_by_model = {
             candidate.model_id: candidate.display_group
@@ -197,14 +204,17 @@ class ModelSelector:
             if candidates:
                 get_app().current_buffer.start_completion(select_first=True)
 
-        toolbar = "Up/down cycles models. Enter selects. Type to filter. Ctrl-C cancels."
+        toolbar = (
+            f"Up/down cycles {self.cycle_label_plural}. Enter selects. "
+            "Type to filter. Ctrl-C cancels."
+        )
         if self.default:
             toolbar = f"Default: {self.default} | {toolbar}"
 
         try:
             selected = str(
                 prompt(
-                    HTML("<ansigreen><b>model</b></ansigreen> "),
+                    HTML(f"<ansigreen><b>{self.prompt_label}</b></ansigreen> "),
                     default="",
                     accept_default=False,
                     completer=FuzzyWordCompleter(

@@ -47,6 +47,7 @@ from nemo_switchyard.foundation.infra.translators.default_response_translator im
     DefaultResponseTranslator,
 )
 from nemo_switchyard.foundation.server.switchyard_v2_app import build_switchyard_v2_app
+from nemo_switchyard.foundation.usage_cases.random_routing import RandomRoutingConfig
 
 logger = logging.getLogger(__name__)
 
@@ -312,6 +313,25 @@ def launch_codex(
     return _run_codex_with_switchyard(
         switchyard,
         display_model=model,
+        port=port,
+        codex_args=codex_args,
+    )
+
+
+def launch_codex_random_routing(
+    *,
+    config: RandomRoutingConfig,
+    port: int | None,
+    codex_args: list[str],
+) -> int:
+    """Start a V2 random-routing proxy and run ``codex`` against it."""
+
+    from nemo_switchyard.foundation.infra.recipes import SwitchyardV2Recipes
+
+    switchyard = SwitchyardV2Recipes.random_routing_recipe(config)
+    return _run_codex_with_switchyard(
+        switchyard,
+        display_model=config.strong.model,
         port=port,
         codex_args=codex_args,
     )

@@ -12,11 +12,13 @@ Subcommands:
     launch claude   One-command UX — start a passthrough or random-routing
                     proxy and spawn Claude Code against it in the same
                     terminal.
-    launch codex    One-command UX — start a passthrough proxy and spawn
-                    OpenAI Codex CLI against it in the same terminal.
+    launch codex    One-command UX — start a proxy and spawn OpenAI Codex
+                    CLI against it in the same terminal.
     verify proxy    Run the proxy-only e2e checklist (no harness binary).
     verify claude   Run the full ``claude`` e2e checklist.
     verify codex    Run the full ``codex`` e2e checklist.
+    status          Show saved defaults, binary paths, and optional backend check.
+    models          List/search backend models.
 
 Examples::
 
@@ -45,44 +47,44 @@ and is reused unchanged from the V1 entry point.
 from __future__ import annotations
 
 import argparse
-import getpass
-import json
 import logging
 import os
-import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from nemo_switchyard.foundation.cli.command_utils import (
+    REASONING_EFFORT_CHOICES as _REASONING_EFFORT_CHOICES,
+)
+from nemo_switchyard.foundation.cli.command_utils import (
+    ROUTING_MODE_CHOICES as _ROUTING_MODE_CHOICES,
+)
+from nemo_switchyard.foundation.cli.command_utils import (
+    parse_probability,
+    strip_forwarded_args,
+)
+from nemo_switchyard.foundation.cli.command_utils import (
+    parse_reasoning_effort as _parse_reasoning_effort,
+)
+from nemo_switchyard.foundation.cli.command_utils import (
+    quiet_dependency_loggers as _quiet_dependency_loggers,
+)
 from nemo_switchyard.foundation.cli.config.user_config import (
     DEFAULT_INFERENCE_HUB_BASE_URL,
     DEFAULT_PROVIDER,
-    LaunchConfig,
-    ProviderConfig,
-    UserConfig,
-    UserCredentials,
-    build_redacted_snapshot,
-    get_config_path,
-    get_credentials_path,
-    load_user_config,
-    load_user_credentials,
-    reset_user_config,
     resolve_provider_connectivity,
-    save_user_config,
-    save_user_credentials,
 )
-from nemo_switchyard.foundation.cli.model_catalog.model_discovery import (
-    ModelDiscoveryError,
-    choose_default_claude_model,
-    choose_default_codex_model,
-    claude_model_candidates,
-    codex_model_candidates,
-    fetch_model_ids,
+from nemo_switchyard.foundation.cli.configure_command import (
+    cmd_configure,
 )
-from nemo_switchyard.foundation.cli.tui.launch_config_wizard import LaunchConfigWizard
-from nemo_switchyard.foundation.cli.tui.tui_session import TuiSession
+from nemo_switchyard.foundation.cli.launch_command import (
+    cmd_launch_claude,
+    cmd_launch_codex,
+)
+from nemo_switchyard.foundation.cli.model_catalog.model_discovery import fetch_model_ids
+from nemo_switchyard.foundation.cli.models import ModelListRequest, render_models
+from nemo_switchyard.foundation.cli.status import StatusRequest, render_status
 from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
     LLMBackendTuning,
-    ReasoningEffort,
 )
 from nemo_switchyard.foundation.infra.recipes import SwitchyardV2Recipes
 from nemo_switchyard.foundation.server.server_util import (
@@ -103,289 +105,24 @@ from nemo_switchyard.foundation.usage_cases.random_routing import (
 
 logger = logging.getLogger(__name__)
 
-# ``none`` (sentinel for "tuning.reasoning_effort=None passthrough") plus
-# every wire value on :class:`ReasoningEffort`.  Shared by both tier flags
-# so adding a new :class:`ReasoningEffort` value surfaces in both CLI
-# surfaces automatically.
-_REASONING_EFFORT_CHOICES: list[str] = ["none", *(e.value for e in ReasoningEffort)]
+# Historical private aliases kept for tests and local call sites while the
+# implementation lives in smaller command modules.
+_parse_probability = parse_probability
+_strip_forwarded_args = strip_forwarded_args
 
-
-def _quiet_dependency_loggers() -> None:
-    """Keep third-party INFO logs from interrupting interactive CLI prompts."""
-
-    for noisy in ("httpx", "httpcore", "openai", "anthropic", "uvicorn.access"):
-        logging.getLogger(noisy).setLevel(logging.WARNING)
-
-
-def _parse_reasoning_effort(value: str) -> ReasoningEffort | None:
-    """Map a CLI string to a :class:`ReasoningEffort` or ``None``.
-
-    ``"none"`` means "passthrough" — the tuning layer won't touch the
-    body's reasoning fields.  Any other value must match a
-    :class:`ReasoningEffort` wire value (``disabled`` / ``low`` /
-    ``medium`` / ``high`` / ``xhigh`` / ``max``).
-    """
-    if value == "none":
-        return None
-    return ReasoningEffort(value)
-
-
-def _strip_forwarded_args(args: list[str] | None) -> list[str]:
-    """Strip argparse's leading ``--`` sentinel from passthrough args."""
-
-    forwarded = args or []
-    if forwarded and forwarded[0] == "--":
-        return forwarded[1:]
-    return forwarded
-
-
-def _resolve_launch_connectivity(
-    args: argparse.Namespace,
-    *,
-    api_key_env_vars: tuple[str, ...],
-) -> tuple[str | None, str]:
-    """Resolve launch credentials without inheriting repo secrets port."""
-
-    connectivity = resolve_provider_connectivity(
-        cli_api_key=args.api_key,
-        cli_base_url=args.base_url,
-        api_key_env_vars=api_key_env_vars,
-        base_url_env_vars=("NVIDIA_BASE_URL", "OPENAI_BASE_URL"),
-        secrets=load_secrets(),
-        secrets_section_priority=(DEFAULT_PROVIDER,),
-    )
-    return connectivity.api_key, connectivity.base_url
-
-
-def _launch_requirements_satisfied(
-    args: argparse.Namespace,
-    *,
-    target: str,
-    api_key_env_vars: tuple[str, ...],
-) -> bool:
-    api_key, _base_url = _resolve_launch_connectivity(
-        args, api_key_env_vars=api_key_env_vars,
-    )
-    if not api_key:
-        return False
-    if target == "claude":
-        configured_launch = load_user_config().launch_target("claude")
-        return bool(args.model or args.preset or configured_launch.model)
-    configured_launch = load_user_config().launch_target("codex")
-    return bool(args.model or configured_launch.model)
-
-
-def _maybe_bootstrap_launch_config(
-    args: argparse.Namespace,
-    *,
-    target: str,
-    api_key_env_vars: tuple[str, ...],
-) -> None:
-    """Run first-time interactive config when launch needs persisted defaults."""
-
-    if _launch_requirements_satisfied(
-        args, target=target, api_key_env_vars=api_key_env_vars,
-    ):
-        return
-    if not _is_interactive_terminal():
-        one_off = "--model/--preset and --api-key" if target == "claude" else "--model and --api-key"
-        raise SystemExit(
-            f"Switchyard is missing {target} launch defaults. Run "
-            f"`nemo-switchyard configure --target {target}` or pass "
-            f"{one_off} for a one-off launch."
-        )
-
-    print(f"Switchyard is missing {target} launch defaults. Starting setup.")
-    configure_args = argparse.Namespace(
-        show=False,
-        reset=False,
-        target="provider" if target == "claude" and args.preset else target,
-        provider=DEFAULT_PROVIDER,
-        base_url=args.base_url,
-        api_key=args.api_key,
-        reuse_existing_provider=True,
-        claude_model=args.model if target == "claude" and not args.preset else None,
-        codex_model=args.model if target == "codex" else None,
-        claude_reasoning_effort=getattr(args, "reasoning_effort", None),
-        no_model_discovery=getattr(args, "no_model_discovery", False),
-        no_tui=getattr(args, "no_tui", False),
-    )
-    _cmd_configure(configure_args)
-
-
-def _is_interactive_terminal() -> bool:
-    return sys.stdin.isatty() and sys.stdout.isatty()
-
-
-def _build_launch_config_wizard(args: argparse.Namespace) -> LaunchConfigWizard:
-    return LaunchConfigWizard(
-        session=TuiSession.from_current_terminal(
-            force_plain=bool(getattr(args, "no_tui", False)),
-            input_fn=input,
-            secret_fn=getpass.getpass,
-            output_fn=print,
-        ),
-    )
-
-
-def _discover_models(base_url: str, api_key: str, *, disabled: bool) -> list[str]:
-    if disabled:
-        return []
-    try:
-        return fetch_model_ids(base_url=base_url, api_key=api_key)
-    except ModelDiscoveryError as exc:
-        logger.warning("Could not fetch model catalog from %s: %s", base_url, exc)
-        return []
+_DEFAULT_INFERENCE_HUB_BASE_URL = DEFAULT_INFERENCE_HUB_BASE_URL
 
 
 def _cmd_configure(args: argparse.Namespace) -> None:
-    """Set, show, or reset user-level launcher defaults."""
+    cmd_configure(args)
 
-    if args.show:
-        print(json.dumps(build_redacted_snapshot(), indent=2, sort_keys=True))
-        return
 
-    if args.reset:
-        removed = reset_user_config()
-        if removed:
-            print("Removed Switchyard user config:")
-            for path in removed:
-                print(f"  {path}")
-        else:
-            print("No Switchyard user config found.")
-        return
+def _cmd_launch_claude(args: argparse.Namespace) -> None:
+    cmd_launch_claude(args)
 
-    provider = args.provider
-    target_scope = getattr(args, "target", "all")
-    configure_claude = target_scope in ("all", "claude")
-    configure_codex = target_scope in ("all", "codex")
-    existing_config = load_user_config()
-    existing_credentials = load_user_credentials()
-    existing_provider = existing_config.provider(provider)
-    existing_claude = existing_config.launch_target("claude")
-    existing_codex = existing_config.launch_target("codex")
-    reuse_existing_provider = bool(getattr(args, "reuse_existing_provider", False))
-    interactive = _is_interactive_terminal()
-    wizard = _build_launch_config_wizard(args) if interactive else None
-    if wizard:
-        wizard.start(target=target_scope)
 
-    base_url_default = existing_provider.base_url or DEFAULT_INFERENCE_HUB_BASE_URL
-    if args.base_url:
-        base_url = args.base_url
-    elif reuse_existing_provider and existing_provider.base_url:
-        base_url = existing_provider.base_url
-    elif interactive and wizard:
-        base_url = wizard.prompt_base_url(base_url_default)
-    else:
-        base_url = base_url_default
-
-    api_key = args.api_key
-    if not api_key:
-        existing_api_key = existing_credentials.api_key(provider)
-        if reuse_existing_provider and existing_api_key:
-            api_key = existing_api_key
-        elif interactive and wizard:
-            api_key = wizard.prompt_api_key(existing_api_key)
-        else:
-            api_key = existing_api_key
-    if not api_key:
-        raise SystemExit(
-            "configure requires an API key. Pass --api-key or run in an "
-            "interactive terminal."
-        )
-
-    model_ids = (
-        _discover_models(base_url, api_key, disabled=args.no_model_discovery)
-        if configure_claude or configure_codex else []
-    )
-    discovered_claude = choose_default_claude_model(model_ids)
-    discovered_codex = choose_default_codex_model(model_ids)
-
-    claude_model = existing_claude.model
-    claude_reasoning_effort = (
-        existing_claude.reasoning_effort or ReasoningEffort.HIGH.value
-    )
-    if configure_claude:
-        claude_default = args.claude_model or existing_claude.model or discovered_claude
-        if not claude_default and not interactive:
-            raise SystemExit(
-                "No Claude model configured or discovered. Pass --claude-model "
-                "or run interactively."
-            )
-
-        if args.claude_model:
-            claude_model = args.claude_model
-        elif interactive and wizard:
-            claude_model = wizard.select_model(
-                "Claude Code",
-                preferred_model_ids=claude_model_candidates(model_ids),
-                all_model_ids=model_ids,
-                default=claude_default,
-            )
-        else:
-            claude_model = claude_default
-
-        reasoning_default = (
-            args.claude_reasoning_effort
-            or existing_claude.reasoning_effort
-            or ReasoningEffort.HIGH.value
-        )
-        if args.claude_reasoning_effort:
-            claude_reasoning_effort = args.claude_reasoning_effort
-        elif interactive and wizard:
-            claude_reasoning_effort = wizard.select_reasoning_effort(
-                default=reasoning_default,
-                choices=_REASONING_EFFORT_CHOICES,
-            )
-        else:
-            claude_reasoning_effort = reasoning_default
-
-    codex_model = existing_codex.model
-    if configure_codex:
-        codex_default = args.codex_model or existing_codex.model or discovered_codex
-        if not codex_default and not interactive:
-            raise SystemExit(
-                "No Codex model configured or discovered. Pass --codex-model "
-                "or run interactively."
-            )
-
-        if args.codex_model:
-            codex_model = args.codex_model
-        elif interactive and wizard:
-            codex_model = wizard.select_model(
-                "Codex",
-                preferred_model_ids=codex_model_candidates(model_ids),
-                all_model_ids=model_ids,
-                default=codex_default,
-            )
-        else:
-            codex_model = codex_default
-
-    providers = dict(existing_config.providers or {})
-    providers[provider] = ProviderConfig(base_url=base_url)
-    launch = dict(existing_config.launch or {})
-    if configure_claude:
-        launch["claude"] = LaunchConfig(
-            model=claude_model,
-            reasoning_effort=claude_reasoning_effort,
-        )
-    if configure_codex:
-        launch["codex"] = LaunchConfig(model=codex_model)
-    save_user_config(
-        UserConfig(
-            default_provider=provider,
-            providers=providers,
-            launch=launch,
-        ),
-    )
-
-    api_keys = dict(existing_credentials.api_keys or {})
-    api_keys[provider] = api_key
-    save_user_credentials(UserCredentials(api_keys=api_keys))
-
-    print(f"Saved Switchyard config to {get_config_path()}")
-    print(f"Saved Switchyard credentials to {get_credentials_path()}")
+def _cmd_launch_codex(args: argparse.Namespace) -> None:
+    cmd_launch_codex(args)
 
 
 # ---------------------------------------------------------------------------
@@ -673,194 +410,52 @@ def _cmd_random_routing(args: argparse.Namespace) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Subcommand: launch claude
+# Subcommand: status / models
 # ---------------------------------------------------------------------------
 
 
-_DEFAULT_INFERENCE_HUB_BASE_URL = DEFAULT_INFERENCE_HUB_BASE_URL
+def _cmd_status(args: argparse.Namespace) -> None:
+    """Show saved launch defaults and local harness readiness."""
 
-
-def _cmd_launch_claude(args: argparse.Namespace) -> None:
-    """One-command UX: start a V2 proxy and spawn ``claude`` against it.
-
-    Two modes selected by mutually-exclusive flags or configured defaults:
-
-    * ``--model`` or configured Claude model -> single-model passthrough. Each
-      ``/v1/messages`` request has its model rewritten to ``--model``
-      and forwarded to ``--base-url`` through the probe-selected
-      native / translated chain.
-    * ``--preset`` -> random routing via a named
-      :class:`RandomRoutingPresets` pair (e.g. ``opus_kimi``).  Each
-      request rolls a weighted coin inside the
-      :class:`RandomRoutingLLMBackend`; the picked tier decides the
-      model and wire format per request.  ``--strong-probability``
-      tunes the coin bias (default 0.5).
-
-    Other tier-level flags (``--strong-model`` / ``--weak-model`` +
-    per-tier tuning) intentionally aren't exposed here — callers who
-    need that surface should use the standalone
-    ``random-routing`` subcommand and launch ``claude`` themselves
-    with ``ANTHROPIC_BASE_URL`` pointed at the long-running server.
-    """
-    from nemo_switchyard.foundation.launchers.claude_code_launcher import (
-        launch_claude,
-        launch_claude_random_routing,
-    )
-
-    # ---- Mutual exclusion ---------------------------------------------
-    # argparse can't express "exactly one of --model / --preset" nicely
-    # when both are optional, so the check lives here.  Doing it before
-    # credential resolution keeps the error loud and fast for users who
-    # type the wrong flag combo on a machine without NVIDIA_API_KEY.
-    if args.model and args.preset:
-        raise SystemExit(
-            "launch claude: --model and --preset are mutually exclusive. "
-            "Use --model <name> for single-model passthrough, or "
-            "--preset <id> for random routing."
-        )
-    _maybe_bootstrap_launch_config(
-        args,
-        target="claude",
-        api_key_env_vars=("NVIDIA_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"),
-    )
-    configured_launch = load_user_config().launch_target("claude")
-    model = args.model or (None if args.preset else configured_launch.model)
-    if not model and not args.preset:
-        raise SystemExit(
-            "launch claude: requires --model <name>, --preset <id>, or a "
-            "configured Claude model. Run `nemo-switchyard configure` "
-            f"or choose a preset: {', '.join(RandomRoutingPresets.RECIPES)}."
-        )
-
-    api_key, base_url = _resolve_launch_connectivity(
-        args,
-        api_key_env_vars=("NVIDIA_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"),
-    )
-
-    if not api_key:
-        logger.warning(
-            "No API key resolved. Set --api-key, NVIDIA_API_KEY, OPENAI_API_KEY, "
-            "run `nemo-switchyard configure`, or add secrets/secrets.json. "
-            "Using 'dummy' as placeholder.",
-        )
-        api_key = "dummy"
-
-    claude_args = _strip_forwarded_args(args.claude_args)
-    reasoning_effort_raw = (
-        args.reasoning_effort or configured_launch.reasoning_effort
-    )
-    try:
-        reasoning_effort = (
-            _parse_reasoning_effort(reasoning_effort_raw)
-            if reasoning_effort_raw else None
-        )
-    except ValueError as exc:
-        raise SystemExit(
-            "launch claude: reasoning effort must be one of "
-            f"{', '.join(_REASONING_EFFORT_CHOICES)}."
-        ) from exc
-
-    # -------------------- Passthrough path ----------------------------
-    if model:
-        raise SystemExit(launch_claude(
-            model=model,
-            base_url=base_url,
-            api_key=api_key,
-            port=args.port,
-            timeout=args.timeout,
-            reasoning_effort=reasoning_effort,
-            claude_args=claude_args,
-        ))
-
-    # -------------------- Random-routing path -------------------------
-    # Presets tolerate missing API keys so downstream backend
-    # construction can surface credential misses. Base URL resolution
-    # always yields an explicit value because launch has a built-in
-    # Inference Hub default.
-    factory = RandomRoutingPresets.get(args.preset)
-    if base_url:
-        config = factory(
-            api_key=api_key,
-            base_url=base_url,
-            strong_probability=args.strong_probability,
-        )
-    else:
-        config = factory(
-            api_key=api_key,
-            strong_probability=args.strong_probability,
-        )
-
-    logger.info(
-        "launch claude: random-routing preset=%s strong=%s weak=%s p_strong=%.3f",
-        args.preset, config.strong.model, config.weak.model,
-        config.strong_probability,
-    )
-
-    raise SystemExit(launch_claude_random_routing(
-        config=config,
-        port=args.port,
-        claude_args=claude_args,
+    print(render_status(
+        StatusRequest(
+            cli_api_key=args.api_key,
+            cli_base_url=args.base_url,
+            provider=args.provider,
+            check=args.check,
+            secrets=load_secrets(),
+        ),
     ))
 
 
-# ---------------------------------------------------------------------------
-# Subcommand: launch codex
-# ---------------------------------------------------------------------------
+def _cmd_models(args: argparse.Namespace) -> None:
+    """List/search models from the configured OpenAI-compatible provider."""
 
-
-def _cmd_launch_codex(args: argparse.Namespace) -> None:
-    """One-command UX: start a V2 proxy and spawn ``codex`` against it.
-
-    Single-mode UX (passthrough only) — every ``/v1/responses`` request
-    has its model rewritten to ``--model`` (or the configured Codex model)
-    and forwarded to
-    ``--base-url`` through the OpenAI translation chain.  Codex doesn't
-    have a Claude-Code-style "official Anthropic backend" to fall through
-    to, so the launch_claude probe / native-passthrough path doesn't
-    apply here; the chain is always the OpenAI-translation chain.
-
-    Random-routing presets aren't exposed on this subcommand today.
-    Callers who need the random-routing surface should use the standalone
-    ``random-routing`` subcommand and launch ``codex`` themselves with
-    its provider config pointed at the long-running server.
-    """
-    from nemo_switchyard.foundation.launchers.codex_cli_launcher import launch_codex
-
-    _maybe_bootstrap_launch_config(
-        args,
-        target="codex",
+    connectivity = resolve_provider_connectivity(
+        cli_api_key=args.api_key,
+        cli_base_url=args.base_url,
         api_key_env_vars=("NVIDIA_API_KEY", "OPENAI_API_KEY"),
+        base_url_env_vars=("NVIDIA_BASE_URL", "OPENAI_BASE_URL"),
+        secrets=load_secrets(),
+        secrets_section_priority=(DEFAULT_PROVIDER,),
+        default_provider=args.provider,
     )
-    configured_launch = load_user_config().launch_target("codex")
-    model = args.model or configured_launch.model
-    if not model:
+    if not connectivity.api_key:
         raise SystemExit(
-            "launch codex: requires --model <name> or a configured Codex "
-            "model. Run `nemo-switchyard configure`."
+            "models: no API key resolved. Run `nemo-switchyard configure`, "
+            "set NVIDIA_API_KEY, or pass --api-key."
         )
-
-    api_key, base_url = _resolve_launch_connectivity(
-        args,
-        api_key_env_vars=("NVIDIA_API_KEY", "OPENAI_API_KEY"),
+    model_ids = fetch_model_ids(
+        base_url=connectivity.base_url,
+        api_key=connectivity.api_key,
     )
-
-    if not api_key:
-        logger.warning(
-            "No API key resolved. Set --api-key, NVIDIA_API_KEY, OPENAI_API_KEY, "
-            "run `nemo-switchyard configure`, or add secrets/secrets.json. "
-            "Using 'dummy' as placeholder.",
-        )
-        api_key = "dummy"
-
-    codex_args = _strip_forwarded_args(args.codex_args)
-
-    raise SystemExit(launch_codex(
-        model=model,
-        base_url=base_url,
-        api_key=api_key,
-        port=args.port,
-        timeout=args.timeout,
-        codex_args=codex_args,
+    print(render_models(
+        model_ids,
+        ModelListRequest(
+            target=args.target,
+            query=args.query,
+            limit=args.limit,
+        ),
     ))
 
 
@@ -1352,6 +947,10 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Delete persisted user config and credentials",
     )
     cfg.add_argument(
+        "--json", action="store_true",
+        help="With --show, print the raw redacted JSON snapshot",
+    )
+    cfg.add_argument(
         "--target", type=str, default="all",
         choices=("all", "provider", "claude", "codex"),
         help=(
@@ -1379,13 +978,71 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Claude Code default model. Omit to select from GET /models.",
     )
     cfg.add_argument(
+        "--claude-base-url", type=str, default=None,
+        help="Claude Code model endpoint override. Omit to use the default base URL.",
+    )
+    cfg.add_argument(
+        "--claude-api-key", type=str, default=None,
+        help="Claude Code model API-key override. Omit to use the default API key.",
+    )
+    cfg.add_argument(
         "--codex-model", type=str, default=None,
         help="Codex default model. Omit to select from GET /models.",
+    )
+    cfg.add_argument(
+        "--codex-base-url", type=str, default=None,
+        help="Codex model endpoint override. Omit to use the default base URL.",
+    )
+    cfg.add_argument(
+        "--codex-api-key", type=str, default=None,
+        help="Codex model API-key override. Omit to use the default API key.",
     )
     cfg.add_argument(
         "--claude-reasoning-effort", type=str, default=None,
         choices=_REASONING_EFFORT_CHOICES,
         help="Claude Code reasoning effort to save (default: high)",
+    )
+    cfg.add_argument(
+        "--claude-routing", type=str, default=None,
+        choices=_ROUTING_MODE_CHOICES,
+        help="Claude routing mode to save: single or random",
+    )
+    cfg.add_argument(
+        "--claude-weak-model", type=str, default=None,
+        help="Claude random-routing weak model.",
+    )
+    cfg.add_argument(
+        "--claude-weak-base-url", type=str, default=None,
+        help="Claude weak-model endpoint override.",
+    )
+    cfg.add_argument(
+        "--claude-weak-api-key", type=str, default=None,
+        help="Claude weak-model API-key override.",
+    )
+    cfg.add_argument(
+        "--claude-strong-probability", type=float, default=None,
+        help="Claude random-routing probability of using the primary model.",
+    )
+    cfg.add_argument(
+        "--codex-routing", type=str, default=None,
+        choices=_ROUTING_MODE_CHOICES,
+        help="Codex routing mode to save: single or random",
+    )
+    cfg.add_argument(
+        "--codex-weak-model", type=str, default=None,
+        help="Codex random-routing weak model.",
+    )
+    cfg.add_argument(
+        "--codex-weak-base-url", type=str, default=None,
+        help="Codex weak-model endpoint override.",
+    )
+    cfg.add_argument(
+        "--codex-weak-api-key", type=str, default=None,
+        help="Codex weak-model API-key override.",
+    )
+    cfg.add_argument(
+        "--codex-strong-probability", type=float, default=None,
+        help="Codex random-routing probability of using the primary model.",
     )
     cfg.add_argument(
         "--no-model-discovery", action="store_true",
@@ -1421,6 +1078,9 @@ def _build_parser() -> argparse.ArgumentParser:
             "  --model X   single-model passthrough — every request is "
             "rewritten to model=X and forwarded to --base-url. If omitted, "
             "the configured Claude model is used.\n"
+            "  --routing random --weak-model Y  random routing between the "
+            "primary model and Y. If omitted, the configured Claude route "
+            "is used.\n"
             "  --preset X  random routing via a named strong/weak preset "
             "(e.g. opus_kimi) — each request rolls a weighted coin "
             "(--strong-probability) between the preset's strong and weak "
@@ -1452,11 +1112,26 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     lc.add_argument(
-        "--strong-probability", type=float, default=0.5,
+        "--routing", type=str, default=None,
+        choices=_ROUTING_MODE_CHOICES,
+        help=(
+            "Routing mode for this launch: single (no routing) or random. "
+            "Omit to use the configured Claude default."
+        ),
+    )
+    lc.add_argument(
+        "--weak-model", type=str, default=None,
+        help=(
+            "Random-routing weak model for this launch. The primary/strong "
+            "model comes from --model or the configured Claude model."
+        ),
+    )
+    lc.add_argument(
+        "--strong-probability", type=float, default=None,
         help=(
             "Random-routing mode: probability of picking the strong "
             "tier, in [0.0, 1.0].  Ignored when --model is used "
-            "(default: 0.5)."
+            "(default: configured value, or 0.5)."
         ),
     )
     lc.add_argument(
@@ -1492,6 +1167,14 @@ def _build_parser() -> argparse.ArgumentParser:
         help="First-run setup: use plain text prompts instead of the TUI selector",
     )
     lc.add_argument(
+        "--reconfigure", action="store_true",
+        help="Run Claude setup before launching, even if defaults already exist",
+    )
+    lc.add_argument(
+        "--dry-run", action="store_true",
+        help="Print resolved launch settings without starting the proxy or Claude",
+    )
+    lc.add_argument(
         "--port", type=int, default=None,
         help="Proxy port (default: auto-pick free port)",
     )
@@ -1520,11 +1203,10 @@ def _build_parser() -> argparse.ArgumentParser:
             "(/v1/responses); the chain translates that to OpenAI Chat "
             "Completions for the upstream backend.  Proxy shuts down when "
             "codex exits.\n\n"
-            "Single-mode UX (passthrough only): every request is rewritten "
-            "to model=X and forwarded to --base-url. If omitted, the "
-            "configured Codex model is used. Random-routing isn't "
-            "wired in here yet — use the standalone `random-routing` "
-            "subcommand if you need it."
+            "Routing: single rewrites every request to model=X and forwards "
+            "to --base-url. Random routes between the primary model and "
+            "--weak-model with --strong-probability. If omitted, the "
+            "configured Codex route is used."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -1533,6 +1215,28 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "Model name on the backend (e.g. nvidia/moonshotai/kimi-k2.5). "
             "Falls back to `configure` defaults."
+        ),
+    )
+    cx.add_argument(
+        "--routing", type=str, default=None,
+        choices=_ROUTING_MODE_CHOICES,
+        help=(
+            "Routing mode for this launch: single (no routing) or random. "
+            "Omit to use the configured Codex default."
+        ),
+    )
+    cx.add_argument(
+        "--weak-model", type=str, default=None,
+        help=(
+            "Random-routing weak model for this launch. The primary/strong "
+            "model comes from --model or the configured Codex model."
+        ),
+    )
+    cx.add_argument(
+        "--strong-probability", type=float, default=None,
+        help=(
+            "Random-routing mode: probability of picking the primary model, "
+            "in [0.0, 1.0]. Defaults to configured value or 0.5."
         ),
     )
     cx.add_argument(
@@ -1559,6 +1263,14 @@ def _build_parser() -> argparse.ArgumentParser:
         help="First-run setup: use plain text prompts instead of the TUI selector",
     )
     cx.add_argument(
+        "--reconfigure", action="store_true",
+        help="Run Codex setup before launching, even if defaults already exist",
+    )
+    cx.add_argument(
+        "--dry-run", action="store_true",
+        help="Print resolved launch settings without starting the proxy or Codex",
+    )
+    cx.add_argument(
         "--port", type=int, default=None,
         help="Proxy port (default: auto-pick free port)",
     )
@@ -1576,6 +1288,72 @@ def _build_parser() -> argparse.ArgumentParser:
         launch.print_help()
         raise SystemExit(1)
     launch.set_defaults(func=_launch_help)
+
+    # -- status --
+    status = subparsers.add_parser(
+        "status",
+        help="Show saved defaults, resolved provider, and harness readiness",
+        description=(
+            "Print a docs-free snapshot of Switchyard's current launcher "
+            "configuration: provider/base URL, API key source, Claude/Codex "
+            "route defaults, local harness binary paths, and optionally a "
+            "live GET /models provider check."
+        ),
+    )
+    status.add_argument(
+        "--provider", type=str, default=None,
+        help="Provider id to inspect (default: configured default provider)",
+    )
+    status.add_argument(
+        "--base-url", type=str, default=None,
+        help="One-off backend base URL override for status resolution",
+    )
+    status.add_argument(
+        "--api-key", type=str, default=None,
+        help="One-off API key override for status resolution",
+    )
+    status.add_argument(
+        "--check", action="store_true",
+        help="Also call GET /models on the resolved provider",
+    )
+    status.set_defaults(func=_cmd_status)
+
+    # -- models --
+    models = subparsers.add_parser(
+        "models",
+        help="List/search models from the configured provider",
+        description=(
+            "Fetch GET /models from the resolved provider and print a ranked, "
+            "searchable list. Use --target claude or --target codex to apply "
+            "the same ranking used by first-run setup."
+        ),
+    )
+    models.add_argument(
+        "--target", type=str, default="all",
+        choices=("all", "claude", "codex"),
+        help="Ranking target for model suggestions (default: all)",
+    )
+    models.add_argument(
+        "--query", "-q", type=str, default=None,
+        help="Case-insensitive substring filter",
+    )
+    models.add_argument(
+        "--limit", type=int, default=50,
+        help="Maximum models to print; set 0 for no limit (default: 50)",
+    )
+    models.add_argument(
+        "--provider", type=str, default=None,
+        help="Provider id to use (default: configured default provider)",
+    )
+    models.add_argument(
+        "--base-url", type=str, default=None,
+        help="One-off backend base URL override",
+    )
+    models.add_argument(
+        "--api-key", type=str, default=None,
+        help="One-off API key override",
+    )
+    models.set_defaults(func=_cmd_models)
 
     # -- verify --
     verify = subparsers.add_parser(

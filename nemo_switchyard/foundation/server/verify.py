@@ -867,7 +867,7 @@ def verify_proxy(
 
     def _start() -> str:
         switchyard = asyncio.run(_select_and_build_switchyard(
-            model, api_key, base_url, timeout,
+            model, api_key, base_url, timeout, None,
         ))
         server, thread, resolved_port = _start_proxy(switchyard, port)
         state.server = server
@@ -931,7 +931,7 @@ def verify_claude(
 
     def _start() -> str:
         switchyard = asyncio.run(_select_and_build_switchyard(
-            model, api_key, base_url, timeout,
+            model, api_key, base_url, timeout, None,
         ))
         server, thread, resolved_port = _start_proxy(switchyard, port)
         state.server = server

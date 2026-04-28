@@ -4,7 +4,12 @@ import stat
 
 from nemo_switchyard.foundation.cli.config.user_config import (
     DEFAULT_INFERENCE_HUB_BASE_URL,
+    PRIMARY_TIER,
+    WEAK_TIER,
     LaunchConfig,
+    LaunchCredentials,
+    LaunchRouteConfig,
+    LaunchTierEndpointConfig,
     ProviderConfig,
     UserConfig,
     UserCredentials,
@@ -27,6 +32,19 @@ def test_user_config_round_trips_and_credentials_are_private(tmp_path):
                 "claude": LaunchConfig(
                     model="aws/anthropic/bedrock-claude-opus-4-7",
                     reasoning_effort="high",
+                    route=LaunchRouteConfig(
+                        type="random",
+                        model="aws/anthropic/bedrock-claude-opus-4-7",
+                        weak_model="nvidia/nvidia/nemotron-3-super-v3",
+                        endpoints={
+                            PRIMARY_TIER: LaunchTierEndpointConfig(
+                                base_url="https://strong.example/v1",
+                            ),
+                            WEAK_TIER: LaunchTierEndpointConfig(
+                                base_url="https://weak.example/v1",
+                            ),
+                        },
+                    ),
                 ),
                 "codex": LaunchConfig(model="openai/openai/openai/gpt-5.5"),
             },
@@ -34,7 +52,17 @@ def test_user_config_round_trips_and_credentials_are_private(tmp_path):
         config_dir=tmp_path,
     )
     save_user_credentials(
-        UserCredentials(api_keys={"nvidia": "nvapi-secret"}),
+        UserCredentials(
+            api_keys={"nvidia": "nvapi-secret"},
+            launch={
+                "claude": LaunchCredentials(
+                    api_keys={
+                        PRIMARY_TIER: "strong-secret",
+                        WEAK_TIER: "weak-secret",
+                    },
+                ),
+            },
+        ),
         config_dir=tmp_path,
     )
 
@@ -44,8 +72,13 @@ def test_user_config_round_trips_and_credentials_are_private(tmp_path):
     assert config.provider("nvidia").base_url == "https://example.test/v1"
     assert config.launch_target("claude").model == "aws/anthropic/bedrock-claude-opus-4-7"
     assert config.launch_target("claude").reasoning_effort == "high"
+    route = config.launch_target("claude").effective_route()
+    assert route.endpoint(PRIMARY_TIER).base_url == "https://strong.example/v1"
+    assert route.endpoint(WEAK_TIER).base_url == "https://weak.example/v1"
     assert config.launch_target("codex").model == "openai/openai/openai/gpt-5.5"
     assert credentials.api_key("nvidia") == "nvapi-secret"
+    assert credentials.launch_target("claude").api_key(PRIMARY_TIER) == "strong-secret"
+    assert credentials.launch_target("claude").api_key(WEAK_TIER) == "weak-secret"
 
     mode = stat.S_IMODE((tmp_path / "credentials.json").stat().st_mode)
     assert mode == 0o600
@@ -110,12 +143,32 @@ def test_redacted_snapshot_hides_api_key(tmp_path):
     save_user_config(
         UserConfig(
             providers={"nvidia": ProviderConfig(base_url="https://example.test/v1")},
-            launch={"codex": LaunchConfig(model="openai/openai/openai/gpt-5.5")},
+            launch={
+                "codex": LaunchConfig(
+                    model="openai/openai/openai/gpt-5.5",
+                    route=LaunchRouteConfig(
+                        type="single",
+                        model="openai/openai/openai/gpt-5.5",
+                        endpoints={
+                            PRIMARY_TIER: LaunchTierEndpointConfig(
+                                base_url="https://codex.example/v1",
+                            ),
+                        },
+                    ),
+                ),
+            },
         ),
         config_dir=tmp_path,
     )
     save_user_credentials(
-        UserCredentials(api_keys={"nvidia": "nvapi-abcdef123456"}),
+        UserCredentials(
+            api_keys={"nvidia": "nvapi-abcdef123456"},
+            launch={
+                "codex": LaunchCredentials(
+                    api_keys={PRIMARY_TIER: "codex-abcdef123456"},
+                ),
+            },
+        ),
         config_dir=tmp_path,
     )
 
@@ -125,3 +178,15 @@ def test_redacted_snapshot_hides_api_key(tmp_path):
     provider = providers["nvidia"]
     assert isinstance(provider, dict)
     assert provider["api_key"] == "nvap...3456"
+    launch = snapshot["launch"]
+    assert isinstance(launch, dict)
+    codex = launch["codex"]
+    assert isinstance(codex, dict)
+    route = codex["route"]
+    assert isinstance(route, dict)
+    endpoints = route["endpoints"]
+    assert isinstance(endpoints, dict)
+    primary = endpoints[PRIMARY_TIER]
+    assert isinstance(primary, dict)
+    assert primary["base_url"] == "https://codex.example/v1"
+    assert primary["api_key"] == "code...3456"

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from nemo_switchyard.foundation.cli.tui.launch_config_wizard import LaunchConfigWizard
 from nemo_switchyard.foundation.cli.tui.model_selector import (
     ModelSelector,
     build_model_candidates,
@@ -112,3 +113,51 @@ def test_plain_selector_accepts_manual_model_id():
     )
 
     assert selector.select(_plain_session("custom/model")) == "custom/model"
+
+
+def test_plain_selector_uses_custom_manual_entry_label():
+    captured: dict[str, str] = {}
+    session = TuiSession(
+        capabilities=TerminalCapabilities(
+            interactive=False,
+            color=False,
+            tui=False,
+            reason="test",
+        ),
+        input_fn=lambda prompt: (captured.setdefault("prompt", prompt), "2")[1],
+        secret_fn=lambda _prompt: "",
+        output_fn=lambda _line: None,
+    )
+    selector = ModelSelector(
+        title="Routing mode",
+        candidates=build_model_candidates(
+            preferred_model_ids=["No routing", "Random between two models"],
+            all_model_ids=[],
+            default="No routing",
+        ),
+        default="No routing",
+        allow_manual=False,
+        manual_entry_label="option",
+    )
+
+    assert selector.select(session) == "Random between two models"
+    assert "(number or option)" in captured["prompt"]
+
+
+def test_launch_wizard_uses_provider_neutral_default_api_key_label():
+    captured: dict[str, str] = {}
+    session = TuiSession(
+        capabilities=TerminalCapabilities(
+            interactive=False,
+            color=False,
+            tui=False,
+            reason="test",
+        ),
+        input_fn=lambda _prompt: "",
+        secret_fn=lambda prompt: (captured.setdefault("prompt", prompt), "sk-test")[1],
+        output_fn=lambda _line: None,
+    )
+
+    assert LaunchConfigWizard(session).prompt_default_api_key(None) == "sk-test"
+    assert "Default API key" in captured["prompt"]
+    assert "NVIDIA" not in captured["prompt"]

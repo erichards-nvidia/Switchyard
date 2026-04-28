@@ -710,9 +710,13 @@ class RandomRoutingLLMBackend(LLMBackend):
         # take out the whole stats endpoint.
         try:
             from importlib.metadata import PackageNotFoundError, version
-            switchyard_version: str | None = version("nemo-switchyard")
-        except (ImportError, PackageNotFoundError):
+        except ImportError:
             switchyard_version = None
+        else:
+            try:
+                switchyard_version = version("nemo-switchyard")
+            except PackageNotFoundError:
+                switchyard_version = None
 
         return {
             "preset": self._preset,

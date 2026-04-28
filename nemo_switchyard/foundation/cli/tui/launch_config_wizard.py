@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from nemo_switchyard.foundation.cli.tui.choice_selector import (
+    ChoiceOption,
+    ChoiceSelector,
+)
 from nemo_switchyard.foundation.cli.tui.model_selector import (
     ModelCandidate,
     ModelSelector,
@@ -24,11 +28,29 @@ class LaunchConfigWizard:
             f"Configuring {target} defaults. Existing values are preselected.",
         )
 
-    def prompt_base_url(self, default: str) -> str:
-        return self.session.prompt_text("Base URL", default)
+    def prompt_default_base_url(self, default: str) -> str:
+        return self.session.prompt_text("Default base URL", default)
 
-    def prompt_api_key(self, existing_api_key: str | None) -> str:
-        return self.session.prompt_secret("NVIDIA API key", existing_api_key)
+    def prompt_default_api_key(self, existing_api_key: str | None) -> str:
+        return self.session.prompt_secret("Default API key", existing_api_key)
+
+    def select_endpoint_mode(self, label: str, *, default: str) -> str:
+        return ChoiceSelector(
+            title=f"{label} endpoint",
+            options=[
+                ChoiceOption(value="default", label="Use default endpoint"),
+                ChoiceOption(value="custom", label="Customize endpoint"),
+            ],
+            default=default,
+        ).select(self.session)
+
+    def prompt_endpoint_base_url(self, label: str, default: str) -> str:
+        return self.session.prompt_text(f"{label} base URL", default)
+
+    def prompt_endpoint_api_key(
+        self, label: str, existing_api_key: str | None,
+    ) -> str:
+        return self.session.prompt_secret(f"{label} API key", existing_api_key)
 
     def select_model(
         self,
@@ -47,6 +69,9 @@ class LaunchConfigWizard:
             ),
             default=default,
             allow_manual=True,
+            prompt_label=f"{label} model",
+            manual_entry_label="model id",
+            cycle_label_plural="models",
         ).select(self.session)
 
     def select_reasoning_effort(
@@ -67,4 +92,27 @@ class LaunchConfigWizard:
             candidates=candidates,
             default=default,
             allow_manual=False,
+            prompt_label="reasoning",
+            manual_entry_label="reasoning effort",
+            cycle_label_plural="reasoning levels",
         ).select(self.session)
+
+    def select_routing_mode(self, *, default: str) -> str:
+        return ChoiceSelector(
+            title="Routing mode",
+            options=[
+                ChoiceOption(value="single", label="No routing"),
+                ChoiceOption(value="random", label="Random between two models"),
+            ],
+            default=default,
+        ).select(self.session)
+
+    def prompt_strong_probability(self, default: float) -> float:
+        value = self.session.prompt_text("Strong model probability", str(default))
+        try:
+            parsed = float(value)
+        except ValueError as exc:
+            raise SystemExit("Strong model probability must be a number.") from exc
+        if not 0.0 <= parsed <= 1.0:
+            raise SystemExit("Strong model probability must be between 0.0 and 1.0.")
+        return parsed
