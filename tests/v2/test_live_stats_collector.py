@@ -92,6 +92,60 @@ def test_thread_safety():
 
 
 # ---------------------------------------------------------------------------
+# tier_breakdown — ordering + isolation
+# ---------------------------------------------------------------------------
+
+
+def test_tier_breakdown_empty_when_no_records():
+    c = LiveStatsCollector()
+    assert c.tier_breakdown() == []
+
+
+def test_tier_breakdown_orders_strong_before_weak():
+    """Insertion order must NOT determine UI order — the random-routing
+    footer relies on a stable ``strong → weak`` layout regardless of
+    which tier rolled first.
+    """
+    c = LiveStatsCollector()
+    # Record weak first to confirm sort, not insertion order, drives output.
+    c.record(model="nemotron", tier="weak", prompt_tokens=10, completion_tokens=5)
+    c.record(model="kimi-k2.5", tier="strong", prompt_tokens=20, completion_tokens=8)
+
+    rows = c.tier_breakdown()
+    assert [name for name, _ in rows] == ["kimi-k2.5", "nemotron"]
+    assert [b.tier for _, b in rows] == ["strong", "weak"]
+
+
+def test_tier_breakdown_unknown_tier_sorts_last():
+    """Models recorded without a tier (or with an unrecognised label)
+    sink to the bottom — the strong/weak rows are always on top.
+    """
+    c = LiveStatsCollector()
+    c.record(model="other-model", tier="", prompt_tokens=1)
+    c.record(model="kimi", tier="strong", prompt_tokens=1)
+    c.record(model="nemotron", tier="weak", prompt_tokens=1)
+
+    rows = c.tier_breakdown()
+    assert [name for name, _ in rows] == ["kimi", "nemotron", "other-model"]
+
+
+def test_tier_breakdown_returns_copies():
+    """Mutating the returned ``ModelStats`` must not affect the
+    collector's internal state — the footer paints from this list and
+    rendering work shouldn't be able to corrupt request accounting.
+    """
+    c = LiveStatsCollector()
+    c.record(model="kimi", tier="strong", prompt_tokens=10, completion_tokens=5)
+
+    rows = c.tier_breakdown()
+    rows[0][1].calls = 999
+
+    # Re-fetch; collector's truth is unchanged.
+    again = c.tier_breakdown()
+    assert again[0][1].calls == 1
+
+
+# ---------------------------------------------------------------------------
 # StatsResponseProcessor — non-streaming Anthropic
 # ---------------------------------------------------------------------------
 

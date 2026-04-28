@@ -405,16 +405,41 @@ def _print_ready_banner(port: int, display_model: str) -> None:
     sys.stderr.flush()
 
 
+_TIER_BREAKDOWN_ROWS = 3
+"""Footer height when ``tier_breakdown=True``: 1 aggregate row + up to 2 tier rows.
+
+Random routing today has exactly two tiers (strong / weak); the limit is set
+here rather than dynamically so ``ShellTUI``'s scroll region stays stable
+across the session even before any traffic has rolled.
+"""
+
+
 def _make_footer_fn(
     collector: LiveStatsCollector,
     model: str,
     health: ProxyHealthMonitor,
+    *,
+    tier_breakdown: bool = False,
 ) -> Callable[[int], list[tuple[str, int]]]:
     """Return a footer renderer that shows proxy health and live token-usage.
 
-    The footer is a single row::
+    Two layouts:
+
+    * ``tier_breakdown=False`` (passthrough — single backend): one row::
 
         ● switchyard · <model-short> · N req · P in  C out  [K cached]
+
+    * ``tier_breakdown=True`` (random routing — strong/weak split): three
+      rows, aggregate on top and per-tier breakdown stacked below::
+
+        ● switchyard · N req · P in  C out  [K cached]
+          strong  <model-short>  N req · P in  C out
+          weak    <model-short>  N req · P in  C out
+
+      Per-tier rows render in stable ``strong → weak → other`` order so
+      the footer doesn't flicker between paints.  Rows are padded to
+      :data:`_TIER_BREAKDOWN_ROWS` so ``ShellTUI``'s reserved scroll
+      region stays consistent before any traffic has hit a tier.
 
     The leading ``●`` is green (healthy), yellow (not yet checked), or
     red (unhealthy).  Visible width is tracked manually so ANSI escape
@@ -428,7 +453,14 @@ def _make_footer_fn(
 
         h_str, h_w = health.indicator
 
-        prefix_plain = f" switchyard · {model_short} · {s.request_count:,} req"
+        # Aggregate row.  Drop the model name from the prefix when
+        # tier_breakdown=True — the per-tier rows below carry per-model
+        # detail, and a single name on the aggregate row would lie about
+        # which tier served any given request.
+        if tier_breakdown:
+            prefix_plain = f" switchyard · {s.request_count:,} req"
+        else:
+            prefix_plain = f" switchyard · {model_short} · {s.request_count:,} req"
         prefix_styled = f"\x1b[2m{prefix_plain}\x1b[0m"
 
         # prompt_tokens already sums base input + cache reads + cache writes
@@ -449,7 +481,33 @@ def _make_footer_fn(
         visible = (
             1 + h_w + len(prefix_plain) + len(in_plain) + len(out_plain) + len(cache_plain)
         )
-        return [(line, visible)]
+        rows: list[tuple[str, int]] = [(line, visible)]
+
+        if tier_breakdown:
+            for name, b in collector.tier_breakdown():
+                tier_label = (b.tier or "other").ljust(6)
+                m_short = name.split("/")[-1]
+                row_plain = (
+                    f"   {tier_label}  {m_short}  "
+                    f"{b.calls:,} req · {b.prompt_tokens:,} in  "
+                    f"{b.completion_tokens:,} out"
+                )
+                row_styled = (
+                    f"\x1b[2m   {tier_label}\x1b[0m  "
+                    f"\x1b[1m{m_short}\x1b[0m  "
+                    f"\x1b[2m{b.calls:,} req · \x1b[0m"
+                    f"\x1b[96m{b.prompt_tokens:,}\x1b[0m in  "
+                    f"\x1b[92m{b.completion_tokens:,}\x1b[0m out"
+                )
+                rows.append((row_styled, len(row_plain)))
+                if len(rows) >= _TIER_BREAKDOWN_ROWS:
+                    break
+            # Pad to the reserved height so ShellTUI doesn't blank-out
+            # rows that haven't been written yet (would flash).
+            while len(rows) < _TIER_BREAKDOWN_ROWS:
+                rows.append(("", 0))
+
+        return rows
 
     return _render
 
@@ -461,6 +519,7 @@ def _run_claude_with_switchyard(
     port: int | None,
     claude_args: list[str],
     collector: LiveStatsCollector,
+    tier_breakdown: bool = False,
 ) -> int:
     """Chain-agnostic supervisor: host ``switchyard`` then spawn claude.
 
@@ -583,8 +642,11 @@ def _run_claude_with_switchyard(
         if _stdin_is_tty:
             tui = ShellTUI(
                 command=[claude_bin, *claude_args],
-                footer_fn=_make_footer_fn(collector, display_model, health),
-                footer_height=1,
+                footer_fn=_make_footer_fn(
+                    collector, display_model, health,
+                    tier_breakdown=tier_breakdown,
+                ),
+                footer_height=_TIER_BREAKDOWN_ROWS if tier_breakdown else 1,
                 env=env_overrides,
             )
             return tui.run()
@@ -671,4 +733,5 @@ def launch_claude_random_routing(
         port=port,
         claude_args=claude_args,
         collector=collector,
+        tier_breakdown=True,
     )

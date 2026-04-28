@@ -181,6 +181,20 @@ class LiveStatsCollector:
             cache_creation_tokens=sum(b.cache_creation_tokens for b in buckets),
         )
 
+    def tier_breakdown(self) -> list[tuple[str, ModelStats]]:
+        """Per-model rows ordered ``strong → weak → others``.
+
+        Returned for the random-routing footer so the user can see, at
+        a glance, how requests / tokens have split across tiers.  The
+        ordering is stable across paints (sort key = ``(tier_rank,
+        model_name)``) so the footer doesn't flicker between rows.
+        """
+        _ORDER = {"strong": 0, "weak": 1}
+        with self._lock:
+            items = [(name, dataclasses.replace(b)) for name, b in self._models.items()]
+        items.sort(key=lambda kv: (_ORDER.get(kv[1].tier, 99), kv[0]))
+        return items
+
     def to_dict(self) -> dict[str, object]:
         """Full per-model breakdown for the HTTP stats endpoint.
 

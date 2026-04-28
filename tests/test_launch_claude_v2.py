@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import subprocess
 from pathlib import Path
+from typing import cast
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -21,11 +22,15 @@ from nemo_switchyard.foundation.chat_request import (
     OpenAIChatRequest,
     ResponsesChatRequest,
 )
+from nemo_switchyard.foundation.infra.live_stats_collector import LiveStatsCollector
 from nemo_switchyard.foundation.launchers.claude_code_launcher import (
     _EXIT_BINARY_NOT_FOUND,
     _EXIT_SIGINT,
+    _TIER_BREAKDOWN_ROWS,
+    ProxyHealthMonitor,
     _find_claude_binary,
     _find_free_port,
+    _make_footer_fn,
     _ModelRewriteRequestProcessor,
     _print_ready_banner,
     launch_claude,
@@ -478,3 +483,142 @@ class TestPrintReadyBanner:
         finally:
             logging.getLogger("nemo_switchyard").setLevel(logging.NOTSET)
         assert "http://127.0.0.1:4000" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# _make_footer_fn — passthrough vs random-routing layouts
+# ---------------------------------------------------------------------------
+
+
+class _StubHealth:
+    """Minimal stand-in for ``ProxyHealthMonitor`` — the renderer only
+    calls ``poll()`` (no-op here) and reads the ``indicator`` tuple.
+    Avoids opening a real socket from a unit test.
+    """
+
+    def __init__(self, indicator: tuple[str, int] = ("●", 1)) -> None:
+        self._indicator = indicator
+
+    def poll(self) -> None:
+        return None
+
+    @property
+    def indicator(self) -> tuple[str, int]:
+        return self._indicator
+
+
+def _strip_ansi(s: str) -> str:
+    import re
+    return re.sub(r"\x1b\[[0-9;]*m", "", s)
+
+
+class TestMakeFooterFn:
+    """Layout contract: passthrough = 1 row, random routing = 3 rows.
+
+    The renderer is the only on-screen surface that tells a random-routing
+    user which tier is being hit and how tokens are splitting — drift here
+    silently regresses SWITCH-179.  We assert on plain (ANSI-stripped) text
+    so the tests don't lock the colour scheme in concrete.
+    """
+
+    def test_passthrough_renders_single_row_with_model_name(self):
+        """When ``tier_breakdown=False`` the renderer must keep the
+        legacy single-row layout — model name on the prefix, totals
+        after.  Random-routing styling must NOT bleed in.
+        """
+        collector = LiveStatsCollector()
+        collector.record(
+            model="kimi-k2.5", tier="strong",
+            prompt_tokens=800, completion_tokens=400,
+        )
+        fn = _make_footer_fn(
+            collector, "openai/openai/kimi-k2.5", cast(ProxyHealthMonitor, _StubHealth()),
+            tier_breakdown=False,
+        )
+        rows = fn(120)
+        assert len(rows) == 1, "passthrough must reserve exactly one footer row"
+        plain = _strip_ansi(rows[0][0])
+        # Model name appears on the aggregate line.
+        assert "kimi-k2.5" in plain
+        assert "1 req" in plain
+        assert "800 in" in plain
+        assert "400 out" in plain
+
+    def test_random_routing_renders_three_rows_strong_then_weak(self):
+        """``tier_breakdown=True`` must produce the stacked layout:
+
+        * Row 1: aggregate without a single model name.
+        * Row 2: strong tier.
+        * Row 3: weak tier.
+
+        Order is fixed (strong → weak) regardless of which tier rolled
+        first — without this the footer would flicker between paints
+        and confuse the user mid-session.
+        """
+        collector = LiveStatsCollector()
+        # Record weak first so insertion order does NOT match output order.
+        collector.record(
+            model="nemotron", tier="weak",
+            prompt_tokens=434, completion_tokens=167,
+        )
+        collector.record(
+            model="kimi-k2.5", tier="strong",
+            prompt_tokens=800, completion_tokens=400,
+        )
+        collector.record(
+            model="kimi-k2.5", tier="strong",
+            prompt_tokens=200, completion_tokens=100,
+        )
+
+        fn = _make_footer_fn(
+            collector, "openai/openai/kimi-k2.5", cast(ProxyHealthMonitor, _StubHealth()),
+            tier_breakdown=True,
+        )
+        rows = fn(120)
+        assert len(rows) == _TIER_BREAKDOWN_ROWS, (
+            "random-routing footer must reserve exactly "
+            f"{_TIER_BREAKDOWN_ROWS} rows so ShellTUI's scroll region stays stable"
+        )
+
+        agg, strong_row, weak_row = (_strip_ansi(r[0]) for r in rows)
+
+        # Aggregate row: total reqs = 3, summed tokens.
+        assert "3 req" in agg
+        assert "1,434 in" in agg
+        assert "667 out" in agg
+        # No single model name on the aggregate row — would lie about
+        # which tier served any given request.
+        assert "kimi-k2.5" not in agg
+        assert "nemotron" not in agg
+
+        # Strong row first, weak second — pinned by the
+        # ``tier_breakdown`` sort even though weak was recorded first.
+        assert "strong" in strong_row
+        assert "kimi-k2.5" in strong_row
+        assert "2 req" in strong_row
+        assert "1,000 in" in strong_row
+        assert "500 out" in strong_row
+
+        assert "weak" in weak_row
+        assert "nemotron" in weak_row
+        assert "1 req" in weak_row
+        assert "434 in" in weak_row
+        assert "167 out" in weak_row
+
+    def test_random_routing_pads_unfilled_rows(self):
+        """Before any tier has rolled, the renderer must still return
+        :data:`_TIER_BREAKDOWN_ROWS` entries (padded blank).  Without
+        the padding ShellTUI would blank out the reserved rows on every
+        paint and flash the screen.
+        """
+        collector = LiveStatsCollector()
+        fn = _make_footer_fn(
+            collector, "m", cast(ProxyHealthMonitor, _StubHealth()), tier_breakdown=True,
+        )
+        rows = fn(120)
+        assert len(rows) == _TIER_BREAKDOWN_ROWS
+        # Aggregate row is non-empty even at zero traffic;
+        # the two tier rows are blank padding.
+        assert _strip_ansi(rows[0][0]).strip() != ""
+        assert rows[1] == ("", 0)
+        assert rows[2] == ("", 0)
