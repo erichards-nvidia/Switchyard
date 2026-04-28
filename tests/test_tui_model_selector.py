@@ -161,3 +161,28 @@ def test_launch_wizard_uses_provider_neutral_default_api_key_label():
     assert LaunchConfigWizard(session).prompt_default_api_key(None) == "sk-test"
     assert "Default API key" in captured["prompt"]
     assert "NVIDIA" not in captured["prompt"]
+
+
+def test_launch_wizard_shows_api_key_default_source_without_secret():
+    captured: dict[str, str] = {}
+    session = TuiSession(
+        capabilities=TerminalCapabilities(
+            interactive=False,
+            color=False,
+            tui=False,
+            reason="test",
+        ),
+        input_fn=lambda _prompt: "",
+        secret_fn=lambda prompt: (captured.setdefault("prompt", prompt), "")[1],
+        output_fn=lambda _line: None,
+    )
+
+    assert (
+        LaunchConfigWizard(session).prompt_default_api_key(
+            "sk-env",
+            default_source="$NVIDIA_API_KEY",
+        )
+        == "sk-env"
+    )
+    assert "Default API key (default: $NVIDIA_API_KEY)" in captured["prompt"]
+    assert "sk-env" not in captured["prompt"]

@@ -1380,6 +1380,12 @@ class TestLaunchClaudeDispatch:
 
     def test_missing_config_auto_runs_interactive_configure(self, monkeypatch, tmp_path):
         monkeypatch.setenv("NEMO_SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        for env_var in ("NVIDIA_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
+            monkeypatch.delenv(env_var, raising=False)
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.cli.launch_command.load_secrets",
+            lambda: {},
+        )
         monkeypatch.setattr(
             "nemo_switchyard.foundation.cli.configure_command.is_interactive_terminal",
             lambda: True,
@@ -1428,6 +1434,71 @@ class TestLaunchClaudeDispatch:
         assert mock_passthrough.call_args.kwargs["model"] == (
             "aws/anthropic/bedrock-claude-opus-4-7"
         )
+
+    def test_missing_config_auto_configure_uses_env_api_key_as_editable_default(
+        self, monkeypatch, tmp_path,
+    ):
+        monkeypatch.setenv("NEMO_SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        monkeypatch.setenv("NVIDIA_API_KEY", "sk-env")
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.cli.configure_command.is_interactive_terminal",
+            lambda: True,
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.cli.launch_command.is_interactive_terminal",
+            lambda: True,
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.cli.configure_command.discover_models",
+            lambda *_args, **_kwargs: [
+                "aws/anthropic/bedrock-claude-opus-4-7",
+            ],
+        )
+
+        captured_default_api_keys: list[str | None] = []
+
+        captured_default_api_key_sources: list[str | None] = []
+
+        def _prompt_default_api_key(
+            _wizard,
+            existing_api_key: str | None,
+            *,
+            default_source: str | None = None,
+        ) -> str:
+            captured_default_api_keys.append(existing_api_key)
+            captured_default_api_key_sources.append(default_source)
+            return "sk-override"
+
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.cli.tui.launch_config_wizard."
+            "LaunchConfigWizard.prompt_default_api_key",
+            _prompt_default_api_key,
+        )
+        responses = iter(["", "", "", "", ""])
+        monkeypatch.setattr("builtins.input", lambda _prompt: next(responses))
+
+        mock_passthrough = MagicMock(return_value=0)
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.launchers.claude_code_launcher.launch_claude",
+            mock_passthrough,
+        )
+        monkeypatch.setattr(
+            "nemo_switchyard.foundation.launchers.claude_code_launcher."
+            "launch_claude_random_routing",
+            MagicMock(return_value=0),
+        )
+
+        parser = _build_parser()
+        args = parser.parse_args(["launch", "claude"])
+        with pytest.raises(SystemExit) as exc_info:
+            args.func(args)
+        assert exc_info.value.code == 0
+
+        credentials = load_user_credentials(tmp_path)
+        assert captured_default_api_keys == ["sk-env"]
+        assert captured_default_api_key_sources == ["$NVIDIA_API_KEY"]
+        assert credentials.api_key("nvidia") == "sk-override"
+        assert mock_passthrough.call_args.kwargs["api_key"] == "sk-override"
 
     def test_missing_codex_model_auto_configures_only_codex(
         self, monkeypatch, tmp_path,

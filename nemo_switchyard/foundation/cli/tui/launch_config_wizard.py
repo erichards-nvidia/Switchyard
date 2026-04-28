@@ -31,8 +31,16 @@ class LaunchConfigWizard:
     def prompt_default_base_url(self, default: str) -> str:
         return self.session.prompt_text("Default base URL", default)
 
-    def prompt_default_api_key(self, existing_api_key: str | None) -> str:
-        return self.session.prompt_secret("Default API key", existing_api_key)
+    def prompt_default_api_key(
+        self,
+        existing_api_key: str | None,
+        *,
+        default_source: str | None = None,
+    ) -> str:
+        label = "Default API key"
+        if existing_api_key and default_source:
+            label = f"{label} (default: {default_source})"
+        return self.session.prompt_secret(label, existing_api_key)
 
     def select_endpoint_mode(self, label: str, *, default: str) -> str:
         return ChoiceSelector(

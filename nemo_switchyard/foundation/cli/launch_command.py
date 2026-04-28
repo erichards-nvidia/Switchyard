@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 from dataclasses import replace
 from typing import cast
 
@@ -39,6 +40,20 @@ from nemo_switchyard.foundation.usage_cases.random_routing import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _api_key_prompt_default_source(
+    *,
+    args: argparse.Namespace,
+    api_key_env_vars: tuple[str, ...],
+    resolved_api_key: str | None,
+) -> str | None:
+    if args.api_key or not resolved_api_key:
+        return None
+    for env_var in api_key_env_vars:
+        if os.environ.get(env_var) == resolved_api_key:
+            return f"${env_var}"
+    return None
 
 
 def resolve_launch_connectivity(
@@ -145,6 +160,10 @@ def maybe_bootstrap_launch_config(
             f"{one_off} for a one-off launch."
         )
 
+    resolved_api_key, _base_url = resolve_launch_connectivity(
+        args,
+        api_key_env_vars=api_key_env_vars,
+    )
     print(f"Switchyard is missing {target} launch defaults. Starting setup.")
     configure_args = argparse.Namespace(
         show=False,
@@ -153,6 +172,12 @@ def maybe_bootstrap_launch_config(
         provider=DEFAULT_PROVIDER,
         base_url=args.base_url,
         api_key=args.api_key,
+        prompt_default_api_key=resolved_api_key,
+        prompt_default_api_key_source=_api_key_prompt_default_source(
+            args=args,
+            api_key_env_vars=api_key_env_vars,
+            resolved_api_key=resolved_api_key,
+        ),
         reuse_existing_provider=True,
         claude_model=args.model if target == "claude" and not args.preset else None,
         codex_model=args.model if target == "codex" else None,
@@ -179,6 +204,10 @@ def maybe_bootstrap_launch_config(
         no_tui=getattr(args, "no_tui", False),
     )
     cmd_configure(configure_args)
+    if not args.api_key:
+        configured_api_key = load_user_credentials().api_key(DEFAULT_PROVIDER)
+        if configured_api_key:
+            args.api_key = configured_api_key
 
 
 def route_from_launch_args(

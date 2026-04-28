@@ -261,12 +261,22 @@ def cmd_configure(args: argparse.Namespace) -> None:
     api_key = args.api_key
     if not api_key:
         existing_api_key = existing_credentials.api_key(provider)
+        prompt_default_api_key = (
+            existing_api_key
+            or getattr(args, "prompt_default_api_key", None)
+        )
+        prompt_default_api_key_source = getattr(
+            args, "prompt_default_api_key_source", None,
+        )
         if reuse_existing_provider and existing_api_key:
             api_key = existing_api_key
         elif interactive and wizard:
-            api_key = wizard.prompt_default_api_key(existing_api_key)
+            api_key = wizard.prompt_default_api_key(
+                prompt_default_api_key,
+                default_source=prompt_default_api_key_source,
+            )
         else:
-            api_key = existing_api_key
+            api_key = prompt_default_api_key
     if not api_key:
         raise SystemExit(
             "configure requires an API key. Pass --api-key or run in an "
