@@ -11,8 +11,8 @@ from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
 )
 from nemo_switchyard.foundation.usage_cases.random_routing import (
     BackendFormat,
+    BackendTier,
     RandomRoutingConfig,
-    RandomRoutingTier,
 )
 
 
@@ -67,7 +67,7 @@ def build_random_routing_config(
         reasoning_effort=_parse_reasoning_effort(route.weak_reasoning_effort),
     )
     return RandomRoutingConfig(
-        strong=RandomRoutingTier(
+        strong=BackendTier(
             model=route.model,
             backend_format=BackendFormat.OPENAI,
             api_key=primary.api_key,
@@ -75,7 +75,7 @@ def build_random_routing_config(
             timeout=timeout,
             tuning=strong_tuning,
         ),
-        weak=RandomRoutingTier(
+        weak=BackendTier(
             model=route.weak_model,
             backend_format=BackendFormat.OPENAI,
             api_key=weak.api_key,

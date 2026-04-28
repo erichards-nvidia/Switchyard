@@ -65,6 +65,8 @@ ipython_config.py
 # Environments
 .env
 .venv
+.venv-vllm
+.claude
 env/
 venv/
 ENV/

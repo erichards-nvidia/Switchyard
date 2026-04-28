@@ -98,9 +98,9 @@ from nemo_switchyard.foundation.server.server_util import (
 )
 from nemo_switchyard.foundation.usage_cases.random_routing import (
     BackendFormat,
+    BackendTier,
     RandomRoutingConfig,
     RandomRoutingPresets,
-    RandomRoutingTier,
 )
 
 logger = logging.getLogger(__name__)
@@ -192,8 +192,8 @@ def _build_random_routing_tier(
     max_output_tokens: int | None,
     reasoning_effort: str,
     timeout: float | None,
-) -> RandomRoutingTier:
-    """Assemble one :class:`RandomRoutingTier` from CLI flags.
+) -> BackendTier:
+    """Assemble one :class:`BackendTier` from CLI flags.
 
     Per-tier ``--{strong,weak}-api-{key,base}`` win; empty tier overrides
     fall through to the shared ``--api-key`` / ``--base-url`` resolved
@@ -212,7 +212,7 @@ def _build_random_routing_tier(
         label, model, backend_format, effective_base or "<default>",
         max_output_tokens, reasoning_effort,
     )
-    return RandomRoutingTier(
+    return BackendTier(
         model=model,
         backend_format=BackendFormat(backend_format),
         api_key=effective_key,

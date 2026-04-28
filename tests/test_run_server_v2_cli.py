@@ -583,7 +583,7 @@ class TestParseReasoningEffort:
 # ---------------------------------------------------------------------------
 
 
-class TestBuildRandomRoutingTier:
+class TestBuildBackendTier:
     """Per-tier credential overrides win; empties fall back to shared."""
 
     def test_per_tier_overrides(self):
@@ -1065,20 +1065,20 @@ def test_public_api_exposes_random_routing_types():
         BackendFormat as _BackendFormat,
     )
     from nemo_switchyard import (
+        BackendTier as _Tier,
+    )
+    from nemo_switchyard import (
         RandomRoutingConfig as _Config,
     )
     from nemo_switchyard import (
         RandomRoutingLLMBackend as _Backend,
-    )
-    from nemo_switchyard import (
-        RandomRoutingTier as _Tier,
     )
 
     # Identity check — these must be the same classes we use in the CLI.
     assert _BackendFormat is BackendFormat
     assert _Config.__name__ == "RandomRoutingConfig"
     assert _Backend is RandomRoutingLLMBackend
-    assert _Tier.__name__ == "RandomRoutingTier"
+    assert _Tier.__name__ == "BackendTier"
 
 
 # ---------------------------------------------------------------------------

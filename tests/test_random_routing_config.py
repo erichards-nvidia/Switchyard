@@ -1,16 +1,15 @@
-"""Unit tests for ``BackendFormat``, ``RandomRoutingTier`` and ``RandomRoutingConfig``."""
+"""Unit tests for ``BackendFormat``, ``BackendTier`` and ``RandomRoutingConfig``."""
 
 from __future__ import annotations
 
-import dataclasses
-
 import pytest
+from pydantic import ValidationError
 
-from nemo_switchyard.foundation.usage_cases.random_routing import (
+from nemo_switchyard.foundation.infra.backends.backend_tier import (
     BackendFormat,
-    RandomRoutingConfig,
-    RandomRoutingTier,
+    BackendTier,
 )
+from nemo_switchyard.foundation.usage_cases.random_routing import RandomRoutingConfig
 
 # ---------------------------------------------------------------------------
 # BackendFormat enum
@@ -43,13 +42,13 @@ class TestBackendFormat:
 
 
 # ---------------------------------------------------------------------------
-# RandomRoutingTier
+# BackendTier
 # ---------------------------------------------------------------------------
 
 
 class TestTierConstruction:
     def test_minimal_construction(self):
-        tier = RandomRoutingTier(model="m")
+        tier = BackendTier(model="m")
         assert tier.model == "m"
         assert tier.backend_format is BackendFormat.OPENAI  # default
         assert tier.api_key is None
@@ -57,7 +56,7 @@ class TestTierConstruction:
         assert tier.timeout is None
 
     def test_all_fields(self):
-        tier = RandomRoutingTier(
+        tier = BackendTier(
             model="claude-opus-4-6",
             backend_format=BackendFormat.ANTHROPIC,
             api_key="sk-ant-xxx",
@@ -72,34 +71,36 @@ class TestTierConstruction:
 
 
 class TestTierValidation:
-    def test_empty_model_rejected(self):
-        with pytest.raises(ValueError, match="non-empty string"):
-            RandomRoutingTier(model="")
+    def test_empty_model_allowed(self):
+        # BackendTier allows empty model (used by PassthroughFactory which has no model).
+        # RandomRoutingFactory validates that model is non-empty via RandomRoutingConfig.
+        tier = BackendTier(model="")
+        assert tier.model == ""
 
 
 class TestTierFrozenSemantics:
     def test_model_is_immutable(self):
-        tier = RandomRoutingTier(model="m")
-        with pytest.raises(dataclasses.FrozenInstanceError):
+        tier = BackendTier(model="m")
+        with pytest.raises(ValidationError):
             tier.model = "other"  # type: ignore[misc]
 
     def test_backend_format_is_immutable(self):
-        tier = RandomRoutingTier(model="m")
-        with pytest.raises(dataclasses.FrozenInstanceError):
+        tier = BackendTier(model="m")
+        with pytest.raises(ValidationError):
             tier.backend_format = BackendFormat.ANTHROPIC  # type: ignore[misc]
 
     def test_equality_by_fields(self):
-        t1 = RandomRoutingTier(
+        t1 = BackendTier(
             model="m", backend_format=BackendFormat.OPENAI, api_key="k",
         )
-        t2 = RandomRoutingTier(
+        t2 = BackendTier(
             model="m", backend_format=BackendFormat.OPENAI, api_key="k",
         )
         assert t1 == t2
 
     def test_inequality_on_format_difference(self):
-        t1 = RandomRoutingTier(model="m", backend_format=BackendFormat.OPENAI)
-        t2 = RandomRoutingTier(model="m", backend_format=BackendFormat.ANTHROPIC)
+        t1 = BackendTier(model="m", backend_format=BackendFormat.OPENAI)
+        t2 = BackendTier(model="m", backend_format=BackendFormat.ANTHROPIC)
         assert t1 != t2
 
 
@@ -108,8 +109,8 @@ class TestTierFrozenSemantics:
 # ---------------------------------------------------------------------------
 
 
-def _tier(model: str = "m") -> RandomRoutingTier:
-    return RandomRoutingTier(model=model)
+def _tier(model: str = "m") -> BackendTier:
+    return BackendTier(model=model)
 
 
 class TestConfigConstruction:
@@ -147,12 +148,12 @@ class TestConfigValidation:
 class TestConfigFrozenSemantics:
     def test_strong_is_immutable(self):
         cfg = RandomRoutingConfig(strong=_tier("a"), weak=_tier("b"))
-        with pytest.raises(dataclasses.FrozenInstanceError):
+        with pytest.raises(ValidationError):
             cfg.strong = _tier("other")  # type: ignore[misc]
 
     def test_strong_probability_is_immutable(self):
         cfg = RandomRoutingConfig(strong=_tier(), weak=_tier())
-        with pytest.raises(dataclasses.FrozenInstanceError):
+        with pytest.raises(ValidationError):
             cfg.strong_probability = 0.9  # type: ignore[misc]
 
 
@@ -167,7 +168,7 @@ class TestTierTuningField:
             LLMBackendTuning,
         )
 
-        tier = RandomRoutingTier(model="m")
+        tier = BackendTier(model="m")
         assert tier.tuning == LLMBackendTuning()
         assert tier.tuning.max_output_tokens is None
         assert tier.tuning.reasoning_effort is None
@@ -182,7 +183,7 @@ class TestTierTuningField:
             max_output_tokens=16000,
             reasoning_effort=ReasoningEffort.HIGH,
         )
-        tier = RandomRoutingTier(model="m", tuning=tuning)
+        tier = BackendTier(model="m", tuning=tuning)
         assert tier.tuning is tuning
 
     def test_tuning_is_immutable(self):
@@ -190,8 +191,8 @@ class TestTierTuningField:
             LLMBackendTuning,
         )
 
-        tier = RandomRoutingTier(model="m")
-        with pytest.raises(dataclasses.FrozenInstanceError):
+        tier = BackendTier(model="m")
+        with pytest.raises(ValidationError):
             tier.tuning = LLMBackendTuning(max_output_tokens=100)  # type: ignore[misc]
 
     def test_tuning_participates_in_equality(self):
@@ -200,15 +201,15 @@ class TestTierTuningField:
             ReasoningEffort,
         )
 
-        t1 = RandomRoutingTier(
+        t1 = BackendTier(
             model="m",
             tuning=LLMBackendTuning(reasoning_effort=ReasoningEffort.LOW),
         )
-        t2 = RandomRoutingTier(
+        t2 = BackendTier(
             model="m",
             tuning=LLMBackendTuning(reasoning_effort=ReasoningEffort.LOW),
         )
-        t3 = RandomRoutingTier(
+        t3 = BackendTier(
             model="m",
             tuning=LLMBackendTuning(reasoning_effort=ReasoningEffort.HIGH),
         )

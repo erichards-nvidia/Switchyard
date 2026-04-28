@@ -10,6 +10,7 @@ import pytest
 from openai.types.chat import ChatCompletion
 from openai.types.chat.chat_completion import Choice
 from openai.types.chat.chat_completion_message import ChatCompletionMessage
+from pydantic import ValidationError
 
 from nemo_switchyard.foundation.chat_request import OpenAIChatRequest
 from nemo_switchyard.foundation.infra.recipes import SwitchyardV2Recipes
@@ -19,9 +20,9 @@ from nemo_switchyard.foundation.infra.translators.default_response_translator im
 )
 from nemo_switchyard.foundation.usage_cases.random_routing import (
     BackendFormat,
+    BackendTier,
     RandomRoutingConfig,
     RandomRoutingLLMBackend,
-    RandomRoutingTier,
 )
 
 # ---------------------------------------------------------------------------
@@ -52,21 +53,23 @@ def _openai_config(
     strong_probability: float = 0.5,
     api_key: str = "sk-test",
     base_url: str = "https://example.invalid/v1",
+    enable_stats: bool = True,
 ) -> RandomRoutingConfig:
     return RandomRoutingConfig(
-        strong=RandomRoutingTier(
+        strong=BackendTier(
             model=strong_model,
             backend_format=BackendFormat.OPENAI,
             api_key=api_key,
             base_url=base_url,
         ),
-        weak=RandomRoutingTier(
+        weak=BackendTier(
             model=weak_model,
             backend_format=BackendFormat.OPENAI,
             api_key=api_key,
             base_url=base_url,
         ),
         strong_probability=strong_probability,
+        enable_stats=enable_stats,
     )
 
 
@@ -83,9 +86,8 @@ class TestRecipeStructure:
         assert isinstance(switchyard, SwitchyardV2)
 
     def test_backend_is_random_routing(self):
-        switchyard = SwitchyardV2Recipes.random_routing_recipe(
-            _openai_config(),
-        )
+        config = _openai_config(enable_stats=False)
+        switchyard = SwitchyardV2Recipes.random_routing_recipe(config)
         backends = [
             c for c in switchyard.iter_components()
             if isinstance(c, RandomRoutingLLMBackend)
@@ -105,19 +107,24 @@ class TestRecipeStructure:
     def test_config_propagated_to_backend(self):
         config = _openai_config(
             strong_model="s-123", weak_model="w-456", strong_probability=0.7,
+            enable_stats=False,
         )
         switchyard = SwitchyardV2Recipes.random_routing_recipe(config)
         rr_backend = next(
             c for c in switchyard.iter_components()
             if isinstance(c, RandomRoutingLLMBackend)
         )
-        assert rr_backend._config is config
+        # Equality, not identity — the factory path projects through
+        # ``RandomRoutingFactoryConfig`` (Pydantic shim) and rebuilds a
+        # fresh dataclass before handing it to the backend. Equal
+        # field-for-field; not the same object.
+        assert rr_backend._config == config
         assert rr_backend._config.strong_probability == 0.7
 
     def test_rng_passed_through(self):
         rng = random.Random(123)
         switchyard = SwitchyardV2Recipes.random_routing_recipe(
-            _openai_config(), rng=rng,
+            _openai_config(enable_stats=False), rng=rng,
         )
         rr_backend = next(
             c for c in switchyard.iter_components()
@@ -128,13 +135,13 @@ class TestRecipeStructure:
     def test_preset_forwarded_to_backend(self):
         """Preset name reaches the backend so ``_server_config`` records it.
 
-        Guards the wiring between the CLI (sets ``args.preset``), the
-        recipe (accepts ``preset=``), and the backend (stores
-        ``self._preset`` for ``get_routing_stats`` to emit).
+        ``preset`` is a config field now (unified from the previous
+        recipe-kwarg). Guards the wiring between the CLI / config
+        constructor and the backend's ``self._preset`` for
+        ``get_routing_stats`` to emit.
         """
-        switchyard = SwitchyardV2Recipes.random_routing_recipe(
-            _openai_config(), preset="opus_47_minimax",
-        )
+        config = _openai_config(enable_stats=False).model_copy(update={"preset": "opus_47_minimax"})
+        switchyard = SwitchyardV2Recipes.random_routing_recipe(config)
         rr_backend = next(
             c for c in switchyard.iter_components()
             if isinstance(c, RandomRoutingLLMBackend)
@@ -142,8 +149,8 @@ class TestRecipeStructure:
         assert rr_backend._preset == "opus_47_minimax"
 
     def test_preset_defaults_to_none(self):
-        """No ``preset=`` kwarg → backend records ``None``."""
-        switchyard = SwitchyardV2Recipes.random_routing_recipe(_openai_config())
+        """No ``preset`` on config → backend records ``None``."""
+        switchyard = SwitchyardV2Recipes.random_routing_recipe(_openai_config(enable_stats=False))
         rr_backend = next(
             c for c in switchyard.iter_components()
             if isinstance(c, RandomRoutingLLMBackend)
@@ -161,9 +168,14 @@ class TestRecipeValidation:
         with pytest.raises(ValueError, match=r"\[0\.0, 1\.0\]"):
             _openai_config(strong_probability=1.5)
 
-    def test_empty_model_rejected_at_tier_construction(self):
-        with pytest.raises(ValueError, match="non-empty"):
-            RandomRoutingTier(model="")
+    def test_empty_model_rejected_at_config_construction(self):
+        # BackendTier itself allows empty model (it's a generic tier config),
+        # but RandomRoutingConfig rejects it via field validator.
+        with pytest.raises(ValidationError, match="non-empty"):
+            RandomRoutingConfig(
+                strong=BackendTier(model=""),
+                weak=BackendTier(model="w"),
+            )
 
 
 # ---------------------------------------------------------------------------

@@ -60,6 +60,7 @@ class StatsResponseProcessor(ResponseProcessor):
         started_at = ctx.metadata.get(STATS_STARTED_AT_KEY)
         backend_latency_ms = ctx.metadata.get(STATS_BACKEND_LATENCY_MS_KEY)
         model = ctx.metadata.get(CTX_PROXY_ACTUAL_MODEL, "<unknown>")
+        tier = ctx.metadata.get("_random_routing_tier")
 
         if isinstance(response, CompletionChatResponse):
             await _record(
@@ -68,6 +69,7 @@ class StatsResponseProcessor(ResponseProcessor):
                 usage=getattr(response.body, "usage", None),
                 started_at=started_at,
                 backend_latency_ms=backend_latency_ms,
+                tier=tier,
             )
             return response
 
@@ -85,6 +87,7 @@ class StatsResponseProcessor(ResponseProcessor):
                     acc, model=model, usage=usage,
                     started_at=started_at,
                     backend_latency_ms=backend_latency_ms,
+                    tier=tier,
                 )
 
             response.stream.tap(_tap)
@@ -102,6 +105,7 @@ async def _record(
     usage: Any,
     started_at: float | None,
     backend_latency_ms: float | None,
+    tier: str | None = None,
 ) -> None:
     """Pull token fields off an OpenAI-shaped ``usage`` and record everything."""
     prompt = getattr(usage, "prompt_tokens", 0) or 0 if usage is not None else 0
@@ -136,4 +140,5 @@ async def _record(
         reasoning_tokens=reasoning,
         total_latency_ms=total_latency_ms,
         routing_overhead_ms=overhead_ms,
+        tier=tier,
     )

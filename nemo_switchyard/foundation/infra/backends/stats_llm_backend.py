@@ -45,7 +45,13 @@ class StatsLLMBackend(LLMBackend):
         try:
             response = await self._inner.call(ctx, request)
         except Exception:
-            await self._accumulator.record_error(model=model)
+            # On error, use the actual model that was routed (if available),
+            # not the client-provided model. MultiLLMBackend rewrites the model
+            # in the request body before calling the inner backend, so we prefer
+            # CTX_PROXY_ACTUAL_MODEL if set (which means routing happened).
+            actual_model = ctx.metadata.get(CTX_PROXY_ACTUAL_MODEL) or model
+            tier = ctx.metadata.get("_random_routing_tier")
+            await self._accumulator.record_error(model=actual_model, tier=tier)
             raise
 
         backend_latency_ms = (time.perf_counter() - start) * 1000
@@ -55,10 +61,23 @@ class StatsLLMBackend(LLMBackend):
         # may have happened — the base backend writes the resolved model name
         # to ctx.metadata[CTX_PROXY_ACTUAL_MODEL]).
         actual_model = ctx.metadata.get(CTX_PROXY_ACTUAL_MODEL) or model
+        tier = ctx.metadata.get("_random_routing_tier")
         await self._accumulator.record_success(
-            model=actual_model, backend_latency_ms=backend_latency_ms,
+            model=actual_model, backend_latency_ms=backend_latency_ms, tier=tier,
         )
         return response
+
+    def get_endpoint(self):
+        """Forward to inner backend's endpoint if it has one.
+
+        Preserves tier-aware routing stats endpoints (e.g., RoutingStatsEndpoint
+        from RandomRoutingLLMBackend) when StatsLLMBackend wraps a backend that
+        contributes an endpoint.
+        """
+        inner_ep = getattr(self._inner, "get_endpoint", None)
+        if inner_ep is not None:
+            return inner_ep()
+        return None
 
 
 def _request_model(request: ChatRequest) -> str:

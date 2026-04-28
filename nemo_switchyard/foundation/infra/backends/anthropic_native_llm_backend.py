@@ -68,7 +68,7 @@ models reject:
   hub" for the operator-facing note.
 
 The deliberate split — one backend per wire format — is what gives
-operators a per-tier knob (``RandomRoutingTier.backend_format``) to
+operators a per-tier knob (``BackendTier.backend_format``) to
 choose where translation correctness lives.  Folding both wire
 formats into a single dual-format backend would re-create the hub's
 broken Chat-Completions translation path for the Anthropic side, so
@@ -222,7 +222,7 @@ class AnthropicNativeLLMBackend(LLMBackend):
 
         The "Chat in / Chat out" path already exists as a sibling
         backend: :class:`OpenAILLMBackend`.  Pick that backend at the
-        ``RandomRoutingTier.backend_format`` layer.  See the module
+        ``BackendTier.backend_format`` layer.  See the module
         docstring for why the two-backend split is load-bearing
         (hub-side LiteLLM Chat→Anthropic translator bugs we route
         around by owning the translation ourselves on the

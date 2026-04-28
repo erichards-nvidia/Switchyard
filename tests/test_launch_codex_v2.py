@@ -38,8 +38,8 @@ from nemo_switchyard.foundation.launchers.codex_cli_launcher import (
 )
 from nemo_switchyard.foundation.usage_cases.random_routing import (
     BackendFormat,
+    BackendTier,
     RandomRoutingConfig,
-    RandomRoutingTier,
 )
 
 # ---------------------------------------------------------------------------
@@ -504,13 +504,13 @@ class TestLaunchCodex:
         )
 
         config = RandomRoutingConfig(
-            strong=RandomRoutingTier(
+            strong=BackendTier(
                 model="strong/model",
                 backend_format=BackendFormat.OPENAI,
                 api_key="sk-test",
                 base_url="https://inference-api.nvidia.com/v1",
             ),
-            weak=RandomRoutingTier(
+            weak=BackendTier(
                 model="weak/model",
                 backend_format=BackendFormat.OPENAI,
                 api_key="sk-test",

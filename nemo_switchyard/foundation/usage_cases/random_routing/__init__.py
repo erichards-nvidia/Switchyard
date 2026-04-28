@@ -5,29 +5,38 @@ Drop-in replacement for V1's ``NemoSwitchyardRouteLLMStrategy`` with
 weighted coin per request and delegates to one of two inner
 :class:`LLMBackend` tiers — no RouteLLM, no HuggingFace, no LiteLLM.
 
-Token usage is recorded by :class:`StatsResponseProcessor` downstream
-in the chain.  Wire stats into every chain that uses this backend::
+The backend fits into the standard V2 chain::
 
-    from nemo_switchyard.foundation.infra.live_stats_collector import LiveStatsCollector
-    from nemo_switchyard.foundation.infra.stats_response_processor import StatsResponseProcessor
+    [RequestProcessor*] → RandomRoutingLLMBackend → [ResponseProcessor*] → ResponseTranslator
 
-    collector = LiveStatsCollector()
-    switchyard = SwitchyardV2(
-        backend=RandomRoutingLLMBackend(config),
-        response_processors=[StatsResponseProcessor(collector)],
-        ...
-    )
+Configuration is a single :class:`RandomRoutingConfig` value with two
+:class:`BackendTier` entries.  Each tier picks its own wire
+format via :class:`BackendFormat` — strong and weak can mix OpenAI
+Chat Completions and Anthropic-native ``/v1/messages`` freely, because
+each tier's inner :class:`LLMBackend` owns its own format
+normalisation via :class:`ChatRequestTranslationEngine`.
+
+Token usage and latency are recorded by :class:`StatsResponseProcessor`
+and :class:`StatsLLMBackend` downstream in the chain (when
+``enable_stats=True`` in the config).
 
 See ``docs/random_routing_v2_design.md`` for the full design rationale.
 """
 
-from nemo_switchyard.foundation.usage_cases.random_routing.random_routing_config import (
+# Backend + config moved to ``foundation/infra/backends/`` — they are
+# generic infra (the multi-tier router base class lives there too).
+# Re-exported here for back-compat with existing
+# ``from nemo_switchyard.foundation.usage_cases.random_routing import …``
+# call sites.
+from nemo_switchyard.foundation.infra.backends.backend_tier import (
     BackendFormat,
-    RandomRoutingConfig,
-    RandomRoutingTier,
+    BackendTier,
 )
-from nemo_switchyard.foundation.usage_cases.random_routing.random_routing_llm_backend import (
+from nemo_switchyard.foundation.infra.backends.random_routing_llm_backend import (
     RandomRoutingLLMBackend,
+)
+from nemo_switchyard.foundation.infra.factories.random_routing import (
+    RandomRoutingConfig,
 )
 from nemo_switchyard.foundation.usage_cases.random_routing.random_routing_presets import (
     RandomRoutingPresets,
@@ -43,6 +52,6 @@ __all__ = [
     "RandomRoutingConfig",
     "RandomRoutingLLMBackend",
     "RandomRoutingPresets",
-    "RandomRoutingTier",
+    "BackendTier",
     "RoutingStats",
 ]

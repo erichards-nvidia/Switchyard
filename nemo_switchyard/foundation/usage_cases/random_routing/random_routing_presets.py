@@ -47,14 +47,16 @@ from __future__ import annotations
 
 from typing import Protocol, cast
 
+from nemo_switchyard.foundation.infra.backends.backend_tier import (
+    BackendFormat,
+    BackendTier,
+)
 from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
     LLMBackendTuning,
     ReasoningEffort,
 )
-from nemo_switchyard.foundation.usage_cases.random_routing.random_routing_config import (
-    BackendFormat,
+from nemo_switchyard.foundation.infra.factories.random_routing import (
     RandomRoutingConfig,
-    RandomRoutingTier,
 )
 
 
@@ -271,14 +273,14 @@ class RandomRoutingPresets:
         natively so there's no translation loss on the weak tier.
         """
         return RandomRoutingConfig(
-            strong=RandomRoutingTier(
+            strong=BackendTier(
                 model=_MODEL_OPUS_4_6_BEDROCK,
                 backend_format=BackendFormat.OPENAI,
                 api_key=api_key,
                 base_url=base_url,
                 tuning=_tuning_reasoning_high(),
             ),
-            weak=RandomRoutingTier(
+            weak=BackendTier(
                 model=_MODEL_NEMOTRON_SUPER_V3,
                 backend_format=BackendFormat.OPENAI,
                 api_key=api_key,
@@ -308,14 +310,14 @@ class RandomRoutingPresets:
         128k ``max_output_tokens`` fallback.
         """
         return RandomRoutingConfig(
-            strong=RandomRoutingTier(
+            strong=BackendTier(
                 model=_MODEL_GPT_5_2,
                 backend_format=BackendFormat.OPENAI,
                 api_key=api_key,
                 base_url=base_url,
                 tuning=_tuning_reasoning_high(),
             ),
-            weak=RandomRoutingTier(
+            weak=BackendTier(
                 model=_MODEL_NEMOTRON_SUPER_V3,
                 backend_format=BackendFormat.OPENAI,
                 api_key=api_key,
@@ -358,14 +360,14 @@ class RandomRoutingPresets:
         tokens on multi-step prompts rather than a forced strip.
         """
         return RandomRoutingConfig(
-            strong=RandomRoutingTier(
+            strong=BackendTier(
                 model=_MODEL_OPUS_4_6_AZURE,
                 backend_format=BackendFormat.OPENAI,
                 api_key=api_key,
                 base_url=base_url,
                 tuning=_tuning_reasoning_high(),
             ),
-            weak=RandomRoutingTier(
+            weak=BackendTier(
                 model=_MODEL_KIMI_K2_6,
                 backend_format=BackendFormat.OPENAI,
                 api_key=api_key,
@@ -400,14 +402,14 @@ class RandomRoutingPresets:
         tokens, not a forced strip.
         """
         return RandomRoutingConfig(
-            strong=RandomRoutingTier(
+            strong=BackendTier(
                 model=_MODEL_OPUS_4_6_BEDROCK,
                 backend_format=BackendFormat.OPENAI,
                 api_key=api_key,
                 base_url=base_url,
                 tuning=_tuning_reasoning_high(),
             ),
-            weak=RandomRoutingTier(
+            weak=BackendTier(
                 model=_MODEL_MINIMAX_M2_7,
                 backend_format=BackendFormat.OPENAI,
                 api_key=api_key,
@@ -460,14 +462,14 @@ class RandomRoutingPresets:
         budget.
         """
         return RandomRoutingConfig(
-            strong=RandomRoutingTier(
+            strong=BackendTier(
                 model=_MODEL_OPUS_4_7_BEDROCK,
                 backend_format=BackendFormat.ANTHROPIC,
                 api_key=api_key,
                 base_url=base_url,
                 tuning=_tuning_reasoning_high(),
             ),
-            weak=RandomRoutingTier(
+            weak=BackendTier(
                 model=_MODEL_NEMOTRON_SUPER_V3,
                 backend_format=BackendFormat.OPENAI,
                 api_key=api_key,
@@ -520,14 +522,14 @@ class RandomRoutingPresets:
         tokens rather than a forced strip.
         """
         return RandomRoutingConfig(
-            strong=RandomRoutingTier(
+            strong=BackendTier(
                 model=_MODEL_OPUS_4_7_BEDROCK,
                 backend_format=BackendFormat.ANTHROPIC,
                 api_key=api_key,
                 base_url=base_url,
                 tuning=_tuning_reasoning_high(),
             ),
-            weak=RandomRoutingTier(
+            weak=BackendTier(
                 model=_MODEL_KIMI_K2_6,
                 backend_format=BackendFormat.OPENAI,
                 api_key=api_key,
@@ -569,14 +571,14 @@ class RandomRoutingPresets:
         thinking tokens.
         """
         return RandomRoutingConfig(
-            strong=RandomRoutingTier(
+            strong=BackendTier(
                 model=_MODEL_OPUS_4_7_BEDROCK,
                 backend_format=BackendFormat.ANTHROPIC,
                 api_key=api_key,
                 base_url=base_url,
                 tuning=_tuning_reasoning_high(),
             ),
-            weak=RandomRoutingTier(
+            weak=BackendTier(
                 model=_MODEL_MINIMAX_M2_7,
                 backend_format=BackendFormat.OPENAI,
                 api_key=api_key,

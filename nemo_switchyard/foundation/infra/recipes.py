@@ -213,18 +213,18 @@ class SwitchyardV2Recipes:
         Example — tiers on the same OpenAI-compat backend::
 
             from nemo_switchyard import (
-                BackendFormat, RandomRoutingConfig, RandomRoutingTier,
+                BackendFormat, BackendTier, RandomRoutingConfig,
                 SwitchyardV2Recipes,
             )
 
             config = RandomRoutingConfig(
-                strong=RandomRoutingTier(
+                strong=BackendTier(
                     model="openai/openai/openai/gpt-5.2",
                     backend_format=BackendFormat.OPENAI,
                     api_key=nvidia_api_key,
                     base_url="https://inference-api.nvidia.com/v1",
                 ),
-                weak=RandomRoutingTier(
+                weak=BackendTier(
                     model="openai/nvidia/nvidia/nemotron-3-super-v3",
                     backend_format=BackendFormat.OPENAI,
                     api_key=nvidia_api_key,
@@ -238,13 +238,13 @@ class SwitchyardV2Recipes:
         OpenAI-compat weak)::
 
             config = RandomRoutingConfig(
-                strong=RandomRoutingTier(
+                strong=BackendTier(
                     model="claude-opus-4-6",
                     backend_format=BackendFormat.ANTHROPIC,
                     api_key=anthropic_key,
                     base_url="https://api.anthropic.com",
                 ),
-                weak=RandomRoutingTier(
+                weak=BackendTier(
                     model="nvidia/moonshotai/kimi-k2.5",
                     backend_format=BackendFormat.OPENAI,
                     api_key=nvidia_key,
@@ -267,27 +267,38 @@ class SwitchyardV2Recipes:
                 files self-document which shipping pair was used
                 (``None`` when the router was built from raw flags).
         """
-        # Local import mirrors ``passthrough_recipe`` — keeps
-        # ``SwitchyardV2Recipes`` light at module load time.
-        from nemo_switchyard.foundation.usage_cases.random_routing import (
-            RandomRoutingLLMBackend,
+        # Local import: avoids pulling the factory (and the OpenAI /
+        # Anthropic SDKs via the multi-tier backend) into module load.
+        # Mirrors ``passthrough_recipe``.
+        from nemo_switchyard.foundation.infra.factories.random_routing import (
+            RandomRoutingFactory,
         )
+        from nemo_switchyard.foundation.infra.middleware_bundle import MiddlewareBundle
 
-        response_processors: list = []
-        if config.enable_stats:
-            from nemo_switchyard.foundation.infra.live_stats_collector import (
-                LiveStatsCollector,
+        # Recipe path supports a pre-built ``random.Random`` instance
+        # (Python-only ergonomic for tests / reproducible A/B runs).
+        # ``RandomRoutingConfig.rng_seed`` is the serializable
+        # equivalent for config-driven hosts; the instance kwarg
+        # overrides the seed when both are present.
+        if rng is not None:
+            import warnings
+
+            warnings.warn(
+                "Passing a pre-built random.Random instance to random_routing_recipe() "
+                "is deprecated. Use RandomRoutingConfig.rng_seed instead. The rng= "
+                "bypass skips stats processors and factory-level wiring.",
+                DeprecationWarning,
+                stacklevel=2,
             )
-            from nemo_switchyard.foundation.infra.stats_response_processor import (
-                StatsResponseProcessor as LiveStatsResponseProcessor,
+            from nemo_switchyard.foundation.infra.backends.random_routing_llm_backend import (
+                RandomRoutingLLMBackend,
             )
 
-            response_processors.append(
-                LiveStatsResponseProcessor(LiveStatsCollector()),
+            return SwitchyardV2(
+                backend=RandomRoutingLLMBackend(config, rng=rng),
+                translator=DefaultResponseTranslator(),
             )
 
-        return SwitchyardV2(
-            backend=RandomRoutingLLMBackend(config, rng=rng, preset=preset),
-            response_processors=response_processors or None,
-            translator=DefaultResponseTranslator(),
-        )
+        return MiddlewareBundle.from_factory(
+            RandomRoutingFactory(), config,
+        ).to_switchyard_v2()

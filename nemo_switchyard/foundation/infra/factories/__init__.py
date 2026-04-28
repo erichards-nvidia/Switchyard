@@ -8,9 +8,36 @@ everything advertised under the ``nemo_switchyard.middlewares``
 entry-point group.
 """
 
+from nemo_switchyard.foundation.infra.backends.backend_tier import (
+    BackendFormat,
+    BackendTier,
+)
 from nemo_switchyard.foundation.infra.factories.passthrough import (
     PassthroughConfig,
     PassthroughFactory,
 )
+from nemo_switchyard.foundation.infra.factories.random_routing import (
+    RandomRoutingConfig,
+    RandomRoutingFactory,
+)
+from nemo_switchyard.foundation.infra.factories.random_routing_igw import (
+    RandomRoutingIGWConfig,
+    RandomRoutingIGWFactory,
+)
+from nemo_switchyard.foundation.infra.factories.translate import (
+    TranslateConfig,
+    TranslateFactory,
+)
 
-__all__ = ["PassthroughConfig", "PassthroughFactory"]
+__all__ = [
+    "BackendFormat",
+    "BackendTier",
+    "PassthroughConfig",
+    "PassthroughFactory",
+    "RandomRoutingConfig",
+    "RandomRoutingFactory",
+    "RandomRoutingIGWConfig",
+    "RandomRoutingIGWFactory",
+    "TranslateConfig",
+    "TranslateFactory",
+]

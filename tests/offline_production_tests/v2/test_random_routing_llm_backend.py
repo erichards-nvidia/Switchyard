@@ -62,9 +62,9 @@ from nemo_switchyard.foundation.infra import (
 )
 from nemo_switchyard.foundation.usage_cases.random_routing import (
     BackendFormat,
+    BackendTier,
     RandomRoutingConfig,
     RandomRoutingLLMBackend,
-    RandomRoutingTier,
 )
 from nemo_switchyard.server.endpoints.routing_stats_endpoint import (
     RoutingStatsEndpoint,
@@ -144,7 +144,7 @@ def _openai_compat_config(
     off the same base URL via the Chat Completions wire.
     """
     return RandomRoutingConfig(
-        strong=RandomRoutingTier(
+        strong=BackendTier(
             model=STRONG_MODEL,
             backend_format=BackendFormat.OPENAI,
             api_key=_nvidia["api_key"],
@@ -152,7 +152,7 @@ def _openai_compat_config(
             timeout=HTTP_TIMEOUT_S,
             tuning=strong_tuning or LLMBackendTuning(),
         ),
-        weak=RandomRoutingTier(
+        weak=BackendTier(
             model=WEAK_MODEL,
             backend_format=BackendFormat.OPENAI,
             api_key=_nvidia["api_key"],
@@ -429,7 +429,7 @@ class TestRandomRoutingE2EHeterogeneousTiers:
     async def test_anthropic_native_strong_with_high_effort(self):
         """Claude Opus 4.7 via native ``/v1/messages`` + ``effort=high``."""
         config = RandomRoutingConfig(
-            strong=RandomRoutingTier(
+            strong=BackendTier(
                 model=STRONG_MODEL,
                 backend_format=BackendFormat.ANTHROPIC,
                 api_key=_nvidia["api_key"],
@@ -440,7 +440,7 @@ class TestRandomRoutingE2EHeterogeneousTiers:
                     reasoning_effort=ReasoningEffort.HIGH,
                 ),
             ),
-            weak=RandomRoutingTier(
+            weak=BackendTier(
                 model=WEAK_MODEL,
                 backend_format=BackendFormat.OPENAI,
                 api_key=_nvidia["api_key"],
@@ -498,14 +498,14 @@ class TestRandomRoutingE2EHeterogeneousTiers:
         request, and Nemotron's response is well-formed.
         """
         config = RandomRoutingConfig(
-            strong=RandomRoutingTier(
+            strong=BackendTier(
                 model=STRONG_MODEL,
                 backend_format=BackendFormat.OPENAI,
                 api_key=_nvidia["api_key"],
                 base_url=NVIDIA_BASE_URL,
                 timeout=HTTP_TIMEOUT_S,
             ),
-            weak=RandomRoutingTier(
+            weak=BackendTier(
                 model=WEAK_MODEL,
                 backend_format=BackendFormat.OPENAI,
                 api_key=_nvidia["api_key"],
@@ -724,14 +724,14 @@ class TestRandomRoutingE2EToolCalls:
         block that we parse natively.
         """
         config = RandomRoutingConfig(
-            strong=RandomRoutingTier(
+            strong=BackendTier(
                 model=STRONG_MODEL,
                 backend_format=BackendFormat.ANTHROPIC,
                 api_key=_nvidia["api_key"],
                 base_url=NVIDIA_BASE_URL,
                 timeout=HTTP_TIMEOUT_S,
             ),
-            weak=RandomRoutingTier(
+            weak=BackendTier(
                 model=WEAK_MODEL,
                 backend_format=BackendFormat.OPENAI,
                 api_key=_nvidia["api_key"],
@@ -952,7 +952,7 @@ class TestRandomRoutingE2EStats:
         from the offline unit tests.
         """
         config = RandomRoutingConfig(
-            strong=RandomRoutingTier(
+            strong=BackendTier(
                 model=STRONG_MODEL,
                 backend_format=BackendFormat.ANTHROPIC,
                 api_key=_nvidia["api_key"],
@@ -960,7 +960,7 @@ class TestRandomRoutingE2EStats:
                 timeout=HTTP_TIMEOUT_S,
                 tuning=LLMBackendTuning(max_output_tokens=2048),
             ),
-            weak=RandomRoutingTier(
+            weak=BackendTier(
                 model=WEAK_MODEL,
                 backend_format=BackendFormat.OPENAI,
                 api_key=_nvidia["api_key"],

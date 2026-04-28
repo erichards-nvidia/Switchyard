@@ -18,7 +18,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import ClassVar
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import LLMBackendTuning
 

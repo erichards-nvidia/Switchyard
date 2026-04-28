@@ -84,6 +84,7 @@ class _ModelStats:
     reasoning_tokens: int = 0
     model_call_latency: _LatencyHistogram = field(default_factory=_LatencyHistogram)
     total_latency: _LatencyHistogram = field(default_factory=_LatencyHistogram)
+    tier: str | None = None  # "strong" or "weak" for random routing, None for passthrough
 
 
 class StatsAccumulator:
@@ -105,22 +106,27 @@ class StatsAccumulator:
         *,
         model: str,
         backend_latency_ms: float | None = None,
+        tier: str | None = None,
     ) -> None:
         """Called by :class:`StatsLLMBackend` when the backend returns normally."""
         async with self._lock:
             self._total_requests += 1
             s = self._by_model.setdefault(model, _ModelStats())
             s.calls += 1
+            if tier is not None:
+                s.tier = tier
             if backend_latency_ms is not None:
                 s.model_call_latency.record(backend_latency_ms)
 
-    async def record_error(self, *, model: str) -> None:
+    async def record_error(self, *, model: str, tier: str | None = None) -> None:
         """Called by :class:`StatsLLMBackend` when the backend raises."""
         async with self._lock:
             self._total_requests += 1
             self._total_errors += 1
             s = self._by_model.setdefault(model, _ModelStats())
             s.errors += 1
+            if tier is not None:
+                s.tier = tier
 
     async def record_usage(
         self,
@@ -133,6 +139,7 @@ class StatsAccumulator:
         reasoning_tokens: int = 0,
         total_latency_ms: float | None = None,
         routing_overhead_ms: float | None = None,
+        tier: str | None = None,
     ) -> None:
         """Called by :class:`StatsResponseProcessor` after the response is built."""
         async with self._lock:
@@ -142,6 +149,8 @@ class StatsAccumulator:
             s.cached_tokens += cached_tokens
             s.cache_creation_tokens += cache_creation_tokens
             s.reasoning_tokens += reasoning_tokens
+            if tier is not None:
+                s.tier = tier
             if total_latency_ms is not None:
                 s.total_latency.record(total_latency_ms)
             if routing_overhead_ms is not None:
@@ -197,15 +206,40 @@ class StatsAccumulator:
 
             cost_estimate = _compute_cost(models)
 
+            # Compute per-tier stats from the models dict (for random routing).
+            tiers: dict[str, dict[str, Any]] = {}
+            for tier_name in ("strong", "weak"):
+                tier_models = [
+                    (name, s) for name, s in self._by_model.items()
+                    if s.tier == tier_name
+                ]
+                if tier_models:
+                    # Pick the first (and typically only) model for this tier.
+                    # For random routing, each tier has exactly one model.
+                    tier_model_name = tier_models[0][0]
+                    tier_stats = tier_models[0][1]
+                    tok_total = tier_stats.prompt_tokens + tier_stats.completion_tokens
+                    token_pct = (
+                        round(tok_total / totals["total"] * 100, 2)
+                        if totals["total"] else 0.0
+                    )
+                    tiers[tier_name] = {
+                        "model": tier_model_name,
+                        "calls": tier_stats.calls,
+                        "request_pct": (
+                            round(tier_stats.calls / self._total_requests * 100, 2)
+                            if self._total_requests else 0.0
+                        ),
+                        "total_tokens": tok_total,
+                        "token_pct": token_pct,
+                    }
+
             return {
                 "total_requests": self._total_requests,
                 "total_errors": self._total_errors,
                 "total_tokens": totals,
                 "models": models,
-                # ``tiers`` is populated by the random-routing recipe to name
-                # strong / weak; passthrough emits it empty so the TB 2.0
-                # script's ``.get("tiers", {}).get(...)`` lookups see 0.
-                "tiers": {},
+                "tiers": tiers,
                 "routing_overhead": self._routing_overhead.to_dict(),
                 "cost_estimate": cost_estimate,
             }

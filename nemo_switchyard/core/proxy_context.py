@@ -29,6 +29,12 @@ CTX_ORIGINAL_FORMAT = "_original_format"
 #: Original model name stored by OpenAI-to-Anthropic translation strategy.
 CTX_ORIGINAL_MODEL = "_original_model"
 
+#: Target wire format chosen by a router (e.g. random routing, RouteLLM).
+#: Written by router :class:`RequestProcessor` implementations on the IGW
+#: path; read by :class:`FormatTranslateRequestProcessor`. Value is a
+#: :class:`ChatRequestType` member or absent (no translation needed).
+CTX_TARGET_FORMAT = "_target_format"
+
 
 @dataclass
 class ProxyContext:

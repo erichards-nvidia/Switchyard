@@ -25,9 +25,9 @@ from nemo_switchyard.foundation.infra.backends.openai_llm_backend import OpenAIL
 from nemo_switchyard.foundation.infra.roles import LLMBackend
 from nemo_switchyard.foundation.usage_cases.random_routing import (
     BackendFormat,
+    BackendTier,
     RandomRoutingConfig,
     RandomRoutingLLMBackend,
-    RandomRoutingTier,
 )
 
 # ---------------------------------------------------------------------------
@@ -69,13 +69,13 @@ def _make_router(
     """Build a router with tier-builder hooks patched so tests don't
     construct real OpenAI/Anthropic clients."""
     config = RandomRoutingConfig(
-        strong=RandomRoutingTier(
+        strong=BackendTier(
             model=strong_model,
             backend_format=strong_format,
             api_key="test-strong-key",
             base_url="https://example.invalid/v1",
         ),
-        weak=RandomRoutingTier(
+        weak=BackendTier(
             model=weak_model,
             backend_format=weak_format,
             api_key="test-weak-key",
@@ -137,7 +137,7 @@ class TestSupportedRequestTypes:
 
 class TestBuildBackend:
     def test_openai_format_builds_openai_backend(self):
-        tier = RandomRoutingTier(
+        tier = BackendTier(
             model="gpt-5.2",
             backend_format=BackendFormat.OPENAI,
             api_key="sk-openai",
@@ -158,7 +158,7 @@ class TestBuildBackend:
         )
 
     def test_anthropic_format_builds_anthropic_backend(self):
-        tier = RandomRoutingTier(
+        tier = BackendTier(
             model="claude-opus-4-6",
             backend_format=BackendFormat.ANTHROPIC,
             api_key="sk-ant",
@@ -192,7 +192,7 @@ class TestBuildBackend:
         assert result == "mock-backend-instance"
 
     def test_anthropic_without_base_url_omits_base_url_kwarg(self):
-        tier = RandomRoutingTier(
+        tier = BackendTier(
             model="claude-opus-4-6",
             backend_format=BackendFormat.ANTHROPIC,
             api_key="sk-ant",
@@ -209,7 +209,7 @@ class TestBuildBackend:
         mock_async_anth.assert_called_once_with(api_key="sk-ant")
 
     def test_anthropic_without_timeout_omits_timeout_kwarg(self):
-        tier = RandomRoutingTier(
+        tier = BackendTier(
             model="claude-opus-4-6",
             backend_format=BackendFormat.ANTHROPIC,
             api_key="sk-ant",
@@ -248,7 +248,7 @@ class TestTuningPropagation:
             max_output_tokens=16000,
             reasoning_effort=ReasoningEffort.HIGH,
         )
-        tier = RandomRoutingTier(
+        tier = BackendTier(
             model="gpt-5.2",
             backend_format=BackendFormat.OPENAI,
             api_key="sk-openai",
@@ -277,7 +277,7 @@ class TestTuningPropagation:
             max_output_tokens=32000,
             reasoning_effort=ReasoningEffort.MEDIUM,
         )
-        tier = RandomRoutingTier(
+        tier = BackendTier(
             model="claude-opus-4-6",
             backend_format=BackendFormat.ANTHROPIC,
             api_key="sk-ant",
@@ -462,13 +462,13 @@ class TestHeterogeneousTiers:
         weak = _RecordingBackend(tag="weak-openai")
 
         config = RandomRoutingConfig(
-            strong=RandomRoutingTier(
+            strong=BackendTier(
                 model="claude-opus-4-6",
                 backend_format=BackendFormat.ANTHROPIC,
                 api_key="ant-k",
                 base_url="https://api.anthropic.com",
             ),
-            weak=RandomRoutingTier(
+            weak=BackendTier(
                 model="gpt-4o-mini",
                 backend_format=BackendFormat.OPENAI,
                 api_key="openai-k",
@@ -516,7 +516,7 @@ class TestServerConfigInStats:
 
     def test_server_config_block_present_with_expected_fields(self):
         """Heterogeneous config, non-None preset + tuning — full shape."""
-        strong_tier = RandomRoutingTier(
+        strong_tier = BackendTier(
             model="aws/anthropic/bedrock-claude-opus-4-7",
             backend_format=BackendFormat.ANTHROPIC,
             api_key="strong-k",
@@ -526,7 +526,7 @@ class TestServerConfigInStats:
                 reasoning_effort=ReasoningEffort.HIGH,
             ),
         )
-        weak_tier = RandomRoutingTier(
+        weak_tier = BackendTier(
             model="nvidia/minimaxai/minimax-m2.7",
             backend_format=BackendFormat.OPENAI,
             api_key="weak-k",
@@ -539,14 +539,13 @@ class TestServerConfigInStats:
         config = RandomRoutingConfig(
             strong=strong_tier, weak=weak_tier,
             strong_probability=0.75,
+            preset="opus_47_minimax",
         )
         with patch.object(
             RandomRoutingLLMBackend, "_build_backend",
             side_effect=[_RecordingBackend(tag="s"), _RecordingBackend(tag="w")],
         ):
-            router = RandomRoutingLLMBackend(
-                config, preset="opus_47_minimax",
-            )
+            router = RandomRoutingLLMBackend(config)
 
         snapshot = router.get_routing_stats()
         cfg = cast("dict[str, Any]", snapshot["_server_config"])
@@ -589,11 +588,11 @@ class TestServerConfigInStats:
     def test_api_key_absent_flagged_as_false(self):
         """No explicit key → ``has_api_key: False`` (never leaks the key itself)."""
         config = RandomRoutingConfig(
-            strong=RandomRoutingTier(
+            strong=BackendTier(
                 model="s", backend_format=BackendFormat.OPENAI,
                 api_key=None, base_url=None,
             ),
-            weak=RandomRoutingTier(
+            weak=BackendTier(
                 model="w", backend_format=BackendFormat.OPENAI,
                 api_key=None, base_url=None,
             ),
@@ -614,15 +613,15 @@ class TestServerConfigInStats:
         assert "api_key" not in cfg["weak"]
 
     def test_counters_and_config_coexist_in_one_snapshot(self):
-        """Config block must not displace existing ``tiers`` / ``models`` keys."""
+        """Config block is returned by get_routing_stats (counters via StatsAccumulator)."""
         router = _make_router()
         snapshot = router.get_routing_stats()
-        # Existing shape from RoutingStats.to_dict is intact.
-        assert "total_requests" in snapshot
-        assert "total_tokens" in snapshot
-        assert "models" in snapshot
-        assert "tiers" in snapshot
+        # Stats are now accumulated via StatsAccumulator/StatsLLMBackend (available
+        # via /v1/stats endpoint with tier-aware grouping). RandomRoutingLLMBackend
+        # now returns only the config metadata.
         assert "_server_config" in snapshot
+        assert snapshot["_server_config"]["preset"] is None
+        assert snapshot["_server_config"]["strong_probability"] == 0.5
 
 
 # NOTE: ``stream_options.include_usage=True`` injection now lives in
