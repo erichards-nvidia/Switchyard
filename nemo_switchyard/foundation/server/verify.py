@@ -41,6 +41,7 @@ import uvicorn
 from nemo_switchyard.foundation.infra.backends.anthropic_messages_probe import (
     probe_anthropic_messages_support,
 )
+from nemo_switchyard.foundation.infra.live_stats_collector import LiveStatsCollector
 from nemo_switchyard.foundation.infra.switchyard_v2 import SwitchyardV2
 from nemo_switchyard.foundation.launchers.claude_code_launcher import (
     _find_claude_binary,
@@ -866,9 +867,9 @@ def verify_proxy(
     state = _VerifyState()
 
     def _start() -> str:
-        switchyard = asyncio.run(_select_and_build_switchyard(
-            model, api_key, base_url, timeout, None,
-        ))
+        switchyard = _select_and_build_switchyard(
+            model, api_key, base_url, timeout, None, LiveStatsCollector(),
+        )
         server, thread, resolved_port = _start_proxy(switchyard, port)
         state.server = server
         state.thread = thread
@@ -930,9 +931,9 @@ def verify_claude(
     state = _VerifyState()
 
     def _start() -> str:
-        switchyard = asyncio.run(_select_and_build_switchyard(
-            model, api_key, base_url, timeout, None,
-        ))
+        switchyard = _select_and_build_switchyard(
+            model, api_key, base_url, timeout, None, LiveStatsCollector(),
+        )
         server, thread, resolved_port = _start_proxy(switchyard, port)
         state.server = server
         state.thread = thread
