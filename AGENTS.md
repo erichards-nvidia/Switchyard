@@ -355,6 +355,7 @@ Credentials can also be loaded from `secrets/secrets.json` — the server CLI re
 - Build new features on V2 (`foundation/`), not V1.
 - Match file names to the class they export (snake_case). Rename bad names when you touch them.
 - Run `uv run ruff check .` (must be zero errors) and `pytest tests/` before considering work complete. Never push code that fails `ruff check`.
+- **Keep `README.md` in sync with customer-facing changes.** `README.md` is the single source of truth for the `nemo-switchyard` CLI surface. Before opening an MR, audit your diff against it: any change to a CLI subcommand, flag, random-routing preset, launcher target, public Python API used in §3 ("Use as a Python library"), or environment variable must land alongside the README update in the same MR. Internal-only changes (refactors, test-only, V1 internals) don't need a README touch.
 - Export new public classes from `__init__.py` with `__all__`.
 - Write unit tests for new roles (V2) and strategies (V1 bug fixes).
 - Use `ProxyContext.metadata` for cross-component state within a request.
