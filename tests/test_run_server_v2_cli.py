@@ -63,6 +63,18 @@ _MIN_ARGS = [
 ]
 
 
+def _component_endpoints(switchyard: SwitchyardV2) -> list[object]:
+    endpoints: list[object] = []
+    for component in switchyard.iter_components():
+        get_endpoint = getattr(component, "get_endpoint", None)
+        if get_endpoint is None:
+            continue
+        endpoint = get_endpoint()
+        if endpoint is not None:
+            endpoints.append(endpoint)
+    return endpoints
+
+
 # ---------------------------------------------------------------------------
 # Parser structure
 # ---------------------------------------------------------------------------
@@ -494,8 +506,10 @@ class TestRandomRoutingPresetExecution:
         ])
         args.func(args)
 
-        config = _patched.call_args[0][1]._backend._config  # type: ignore[attr-defined]
+        switchyard = _patched.call_args[0][1]
+        config = switchyard._backend._config  # type: ignore[attr-defined]
         assert config.enable_stats is True
+        assert _component_endpoints(switchyard) != []
 
     @pytest.mark.parametrize(
         "conflicting_flag,value",
@@ -800,10 +814,10 @@ class TestRandomRoutingExecution:
         ])
         args.func(args)
 
-        backend = _patched.call_args[0][1]._backend  # type: ignore[attr-defined]
-        # ``get_endpoint()`` returns None when stats are disabled — the
-        # server therefore doesn't mount ``/v1/routing/stats``.
-        assert backend.get_endpoint() is None
+        switchyard = _patched.call_args[0][1]
+        # Stats are now contributed by StatsResponseProcessor, not the
+        # backend. With --disable-stats, no component contributes an endpoint.
+        assert _component_endpoints(switchyard) == []
 
     def test_inbound_default_both(self, _patched):
         """Default ``--inbound`` is None → build_and_serve gets ``both``.

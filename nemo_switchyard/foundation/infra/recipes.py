@@ -273,7 +273,21 @@ class SwitchyardV2Recipes:
             RandomRoutingLLMBackend,
         )
 
+        response_processors: list = []
+        if config.enable_stats:
+            from nemo_switchyard.foundation.infra.live_stats_collector import (
+                LiveStatsCollector,
+            )
+            from nemo_switchyard.foundation.infra.stats_response_processor import (
+                StatsResponseProcessor as LiveStatsResponseProcessor,
+            )
+
+            response_processors.append(
+                LiveStatsResponseProcessor(LiveStatsCollector()),
+            )
+
         return SwitchyardV2(
             backend=RandomRoutingLLMBackend(config, rng=rng, preset=preset),
+            response_processors=response_processors or None,
             translator=DefaultResponseTranslator(),
         )

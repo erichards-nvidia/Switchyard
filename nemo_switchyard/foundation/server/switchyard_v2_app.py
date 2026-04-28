@@ -35,15 +35,17 @@ if TYPE_CHECKING:
 def build_switchyard_v2_app(switchyard: SwitchyardV2) -> FastAPI:
     """Create a FastAPI app serving *switchyard* over all V2 inbound formats.
 
-    Registers three endpoints:
+    Registers three LLM endpoints plus a liveness probe:
 
     - ``POST /v1/chat/completions`` (OpenAI Chat Completions)
     - ``POST /v1/messages``         (Anthropic Messages)
     - ``POST /v1/responses``        (OpenAI Responses API)
+    - ``GET  /health``              (liveness — always 200 when the process is up)
 
-    All three go through the same V2 chain — translation between wire
-    formats is handled by ``ChatRequestTranslationEngine`` inside the
-    backend and ``ChatResponseTranslationEngine`` inside the translator.
+    All three LLM routes go through the same V2 chain — translation
+    between wire formats is handled by ``ChatRequestTranslationEngine``
+    inside the backend and ``ChatResponseTranslationEngine`` inside the
+    translator.
 
     Equivalent to::
 
@@ -73,7 +75,7 @@ def build_switchyard_v2_app(switchyard: SwitchyardV2) -> FastAPI:
         )
         uvicorn.run(build_switchyard_v2_app(switchyard), port=4000)
     """
-    return NemoSwitchyardServer(
+    app = NemoSwitchyardServer(
         switchyard=switchyard,
         endpoints=[
             SwitchyardV2OpenAIChatEndpoint(),
@@ -81,3 +83,9 @@ def build_switchyard_v2_app(switchyard: SwitchyardV2) -> FastAPI:
             SwitchyardV2ResponsesEndpoint(),
         ],
     ).create_app()
+
+    @app.get("/health", include_in_schema=False)
+    async def _health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    return app

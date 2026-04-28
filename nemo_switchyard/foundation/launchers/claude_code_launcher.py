@@ -20,11 +20,17 @@ In both modes ``ANTHROPIC_BASE_URL`` / ``ANTHROPIC_AUTH_TOKEN`` /
 ``ANTHROPIC_MODEL`` are preset (ollama convention) so Claude Code
 talks to the proxy without going through its own auth setup wizard.
 When ``claude`` exits (or Ctrl-C), the proxy is torn down cleanly.
+
+Routing mode is auto-selected at startup: if the backend accepts
+``POST /v1/messages`` natively (probed via :func:`probe_anthropic_messages_support_sync`),
+requests flow through :class:`AnthropicNativeLLMBackend` with zero
+format translation. Otherwise the chain falls back to
+:class:`OpenAILLMBackend` with the existing Anthropic ↔ OpenAI Chat
+translation.
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import os
 import shutil
@@ -33,6 +39,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -42,8 +50,9 @@ from anthropic import AsyncAnthropic
 from nemo_switchyard.core.llm_client import OpenAILLMClient
 from nemo_switchyard.core.proxy_context import ProxyContext
 from nemo_switchyard.foundation.chat_request.base import ChatRequest
+from nemo_switchyard.foundation.cli.config.user_config import get_user_config_dir
 from nemo_switchyard.foundation.infra.backends.anthropic_messages_probe import (
-    probe_anthropic_messages_support,
+    probe_anthropic_messages_support_sync,
     strip_v1_suffix,
 )
 from nemo_switchyard.foundation.infra.backends.anthropic_native_llm_backend import (
@@ -54,11 +63,16 @@ from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
     ReasoningEffort,
 )
 from nemo_switchyard.foundation.infra.backends.openai_llm_backend import OpenAILLMBackend
+from nemo_switchyard.foundation.infra.live_stats_collector import LiveStatsCollector
 from nemo_switchyard.foundation.infra.roles import RequestProcessor
+from nemo_switchyard.foundation.infra.stats_response_processor import (
+    StatsResponseProcessor,
+)
 from nemo_switchyard.foundation.infra.switchyard_v2 import SwitchyardV2
 from nemo_switchyard.foundation.infra.translators.default_response_translator import (
     DefaultResponseTranslator,
 )
+from nemo_switchyard.foundation.server.shell_tui import ShellTUI
 from nemo_switchyard.foundation.server.switchyard_v2_app import build_switchyard_v2_app
 
 if TYPE_CHECKING:
@@ -147,16 +161,65 @@ def _find_claude_binary() -> str | None:
     return None
 
 
-def _wait_ready(server: uvicorn.Server, timeout_s: float | None = None) -> bool:
-    """Poll ``server.started`` until true or timeout elapses."""
-    deadline = time.monotonic() + (
-        timeout_s if timeout_s is not None else _READY_TIMEOUT_S
-    )
+def _wait_ready(port: int, timeout_s: float = _READY_TIMEOUT_S) -> bool:
+    """Probe ``GET /health`` until HTTP 200 or timeout.
+
+    More reliable than polling ``server.started``: a successful HTTP
+    response confirms the socket is bound, the event loop is running,
+    *and* the FastAPI lifespan completed — the minimal bar for the
+    server to handle real requests.
+    """
+    url = f"http://127.0.0.1:{port}/health"
+    deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
-        if server.started:
-            return True
-        time.sleep(0.05)
+        try:
+            with urllib.request.urlopen(url, timeout=0.5):
+                return True
+        except Exception:
+            time.sleep(0.05)
     return False
+
+
+class ProxyHealthMonitor:
+    """Periodic liveness probe for the in-process proxy.
+
+    Designed to be called from the footer-render thread: ``poll()``
+    runs a quick ``GET /health`` check when the check interval has
+    elapsed, caches the result, and returns immediately otherwise —
+    no blocking on non-check frames.
+
+    Not thread-safe; intended for single-thread (footer loop) use only.
+    """
+
+    _CHECK_INTERVAL_S = 2.0
+
+    def __init__(self, port: int) -> None:
+        self._url = f"http://127.0.0.1:{port}/health"
+        self._healthy: bool | None = None  # None = not yet checked
+        self._last_check: float = 0.0
+
+    def poll(self) -> None:
+        """Run a health check if the check interval has elapsed."""
+        now = time.monotonic()
+        if now - self._last_check < self._CHECK_INTERVAL_S:
+            return
+        self._last_check = now
+        try:
+            with urllib.request.urlopen(self._url, timeout=0.5):
+                self._healthy = True
+        except Exception:
+            self._healthy = False
+
+    @property
+    def indicator(self) -> tuple[str, int]:
+        """Return ``(styled_str, visible_width)`` for the footer.
+
+        ``●`` in bright-green (healthy), yellow (not yet checked),
+        or bright-red (unhealthy).
+        """
+        if self._healthy is None:
+            return "\x1b[33m●\x1b[0m", 1
+        return ("\x1b[92m●\x1b[0m", 1) if self._healthy else ("\x1b[91m●\x1b[0m", 1)
 
 
 def _build_switchyard_native(
@@ -165,17 +228,23 @@ def _build_switchyard_native(
     base_url: str,
     timeout: float | None,
     reasoning_effort: ReasoningEffort | None,
+    collector: LiveStatsCollector,
 ) -> SwitchyardV2:
-    """Native chain: model-rewrite → Anthropic backend → default translator.
+    """Native chain: model-rewrite → Anthropic backend → stats → default translator.
 
     Used when the upstream accepts ``POST /v1/messages`` directly, so
     Claude Code's requests flow through with zero format translation.
     """
     # AsyncAnthropic appends ``/v1/messages`` internally; our ``--base-url``
     # is OpenAI-style (trailing ``/v1``), so strip it to avoid ``/v1/v1/messages``.
-    client = AsyncAnthropic(
-        api_key=api_key, base_url=strip_v1_suffix(base_url), timeout=timeout,
-    )
+    # Pass timeout only when explicitly set; omitting it lets the SDK use
+    # its own default (600 s total / 5 s connect).  Passing timeout=None
+    # to AsyncAnthropic means "no timeout" — which would cause the proxy
+    # to hang indefinitely if the upstream stalls.
+    anthropic_kwargs: dict = {"api_key": api_key, "base_url": strip_v1_suffix(base_url)}
+    if timeout is not None:
+        anthropic_kwargs["timeout"] = timeout
+    client = AsyncAnthropic(**anthropic_kwargs)
     tuning = (
         LLMBackendTuning(reasoning_effort=reasoning_effort)
         if reasoning_effort is not None else None
@@ -183,6 +252,7 @@ def _build_switchyard_native(
     return SwitchyardV2(
         request_processors=[_ModelRewriteRequestProcessor(model)],
         backend=AnthropicNativeLLMBackend(client, tuning=tuning),
+        response_processors=[StatsResponseProcessor(collector)],
         translator=DefaultResponseTranslator(),
     )
 
@@ -193,8 +263,9 @@ def _build_switchyard_translated(
     base_url: str,
     timeout: float | None,
     reasoning_effort: ReasoningEffort | None,
+    collector: LiveStatsCollector,
 ) -> SwitchyardV2:
-    """Translation chain: model-rewrite → OpenAI backend → default translator.
+    """Translation chain: model-rewrite → OpenAI backend → stats → default translator.
 
     Fallback used when the upstream only exposes OpenAI Chat Completions.
     Inbound Anthropic requests get translated in the chain via
@@ -210,25 +281,27 @@ def _build_switchyard_translated(
     return SwitchyardV2(
         request_processors=[_ModelRewriteRequestProcessor(model)],
         backend=OpenAILLMBackend(client, tuning=tuning),
+        response_processors=[StatsResponseProcessor(collector)],
         translator=DefaultResponseTranslator(),
     )
 
 
-async def _select_and_build_switchyard(
+def _select_and_build_switchyard(
     model: str,
     api_key: str,
     base_url: str,
     timeout: float | None,
     reasoning_effort: ReasoningEffort | None,
+    collector: LiveStatsCollector,
 ) -> SwitchyardV2:
-    """Probe the backend and pick the right chain.
+    """Probe the backend (sync) and pick the right chain.
 
-    Probes ``{base_url}/v1/messages`` with :func:`probe_anthropic_messages_support`
-    once at startup. If the upstream accepts Anthropic-shaped requests,
-    return a native-passthrough chain; otherwise return the translation
-    chain (identical to the pre-probe behavior).
+    Uses the synchronous probe so no asyncio event loop is created here.
+    Async clients (``AsyncAnthropic``, ``AsyncOpenAI``) are constructed
+    after the probe returns; their connection pools bind to uvicorn's
+    event loop on first use rather than to a now-closed startup loop.
     """
-    is_native = await probe_anthropic_messages_support(
+    is_native = probe_anthropic_messages_support_sync(
         base_url=base_url, api_key=api_key,
     )
     if is_native:
@@ -236,13 +309,13 @@ async def _select_and_build_switchyard(
             "Backend supports /v1/messages natively — using Anthropic passthrough.",
         )
         return _build_switchyard_native(
-            model, api_key, base_url, timeout, reasoning_effort,
+            model, api_key, base_url, timeout, reasoning_effort, collector,
         )
     logger.info(
         "Backend does not support /v1/messages — using OpenAI translation.",
     )
     return _build_switchyard_translated(
-        model, api_key, base_url, timeout, reasoning_effort,
+        model, api_key, base_url, timeout, reasoning_effort, collector,
     )
 
 
@@ -263,21 +336,12 @@ def _spawn_proxy_thread(
     return server, thread
 
 
-def _supervise_claude(
-    claude_bin: str,
-    claude_args: list[str],
-    port: int,
-    model: str,
-) -> int:
-    """Run ``claude`` with proxy env injected; return its exit code.
+def _claude_env(port: int, model: str) -> dict[str, str]:
+    """Build the env-var overrides that route Claude Code through our proxy.
 
-    ``subprocess.run`` inherits stdin/stdout/stderr so the interactive
-    shell works. ``KeyboardInterrupt`` during the child is translated
-    to 130 so callers can surface a meaningful exit code.
-
-    Env injection matches the ollama convention for routing Claude Code
-    to a custom endpoint, plus ``ANTHROPIC_MODEL`` from V1's
-    ``run_claude_trace.sh`` for display-layer correctness:
+    Matches the ollama convention for routing Claude Code to a custom
+    endpoint, plus ``ANTHROPIC_MODEL`` from V1's ``run_claude_trace.sh``
+    for display-layer correctness:
 
     * ``ANTHROPIC_BASE_URL`` — our proxy URL.
     * ``ANTHROPIC_AUTH_TOKEN`` — tells Claude Code that auth is handled
@@ -298,13 +362,28 @@ def _supervise_claude(
       Setting both ensures background tasks (Claude's "small fast
       model" for summarization, etc.) route through the same backend.
     """
-    env = os.environ.copy()
-    env["ANTHROPIC_BASE_URL"] = f"http://127.0.0.1:{port}"
-    env["ANTHROPIC_AUTH_TOKEN"] = "switchyard"
-    env["ANTHROPIC_API_KEY"] = ""
-    env["ANTHROPIC_MODEL"] = model
-    env["ANTHROPIC_SMALL_FAST_MODEL"] = model
+    return {
+        "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{port}",
+        "ANTHROPIC_AUTH_TOKEN": "switchyard",
+        "ANTHROPIC_API_KEY": "",
+        "ANTHROPIC_MODEL": model,
+        "ANTHROPIC_SMALL_FAST_MODEL": model,
+    }
 
+
+def _supervise_claude_plain(
+    claude_bin: str,
+    claude_args: list[str],
+    port: int,
+    model: str,
+) -> int:
+    """Run ``claude`` via plain subprocess (non-TTY / headless fallback).
+
+    ``subprocess.run`` inherits stdin/stdout/stderr so piped use works.
+    ``KeyboardInterrupt`` is translated to exit code 130.
+    """
+    env = os.environ.copy()
+    env.update(_claude_env(port, model))
     try:
         result = subprocess.run([claude_bin, *claude_args], env=env, check=False)
         return result.returncode
@@ -326,12 +405,62 @@ def _print_ready_banner(port: int, display_model: str) -> None:
     sys.stderr.flush()
 
 
+def _make_footer_fn(
+    collector: LiveStatsCollector,
+    model: str,
+    health: ProxyHealthMonitor,
+) -> Callable[[int], list[tuple[str, int]]]:
+    """Return a footer renderer that shows proxy health and live token-usage.
+
+    The footer is a single row::
+
+        ● switchyard · <model-short> · N req · P in  C out  [K cached]
+
+    The leading ``●`` is green (healthy), yellow (not yet checked), or
+    red (unhealthy).  Visible width is tracked manually so ANSI escape
+    codes don't skew the padding in ``ShellTUI._draw_footer``.
+    """
+    model_short = model.split("/")[-1]
+
+    def _render(cols: int) -> list[tuple[str, int]]:
+        health.poll()
+        s = collector.snapshot()
+
+        h_str, h_w = health.indicator
+
+        prefix_plain = f" switchyard · {model_short} · {s.request_count:,} req"
+        prefix_styled = f"\x1b[2m{prefix_plain}\x1b[0m"
+
+        # prompt_tokens already sums base input + cache reads + cache writes
+        # (see ModelStats docstring), so display it directly.
+        in_plain = f" · {s.prompt_tokens:,} in"
+        in_styled = f" · \x1b[96m{s.prompt_tokens:,}\x1b[0m in"
+
+        out_plain = f"  {s.completion_tokens:,} out"
+        out_styled = f"  \x1b[92m{s.completion_tokens:,}\x1b[0m out"
+
+        if s.cache_read_tokens:
+            cache_plain = f"  {s.cache_read_tokens:,} cached"
+            cache_styled = f"  \x1b[33m{s.cache_read_tokens:,}\x1b[0m cached"
+        else:
+            cache_plain = cache_styled = ""
+
+        line = " " + h_str + prefix_styled + in_styled + out_styled + cache_styled
+        visible = (
+            1 + h_w + len(prefix_plain) + len(in_plain) + len(out_plain) + len(cache_plain)
+        )
+        return [(line, visible)]
+
+    return _render
+
+
 def _run_claude_with_switchyard(
     switchyard: SwitchyardV2,
     *,
     display_model: str,
     port: int | None,
     claude_args: list[str],
+    collector: LiveStatsCollector,
 ) -> int:
     """Chain-agnostic supervisor: host ``switchyard`` then spawn claude.
 
@@ -347,6 +476,14 @@ def _run_claude_with_switchyard(
     and status line show something sensible.  For random-routing
     chains it's cosmetic — the actual per-request model is decided
     inside the chain's :class:`LLMBackend`.
+
+    When stdin is a TTY, ``claude`` runs inside a ``ShellTUI`` that
+    draws a live token-usage footer at the bottom of the terminal.
+    When stdin is not a TTY (CI, piped input), falls back to a plain
+    ``subprocess.run`` so headless use is unaffected.
+
+    Returns the ``claude`` process's exit code (or ``127`` if the
+    binary wasn't found, ``130`` on Ctrl-C).
     """
     claude_bin = _find_claude_binary()
     if claude_bin is None:
@@ -357,23 +494,104 @@ def _run_claude_with_switchyard(
         )
         return _EXIT_BINARY_NOT_FOUND
 
-    _quiet_launch_loggers()
+    # Redirect logging to a file so nothing corrupts the ShellTUI terminal.
+    #
+    # Why NOT root logger:
+    #   uvicorn calls logging.config.dictConfig() during startup (in its own
+    #   thread).  That call re-adds StreamHandlers to "uvicorn" / "uvicorn.access"
+    #   pointing at stderr/stdout — AFTER we stripped root.  We can suppress
+    #   those post-startup (see below), but we can't predict what other libs do
+    #   to root.
+    #
+    # Why per-logger with propagate=False:
+    #   We attach the file handler directly to "nemo_switchyard", "httpx", etc.
+    #   with propagate=False.  dictConfig never touches these loggers so the
+    #   file handler survives.  The root logger is left with no handlers and
+    #   level=WARNING — any unrecognised lib that propagates to root is silently
+    #   dropped.
+    log_dir = get_user_config_dir() / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_path = log_dir / f"switchyard-{os.getpid()}.log"
+    _fh = logging.FileHandler(log_path, mode="w", encoding="utf-8")
+    _fh.setLevel(logging.DEBUG)
+    _fh.setFormatter(logging.Formatter(
+        "%(asctime)s %(levelname)-8s %(name)s  %(message)s",
+        datefmt="%H:%M:%S",
+    ))
+
+    # Strip root's StreamHandler (added by basicConfig in main()).
+    _root = logging.getLogger()
+    for _h in _root.handlers[:]:
+        _root.removeHandler(_h)
+        _h.close()
+    _root.setLevel(logging.WARNING)
+
+    # Attach file handler to the loggers we care about.
+    for _name in ("nemo_switchyard", "httpx", "openai", "anthropic"):
+        _lg = logging.getLogger(_name)
+        _lg.addHandler(_fh)
+        _lg.setLevel(logging.DEBUG)
+        _lg.propagate = False  # don't also emit to root
+
+    # Write an opener so we can confirm the file is live.
+    logging.getLogger("nemo_switchyard").info(
+        "=== switchyard debug log: model=%s pid=%d ===", display_model, os.getpid(),
+    )
 
     resolved_port = port if port is not None else _find_free_port()
     server, thread = _spawn_proxy_thread(switchyard, resolved_port)
 
     try:
-        if not _wait_ready(server):
-            logger.error(
-                "switchyard: proxy failed to become ready within %.1fs",
-                _READY_TIMEOUT_S,
+        if not _wait_ready(resolved_port):
+            sys.stderr.write(
+                f"switchyard: proxy failed to become ready within {_READY_TIMEOUT_S:.1f}s — "
+                f"GET http://127.0.0.1:{resolved_port}/health never returned 200\n"
+                f"Check {log_path} for details.\n"
             )
+            sys.stderr.flush()
             return 1
 
-        _print_ready_banner(resolved_port, display_model)
-        return _supervise_claude(
-            claude_bin, claude_args, resolved_port, display_model,
+        # Suppress uvicorn's StreamHandlers now that startup is complete.
+        # uvicorn.Config.configure_logging() calls dictConfig() inside the
+        # background thread, which re-adds StreamHandlers pointing at
+        # stderr/stdout to "uvicorn", "uvicorn.error", and "uvicorn.access".
+        # We must remove them here (after startup so we don't race) to
+        # prevent uvicorn's periodic access-log lines from corrupting the
+        # ShellTUI scroll region.
+        for _uname in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+            _ulg = logging.getLogger(_uname)
+            for _uh in _ulg.handlers[:]:
+                _ulg.removeHandler(_uh)
+                _uh.close()
+            _ulg.setLevel(logging.CRITICAL)
+            _ulg.propagate = False
+
+        logger.info("proxy ready on port %d", resolved_port)
+
+        sys.stderr.write(
+            f"switchyard → {display_model} (proxy :{resolved_port})"
+            f"  [debug log: {log_path}]\n"
         )
+        sys.stderr.flush()
+
+        health = ProxyHealthMonitor(resolved_port)
+        env_overrides = _claude_env(resolved_port, display_model)
+        try:
+            _stdin_is_tty = os.isatty(sys.stdin.fileno())
+        except Exception:
+            _stdin_is_tty = False
+        if _stdin_is_tty:
+            tui = ShellTUI(
+                command=[claude_bin, *claude_args],
+                footer_fn=_make_footer_fn(collector, display_model, health),
+                footer_height=1,
+                env=env_overrides,
+            )
+            return tui.run()
+        else:
+            return _supervise_claude_plain(
+                claude_bin, claude_args, resolved_port, display_model,
+            )
     finally:
         server.should_exit = True
         thread.join(timeout=_SHUTDOWN_JOIN_S)
@@ -399,20 +617,21 @@ def launch_claude(
     Returns the ``claude`` process's exit code (or ``127`` if the
     binary wasn't found, ``130`` on Ctrl-C).
     """
-    # Probe first, then build the right chain. ``asyncio.run`` is fine
-    # here — we're on the main thread with no existing event loop, and
-    # uvicorn's own loop runs in a separate thread inside the runner.
+    # Probe via the synchronous probe so no asyncio event loop is created
+    # at startup — async clients (AsyncAnthropic, AsyncOpenAI) constructed
+    # below bind their connection pools to uvicorn's loop on first use
+    # rather than to a now-closed startup loop.
     _quiet_launch_loggers()
-    switchyard = asyncio.run(
-        _select_and_build_switchyard(
-            model, api_key, base_url, timeout, reasoning_effort,
-        ),
+    collector = LiveStatsCollector()
+    switchyard = _select_and_build_switchyard(
+        model, api_key, base_url, timeout, reasoning_effort, collector,
     )
     return _run_claude_with_switchyard(
         switchyard,
         display_model=model,
         port=port,
         claude_args=claude_args,
+        collector=collector,
     )
 
 
@@ -433,15 +652,23 @@ def launch_claude_random_routing(
     Returns the ``claude`` process's exit code (or ``127`` if the
     binary wasn't found, ``130`` on Ctrl-C).
     """
-    # Local import mirrors how recipes module defers its own
-    # random-routing import: keeps ``launch_claude`` fast to load in
-    # passthrough-only test environments that don't need the router.
-    from nemo_switchyard.foundation.infra.recipes import SwitchyardV2Recipes
+    # Local import mirrors how recipes module defers its own random-routing
+    # import: keeps ``launch_claude`` fast to load in passthrough-only test
+    # environments that don't need the router.
+    from nemo_switchyard.foundation.usage_cases.random_routing import (
+        RandomRoutingLLMBackend,
+    )
 
-    switchyard = SwitchyardV2Recipes.random_routing_recipe(config)
+    collector = LiveStatsCollector()
+    switchyard = SwitchyardV2(
+        backend=RandomRoutingLLMBackend(config),
+        response_processors=[StatsResponseProcessor(collector)],
+        translator=DefaultResponseTranslator(),
+    )
     return _run_claude_with_switchyard(
         switchyard,
         display_model=config.strong.model,
         port=port,
         claude_args=claude_args,
+        collector=collector,
     )

@@ -133,19 +133,19 @@ def _stub_spawn_proxy(server: MagicMock):
 
 @pytest.fixture(autouse=True)
 def _mock_probe(monkeypatch):
-    """Mock ``probe_anthropic_messages_support`` to avoid real HTTP calls.
-
-    Defaults to ``False`` (translation mode, current behavior). Individual
-    tests override via ``monkeypatch`` if they need to assert native-mode
-    selection.
-    """
-    async def _false(**_kwargs):
-        return False
+    """Mock sync probe and _wait_ready to avoid real HTTP calls in all tests."""
     monkeypatch.setattr(
         "nemo_switchyard.foundation.launchers.claude_code_launcher."
-        "probe_anthropic_messages_support",
-        _false,
+        "probe_anthropic_messages_support_sync",
+        lambda **_: False,
     )
+    monkeypatch.setattr(
+        "nemo_switchyard.foundation.launchers.claude_code_launcher._wait_ready",
+        lambda port, timeout_s=10.0: True,
+    )
+    # pytest redirects stdin to a pseudofile with no real fd;
+    # isatty would raise UnsupportedOperation — force non-TTY mode.
+    monkeypatch.setattr("os.isatty", lambda fd: False)
 
 
 class TestLaunchClaude:
@@ -335,12 +335,10 @@ class TestLaunchClaude:
             AnthropicNativeLLMBackend,
         )
 
-        async def _true(**_kwargs):
-            return True
         monkeypatch.setattr(
             "nemo_switchyard.foundation.launchers.claude_code_launcher."
-            "probe_anthropic_messages_support",
-            _true,
+            "probe_anthropic_messages_support_sync",
+            lambda **_: True,
         )
 
         captured_switchyard: dict = {}
@@ -429,10 +427,10 @@ class TestLaunchClaude:
             "nemo_switchyard.foundation.launchers.claude_code_launcher._spawn_proxy_thread",
             _stub_spawn_proxy(fake_server),
         )
-        # Shorten the readiness wait so the test doesn't sit for 10s
+        # Override the autouse _wait_ready mock to simulate a timeout.
         monkeypatch.setattr(
-            "nemo_switchyard.foundation.launchers.claude_code_launcher._READY_TIMEOUT_S",
-            0.1,
+            "nemo_switchyard.foundation.launchers.claude_code_launcher._wait_ready",
+            lambda port, timeout_s=10.0: False,
         )
 
         def _should_not_run(*args, **kwargs):

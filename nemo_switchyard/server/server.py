@@ -147,6 +147,7 @@ def _register_exception_handlers(app: FastAPI) -> None:
             exc_class,
             exc,
             status_code,
+            exc_info=True,
         )
 
         return _build_error_response(

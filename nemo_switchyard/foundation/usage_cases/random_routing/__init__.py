@@ -5,16 +5,18 @@ Drop-in replacement for V1's ``NemoSwitchyardRouteLLMStrategy`` with
 weighted coin per request and delegates to one of two inner
 :class:`LLMBackend` tiers — no RouteLLM, no HuggingFace, no LiteLLM.
 
-The backend fits into the standard V2 chain::
+Token usage is recorded by :class:`StatsResponseProcessor` downstream
+in the chain.  Wire stats into every chain that uses this backend::
 
-    [RequestProcessor*] → RandomRoutingLLMBackend → [ResponseProcessor*] → ResponseTranslator
+    from nemo_switchyard.foundation.infra.live_stats_collector import LiveStatsCollector
+    from nemo_switchyard.foundation.infra.stats_response_processor import StatsResponseProcessor
 
-Configuration is a single :class:`RandomRoutingConfig` value with two
-:class:`RandomRoutingTier` entries.  Each tier picks its own wire
-format via :class:`BackendFormat` — strong and weak can mix OpenAI
-Chat Completions and Anthropic-native ``/v1/messages`` freely, because
-each tier's inner :class:`LLMBackend` owns its own format
-normalisation via :class:`ChatRequestTranslationEngine`.
+    collector = LiveStatsCollector()
+    switchyard = SwitchyardV2(
+        backend=RandomRoutingLLMBackend(config),
+        response_processors=[StatsResponseProcessor(collector)],
+        ...
+    )
 
 See ``docs/random_routing_v2_design.md`` for the full design rationale.
 """

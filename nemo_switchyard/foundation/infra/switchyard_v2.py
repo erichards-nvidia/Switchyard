@@ -84,11 +84,23 @@ class SwitchyardV2:
         the response to the client's expected format.
         """
         ctx = ProxyContext()
+        req_type = type(request).__name__
+        backend_name = type(self._backend).__name__
+        log.debug("chain start: request=%s backend=%s", req_type, backend_name)
 
-        request = await self._request_pipeline.process(ctx, request)
+        try:
+            request = await self._request_pipeline.process(ctx, request)
 
-        response = await self._backend.call(ctx, request)
+            log.debug("backend call: %s", backend_name)
+            response = await self._backend.call(ctx, request)
+            log.debug("backend response: %s", type(response).__name__)
 
-        response = await self._response_pipeline.process(ctx, response)
+            response = await self._response_pipeline.process(ctx, response)
 
-        return await self._translator.translate(ctx, request, response)
+            log.debug("translator: %s", type(self._translator).__name__)
+            result = await self._translator.translate(ctx, request, response)
+            log.debug("chain complete: result=%s", type(result).__name__)
+            return result
+        except Exception:
+            log.exception("chain error: %s backend=%s", req_type, backend_name)
+            raise

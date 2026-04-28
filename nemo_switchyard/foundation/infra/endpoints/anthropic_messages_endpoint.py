@@ -23,6 +23,7 @@ Streaming contract:
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
 
 from anthropic.types.message_create_params import MessageCreateParamsBase
@@ -36,6 +37,8 @@ from nemo_switchyard.server.endpoints.endpoint_base import NemoSwitchyardEndpoin
 if TYPE_CHECKING:
     from fastapi import FastAPI
 
+log = logging.getLogger(__name__)
+
 
 class SwitchyardV2AnthropicMessagesEndpoint(NemoSwitchyardEndpoint):
     """Composable endpoint that exposes ``POST /v1/messages`` for V2."""
@@ -48,10 +51,26 @@ class SwitchyardV2AnthropicMessagesEndpoint(NemoSwitchyardEndpoint):
         async def anthropic_messages(request: Request) -> Response:
             switchyard = request.app.state.switchyard_v2
             body: MessageCreateParamsBase = await request.json()
-            chat_request = AnthropicChatRequest(body)
-            result = await switchyard.call(chat_request)
+            model = body.get("model", "<none>")
+            stream = bool(body.get("stream"))
+            log.debug(
+                "POST /v1/messages model=%s stream=%s keys=%s",
+                model, stream, list(body.keys()),
+            )
 
-            if body.get("stream") and hasattr(result, "__aiter__"):
+            try:
+                chat_request = AnthropicChatRequest(body)  # type: ignore[arg-type]
+                result = await switchyard.call(chat_request)
+            except Exception:
+                log.exception("POST /v1/messages chain raised model=%s", model)
+                raise
+
+            log.debug(
+                "POST /v1/messages chain returned model=%s stream=%s result=%s",
+                model, stream, type(result).__name__,
+            )
+
+            if stream and hasattr(result, "__aiter__"):
                 return StreamingResponse(
                     iter_anthropic_sse(result),
                     media_type="text/event-stream",
