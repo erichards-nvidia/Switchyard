@@ -18,58 +18,61 @@ Switchyard is built as a modular hook system. We provide the robust "pipes" and 
 
 ## Features
 
-- **Strategy Pattern** — Chain strategies together (routing, translation, logging, debugging, A/B testing)
-- **Protocol Translation** — Bidirectional conversion between OpenAI and Anthropic API formats
-- **OpenAI & Anthropic Servers** — Run as a drop-in proxy for OpenCode, Claude Code, or any compatible client
-- **One-command V2 Launchers** — Configure NVIDIA Inference Hub once, then launch Claude Code or Codex through Switchyard with a local proxy automatically managed for you
-- **RL Data Logging** — Capture streaming and non-streaming conversation traces for reinforcement learning
-- **RouteLLM Integration** — Cost-optimized routing between strong and weak models
-- **A/B Model Comparison** — Sample traffic to compare two models with offline analysis
-- **Benchmark Suite** — Evaluate proxy overhead across BFCL, HLE, GAIA, TerminalBench, and SWE-bench
+- **One-command Launchers** — Configure NVIDIA Inference Hub once, then launch Claude Code or Codex through Switchyard with a local proxy automatically managed for you.
+- **Random Routing Presets** — Built-in strong/weak model pairs with weighted routing for cost optimisation.
+- **Standalone Proxy Server** — Drop-in OpenAI / Anthropic / Responses endpoint for any compatible client.
+- **Protocol Translation** — Bidirectional conversion between OpenAI and Anthropic API formats so any client can talk to any backend.
+- **RL Data Logging** — Capture streaming and non-streaming conversation traces for reinforcement learning.
+- **A/B Model Comparison** — Sample traffic to compare two models with offline analysis.
+- **Benchmark Suite** — Evaluate proxy overhead across BFCL, HLE, GAIA, TerminalBench, and SWE-bench.
 
 ## Requirements
 
 - Python 3.10+
-- [uv](https://github.com/astral-sh/uv) (recommended) or pip
 - macOS or Linux
 
-## Quick Start
+## Installation
 
-### Installation
+Install from NVIDIA's internal Artifactory PyPI registry. Pick whichever
+installer you already have. **`pip` must be ≥ 25** — older pip versions
+mis-parse the wheel's `extra == "..."` markers and fail with
+`InvalidVersion: 'gpu'`.
 
-```bash
-git clone https://gitlab-master.nvidia.com/aire/agents/nemo-switchyard.git
-cd nemo-switchyard
-
-# Run setup (installs uv if needed, creates .venv)
-./setup.sh
-
-# Activate the virtual environment
-source .venv/bin/activate
-```
-
-#### Setup Options
+### Option A — `pip` (upgrade first if needed)
 
 ```bash
-./setup.sh              # Basic installation
-./setup.sh --dev        # Development (pytest, ruff, mypy)
-./setup.sh --test       # Dev + Claude CLI + OpenCode CLI
-./setup.sh --python 3.12 --dev  # Specify Python version
+python -m pip install --upgrade pip
+pip install nemo-switchyard \
+  --extra-index-url https://urm.nvidia.com/artifactory/api/pypi/nv-shared-pypi-local/simple
 ```
 
-#### Direct uv Commands
+### Option B — [`uv`](https://github.com/astral-sh/uv)
+
+`uv pip` is unaffected by the pip <25 metadata bug, so this works out of the
+box.
 
 ```bash
-uv sync                 # Basic install (creates .venv)
-uv sync --extra dev     # Development dependencies
+uv pip install nemo-switchyard \
+  --extra-index-url https://urm.nvidia.com/artifactory/api/pypi/nv-shared-pypi-local/simple
 ```
 
-### Run the V2 CLI
+---
 
-The default `nemo-switchyard` CLI is the V2 stack. It includes a first-run
-configuration flow, model discovery from NVIDIA Inference Hub, one-command
-launchers for Claude Code and Codex, server subcommands for passthrough and
-random routing, and verify checks.
+There are three ways to use Switchyard. Pick the one that matches your task:
+
+1. **[Launch a coding harness](#1-launch-a-coding-harness)** — one command, local proxy spun up for you, optional cost-saving routing. **The headline feature.**
+2. **[Run as a proxy server](#2-run-as-a-proxy-server)** — start a long-lived HTTP endpoint and point any OpenAI / Anthropic / Responses client at it.
+3. **[Use as a Python library](#3-use-as-a-python-library)** — import classes and build your own request chains inside another service.
+
+<br>
+
+---
+
+<br>
+
+## 1. Launch a coding harness
+
+> **The headline feature.** Configure once, then launch Claude Code or Codex through Switchyard with one command.
 
 ```bash
 export NVIDIA_API_KEY="your-nvidia-api-key"
@@ -82,6 +85,9 @@ nemo-switchyard launch claude
 
 # Start a local proxy and launch Codex through it.
 nemo-switchyard launch codex
+
+# Launch Claude Code with a 50/50 strong/weak routing preset.
+nemo-switchyard launch claude --preset opus_kimi --strong-probability 0.5
 ```
 
 `configure` stores non-secret defaults in
@@ -104,22 +110,69 @@ nemo-switchyard launch codex \
   --model <model-id>
 ```
 
-Useful configuration flags:
+### Random-routing presets
+
+Each preset names a fixed strong+weak model pair. All presets default to a
+50/50 split — override with `--strong-probability`. All route through NVIDIA
+Inference Hub by default (`https://inference-api.nvidia.com/v1`).
+
+- `opus_nemotron_super` — Claude Opus 4.6 (Bedrock) + Nemotron-3 Super v3. Flagship pair.
+- `gpt5_nemotron_super` — GPT-5.2 + Nemotron-3 Super v3.
+- `opus_kimi` — Claude Opus 4.6 (Azure) + Moonshot Kimi K2.6. Recommended for Claude Code with MCP — Azure dodges Bedrock's 64-char `toolSpec.name` cap.
+- `opus_minimax` — Claude Opus 4.6 (Bedrock) + MiniMax M2.7.
+- `opus_47_nemotron_super` — Claude Opus 4.7 (Bedrock) + Nemotron-3 Super v3. Newer Opus generation; routing sweet spot less established than 4.6.
+- `opus_47_kimi` — Claude Opus 4.7 (Bedrock) + Moonshot Kimi K2.6. No Azure 4.7 yet — hits Bedrock MCP tool-name cap on Claude Code.
+- `opus_47_minimax` — Claude Opus 4.7 (Bedrock) + MiniMax M2.7.
+
+### Configuration flags
 
 ```bash
+# Print current saved config (API keys redacted).
 nemo-switchyard configure --show
+
+# Delete saved config and credentials.
 nemo-switchyard configure --reset
+
+# Only configure Claude Code defaults (skip Codex).
 nemo-switchyard configure --target claude
+
+# Only configure Codex defaults (skip Claude Code).
 nemo-switchyard configure --target codex
+
+# Skip the GET /models lookup; keep whatever model id you pass explicitly
+# or already have saved.
 nemo-switchyard configure --no-model-discovery
+
+# Disable the interactive terminal model picker; use plain text prompts
+# (good for scripted / CI setup).
 nemo-switchyard configure --no-tui
 ```
 
-The V2 CLI can also run long-lived proxy servers directly:
+### Codex notes
+
+The Codex launcher injects a temporary Codex provider configuration scoped to
+that process — it does not edit `~/.codex/config.toml`.
+
+Forward arguments to Codex after `--`:
+
+```bash
+nemo-switchyard launch codex -- --version
+nemo-switchyard launch codex -- exec "say hello"
+```
+
+<br>
+
+---
+
+<br>
+
+## 2. Run as a proxy server
+
+> **For when something else needs an HTTP endpoint.** Stand up a long-lived OpenAI / Anthropic / Responses proxy and point benchmarks, OpenCode, a custom app, or an RL collector at it.
 
 ```bash
 # Direct proxy to one OpenAI-compatible backend. Serves OpenAI Chat,
-# OpenAI Responses, and Anthropic Messages endpoints.
+# OpenAI Responses, and Anthropic Messages endpoints simultaneously.
 nemo-switchyard passthrough --port 4000
 nemo-switchyard passthrough --inbound both --port 4000
 
@@ -129,7 +182,7 @@ nemo-switchyard random-routing \
   --strong-probability 0.5 \
   --port 4000
 
-# Manual strong/weak routing.
+# Manual strong/weak routing (no preset).
 nemo-switchyard random-routing \
   --strong-model openai/openai/openai/gpt-5.2 \
   --weak-model openai/nvidia/nvidia/nemotron-3-super-v3 \
@@ -139,95 +192,15 @@ nemo-switchyard random-routing \
 
 | Subcommand | Description | Use With |
 |------------|-------------|----------|
-| `passthrough` | Direct proxy to a single OpenAI-compatible backend (serves OpenAI Chat, Responses, and Anthropic Messages simultaneously) | OpenAI clients, Codex, Claude Code |
-| `random-routing` | Weighted-coin strong/weak routing for benchmarks | TerminalBench, PinchBench, SWE-bench |
-| `launch claude` | Start a proxy + spawn Claude Code in one terminal | Claude Code |
-| `launch codex` | Start a proxy + spawn OpenAI Codex CLI in one terminal | Codex |
+| `passthrough` | Direct proxy to a single OpenAI-compatible backend (serves OpenAI Chat, Responses, and Anthropic Messages simultaneously) | OpenAI clients, Codex, Claude Code, OpenCode |
+| `random-routing` | Weighted-coin strong/weak routing | TerminalBench, PinchBench, SWE-bench |
 | `verify {proxy,claude,codex}` | E2E install checklist (pass/fail per step) | Smoke tests, CI readiness |
 
-Subcommands that are still V1-only (`opencode`, `routellm`, `orchestrator`, `vllm-router`, `recipe`) live under `nemo-switchyard-v1` until they're ported.
+### RL logging
 
-```bash
-export OPENAI_API_KEY="your-api-key"
-
-# OpenAI-compatible passthrough (V2 default)
-nemo-switchyard passthrough --port 4000
-
-# Anthropic-compatible passthrough (V2 default)
-nemo-switchyard passthrough --inbound anthropic --port 4000
-
-# Both OpenAI and Anthropic endpoints (V2 default)
-nemo-switchyard passthrough --inbound both --port 4000
-
-# OpenCode server (V1 only — RL logging enabled by default)
-nemo-switchyard-v1 opencode --port 4000
-
-# RouteLLM routing (V1 only)
-nemo-switchyard-v1 routellm --strong-model gpt-4o --weak-model gpt-4o-mini --port 4000
-
-# vLLM Semantic Router (V1 only)
-nemo-switchyard-v1 vllm-router --api-key $OPENAI_API_KEY --port 4000
-
-# Claude Code recipe (V1 — random 50/50 routing, one-liner)
-nemo-switchyard-v1 recipe claude-code --api-key $NVIDIA_API_KEY
-```
-
-### Claude Code Integration
-
-Install from NVIDIA's internal GitLab PyPI registry and route Claude Code
-traffic with the V2 launcher:
-
-```bash
-# Install from nv-shared Artifactory
-pip install nemo-switchyard \
-  --extra-index-url https://urm.nvidia.com/artifactory/api/pypi/nv-shared-pypi-local/simple
-
-export NVIDIA_API_KEY="your-nvidia-api-key"
-nemo-switchyard configure --target claude
-nemo-switchyard launch claude
-```
-
-For random routing through a committed preset:
-
-```bash
-nemo-switchyard launch claude \
-  --preset opus_kimi \
-  --strong-probability 0.5
-```
-
-PinchBench shows 50/50 random routing achieves 90.0% top accuracy vs 88.7% all-strong — quality indistinguishable from direct Opus 4.6.
-
-See [docs/claude_code_routing.md](docs/claude_code_routing.md) for legacy V1
-recipe details and additional background.
-
-### Codex Integration
-
-The V2 Codex launcher starts a local Switchyard proxy and injects a temporary
-Codex provider configuration for that process. It does not edit
-`~/.codex/config.toml`.
-
-```bash
-export NVIDIA_API_KEY="your-nvidia-api-key"
-nemo-switchyard configure --target codex
-nemo-switchyard launch codex
-```
-
-You can forward Codex arguments after `--`:
-
-```bash
-nemo-switchyard launch codex -- --version
-nemo-switchyard launch codex -- exec "say hello"
-```
-
-Legacy entry points still work as backward-compatible wrappers (they invoke V1):
-
-```bash
-nemo-switchyard-openai --port 4000       # → nemo-switchyard-v1 passthrough --inbound openai
-nemo-switchyard-anthropic --port 4000    # → nemo-switchyard-v1 passthrough --inbound anthropic
-nemo-switchyard-opencode --port 4000     # → nemo-switchyard-v1 opencode
-```
-
-#### RL Logging with NVIDIA Backend
+Capture every request/response as a JSON trace. Useful for collecting RL
+training data from a live workload. RL logging is currently exposed via the
+legacy `nemo-switchyard-v1 passthrough` command:
 
 ```bash
 export OPENAI_API_KEY="your-nvidia-api-key"
@@ -240,14 +213,32 @@ nemo-switchyard-v1 passthrough \
   --enable-rl-logging \
   --rl-log-dir "./traces"
 
-# Point Claude Code to the proxy
+# Point Claude Code (or any Anthropic-compatible client) at the proxy.
 export ANTHROPIC_BASE_URL="http://127.0.0.1:8080"
 claude "Your prompt here"
 ```
 
-## Usage as a Python Library
+### Backward-compat wrappers
 
-### Basic Completion with OpenAI Client Strategy
+Older entry-point names still work for callers wired to them:
+
+```bash
+nemo-switchyard-openai --port 4000
+nemo-switchyard-anthropic --port 4000
+nemo-switchyard-opencode --port 4000
+```
+
+<br>
+
+---
+
+<br>
+
+## 3. Use as a Python library
+
+> **For embedding Switchyard inside another Python service.** Import classes, compose strategy chains, and call `.completion()` / `.acompletion()` directly.
+
+### Basic completion (OpenAI client strategy)
 
 ```python
 from nemo_switchyard import (
@@ -277,9 +268,9 @@ response = await switchyard.acompletion(
 )
 ```
 
-### RouteLLM Strategy (Cost Optimization)
+### RouteLLM (cost optimisation)
 
-Requires `uv sync --extra gpu` and `OPENAI_API_KEY` set.
+Requires `pip install 'nemo-switchyard[gpu]'` and `OPENAI_API_KEY` set.
 
 ```python
 from nemo_switchyard import (
@@ -303,7 +294,7 @@ response = switchyard.completion(
 )
 ```
 
-### Model Comparison (A/B Testing)
+### Model comparison (A/B testing)
 
 ```python
 from nemo_switchyard import (
@@ -334,7 +325,7 @@ switchyard = NemoSwitchyard(strategies)
 response = switchyard.completion(messages=[...])
 ```
 
-### Strategy Chaining
+### Strategy chaining
 
 Strategies execute in order. Place translation strategies at the edges and the LLM call strategy in the middle:
 
@@ -361,33 +352,31 @@ strategies = [
 switchyard = NemoSwitchyard(strategies)
 ```
 
-See `examples/` for more complete examples.
+---
 
-## Available Strategies
+## Reference
 
-### LLM Provider Strategies
+### Available strategies
 
+#### LLM provider strategies
 | Strategy | Description |
 |----------|-------------|
 | `OpenAIClientStrategy` | Direct OpenAI SDK client with custom `base_url` support (NVIDIA NIM, Azure, vLLM) |
 | `RouteLLMStrategy` | Intelligent routing between strong/weak models based on query complexity |
 
-### Translation Strategies
-
+#### Translation strategies
 | Strategy | Description |
 |----------|-------------|
 | `AnthropicToOpenAIStrategy` | Convert Anthropic Messages API requests to OpenAI Chat Completions format |
 | `OpenAIToAnthropicStrategy` | Convert OpenAI responses back to Anthropic Messages format |
 
-### Logging Strategies
-
+#### Logging strategies
 | Strategy | Description |
 |----------|-------------|
 | `StreamingDataLoggingStrategy` | Capture streaming responses as JSON traces (one file per request) |
 | `StatsStrategy` | Track and accumulate token usage statistics |
 
-### Utility Strategies
-
+#### Utility strategies
 | Strategy | Description |
 |----------|-------------|
 | `ModelComparisonStrategy` | A/B test two models; sample traffic, log both responses for offline comparison |
@@ -395,7 +384,7 @@ See `examples/` for more complete examples.
 | `DebugStrategy` | Print request/response to terminal |
 | `NoOpStrategy` | Pass-through (testing/placeholder) |
 
-## Log Processors
+### Log processors
 
 The streaming data logging strategy supports pluggable processors for formatting log entries:
 
@@ -404,134 +393,7 @@ The streaming data logging strategy supports pluggable processors for formatting
 | `MessageHistoryProcessor` | Conversation history with messages, tools, token counts | General RL training data |
 | `PairProcessor` | Request-response pairs with session/request IDs, system info | OpenCode trace collection |
 
-## Project Structure
-
-```
-nemo-switchyard/
-├── nemo_switchyard/
-│   ├── __init__.py                        # Public API exports
-│   ├── core/                              # V1 core library (no server dependencies)
-│   │   ├── nemo_switchyard.py             # Main NemoSwitchyard class
-│   │   ├── proxy_context.py               # Shared context for strategy chain
-│   │   ├── exceptions.py                  # Custom exceptions
-│   │   ├── recipes.py                     # Pre-built strategy configurations
-│   │   ├── llm_client.py                  # LLM client abstractions
-│   │   ├── cost_estimator.py              # Token-cost bookkeeping
-│   │   └── router_plugin.py               # Abstract router plugin interface
-│   ├── config/                            # V1 strategy configuration dataclasses
-│   │   ├── openai_client.py
-│   │   ├── routellm.py
-│   │   └── ...
-│   ├── server/
-│   │   ├── server.py                      # FastAPI app factory and uvicorn launcher
-│   │   ├── run_server.py                  # Unified V1 CLI: nemo-switchyard-v1
-│   │   ├── endpoint_sets.py               # InboundFormat enum + build_endpoints()
-│   │   └── endpoints/
-│   │       ├── openai_endpoint.py         # /v1/chat/completions
-│   │       ├── openai_responses_endpoint.py # /v1/responses
-│   │       ├── anthropic_endpoint.py      # /v1/messages
-│   │       └── ...                        # health, models, routing stats
-│   ├── foundation/                        # V2 typed chain, CLI, launchers, recipes
-│   │   ├── chat_request/                  # Typed request containers
-│   │   ├── chat_response/                 # Typed response containers
-│   │   ├── translation/                   # Request/response conversion engines
-│   │   ├── cli/
-│   │   │   ├── switchyard_v2_cli.py       # V2 CLI: nemo-switchyard
-│   │   │   ├── config/user_config.py      # User-level defaults + credentials
-│   │   │   ├── model_catalog/             # GET /models discovery + default selection
-│   │   │   └── tui/                       # Interactive model/config selection
-│   │   ├── launchers/                     # Claude Code and Codex supervisors
-│   │   ├── infra/                         # SwitchyardV2 roles, backends, endpoints
-│   │   ├── server/                        # V2 app factory and shared server plumbing
-│   │   └── usage_cases/                   # Production V2 wirings
-│   ├── strategy/                          # V1 strategy implementations
-│   └── log_format/
-│       ├── log_entry.py                   # Abstract base
-│       ├── message_history.py             # Conversation history format
-│       └── pair.py                        # Request-response pair format
-├── examples/                              # Usage examples
-├── tests/
-│   ├── test_*.py                          # Unit tests
-│   └── offline_production_tests/          # End-to-end integration tests
-├── benchmark/                             # Benchmark suite (BFCL, HLE, GAIA, etc.)
-├── secrets/                               # API keys (git-ignored)
-├── setup.sh
-└── pyproject.toml
-```
-
-## Development
-
-```bash
-./setup.sh --dev
-source .venv/bin/activate
-
-# Run unit tests
-pytest tests/ -v
-
-# Lint and type check
-ruff check .
-mypy nemo_switchyard
-```
-
-### Integration Tests
-
-Integration tests run the full server flow with real API calls against the NVIDIA inference API.
-
-```bash
-# Set credentials
-export NVIDIA_API_KEY="your-key"
-# Or use secrets file:
-cp secrets/secrets.template.json secrets/secrets.json
-
-# Run integration tests
-pytest tests/offline_production_tests/ -v
-
-# Install test CLI dependencies (Claude CLI, OpenCode CLI)
-./setup.sh --test
-```
-
-See [tests/offline_production_tests/README.md](tests/offline_production_tests/README.md) for details.
-
-### Benchmarks
-
-```bash
-./setup.sh --benchmark
-source .venv/bin/activate
-
-# List available benchmarks
-nemo-switchyard-benchmark --list
-
-# Run a specific benchmark
-nemo-switchyard-benchmark --benchmark bfcl
-
-# Run all benchmarks
-nemo-switchyard-benchmark --all
-
-# Compare against a baseline
-nemo-switchyard-benchmark --benchmark bfcl --compare-baseline ./benchmark/results/baseline.json
-```
-
-See [benchmark/readme.md](benchmark/readme.md) for details.
-
-## Human-AI Development Convention
-
-This project uses a structured human-AI collaboration model. The table below defines who leads each phase of work depending on the type of task.
-
-| Task Type | What to do (architecture) | How to do (details, APIs) | Do it (coding) |
-|-----------|---------------------------|---------------------------|----------------|
-| **Core infra** (pipeline, abstract base classes) | Human Lead | Human Lead | AI Lead |
-| **General classes** (e.g. logging processor) | Human Lead | Human <-> AI Co-lead | AI Lead |
-| **Testing** (unit, integration) | Human <-> AI Co-lead | AI Lead | AI Lead |
-| **General improvement** (grounded in usage cases) | Human Lead | Human <-> AI Co-lead | AI Lead |
-| **Bug fixing** (critical logic bugs) | Human <-> AI Co-lead | AI Lead | AI Lead |
-
-**Definitions:**
-
-- **Human Lead** — Human makes the decision. AI may provide information, but the human owns the outcome.
-- **Human <-> AI Co-lead** — Human prompts AI, reviews the response, and makes a quick judgment call. Both contribute, but human has final say.
-- **AI Lead** — AI drives the work autonomously. Leverage agents to iterate directly on the repo; human reviews the result.
-
-## Environment Variables
+### Environment variables
 
 | Variable | Description |
 |----------|-------------|
@@ -541,14 +403,26 @@ This project uses a structured human-AI collaboration model. The table below def
 | `NVIDIA_API_KEY` | API key for NVIDIA inference API |
 | `TARGET_MODEL` | Override the target model |
 
-## Documentation
+### Documentation
 
-- [OpenCode Server Manual](run_switchyard_opencode_manual.md)
-- [Anthropic Server Manual](run_switchyard_anthropic_manual.md)
-- [Integration Tests](tests/offline_production_tests/README.md)
-- [Benchmark Suite](benchmark/readme.md)
-- [Secrets Setup](secrets/README.md)
+- [OpenCode Server Manual](docs/run_switchyard_opencode_manual.md)
+- [Anthropic Server Manual](docs/run_switchyard_anthropic_manual.md)
+- [Claude Code Routing](docs/claude_code_routing.md)
+- [Development Guide](DEVELOPMENT.md) — for contributing to Nemo Switchyard
 
-## License
+### Claude Code notes
+
+PinchBench shows 50/50 random routing achieves 90.0% top accuracy vs 88.7%
+all-strong — quality indistinguishable from direct Opus 4.6.
+
+For Claude Code with MCP servers attached, prefer the `opus_kimi` preset:
+the Azure-hosted Opus dodges Bedrock's 64-character `toolSpec.name` cap that
+breaks long MCP tool names like
+`mcp__plugin_microsoft_docs_microsoft_learn__microsoft_code_sample_search`.
+
+See [docs/claude_code_routing.md](docs/claude_code_routing.md) for additional
+background and recipe details.
+
+### License
 
 MIT
