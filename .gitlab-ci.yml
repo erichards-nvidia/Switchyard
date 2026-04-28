@@ -11,6 +11,7 @@ workflow:
       when: never
     - if: $CI_COMMIT_TAG
     - if: $CI_COMMIT_REF_PROTECTED
+    - if: $CI_COMMIT_BRANCH =~ /^release[\/-].+/
     - if: $CI_PIPELINE_SOURCE == "schedule"
     - if: $CI_MERGE_REQUEST_IID
 
@@ -45,8 +46,20 @@ pages:
   image:
     name: pandoc/core:latest
     entrypoint: [""]
+  variables:
+    PAGES_PREFIX: ""
+  pages:
+    path_prefix: "$PAGES_PREFIX"
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      variables:
+        PAGES_PREFIX: ""
+    - if: $CI_COMMIT_BRANCH =~ /^release[\/-].+/
+      variables:
+        PAGES_PREFIX: "$CI_COMMIT_REF_SLUG"
+    - if: $CI_COMMIT_TAG
+      variables:
+        PAGES_PREFIX: "tag-$CI_COMMIT_REF_SLUG"
   script:
     - mkdir -p public
     - pandoc README.md -f gfm -t html5 --standalone --metadata title="$CI_PROJECT_TITLE" -o public/index.html
