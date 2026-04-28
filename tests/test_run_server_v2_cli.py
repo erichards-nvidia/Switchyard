@@ -897,6 +897,14 @@ class TestCredentialResolution:
 class TestStatusCommand:
     def test_status_prints_saved_routes_and_binaries(self, monkeypatch, tmp_path, capsys):
         monkeypatch.setenv("NEMO_SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        for env_var in (
+            "NVIDIA_API_KEY",
+            "OPENAI_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "NVIDIA_BASE_URL",
+            "OPENAI_BASE_URL",
+        ):
+            monkeypatch.delenv(env_var, raising=False)
         save_user_config(
             UserConfig(
                 providers={"nvidia": ProviderConfig(base_url="https://example.test/v1")},

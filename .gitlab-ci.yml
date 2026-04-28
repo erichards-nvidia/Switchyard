@@ -2,6 +2,7 @@ stages:
   - lint
   - test
   - build
+  - deploy
   - publish  # from nemo-artifact component
 
 workflow:
@@ -38,6 +39,23 @@ include:
 
 variables:
   PIP_CACHE_DIR: "$CI_PROJECT_DIR/.pip-cache"
+
+pages:
+  stage: deploy
+  image:
+    name: pandoc/core:latest
+    entrypoint: [""]
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  script:
+    - mkdir -p public
+    - pandoc README.md -f gfm -t html5 --standalone --metadata title="$CI_PROJECT_TITLE" -o public/index.html
+    - cp -R assets public/assets
+    - cp -R docs public/docs
+    - cp DEVELOPMENT.md public/DEVELOPMENT.md
+  artifacts:
+    paths:
+      - public
 
 .python-setup:
   image: python:3.12
