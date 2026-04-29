@@ -76,29 +76,33 @@ class SwitchyardV2:
             self._translator,
         ]
 
-    async def call(self, request: ChatRequest) -> TranslatedResponse:
+    async def call(
+        self,
+        request: ChatRequest,
+        *,
+        ctx: ProxyContext | None = None,
+    ) -> TranslatedResponse:
         """Run the full chain for a single request.
 
-        Creates a fresh ``ProxyContext``, runs request processors,
-        calls the backend, runs response processors, then translates
-        the response to the client's expected format.
+        ``ctx`` is optional so HTTP endpoints can seed request metadata
+        without reaching into the request body.
         """
-        ctx = ProxyContext()
         req_type = type(request).__name__
         backend_name = type(self._backend).__name__
         log.debug("chain start: request=%s backend=%s", req_type, backend_name)
+        context = ctx or ProxyContext()
 
         try:
-            request = await self._request_pipeline.process(ctx, request)
+            request = await self._request_pipeline.process(context, request)
 
             log.debug("backend call: %s", backend_name)
-            response = await self._backend.call(ctx, request)
+            response = await self._backend.call(context, request)
             log.debug("backend response: %s", type(response).__name__)
 
-            response = await self._response_pipeline.process(ctx, response)
+            response = await self._response_pipeline.process(context, response)
 
             log.debug("translator: %s", type(self._translator).__name__)
-            result = await self._translator.translate(ctx, request, response)
+            result = await self._translator.translate(context, request, response)
             log.debug("chain complete: result=%s", type(result).__name__)
             return result
         except Exception:

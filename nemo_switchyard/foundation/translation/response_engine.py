@@ -41,6 +41,7 @@ from nemo_switchyard.foundation.translation.anthropic_openai import (
 )
 from nemo_switchyard.foundation.translation.responses_openai import (
     convert_chat_response_to_responses,
+    convert_responses_response_to_chat_completions,
     stream_chat_to_responses_sse,
 )
 
@@ -73,6 +74,7 @@ class ChatResponseTranslationEngine:
         - ``CompletionChatResponse``  → ``AnthropicChatResponse``
         - ``CompletionChatResponse``  → ``ResponsesApiChatResponse``
         - ``AnthropicChatResponse``   → ``CompletionChatResponse``
+        - ``ResponsesApiChatResponse`` → ``CompletionChatResponse``
     - Streaming (``translate_stream``):
         - ``StreamingChatResponse``   → OpenAI chunks (passthrough)
         - ``StreamingChatResponse``   → Anthropic event dicts
@@ -100,6 +102,14 @@ class ChatResponseTranslationEngine:
             body = response.body
             openai_dict = convert_anthropic_response_to_openai(
                 body.model_dump(), model=body.model,
+            )
+            return CompletionChatResponse(ChatCompletion.model_validate(openai_dict))
+
+        if isinstance(response, ResponsesApiChatResponse):
+            body = response.body
+            openai_dict = convert_responses_response_to_chat_completions(
+                body,
+                fallback_model=getattr(body, "model", "unknown"),
             )
             return CompletionChatResponse(ChatCompletion.model_validate(openai_dict))
 

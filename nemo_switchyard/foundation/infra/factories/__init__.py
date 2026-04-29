@@ -28,10 +28,16 @@ from nemo_switchyard.foundation.infra.factories.translate import (
     TranslateConfig,
     TranslateFactory,
 )
+from nemo_switchyard.foundation.usage_cases.intake_sink import (
+    IntakeSinkConfig,
+    IntakeSinkFactory,
+)
 
 __all__ = [
     "BackendFormat",
     "BackendTier",
+    "IntakeSinkConfig",
+    "IntakeSinkFactory",
     "PassthroughConfig",
     "PassthroughFactory",
     "RandomRoutingConfig",

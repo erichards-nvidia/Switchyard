@@ -28,8 +28,13 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from openai.types.chat.completion_create_params import CompletionCreateParamsBase
 
+from nemo_switchyard.core.proxy_context import ProxyContext
 from nemo_switchyard.foundation.chat_request.openai_chat import OpenAIChatRequest
 from nemo_switchyard.foundation.infra.endpoints.sse_helpers import iter_chat_completion_sse
+from nemo_switchyard.foundation.infra.request_metadata import (
+    CTX_REQUEST_METADATA,
+    RequestMetadata,
+)
 from nemo_switchyard.server.endpoints.endpoint_base import NemoSwitchyardEndpoint
 
 if TYPE_CHECKING:
@@ -61,7 +66,9 @@ class SwitchyardV2OpenAIChatEndpoint(NemoSwitchyardEndpoint):
             switchyard = request.app.state.switchyard_v2
             body: CompletionCreateParamsBase = await request.json()
             chat_request = OpenAIChatRequest(body)
-            result = await switchyard.call(chat_request)
+            ctx = ProxyContext()
+            ctx.metadata[CTX_REQUEST_METADATA] = RequestMetadata.from_headers(request.headers)
+            result = await switchyard.call(chat_request, ctx=ctx)
 
             if body.get("stream"):
                 return StreamingResponse(

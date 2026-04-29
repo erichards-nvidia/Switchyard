@@ -18,6 +18,7 @@ from nemo_switchyard.foundation.translation.response_engine import ChatResponseT
 from nemo_switchyard.foundation.translation.responses_openai import (
     convert_chat_response_to_responses,
     convert_responses_request_to_chat_completions,
+    convert_responses_response_to_chat_completions,
     stream_chat_to_responses_sse,
     synthesize_responses_sse,
 )
@@ -35,6 +36,7 @@ __all__ = [
     # Responses API ↔ Chat Completions pure functions
     "convert_chat_response_to_responses",
     "convert_responses_request_to_chat_completions",
+    "convert_responses_response_to_chat_completions",
     "stream_chat_to_responses_sse",
     "synthesize_responses_sse",
 ]

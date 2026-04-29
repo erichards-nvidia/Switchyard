@@ -95,12 +95,19 @@ from nemo_switchyard.foundation.infra import (
     unregister,
 )
 from nemo_switchyard.foundation.infra.factories import (
+    IntakeSinkFactory,
     PassthroughConfig,
     PassthroughFactory,
 )
 from nemo_switchyard.foundation.translation import (
     ChatRequestTranslationEngine,
     ChatResponseTranslationEngine,
+)
+from nemo_switchyard.foundation.usage_cases.intake_sink import (
+    IntakePayloadBuilder,
+    IntakeRequestProcessor,
+    IntakeResponseProcessor,
+    IntakeSinkConfig,
 )
 from nemo_switchyard.foundation.usage_cases.latency_service import (
     EndpointHealthStatus,
@@ -187,6 +194,11 @@ __all__ = [
     "LatencyServiceBackendConfig",
     "LatencyServiceEndpoint",
     "LatencyServiceLLMBackend",
+    "IntakePayloadBuilder",
+    "IntakeRequestProcessor",
+    "IntakeResponseProcessor",
+    "IntakeSinkConfig",
+    "IntakeSinkFactory",
     # Random Routing usage case (V2)
     "BackendFormat",
     "RandomRoutingConfig",

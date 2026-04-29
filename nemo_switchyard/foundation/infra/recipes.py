@@ -21,8 +21,11 @@ Example::
 from __future__ import annotations
 
 import random
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
+from nemo_switchyard.foundation.infra.middleware_bundle import MiddlewareBundle
+from nemo_switchyard.foundation.infra.roles import RequestProcessor, ResponseProcessor
 from nemo_switchyard.foundation.infra.switchyard_v2 import SwitchyardV2
 from nemo_switchyard.foundation.infra.translators.default_response_translator import (
     DefaultResponseTranslator,
@@ -34,6 +37,40 @@ if TYPE_CHECKING:
     )
     from nemo_switchyard.foundation.usage_cases.random_routing import (
         RandomRoutingConfig,
+    )
+
+
+def _bundle_to_switchyard_v2(
+    bundle: MiddlewareBundle,
+    *,
+    extra_request_processors: Sequence[RequestProcessor] = (),
+    extra_response_processors: Sequence[ResponseProcessor] = (),
+) -> SwitchyardV2:
+    """Convert a full bundle to SwitchyardV2, appending processor middleware."""
+    if bundle.backend is None or bundle.translator is None:
+        missing = [
+            slot
+            for slot, value in (
+                ("backend", bundle.backend),
+                ("translator", bundle.translator),
+            )
+            if value is None
+        ]
+        raise ValueError(f"Recipe bundle requires {missing} to be set")
+
+    request_processors = [
+        *bundle.request_pipeline.processors,
+        *extra_request_processors,
+    ]
+    response_processors = [
+        *bundle.response_pipeline.processors,
+        *extra_response_processors,
+    ]
+    return SwitchyardV2(
+        request_processors=request_processors or None,
+        backend=bundle.backend,
+        response_processors=response_processors or None,
+        translator=bundle.translator,
     )
 
 
@@ -65,6 +102,8 @@ class SwitchyardV2Recipes:
         base_url: str | None = None,
         timeout: float | None = None,
         enable_stats: bool = True,
+        extra_request_processors: Sequence[RequestProcessor] = (),
+        extra_response_processors: Sequence[ResponseProcessor] = (),
     ) -> SwitchyardV2:
         """Direct proxy to an OpenAI-compatible endpoint.
 
@@ -103,7 +142,6 @@ class SwitchyardV2Recipes:
             PassthroughConfig,
             PassthroughFactory,
         )
-        from nemo_switchyard.foundation.infra.middleware_bundle import MiddlewareBundle
 
         config = PassthroughConfig(
             tier=BackendTier(
@@ -113,7 +151,11 @@ class SwitchyardV2Recipes:
             ),
             enable_stats=enable_stats,
         )
-        return MiddlewareBundle.from_factory(PassthroughFactory(), config).to_switchyard_v2()
+        return _bundle_to_switchyard_v2(
+            MiddlewareBundle.from_factory(PassthroughFactory(), config),
+            extra_request_processors=extra_request_processors,
+            extra_response_processors=extra_response_processors,
+        )
 
     # ------------------------------------------------------------------
     # Latency Service — health-aware routing across many endpoints
@@ -185,6 +227,8 @@ class SwitchyardV2Recipes:
         *,
         rng: random.Random | None = None,
         preset: str | None = None,
+        extra_request_processors: Sequence[RequestProcessor] = (),
+        extra_response_processors: Sequence[ResponseProcessor] = (),
     ) -> SwitchyardV2:
         """Weighted-coin routing across two configured tiers.
 
@@ -273,7 +317,9 @@ class SwitchyardV2Recipes:
         from nemo_switchyard.foundation.infra.factories.random_routing import (
             RandomRoutingFactory,
         )
-        from nemo_switchyard.foundation.infra.middleware_bundle import MiddlewareBundle
+
+        if preset is not None and config.preset != preset:
+            config = config.model_copy(update={"preset": preset})
 
         # Recipe path supports a pre-built ``random.Random`` instance
         # (Python-only ergonomic for tests / reproducible A/B runs).
@@ -297,8 +343,12 @@ class SwitchyardV2Recipes:
             return SwitchyardV2(
                 backend=RandomRoutingLLMBackend(config, rng=rng),
                 translator=DefaultResponseTranslator(),
+                request_processors=list(extra_request_processors) or None,
+                response_processors=list(extra_response_processors) or None,
             )
 
-        return MiddlewareBundle.from_factory(
-            RandomRoutingFactory(), config,
-        ).to_switchyard_v2()
+        return _bundle_to_switchyard_v2(
+            MiddlewareBundle.from_factory(RandomRoutingFactory(), config),
+            extra_request_processors=extra_request_processors,
+            extra_response_processors=extra_response_processors,
+        )

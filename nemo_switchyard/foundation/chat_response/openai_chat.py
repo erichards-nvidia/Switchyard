@@ -69,7 +69,7 @@ class ResponseStream:
     Single-consume — iterating a second time raises ``RuntimeError``.
     """
 
-    __slots__ = ("_source", "_taps", "_maps", "_consumed")
+    __slots__ = ("_source", "_taps", "_maps", "_on_complete", "_consumed")
 
     def __init__(self, source: AsyncIterator[ChatCompletionChunk]) -> None:
         self._source = source
@@ -77,6 +77,7 @@ class ResponseStream:
         self._maps: list[
             Callable[[ChatCompletionChunk], Awaitable[ChatCompletionChunk]]
         ] = []
+        self._on_complete: list[Callable[[], Awaitable[None]]] = []
         self._consumed = False
 
     def tap(
@@ -99,24 +100,43 @@ class ResponseStream:
         self._maps.append(fn)
         return self
 
+    def on_complete(self, callback: Callable[[], Awaitable[None]]) -> ResponseStream:
+        """Register a callback that runs after the stream drains normally.
+
+        Completion callbacks are not invoked if iteration fails or is cancelled,
+        which keeps partial/error turns out of downstream logging sinks.
+        """
+        self._on_complete.append(callback)
+        return self
+
     async def __aiter__(self) -> AsyncIterator[ChatCompletionChunk]:
         if self._consumed:
             raise RuntimeError("ResponseStream has already been consumed")
         self._consumed = True
 
         failed_taps: set[int] = set()
+        completed = False
 
-        async for chunk in self._source:
-            for i, tap_fn in enumerate(self._taps):
-                if i in failed_taps:
-                    continue
-                try:
-                    await tap_fn(chunk)
-                except Exception:
-                    failed_taps.add(i)
-                    log.exception("ResponseStream tap failed, quarantining")
+        try:
+            async for chunk in self._source:
+                for i, tap_fn in enumerate(self._taps):
+                    if i in failed_taps:
+                        continue
+                    try:
+                        await tap_fn(chunk)
+                    except Exception:
+                        failed_taps.add(i)
+                        log.exception("ResponseStream tap failed, quarantining")
 
-            for map_fn in self._maps:
-                chunk = await map_fn(chunk)
+                for map_fn in self._maps:
+                    chunk = await map_fn(chunk)
 
-            yield chunk
+                yield chunk
+            completed = True
+        finally:
+            if completed:
+                for callback in self._on_complete:
+                    try:
+                        await callback()
+                    except Exception:
+                        log.exception("ResponseStream completion callback failed")

@@ -30,8 +30,13 @@ from anthropic.types.message_create_params import MessageCreateParamsBase
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
+from nemo_switchyard.core.proxy_context import ProxyContext
 from nemo_switchyard.foundation.chat_request.anthropic import AnthropicChatRequest
 from nemo_switchyard.foundation.infra.endpoints.sse_helpers import iter_anthropic_sse
+from nemo_switchyard.foundation.infra.request_metadata import (
+    CTX_REQUEST_METADATA,
+    RequestMetadata,
+)
 from nemo_switchyard.server.endpoints.endpoint_base import NemoSwitchyardEndpoint
 
 if TYPE_CHECKING:
@@ -57,10 +62,12 @@ class SwitchyardV2AnthropicMessagesEndpoint(NemoSwitchyardEndpoint):
                 "POST /v1/messages model=%s stream=%s keys=%s",
                 model, stream, list(body.keys()),
             )
+            ctx = ProxyContext()
+            ctx.metadata[CTX_REQUEST_METADATA] = RequestMetadata.from_headers(request.headers)
 
             try:
                 chat_request = AnthropicChatRequest(body)  # type: ignore[arg-type]
-                result = await switchyard.call(chat_request)
+                result = await switchyard.call(chat_request, ctx=ctx)
             except Exception:
                 log.exception("POST /v1/messages chain raised model=%s", model)
                 raise

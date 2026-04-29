@@ -12,8 +12,12 @@ from openai.types.chat.chat_completion import Choice
 from openai.types.chat.chat_completion_message import ChatCompletionMessage
 from pydantic import ValidationError
 
+from nemo_switchyard.core.proxy_context import ProxyContext
 from nemo_switchyard.foundation.chat_request import OpenAIChatRequest
+from nemo_switchyard.foundation.chat_request.base import ChatRequest
+from nemo_switchyard.foundation.chat_response.base import ChatResponse
 from nemo_switchyard.foundation.infra.recipes import SwitchyardV2Recipes
+from nemo_switchyard.foundation.infra.roles import RequestProcessor, ResponseProcessor
 from nemo_switchyard.foundation.infra.switchyard_v2 import SwitchyardV2
 from nemo_switchyard.foundation.infra.translators.default_response_translator import (
     DefaultResponseTranslator,
@@ -71,6 +75,16 @@ def _openai_config(
         strong_probability=strong_probability,
         enable_stats=enable_stats,
     )
+
+
+class _NoopRequestProcessor(RequestProcessor):
+    async def process(self, _ctx: ProxyContext, request: ChatRequest) -> ChatRequest:
+        return request
+
+
+class _NoopResponseProcessor(ResponseProcessor):
+    async def process(self, _ctx: ProxyContext, response: ChatResponse) -> ChatResponse:
+        return response
 
 
 # ---------------------------------------------------------------------------
@@ -156,6 +170,19 @@ class TestRecipeStructure:
             if isinstance(c, RandomRoutingLLMBackend)
         )
         assert rr_backend._preset is None
+
+    def test_extra_processors_are_wired(self):
+        request_processor = _NoopRequestProcessor()
+        response_processor = _NoopResponseProcessor()
+        switchyard = SwitchyardV2Recipes.random_routing_recipe(
+            _openai_config(),
+            extra_request_processors=[request_processor],
+            extra_response_processors=[response_processor],
+        )
+
+        components = list(switchyard.iter_components())
+        assert request_processor in components
+        assert response_processor in components
 
 
 # ---------------------------------------------------------------------------

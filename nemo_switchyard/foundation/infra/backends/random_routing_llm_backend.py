@@ -66,6 +66,8 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+CTX_RANDOM_ROUTING_TIER = "_random_routing_tier"
+
 
 class RandomRoutingLLMBackend(MultiLLMBackend):
     """Weighted-coin LLM router across two inner ``LLMBackend`` tiers.
@@ -177,7 +179,7 @@ class RandomRoutingLLMBackend(MultiLLMBackend):
 
         # Set metadata key for tier attribution (used by StatsLLMBackend + StatsResponseProcessor
         # to track per-tier usage via StatsAccumulator).
-        ctx.metadata["_random_routing_tier"] = tier
+        ctx.metadata[CTX_RANDOM_ROUTING_TIER] = tier
 
         return tier
 

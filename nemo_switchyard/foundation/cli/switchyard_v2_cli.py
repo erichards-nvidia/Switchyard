@@ -87,6 +87,7 @@ from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
     LLMBackendTuning,
 )
 from nemo_switchyard.foundation.infra.recipes import SwitchyardV2Recipes
+from nemo_switchyard.foundation.infra.roles import RequestProcessor, ResponseProcessor
 from nemo_switchyard.foundation.server.server_util import (
     DEFAULT_SECRETS_FILE,
     add_common_args,
@@ -95,6 +96,10 @@ from nemo_switchyard.foundation.server.server_util import (
     load_secrets,
     resolve_config_with_secrets,
     resolve_credentials_from_env,
+)
+from nemo_switchyard.foundation.usage_cases.intake_sink import (
+    IntakeSinkConfig,
+    IntakeSinkFactory,
 )
 from nemo_switchyard.foundation.usage_cases.random_routing import (
     BackendFormat,
@@ -111,6 +116,81 @@ _parse_probability = parse_probability
 _strip_forwarded_args = strip_forwarded_args
 
 _DEFAULT_INFERENCE_HUB_BASE_URL = DEFAULT_INFERENCE_HUB_BASE_URL
+
+
+def _resolve_intake_config(
+    args: argparse.Namespace,
+    *,
+    command_name: str,
+) -> IntakeSinkConfig | None:
+    intake_enabled = args.intake_enabled or _env_bool("SWITCHYARD_INTAKE_ENABLED")
+    intake_base_url = args.intake_base_url or os.environ.get("SWITCHYARD_INTAKE_BASE_URL")
+    intake_workspace = (
+        args.intake_workspace or os.environ.get("SWITCHYARD_INTAKE_WORKSPACE") or "default"
+    )
+    intake_api_key = args.intake_api_key or os.environ.get("SWITCHYARD_INTAKE_API_KEY")
+    if not intake_enabled:
+        return None
+    if not intake_base_url:
+        raise SystemExit(
+            f"{command_name} intake sink requires --intake-base-url or "
+            "SWITCHYARD_INTAKE_BASE_URL when --intake-enabled is set."
+        )
+    return IntakeSinkConfig(
+        intake_base_url=intake_base_url,
+        workspace=intake_workspace,
+        api_key=intake_api_key,
+    )
+
+
+def _resolve_intake_processors(
+    args: argparse.Namespace,
+    *,
+    command_name: str,
+) -> tuple[list[RequestProcessor], list[ResponseProcessor]]:
+    intake = _resolve_intake_config(args, command_name=command_name)
+    if intake is None:
+        return [], []
+    factory = IntakeSinkFactory()
+    request_pipeline = factory.build_request_pipeline(intake)
+    response_pipeline = factory.build_response_pipeline(intake)
+    return list(request_pipeline.processors), list(response_pipeline.processors)
+
+
+def _env_bool(name: str) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return False
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _add_intake_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--intake-enabled",
+        action="store_true",
+        help=(
+            "Enable the Intake sink; requests still opt in with store=true "
+            "or x-switchyard-intake-enabled=true"
+        ),
+    )
+    parser.add_argument(
+        "--intake-base-url",
+        type=str,
+        default=None,
+        help="Intake service base URL used when --intake-enabled is set",
+    )
+    parser.add_argument(
+        "--intake-workspace",
+        type=str,
+        default=None,
+        help="Workspace name for intake entries (default: default)",
+    )
+    parser.add_argument(
+        "--intake-api-key",
+        type=str,
+        default=None,
+        help="Bearer token for authenticated Intake deployments",
+    )
 
 
 def _cmd_configure(args: argparse.Namespace) -> None:
@@ -161,10 +241,17 @@ def _cmd_passthrough(args: argparse.Namespace) -> None:
             "or add secrets/secrets.json."
         )
 
+    extra_request_processors, extra_response_processors = _resolve_intake_processors(
+        args,
+        command_name="passthrough",
+    )
+
     switchyard = SwitchyardV2Recipes.passthrough_recipe(
         api_key=api_key,
         base_url=base_url,
         timeout=args.timeout,
+        extra_request_processors=extra_request_processors,
+        extra_response_processors=extra_response_processors,
     )
 
     logger.info(
@@ -278,13 +365,10 @@ def _build_preset_config(
     # Stats toggle is preset-agnostic — rebuild with the CLI's
     # --disable-stats verdict applied since the preset factories use
     # the :class:`RandomRoutingConfig` default (enabled).
+    updates: dict[str, object] = {"preset": args.preset}
     if args.disable_stats:
-        config = RandomRoutingConfig(
-            strong=config.strong,
-            weak=config.weak,
-            strong_probability=config.strong_probability,
-            enable_stats=False,
-        )
+        updates["enable_stats"] = False
+    config = config.model_copy(update=updates)
     logger.info(
         "SwitchyardV2 random-routing preset=%s strong=%s weak=%s",
         args.preset, config.strong.model, config.weak.model,
@@ -381,11 +465,19 @@ def _cmd_random_routing(args: argparse.Namespace) -> None:
             enable_stats=not args.disable_stats,
         )
 
+    extra_request_processors, extra_response_processors = _resolve_intake_processors(
+        args,
+        command_name="random-routing",
+    )
+
     # ``args.preset`` is truthy only on the preset CLI path; raw-flag
     # invocations leave it ``None`` so ``_server_config.preset`` in
     # saved stats.json reflects that accurately.
     switchyard = SwitchyardV2Recipes.random_routing_recipe(
-        config, preset=args.preset or None,
+        config,
+        preset=args.preset or None,
+        extra_request_processors=extra_request_processors,
+        extra_response_processors=extra_response_processors,
     )
 
     logger.info(
@@ -758,6 +850,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--timeout", type=float, default=None,
         help="Request timeout in seconds for the backend LLM client",
     )
+    _add_intake_args(pt)
     pt.set_defaults(func=_cmd_passthrough)
 
     # -- random-routing --
@@ -925,6 +1018,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "on the hot path.  Off by default."
         ),
     )
+    _add_intake_args(rr)
     rr.set_defaults(func=_cmd_random_routing)
 
     # -- configure --

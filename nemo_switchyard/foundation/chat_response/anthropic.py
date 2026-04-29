@@ -63,7 +63,7 @@ class AnthropicResponseStream:
     quarantined.  Single-consume.
     """
 
-    __slots__ = ("_source", "_taps", "_maps", "_consumed")
+    __slots__ = ("_source", "_taps", "_maps", "_on_complete", "_consumed")
 
     def __init__(self, source: AsyncIterator[RawMessageStreamEvent]) -> None:
         self._source = source
@@ -71,6 +71,7 @@ class AnthropicResponseStream:
         self._maps: list[
             Callable[[RawMessageStreamEvent], Awaitable[RawMessageStreamEvent]]
         ] = []
+        self._on_complete: list[Callable[[], Awaitable[None]]] = []
         self._consumed = False
 
     def tap(
@@ -93,24 +94,41 @@ class AnthropicResponseStream:
         self._maps.append(fn)
         return self
 
+    def on_complete(
+        self, callback: Callable[[], Awaitable[None]]
+    ) -> AnthropicResponseStream:
+        """Register a callback that runs after the stream drains normally."""
+        self._on_complete.append(callback)
+        return self
+
     async def __aiter__(self) -> AsyncIterator[RawMessageStreamEvent]:
         if self._consumed:
             raise RuntimeError("AnthropicResponseStream has already been consumed")
         self._consumed = True
 
         failed_taps: set[int] = set()
+        completed = False
 
-        async for event in self._source:
-            for i, tap_fn in enumerate(self._taps):
-                if i in failed_taps:
-                    continue
-                try:
-                    await tap_fn(event)
-                except Exception:
-                    failed_taps.add(i)
-                    log.exception("AnthropicResponseStream tap failed, quarantining")
+        try:
+            async for event in self._source:
+                for i, tap_fn in enumerate(self._taps):
+                    if i in failed_taps:
+                        continue
+                    try:
+                        await tap_fn(event)
+                    except Exception:
+                        failed_taps.add(i)
+                        log.exception("AnthropicResponseStream tap failed, quarantining")
 
-            for map_fn in self._maps:
-                event = await map_fn(event)
+                for map_fn in self._maps:
+                    event = await map_fn(event)
 
-            yield event
+                yield event
+            completed = True
+        finally:
+            if completed:
+                for callback in self._on_complete:
+                    try:
+                        await callback()
+                    except Exception:
+                        log.exception("AnthropicResponseStream completion callback failed")

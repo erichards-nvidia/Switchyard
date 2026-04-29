@@ -73,6 +73,8 @@ if TYPE_CHECKING:
     from nemo_switchyard.foundation.chat_response.base import ChatResponse
     from nemo_switchyard.foundation.infra.factories.translate import TranslateConfig
 
+log = logging.getLogger(__name__)
+
 
 class ModelFormatLookupProcessor(RequestProcessor):
     """Look up the selected model's target format from the translate config.

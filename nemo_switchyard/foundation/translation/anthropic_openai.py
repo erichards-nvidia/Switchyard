@@ -744,6 +744,22 @@ def convert_anthropic_response_to_openai(
     # Map stop_reason to finish_reason
     finish_reason = _map_anthropic_stop_reason_to_openai(stop_reason)
 
+    input_tokens = usage.get("input_tokens", 0) or 0
+    cache_creation_tokens = usage.get("cache_creation_input_tokens", 0) or 0
+    cache_read_tokens = usage.get("cache_read_input_tokens", 0) or 0
+    output_tokens = usage.get("output_tokens", 0) or 0
+    prompt_tokens = input_tokens + cache_creation_tokens + cache_read_tokens
+    openai_shape_usage: dict[str, Any] = {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": output_tokens,
+        "total_tokens": prompt_tokens + output_tokens,
+    }
+    if cache_creation_tokens or cache_read_tokens:
+        openai_shape_usage["prompt_tokens_details"] = {
+            "cached_tokens": cache_read_tokens,
+            "cache_creation_tokens": cache_creation_tokens,
+        }
+
     return {
         "id": f"chatcmpl-{uuid.uuid4().hex[:24]}",
         "object": "chat.completion",
@@ -756,11 +772,7 @@ def convert_anthropic_response_to_openai(
                 "finish_reason": finish_reason,
             }
         ],
-        "usage": {
-            "prompt_tokens": usage.get("input_tokens", 0),
-            "completion_tokens": usage.get("output_tokens", 0),
-            "total_tokens": usage.get("input_tokens", 0) + usage.get("output_tokens", 0),
-        },
+        "usage": openai_shape_usage,
     }
 
 

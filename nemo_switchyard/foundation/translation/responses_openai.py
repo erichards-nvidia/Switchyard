@@ -323,6 +323,116 @@ def convert_chat_response_to_responses(
     }
 
 
+def convert_responses_response_to_chat_completions(
+    response: Any,
+    *,
+    fallback_model: str = "unknown",
+) -> dict[str, Any]:
+    """Convert an OpenAI Responses API response to Chat Completions format."""
+    resp = _dump_response_mapping(response)
+    model = resp.get("model") or fallback_model
+    created = resp.get("created") or resp.get("created_at")
+
+    content = ""
+    tool_calls: list[dict[str, Any]] = []
+    output = resp.get("output")
+    if isinstance(output, list):
+        for item in output:
+            if not isinstance(item, dict):
+                continue
+            if item.get("type") == "message":
+                content += _extract_responses_output_text(item)
+            elif item.get("type") == "function_call":
+                tool_calls.append({
+                    "id": item.get("call_id") or item.get("id"),
+                    "type": "function",
+                    "function": {
+                        "name": item.get("name") or "",
+                        "arguments": item.get("arguments") or "",
+                    },
+                })
+
+    message: dict[str, Any] = {
+        "role": "assistant",
+        "content": content or None,
+    }
+    if tool_calls:
+        message["tool_calls"] = tool_calls
+
+    result: dict[str, Any] = {
+        "id": f"chatcmpl-{uuid.uuid4().hex[:24]}",
+        "object": "chat.completion",
+        "created": created if isinstance(created, int) else 0,
+        "model": str(model),
+        "choices": [{
+            "index": 0,
+            "message": message,
+            "finish_reason": "tool_calls" if tool_calls else "stop",
+        }],
+    }
+    usage = _responses_usage_to_chat_completion(resp.get("usage"))
+    if usage is not None:
+        result["usage"] = usage
+    return result
+
+
+def _dump_response_mapping(response: Any) -> dict[str, Any]:
+    if isinstance(response, dict):
+        return dict(response)
+    if hasattr(response, "model_dump"):
+        dumped = response.model_dump(mode="json", exclude_none=True)
+        return dict(dumped) if isinstance(dumped, dict) else {}
+    if hasattr(response, "to_dict"):
+        dumped = response.to_dict()
+        return dict(dumped) if isinstance(dumped, dict) else {}
+    return {}
+
+
+def _extract_responses_output_text(item: dict[str, Any]) -> str:
+    content = item.get("content")
+    if not isinstance(content, list):
+        return ""
+    parts: list[str] = []
+    for part in content:
+        if not isinstance(part, dict):
+            continue
+        if part.get("type") not in {"output_text", "text"}:
+            continue
+        text = part.get("text")
+        if isinstance(text, str):
+            parts.append(text)
+    return "".join(parts)
+
+
+def _responses_usage_to_chat_completion(usage: Any) -> dict[str, Any] | None:
+    usage_dict = _dump_response_mapping(usage)
+    if not usage_dict:
+        return None
+    prompt_tokens = usage_dict.get("input_tokens", 0) or 0
+    completion_tokens = usage_dict.get("output_tokens", 0) or 0
+    result: dict[str, Any] = {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": usage_dict.get(
+            "total_tokens",
+            prompt_tokens + completion_tokens,
+        ) or 0,
+    }
+    input_details = usage_dict.get("input_tokens_details")
+    if isinstance(input_details, dict):
+        cached_tokens = input_details.get("cached_tokens")
+        if isinstance(cached_tokens, int):
+            result["prompt_tokens_details"] = {"cached_tokens": cached_tokens}
+    output_details = usage_dict.get("output_tokens_details")
+    if isinstance(output_details, dict):
+        reasoning_tokens = output_details.get("reasoning_tokens")
+        if isinstance(reasoning_tokens, int):
+            result["completion_tokens_details"] = {
+                "reasoning_tokens": reasoning_tokens,
+            }
+    return result
+
+
 # -----------------------------------------------------------------------------
 # Chat Completions -> Responses API (Streaming)
 # -----------------------------------------------------------------------------

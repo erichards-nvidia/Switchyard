@@ -23,6 +23,7 @@ from nemo_switchyard.foundation.infra.endpoints.responses_endpoint import (
 # for every built-in factory so ``lookup("passthrough")`` etc. work without
 # the caller having to know about the discover-by-entry-point path.
 from nemo_switchyard.foundation.infra.factories import (
+    IntakeSinkFactory,
     PassthroughConfig,
     PassthroughFactory,
 )
@@ -57,6 +58,7 @@ __all__ = [
     "BackendTier",
     "BaseMiddlewareFactory",
     "DefaultResponseTranslator",
+    "IntakeSinkFactory",
     "LLMBackend",
     "LLMBackendTuning",
     "MiddlewareBundle",

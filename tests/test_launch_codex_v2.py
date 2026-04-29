@@ -176,7 +176,6 @@ class TestProviderOverrides:
             f"model_providers.{_PROVIDER_ID}.requires_openai_auth=false" in out
         )
 
-
 # ---------------------------------------------------------------------------
 # launch_codex — integration (with mocked externals)
 # ---------------------------------------------------------------------------

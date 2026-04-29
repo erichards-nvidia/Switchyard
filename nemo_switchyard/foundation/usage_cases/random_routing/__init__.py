@@ -33,6 +33,7 @@ from nemo_switchyard.foundation.infra.backends.backend_tier import (
     BackendTier,
 )
 from nemo_switchyard.foundation.infra.backends.random_routing_llm_backend import (
+    CTX_RANDOM_ROUTING_TIER,
     RandomRoutingLLMBackend,
 )
 from nemo_switchyard.foundation.infra.factories.random_routing import (
@@ -47,6 +48,7 @@ from nemo_switchyard.foundation.usage_cases.random_routing.random_routing_stats 
 )
 
 __all__ = [
+    "CTX_RANDOM_ROUTING_TIER",
     "BackendFormat",
     "ModelTokenStats",
     "RandomRoutingConfig",
