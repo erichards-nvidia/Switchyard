@@ -419,7 +419,7 @@ class TestRandomRoutingIGWFactoryStats:
         """Request and response pipelines share a single accumulator."""
         factory = RandomRoutingIGWFactory()
         cfg = _config(enable_stats=True)
-        req_pipeline = factory.build_request_pipeline(cfg)
+        factory.build_request_pipeline(cfg)
         resp_pipeline = factory.build_response_pipeline(cfg)
         resp_proc = resp_pipeline.processors[0]
         assert isinstance(resp_proc, StatsResponseProcessor)

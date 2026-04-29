@@ -45,9 +45,6 @@ from nemo_switchyard.core.proxy_context import (
     CTX_TARGET_FORMAT,
 )
 from nemo_switchyard.foundation.chat_request import ChatRequest, ChatRequestType
-from nemo_switchyard.foundation.infra.backends.backend_tier import BackendFormat
-
-log = logging.getLogger(__name__)
 from nemo_switchyard.foundation.chat_response.anthropic import (
     AnthropicChatResponse,
     AnthropicStreamingChatResponse,
@@ -60,6 +57,7 @@ from nemo_switchyard.foundation.chat_response.openai_responses import (
     ResponsesApiChatResponse,
     ResponsesApiStreamingChatResponse,
 )
+from nemo_switchyard.foundation.infra.backends.backend_tier import BackendFormat
 from nemo_switchyard.foundation.infra.roles import RequestProcessor, ResponseProcessor
 from nemo_switchyard.foundation.translation.request_engine import (
     ChatRequestTranslationEngine,
@@ -67,6 +65,8 @@ from nemo_switchyard.foundation.translation.request_engine import (
 from nemo_switchyard.foundation.translation.response_engine import (
     ChatResponseTranslationEngine,
 )
+
+log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from nemo_switchyard.core.proxy_context import ProxyContext

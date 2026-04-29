@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import logging
 import random
-import threading
 from typing import TYPE_CHECKING, Any
 
 from nemo_switchyard.foundation.chat_response.anthropic import (
@@ -54,9 +53,6 @@ from nemo_switchyard.foundation.infra.factories.random_routing import (
     RandomRoutingConfig,
 )
 from nemo_switchyard.foundation.infra.roles import LLMBackend
-from nemo_switchyard.foundation.usage_cases.random_routing.random_routing_stats import (
-    RoutingStats,
-)
 
 if TYPE_CHECKING:
     from anthropic.types import RawMessageStreamEvent

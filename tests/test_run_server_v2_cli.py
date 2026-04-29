@@ -75,6 +75,19 @@ def _component_endpoints(switchyard: SwitchyardV2) -> list[object]:
     return endpoints
 
 
+def _unwrap_backend(switchyard: SwitchyardV2) -> object:
+    """Return the inner ``RandomRoutingLLMBackend`` from a switchyard.
+
+    ``RandomRoutingFactory`` wraps the inner backend with
+    :class:`StatsLLMBackend` when ``enable_stats=True`` (the default),
+    so ``switchyard._backend`` is a ``StatsLLMBackend`` and the
+    real router lives at ``._inner``.  Tests that want to inspect
+    the router config / instance call this helper.
+    """
+    backend = switchyard._backend  # type: ignore[attr-defined]
+    return getattr(backend, "_inner", backend)
+
+
 # ---------------------------------------------------------------------------
 # Parser structure
 # ---------------------------------------------------------------------------
@@ -448,7 +461,7 @@ class TestRandomRoutingPresetExecution:
         ])
         args.func(args)
 
-        config = _patched.call_args[0][1]._backend._config  # type: ignore[attr-defined]
+        config = _unwrap_backend(_patched.call_args[0][1])._config  # type: ignore[attr-defined]
         expected = RandomRoutingPresets.opus_nemotron_super(api_key="sk-test")
         assert config.strong.model == expected.strong.model
         assert config.weak.model == expected.weak.model
@@ -465,7 +478,7 @@ class TestRandomRoutingPresetExecution:
         ])
         args.func(args)
 
-        config = _patched.call_args[0][1]._backend._config  # type: ignore[attr-defined]
+        config = _unwrap_backend(_patched.call_args[0][1])._config  # type: ignore[attr-defined]
         assert config.strong_probability == 0.2
 
     def test_preset_with_base_url_override(self, _patched):
@@ -478,7 +491,7 @@ class TestRandomRoutingPresetExecution:
         ])
         args.func(args)
 
-        config = _patched.call_args[0][1]._backend._config  # type: ignore[attr-defined]
+        config = _unwrap_backend(_patched.call_args[0][1])._config  # type: ignore[attr-defined]
         assert config.strong.base_url == "https://custom.example/v1"
         assert config.weak.base_url == "https://custom.example/v1"
 
@@ -492,7 +505,7 @@ class TestRandomRoutingPresetExecution:
         ])
         args.func(args)
 
-        config = _patched.call_args[0][1]._backend._config  # type: ignore[attr-defined]
+        config = _unwrap_backend(_patched.call_args[0][1])._config  # type: ignore[attr-defined]
         # Preset factory returns ``enable_stats=True``; the CLI must
         # rebuild with ``False`` when ``--disable-stats`` is set.
         assert config.enable_stats is False
@@ -507,7 +520,7 @@ class TestRandomRoutingPresetExecution:
         args.func(args)
 
         switchyard = _patched.call_args[0][1]
-        config = switchyard._backend._config  # type: ignore[attr-defined]
+        config = _unwrap_backend(switchyard)._config  # type: ignore[attr-defined]
         assert config.enable_stats is True
         assert _component_endpoints(switchyard) != []
 
@@ -688,10 +701,10 @@ class TestRandomRoutingExecution:
         # without the operator having to remember ``--inbound both``.
         # See :func:`_cmd_random_routing`'s inline justification.
         assert called_kwargs["inbound_default"] == "both"
-        # Shape: SwitchyardV2 with RandomRoutingLLMBackend.
+        # Shape: SwitchyardV2 with RandomRoutingLLMBackend (wrapped in
+        # StatsLLMBackend when stats are on, which is the default).
         assert isinstance(switchyard, SwitchyardV2)
-        backend = switchyard._backend  # type: ignore[attr-defined]
-        assert isinstance(backend, RandomRoutingLLMBackend)
+        assert isinstance(_unwrap_backend(switchyard), RandomRoutingLLMBackend)
 
     def test_config_wires_all_cli_flags(self, _patched):
         parser = _build_parser()
@@ -713,8 +726,7 @@ class TestRandomRoutingExecution:
         args.func(args)
 
         switchyard = _patched.call_args[0][1]
-        backend = switchyard._backend  # type: ignore[attr-defined]
-        config = backend._config  # type: ignore[attr-defined]
+        config = _unwrap_backend(switchyard)._config  # type: ignore[attr-defined]
 
         assert config.strong_probability == 0.25
         assert config.enable_stats is False
@@ -741,7 +753,7 @@ class TestRandomRoutingExecution:
         ])
         args.func(args)
 
-        config = _patched.call_args[0][1]._backend._config  # type: ignore[attr-defined]
+        config = _unwrap_backend(_patched.call_args[0][1])._config  # type: ignore[attr-defined]
         assert config.strong.api_key == "sk-shared"
         assert config.strong.base_url == "https://shared.example/v1"
         assert config.weak.api_key == "sk-shared"
@@ -758,7 +770,7 @@ class TestRandomRoutingExecution:
         ])
         args.func(args)
 
-        config = _patched.call_args[0][1]._backend._config  # type: ignore[attr-defined]
+        config = _unwrap_backend(_patched.call_args[0][1])._config  # type: ignore[attr-defined]
         # Strong uses per-tier overrides.
         assert config.strong.api_key == "sk-strong"
         assert config.strong.base_url == "https://strong.example/v1"
@@ -776,7 +788,7 @@ class TestRandomRoutingExecution:
         ])
         args.func(args)
 
-        config = _patched.call_args[0][1]._backend._config  # type: ignore[attr-defined]
+        config = _unwrap_backend(_patched.call_args[0][1])._config  # type: ignore[attr-defined]
         assert config.strong.tuning.reasoning_effort is None
         assert config.weak.tuning.reasoning_effort is None
 

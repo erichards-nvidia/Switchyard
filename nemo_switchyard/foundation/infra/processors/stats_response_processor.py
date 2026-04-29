@@ -15,10 +15,18 @@ import time
 from typing import Any
 
 from nemo_switchyard.core.proxy_context import CTX_PROXY_ACTUAL_MODEL, ProxyContext
+from nemo_switchyard.foundation.chat_response.anthropic import (
+    AnthropicChatResponse,
+    AnthropicStreamingChatResponse,
+)
 from nemo_switchyard.foundation.chat_response.base import ChatResponse
 from nemo_switchyard.foundation.chat_response.openai_chat import (
     CompletionChatResponse,
     StreamingChatResponse,
+)
+from nemo_switchyard.foundation.chat_response.openai_responses import (
+    ResponsesApiChatResponse,
+    ResponsesApiStreamingChatResponse,
 )
 from nemo_switchyard.foundation.infra.backends.stats_llm_backend import STATS_BACKEND_LATENCY_MS_KEY
 from nemo_switchyard.foundation.infra.endpoints.stats_endpoint import StatsEndpoint
@@ -62,7 +70,10 @@ class StatsResponseProcessor(ResponseProcessor):
         model = ctx.metadata.get(CTX_PROXY_ACTUAL_MODEL, "<unknown>")
         tier = ctx.metadata.get("_random_routing_tier")
 
-        if isinstance(response, CompletionChatResponse):
+        if isinstance(
+            response,
+            (CompletionChatResponse, AnthropicChatResponse, ResponsesApiChatResponse),
+        ):
             await _record(
                 self._accumulator,
                 model=model,
@@ -73,14 +84,29 @@ class StatsResponseProcessor(ResponseProcessor):
             )
             return response
 
-        if isinstance(response, StreamingChatResponse):
+        if isinstance(
+            response,
+            (
+                StreamingChatResponse,
+                AnthropicStreamingChatResponse,
+                ResponsesApiStreamingChatResponse,
+            ),
+        ):
             # Streaming: usage only arrives on the final chunk (requires the
             # client to set stream_options.include_usage=True). Record via a
             # tap so we don't buffer the stream ourselves.
             acc = self._accumulator
 
             async def _tap(chunk: Any) -> None:
+                # OpenAI Chat: usage on the final chunk when
+                # ``stream_options.include_usage=True``.  Anthropic:
+                # ``RawMessageDeltaEvent.usage``.  Responses API: usage
+                # is nested under ``ResponseCompletedEvent.response.usage``.
                 usage = getattr(chunk, "usage", None)
+                if usage is None:
+                    inner = getattr(chunk, "response", None)
+                    if inner is not None:
+                        usage = getattr(inner, "usage", None)
                 if usage is None:
                     return
                 await _record(
@@ -107,20 +133,60 @@ async def _record(
     backend_latency_ms: float | None,
     tier: str | None = None,
 ) -> None:
-    """Pull token fields off an OpenAI-shaped ``usage`` and record everything."""
-    prompt = getattr(usage, "prompt_tokens", 0) or 0 if usage is not None else 0
-    completion = getattr(usage, "completion_tokens", 0) or 0 if usage is not None else 0
+    """Pull token fields off an OpenAI- or Anthropic-shaped ``usage`` and record."""
+    # OpenAI Chat / Responses use ``prompt_tokens`` / ``completion_tokens``
+    # (or ``input_tokens`` / ``output_tokens`` on the Responses surface)
+    # with cached counts nested under ``prompt_tokens_details`` /
+    # ``input_tokens_details``.  ``prompt_tokens`` already includes
+    # cache hits — no summing required.
+    #
+    # Anthropic uses flat sibling fields ``input_tokens`` (cache *miss*
+    # base) plus ``cache_read_input_tokens`` and
+    # ``cache_creation_input_tokens``.  The full prompt budget billed
+    # for the call is the sum of the three siblings; recording only
+    # ``input_tokens`` undercounts (the V1 bug this V2 wiring fixes —
+    # see ``test_all_three_cache_buckets_sum_into_prompt_tokens``).
+    prompt = 0
+    completion = 0
     cached = 0
     cache_creation = 0
     reasoning = 0
     if usage is not None:
-        ptd = getattr(usage, "prompt_tokens_details", None)
-        if ptd is not None:
-            cached = getattr(ptd, "cached_tokens", 0) or 0
-            cache_creation = getattr(ptd, "cache_creation_tokens", 0) or 0
+        completion = (
+            getattr(usage, "completion_tokens", None)
+            or getattr(usage, "output_tokens", 0)
+            or 0
+        )
+        prompt_openai = getattr(usage, "prompt_tokens", None)
+        if prompt_openai is not None:
+            # OpenAI Chat shape — already inclusive of cache hits.
+            prompt = prompt_openai or 0
+            ptd = getattr(usage, "prompt_tokens_details", None)
+            if ptd is not None:
+                cached = getattr(ptd, "cached_tokens", 0) or 0
+                cache_creation = getattr(ptd, "cache_creation_tokens", 0) or 0
+        else:
+            base = getattr(usage, "input_tokens", 0) or 0
+            # Responses API: cached lives under ``input_tokens_details``.
+            itd = getattr(usage, "input_tokens_details", None)
+            if itd is not None:
+                cached = getattr(itd, "cached_tokens", 0) or 0
+            # Anthropic: sibling fields summed into ``prompt`` so the
+            # bucket reflects the full billable prompt.
+            cache_read = getattr(usage, "cache_read_input_tokens", 0) or 0
+            cache_creation_anth = (
+                getattr(usage, "cache_creation_input_tokens", 0) or 0
+            )
+            cached = cached or cache_read
+            cache_creation = cache_creation or cache_creation_anth
+            prompt = base + cache_read + cache_creation_anth
         ctd = getattr(usage, "completion_tokens_details", None)
         if ctd is not None:
             reasoning = getattr(ctd, "reasoning_tokens", 0) or 0
+        else:
+            otd = getattr(usage, "output_tokens_details", None)
+            if otd is not None:
+                reasoning = getattr(otd, "reasoning_tokens", 0) or 0
 
     total_latency_ms = (
         (time.perf_counter() - started_at) * 1000 if started_at is not None else None

@@ -15,7 +15,6 @@ SDK-shaped usage blocks exactly.
 
 from __future__ import annotations
 
-import random
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -290,6 +289,62 @@ def _install_stub(
     setattr(backend, attr, _StubBackend(response))
 
 
+def _build_bundle_with_stub(
+    config: RandomRoutingConfig,
+    response: ChatResponse,
+    *,
+    tier: str = "strong",
+) -> tuple[Any, Any]:
+    """Build a factory bundle, swap in a stub on the chosen tier.
+
+    Returns ``(bundle, accumulator)`` where ``accumulator`` is the
+    shared :class:`StatsAccumulator` (``None`` when ``enable_stats`` is
+    off, since the response pipeline carries no stats processor).
+    Use :func:`_run_through_chain` to dispatch a request.
+
+    Mirrors the pattern in
+    ``tests/offline_production_tests/v2/test_random_routing_llm_backend.py``
+    so unit tests and integration tests share the same factory entry
+    point.
+    """
+    from nemo_switchyard.foundation.infra.factories.random_routing import (
+        RandomRoutingFactory,
+    )
+    from nemo_switchyard.foundation.infra.middleware_bundle import (
+        MiddlewareBundle,
+    )
+
+    bundle = MiddlewareBundle.from_factory(RandomRoutingFactory(), config)
+    # Unwrap StatsLLMBackend when stats are on; the router is at ``_inner``.
+    inner = getattr(bundle.backend, "_inner", bundle.backend)
+    attr = "_strong_backend" if tier == "strong" else "_weak_backend"
+    setattr(inner, attr, _StubBackend(response))
+
+    accumulator: Any = None
+    for proc in bundle.response_pipeline.processors:
+        if hasattr(proc, "_accumulator"):
+            accumulator = proc._accumulator
+            break
+    return bundle, accumulator
+
+
+async def _run_through_chain(
+    bundle: Any, request: ChatRequest, ctx: ProxyContext | None = None,
+) -> tuple[ProxyContext, ChatResponse]:
+    """Run a request through the bundle's full chain.
+
+    Mirrors :meth:`SwitchyardV2.call` minus the terminal translator —
+    the stats tests assert on the raw ``ChatResponse`` rather than the
+    inbound-format-translated payload.
+    """
+    if ctx is None:
+        ctx = ProxyContext()
+    request = await bundle.request_pipeline.process(ctx, request)
+    response = await bundle.backend.call(ctx, request)
+    response = await bundle.response_pipeline.process(ctx, response)
+    return ctx, response
+
+
 def _make_request() -> OpenAIChatRequest:
     """Minimal OpenAI Chat request; model is rewritten by the router."""
     return OpenAIChatRequest(body={
@@ -312,7 +367,6 @@ class TestOpenAIChatUsageExtraction:
     handled by the processor chain now, not the backend's internal stats.
     """
 
-    @pytest.mark.xfail(reason="Stats now via StatsAccumulator, not backend.get_routing_stats()")
     async def test_records_prompt_completion_cached(self) -> None:
         usage = CompletionUsage(
             prompt_tokens=1000,
@@ -330,12 +384,13 @@ class TestOpenAIChatUsageExtraction:
             )],
             usage=usage,
         )
-        backend = RandomRoutingLLMBackend(_make_config())
-        _install_stub(backend, CompletionChatResponse(completion))
+        bundle, accumulator = _build_bundle_with_stub(
+            _make_config(), CompletionChatResponse(completion),
+        )
 
-        await backend.call(ProxyContext(), _make_request())
+        await _run_through_chain(bundle, _make_request())
 
-        snap = backend.get_routing_stats()
+        snap = await accumulator.snapshot()
         m = snap["models"]["strong-model"]
         assert m["prompt_tokens"] == 1000
         assert m["completion_tokens"] == 500
@@ -343,7 +398,6 @@ class TestOpenAIChatUsageExtraction:
         # OpenAI has no cache-write counter.
         assert m["cache_creation_tokens"] == 0
 
-    @pytest.mark.xfail(reason="Stats now via StatsAccumulator, not backend.get_routing_stats()")
     async def test_missing_usage_records_only_decision(self) -> None:
         """A response without ``usage`` still counts as one request."""
         completion = ChatCompletion(
@@ -356,12 +410,13 @@ class TestOpenAIChatUsageExtraction:
             )],
             usage=None,
         )
-        backend = RandomRoutingLLMBackend(_make_config())
-        _install_stub(backend, CompletionChatResponse(completion))
+        bundle, accumulator = _build_bundle_with_stub(
+            _make_config(), CompletionChatResponse(completion),
+        )
 
-        await backend.call(ProxyContext(), _make_request())
+        await _run_through_chain(bundle, _make_request())
 
-        snap = backend.get_routing_stats()
+        snap = await accumulator.snapshot()
         assert snap["total_requests"] == 1
         assert snap["models"]["strong-model"]["calls"] == 1
         # Tokens are all zero because the provider gave us nothing.
@@ -379,7 +434,6 @@ class TestOpenAIResponsesUsageExtraction:
     to StatsAccumulator, these tests need refactoring.
     """
 
-    @pytest.mark.xfail(reason="Stats now via StatsAccumulator, not backend.get_routing_stats()")
     async def test_reads_input_tokens_details_not_prompt_tokens_details(self) -> None:
         """Fixes a V1 bug: Responses usage lives under ``input_tokens_details``."""
         usage = ResponseUsage(
@@ -398,12 +452,13 @@ class TestOpenAIResponsesUsageExtraction:
             usage=usage,
             status="completed",
         )
-        backend = RandomRoutingLLMBackend(_make_config())
-        _install_stub(backend, ResponsesApiChatResponse(response))
+        bundle, accumulator = _build_bundle_with_stub(
+            _make_config(), ResponsesApiChatResponse(response),
+        )
 
-        await backend.call(ProxyContext(), _make_request())
+        await _run_through_chain(bundle, _make_request())
 
-        m = backend.get_routing_stats()["models"]["strong-model"]
+        m = (await accumulator.snapshot())["models"]["strong-model"]
         assert m["prompt_tokens"] == 800
         assert m["completion_tokens"] == 400
         assert m["cached_tokens"] == 150  # would be 0 under V1's buggy path
@@ -447,19 +502,20 @@ class TestAnthropicUsageExtraction:
         )
         return AnthropicChatResponse(msg)
 
-    @pytest.mark.xfail(reason="Stats now via StatsAccumulator, not backend.get_routing_stats()")
     async def test_all_three_cache_buckets_sum_into_prompt_tokens(self) -> None:
-        backend = RandomRoutingLLMBackend(_make_config())
-        _install_stub(backend, self._build_response(
-            input_tokens=600,
-            output_tokens=300,
-            cache_creation=200,
-            cache_read=400,
-        ))
+        bundle, accumulator = _build_bundle_with_stub(
+            _make_config(),
+            self._build_response(
+                input_tokens=600,
+                output_tokens=300,
+                cache_creation=200,
+                cache_read=400,
+            ),
+        )
 
-        await backend.call(ProxyContext(), _make_request())
+        await _run_through_chain(bundle, _make_request())
 
-        m = backend.get_routing_stats()["models"]["strong-model"]
+        m = (await accumulator.snapshot())["models"]["strong-model"]
         # Key invariant: prompt_tokens = base + write + read.  V1
         # records only input_tokens here and undercounts by 600.
         assert m["prompt_tokens"] == 600 + 200 + 400
@@ -467,20 +523,21 @@ class TestAnthropicUsageExtraction:
         assert m["cached_tokens"] == 400
         assert m["cache_creation_tokens"] == 200
 
-    @pytest.mark.xfail(reason="Stats now via StatsAccumulator, not backend.get_routing_stats()")
     async def test_none_cache_counters_default_to_zero(self) -> None:
         """Anthropic SDK sends ``None`` when no caching happened."""
-        backend = RandomRoutingLLMBackend(_make_config())
-        _install_stub(backend, self._build_response(
-            input_tokens=500,
-            output_tokens=250,
-            cache_creation=None,
-            cache_read=None,
-        ))
+        bundle, accumulator = _build_bundle_with_stub(
+            _make_config(),
+            self._build_response(
+                input_tokens=500,
+                output_tokens=250,
+                cache_creation=None,
+                cache_read=None,
+            ),
+        )
 
-        await backend.call(ProxyContext(), _make_request())
+        await _run_through_chain(bundle, _make_request())
 
-        m = backend.get_routing_stats()["models"]["strong-model"]
+        m = (await accumulator.snapshot())["models"]["strong-model"]
         assert m["prompt_tokens"] == 500
         assert m["completion_tokens"] == 250
         assert m["cached_tokens"] == 0
@@ -499,24 +556,30 @@ class TestOpenAIChatStreamingOptIn:
     """
 
     async def _drain(
-        self, backend: RandomRoutingLLMBackend, stream_chunks: list[ChatCompletionChunk],
-    ) -> None:
+        self,
+        config: RandomRoutingConfig,
+        stream_chunks: list[ChatCompletionChunk],
+    ) -> Any:
         """Run one request whose response is a StreamingChatResponse.
 
-        The router installs a tap; we drain the stream so the tap
-        fires on every chunk.
+        Build a factory bundle, install the streaming stub on the
+        strong tier, and drain the stream so the
+        :class:`StatsResponseProcessor` tap fires on every chunk.
+        Returns the shared ``StatsAccumulator`` so the caller can
+        snapshot.
         """
         async def source() -> AsyncIterator[ChatCompletionChunk]:
             for c in stream_chunks:
                 yield c
 
         response = StreamingChatResponse(ResponseStream(source()))
-        _install_stub(backend, response)
-        result = await backend.call(ProxyContext(), _make_request())
+        bundle, accumulator = _build_bundle_with_stub(config, response)
+        _ctx, result = await _run_through_chain(bundle, _make_request())
         assert isinstance(result, StreamingChatResponse)
         # Consume the stream — taps only fire as chunks flow.
         async for _ in result.stream:
             pass
+        return accumulator
 
     def _content_chunk(self) -> ChatCompletionChunk:
         return ChatCompletionChunk(
@@ -543,28 +606,24 @@ class TestOpenAIChatStreamingOptIn:
             usage=usage,
         )
 
-    @pytest.mark.xfail(reason="Stats now via StatsAccumulator, not backend.get_routing_stats()")
     async def test_records_when_include_usage_chunk_present(self) -> None:
-        backend = RandomRoutingLLMBackend(_make_config())
-        await self._drain(backend, [
+        accumulator = await self._drain(_make_config(), [
             self._content_chunk(),
             self._content_chunk(),
             self._usage_chunk(prompt=200, completion=50, cached=40),
         ])
-        m = backend.get_routing_stats()["models"]["strong-model"]
+        m = (await accumulator.snapshot())["models"]["strong-model"]
         assert m["prompt_tokens"] == 200
         assert m["completion_tokens"] == 50
         assert m["cached_tokens"] == 40
 
-    @pytest.mark.xfail(reason="Stats now via StatsAccumulator, not backend.get_routing_stats()")
     async def test_records_nothing_without_usage_chunk(self) -> None:
         """Opt-in semantics: no ``include_usage`` → no token counts."""
-        backend = RandomRoutingLLMBackend(_make_config())
-        await self._drain(backend, [
+        accumulator = await self._drain(_make_config(), [
             self._content_chunk(),
             self._content_chunk(),
         ])
-        snap = backend.get_routing_stats()
+        snap = await accumulator.snapshot()
         # Decision still counted.
         assert snap["total_requests"] == 1
         # No usage chunk → tokens stay zero.
@@ -609,14 +668,13 @@ class TestAnthropicStreamingCapture:
             yield RawMessageStopEvent(type="message_stop")
 
         response = AnthropicStreamingChatResponse(AnthropicResponseStream(source()))
-        backend = RandomRoutingLLMBackend(_make_config())
-        _install_stub(backend, response)
-        result = await backend.call(ProxyContext(), _make_request())
+        bundle, accumulator = _build_bundle_with_stub(_make_config(), response)
+        _ctx, result = await _run_through_chain(bundle, _make_request())
         assert isinstance(result, AnthropicStreamingChatResponse)
         async for _ in result.stream:
             pass
 
-        m = backend.get_routing_stats()["models"]["strong-model"]
+        m = (await accumulator.snapshot())["models"]["strong-model"]
         # prompt_tokens sums all three Anthropic sibling counters.
         assert m["prompt_tokens"] == 500 + 150 + 350
         assert m["completion_tokens"] == 250
@@ -653,17 +711,16 @@ class TestOpenAIResponsesStreamingCapture:
         async def source() -> AsyncIterator[Any]:
             yield completed
 
-        backend = RandomRoutingLLMBackend(_make_config())
-        _install_stub(
-            backend,
+        bundle, accumulator = _build_bundle_with_stub(
+            _make_config(),
             ResponsesApiStreamingChatResponse(ResponsesApiStream(source())),
         )
-        result = await backend.call(ProxyContext(), _make_request())
+        _ctx, result = await _run_through_chain(bundle, _make_request())
         assert isinstance(result, ResponsesApiStreamingChatResponse)
         async for _ in result.stream:
             pass
 
-        m = backend.get_routing_stats()["models"]["strong-model"]
+        m = (await accumulator.snapshot())["models"]["strong-model"]
         assert m["prompt_tokens"] == 400
         assert m["completion_tokens"] == 200
         assert m["cached_tokens"] == 100
@@ -689,8 +746,10 @@ class TestTierAttribution:
                 prompt_tokens=10, completion_tokens=5, total_tokens=15,
             ),
         )
-        # Same RNG seed for every test run → stable counts.
-        seeded = random.Random(42)
+        # ``rng_seed`` lives on the config so the factory-built router
+        # picks it up.  ``random.Random`` instances aren't serializable
+        # through Pydantic — the recipe-only ``rng=`` escape hatch
+        # bypasses the factory and so isn't usable here.
         config = RandomRoutingConfig(
             strong=BackendTier(
                 model="s-model", backend_format=BackendFormat.OPENAI, api_key="x",
@@ -699,18 +758,33 @@ class TestTierAttribution:
                 model="w-model", backend_format=BackendFormat.OPENAI, api_key="x",
             ),
             strong_probability=0.5,
+            rng_seed=42,
         )
-        backend = RandomRoutingLLMBackend(config, rng=seeded)
-        backend._strong_backend = _StubBackend(CompletionChatResponse(completion))
-        backend._weak_backend = _StubBackend(CompletionChatResponse(completion))
+
+        # Build the bundle and stub both tiers.
+        from nemo_switchyard.foundation.infra.factories.random_routing import (
+            RandomRoutingFactory,
+        )
+        from nemo_switchyard.foundation.infra.middleware_bundle import (
+            MiddlewareBundle,
+        )
+
+        bundle = MiddlewareBundle.from_factory(RandomRoutingFactory(), config)
+        inner = getattr(bundle.backend, "_inner", bundle.backend)
+        inner._strong_backend = _StubBackend(CompletionChatResponse(completion))
+        inner._weak_backend = _StubBackend(CompletionChatResponse(completion))
+        accumulator = next(
+            p._accumulator for p in bundle.response_pipeline.processors
+            if hasattr(p, "_accumulator")
+        )
 
         # Drive 100 requests and count.  With seed=42 and p=0.5 the
         # split won't be exactly 50/50; we only assert both tiers
         # got traffic.
         for _ in range(100):
-            await backend.call(ProxyContext(), _make_request())
+            await _run_through_chain(bundle, _make_request())
 
-        snap = backend.get_routing_stats()
+        snap = await accumulator.snapshot()
         assert snap["total_requests"] == 100
         assert snap["tiers"]["strong"]["calls"] > 0
         assert snap["tiers"]["weak"]["calls"] > 0
@@ -727,31 +801,44 @@ class TestTierAttribution:
 
 class TestEnableStatsFlag:
     async def test_disabled_skips_recording_but_returns_snapshot(self) -> None:
-        """enable_stats=False: no recording, but snapshot still valid."""
-        completion = ChatCompletion(
-            id="chatcmpl-test", object="chat.completion",
-            created=1_700_000_000, model="strong-model",
-            choices=[Choice(
-                index=0,
-                message=ChatCompletionMessage(role="assistant", content="hi"),
-                finish_reason="stop",
-            )],
-            usage=CompletionUsage(
-                prompt_tokens=100, completion_tokens=50, total_tokens=150,
-            ),
+        """``enable_stats=False`` builds a chain with no stats wiring.
+
+        Bundle has an empty response pipeline (no
+        :class:`StatsResponseProcessor`) and a bare
+        :class:`RandomRoutingLLMBackend` (no :class:`StatsLLMBackend`
+        wrapper).  The factory therefore exposes no shared accumulator,
+        which is the contract this test protects.
+        """
+        config = _make_config(enable_stats=False)
+        bundle, accumulator = _build_bundle_with_stub(
+            config,
+            CompletionChatResponse(ChatCompletion(
+                id="chatcmpl-test", object="chat.completion",
+                created=1_700_000_000, model="strong-model",
+                choices=[Choice(
+                    index=0,
+                    message=ChatCompletionMessage(role="assistant", content="hi"),
+                    finish_reason="stop",
+                )],
+                usage=CompletionUsage(
+                    prompt_tokens=100, completion_tokens=50, total_tokens=150,
+                ),
+            )),
         )
-        backend = RandomRoutingLLMBackend(_make_config(enable_stats=False))
-        _install_stub(backend, CompletionChatResponse(completion))
 
-        await backend.call(ProxyContext(), _make_request())
+        # No accumulator and no StatsLLMBackend wrapper — the chain is
+        # plain RandomRoutingLLMBackend + empty response pipeline.
+        assert accumulator is None
+        from nemo_switchyard.foundation.infra.backends.stats_llm_backend import (
+            StatsLLMBackend,
+        )
 
-        snap = backend.get_routing_stats()
-        # No recording happened — totals all zero.
-        assert snap["total_requests"] == 0
-        assert snap["models"] == {}
-        # But the snapshot is still well-formed: tiers summary still
-        # has the configured model names.
-        assert snap["tiers"]["strong"]["model"] == "strong-model"
+        assert not isinstance(bundle.backend, StatsLLMBackend)
+        assert list(bundle.response_pipeline.processors) == []
+
+        # Sanity: the chain still routes the request end-to-end.
+        ctx, _response = await _run_through_chain(bundle, _make_request())
+        assert ctx.metadata["_random_routing_tier"] == "strong"
 
     def test_disabled_suppresses_http_endpoint(self) -> None:
         backend = RandomRoutingLLMBackend(_make_config(enable_stats=False))
@@ -782,23 +869,44 @@ class TestResetRoutingStats:
                 prompt_tokens=100, completion_tokens=50, total_tokens=150,
             ),
         )
-        backend = RandomRoutingLLMBackend(_make_config())
-        _install_stub(backend, CompletionChatResponse(completion))
+        bundle, accumulator = _build_bundle_with_stub(
+            _make_config(), CompletionChatResponse(completion),
+        )
 
-        await backend.call(ProxyContext(), _make_request())
-        assert backend.get_routing_stats()["total_requests"] == 1
+        await _run_through_chain(bundle, _make_request())
+        assert (await accumulator.snapshot())["total_requests"] == 1
 
-        backend.reset_routing_stats()
+        await accumulator.reset()
 
-        snap = backend.get_routing_stats()
+        snap = await accumulator.snapshot()
         assert snap["total_requests"] == 0
         assert snap["models"] == {}
-        # Configured model names still surface in the tiers summary
-        # — reset re-creates RoutingStats from the original config.
-        assert snap["tiers"]["strong"]["model"] == "strong-model"
+        # The accumulator's ``tiers`` summary derives from ``_by_model``
+        # which is now empty, so it's empty after a reset (there's no
+        # config-rebuild like the old RoutingStats did).
+        assert snap["tiers"] == {}
 
-    def test_reset_noop_when_disabled(self) -> None:
-        """Reset is safely idempotent when stats recording is off."""
-        backend = RandomRoutingLLMBackend(_make_config(enable_stats=False))
-        backend.reset_routing_stats()  # no raise
-        assert backend.get_routing_stats()["total_requests"] == 0
+    async def test_reset_noop_when_disabled(self) -> None:
+        """``enable_stats=False`` produces no accumulator to reset."""
+        config = _make_config(enable_stats=False)
+        bundle, accumulator = _build_bundle_with_stub(
+            config,
+            CompletionChatResponse(ChatCompletion(
+                id="chatcmpl-test", object="chat.completion",
+                created=1_700_000_000, model="strong-model",
+                choices=[Choice(
+                    index=0,
+                    message=ChatCompletionMessage(role="assistant", content="hi"),
+                    finish_reason="stop",
+                )],
+                usage=CompletionUsage(
+                    prompt_tokens=10, completion_tokens=5, total_tokens=15,
+                ),
+            )),
+        )
+        # No accumulator is exposed — there's nothing to reset, which
+        # is the contract this test now protects.
+        assert accumulator is None
+        # Chain still works (sanity).
+        ctx, _ = await _run_through_chain(bundle, _make_request())
+        assert ctx.metadata["_random_routing_tier"] == "strong"

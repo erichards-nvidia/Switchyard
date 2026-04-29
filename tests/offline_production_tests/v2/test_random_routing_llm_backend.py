@@ -51,15 +51,22 @@ import pytest
 from nemo_switchyard.core.cost_estimator import estimate_cost
 from nemo_switchyard.core.proxy_context import ProxyContext
 from nemo_switchyard.foundation.chat_request import OpenAIChatRequest
+from nemo_switchyard.foundation.chat_request.base import ChatRequest
 from nemo_switchyard.foundation.chat_response import (
     AnthropicChatResponse,
     CompletionChatResponse,
     StreamingChatResponse,
 )
+from nemo_switchyard.foundation.chat_response.base import ChatResponse
 from nemo_switchyard.foundation.infra import (
     LLMBackendTuning,
     ReasoningEffort,
 )
+from nemo_switchyard.foundation.infra.factories.random_routing import (
+    RandomRoutingFactory,
+)
+from nemo_switchyard.foundation.infra.middleware_bundle import MiddlewareBundle
+from nemo_switchyard.foundation.infra.stats_accumulator import StatsAccumulator
 from nemo_switchyard.foundation.usage_cases.random_routing import (
     BackendFormat,
     BackendTier,
@@ -132,6 +139,44 @@ def _chat_request(
     return OpenAIChatRequest(body)  # type: ignore[arg-type]
 
 
+def _build_bundle(
+    config: RandomRoutingConfig,
+) -> tuple[MiddlewareBundle, StatsAccumulator]:
+    """Build a MiddlewareBundle from the config + extract its accumulator.
+
+    Replaces direct ``RandomRoutingLLMBackend(config, rng=...)``
+    construction. Returns the bundle (so tests can run the full
+    request/response pipeline to record token counts) and the shared
+    accumulator (for snapshot()).
+    """
+    bundle = MiddlewareBundle.from_factory(RandomRoutingFactory(), config)
+    accumulator: StatsAccumulator | None = None
+    for proc in bundle.response_pipeline.processors:
+        if hasattr(proc, "_accumulator"):
+            accumulator = proc._accumulator
+            break
+    assert accumulator is not None, "StatsResponseProcessor missing from pipeline"
+    return bundle, accumulator
+
+
+async def _call_through_chain(
+    bundle: MiddlewareBundle, request: ChatRequest, ctx: ProxyContext | None = None,
+) -> tuple[ProxyContext, ChatResponse]:
+    """Run a request through the bundle's full chain.
+
+    Mirrors what ``SwitchyardV2.call()`` does internally, but returns the
+    ``ProxyContext`` so tests can assert on metadata
+    (``_random_routing_tier``, ``_proxy_actual_model``).
+    """
+    if ctx is None:
+        ctx = ProxyContext()
+    request = await bundle.request_pipeline.process(ctx, request)
+    assert bundle.backend is not None
+    response = await bundle.backend.call(ctx, request)
+    response = await bundle.response_pipeline.process(ctx, response)
+    return ctx, response
+
+
 def _openai_compat_config(
     *,
     strong_probability: float,
@@ -182,16 +227,14 @@ class TestRandomRoutingE2ESameFormat:
         """``strong_probability=1.0`` → every request lands on Claude Opus 4.7.
 
         Also spot-checks the stats recorder: after exactly one call the
-        backend's :meth:`get_routing_stats` must show ``total_requests=1``
-        attributed to the strong tier with the correct model key —
-        proves the end-to-end stats wiring survives a real HTTP round
-        trip.
+        accumulator must show ``total_requests=1`` attributed to the
+        strong tier with the correct model key — proves the end-to-end
+        stats wiring survives a real HTTP round trip.
         """
         config = _openai_compat_config(strong_probability=1.0)
-        backend = RandomRoutingLLMBackend(config, rng=random.Random(7))
+        bundle, accumulator = _build_bundle(config)
 
-        ctx = ProxyContext()
-        response = await backend.call(ctx, _chat_request())
+        ctx, response = await _call_through_chain(bundle, _chat_request())
 
         assert isinstance(response, CompletionChatResponse)
         assert ctx.metadata["_random_routing_tier"] == "strong"
@@ -208,11 +251,16 @@ class TestRandomRoutingE2ESameFormat:
         )
 
         # --- Stats spot-check: the single call registered on the strong tier.
-        stats = backend.get_routing_stats()
+        stats = await accumulator.snapshot()
         assert stats["total_requests"] == 1, stats
         assert STRONG_MODEL in stats["models"], stats
+        # Tier attribution lives in stats["tiers"] (per-tier rollup), not
+        # in stats["models"] (per-model rollup).  Verify the strong tier
+        # is keyed to the expected model.
+        assert "strong" in stats["tiers"], stats
+        assert stats["tiers"]["strong"]["model"] == STRONG_MODEL, stats["tiers"]
+        assert stats["tiers"]["strong"]["calls"] == 1
         strong_bucket = stats["models"][STRONG_MODEL]
-        assert strong_bucket["tier"] == "strong"
         assert strong_bucket["calls"] == 1
         # prompt_tokens must be > 0 for any real response.  Claude
         # Opus may return completion_tokens = 0 when the reply is
@@ -268,13 +316,13 @@ class TestRandomRoutingE2ESameFormat:
         non-deterministic case for any well-mixed RNG.
         """
         config = _openai_compat_config(strong_probability=0.5)
-        backend = RandomRoutingLLMBackend(config, rng=random.Random(42))
+        config = config.model_copy(update={"rng_seed": 42})
+        bundle, accumulator = _build_bundle(config)
 
         tiers_seen: Counter[str] = Counter()
         models_seen: Counter[str] = Counter()
         for _ in range(6):
-            ctx = ProxyContext()
-            response = await backend.call(ctx, _chat_request())
+            ctx, response = await _call_through_chain(bundle, _chat_request())
             assert isinstance(response, CompletionChatResponse)
             tiers_seen[ctx.metadata["_random_routing_tier"]] += 1
             models_seen[ctx.metadata["_proxy_actual_model"]] += 1
@@ -287,10 +335,10 @@ class TestRandomRoutingE2ESameFormat:
         )
 
         # --- Stats cross-check: recorded split must match the
-        # per-call metadata.  The backend's ``models`` dict keys the
+        # per-call metadata.  The accumulator's ``models`` dict keys the
         # stats by model name, so the live counts on each bucket
         # should equal the ``models_seen`` counter from the loop.
-        stats = backend.get_routing_stats()
+        stats = await accumulator.snapshot()
         assert stats["total_requests"] == 6, stats
         assert stats["models"][STRONG_MODEL]["calls"] == models_seen[STRONG_MODEL]
         assert stats["models"][WEAK_MODEL]["calls"] == models_seen[WEAK_MODEL]
@@ -969,19 +1017,20 @@ class TestRandomRoutingE2EStats:
             ),
             strong_probability=1.0,
         )
-        backend = RandomRoutingLLMBackend(config, rng=random.Random(7))
+        bundle, accumulator = _build_bundle(config)
 
-        ctx = ProxyContext()
-        response = await backend.call(ctx, _chat_request())
+        ctx, response = await _call_through_chain(bundle, _chat_request())
 
         assert isinstance(response, AnthropicChatResponse), (
             f"Expected Anthropic-native response; got {type(response).__name__}"
         )
 
-        stats = backend.get_routing_stats()
+        stats = await accumulator.snapshot()
         assert stats["total_requests"] == 1
+        # Tier attribution lives in stats["tiers"] (per-tier rollup).
+        assert stats["tiers"]["strong"]["model"] == STRONG_MODEL
+        assert stats["tiers"]["strong"]["calls"] == 1
         bucket = stats["models"][STRONG_MODEL]
-        assert bucket["tier"] == "strong"
         assert bucket["calls"] == 1
 
         prompt = bucket["prompt_tokens"]
@@ -1033,16 +1082,17 @@ class TestRandomRoutingE2EStats:
            assertion that catches a tap regression.
         """
         config = _openai_compat_config(strong_probability=1.0)
-        backend = RandomRoutingLLMBackend(config, rng=random.Random(7))
+        bundle, accumulator = _build_bundle(config)
 
         # --- Call 1: stream without include_usage (opt-out).
-        ctx = ProxyContext()
-        response = await backend.call(ctx, _chat_request(stream=True))
+        ctx, response = await _call_through_chain(
+            bundle, _chat_request(stream=True),
+        )
         assert isinstance(response, StreamingChatResponse)
         async for _ in response.stream:
             pass
 
-        stats_after_opt_out = backend.get_routing_stats()
+        stats_after_opt_out = await accumulator.snapshot()
         assert stats_after_opt_out["total_requests"] == 1
         bucket = stats_after_opt_out["models"][STRONG_MODEL]
         assert bucket["calls"] == 1
@@ -1050,16 +1100,15 @@ class TestRandomRoutingE2EStats:
         opt_out_completion = bucket["completion_tokens"]
 
         # --- Call 2: stream with include_usage (opt-in).
-        ctx2 = ProxyContext()
-        response2 = await backend.call(
-            ctx2,
+        ctx2, response2 = await _call_through_chain(
+            bundle,
             _chat_request(stream=True, stream_options={"include_usage": True}),
         )
         assert isinstance(response2, StreamingChatResponse)
         async for _ in response2.stream:
             pass
 
-        stats_after_opt_in = backend.get_routing_stats()
+        stats_after_opt_in = await accumulator.snapshot()
         assert stats_after_opt_in["total_requests"] == 2
         bucket_after = stats_after_opt_in["models"][STRONG_MODEL]
         assert bucket_after["calls"] == 2
@@ -1084,28 +1133,25 @@ class TestRandomRoutingE2EStats:
         )
 
     async def test_reset_clears_counters_after_live_call(self):
-        """``reset_routing_stats()`` zeroes the state but preserves shape."""
+        """``accumulator.reset()`` zeroes the state but preserves shape."""
         config = _openai_compat_config(strong_probability=0.0)  # weak-only
-        backend = RandomRoutingLLMBackend(config, rng=random.Random(7))
+        bundle, accumulator = _build_bundle(config)
 
-        ctx = ProxyContext()
-        response = await backend.call(ctx, _chat_request())
+        ctx, response = await _call_through_chain(bundle, _chat_request())
         assert isinstance(response, CompletionChatResponse)
 
-        populated = backend.get_routing_stats()
+        populated = await accumulator.snapshot()
         assert populated["total_requests"] == 1
         assert populated["models"][WEAK_MODEL]["calls"] == 1
 
-        backend.reset_routing_stats()
+        await accumulator.reset()
 
-        empty = backend.get_routing_stats()
+        empty = await accumulator.snapshot()
         assert empty["total_requests"] == 0
         assert empty["models"] == {}
-        # Tier summary must still name the configured models even
-        # after reset — the summary is rebuilt from config, not from
-        # accumulated state.
-        assert empty["tiers"]["strong"]["model"] == STRONG_MODEL
-        assert empty["tiers"]["weak"]["model"] == WEAK_MODEL
+        # The accumulator's ``tiers`` summary is derived from the
+        # accumulated ``_by_model`` state, so it's empty after a reset.
+        assert empty["tiers"] == {}
 
         logger.info(
             "  [RandomRouting][stats][reset] pre=%r post=%r",
@@ -1127,35 +1173,31 @@ class TestRandomRoutingE2EStats:
         ``nvidia/nvidia/nemotron-3-super-v3``) are priced, so we
         expect ``total_cost > 0``.
         """
-        # Force both tiers to fire exactly once via two configs (p=0
-        # then p=1) rather than hoping a seeded 50/50 split lands on
-        # each.  Deterministic and cheap.
-        config = _openai_compat_config(strong_probability=0.0)
-        backend = RandomRoutingLLMBackend(config, rng=random.Random(7))
+        # Force both tiers to fire exactly once by building two separate
+        # bundles (p=0 then p=1) and merging their accumulator snapshots.
+        # This is simpler and more deterministic than mutating a single
+        # backend's frozen config across calls.
+        weak_config = _openai_compat_config(strong_probability=0.0)
+        weak_bundle, weak_acc = _build_bundle(weak_config)
+        await _call_through_chain(weak_bundle, _chat_request())
 
-        # Weak call.
-        await backend.call(ProxyContext(), _chat_request())
-        # Swap strong_probability to 1.0 for the second call.  We
-        # can reuse the same backend — the ``rng.random() <
-        # strong_probability`` check reads ``_config`` live, so
-        # replacing just the config reference routes the next call
-        # to strong.
-        #
-        # Using a fresh config avoids frozen-dataclass mutation —
-        # dataclasses.replace returns a new ``RandomRoutingConfig``
-        # with ``strong_probability`` flipped.
-        import dataclasses
-        backend._config = dataclasses.replace(
-            backend._config, strong_probability=1.0,
-        )
-        await backend.call(ProxyContext(), _chat_request())
+        strong_config = _openai_compat_config(strong_probability=1.0)
+        strong_bundle, strong_acc = _build_bundle(strong_config)
+        await _call_through_chain(strong_bundle, _chat_request())
 
-        stats = backend.get_routing_stats()
-        assert stats["total_requests"] == 2
-        assert stats["models"][STRONG_MODEL]["calls"] == 1
-        assert stats["models"][WEAK_MODEL]["calls"] == 1
+        # Merge per-model snapshots — each accumulator only saw one tier.
+        weak_stats = await weak_acc.snapshot()
+        strong_stats = await strong_acc.snapshot()
+        merged_models: dict[str, Any] = {
+            **weak_stats["models"],
+            **strong_stats["models"],
+        }
+        assert weak_stats["total_requests"] == 1
+        assert strong_stats["total_requests"] == 1
+        assert merged_models[STRONG_MODEL]["calls"] == 1
+        assert merged_models[WEAK_MODEL]["calls"] == 1
 
-        cost = estimate_cost(stats["models"])
+        cost = estimate_cost(merged_models)
         assert STRONG_MODEL in cost["models"]
         assert WEAK_MODEL in cost["models"]
         # Every cost must be non-negative — the three-bucket math
@@ -1199,8 +1241,8 @@ class TestRandomRoutingE2EStats:
 
         # ``enable_stats=False`` must suppress the route entirely.
         disabled = _openai_compat_config(strong_probability=0.5)
-        # dataclasses.replace to flip enable_stats without rebuilding
-        # the whole config by hand.
-        import dataclasses
-        disabled = dataclasses.replace(disabled, enable_stats=False)
+        # ``RandomRoutingConfig`` is a frozen Pydantic BaseModel, so
+        # use ``model_copy`` to flip ``enable_stats`` without
+        # rebuilding the whole config by hand.
+        disabled = disabled.model_copy(update={"enable_stats": False})
         assert RandomRoutingLLMBackend(disabled).get_endpoint() is None
