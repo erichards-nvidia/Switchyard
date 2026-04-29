@@ -196,10 +196,22 @@ class TestLaunchClaude:
         # is emptied to suppress the "Auth conflict" warning.
         assert captured["env"]["ANTHROPIC_AUTH_TOKEN"] == "switchyard"
         assert captured["env"]["ANTHROPIC_API_KEY"] == ""
-        # ANTHROPIC_MODEL / ANTHROPIC_SMALL_FAST_MODEL pin Claude Code's
-        # display-layer model to match what we route to.
+        # ANTHROPIC_MODEL / ANTHROPIC_SMALL_FAST_MODEL set Claude Code's
+        # initial active model.  Selecting a builtin via /model overrides
+        # this at runtime.
         assert captured["env"]["ANTHROPIC_MODEL"] == "nvidia/moonshotai/kimi-k2.5"
         assert captured["env"]["ANTHROPIC_SMALL_FAST_MODEL"] == "nvidia/moonshotai/kimi-k2.5"
+        # ANTHROPIC_CUSTOM_MODEL_OPTION (+ _NAME / _DESCRIPTION) registers
+        # the Switchyard-routed model as a *persistent* /model picker
+        # entry — the picker reads these env vars on every render, so the
+        # entry survives /model switches.  Without this, switching to a
+        # builtin drops our model from the picker and the user can't
+        # switch back without restarting.
+        assert captured["env"]["ANTHROPIC_CUSTOM_MODEL_OPTION"] == "nvidia/moonshotai/kimi-k2.5"
+        assert captured["env"]["ANTHROPIC_CUSTOM_MODEL_OPTION_NAME"] == "kimi-k2.5 (Switchyard)"
+        assert "nvidia/moonshotai/kimi-k2.5" in captured["env"][
+            "ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION"
+        ]
         # Proxy torn down on return
         assert fake_server.should_exit is True
 

@@ -353,21 +353,32 @@ def _claude_env(port: int, model: str) -> dict[str, str]:
     * ``ANTHROPIC_API_KEY=""`` — suppress the "Auth conflict: using
       ANTHROPIC_API_KEY instead of Anthropic Console key" warning that
       would otherwise appear on every startup.
-    * ``ANTHROPIC_MODEL`` / ``ANTHROPIC_SMALL_FAST_MODEL`` — pin Claude
-      Code's display-layer model selection to the same ``--model`` we
-      route to, so the ``/model`` picker shows the right name rather
-      than the built-in Anthropic defaults. Without this, Claude shows
-      e.g. ``Opus 4.7`` in the picker while requests silently get
-      rewritten by ``_ModelRewriteRequestProcessor`` on the way out.
-      Setting both ensures background tasks (Claude's "small fast
-      model" for summarization, etc.) route through the same backend.
+    * ``ANTHROPIC_MODEL`` / ``ANTHROPIC_SMALL_FAST_MODEL`` — set the
+      *initial* active model for Claude Code's session. Selecting a
+      builtin model via ``/model`` overrides this at runtime.
+    * ``ANTHROPIC_CUSTOM_MODEL_OPTION`` (+ ``_NAME`` / ``_DESCRIPTION``)
+      — register the Switchyard-routed model as a permanent entry in
+      the ``/model`` picker. Without this, the entry only appears
+      while the model is currently selected; once the user toggles to
+      a builtin (which causes Claude Code to bypass
+      ``ANTHROPIC_BASE_URL`` and route directly to ``api.anthropic.com``),
+      the Switchyard entry is dropped from the picker and the user
+      can't switch back without restarting. The picker reads these
+      env vars on every render, so the entry survives ``/model``
+      switches for the lifetime of the Claude Code process.
     """
+    short_label = model.split("/")[-1]
     return {
         "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{port}",
         "ANTHROPIC_AUTH_TOKEN": "switchyard",
         "ANTHROPIC_API_KEY": "",
         "ANTHROPIC_MODEL": model,
         "ANTHROPIC_SMALL_FAST_MODEL": model,
+        "ANTHROPIC_CUSTOM_MODEL_OPTION": model,
+        "ANTHROPIC_CUSTOM_MODEL_OPTION_NAME": f"{short_label} (Switchyard)",
+        "ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION": (
+            f"Routed via nemo-switchyard → {model}"
+        ),
     }
 
 
