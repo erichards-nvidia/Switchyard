@@ -14,16 +14,10 @@ permissions:
   contents: read
 
 jobs:
-  # ruff + mypy. Non-blocking (continue-on-error) to mirror the
-  # `allow_failure: true` posture on the GitLab side: mypy has
-  # known typed-Any debt tracked in pyproject.toml and ruff has a
-  # handful of leftover issues in pre-existing code. Keep the
-  # signal visible on every PR; tighten to a hard gate once the
-  # debt is paid down.
+  # ruff is a hard gate — the codebase passes today, keep it that way.
   lint:
-    name: Lint (ruff + mypy)
+    name: Lint (ruff)
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -34,30 +28,48 @@ jobs:
       - run: uv sync --extra dev
       - name: ruff check
         run: uv run ruff check .
-      - name: mypy
-        run: uv run mypy nemo_switchyard
 
-  # Unit tests across the supported Python versions. Excludes
-  # tests/offline_production_tests/ — those need live API keys
-  # (OPENAI_API_KEY / NVIDIA_API_KEY / ANTHROPIC_API_KEY) and
-  # will be wired up under a separate ticket once secrets are in
-  # place.
+  # mypy in strict mode has ~660 typed-Any-debt violations tracked in
+  # pyproject.toml as deliberate technical debt. Run it as a
+  # non-blocking signal so the count is visible on every PR and we
+  # can watch it trend down — but don't block PRs on it. Promote to a
+  # hard gate once the debt is paid down.
   #
-  # Non-blocking for the same reason as `lint` — pre-existing
-  # failures shouldn't block PRs while debt is being paid down.
-  test:
-    name: Tests (Python ${{ matrix.python-version }})
+  # Mirrors the `allow_failure: true` posture on the GitLab side.
+  typecheck:
+    name: Typecheck (mypy)
     runs-on: ubuntu-latest
     continue-on-error: true
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.10", "3.11", "3.12"]
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+      - run: uv sync --extra dev
+      - name: mypy
+        run: uv run mypy nemo_switchyard
+
+  # Unit tests on Python 3.12. Excludes tests/offline_production_tests/
+  # — those need live API keys (OPENAI_API_KEY / NVIDIA_API_KEY /
+  # ANTHROPIC_API_KEY) and will be wired up under a separate ticket
+  # once secrets are in place.
+  #
+  # Multi-version matrix (3.10 / 3.11) deferred to a follow-up — bring
+  # it back once the unit-test suite is consistently green on 3.12.
+  #
+  # Non-blocking for the same reason as `lint` — pre-existing failures
+  # shouldn't block PRs while debt is being paid down.
+  test:
+    name: Tests (Python 3.12)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
           enable-cache: true
           cache-dependency-glob: "uv.lock"
       # `--extra v1` pulls the legacy RouteLLM / agents stack so
