@@ -1,22 +1,78 @@
-"""One-shot startup probe for `/v1/messages` support on a backend.
+"""Resolve generic backend tier formats into concrete backend wire formats.
 
-Used by launchers and backend recipes to decide whether Claude-shaped
-traffic can use native Anthropic Messages passthrough (when the upstream
-accepts ``POST /v1/messages``) or should translate through OpenAI Chat
-Completions.
-
-Strategy: send a POST with an empty body and real auth. The server's
-response distinguishes "route not wired" (404) from "route wired, body
-rejected" (400/422). Empty body is cheap and consumes no tokens.
+The Anthropic Messages probe lives here because ``BackendFormat.AUTO`` is
+the only backend-format capability decision Switchyard makes today.
 """
 
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 
 import httpx
 
+from nemo_switchyard.foundation.infra.backends.backend_tier import (
+    BackendFormat,
+    BackendTier,
+)
+
 log = logging.getLogger(__name__)
+_DEFAULT_TIMEOUT_S = 3.0
+
+
+@dataclass(frozen=True)
+class BackendFormatResolution:
+    """Concrete backend format selected for a generic tier."""
+
+    backend_format: BackendFormat
+    reason: str
+
+
+class BackendFormatResolver:
+    """Resolve ``BackendFormat.AUTO`` through reusable capability probes."""
+
+    @staticmethod
+    def resolve(tier: BackendTier) -> BackendFormatResolution:
+        """Return the concrete backend format for ``tier``.
+
+        Explicit formats are already resolved. ``AUTO`` needs a real endpoint
+        probe, so missing probe inputs fail fast instead of silently picking
+        a backend that may only work by accident.
+        """
+        if tier.backend_format is not BackendFormat.AUTO:
+            return BackendFormatResolution(
+                backend_format=tier.backend_format,
+                reason="backend format is explicitly configured",
+            )
+
+        return BackendFormatResolver._resolve_auto(tier)
+
+    @staticmethod
+    def _resolve_auto(tier: BackendTier) -> BackendFormatResolution:
+        if not tier.base_url:
+            raise ValueError(
+                "backend_format='auto' requires base_url so Switchyard can "
+                "probe Anthropic Messages support.",
+            )
+        if not tier.api_key:
+            raise ValueError(
+                "backend_format='auto' requires api_key so Switchyard can "
+                "probe Anthropic Messages support.",
+            )
+
+        if probe_anthropic_messages_support_sync(
+            base_url=tier.base_url,
+            api_key=tier.api_key,
+        ):
+            return BackendFormatResolution(
+                backend_format=BackendFormat.ANTHROPIC,
+                reason="endpoint exposes Anthropic Messages support",
+            )
+
+        return BackendFormatResolution(
+            backend_format=BackendFormat.OPENAI,
+            reason="endpoint did not expose Anthropic Messages support",
+        )
 
 
 def _interpret_status(status: int) -> bool:
@@ -36,8 +92,6 @@ def _interpret_status(status: int) -> bool:
         status,
     )
     return False
-
-_DEFAULT_TIMEOUT_S = 3.0
 
 
 def _probe_headers(api_key: str) -> dict[str, str]:
@@ -72,11 +126,10 @@ def probe_anthropic_messages_support_sync(
 ) -> bool:
     """Synchronous version of :func:`probe_anthropic_messages_support`.
 
-    Preferred at startup (no running event loop required).  Uses
-    ``httpx.Client`` so no asyncio event loop is created — the async
-    clients built afterward (``AsyncAnthropic``, ``AsyncOpenAI``) then
-    bind their connection pools to uvicorn's event loop on first use
-    rather than to a now-closed startup loop.
+    Preferred at startup (no running event loop required). Uses
+    ``httpx.Client`` so no asyncio event loop is created; async clients
+    built afterward bind their connection pools to uvicorn's event loop
+    on first use rather than to a now-closed startup loop.
     """
     url = f"{strip_v1_suffix(base_url)}/v1/messages"
     try:
@@ -100,25 +153,13 @@ async def probe_anthropic_messages_support(
 ) -> bool:
     """Return True iff ``{base_url}/v1/messages`` is a functional route.
 
-    Async variant — use :func:`probe_anthropic_messages_support_sync`
-    when no event loop is running.
-
     Sends an empty-body probe POST with real auth. Response interpretation:
 
     * 404 → route not wired → return False (use translation)
-    * 401 → return False (the OpenAI translation fallback uses a
-      different auth shape, so the real request path is still the right
-      place to validate credentials)
+    * 401 → return False (credential validation happens on the real request)
     * 400 / 422 → server validator ran → route exists → return True
     * 200 → server accepted even empty body → route exists → return True
-    * 5xx / timeout / network error → return False (safer to fall
-      back to translation than to commit claude traffic to a broken
-      native path)
-
-    The probe is only an optimization for native passthrough. Failure is
-    expected for OpenAI-compatible providers, so misses are debug-level
-    only; the fallback path will surface real credential/network errors
-    if the actual request fails.
+    * 5xx / timeout / network error → return False
     """
     url = f"{strip_v1_suffix(base_url)}/v1/messages"
     try:

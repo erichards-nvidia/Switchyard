@@ -61,11 +61,7 @@ pages:
       variables:
         PAGES_PREFIX: "tag-$CI_COMMIT_REF_SLUG"
   script:
-    - mkdir -p public
-    - pandoc README.md -f gfm -t html5 --standalone --metadata title="$CI_PROJECT_TITLE" -o public/index.html
-    - cp -R assets public/assets
-    - cp -R docs public/docs
-    - cp DEVELOPMENT.md public/DEVELOPMENT.md
+    - scripts/build_docs_pages.sh public
   artifacts:
     paths:
       - public

@@ -452,6 +452,9 @@ class TestRandomRoutingPresetParsing:
 class TestRandomRoutingPresetExecution:
     """``_cmd_random_routing`` with ``--preset`` dispatches via the factory."""
 
+    def _config_from_switchyard(self, switchyard):
+        return _unwrap_backend(switchyard)._config  # type: ignore[attr-defined]
+
     def test_preset_builds_config_from_factory(self, _patched):
         parser = _build_parser()
         args = parser.parse_args([
@@ -461,7 +464,7 @@ class TestRandomRoutingPresetExecution:
         ])
         args.func(args)
 
-        config = _unwrap_backend(_patched.call_args[0][1])._config  # type: ignore[attr-defined]
+        config = self._config_from_switchyard(_patched.call_args[0][1])
         expected = RandomRoutingPresets.opus_nemotron_super(api_key="sk-test")
         assert config.strong.model == expected.strong.model
         assert config.weak.model == expected.weak.model
@@ -478,7 +481,7 @@ class TestRandomRoutingPresetExecution:
         ])
         args.func(args)
 
-        config = _unwrap_backend(_patched.call_args[0][1])._config  # type: ignore[attr-defined]
+        config = self._config_from_switchyard(_patched.call_args[0][1])
         assert config.strong_probability == 0.2
 
     def test_preset_with_base_url_override(self, _patched):
@@ -491,7 +494,7 @@ class TestRandomRoutingPresetExecution:
         ])
         args.func(args)
 
-        config = _unwrap_backend(_patched.call_args[0][1])._config  # type: ignore[attr-defined]
+        config = self._config_from_switchyard(_patched.call_args[0][1])
         assert config.strong.base_url == "https://custom.example/v1"
         assert config.weak.base_url == "https://custom.example/v1"
 
@@ -505,7 +508,7 @@ class TestRandomRoutingPresetExecution:
         ])
         args.func(args)
 
-        config = _unwrap_backend(_patched.call_args[0][1])._config  # type: ignore[attr-defined]
+        config = self._config_from_switchyard(_patched.call_args[0][1])
         # Preset factory returns ``enable_stats=True``; the CLI must
         # rebuild with ``False`` when ``--disable-stats`` is set.
         assert config.enable_stats is False
@@ -520,7 +523,7 @@ class TestRandomRoutingPresetExecution:
         args.func(args)
 
         switchyard = _patched.call_args[0][1]
-        config = _unwrap_backend(switchyard)._config  # type: ignore[attr-defined]
+        config = self._config_from_switchyard(switchyard)
         assert config.enable_stats is True
         assert _component_endpoints(switchyard) != []
 

@@ -160,6 +160,87 @@ nemo-switchyard launch codex -- --version
 nemo-switchyard launch codex -- exec "say hello"
 ```
 
+### Validate the coding-agent setup
+
+Use `verify` before a first launch, after changing credentials, or in CI. It
+runs the same proxy construction path as the launchers and prints a step-by-step
+checklist with a final `PASS` or `FAIL` line.
+
+Hosted NVIDIA Inference Hub path:
+
+```bash
+export NVIDIA_API_KEY="your-nvidia-api-key"
+
+# Backend + Switchyard proxy only. No Claude Code or Codex binary needed.
+nemo-switchyard verify proxy --model nvidia/moonshotai/kimi-k2.6
+
+# Full Claude Code path. Requires the `claude` binary.
+nemo-switchyard verify claude --model aws/anthropic/bedrock-claude-opus-4-7
+
+# Full Codex path. Requires the `codex` binary.
+nemo-switchyard verify codex --model nvidia/moonshotai/kimi-k2.6
+```
+
+Local OpenAI-compatible endpoint path:
+
+```bash
+# Example: vLLM / SGLang / local gateway serving OpenAI-compatible /v1 routes.
+nemo-switchyard verify proxy \
+  --base-url http://127.0.0.1:8000/v1 \
+  --api-key dummy \
+  --model <served-model-id>
+
+nemo-switchyard launch claude \
+  --base-url http://127.0.0.1:8000/v1 \
+  --api-key dummy \
+  --model <served-model-id>
+
+nemo-switchyard launch codex \
+  --base-url http://127.0.0.1:8000/v1 \
+  --api-key dummy \
+  --model <served-model-id>
+```
+
+The success signal is the final summary:
+
+```text
+verify proxy: PASS (model=nvidia/moonshotai/kimi-k2.6, ...)
+verify claude: PASS (model=aws/anthropic/bedrock-claude-opus-4-7, ...)
+verify codex: PASS (model=nvidia/moonshotai/kimi-k2.6, ...)
+```
+
+The proxy round-trip step also reports input/output token counts. During an
+interactive `launch claude` session, the status footer shows request and token
+totals. To inspect the same data as JSON, use the proxy port from the launch
+banner:
+
+```bash
+curl -s http://127.0.0.1:<port>/v1/routing/stats | python3 -m json.tool
+```
+
+For random routing, the stats response includes `models` and tier labels such as
+`strong` and `weak`, so you can confirm traffic is splitting across the selected
+route.
+
+### Troubleshooting harness/model compatibility
+
+Switchyard can translate requests and pick routes, but not every coding harness,
+API wire format, provider path, and model deployment supports the same features.
+Most failures are easier to debug if you separate those four pieces first:
+
+| Symptom | Likely cause | What to try |
+|---------|--------------|-------------|
+| 400 mentioning `thinking`, `output_config`, or `reasoning_effort` | The model expects a different thinking/reasoning shape than the harness or provider translation emitted | Use an Anthropic-native route when the model needs Anthropic thinking fields, or disable/pass through reasoning controls for that route. |
+| 400 mentioning context length, prompt length, or max tokens | The target model has a smaller context window or stricter `input + max_tokens` accounting | Lower output-token caps, trim history, or route long-context traffic to a larger-context model. |
+| 400 mentioning `toolSpec.name` or tool schema | Provider-specific tool limits, especially Bedrock's 64-character tool-name cap with long MCP tool names | Use `--preset opus_kimi` for Claude Code with MCP, shorten tool names, or simplify JSON schemas. |
+| Tool calls work on one model but fail on another | Tool-call transcripts and tool-choice modes are not lossless across OpenAI Chat, Responses, and Anthropic Messages | Prefer the harness's native wire format for heavy tool use and smoke-test real tool calls. |
+| Native `/v1/messages` probe succeeds but a model still fails | The endpoint exists, but that model group may not support that wire format | Set an explicit backend format or use the auto-format fallback path. |
+| Streaming works but usage or cost is missing | Providers report streaming usage differently | Treat missing streaming usage as an observability gap and confirm billing with provider-side usage when it matters. |
+| Claude Code shows an auth conflict warning | Claude sees both `ANTHROPIC_AUTH_TOKEN` and a `/login` managed key | It is usually safe to ignore for Switchyard-routed sessions; only unset the token if you want Claude's normal login-managed key path. |
+
+For the deeper compatibility matrix, see the
+[harness/model compatibility guide](docs/HARNESS_MODEL_COMPATIBILITY.md).
+
 <br>
 
 ---
@@ -401,6 +482,7 @@ The streaming data logging strategy supports pluggable processors for formatting
 | `OPENAI_API_BASE` / `OPENAI_BASE_URL` | Base URL for OpenAI-compatible API |
 | `ANTHROPIC_API_KEY` | API key for Anthropic Claude |
 | `NVIDIA_API_KEY` | API key for NVIDIA inference API |
+| `NVIDIA_BASE_URL` | Base URL override for NVIDIA-compatible API |
 | `TARGET_MODEL` | Override the target model |
 
 ### Documentation
@@ -408,6 +490,7 @@ The streaming data logging strategy supports pluggable processors for formatting
 - [OpenCode Server Manual](docs/run_switchyard_opencode_manual.md)
 - [Anthropic Server Manual](docs/run_switchyard_anthropic_manual.md)
 - [Claude Code Routing](docs/claude_code_routing.md)
+- [Harness and Model Compatibility](docs/HARNESS_MODEL_COMPATIBILITY.md)
 - [Development Guide](DEVELOPMENT.md) — for contributing to Nemo Switchyard
 
 ### Claude Code notes

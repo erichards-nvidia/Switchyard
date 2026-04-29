@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Literal, Protocol, cast
 
 from anthropic.types import (
+    ContentBlock,
     InputJSONDelta,
     RawContentBlockDeltaEvent,
     RawContentBlockStartEvent,
@@ -212,7 +213,8 @@ class _OpenAIChatStreamAccumulator:
         self._response_id: str | None = None
         self._created: int | None = None
 
-    def consume(self, chunk: object) -> None:
+    def consume(self, event: object) -> None:
+        chunk = event
         if isinstance(chunk, Mapping):
             chunk = ChatCompletionChunk.model_validate(chunk)
         if not isinstance(chunk, ChatCompletionChunk):
@@ -441,7 +443,7 @@ class _AnthropicStreamAccumulator:
             self._merge_usage(event.get("usage"))
 
     def as_response(self) -> AnthropicChatResponse:
-        content: list[TextBlock | ToolUseBlock] = []
+        content: list[ContentBlock] = []
         has_tools = False
         for _, block in sorted(self._content_blocks.items()):
             if block.kind == "tool_use":
@@ -531,7 +533,7 @@ class _ResponsesStreamAccumulator:
             return ResponsesApiChatResponse(self._final_response)
         if isinstance(self._final_response, Mapping):
             return ResponsesApiChatResponse(
-                OpenAIResponse.model_construct(**dict(self._final_response)),
+                OpenAIResponse.model_validate(dict(self._final_response)),
             )
 
         response = OpenAIResponse.model_validate({

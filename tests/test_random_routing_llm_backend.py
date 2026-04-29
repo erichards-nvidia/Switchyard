@@ -13,6 +13,7 @@ from nemo_switchyard.foundation.chat_request import (
     ChatRequestType,
     OpenAIChatRequest,
 )
+from nemo_switchyard.foundation.chat_request.base import ChatRequest
 from nemo_switchyard.foundation.chat_response.base import (
     ChatResponse,
     ChatResponseType,
@@ -21,6 +22,7 @@ from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
     LLMBackendTuning,
     ReasoningEffort,
 )
+from nemo_switchyard.foundation.infra.backends.multi_llm_backend import MultiLLMBackend
 from nemo_switchyard.foundation.infra.backends.openai_llm_backend import OpenAILLMBackend
 from nemo_switchyard.foundation.infra.roles import LLMBackend
 from nemo_switchyard.foundation.usage_cases.random_routing import (
@@ -136,6 +138,32 @@ class TestSupportedRequestTypes:
 
 
 class TestBuildBackend:
+    def test_build_tiers_lives_on_multi_backend_base(self):
+        class _ReusableBuilderBackend(MultiLLMBackend):
+            @classmethod
+            def _build_backend(cls, tier: BackendTier) -> LLMBackend:
+                return _RecordingBackend(tag=tier.model)
+
+            def _pick_tier(
+                self, ctx: ProxyContext, request: ChatRequest,  # noqa: ARG002
+            ) -> str:
+                return "primary"
+
+        tier = BackendTier(
+            model="shared-builder-model",
+            backend_format=BackendFormat.OPENAI,
+        )
+
+        single_backend = _ReusableBuilderBackend.build_backend(tier)
+        built = _ReusableBuilderBackend.build_tiers({"primary": tier})
+
+        backend, model = built["primary"]
+        assert isinstance(single_backend, _RecordingBackend)
+        assert single_backend.tag == "shared-builder-model"
+        assert isinstance(backend, _RecordingBackend)
+        assert backend.tag == "shared-builder-model"
+        assert model == "shared-builder-model"
+
     def test_openai_format_builds_openai_backend(self):
         tier = BackendTier(
             model="gpt-5.2",
@@ -225,6 +253,107 @@ class TestBuildBackend:
             api_key="sk-ant",
             base_url="https://api.anthropic.com",
         )
+
+    def test_auto_format_uses_openai_when_messages_probe_fails(self):
+        tier = BackendTier(
+            model="maybe-chat-only",
+            backend_format=BackendFormat.AUTO,
+            api_key="sk-test",
+            base_url="https://provider.test/v1",
+        )
+        with patch(
+            "nemo_switchyard.core.llm_client.OpenAILLMClient"
+        ) as mock_client_cls, patch(
+            "nemo_switchyard.foundation.infra.backends.backend_format_resolver."
+            "probe_anthropic_messages_support_sync",
+            return_value=False,
+        ) as mock_probe:
+            mock_client_cls.return_value = "mock-openai-client"
+            backend = RandomRoutingLLMBackend._build_backend(tier)
+
+        assert isinstance(backend, OpenAILLMBackend)
+        mock_probe.assert_called_once_with(
+            base_url="https://provider.test/v1",
+            api_key="sk-test",
+        )
+
+    def test_auto_format_uses_anthropic_when_messages_probe_succeeds(self):
+        tier = BackendTier(
+            model="maybe-native",
+            backend_format=BackendFormat.AUTO,
+            api_key="sk-test",
+            base_url="https://provider.test/v1",
+        )
+        with patch(
+            "nemo_switchyard.core.llm_client.OpenAILLMClient"
+        ) as mock_client_cls, patch(
+            "nemo_switchyard.foundation.infra.backends.backend_format_resolver."
+            "probe_anthropic_messages_support_sync",
+            return_value=True,
+        ) as mock_probe, patch("anthropic.AsyncAnthropic") as mock_async_anth, patch(
+            "nemo_switchyard.foundation.infra.backends.anthropic_native_llm_backend."
+            "AnthropicNativeLLMBackend",
+        ) as mock_native_backend_cls:
+            mock_client_cls.return_value = "mock-openai-client"
+            mock_async_anth.return_value = "mock-anthropic-client"
+            mock_native_backend_cls.return_value = "mock-native-backend"
+            backend = RandomRoutingLLMBackend._build_backend(tier)
+
+        assert backend == "mock-native-backend"
+        mock_client_cls.assert_not_called()
+        mock_probe.assert_called_once_with(
+            base_url="https://provider.test/v1",
+            api_key="sk-test",
+        )
+
+    def test_auto_format_can_use_native_only_for_anthropic_only_tuning(self):
+        tier = BackendTier(
+            model="maybe-native",
+            backend_format=BackendFormat.AUTO,
+            api_key="sk-test",
+            base_url="https://provider.test/v1",
+            tuning=LLMBackendTuning(reasoning_effort=ReasoningEffort.XHIGH),
+        )
+        with patch(
+            "nemo_switchyard.foundation.infra.backends.backend_format_resolver."
+            "probe_anthropic_messages_support_sync",
+            return_value=True,
+        ), patch("anthropic.AsyncAnthropic") as mock_async_anth, patch(
+            "nemo_switchyard.foundation.infra.backends.anthropic_native_llm_backend."
+            "AnthropicNativeLLMBackend",
+        ) as mock_native_backend_cls:
+            mock_async_anth.return_value = "mock-anthropic-client"
+            mock_native_backend_cls.return_value = "mock-native-backend"
+            backend = RandomRoutingLLMBackend._build_backend(tier)
+
+        assert backend == "mock-native-backend"
+
+    @pytest.mark.parametrize(
+        ("tier", "match"),
+        [
+            (
+                BackendTier(
+                    model="maybe-native",
+                    backend_format=BackendFormat.AUTO,
+                    api_key="sk-test",
+                ),
+                "requires base_url",
+            ),
+            (
+                BackendTier(
+                    model="maybe-native",
+                    backend_format=BackendFormat.AUTO,
+                    base_url="https://provider.test/v1",
+                ),
+                "requires api_key",
+            ),
+        ],
+    )
+    def test_auto_format_requires_probe_inputs(
+        self, tier: BackendTier, match: str,
+    ) -> None:
+        with pytest.raises(ValueError, match=match):
+            RandomRoutingLLMBackend._build_backend(tier)
 
 
 # ---------------------------------------------------------------------------

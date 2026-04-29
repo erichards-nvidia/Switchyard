@@ -51,12 +51,12 @@ from nemo_switchyard.core.llm_client import OpenAILLMClient
 from nemo_switchyard.core.proxy_context import ProxyContext
 from nemo_switchyard.foundation.chat_request.base import ChatRequest
 from nemo_switchyard.foundation.cli.config.user_config import get_user_config_dir
-from nemo_switchyard.foundation.infra.backends.anthropic_messages_probe import (
-    probe_anthropic_messages_support_sync,
-    strip_v1_suffix,
-)
 from nemo_switchyard.foundation.infra.backends.anthropic_native_llm_backend import (
     AnthropicNativeLLMBackend,
+)
+from nemo_switchyard.foundation.infra.backends.backend_format_resolver import (
+    probe_anthropic_messages_support_sync,
+    strip_v1_suffix,
 )
 from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
     LLMBackendTuning,

@@ -69,7 +69,7 @@ def build_random_routing_config(
     return RandomRoutingConfig(
         strong=BackendTier(
             model=route.model,
-            backend_format=BackendFormat.OPENAI,
+            backend_format=BackendFormat.AUTO,
             api_key=primary.api_key,
             base_url=primary.base_url,
             timeout=timeout,
@@ -77,7 +77,7 @@ def build_random_routing_config(
         ),
         weak=BackendTier(
             model=route.weak_model,
-            backend_format=BackendFormat.OPENAI,
+            backend_format=BackendFormat.AUTO,
             api_key=weak.api_key,
             base_url=weak.base_url,
             timeout=timeout,

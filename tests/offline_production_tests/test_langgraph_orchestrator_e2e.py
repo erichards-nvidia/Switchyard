@@ -3,10 +3,9 @@
 Launches the unified CLI with ``orchestrator --engine langgraph`` as a
 subprocess, sends real HTTP requests, and validates the responses.
 
-The LangGraph path is served by V2 ``build_endpoints`` — which
-intentionally omits ``GET /health`` and ``GET /v1/models`` until they
-become version-agnostic.  Tests in this file assert that behaviour
-(404 on those paths) rather than expecting the V1 endpoints.
+The LangGraph path is served by V2 ``build_endpoints``.  V2 now exposes
+``GET /health`` for process liveness but still omits ``GET /v1/models``
+until that endpoint becomes version-agnostic.
 
 Companion to ``test_orchestrator_e2e.py`` (Agents SDK).  The two files
 share the ``post_with_retry`` / ``stop_server_subprocess`` helpers from
@@ -148,11 +147,11 @@ def langgraph_orchestrator_server(nvidia_config) -> Generator[dict, None, None]:
 class TestLangGraphServerLifecycle:
     """Verify the LangGraph V2 server boots, stops, and exposes the V2 endpoint set.
 
-    V2 ``build_endpoints`` omits ``/health`` and ``/v1/models`` (see
-    :mod:`nemo_switchyard.server.endpoint_sets`), so those paths return
-    404 on the LangGraph server.  The stats + chat endpoints are still
-    registered via the backend's ``get_endpoint()`` contribution and
-    the V2 OpenAI Chat endpoint, respectively.
+    V2 exposes ``/health`` for process liveness and still omits
+    ``/v1/models`` (see :mod:`nemo_switchyard.server.endpoint_sets`).
+    The stats + chat endpoints are registered via the backend's
+    ``get_endpoint()`` contribution and the V2 OpenAI Chat endpoint,
+    respectively.
     """
 
     def test_server_process_is_running(self, langgraph_orchestrator_server: dict) -> None:
@@ -162,13 +161,14 @@ class TestLangGraphServerLifecycle:
         )
         logger.info(f"  [Process] PID={proc.pid}, running=True")
 
-    def test_health_endpoint_is_404_on_v2(self, langgraph_orchestrator_server: dict) -> None:
-        """V2 intentionally omits ``/health`` — expect 404 until it's version-agnostic."""
+    def test_health_endpoint_is_200_on_v2(self, langgraph_orchestrator_server: dict) -> None:
+        """V2 exposes ``/health`` as a process-liveness endpoint."""
         response = requests.get(langgraph_orchestrator_server["health_url"], timeout=5)
-        assert response.status_code == 404, (
-            f"V2 should not register /health; got {response.status_code}: "
+        assert response.status_code == 200, (
+            f"V2 /health should return 200; got {response.status_code}: "
             f"{response.text[:200]}"
         )
+        assert response.json()["status"] in {"healthy", "ok"}
 
     def test_models_endpoint_is_404_on_v2(self, langgraph_orchestrator_server: dict) -> None:
         """V2 intentionally omits ``/v1/models`` — expect 404 until it's version-agnostic."""
@@ -615,7 +615,7 @@ class TestLangGraphServerPresets:
         stop_server_subprocess(proc)
 
     def test_preset_server_is_running(self, preset_server: dict) -> None:
-        """V2 omits ``/health``; probe liveness via the process handle instead."""
+        """Probe liveness via the process handle before request-level tests."""
         proc = preset_server["process"]
         assert proc.poll() is None, (
             f"Preset {preset_server['preset']!r} server exited early "

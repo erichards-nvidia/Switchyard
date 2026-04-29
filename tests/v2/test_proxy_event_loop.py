@@ -39,7 +39,7 @@ import httpx
 import pytest
 import respx
 
-from nemo_switchyard.foundation.infra.backends.anthropic_messages_probe import (
+from nemo_switchyard.foundation.infra.backends.backend_format_resolver import (
     probe_anthropic_messages_support_sync,
 )
 from nemo_switchyard.foundation.infra.live_stats_collector import LiveStatsCollector

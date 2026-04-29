@@ -28,10 +28,12 @@ class BackendFormat(str, Enum):
 
     Maps to exactly one :class:`LLMBackend` implementation:
 
+    * :attr:`AUTO` → resolve at backend construction time.
     * :attr:`OPENAI` → :class:`OpenAILLMBackend` (POST /v1/chat/completions).
     * :attr:`ANTHROPIC` → :class:`AnthropicNativeLLMBackend` (POST /v1/messages).
     """
 
+    AUTO = "auto"
     OPENAI = "openai"
     ANTHROPIC = "anthropic"
 

@@ -27,6 +27,7 @@ from nemo_switchyard.foundation.chat_request import (
     AnthropicChatRequest,
     ChatRequestType,
     OpenAIChatRequest,
+    ResponsesChatRequest,
 )
 from nemo_switchyard.foundation.infra.backends.backend_tier import (
     BackendFormat,
@@ -137,6 +138,12 @@ class TestIGWConfig:
 def _openai_request(model: str = "in-x") -> OpenAIChatRequest:
     return OpenAIChatRequest(
         body={"model": model, "messages": [{"role": "user", "content": "hi"}]},
+    )
+
+
+def _responses_request(model: str = "in-x") -> ResponsesChatRequest:
+    return ResponsesChatRequest(
+        body={"model": model, "input": "hi"},
     )
 
 
@@ -277,6 +284,52 @@ class TestModelFormatLookup:
 
         assert out is req
         assert CTX_TARGET_FORMAT not in ctx.metadata
+
+    async def test_auto_format_keeps_anthropic_inbound_native(self):
+        """AUTO preserves Anthropic-native requests on the IGW translate path."""
+        config = TranslateConfig(
+            models=[{"model": "strong-x", "backend_format": "auto"}],
+        )
+        proc = ModelFormatLookupProcessor(config)
+        ctx = ProxyContext()
+        ctx.metadata[CTX_PROXY_ACTUAL_MODEL] = "strong-x"
+        req = AnthropicChatRequest(
+            body={
+                "model": "in-x",
+                "max_tokens": 32,
+                "messages": [{"role": "user", "content": "hi"}],
+            },
+        )
+
+        await proc.process(ctx, req)
+
+        assert ctx.metadata[CTX_TARGET_FORMAT] is ChatRequestType.ANTHROPIC
+
+    async def test_auto_format_keeps_openai_chat_inbound_as_openai_chat(self):
+        """AUTO keeps OpenAI Chat requests in the OpenAI backend format."""
+        config = TranslateConfig(
+            models=[{"model": "weak-x", "backend_format": "auto"}],
+        )
+        proc = ModelFormatLookupProcessor(config)
+        ctx = ProxyContext()
+        ctx.metadata[CTX_PROXY_ACTUAL_MODEL] = "weak-x"
+
+        await proc.process(ctx, _openai_request())
+
+        assert ctx.metadata[CTX_TARGET_FORMAT] is ChatRequestType.OPENAI_CHAT
+
+    async def test_auto_format_normalizes_responses_inbound_to_openai_chat(self):
+        """AUTO uses OpenAI Chat for Responses because no Responses backend exists."""
+        config = TranslateConfig(
+            models=[{"model": "weak-x", "backend_format": "auto"}],
+        )
+        proc = ModelFormatLookupProcessor(config)
+        ctx = ProxyContext()
+        ctx.metadata[CTX_PROXY_ACTUAL_MODEL] = "weak-x"
+
+        await proc.process(ctx, _responses_request())
+
+        assert ctx.metadata[CTX_TARGET_FORMAT] is ChatRequestType.OPENAI_CHAT
 
 
 class TestFormatTranslateRequest:

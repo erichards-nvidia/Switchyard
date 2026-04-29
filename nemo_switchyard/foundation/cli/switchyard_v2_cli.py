@@ -907,7 +907,10 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Request timeout in seconds applied to both tiers' clients",
     )
 
-    _backend_format_choices = [f.value for f in BackendFormat]
+    _backend_format_choices = [
+        BackendFormat.OPENAI.value,
+        BackendFormat.ANTHROPIC.value,
+    ]
 
     # Strong tier.  Required unless ``--preset`` is set — enforced at
     # call time in :func:`_cmd_random_routing` so the preset path can

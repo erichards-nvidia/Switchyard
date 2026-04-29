@@ -3,8 +3,8 @@
 Subclass of :class:`MultiLLMBackend` with random-routing-specific additions:
 
 * Construction from a :class:`RandomRoutingConfig` value (turning each
-  :class:`BackendTier` into the appropriate concrete inner
-  :class:`LLMBackend` via :meth:`_build_backend`).
+  :class:`BackendTier` into concrete inner backends via
+  :meth:`MultiLLMBackend.build_tiers`).
 * Coin-flip pick in :meth:`_pick_tier` (one ``rng.random() <
   strong_probability`` per request).
 * Stats tracking via :class:`RoutingStats` with per-tier + per-model counters.
@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import logging
 import random
+from importlib.metadata import PackageNotFoundError, version
 from typing import TYPE_CHECKING, Any
 
 from nemo_switchyard.foundation.chat_response.anthropic import (
@@ -44,10 +45,7 @@ from nemo_switchyard.foundation.chat_response.openai_responses import (
     ResponsesApiChatResponse,
     ResponsesApiStreamingChatResponse,
 )
-from nemo_switchyard.foundation.infra.backends.backend_tier import (
-    BackendFormat,
-    BackendTier,
-)
+from nemo_switchyard.foundation.infra.backends.backend_tier import BackendTier
 from nemo_switchyard.foundation.infra.backends.multi_llm_backend import MultiLLMBackend
 from nemo_switchyard.foundation.infra.factories.random_routing import (
     RandomRoutingConfig,
@@ -74,7 +72,7 @@ class RandomRoutingLLMBackend(MultiLLMBackend):
 
     Built from a :class:`RandomRoutingConfig`. On construction the
     router turns each :class:`BackendTier` into the appropriate
-    concrete inner backend via :meth:`_build_backend` — one
+    concrete inner backend via :meth:`MultiLLMBackend.build_tiers` — one
     fresh client instance per tier, so strong and weak can have
     independent ``api_key`` / ``base_url`` / wire format.
 
@@ -114,14 +112,11 @@ class RandomRoutingLLMBackend(MultiLLMBackend):
         *,
         rng: random.Random | None = None,
     ) -> None:
-        strong_backend = self._build_backend(config.strong)
-        weak_backend = self._build_backend(config.weak)
-
         super().__init__(
-            tiers={
-                "strong": (strong_backend, config.strong.model),
-                "weak": (weak_backend, config.weak.model),
-            },
+            tiers=self.build_tiers({
+                "strong": config.strong,
+                "weak": config.weak,
+            }),
         )
 
         self._config = config
@@ -200,9 +195,8 @@ class RandomRoutingLLMBackend(MultiLLMBackend):
         lossless-enough proxy.
         """
         try:
-            from importlib.metadata import PackageNotFoundError, version
             switchyard_version: str | None = version("nemo-switchyard")
-        except (ImportError, PackageNotFoundError):
+        except PackageNotFoundError:
             switchyard_version = None
 
         def _tier(tier: BackendTier) -> dict[str, Any]:
@@ -502,81 +496,3 @@ class RandomRoutingLLMBackend(MultiLLMBackend):
     ) -> None:
         """No-op: usage is recorded by StatsResponseProcessor + StatsAccumulator."""
         pass
-
-    # ------------------------------------------------------------------
-    # Tier-backend construction (dispatches on BackendFormat)
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def _build_backend(tier: BackendTier) -> LLMBackend:
-        """Build the concrete inner ``LLMBackend`` for a tier.
-
-        Dispatches on :attr:`BackendTier.backend_format`:
-
-        * :attr:`BackendFormat.OPENAI` → :class:`OpenAILLMBackend`
-          wrapping a fresh :class:`OpenAILLMClient`. Hits
-          ``POST /v1/chat/completions``.
-        * :attr:`BackendFormat.ANTHROPIC` →
-          :class:`AnthropicNativeLLMBackend` wrapping a fresh
-          :class:`AsyncAnthropic` client. ``base_url`` has its
-          trailing ``/v1`` stripped via :func:`strip_v1_suffix`
-          because the Anthropic SDK appends ``/v1/messages`` itself.
-
-        Local imports keep module load cost low and avoid pulling in
-        the OpenAI / Anthropic SDKs when callers only use the enum /
-        dataclass.
-        """
-        if tier.backend_format is BackendFormat.OPENAI:
-            from nemo_switchyard.core.llm_client import OpenAILLMClient
-            from nemo_switchyard.foundation.infra.backends.openai_llm_backend import (
-                OpenAILLMBackend,
-            )
-
-            return OpenAILLMBackend(
-                OpenAILLMClient(
-                    api_key=tier.api_key,
-                    base_url=tier.base_url,
-                    timeout=tier.timeout,
-                ),
-                tuning=tier.tuning,
-            )
-
-        if tier.backend_format is BackendFormat.ANTHROPIC:
-            from anthropic import AsyncAnthropic
-
-            from nemo_switchyard.foundation.infra.backends.anthropic_messages_probe import (
-                strip_v1_suffix,
-            )
-            from nemo_switchyard.foundation.infra.backends.anthropic_native_llm_backend import (
-                AnthropicNativeLLMBackend,
-            )
-
-            # ``AsyncAnthropic`` rejects ``base_url=None`` /
-            # ``timeout=None`` on some older SDK versions — pass only
-            # args the caller explicitly set.
-            base_url = (
-                strip_v1_suffix(tier.base_url)
-                if tier.base_url is not None
-                else None
-            )
-            if base_url is None and tier.timeout is None:
-                client = AsyncAnthropic(api_key=tier.api_key)
-            elif base_url is not None and tier.timeout is None:
-                client = AsyncAnthropic(
-                    api_key=tier.api_key, base_url=base_url,
-                )
-            elif base_url is None and tier.timeout is not None:
-                client = AsyncAnthropic(
-                    api_key=tier.api_key, timeout=tier.timeout,
-                )
-            else:
-                client = AsyncAnthropic(
-                    api_key=tier.api_key,
-                    base_url=base_url,
-                    timeout=tier.timeout,
-                )
-            return AnthropicNativeLLMBackend(client, tuning=tier.tuning)
-
-        raise ValueError(
-            f"Unsupported backend_format: {tier.backend_format!r}"
-        )

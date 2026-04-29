@@ -24,6 +24,25 @@ The tests:
 
 ## Quick Start
 
+### V2 launcher smoke tests
+
+Use the verifier for the Basic Local Coding Agent UX before running the older
+trace-collection suites:
+
+```bash
+export NVIDIA_API_KEY="your-nvidia-api-key"
+
+nemo-switchyard verify proxy --model nvidia/moonshotai/kimi-k2.6
+nemo-switchyard verify claude --model aws/anthropic/bedrock-claude-opus-4-7
+nemo-switchyard verify codex --model nvidia/moonshotai/kimi-k2.6
+```
+
+The matching pytest production gate is:
+
+```bash
+pytest tests/offline_production_tests/v2/test_verify_e2e.py -v
+```
+
 ### Option 1: Standalone Script (Claude Code)
 
 The fastest way to test Claude Code trace collection:

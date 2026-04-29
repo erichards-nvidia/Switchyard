@@ -17,6 +17,9 @@ from nemo_switchyard.foundation.usage_cases.random_routing import RandomRoutingC
 
 
 class TestBackendFormat:
+    def test_auto_value(self):
+        assert BackendFormat.AUTO.value == "auto"
+
     def test_openai_value(self):
         assert BackendFormat.OPENAI.value == "openai"
 
@@ -29,10 +32,12 @@ class TestBackendFormat:
         assert isinstance(BackendFormat.OPENAI, str)
 
     def test_equals_string(self):
+        assert BackendFormat.AUTO == "auto"
         assert BackendFormat.OPENAI == "openai"
         assert BackendFormat.ANTHROPIC == "anthropic"
 
     def test_constructible_from_string(self):
+        assert BackendFormat("auto") is BackendFormat.AUTO
         assert BackendFormat("openai") is BackendFormat.OPENAI
         assert BackendFormat("anthropic") is BackendFormat.ANTHROPIC
 

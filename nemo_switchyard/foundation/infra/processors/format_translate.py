@@ -66,8 +66,6 @@ from nemo_switchyard.foundation.translation.response_engine import (
     ChatResponseTranslationEngine,
 )
 
-log = logging.getLogger(__name__)
-
 if TYPE_CHECKING:
     from nemo_switchyard.core.proxy_context import ProxyContext
     from nemo_switchyard.foundation.chat_response.base import ChatResponse
@@ -83,6 +81,12 @@ class ModelFormatLookupProcessor(RequestProcessor):
     ``ctx.metadata[CTX_PROXY_ACTUAL_MODEL]``, this processor looks up
     the model in the translate config's models list and stamps the
     corresponding backend format into ``ctx.metadata[CTX_TARGET_FORMAT]``.
+
+    ``BackendFormat.AUTO`` is resolved locally because the IGW path has
+    no Switchyard-owned backend slot where backend construction can probe
+    endpoint capabilities. The resolver keeps Anthropic-native inbound
+    traffic native, and otherwise normalizes to OpenAI Chat as the broad
+    fallback wire format.
 
     No-op when the model is not found in the config (passthrough).
     """
@@ -108,11 +112,17 @@ class ModelFormatLookupProcessor(RequestProcessor):
             return request
         target_format = self._model_to_format.get(selected_model)
         if target_format is not None:
-            # Convert BackendFormat to ChatRequestType for the translate processor
-            if target_format == BackendFormat.OPENAI:
-                ctx.metadata[CTX_TARGET_FORMAT] = ChatRequestType.OPENAI_CHAT
-            elif target_format == BackendFormat.ANTHROPIC:
-                ctx.metadata[CTX_TARGET_FORMAT] = ChatRequestType.ANTHROPIC
+            target_request_type = _target_request_type_for_backend_format(
+                target_format, request,
+            )
+            ctx.metadata[CTX_TARGET_FORMAT] = target_request_type
+            log.info(
+                "ModelFormatLookupProcessor: model=%s backend_format=%s "
+                "target_request_type=%s",
+                selected_model,
+                target_format.value,
+                target_request_type.value,
+            )
         return request
 
 
@@ -223,3 +233,30 @@ def _matches_format(response: ChatResponse, target: ChatRequestType) -> bool:
     if target is ChatRequestType.OPENAI_RESPONSES:
         return isinstance(response, ResponsesApiChatResponse)
     return False
+
+
+def _target_request_type_for_backend_format(
+    backend_format: BackendFormat,
+    request: ChatRequest,
+) -> ChatRequestType:
+    """Resolve a configured backend wire format to a request format.
+
+    ``BackendFormat.AUTO`` on the processor-only IGW path cannot do the
+    backend-owned capability probe used by backend factories. It instead
+    chooses the least surprising concrete request shape:
+
+    * Anthropic inbound remains Anthropic, preserving native Claude
+      fields instead of translating them away.
+    * OpenAI Chat inbound remains OpenAI Chat.
+    * Responses inbound normalizes to OpenAI Chat because there is no
+      Responses-native backend format in :class:`BackendFormat`.
+    """
+    if backend_format is BackendFormat.OPENAI:
+        return ChatRequestType.OPENAI_CHAT
+    if backend_format is BackendFormat.ANTHROPIC:
+        return ChatRequestType.ANTHROPIC
+    if backend_format is BackendFormat.AUTO:
+        if request.request_type is ChatRequestType.ANTHROPIC:
+            return ChatRequestType.ANTHROPIC
+        return ChatRequestType.OPENAI_CHAT
+    raise ValueError(f"Unsupported backend_format: {backend_format!r}")
