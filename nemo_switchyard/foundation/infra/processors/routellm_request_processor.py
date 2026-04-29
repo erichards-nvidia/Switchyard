@@ -23,6 +23,11 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any, Protocol
 
+from nemo_switchyard.foundation.chat_request.anthropic import AnthropicChatRequest
+from nemo_switchyard.foundation.chat_request.openai_chat import OpenAIChatRequest
+from nemo_switchyard.foundation.chat_request.openai_responses import (
+    ResponsesChatRequest,
+)
 from nemo_switchyard.foundation.infra.backends.routellm_llm_backend import (
     CTX_ROUTELLM_TIER,
 )
@@ -139,35 +144,27 @@ class RouteLLMRequestProcessor(RequestProcessor):
 
 
 def _extract_user_prompt(request: ChatRequest) -> str | None:
-    """Best-effort extraction of the latest user-turn text from a request.
+    """Extract the latest user-turn text from a typed ``ChatRequest``.
 
-    Returns ``None`` when no user text is found — the processor falls
+    Dispatches on the concrete request subclass — no blind body probing.
+    Returns ``None`` when no user text is found; the processor falls
     back to the strong tier in that case (matches V1 behaviour).
 
-    Handles three inbound shapes:
-
-    * OpenAI Chat / Anthropic — ``body["messages"]`` list of dicts.
-    * Responses API — ``body["input"]`` either a plain string or a
-      list of typed input items.
+    The inner message-list iteration still uses ``.get`` because the
+    elements are heterogeneous TypedDicts (user, assistant, tool, ...);
+    only user-role messages are guaranteed to carry ``content`` of the
+    shapes we care about, so we filter on role first and probe the
+    ``content`` value defensively.
     """
-    body = getattr(request, "body", None)
-    if not isinstance(body, dict):
+    if isinstance(request, (OpenAIChatRequest, AnthropicChatRequest)):
+        return _last_user_text_from_messages(request.body.get("messages", []))
+    if isinstance(request, ResponsesChatRequest):
+        raw_input = request.body.get("input")
+        if isinstance(raw_input, str):
+            return raw_input or None
+        if isinstance(raw_input, list):
+            return _last_user_text_from_messages(raw_input)
         return None
-
-    messages = body.get("messages")
-    if isinstance(messages, list):
-        prompt = _last_user_text_from_messages(messages)
-        if prompt:
-            return prompt
-
-    raw_input = body.get("input")
-    if isinstance(raw_input, str) and raw_input:
-        return raw_input
-    if isinstance(raw_input, list):
-        prompt = _last_user_text_from_messages(raw_input)
-        if prompt:
-            return prompt
-
     return None
 
 
@@ -180,14 +177,13 @@ def _last_user_text_from_messages(messages: list[Any]) -> str | None:
             continue
         content = msg.get("content")
         if isinstance(content, str):
-            return content if content else None
+            return content or None
         if isinstance(content, list):
-            parts: list[str] = []
-            for block in content:
-                if isinstance(block, dict):
-                    text = block.get("text")
-                    if isinstance(text, str):
-                        parts.append(text)
+            parts = [
+                block["text"]
+                for block in content
+                if isinstance(block, dict) and isinstance(block.get("text"), str)
+            ]
             if parts:
                 return "\n".join(parts)
     return None

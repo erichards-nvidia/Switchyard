@@ -96,16 +96,23 @@ class RouteLLMConfig(BaseModel):
         V1 ``routellm_config`` payloads carried the model names as bare
         strings (``strong_model: "..."`` / ``weak_model: "..."``).
         Accept that shape and lift each into a :class:`BackendTier` so
-        existing configs keep validating.
+        existing configs keep validating. Reject payloads that mix the
+        legacy field with the modern slot for the same tier — silent
+        precedence here would mask config bugs.
         """
         if not isinstance(raw, dict):
             return raw
 
         result = dict(raw)
-        if "strong" not in result and "strong_model" in result:
-            result["strong"] = {"model": result.pop("strong_model")}
-        if "weak" not in result and "weak_model" in result:
-            result["weak"] = {"model": result.pop("weak_model")}
+        for slot, legacy_key in (("strong", "strong_model"), ("weak", "weak_model")):
+            if legacy_key not in result:
+                continue
+            if slot in result:
+                raise ValueError(
+                    f"RouteLLMConfig: cannot specify both {slot!r} and "
+                    f"{legacy_key!r} — pick one",
+                )
+            result[slot] = {"model": result.pop(legacy_key)}
         return result
 
 
