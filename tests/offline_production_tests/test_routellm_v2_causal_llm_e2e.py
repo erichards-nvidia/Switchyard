@@ -37,8 +37,11 @@ from typing import Any
 
 import pytest
 
-from nemo_switchyard.core.proxy_context import ProxyContext
+from nemo_switchyard.core.proxy_context import CTX_PROXY_ACTUAL_MODEL, ProxyContext
 from nemo_switchyard.foundation.chat_request.openai_chat import OpenAIChatRequest
+from nemo_switchyard.foundation.chat_response.openai_chat import (
+    CompletionChatResponse,
+)
 from nemo_switchyard.foundation.infra.backends.backend_tier import (
     BackendFormat,
     BackendTier,
@@ -50,6 +53,7 @@ from nemo_switchyard.foundation.infra.factories.routellm import (
     RouteLLMConfig,
     RouteLLMFactory,
 )
+from nemo_switchyard.foundation.infra.middleware_bundle import MiddlewareBundle
 from nemo_switchyard.foundation.infra.processors.routellm_request_processor import (
     RouteLLMRequestProcessor,
 )
@@ -233,3 +237,156 @@ class TestFactoryWiring:
             assert proc._classifier is not None
         finally:
             await proc.shutdown()
+
+
+# --------------------------------------------------------------------------
+# Chain-driver helpers (mirror tests/offline_production_tests/v2/
+# test_random_routing_llm_backend.py:_call_through_chain)
+# --------------------------------------------------------------------------
+
+
+async def _startup_chain(bundle: MiddlewareBundle) -> None:
+    """Call ``startup()`` on every component that defines one.
+
+    ``SwitchyardV2.call`` doesn't auto-startup — that's the host server's
+    job. For tests we drive lifecycle directly so the routellm classifier
+    loads before the first request.
+    """
+    for proc in bundle.request_pipeline.processors:
+        startup = getattr(proc, "startup", None)
+        if startup is not None:
+            await startup()
+    if bundle.backend is not None:
+        startup = getattr(bundle.backend, "startup", None)
+        if startup is not None:
+            await startup()
+
+
+async def _shutdown_chain(bundle: MiddlewareBundle) -> None:
+    """Inverse of ``_startup_chain``. Idempotent on missing hooks."""
+    if bundle.backend is not None:
+        shutdown = getattr(bundle.backend, "shutdown", None)
+        if shutdown is not None:
+            await shutdown()
+    for proc in bundle.request_pipeline.processors:
+        shutdown = getattr(proc, "shutdown", None)
+        if shutdown is not None:
+            await shutdown()
+
+
+async def _call_through_chain(
+    bundle: MiddlewareBundle,
+    request: OpenAIChatRequest,
+) -> tuple[ProxyContext, Any]:
+    """Run a request through the bundle's full chain, returning ctx + response."""
+    ctx = ProxyContext()
+    request = await bundle.request_pipeline.process(ctx, request)
+    assert bundle.backend is not None, "RouteLLMFactory must produce a backend"
+    response = await bundle.backend.call(ctx, request)
+    response = await bundle.response_pipeline.process(ctx, response)
+    return ctx, response
+
+
+def _chat_request(prompt: str = "What is 2+2? Reply with just the number.") -> OpenAIChatRequest:
+    return OpenAIChatRequest({
+        "model": "placeholder",  # routellm rewrites this to the picked tier's model
+        "messages": [{"role": "user", "content": prompt}],
+        "max_tokens": 32,
+    })
+
+
+class TestEndToEndCompletion:
+    """Full chain: build SwitchyardV2 from factory, dispatch real completion.
+
+    Forces tier selection via threshold extremes:
+
+    * ``threshold=0.0`` — every score >= 0.0, so every request lands on
+      ``strong``.
+    * ``threshold=1.0`` — score must be exactly 1.0 to pick strong; for
+      causal_llm classifier the score is bounded below 1.0 in practice,
+      so traffic lands on ``weak``.
+
+    Each test makes one real Inference Hub call. Cost scales with the
+    test count.
+    """
+
+    @staticmethod
+    def _config_with_threshold(
+        nvidia_config: dict[str, Any], threshold: float,
+    ) -> RouteLLMConfig:
+        strong_model = (
+            os.environ.get("ROUTELLM_E2E_STRONG_MODEL") or "openai/openai/gpt-5.2"
+        )
+        weak_model = (
+            os.environ.get("ROUTELLM_E2E_WEAK_MODEL") or "openai/gpt-5.2-mini"
+        )
+        return RouteLLMConfig(
+            strong=BackendTier(
+                model=strong_model,
+                api_key=nvidia_config["api_key"],
+                base_url=nvidia_config["base_url"],
+                backend_format=BackendFormat.OPENAI,
+            ),
+            weak=BackendTier(
+                model=weak_model,
+                api_key=nvidia_config["api_key"],
+                base_url=nvidia_config["base_url"],
+                backend_format=BackendFormat.OPENAI,
+            ),
+            threshold=threshold,
+            router_type=ROUTER_TYPE,
+            classifier_model=CLASSIFIER_MODEL,
+            enable_stats=True,
+        )
+
+    async def test_force_strong_returns_completion(
+        self, nvidia_config: dict[str, Any],
+    ) -> None:
+        cfg = self._config_with_threshold(nvidia_config, threshold=0.0)
+        bundle = MiddlewareBundle.from_factory(RouteLLMFactory(), cfg)
+        await _startup_chain(bundle)
+        try:
+            ctx, response = await _call_through_chain(bundle, _chat_request())
+        finally:
+            await _shutdown_chain(bundle)
+
+        assert ctx.metadata[CTX_ROUTELLM_TIER] == "strong"
+        assert ctx.metadata[CTX_PROXY_ACTUAL_MODEL] == cfg.strong.model
+        assert isinstance(response, CompletionChatResponse), type(response).__name__
+
+        choice = response.body.choices[0]
+        content = choice.message.content or ""
+        assert content.strip(), (
+            f"Expected non-empty completion; finish_reason={choice.finish_reason!r} "
+            f"usage={response.body.usage}"
+        )
+        logger.info(
+            "[strong] model=%s content[:80]=%r",
+            cfg.strong.model, content[:80],
+        )
+
+    async def test_force_weak_returns_completion(
+        self, nvidia_config: dict[str, Any],
+    ) -> None:
+        cfg = self._config_with_threshold(nvidia_config, threshold=1.0)
+        bundle = MiddlewareBundle.from_factory(RouteLLMFactory(), cfg)
+        await _startup_chain(bundle)
+        try:
+            ctx, response = await _call_through_chain(bundle, _chat_request())
+        finally:
+            await _shutdown_chain(bundle)
+
+        assert ctx.metadata[CTX_ROUTELLM_TIER] == "weak"
+        assert ctx.metadata[CTX_PROXY_ACTUAL_MODEL] == cfg.weak.model
+        assert isinstance(response, CompletionChatResponse), type(response).__name__
+
+        choice = response.body.choices[0]
+        content = choice.message.content or ""
+        assert content.strip(), (
+            f"Expected non-empty completion; finish_reason={choice.finish_reason!r} "
+            f"usage={response.body.usage}"
+        )
+        logger.info(
+            "[weak] model=%s content[:80]=%r",
+            cfg.weak.model, content[:80],
+        )
