@@ -129,11 +129,22 @@ class RouteLLMRequestProcessor(RequestProcessor):
         # only paid for when this processor's startup actually runs.
         from routellm.controller import Controller  # type: ignore[import-untyped]
 
-        controller = Controller(
-            routers=[self._config.router_type],
-            strong_model=self._config.strong.model,
-            weak_model=self._config.weak.model,
-        )
+        kwargs: dict[str, Any] = {
+            "routers": [self._config.router_type],
+            "strong_model": self._config.strong.model,
+            "weak_model": self._config.weak.model,
+        }
+        # Override the router's default checkpoint when the caller
+        # supplied one. Mirrors V1's routellm strategy:
+        #   config={router_type: {"checkpoint_path": <model id>}}
+        # The ``random`` router has no checkpoint to override.
+        if self._config.classifier_model and self._config.router_type != "random":
+            kwargs["config"] = {
+                self._config.router_type: {
+                    "checkpoint_path": self._config.classifier_model,
+                },
+            }
+        controller = Controller(**kwargs)
         return controller.routers[self._config.router_type]  # type: ignore[no-any-return]
 
     async def _unload_classifier(self, value: _ClassifierProtocol) -> None:  # noqa: ARG002
