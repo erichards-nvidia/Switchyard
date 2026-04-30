@@ -59,6 +59,31 @@ def _make_anthropic_message(content: str = "Hi there", model: str = "claude-sonn
     )
 
 
+def _make_responses_api_response(
+    *, content: str = "Hello from Responses", model: str = "gpt-4o",
+) -> OpenAIResponse:
+    return OpenAIResponse(
+        id="resp_test",
+        created_at=1700000000,
+        model=model,
+        object="response",
+        output=[
+            {
+                "type": "message",
+                "id": "msg_test",
+                "status": "completed",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": content, "annotations": []}],
+            }
+        ],
+        tool_choice="auto",
+        tools=[],
+        status="completed",
+        parallel_tool_calls=True,
+        text={"format": {"type": "text"}},
+    )
+
+
 # =========================================================================
 # to_openai_chat
 # =========================================================================
@@ -88,12 +113,18 @@ class TestToOpenAIChat:
         assert result.body.choices[0].message.content == "Hello world"
         assert result.body.choices[0].finish_reason == "stop"
 
-    def test_responses_api_not_implemented(self):
-        """ResponsesApiChatResponse → OpenAI is not implemented."""
-        resp = MagicMock(spec=ResponsesApiChatResponse)
-        type(resp).response_type = property(lambda self: None)
-        with pytest.raises(NotImplementedError):
-            E.to_openai_chat(resp)
+    def test_responses_api_to_openai(self):
+        """ResponsesApiChatResponse is converted to CompletionChatResponse."""
+        resp = ResponsesApiChatResponse(
+            _make_responses_api_response(content="Hello from Responses"),
+        )
+        result = E.to_openai_chat(resp)
+
+        assert isinstance(result, CompletionChatResponse)
+        assert isinstance(result.body, ChatCompletion)
+        assert result.body.model == "gpt-4o"
+        assert result.body.choices[0].message.content == "Hello from Responses"
+        assert result.body.choices[0].finish_reason == "stop"
 
 
 # =========================================================================
