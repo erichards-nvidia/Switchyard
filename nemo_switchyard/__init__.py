@@ -94,10 +94,21 @@ from nemo_switchyard.foundation.infra import (
     registered_names,
     unregister,
 )
+from nemo_switchyard.foundation.infra.backends.routellm_llm_backend import (
+    CTX_ROUTELLM_TIER,
+    RouteLLMLLMBackend,
+)
 from nemo_switchyard.foundation.infra.factories import (
     IntakeSinkFactory,
     PassthroughConfig,
     PassthroughFactory,
+)
+from nemo_switchyard.foundation.infra.factories.routellm import (
+    RouteLLMConfig,
+    RouteLLMFactory,
+)
+from nemo_switchyard.foundation.infra.processors.routellm_request_processor import (
+    RouteLLMRequestProcessor,
 )
 from nemo_switchyard.foundation.translation import (
     ChatRequestTranslationEngine,
@@ -207,6 +218,12 @@ __all__ = [
     "BackendTier",
     "RoutingStats",
     "ModelTokenStats",
+    # RouteLLM (V2)
+    "CTX_ROUTELLM_TIER",
+    "RouteLLMConfig",
+    "RouteLLMFactory",
+    "RouteLLMLLMBackend",
+    "RouteLLMRequestProcessor",
     # Translation engines (V2)
     "ChatRequestTranslationEngine",
     "ChatResponseTranslationEngine",
