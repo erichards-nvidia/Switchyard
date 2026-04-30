@@ -118,18 +118,26 @@ class TestModelTokenStats:
         assert bucket.calls == 2
         assert bucket.prompt_tokens == 0  # tokens unaffected
 
-    def test_subset_violation_logs_warning(
-        self, caplog: pytest.LogCaptureFixture,
-    ) -> None:
+    def test_subset_violation_logs_warning(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from nemo_switchyard.foundation.usage_cases.random_routing import (
+            random_routing_stats,
+        )
+
+        warnings: list[str] = []
+
+        def capture_warning(message: str, *args: object) -> None:
+            warnings.append(message % args if args else message)
+
+        monkeypatch.setattr(random_routing_stats.log, "warning", capture_warning)
+
         bucket = ModelTokenStats(tier="strong")
-        with caplog.at_level("WARNING"):
-            bucket.record_usage(
-                prompt_tokens=100,
-                completion_tokens=10,
-                cached_tokens=80,
-                cache_creation_tokens=50,  # cached + creation = 130 > 100
-            )
-        assert any("inconsistent usage" in r.message for r in caplog.records)
+        bucket.record_usage(
+            prompt_tokens=100,
+            completion_tokens=10,
+            cached_tokens=80,
+            cache_creation_tokens=50,  # cached + creation = 130 > 100
+        )
+        assert any("inconsistent usage" in message for message in warnings)
         # Still records — provider truth preserved.
         assert bucket.cached_tokens == 80
         assert bucket.cache_creation_tokens == 50

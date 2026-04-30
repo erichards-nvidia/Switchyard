@@ -474,7 +474,10 @@ class TestLaunchCodex:
         assert isinstance(captured_switchyard["backend"], OpenAILLMBackend)
 
     def test_random_routing_uses_random_backend(self, monkeypatch):
-        """Codex can launch against a random-routing Switchyard."""
+        """Codex can launch against a stats-wrapped random-routing Switchyard."""
+        from nemo_switchyard.foundation.infra.backends.stats_llm_backend import (
+            StatsLLMBackend,
+        )
         from nemo_switchyard.foundation.usage_cases.random_routing import (
             RandomRoutingLLMBackend,
         )
@@ -519,4 +522,6 @@ class TestLaunchCodex:
         )
         launch_codex_random_routing(config=config, port=None, codex_args=[])
 
-        assert isinstance(captured_switchyard["backend"], RandomRoutingLLMBackend)
+        backend = captured_switchyard["backend"]
+        assert isinstance(backend, StatsLLMBackend)
+        assert isinstance(backend._inner, RandomRoutingLLMBackend)
