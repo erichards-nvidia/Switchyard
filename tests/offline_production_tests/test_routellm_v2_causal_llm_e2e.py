@@ -112,13 +112,17 @@ def nvidia_config() -> dict[str, Any]:
 
 @pytest.fixture(scope="module")
 def routellm_config(nvidia_config: dict[str, Any]) -> RouteLLMConfig:
+    # Defaults match the LiteLLM-gateway catalog format
+    # (``<cloud>/<provider>/<model>``) at
+    # ``inference-api.nvidia.com``. Override via the env vars below if
+    # your key is whitelisted for different ids.
     strong_model = (
         os.environ.get("ROUTELLM_E2E_STRONG_MODEL")
-        or "openai/openai/gpt-5.2"
+        or "azure/openai/gpt-5.2"
     )
     weak_model = (
         os.environ.get("ROUTELLM_E2E_WEAK_MODEL")
-        or "openai/gpt-5.2-mini"
+        or "azure/openai/gpt-5.2-mini"
     )
     return RouteLLMConfig(
         strong=BackendTier(
@@ -346,10 +350,10 @@ class TestEndToEndCompletion:
         nvidia_config: dict[str, Any], threshold: float,
     ) -> RouteLLMConfig:
         strong_model = (
-            os.environ.get("ROUTELLM_E2E_STRONG_MODEL") or "openai/openai/gpt-5.2"
+            os.environ.get("ROUTELLM_E2E_STRONG_MODEL") or "azure/openai/gpt-5.2"
         )
         weak_model = (
-            os.environ.get("ROUTELLM_E2E_WEAK_MODEL") or "openai/gpt-5.2-mini"
+            os.environ.get("ROUTELLM_E2E_WEAK_MODEL") or "azure/openai/gpt-5.2-mini"
         )
         return RouteLLMConfig(
             strong=BackendTier(
