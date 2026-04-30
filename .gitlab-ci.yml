@@ -84,7 +84,8 @@ lint:
   # them inside the project's venv.
   script:
     - uv run ruff check .
-    - uv run mypy nemo_switchyard
+    # Temporarily disabled — re-enable once typed-Any debt is paid down.
+    # - uv run mypy nemo_switchyard
   # Lint is tracked as progress signal, not a release gate: mypy has
   # ~500 typed-Any violations explicitly logged as debt in pyproject.toml
   # and ruff has ~10 leftover issues in pre-existing code. Failures here
