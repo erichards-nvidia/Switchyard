@@ -140,6 +140,37 @@ def routellm_config(nvidia_config: dict[str, Any]) -> RouteLLMConfig:
     )
 
 
+@pytest.fixture(scope="module", autouse=True)
+async def _classifier_keeper(routellm_config: RouteLLMConfig):  # type: ignore[no-untyped-def]
+    """Hold one ResourceCache reference for the entire module run.
+
+    Without this fixture, every test that does ``startup()`` + ``shutdown()``
+    drops the cache refcount back to 0 between tests, evicting the entry
+    and forcing a full HF download + GPU load on every test. The
+    eviction-on-zero behaviour is correct for production
+    (cleanly-torn-down chains shouldn't leak GPU memory) but pessimal
+    for a test module where six tests share the same classifier.
+
+    This fixture acquires one reference at module setup, yields, then
+    releases at module teardown — keeping refcount ≥ 1 across every
+    individual test. Tests' own startup/shutdown cycles just bump 1→2→1
+    and the loader runs exactly once for the whole file.
+
+    ``autouse=True`` so individual tests don't need to know it exists.
+    """
+    keeper = RouteLLMRequestProcessor(routellm_config)
+    await keeper.startup()
+    try:
+        logger.info(
+            "Classifier loaded once for module (router=%s model=%s)",
+            ROUTER_TYPE, CLASSIFIER_MODEL,
+        )
+        yield keeper
+    finally:
+        await keeper.shutdown()
+        logger.info("Classifier released at module teardown")
+
+
 # --------------------------------------------------------------------------
 # Tests
 # --------------------------------------------------------------------------
