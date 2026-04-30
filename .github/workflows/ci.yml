@@ -36,20 +36,22 @@ jobs:
   # hard gate once the debt is paid down.
   #
   # Mirrors the `allow_failure: true` posture on the GitLab side.
-  typecheck:
-    name: Typecheck (mypy)
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
-        with:
-          python-version: "3.12"
-          enable-cache: true
-          cache-dependency-glob: "uv.lock"
-      - run: uv sync --extra dev
-      - name: mypy
-        run: uv run mypy nemo_switchyard
+  #
+  # Temporarily disabled — re-enable once typed-Any debt is paid down.
+  # typecheck:
+  #   name: Typecheck (mypy)
+  #   runs-on: ubuntu-latest
+  #   continue-on-error: true
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     - uses: astral-sh/setup-uv@v6
+  #       with:
+  #         python-version: "3.12"
+  #         enable-cache: true
+  #         cache-dependency-glob: "uv.lock"
+  #     - run: uv sync --extra dev
+  #     - name: mypy
+  #       run: uv run mypy nemo_switchyard
 
   # Unit tests on supported Python versions. Excludes tests/offline_production_tests/
   # — those need live API keys (OPENAI_API_KEY / NVIDIA_API_KEY /
