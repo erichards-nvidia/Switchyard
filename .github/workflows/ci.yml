@@ -51,25 +51,26 @@ jobs:
       - name: mypy
         run: uv run mypy nemo_switchyard
 
-  # Unit tests on Python 3.12. Excludes tests/offline_production_tests/
+  # Unit tests on supported Python versions. Excludes tests/offline_production_tests/
   # — those need live API keys (OPENAI_API_KEY / NVIDIA_API_KEY /
   # ANTHROPIC_API_KEY) and will be wired up under a separate ticket
   # once secrets are in place.
   #
-  # Multi-version matrix (3.10 / 3.11) deferred to a follow-up — bring
-  # it back once the unit-test suite is consistently green on 3.12.
-  #
   # Non-blocking for the same reason as `lint` — pre-existing failures
   # shouldn't block PRs while debt is being paid down.
   test:
-    name: Tests (Python 3.12)
+    name: Tests (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
     continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
           enable-cache: true
           cache-dependency-glob: "uv.lock"
       # `--extra v1` pulls the legacy RouteLLM / agents stack so

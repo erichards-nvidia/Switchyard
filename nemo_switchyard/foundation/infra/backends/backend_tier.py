@@ -52,7 +52,7 @@ class BackendTier(BaseModel):
     :class:`LLMBackendTuning` (a dataclass, not a Pydantic model).
     """
 
-    model_config: ClassVar = ConfigDict(
+    model_config: ClassVar[ConfigDict] = ConfigDict(
         frozen=True,
         protected_namespaces=(),
         arbitrary_types_allowed=True,

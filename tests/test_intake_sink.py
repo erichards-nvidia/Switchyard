@@ -86,6 +86,49 @@ def _chunk(
     )
 
 
+def _responses_response_dict(
+    *,
+    response_id: str = "resp_123",
+    model: str = "gpt-4o",
+    text: str = "hello",
+    input_tokens: int = 0,
+    output_tokens: int = 0,
+) -> dict[str, object]:
+    return {
+        "id": response_id,
+        "object": "response",
+        "created_at": 1700000000,
+        "model": model,
+        "output": [
+            {
+                "type": "message",
+                "id": "msg_123",
+                "status": "completed",
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "output_text",
+                        "text": text,
+                        "annotations": [],
+                    }
+                ],
+            }
+        ],
+        "status": "completed",
+        "parallel_tool_calls": True,
+        "tool_choice": "auto",
+        "tools": [],
+        "text": {"format": {"type": "text"}},
+        "usage": {
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "total_tokens": input_tokens + output_tokens,
+            "input_tokens_details": {"cached_tokens": 0},
+            "output_tokens_details": {"reasoning_tokens": 0},
+        },
+    }
+
+
 class _FakeIntakeClient:
     def __init__(self) -> None:
         self.enqueue = AsyncMock()
@@ -518,26 +561,12 @@ class TestIntakeResponseProcessor:
         async def source():
             yield {
                 "type": "response.created",
-                "response": {
-                    "id": "resp_123",
-                    "model": "gpt-4o",
-                    "usage": {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0},
-                },
+                "response": _responses_response_dict(text="", input_tokens=0, output_tokens=0),
             }
             yield {"type": "response.output_text.delta", "delta": "hello"}
             yield {
                 "type": "response.completed",
-                "response": {
-                    "id": "resp_123",
-                    "model": "gpt-4o",
-                    "output": [
-                        {
-                            "type": "message",
-                            "content": [{"type": "output_text", "text": "hello"}],
-                        },
-                    ],
-                    "usage": {"input_tokens": 11, "output_tokens": 4, "total_tokens": 15},
-                },
+                "response": _responses_response_dict(input_tokens=11, output_tokens=4),
             }
 
         response = ResponsesApiStreamingChatResponse(ResponsesApiStream(source()))

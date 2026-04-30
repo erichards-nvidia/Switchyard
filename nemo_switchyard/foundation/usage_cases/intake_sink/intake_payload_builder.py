@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from functools import cache
 from importlib.metadata import PackageNotFoundError, version
 from typing import cast
@@ -255,5 +255,5 @@ def _switchyard_version() -> str:
 def _created_at_iso(started_at_ms: int | None, ended_at_ms: int | None) -> str:
     source_ms = started_at_ms if started_at_ms is not None else ended_at_ms
     if source_ms is None:
-        return datetime.now(UTC).isoformat()
-    return datetime.fromtimestamp(source_ms / 1000, tz=UTC).isoformat()
+        return datetime.now(timezone.utc).isoformat()
+    return datetime.fromtimestamp(source_ms / 1000, tz=timezone.utc).isoformat()
