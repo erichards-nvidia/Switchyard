@@ -63,7 +63,7 @@ class RequestProcessor(ABC):
 
     Processors that load expensive resources (classifiers, large HTTP
     clients, background pollers) should acquire/release them through
-    :class:`~switchyard.core.infra.resource_cache.ResourceCache`
+    :class:`~switchyard.lib.resource_cache.ResourceCache`
     in these hooks so multiple processors with the same config share one
     copy.
     """
@@ -127,7 +127,7 @@ class ResponseProcessor(ABC):
       before discarding the processor. Default no-op.
 
     See :class:`RequestProcessor` for the resource-sharing pattern via
-    :class:`~switchyard.core.infra.resource_cache.ResourceCache`.
+    :class:`~switchyard.lib.resource_cache.ResourceCache`.
     """
 
     @abstractmethod

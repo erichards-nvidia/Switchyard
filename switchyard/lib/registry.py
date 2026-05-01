@@ -10,11 +10,11 @@ their own LLM backend — NMP IGW today, possibly Studio / Evaluator
 later — look up a factory by name, validate their raw config through it,
 and slot the resulting pipelines around their backend.
 
-Factories are deliberately host-agnostic: they live in ``foundation/``,
-they don't know about IGW or NMP, and the same registry is usable from
-the SwitchyardV2 CLI / standalone server. NMP-specific concerns (IGW
-``ModelProvider`` resolution, request-id keying, etc.) belong to the
-bridge layer (M3, SWITCH-168), not here.
+Factories are deliberately host-agnostic: they live in
+``switchyard/lib/factories/``, they don't know about IGW or NMP, and
+the same registry is usable from the SwitchyardV2 CLI / standalone
+server. NMP-specific concerns (IGW ``ModelProvider`` resolution,
+request-id keying, etc.) belong to the bridge layer, not here.
 
 Discovery uses the ``switchyard.middlewares`` entry-point group.
 Each entry-point is a module path; importing the module triggers a
