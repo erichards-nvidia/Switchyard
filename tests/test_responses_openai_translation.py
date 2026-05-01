@@ -1,8 +1,8 @@
-"""Tests for nemo_switchyard.foundation.translation.responses_openai."""
+"""Tests for switchyard.foundation.translation.responses_openai."""
 
 from unittest.mock import MagicMock
 
-from nemo_switchyard.foundation.translation.responses_openai import (
+from switchyard.lib.translation.responses_openai import (
     convert_chat_response_to_responses,
     convert_responses_request_to_chat_completions,
 )

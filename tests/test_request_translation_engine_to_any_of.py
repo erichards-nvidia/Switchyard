@@ -10,13 +10,13 @@ Covers the four behaviors:
 
 import pytest
 
-from nemo_switchyard.foundation.chat_request import (
+from switchyard.lib.chat_request import (
     AnthropicChatRequest,
     ChatRequestType,
     OpenAIChatRequest,
     ResponsesChatRequest,
 )
-from nemo_switchyard.foundation.translation.request_engine import (
+from switchyard.lib.translation.request_engine import (
     ChatRequestTranslationEngine,
 )
 

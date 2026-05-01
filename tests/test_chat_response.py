@@ -16,7 +16,7 @@ from openai.types.completion_usage import CompletionUsage
 from openai.types.responses import Response as OpenAIResponse
 from openai.types.responses import ResponseTextDeltaEvent
 
-from nemo_switchyard.foundation.chat_response import (
+from switchyard.lib.chat_response import (
     AnthropicChatResponse,
     AnthropicResponseStream,
     AnthropicStreamingChatResponse,

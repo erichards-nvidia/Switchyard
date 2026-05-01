@@ -7,7 +7,7 @@ import dataclasses
 
 import pytest
 
-from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
+from switchyard.lib.backends.llm_backend_tuning import (
     OPENAI_UNSUPPORTED_REASONING_EFFORTS,
     LLMBackendTuning,
     ReasoningEffort,

@@ -12,9 +12,8 @@ from openai.types.chat.chat_completion_chunk import ChoiceDelta
 from openai.types.chat.chat_completion_message import ChatCompletionMessage
 from openai.types.completion_usage import CompletionUsage
 
-from nemo_switchyard.core.proxy_context import ProxyContext
-from nemo_switchyard.foundation.chat_request import OpenAIChatRequest, ResponsesChatRequest
-from nemo_switchyard.foundation.chat_response import (
+from switchyard.lib.chat_request import OpenAIChatRequest, ResponsesChatRequest
+from switchyard.lib.chat_response import (
     AnthropicResponseStream,
     AnthropicStreamingChatResponse,
     CompletionChatResponse,
@@ -22,23 +21,24 @@ from nemo_switchyard.foundation.chat_response import (
     ResponsesApiStreamingChatResponse,
     StreamingChatResponse,
 )
-from nemo_switchyard.foundation.chat_response.openai_chat import ResponseStream
-from nemo_switchyard.foundation.infra.request_metadata import (
-    CTX_REQUEST_METADATA,
-    IntakeRequestMetadata,
-    RequestMetadata,
-)
-from nemo_switchyard.foundation.usage_cases.intake_sink import (
+from switchyard.lib.chat_response.openai_chat import ResponseStream
+from switchyard.lib.factories.intake_sink import IntakeSinkConfig
+from switchyard.lib.processors import (
     IntakeClient,
     IntakePayloadBuilder,
     IntakeRequestProcessor,
     IntakeResponseProcessor,
-    IntakeSinkConfig,
 )
-from nemo_switchyard.foundation.usage_cases.intake_sink.intake_payload_builder import (
+from switchyard.lib.processors.intake_payload_builder import (
     INTAKE_INBOUND_FORMAT_KEY,
     INTAKE_REQUEST_SNAPSHOT_KEY,
     INTAKE_SKIP_KEY,
+)
+from switchyard.lib.proxy_context import ProxyContext
+from switchyard.lib.request_metadata import (
+    CTX_REQUEST_METADATA,
+    IntakeRequestMetadata,
+    RequestMetadata,
 )
 
 

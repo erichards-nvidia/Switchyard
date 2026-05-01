@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from nemo_switchyard.foundation.translation.responses_openai import (
+from switchyard.lib.translation.responses_openai import (
     _convert_input_items_to_messages,
 )
 

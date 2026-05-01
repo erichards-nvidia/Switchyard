@@ -1,18 +1,18 @@
-"""Tests for nemo_switchyard.foundation.infra — role ABCs."""
+"""Tests for switchyard.foundation.infra — role ABCs."""
 
 import pytest
 from openai.types.chat import ChatCompletion
 from openai.types.chat.chat_completion import Choice
 from openai.types.chat.chat_completion_message import ChatCompletionMessage
 
-from nemo_switchyard.core.proxy_context import ProxyContext
-from nemo_switchyard.foundation.chat_request import ChatRequestType, OpenAIChatRequest
-from nemo_switchyard.foundation.chat_response import CompletionChatResponse
-from nemo_switchyard.foundation.infra import (
+from switchyard.lib.chat_request import ChatRequestType, OpenAIChatRequest
+from switchyard.lib.chat_response import CompletionChatResponse
+from switchyard.lib.proxy_context import ProxyContext
+from switchyard.lib.request_pipeline import RequestPipeline
+from switchyard.lib.response_pipeline import ResponsePipeline
+from switchyard.lib.roles import (
     LLMBackend,
-    RequestPipeline,
     RequestProcessor,
-    ResponsePipeline,
     ResponseProcessor,
     ResponseTranslator,
 )

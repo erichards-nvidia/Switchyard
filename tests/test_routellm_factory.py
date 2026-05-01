@@ -4,26 +4,26 @@ from __future__ import annotations
 
 import pytest
 
-from nemo_switchyard.foundation.infra.backends.backend_tier import BackendTier
-from nemo_switchyard.foundation.infra.backends.routellm_llm_backend import (
+from switchyard.lib.backends.backend_tier import BackendTier
+from switchyard.lib.backends.routellm_llm_backend import (
     RouteLLMLLMBackend,
 )
-from nemo_switchyard.foundation.infra.backends.stats_llm_backend import StatsLLMBackend
-from nemo_switchyard.foundation.infra.factories.routellm import (
+from switchyard.lib.backends.stats_llm_backend import StatsLLMBackend
+from switchyard.lib.factories.routellm.factory import (
     RouteLLMConfig,
     RouteLLMFactory,
 )
-from nemo_switchyard.foundation.infra.processors.routellm_request_processor import (
+from switchyard.lib.processors.routellm_request_processor import (
     RouteLLMRequestProcessor,
 )
-from nemo_switchyard.foundation.infra.processors.stats_request_processor import (
+from switchyard.lib.processors.stats_request_processor import (
     StatsRequestProcessor,
 )
-from nemo_switchyard.foundation.infra.processors.stats_response_processor import (
+from switchyard.lib.processors.stats_response_processor_accumulator import (
     StatsResponseProcessor,
 )
-from nemo_switchyard.foundation.infra.registry import lookup
-from nemo_switchyard.foundation.infra.translators.default_response_translator import (
+from switchyard.lib.registry import lookup
+from switchyard.lib.translators.default_response_translator import (
     DefaultResponseTranslator,
 )
 
@@ -40,7 +40,7 @@ class TestRegistryRegistration:
     def test_lookup_by_name(self):
         # The factory registers itself on import; importing the module
         # ensures the side effect has run.
-        from nemo_switchyard.foundation.infra.factories import routellm  # noqa: F401
+        from switchyard.lib.factories.routellm import factory as routellm  # noqa: F401
 
         factory = lookup("routellm")
         assert isinstance(factory, RouteLLMFactory)

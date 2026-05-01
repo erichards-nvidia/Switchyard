@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import stat
 
-from nemo_switchyard.foundation.cli.config.user_config import (
+from switchyard.cli.config.user_config import (
     DEFAULT_INFERENCE_HUB_BASE_URL,
     PRIMARY_TIER,
     WEAK_TIER,

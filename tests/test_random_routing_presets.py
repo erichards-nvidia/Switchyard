@@ -17,11 +17,11 @@ from __future__ import annotations
 
 import pytest
 
-from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
+from switchyard.lib.backends.llm_backend_tuning import (
     LLMBackendTuning,
     ReasoningEffort,
 )
-from nemo_switchyard.foundation.usage_cases.random_routing import (
+from switchyard.lib.factories.random_routing import (
     BackendFormat,
     RandomRoutingConfig,
     RandomRoutingPresets,
@@ -463,6 +463,6 @@ class TestStrictness:
 
 def test_public_api_exposes_random_routing_presets():
     """``RandomRoutingPresets`` is importable from the top-level package."""
-    from nemo_switchyard import RandomRoutingPresets as _Presets
+    from switchyard import RandomRoutingPresets as _Presets
 
     assert _Presets is RandomRoutingPresets

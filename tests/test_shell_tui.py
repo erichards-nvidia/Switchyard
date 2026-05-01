@@ -29,7 +29,7 @@ import tty
 
 import pytest
 
-from nemo_switchyard.foundation.server.shell_tui import ShellTUI
+from switchyard.server.shell_tui import ShellTUI
 
 
 def _make_tui(
@@ -46,7 +46,7 @@ def _make_tui(
 @pytest.fixture
 def fixed_winsize(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        "nemo_switchyard.foundation.server.shell_tui._get_winsize",
+        "switchyard.server.shell_tui._get_winsize",
         lambda _fd: (24, 80),
     )
 

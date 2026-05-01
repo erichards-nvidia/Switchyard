@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from nemo_switchyard.core.proxy_context import ProxyContext
-from nemo_switchyard.foundation.chat_request.openai_chat import OpenAIChatRequest
-from nemo_switchyard.foundation.infra.backends.backend_tier import BackendTier
-from nemo_switchyard.foundation.infra.backends.routellm_llm_backend import (
+from switchyard.lib.backends.backend_tier import BackendTier
+from switchyard.lib.backends.routellm_llm_backend import (
     CTX_ROUTELLM_TIER,
     RouteLLMLLMBackend,
 )
-from nemo_switchyard.foundation.infra.factories.routellm import RouteLLMConfig
+from switchyard.lib.chat_request.openai_chat import OpenAIChatRequest
+from switchyard.lib.factories.routellm.factory import RouteLLMConfig
+from switchyard.lib.proxy_context import ProxyContext
 
 
 def _make_backend() -> RouteLLMLLMBackend:
@@ -85,7 +85,7 @@ class TestBackendInit:
     def test_handles_distinct_api_endpoints(self):
         # Tiers carry their own api_key / base_url. The multi-tier
         # backend builds independent inner backends from these.
-        from nemo_switchyard.foundation.infra.backends.backend_tier import (
+        from switchyard.lib.backends.backend_tier import (
             BackendFormat,
         )
 

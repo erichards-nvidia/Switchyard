@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from nemo_switchyard.foundation.cli.model_catalog.model_discovery import (
+from switchyard.cli.model_catalog.model_discovery import (
     choose_default_claude_model,
     choose_default_codex_model,
     claude_model_candidates,

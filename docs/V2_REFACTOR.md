@@ -547,7 +547,7 @@ for programmatic use — just not for the CLI:
 
 ```python
 # Library mode — no config file, no server
-from nemo_switchyard.recipes import passthrough
+from switchyard.lib.factories import passthrough
 switchyard = passthrough(api_key="...", base_url="...")
 response = await switchyard.call(request)
 ```

@@ -3,9 +3,9 @@ requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "nemo-switchyard"
-version = "0.2.0.dev1"
-description = "A chainable LLM routing service with strategy pattern for intelligent model switching"
+name = "switchyard"
+version = "1.0.0"
+description = "V2 foundation: typed, composable LLM routing with request/response translation and multi-backend orchestration"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
@@ -23,59 +23,49 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 
-# Core dependencies — everything `nemo-switchyard launch claude`,
-# `passthrough`, and the V1 pure-passthrough subcommands need. No ML /
-# GPU / orchestrator packages. Heavy deps live in optional extras below.
+# Core dependencies — minimal set for V2 foundation library (core/ + recipes/).
+# No server, CLI, ML, GPU, or orchestrator packages.
+# Users install extras based on their use case:
+#   pip install switchyard                 # Core + recipes only
+#   pip install switchyard[server]         # Add FastAPI/Uvicorn for e2e
+#   pip install switchyard[cli]            # Add prompt-toolkit for CLI
+#   pip install switchyard[all]            # Everything
 dependencies = [
     "openai>=2.30.0,<3.0",
     "anthropic>=0.94.1,<1.0",
-    "fastapi>=0.109.0,<1.0",
-    "uvicorn[standard]>=0.27.0,<1.0",
-    "sse-starlette>=2.0.0,<3.0",
     "httpx>=0.28.0,<1.0",
-    "prompt-toolkit>=3.0.52,<4.0",
+    "pydantic>=2.0.0,<3.0",
 ]
 
 [project.optional-dependencies]
-# GPU / ML stack needed for V1 RouteLLM strong/weak routing and the V2
-# random-routing usage-case (used by ``launch claude --preset``).
-# Drags torch, transformers, scikit-learn, scipy, tokenizers, datasets,
-# pandas, pyarrow, numpy — ~800 MB of wheels. Named ``gpu`` because
-# that's the real cost the user opts into (today pulled in by RouteLLM;
-# future GPU-accelerated features would land under the same extra).
+# Server dependencies — FastAPI + Uvicorn for e2e users who want to run
+# switchyard as a proxy. Not needed for library-only usage.
+server = [
+    "fastapi>=0.109.0,<1.0",
+    "uvicorn[standard]>=0.27.0,<1.0",
+    "sse-starlette>=2.0.0,<3.0",
+]
+
+# CLI dependencies — prompt-toolkit for Claude Code launcher and ShellTUI.
+# Only needed for users running the switchyard CLI.
+cli = [
+    "prompt-toolkit>=3.0.52,<4.0",
+]
+
+# GPU / ML stack needed for RouteLLM-based routing (V2 RouteLLMFactory
+# and RouteLLMRequestProcessor). Also used by the random-routing
+# usage-case. Drags torch, transformers, scikit-learn, scipy, tokenizers,
+# datasets, pandas, pyarrow, numpy — ~800 MB of wheels. Named ``gpu``
+# because that's the real cost the user opts into.
 gpu = [
     "routellm[serve]>=0.1.0,<1.0",
 ]
 
-# V1 OpenAI Agents-SDK orchestrator (under
-# ``nemo_switchyard.deprecated.agents_sdk``). Drags mcp, typer,
-# griffelib, docstring-parser. Kept optional since the V2 langgraph
-# orchestrator is the recommended replacement.
-agents = [
-    "openai-agents>=0.13.0,<1.0",
+# Everything — all optional dependencies for full-featured deployment.
+all = [
+    "switchyard[server,cli,gpu]",
 ]
 
-# V1 umbrella — pulls every heavy dep the legacy paths need (GPU stack
-# + Agents-SDK). Convenient single extra for "give me everything V1
-# needs".
-#
-# Deps are listed inline rather than via self-references
-# (``nemo-switchyard[gpu,agents]``) because pip <25 mis-parses that
-# form at METADATA load time (``InvalidVersion: 'gpu'``) and refuses
-# to install the wheel. Keep in sync with ``[gpu]`` and ``[agents]``.
-v1 = [
-    "routellm[serve]>=0.1.0,<1.0",
-    "openai-agents>=0.13.0,<1.0",
-]
-
-benchmark = [
-    "harbor @ git+https://github.com/laude-institute/harbor.git@edff2f966ad398a5b2bf9d97f2f17c59c54c4065 ; python_version >= '3.12'",
-]
-langgraph = [
-    "langgraph>=0.3",
-    "langchain-mcp-adapters>=0.1",
-    "langchain-openai>=0.3",
-]
 dev = [
     "pytest>=7.4.0",
     "pytest-asyncio>=0.21.0",
@@ -87,28 +77,23 @@ dev = [
     "mypy>=1.0.0",
     "httpx>=0.28.0",
     "socksio>=1.0.0",
+    "switchyard[server]",
 ]
 
 [project.scripts]
-nemo-switchyard = "nemo_switchyard.foundation.cli.switchyard_v2_cli:main"
-nemo-switchyard-v1 = "nemo_switchyard.server.run_server:main"
-nemo-switchyard-openai = "nemo_switchyard.server.run_openai_server:main"
-nemo-switchyard-anthropic = "nemo_switchyard.server.run_anthropic_server:main"
-nemo-switchyard-opencode = "nemo_switchyard.server.run_opencode_server:main"
-nemo-switchyard-benchmark = "benchmark.run_benchmarks:main"
-nemo-switchyard-perf = "benchmark.perf.perf_runner:main"
+switchyard = "switchyard.cli.switchyard_v2_cli:main"
 
 [project.urls]
-Homepage = "https://gitlab-master.nvidia.com/aire/agents/nemo-switchyard"
-Repository = "https://gitlab-master.nvidia.com/aire/agents/nemo-switchyard"
-Issues = "https://gitlab-master.nvidia.com/aire/agents/nemo-switchyard/-/issues"
+Homepage = "https://github.com/NVIDIA-dev/switchyard"
+Repository = "https://github.com/NVIDIA-dev/switchyard"
+Issues = "https://github.com/NVIDIA-dev/switchyard/issues"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["nemo_switchyard*", "benchmark*"]
+include = ["switchyard*"]
 
 [tool.setuptools.package-data]
-nemo_switchyard = ["py.typed"]
+switchyard = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -132,7 +117,8 @@ ignore_missing_imports = true
 
 # Problem 2 scoreboard: every `data: Any` annotation is a tracked error.
 # 303 violations today — each one fixed = one step toward typed chain.
-disallow_any_explicit = true
+# Disabled for V2-only release; can be re-enabled as part of gradual typing effort.
+# disallow_any_explicit = true
 
 # Readability
 pretty = true
@@ -156,4 +142,4 @@ select = ["E", "F", "I", "W", "UP", "B", "C4"]
 ignore = ["E501"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["nemo_switchyard"]
+known-first-party = ["switchyard"]

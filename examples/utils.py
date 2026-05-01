@@ -1,5 +1,5 @@
 """
-Utility functions for NemoSwitchyard examples.
+Utility functions for Switchyard examples.
 
 This module provides common configuration loading for all examples.
 """
@@ -14,9 +14,9 @@ REPO_ROOT = Path(__file__).parent.parent
 # Path to secrets file
 SECRETS_FILE = REPO_ROOT / "secrets" / "secrets.json"
 
-# Defaults for NVIDIA inference API
-DEFAULT_BASE_URL = "https://integrate.api.nvidia.com/v1"
-DEFAULT_MODEL = "meta/llama-3.1-8b-instruct"
+# Defaults for OpenAI API
+DEFAULT_BASE_URL = "https://api.openai.com/v1"
+DEFAULT_MODEL = "gpt-4o-mini"
 
 
 def load_secrets() -> dict:
@@ -37,7 +37,7 @@ def get_config() -> dict:
     Get API configuration from environment variables or secrets file.
 
     Priority:
-        1. Environment variables (NVIDIA_API_KEY, NVIDIA_BASE_URL, NVIDIA_MODEL)
+        1. Environment variables (OPENAI_API_KEY, OPENAI_BASE_URL)
         2. Secrets file (secrets/secrets.json)
         3. Defaults for base_url and model
 
@@ -45,18 +45,18 @@ def get_config() -> dict:
         Dictionary with api_key, base_url, and model.
     """
     secrets = load_secrets()
-    nvidia_secrets = secrets.get("nvidia", {})
+    openai_secrets = secrets.get("openai", {})
 
     return {
-        "api_key": os.environ.get("NVIDIA_API_KEY") or nvidia_secrets.get("api_key"),
+        "api_key": os.environ.get("OPENAI_API_KEY") or openai_secrets.get("api_key"),
         "base_url": (
-            os.environ.get("NVIDIA_BASE_URL")
-            or nvidia_secrets.get("base_url")
+            os.environ.get("OPENAI_BASE_URL")
+            or openai_secrets.get("base_url")
             or DEFAULT_BASE_URL
         ),
         "model": (
-            os.environ.get("NVIDIA_MODEL")
-            or nvidia_secrets.get("model")
+            os.environ.get("OPENAI_MODEL")
+            or openai_secrets.get("model")
             or DEFAULT_MODEL
         ),
     }
@@ -88,7 +88,7 @@ def check_api_key(config: dict) -> bool:
     print("Error: API key not found.")
     print()
     print("Set it via environment variable:")
-    print("    export NVIDIA_API_KEY='your-api-key'")
+    print("    export OPENAI_API_KEY='sk-...'")
     print()
     print("Or create secrets/secrets.json (copy from secrets/secrets.template.json)")
     return False

@@ -5,11 +5,11 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from nemo_switchyard.foundation.infra.backends.backend_tier import (
+from switchyard.lib.backends.backend_tier import (
     BackendFormat,
     BackendTier,
 )
-from nemo_switchyard.foundation.infra.factories.routellm import RouteLLMConfig
+from switchyard.lib.factories.routellm.factory import RouteLLMConfig
 
 
 def _tier(model: str = "gpt-4o-mini") -> BackendTier:

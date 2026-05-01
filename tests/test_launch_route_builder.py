@@ -1,10 +1,10 @@
-from nemo_switchyard.foundation.cli.config.user_config import LaunchRouteConfig
-from nemo_switchyard.foundation.cli.routing.route_builder import (
+from switchyard.cli.config.user_config import LaunchRouteConfig
+from switchyard.cli.routing.route_builder import (
     LaunchTierConnectivity,
     build_random_routing_config,
 )
-from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import ReasoningEffort
-from nemo_switchyard.foundation.usage_cases.random_routing import BackendFormat
+from switchyard.lib.backends.llm_backend_tuning import ReasoningEffort
+from switchyard.lib.factories.random_routing import BackendFormat
 
 
 def _connectivity() -> LaunchTierConnectivity:

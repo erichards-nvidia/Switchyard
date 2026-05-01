@@ -1,0 +1,73 @@
+version: '3.8'
+
+# Nemo Switchyard V2 Local Development Environment
+#
+# Usage:
+#   # Passthrough mode (single backend)
+#   docker-compose up
+#
+#   # Random routing (split traffic between two models)
+#   SWITCHYARD_RECIPE=random_routing docker-compose up
+#
+#   # RouteLLM intelligent routing
+#   SWITCHYARD_RECIPE=routellm docker-compose up
+
+services:
+  switchyard:
+    build:
+      context: ..
+      dockerfile: dev/Dockerfile
+    image: nemo-switchyard:local-dev
+    ports:
+      - "${SWITCHYARD_PORT:-4000}:4000"
+    env_file:
+      - path: ${SWITCHYARD_ENV_FILE:-.env.local}
+        required: false
+    environment:
+      # Choose recipe: passthrough, random_routing, routellm
+      SWITCHYARD_RECIPE: ${SWITCHYARD_RECIPE:-passthrough}
+
+      # API credentials (load from .env.local)
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      NVIDIA_API_KEY: ${NVIDIA_API_KEY}
+
+      # Model selection (for random_routing and routellm)
+      STRONG_MODEL: ${STRONG_MODEL:-gpt-4o}
+      WEAK_MODEL: ${WEAK_MODEL:-gpt-4o-mini}
+      THRESHOLD: ${THRESHOLD:-0.5}
+
+      # Server config
+      HOST: 0.0.0.0
+      PORT: 4000
+
+    # Mount source code for live reloading (remove for production)
+    volumes:
+      - ../nemo_switchyard:/app/nemo_switchyard
+      - /app/.venv
+
+    # Restart on crash for development
+    restart: unless-stopped
+
+    # Health check
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:4000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+# Optional: Add a test client for interactive testing
+  test-client:
+    image: python:3.12-slim
+    working_dir: /workspace
+    volumes:
+      - ../examples:/workspace/examples
+      - ../tests:/workspace/tests
+    command: tail -f /dev/null  # Keep container alive
+    depends_on:
+      switchyard:
+        condition: service_healthy
+    environment:
+      SWITCHYARD_URL: http://switchyard:4000

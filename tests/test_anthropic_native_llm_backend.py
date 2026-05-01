@@ -16,17 +16,17 @@ import httpx
 import pytest
 from anthropic import BadRequestError
 
-from nemo_switchyard.core.proxy_context import ProxyContext
-from nemo_switchyard.foundation.chat_request.anthropic import AnthropicChatRequest
-from nemo_switchyard.foundation.chat_request.base import ChatRequestType
-from nemo_switchyard.foundation.chat_request.openai_responses import ResponsesChatRequest
-from nemo_switchyard.foundation.chat_response.anthropic import (
+from switchyard.lib.backends.anthropic_native_llm_backend import (
+    AnthropicNativeLLMBackend,
+)
+from switchyard.lib.chat_request.anthropic import AnthropicChatRequest
+from switchyard.lib.chat_request.base import ChatRequestType
+from switchyard.lib.chat_request.openai_responses import ResponsesChatRequest
+from switchyard.lib.chat_response.anthropic import (
     AnthropicChatResponse,
     AnthropicStreamingChatResponse,
 )
-from nemo_switchyard.foundation.infra.backends.anthropic_native_llm_backend import (
-    AnthropicNativeLLMBackend,
-)
+from switchyard.lib.proxy_context import ProxyContext
 
 
 async def _fake_sdk_create(
@@ -257,7 +257,7 @@ class TestAnthropicNativeLLMBackendTuning:
     async def test_reasoning_effort_always_stripped_regardless_of_tuning(self):
         """``reasoning_effort`` is OpenAI-only and must never reach
         the Anthropic SDK, even with a passthrough tuning."""
-        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
+        from switchyard.lib.backends.llm_backend_tuning import (
             LLMBackendTuning,
         )
 
@@ -273,7 +273,7 @@ class TestAnthropicNativeLLMBackendTuning:
         assert "reasoning_effort" not in call_kwargs.get("extra_body", {})
 
     async def test_passthrough_leaves_client_thinking_untouched(self):
-        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
+        from switchyard.lib.backends.llm_backend_tuning import (
             LLMBackendTuning,
         )
 
@@ -300,7 +300,7 @@ class TestAnthropicNativeLLMBackendTuning:
     async def test_disabled_sets_thinking_type_disabled(self):
         """DISABLED is the explicit opt-out; maps to Anthropic's native
         ``thinking.type = "disabled"``."""
-        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
+        from switchyard.lib.backends.llm_backend_tuning import (
             LLMBackendTuning,
             ReasoningEffort,
         )
@@ -341,7 +341,7 @@ class TestAnthropicNativeLLMBackendTuning:
         """All five non-DISABLED levels must emit the modern Anthropic
         wire shape: ``thinking: {type: adaptive}`` +
         ``output_config: {effort: <value>}``."""
-        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
+        from switchyard.lib.backends.llm_backend_tuning import (
             LLMBackendTuning,
             ReasoningEffort,
         )
@@ -372,7 +372,7 @@ class TestAnthropicNativeLLMBackendTuning:
     async def test_preserves_caller_output_config_siblings(self):
         """If the caller pre-filled ``output_config`` with other keys,
         we merge ``effort`` in rather than clobbering the dict."""
-        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
+        from switchyard.lib.backends.llm_backend_tuning import (
             LLMBackendTuning,
             ReasoningEffort,
         )
@@ -404,7 +404,7 @@ class TestAnthropicNativeLLMBackendTuning:
         """Older Claude models can reject adaptive thinking. The backend
         should surface the configuration fix instead of silently changing
         the request."""
-        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
+        from switchyard.lib.backends.llm_backend_tuning import (
             LLMBackendTuning,
             ReasoningEffort,
         )
@@ -443,7 +443,7 @@ class TestAnthropicNativeLLMBackendTuning:
         assert "--weak-reasoning-effort none" in message
 
     async def test_unrelated_bad_request_is_preserved(self):
-        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
+        from switchyard.lib.backends.llm_backend_tuning import (
             LLMBackendTuning,
             ReasoningEffort,
         )
@@ -464,7 +464,7 @@ class TestAnthropicNativeLLMBackendTuning:
         assert client.messages.create.spy.call_count == 1
 
     async def test_max_output_tokens_injected_when_client_omits(self):
-        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
+        from switchyard.lib.backends.llm_backend_tuning import (
             LLMBackendTuning,
         )
 
@@ -486,7 +486,7 @@ class TestAnthropicNativeLLMBackendTuning:
         assert call_kwargs["max_tokens"] == 32000
 
     async def test_client_max_tokens_wins_over_tuning(self):
-        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
+        from switchyard.lib.backends.llm_backend_tuning import (
             LLMBackendTuning,
         )
 

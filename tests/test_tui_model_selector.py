@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-from nemo_switchyard.foundation.cli.tui.launch_config_wizard import LaunchConfigWizard
-from nemo_switchyard.foundation.cli.tui.model_selector import (
+from switchyard.cli.tui.launch_config_wizard import LaunchConfigWizard
+from switchyard.cli.tui.model_selector import (
     ModelSelector,
     build_model_candidates,
 )
-from nemo_switchyard.foundation.cli.tui.terminal_capabilities import TerminalCapabilities
-from nemo_switchyard.foundation.cli.tui.tui_session import TuiSession
+from switchyard.cli.tui.terminal_capabilities import TerminalCapabilities
+from switchyard.cli.tui.tui_session import TuiSession
 
 
 def _plain_session(input_value: str) -> TuiSession:

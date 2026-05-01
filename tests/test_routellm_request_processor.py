@@ -4,20 +4,20 @@ from __future__ import annotations
 
 from typing import Any
 
-from nemo_switchyard.core.proxy_context import ProxyContext
-from nemo_switchyard.foundation.chat_request.openai_chat import OpenAIChatRequest
-from nemo_switchyard.foundation.chat_request.openai_responses import (
-    ResponsesChatRequest,
-)
-from nemo_switchyard.foundation.infra.backends.backend_tier import BackendTier
-from nemo_switchyard.foundation.infra.backends.routellm_llm_backend import (
+from switchyard.lib.backends.backend_tier import BackendTier
+from switchyard.lib.backends.routellm_llm_backend import (
     CTX_ROUTELLM_TIER,
 )
-from nemo_switchyard.foundation.infra.factories.routellm import RouteLLMConfig
-from nemo_switchyard.foundation.infra.processors.routellm_request_processor import (
+from switchyard.lib.chat_request.openai_chat import OpenAIChatRequest
+from switchyard.lib.chat_request.openai_responses import (
+    ResponsesChatRequest,
+)
+from switchyard.lib.factories.routellm.factory import RouteLLMConfig
+from switchyard.lib.processors.routellm_request_processor import (
     RouteLLMRequestProcessor,
     _extract_user_prompt,
 )
+from switchyard.lib.proxy_context import ProxyContext
 
 
 class FakeClassifier:

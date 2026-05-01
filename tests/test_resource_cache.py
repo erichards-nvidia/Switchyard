@@ -6,7 +6,7 @@ import asyncio
 
 import pytest
 
-from nemo_switchyard.foundation.infra.resource_cache import ResourceCache
+from switchyard.lib.resource_cache import ResourceCache
 
 
 async def test_two_acquires_share_one_factory_call() -> None:

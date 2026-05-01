@@ -9,20 +9,20 @@ from openai.types.chat.chat_completion_message import ChatCompletionMessage
 from openai.types.completion_usage import CompletionUsage
 from openai.types.responses import Response as OpenAIResponse
 
-from nemo_switchyard.foundation.chat_response.anthropic import (
+from switchyard.lib.chat_response.anthropic import (
     AnthropicChatResponse,
     AnthropicStreamingChatResponse,
 )
-from nemo_switchyard.foundation.chat_response.openai_chat import (
+from switchyard.lib.chat_response.openai_chat import (
     CompletionChatResponse,
     ResponseStream,
     StreamingChatResponse,
 )
-from nemo_switchyard.foundation.chat_response.openai_responses import (
+from switchyard.lib.chat_response.openai_responses import (
     ResponsesApiChatResponse,
     ResponsesApiStreamingChatResponse,
 )
-from nemo_switchyard.foundation.translation.response_engine import ChatResponseTranslationEngine
+from switchyard.lib.translation.response_engine import ChatResponseTranslationEngine
 
 E = ChatResponseTranslationEngine
 
@@ -141,7 +141,7 @@ class TestToAnthropic:
 
     def test_anthropic_streaming_passthrough(self):
         """AnthropicStreamingChatResponse passes through unchanged."""
-        from nemo_switchyard.foundation.chat_response.anthropic import AnthropicResponseStream
+        from switchyard.lib.chat_response.anthropic import AnthropicResponseStream
 
         stream = MagicMock(spec=AnthropicResponseStream)
         resp = AnthropicStreamingChatResponse(stream)

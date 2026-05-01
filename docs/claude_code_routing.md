@@ -4,82 +4,38 @@ Route Claude Code traffic through Switchyard for cost-optimized routing between 
 
 ## Installation
 
-The package is published to NVIDIA's company-wide Artifactory (`nv-shared` PyPI) and the project's GitLab PyPI registry.
+The package is published to PyPI and can be installed with pip.
 
 ### Default install is slim
 
-The default install is ~64 MB and covers the V2 hot paths: `launch claude` (including `--preset opus_kimi` and friends — V2 random-routing is a from-scratch lightweight reimplementation, doesn't need RouteLLM), `passthrough`, and the V1 pure-passthrough compat wrappers. **No torch, no transformers, no huggingface, no routellm, no openai-agents** — those live in optional extras and only get pulled in when you explicitly opt in.
+The default install is ~64 MB and covers the V2 hot paths: `launch claude` (V2 random-routing is a lightweight reimplementation that doesn't require RouteLLM), `passthrough`, and basic translation. **No torch, no transformers, no huggingface, no langgraph** — those live in optional extras and only get pulled in when you explicitly opt in.
 
 | What you want to run | Install command |
 |---|---|
-| `nemo-switchyard launch claude` (incl. all `--preset` options), `passthrough` | `pip install nemo-switchyard` |
-| V1 RouteLLM strong/weak routing (`recipe claude-code`, `routellm` subcommand) | `pip install 'nemo-switchyard[gpu]'` |
-| V1 OpenAI Agents-SDK orchestrator (deprecated) | `pip install 'nemo-switchyard[agents]'` |
-| Both V1 heavy paths at once | `pip install 'nemo-switchyard[v1]'` |
+| `nemo-switchyard launch claude`, `passthrough` | `pip install nemo-switchyard` |
+| RouteLLM strong/weak routing | `pip install 'nemo-switchyard[gpu]'` |
 | V2 LangGraph orchestrator | `pip install 'nemo-switchyard[langgraph]'` |
-| Benchmarks (harbor, swe-bench, …) | `pip install 'nemo-switchyard[benchmark]'` |
-| Everything | `pip install 'nemo-switchyard[v1,langgraph,benchmark]'` |
+| Benchmarks | `pip install 'nemo-switchyard[benchmark]'` |
+| Everything | `pip install 'nemo-switchyard[gpu,langgraph,benchmark]'` |
 
 Extras compose — combine any of the above in one command with commas.
 
-> **Requires pip ≥ 25.** Older pip (24.x) has a known bug parsing this project's `METADATA` (`InvalidVersion: 'gpu'`). If install fails with that error, run `pip install --upgrade pip` and retry.
-
-### Option A: Install from nv-shared Artifactory (recommended)
-
-```bash
-pip install nemo-switchyard \
-  --extra-index-url https://urm.nvidia.com/artifactory/api/pypi/nv-shared-pypi-local/simple
-```
-
-Or, if you'd prefer to skip the `--extra-index-url` flag every time, configure it once:
-
-#### Persist nv-shared in pip config (optional)
-
-Add the NVIDIA Artifactory index to your pip config:
-
-**macOS / Linux**: `~/.config/pip/pip.conf` (or `~/.pip/pip.conf`)
-
-```ini
-[global]
-extra-index-url = https://urm.nvidia.com/artifactory/api/pypi/nv-shared-pypi-local/simple
-```
-
-If your Artifactory instance requires authentication, use your NVIDIA SSO credentials:
-
-```ini
-[global]
-extra-index-url = https://<NVIDIA_USERNAME>:<ARTIFACTORY_API_KEY>@urm.nvidia.com/artifactory/api/pypi/nv-shared-pypi-local/simple
-```
-
-You can generate an Artifactory API key at https://urm.nvidia.com/ui/admin/artifactory/user_profile.
-
-Then install with:
+### Install from PyPI
 
 ```bash
 pip install nemo-switchyard
 ```
 
-### Option B: Install from GitLab PyPI
+Or with optional dependencies:
 
 ```bash
-pip install nemo-switchyard \
-  --index-url https://gitlab-master.nvidia.com/api/v4/projects/223051/packages/pypi/simple \
-  --extra-index-url https://pypi.org/simple
+pip install 'nemo-switchyard[gpu,langgraph]'
 ```
 
-You will be prompted for credentials. Use your GitLab username and a [personal access token](https://gitlab-master.nvidia.com/-/user_settings/personal_access_tokens) with `read_api` scope.
-
-To persist credentials, add to `~/.config/pip/pip.conf`:
-
-```ini
-[global]
-extra-index-url = https://__token__:<YOUR_PERSONAL_ACCESS_TOKEN>@gitlab-master.nvidia.com/api/v4/projects/223051/packages/pypi/simple
-```
-
-### Option C: Install from source
+### Install from source
 
 ```bash
-git clone https://gitlab-master.nvidia.com/aire/agents/nemo-switchyard.git
+git clone https://github.com/NVIDIA/nemo-switchyard.git
 cd nemo-switchyard
 pip install .
 ```
@@ -161,14 +117,15 @@ nemo-switchyard launch claude [OPTIONS] [-- CLAUDE_ARGS...]
 
 ## Advanced: RouteLLM strong/weak routing
 
-If you want intelligent strong/weak routing instead of pinning to a single model, use the V1 `recipe claude-code` subcommand. It runs RouteLLM across two models (default: Claude Opus 4.6 + Nemotron-3-super) with a random 50/50 split — PinchBench shows 90.0% top accuracy vs 88.7% all-strong, essentially free cost savings.
+For intelligent strong/weak routing instead of pinning to a single model, use the `random_routing_recipe` with RouteLLM. It routes traffic between two models with configurable probabilities — PinchBench shows 90.0% top accuracy vs 88.7% all-strong, essentially free cost savings.
 
 Two-terminal flow:
 
 ```bash
 # Terminal A
 export NVIDIA_API_KEY="your-nvidia-api-key"
-nemo-switchyard-v1 recipe claude-code
+nemo-switchyard random-routing --strong-model openai/aws/anthropic/bedrock-claude-opus-4-6 \
+  --weak-model openai/nvidia/nvidia/nemotron-3-super-v3 --port 4000
 
 # Terminal B
 export ANTHROPIC_BASE_URL=http://localhost:4000
@@ -176,17 +133,17 @@ export ANTHROPIC_API_KEY=dummy
 claude "Hello!"
 ```
 
-`recipe claude-code` options:
+`random-routing` options:
 
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--api-key` | `$NVIDIA_API_KEY` | API key for NVIDIA Inference Hub |
-| `--api-base` | `https://inference-api.nvidia.com/v1` | Base URL for the LLM backend |
+| `--base-url` | `https://inference-api.nvidia.com/v1` | Base URL for the LLM backend |
 | `--port, -p` | `4000` | Port to bind to |
 | `--host` | `0.0.0.0` | Host to bind to |
-| `--strong-model` | `openai/aws/anthropic/bedrock-claude-opus-4-6` | Strong model for complex queries |
-| `--weak-model` | `openai/nvidia/nvidia/nemotron-3-super-v3` | Weak model for simple queries |
-| `--threshold` | `0.5` | Routing threshold (0.0 = all strong, 1.0 = all weak) |
+| `--strong-model` | (required) | Strong model for complex queries |
+| `--weak-model` | (required) | Weak model for simple queries |
+| `--strong-probability` | `0.5` | Probability [0.0 - 1.0] of routing to strong model |
 | `--inbound` | `anthropic` | API format (`anthropic`, `openai`, or `both`) |
 | `--reload` | off | Enable auto-reload for development |
 
@@ -233,19 +190,25 @@ If no base URL is provided, it defaults to `https://inference-api.nvidia.com/v1`
 
 ```bash
 # 70% strong, 30% weak
-nemo-switchyard-v1 recipe claude-code --threshold 0.3
+nemo-switchyard random-routing --strong-probability 0.7 \
+  --strong-model openai/aws/anthropic/bedrock-claude-opus-4-6 \
+  --weak-model openai/nvidia/nvidia/nemotron-3-super-v3
 
 # All strong (no cost savings, full quality)
-nemo-switchyard-v1 recipe claude-code --threshold 0.0
+nemo-switchyard random-routing --strong-probability 1.0 \
+  --strong-model openai/aws/anthropic/bedrock-claude-opus-4-6 \
+  --weak-model openai/nvidia/nvidia/nemotron-3-super-v3
 
 # All weak (maximum cost savings)
-nemo-switchyard-v1 recipe claude-code --threshold 1.0
+nemo-switchyard random-routing --strong-probability 0.0 \
+  --strong-model openai/aws/anthropic/bedrock-claude-opus-4-6 \
+  --weak-model openai/nvidia/nvidia/nemotron-3-super-v3
 ```
 
 ### Use different models
 
 ```bash
-nemo-switchyard-v1 recipe claude-code \
+nemo-switchyard random-routing \
   --strong-model openai/openai/gpt-5.2 \
   --weak-model openai/nvidia/nvidia/llama-3.3-nemotron-super-49b-v1.5
 ```
@@ -254,21 +217,9 @@ nemo-switchyard-v1 recipe claude-code \
 
 ```bash
 # Expose both /v1/messages (Anthropic) and /v1/chat/completions (OpenAI)
-nemo-switchyard-v1 recipe claude-code --inbound both
-```
-
-### Use the RouteLLM subcommand for advanced routing
-
-For BERT-based intelligent routing (instead of random), use the `routellm` subcommand directly:
-
-```bash
-nemo-switchyard-v1 routellm \
-  --inbound anthropic \
-  --router-type bert \
-  --threshold 0.6 \
+nemo-switchyard random-routing --inbound both \
   --strong-model openai/aws/anthropic/bedrock-claude-opus-4-6 \
-  --weak-model openai/nvidia/nvidia/nemotron-3-super-v3 \
-  --api-key $NVIDIA_API_KEY
+  --weak-model openai/nvidia/nvidia/nemotron-3-super-v3
 ```
 
 ## Troubleshooting

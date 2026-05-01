@@ -29,41 +29,28 @@ jobs:
       - name: ruff check
         run: uv run ruff check .
 
-  # mypy in strict mode has ~660 typed-Any-debt violations tracked in
-  # pyproject.toml as deliberate technical debt. Run it as a
-  # non-blocking signal so the count is visible on every PR and we
-  # can watch it trend down — but don't block PRs on it. Promote to a
-  # hard gate once the debt is paid down.
-  #
-  # Mirrors the `allow_failure: true` posture on the GitLab side.
-  #
-  # Temporarily disabled — re-enable once typed-Any debt is paid down.
-  # typecheck:
-  #   name: Typecheck (mypy)
-  #   runs-on: ubuntu-latest
-  #   continue-on-error: true
-  #   steps:
-  #     - uses: actions/checkout@v4
-  #     - uses: astral-sh/setup-uv@v6
-  #       with:
-  #         python-version: "3.12"
-  #         enable-cache: true
-  #         cache-dependency-glob: "uv.lock"
-  #     - run: uv sync --extra dev
-  #     - name: mypy
-  #       run: uv run mypy nemo_switchyard
+  typecheck:
+    name: Typecheck (mypy)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+      - run: uv sync --extra dev
+      - name: mypy
+        run: uv run mypy switchyard
 
   # Unit tests on supported Python versions. Excludes tests/offline_production_tests/
   # — those need live API keys (OPENAI_API_KEY / NVIDIA_API_KEY /
   # ANTHROPIC_API_KEY) and will be wired up under a separate ticket
   # once secrets are in place.
-  #
-  # Non-blocking for the same reason as `lint` — pre-existing failures
-  # shouldn't block PRs while debt is being paid down.
   test:
     name: Tests (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
-    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
@@ -75,18 +62,14 @@ jobs:
           python-version: ${{ matrix.python-version }}
           enable-cache: true
           cache-dependency-glob: "uv.lock"
-      # `--extra v1` pulls the legacy RouteLLM / agents stack so
-      # tests covering V1 strategies can import their deps. Drop
-      # this once V1 is removed.
-      - run: uv sync --extra v1 --extra dev
+      - run: uv sync --extra dev
       - name: pytest
         run: uv run pytest tests/ -v --ignore=tests/offline_production_tests
 
-  # Regression guard: the default `pip install nemo-switchyard`
+  # Regression guard: the default `pip install switchyard` (without extras)
   # must NOT drag in torch / transformers / routellm / litellm /
   # openai-agents / docx. Catches accidental top-level imports of
-  # heavy packages on the `launch claude` / `passthrough` path
-  # before they hit users as ~1 GB of install bloat.
+  # heavy packages before they hit users as ~1 GB of install bloat.
   #
   # This is the actual hard gate on the workflow.
   slim-install-smoke:
@@ -103,14 +86,11 @@ jobs:
       # runner's default pip version.
       - run: pip install --upgrade "pip>=25"
       - run: pip install .
-      - name: Verify default-install imports and CLIs
+      - name: Verify slim install (no extras) succeeds
         run: |
-          python -c "import nemo_switchyard; print('import OK, version:', nemo_switchyard.__version__)"
-          nemo-switchyard launch claude --help > /dev/null
-          nemo-switchyard launch claude --help 2>&1 | grep -q -- '--preset' || { echo 'FAIL: --preset flag missing from help'; exit 1; }
-          nemo-switchyard passthrough --help > /dev/null
-          python -c "from nemo_switchyard.foundation.usage_cases.random_routing import RandomRoutingPresets; print('preset import OK:', sorted(RandomRoutingPresets.RECIPES))"
-      - name: Assert heavy packages absent from default install
+          python -c "import switchyard; print('import OK, version:', switchyard.__version__)"
+          python -c "from switchyard.lib.factories.random_routing import RandomRoutingPresets; print('preset import OK:', sorted(RandomRoutingPresets.RECIPES))"
+      - name: Assert heavy packages absent from slim install
         run: |
           python - <<'PY'
           import importlib.util
@@ -132,6 +112,12 @@ jobs:
           ]
           extras = [m for m in forbidden if importlib.util.find_spec(m) is not None]
           if extras:
-              sys.exit(f"FAIL: heavy packages pulled into default install: {extras}")
-          print(f"OK: all {len(forbidden)} heavy packages absent from default install.")
+              sys.exit(f"FAIL: heavy packages pulled into slim install: {extras}")
+          print(f"OK: all {len(forbidden)} heavy packages absent from slim install.")
           PY
+      - name: Verify CLI and server imports work with extras
+        run: |
+          pip install -q ".[cli,server]"
+          switchyard launch claude --help > /dev/null
+          switchyard launch claude --help 2>&1 | grep -q -- '--preset' || { echo 'FAIL: --preset flag missing from help'; exit 1; }
+          switchyard passthrough --help > /dev/null

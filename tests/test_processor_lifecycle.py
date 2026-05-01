@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import pytest
 
-from nemo_switchyard.core.proxy_context import ProxyContext
-from nemo_switchyard.foundation.chat_request.base import ChatRequest
-from nemo_switchyard.foundation.chat_response.base import ChatResponse
-from nemo_switchyard.foundation.infra.request_pipeline import RequestPipeline
-from nemo_switchyard.foundation.infra.response_pipeline import ResponsePipeline
-from nemo_switchyard.foundation.infra.roles import RequestProcessor, ResponseProcessor
+from switchyard.lib.chat_request.base import ChatRequest
+from switchyard.lib.chat_response.base import ChatResponse
+from switchyard.lib.proxy_context import ProxyContext
+from switchyard.lib.request_pipeline import RequestPipeline
+from switchyard.lib.response_pipeline import ResponsePipeline
+from switchyard.lib.roles import RequestProcessor, ResponseProcessor
 
 
 class _StubRequestProcessor(RequestProcessor):

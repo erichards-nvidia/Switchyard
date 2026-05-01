@@ -17,17 +17,17 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from nemo_switchyard.foundation.chat_request.anthropic import AnthropicChatRequest
-from nemo_switchyard.foundation.chat_request.base import ChatRequest, ChatRequestType
-from nemo_switchyard.foundation.chat_request.openai_chat import OpenAIChatRequest
-from nemo_switchyard.foundation.chat_request.openai_responses import ResponsesChatRequest
-from nemo_switchyard.foundation.chat_response.openai_chat import (
+from switchyard.lib.chat_request.anthropic import AnthropicChatRequest
+from switchyard.lib.chat_request.base import ChatRequest, ChatRequestType
+from switchyard.lib.chat_request.openai_chat import OpenAIChatRequest
+from switchyard.lib.chat_request.openai_responses import ResponsesChatRequest
+from switchyard.lib.chat_response.openai_chat import (
     CompletionChatResponse,
     ResponseStream,
     StreamingChatResponse,
 )
-from nemo_switchyard.foundation.translation.request_engine import ChatRequestTranslationEngine
-from nemo_switchyard.foundation.translation.response_engine import ChatResponseTranslationEngine
+from switchyard.lib.translation.request_engine import ChatRequestTranslationEngine
+from switchyard.lib.translation.response_engine import ChatResponseTranslationEngine
 
 # ---------------------------------------------------------------------------
 # Helpers

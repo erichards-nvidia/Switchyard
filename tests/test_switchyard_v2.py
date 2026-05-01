@@ -13,25 +13,25 @@ from openai.types.chat.chat_completion_chunk import ChoiceDelta
 from openai.types.chat.chat_completion_message import ChatCompletionMessage
 from openai.types.completion_usage import CompletionUsage
 
-from nemo_switchyard.core.proxy_context import ProxyContext
-from nemo_switchyard.foundation.chat_request import (
+from switchyard.lib.backends import OpenAILLMBackend
+from switchyard.lib.chat_request import (
     AnthropicChatRequest,
     ChatRequestType,
     OpenAIChatRequest,
 )
-from nemo_switchyard.foundation.chat_response import (
+from switchyard.lib.chat_response import (
     CompletionChatResponse,
     StreamingChatResponse,
 )
-from nemo_switchyard.foundation.infra import (
-    OpenAILLMBackend,
-    RequestPipeline,
+from switchyard.lib.proxy_context import ProxyContext
+from switchyard.lib.request_pipeline import RequestPipeline
+from switchyard.lib.response_pipeline import ResponsePipeline
+from switchyard.lib.roles import (
     RequestProcessor,
-    ResponsePipeline,
     ResponseProcessor,
     ResponseTranslator,
-    SwitchyardV2,
 )
+from switchyard.lib.switchyard import SwitchyardV2
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -204,7 +204,7 @@ class TestOpenAILLMBackend:
         """
         from openai import AsyncOpenAI
 
-        from nemo_switchyard.core.llm_client import OpenAILLMClient
+        from switchyard.lib.llm_client import OpenAILLMClient
 
         # Build a real OpenAILLMClient so the backend introspects the
         # real ``AsyncOpenAI.chat.completions.create`` signature.  Then
@@ -332,7 +332,7 @@ class TestOpenAILLMBackendTuning:
         return mock_client
 
     async def test_default_tuning_is_passthrough(self):
-        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
+        from switchyard.lib.backends.llm_backend_tuning import (
             LLMBackendTuning,
         )
 
@@ -351,7 +351,7 @@ class TestOpenAILLMBackendTuning:
         assert dict(req.body) == original_body_snapshot
 
     async def test_max_output_tokens_injected_when_client_omits_caps(self):
-        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
+        from switchyard.lib.backends.llm_backend_tuning import (
             LLMBackendTuning,
         )
 
@@ -366,7 +366,7 @@ class TestOpenAILLMBackendTuning:
         assert call_kwargs["max_tokens"] == 5000
 
     async def test_client_max_tokens_wins(self):
-        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
+        from switchyard.lib.backends.llm_backend_tuning import (
             LLMBackendTuning,
         )
 
@@ -386,7 +386,7 @@ class TestOpenAILLMBackendTuning:
         assert call_kwargs["max_tokens"] == 100  # client value wins
 
     async def test_client_max_completion_tokens_wins(self):
-        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
+        from switchyard.lib.backends.llm_backend_tuning import (
             LLMBackendTuning,
         )
 
@@ -407,7 +407,7 @@ class TestOpenAILLMBackendTuning:
         assert call_kwargs["max_completion_tokens"] == 100
 
     async def test_reasoning_effort_disabled_strips_field(self):
-        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
+        from switchyard.lib.backends.llm_backend_tuning import (
             LLMBackendTuning,
             ReasoningEffort,
         )
@@ -440,7 +440,7 @@ class TestOpenAILLMBackendTuning:
     async def test_reasoning_effort_force_level(
         self, effort: str, expected: str,
     ):
-        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
+        from switchyard.lib.backends.llm_backend_tuning import (
             LLMBackendTuning,
             ReasoningEffort,
         )
@@ -458,7 +458,7 @@ class TestOpenAILLMBackendTuning:
         assert call_kwargs["reasoning_effort"] == expected
 
     async def test_reasoning_effort_rejection_recommends_reconfiguration(self):
-        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
+        from switchyard.lib.backends.llm_backend_tuning import (
             LLMBackendTuning,
             ReasoningEffort,
         )
@@ -486,7 +486,7 @@ class TestOpenAILLMBackendTuning:
         assert "--strong-reasoning-effort none" in message
 
     async def test_reasoning_effort_bad_request_without_reasoning_marker_is_preserved(self):
-        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
+        from switchyard.lib.backends.llm_backend_tuning import (
             LLMBackendTuning,
             ReasoningEffort,
         )
@@ -508,7 +508,7 @@ class TestOpenAILLMBackendTuning:
         assert client.acompletion.call_count == 1
 
     async def test_reasoning_effort_none_is_passthrough(self):
-        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
+        from switchyard.lib.backends.llm_backend_tuning import (
             LLMBackendTuning,
         )
 
@@ -531,7 +531,7 @@ class TestOpenAILLMBackendTuning:
     async def test_body_not_mutated_across_calls(self):
         """Two back-to-back calls with the same request must be idempotent
         at the request level (backend copies the body internally)."""
-        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
+        from switchyard.lib.backends.llm_backend_tuning import (
             LLMBackendTuning,
             ReasoningEffort,
         )
@@ -558,7 +558,7 @@ class TestOpenAILLMBackendTuning:
     def test_xhigh_and_max_rejected_at_construction(self, bad_level: str):
         """XHIGH / MAX are Anthropic-only; OpenAI backend must fail
         fast rather than sending an invalid value at request time."""
-        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
+        from switchyard.lib.backends.llm_backend_tuning import (
             LLMBackendTuning,
             ReasoningEffort,
         )
@@ -579,7 +579,7 @@ class TestOpenAILLMBackendTuning:
         self, valid_level: str,
     ):
         """All non-Anthropic-only levels must construct cleanly."""
-        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
+        from switchyard.lib.backends.llm_backend_tuning import (
             LLMBackendTuning,
             ReasoningEffort,
         )
@@ -597,7 +597,7 @@ class TestOpenAILLMBackendTuning:
 
     def test_none_reasoning_effort_accepted(self):
         """Passthrough tuning must construct cleanly."""
-        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
+        from switchyard.lib.backends.llm_backend_tuning import (
             LLMBackendTuning,
         )
 

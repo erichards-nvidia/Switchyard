@@ -17,46 +17,46 @@ import random
 import pytest
 from pydantic import ValidationError
 
-from nemo_switchyard.core.proxy_context import (
-    CTX_ORIGINAL_FORMAT,
-    CTX_PROXY_ACTUAL_MODEL,
-    CTX_TARGET_FORMAT,
-    ProxyContext,
+from switchyard.lib.backends.backend_tier import (
+    BackendFormat,
+    BackendTier,
 )
-from nemo_switchyard.foundation.chat_request import (
+from switchyard.lib.chat_request import (
     AnthropicChatRequest,
     ChatRequestType,
     OpenAIChatRequest,
     ResponsesChatRequest,
 )
-from nemo_switchyard.foundation.infra.backends.backend_tier import (
-    BackendFormat,
-    BackendTier,
-)
-from nemo_switchyard.foundation.infra.factories.random_routing_igw import (
+from switchyard.lib.factories.random_routing.factory_igw import (
     RandomRoutingIGWConfig,
     RandomRoutingIGWFactory,
 )
-from nemo_switchyard.foundation.infra.factories.translate import TranslateConfig
-from nemo_switchyard.foundation.infra.middleware_bundle import MiddlewareBundle
-from nemo_switchyard.foundation.infra.processors.format_translate import (
+from switchyard.lib.factories.translate.factory import TranslateConfig
+from switchyard.lib.middleware_bundle import MiddlewareBundle
+from switchyard.lib.processors.format_translate import (
     FormatTranslateRequestProcessor,
     ModelFormatLookupProcessor,
     StampOriginalFormatProcessor,
 )
-from nemo_switchyard.foundation.infra.processors.random_routing_request_processor import (
+from switchyard.lib.processors.random_routing_request_processor import (
     RandomRoutingIGWRequestProcessor,
 )
-from nemo_switchyard.foundation.infra.processors.stats_request_processor import (
+from switchyard.lib.processors.stats_request_processor import (
     STATS_STARTED_AT_KEY,
     StatsRequestProcessor,
 )
-from nemo_switchyard.foundation.infra.processors.stats_response_processor import (
+from switchyard.lib.processors.stats_response_processor_accumulator import (
     StatsResponseProcessor,
 )
-from nemo_switchyard.foundation.infra.registry import lookup
-from nemo_switchyard.foundation.infra.request_pipeline import RequestPipeline
-from nemo_switchyard.foundation.infra.response_pipeline import ResponsePipeline
+from switchyard.lib.proxy_context import (
+    CTX_ORIGINAL_FORMAT,
+    CTX_PROXY_ACTUAL_MODEL,
+    CTX_TARGET_FORMAT,
+    ProxyContext,
+)
+from switchyard.lib.registry import lookup
+from switchyard.lib.request_pipeline import RequestPipeline
+from switchyard.lib.response_pipeline import ResponsePipeline
 
 
 def _config(
@@ -481,7 +481,7 @@ class TestRandomRoutingIGWFactoryStats:
         assert endpoint is not None
 
     def test_stats_response_processor_get_endpoint_returns_stats_endpoint(self):
-        from nemo_switchyard.foundation.infra.endpoints.stats_endpoint import (
+        from switchyard.lib.endpoints.stats_endpoint import (
             StatsEndpoint,
         )
 

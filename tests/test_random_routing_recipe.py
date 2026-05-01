@@ -12,21 +12,21 @@ from openai.types.chat.chat_completion import Choice
 from openai.types.chat.chat_completion_message import ChatCompletionMessage
 from pydantic import ValidationError
 
-from nemo_switchyard.core.proxy_context import ProxyContext
-from nemo_switchyard.foundation.chat_request import OpenAIChatRequest
-from nemo_switchyard.foundation.chat_request.base import ChatRequest
-from nemo_switchyard.foundation.chat_response.base import ChatResponse
-from nemo_switchyard.foundation.infra.recipes import SwitchyardV2Recipes
-from nemo_switchyard.foundation.infra.roles import RequestProcessor, ResponseProcessor
-from nemo_switchyard.foundation.infra.switchyard_v2 import SwitchyardV2
-from nemo_switchyard.foundation.infra.translators.default_response_translator import (
-    DefaultResponseTranslator,
-)
-from nemo_switchyard.foundation.usage_cases.random_routing import (
+from switchyard.lib.chat_request import OpenAIChatRequest
+from switchyard.lib.chat_request.base import ChatRequest
+from switchyard.lib.chat_response.base import ChatResponse
+from switchyard.lib.factories.random_routing import (
     BackendFormat,
     BackendTier,
     RandomRoutingConfig,
     RandomRoutingLLMBackend,
+)
+from switchyard.lib.proxy_context import ProxyContext
+from switchyard.lib.recipes import SwitchyardV2Recipes
+from switchyard.lib.roles import RequestProcessor, ResponseProcessor
+from switchyard.lib.switchyard import SwitchyardV2
+from switchyard.lib.translators.default_response_translator import (
+    DefaultResponseTranslator,
 )
 
 # ---------------------------------------------------------------------------

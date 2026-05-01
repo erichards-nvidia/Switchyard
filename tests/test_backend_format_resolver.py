@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import pytest
 
-from nemo_switchyard.foundation.infra.backends import (
+from switchyard.lib.backends import (
     backend_format_resolver as resolver_mod,
 )
-from nemo_switchyard.foundation.infra.backends.backend_tier import (
+from switchyard.lib.backends.backend_tier import (
     BackendFormat,
     BackendTier,
 )

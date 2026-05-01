@@ -11,23 +11,23 @@ from openai.types.chat import ChatCompletion
 from openai.types.chat.chat_completion import Choice
 from openai.types.chat.chat_completion_message import ChatCompletionMessage
 
-from nemo_switchyard.core.proxy_context import ProxyContext
-from nemo_switchyard.foundation.chat_request import (
+from switchyard.lib.chat_request import (
     AnthropicChatRequest,
     ChatRequestType,
     OpenAIChatRequest,
 )
-from nemo_switchyard.foundation.chat_response import (
+from switchyard.lib.chat_response import (
     CompletionChatResponse,
     StreamingChatResponse,
 )
-from nemo_switchyard.foundation.usage_cases.latency_service import (
+from switchyard.lib.factories.latency_service import (
     EndpointHealthStatus,
     HealthPoller,
     LatencyServiceBackendConfig,
     LatencyServiceEndpoint,
     LatencyServiceLLMBackend,
 )
+from switchyard.lib.proxy_context import ProxyContext
 
 LATENCY_SERVICE_URL = "http://latency-service.test:8080"
 
@@ -56,7 +56,7 @@ def _config(*models: str, **kwargs) -> LatencyServiceBackendConfig:
 def _make_backend(config: LatencyServiceBackendConfig) -> LatencyServiceLLMBackend:
     """Construct a backend with a mocked OpenAILLMClient and stopped poller."""
     with patch(
-        "nemo_switchyard.foundation.usage_cases.latency_service"
+        "switchyard.lib.backends"
         ".latency_service_llm_backend.OpenAILLMClient"
     ) as mock_cls:
         mock_cls.side_effect = lambda **kw: MagicMock(

@@ -2,7 +2,7 @@
 
 import pytest
 
-from nemo_switchyard.foundation.chat_request import (
+from switchyard.lib.chat_request import (
     AnthropicChatRequest,
     ChatRequest,
     ChatRequestType,

@@ -5,11 +5,11 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from nemo_switchyard.foundation.infra.backends.backend_tier import (
+from switchyard.lib.backends.backend_tier import (
     BackendFormat,
     BackendTier,
 )
-from nemo_switchyard.foundation.usage_cases.random_routing import RandomRoutingConfig
+from switchyard.lib.factories.random_routing import RandomRoutingConfig
 
 # ---------------------------------------------------------------------------
 # BackendFormat enum
@@ -169,7 +169,7 @@ class TestConfigFrozenSemantics:
 
 class TestTierTuningField:
     def test_default_tuning_is_empty(self):
-        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
+        from switchyard.lib.backends.llm_backend_tuning import (
             LLMBackendTuning,
         )
 
@@ -179,7 +179,7 @@ class TestTierTuningField:
         assert tier.tuning.reasoning_effort is None
 
     def test_explicit_tuning_preserved(self):
-        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
+        from switchyard.lib.backends.llm_backend_tuning import (
             LLMBackendTuning,
             ReasoningEffort,
         )
@@ -192,7 +192,7 @@ class TestTierTuningField:
         assert tier.tuning is tuning
 
     def test_tuning_is_immutable(self):
-        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
+        from switchyard.lib.backends.llm_backend_tuning import (
             LLMBackendTuning,
         )
 
@@ -201,7 +201,7 @@ class TestTierTuningField:
             tier.tuning = LLMBackendTuning(max_output_tokens=100)  # type: ignore[misc]
 
     def test_tuning_participates_in_equality(self):
-        from nemo_switchyard.foundation.infra.backends.llm_backend_tuning import (
+        from switchyard.lib.backends.llm_backend_tuning import (
             LLMBackendTuning,
             ReasoningEffort,
         )

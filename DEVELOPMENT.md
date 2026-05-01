@@ -14,7 +14,7 @@ Clone the repo and run `setup.sh`, which installs [uv](https://github.com/astral
 if needed and creates a `.venv`:
 
 ```bash
-git clone https://gitlab-master.nvidia.com/aire/agents/nemo-switchyard.git
+git clone https://github.com/NVIDIA/nemo-switchyard.git
 cd nemo-switchyard
 
 ./setup.sh
@@ -42,49 +42,24 @@ uv sync --extra dev     # Development dependencies
 ```
 nemo-switchyard/
 ├── nemo_switchyard/
-│   ├── __init__.py                        # Public API exports
-│   ├── core/                              # V1 core library (no server dependencies)
-│   │   ├── nemo_switchyard.py             # Main NemoSwitchyard class
-│   │   ├── proxy_context.py               # Shared context for strategy chain
-│   │   ├── exceptions.py                  # Custom exceptions
-│   │   ├── recipes.py                     # Pre-built strategy configurations
-│   │   ├── llm_client.py                  # LLM client abstractions
-│   │   ├── cost_estimator.py              # Token-cost bookkeeping
-│   │   └── router_plugin.py               # Abstract router plugin interface
-│   ├── config/                            # V1 strategy configuration dataclasses
-│   │   ├── openai_client.py
-│   │   ├── routellm.py
-│   │   └── ...
-│   ├── server/
-│   │   ├── server.py                      # FastAPI app factory and uvicorn launcher
-│   │   ├── run_server.py                  # Unified V1 CLI: nemo-switchyard-v1
-│   │   ├── endpoint_sets.py               # InboundFormat enum + build_endpoints()
-│   │   └── endpoints/
-│   │       ├── openai_endpoint.py         # /v1/chat/completions
-│   │       ├── openai_responses_endpoint.py # /v1/responses
-│   │       ├── anthropic_endpoint.py      # /v1/messages
-│   │       └── ...                        # health, models, routing stats
-│   ├── foundation/                        # V2 typed chain, CLI, launchers, recipes
-│   │   ├── chat_request/                  # Typed request containers
-│   │   ├── chat_response/                 # Typed response containers
-│   │   ├── translation/                   # Request/response conversion engines
-│   │   ├── cli/
-│   │   │   ├── switchyard_v2_cli.py       # V2 CLI: nemo-switchyard
-│   │   │   ├── config/user_config.py      # User-level defaults + credentials
-│   │   │   ├── model_catalog/             # GET /models discovery + default selection
-│   │   │   └── tui/                       # Interactive model/config selection
-│   │   ├── launchers/                     # Claude Code and Codex supervisors
-│   │   ├── infra/                         # SwitchyardV2 roles, backends, endpoints
-│   │   ├── server/                        # V2 app factory and shared server plumbing
-│   │   └── usage_cases/                   # Production V2 wirings
-│   ├── strategy/                          # V1 strategy implementations
-│   └── log_format/
-│       ├── log_entry.py                   # Abstract base
-│       ├── message_history.py             # Conversation history format
-│       └── pair.py                        # Request-response pair format
+│   ├── __init__.py                        # Public API exports (V2 only)
+│   └── foundation/                        # V2 typed chain, CLI, launchers, recipes
+│       ├── chat_request/                  # Typed request containers
+│       ├── chat_response/                 # Typed response containers
+│       ├── translation/                   # Request/response conversion engines
+│       ├── cli/
+│       │   ├── switchyard_v2_cli.py       # V2 CLI: nemo-switchyard
+│       │   ├── config/user_config.py      # User-level defaults + credentials
+│       │   ├── model_catalog/             # GET /models discovery + default selection
+│       │   └── tui/                       # Interactive model/config selection
+│       ├── launchers/                     # Claude Code and Codex supervisors
+│       ├── infra/                         # SwitchyardV2 roles, backends, endpoints
+│       ├── server/                        # V2 app factory and shared server plumbing
+│       └── usage_cases/                   # Production V2 wirings
 ├── examples/                              # Usage examples
 ├── tests/
 │   ├── test_*.py                          # Unit tests
+│   ├── v2/                                # V2-specific tests
 │   └── offline_production_tests/          # End-to-end integration tests
 ├── benchmark/                             # Benchmark suite (BFCL, HLE, GAIA, etc.)
 ├── secrets/                               # API keys (git-ignored)
