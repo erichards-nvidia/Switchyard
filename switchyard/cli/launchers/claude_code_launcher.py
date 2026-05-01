@@ -381,7 +381,7 @@ def _claude_env(port: int, model: str) -> dict[str, str]:
         "ANTHROPIC_CUSTOM_MODEL_OPTION": model,
         "ANTHROPIC_CUSTOM_MODEL_OPTION_NAME": f"{short_label} (Switchyard)",
         "ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION": (
-            f"Routed via nemo-switchyard → {model}"
+            f"Routed via switchyard → {model}"
         ),
     }
 

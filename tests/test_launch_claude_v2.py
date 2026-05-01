@@ -333,7 +333,7 @@ class TestLaunchClaude:
             captured.update(kwargs)
             raise SystemExit(0)
 
-        monkeypatch.setenv("NEMO_SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        monkeypatch.setenv("SWITCHYARD_CONFIG_DIR", str(tmp_path))
         monkeypatch.setattr(
             "switchyard.cli.launch_command.resolve_launch_connectivity",
             lambda args, **_kw: ("sk-test", "https://inference-api.nvidia.com/v1"),

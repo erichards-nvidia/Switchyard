@@ -836,7 +836,7 @@ def _cmd_verify_codex(args: argparse.Namespace) -> None:
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="nemo-switchyard",
+        prog="switchyard",
         description="NemoSwitchyard V2 — chain-based LLM proxy server CLI",
     )
     subparsers = parser.add_subparsers(dest="command", help="Server mode")
@@ -1038,7 +1038,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Store default provider credentials and launch models",
         description=(
             "Persist user-level Switchyard defaults under "
-            "~/.config/nemo-switchyard. Credentials are stored separately "
+            "~/.config/switchyard. Credentials are stored separately "
             "from non-secret config with owner-only file permissions."
         ),
     )

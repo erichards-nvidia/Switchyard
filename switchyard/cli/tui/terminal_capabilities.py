@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
-NO_TUI_ENV_VAR = "NEMO_SWITCHYARD_NO_TUI"
+NO_TUI_ENV_VAR = "SWITCHYARD_NO_TUI"
 
 
 class SupportsIsAtty(Protocol):

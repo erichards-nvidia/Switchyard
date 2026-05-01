@@ -20,7 +20,7 @@ from typing import Literal, cast
 
 DEFAULT_PROVIDER = "nvidia"
 DEFAULT_INFERENCE_HUB_BASE_URL = "https://inference-api.nvidia.com/v1"
-CONFIG_DIR_ENV_VAR = "NEMO_SWITCHYARD_CONFIG_DIR"
+CONFIG_DIR_ENV_VAR = "SWITCHYARD_CONFIG_DIR"
 CONFIG_FILENAME = "config.json"
 CREDENTIALS_FILENAME = "credentials.json"
 
@@ -161,9 +161,9 @@ def get_user_config_dir() -> Path:
 
     xdg_config_home = os.environ.get("XDG_CONFIG_HOME")
     if xdg_config_home:
-        return Path(xdg_config_home).expanduser() / "nemo-switchyard"
+        return Path(xdg_config_home).expanduser() / "switchyard"
 
-    return Path.home() / ".config" / "nemo-switchyard"
+    return Path.home() / ".config" / "switchyard"
 
 
 def get_config_path(config_dir: Path | None = None) -> Path:
