@@ -197,6 +197,21 @@ def __getattr__(name: str) -> Any:
             build_switchyard_v2_app,
         )
         return build_switchyard_v2_app
+    elif name == "IntakePayloadBuilder":
+        from switchyard.lib.processors.intake_payload_builder import IntakePayloadBuilder
+        return IntakePayloadBuilder
+    elif name == "IntakeRequestProcessor":
+        from switchyard.lib.processors.intake_request_processor import IntakeRequestProcessor
+        return IntakeRequestProcessor
+    elif name == "IntakeResponseProcessor":
+        from switchyard.lib.processors.intake_response_processor import IntakeResponseProcessor
+        return IntakeResponseProcessor
+    elif name == "IntakeSinkConfig":
+        from switchyard.lib.factories.intake_sink.intake_sink_config import IntakeSinkConfig
+        return IntakeSinkConfig
+    elif name == "RandomRoutingLLMBackend":
+        from switchyard.lib.backends.random_routing_llm_backend import RandomRoutingLLMBackend
+        return RandomRoutingLLMBackend
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
