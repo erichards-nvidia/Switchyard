@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Every name in switchyard.__all__ must be accessible from the top-level package.
 
 These tests fail when symbols are listed in __all__ but are not handled by the
