@@ -101,8 +101,9 @@ def convert_anthropic_request_to_openai(
     if system:
         if isinstance(system, str):
             openai_messages.append({"role": "system", "content": system})
-        elif isinstance(system, list):
-            # Handle structured system content blocks
+        else:
+            # Handle structured system content blocks — any Iterable[TextBlockParam]
+            # (list, tuple, generator, …) — not just list.
             system_text_parts = []
             for block in system:
                 if isinstance(block, dict) and block.get("type") == "text":
