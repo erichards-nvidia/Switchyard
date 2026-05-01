@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Router-agnostic format-translation processors for the IGW path.
 
 When Switchyard owns the LLM call (standalone server), inbound→target

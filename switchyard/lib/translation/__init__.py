@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Translation utilities for format conversion between LLM API protocols.
 
 Pure functions live in ``anthropic_openai`` and ``responses_openai``.

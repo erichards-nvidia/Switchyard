@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Model catalog listing helpers for the CLI."""
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Typed request hierarchy for the V2 strategy chain.
 
 Each subclass wraps its provider SDK's native ``TypedDict``, giving full

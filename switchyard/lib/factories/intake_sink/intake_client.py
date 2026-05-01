@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Async HTTP client with bounded background queue for intake payloads."""
 
 from __future__ import annotations

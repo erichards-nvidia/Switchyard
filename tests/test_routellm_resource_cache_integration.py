@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Integration test: ``RouteLLMRequestProcessor`` shares classifier weights via ``ResourceCache``.
 
 Two processors configured with the same ``router_type`` + ``classifier_model``

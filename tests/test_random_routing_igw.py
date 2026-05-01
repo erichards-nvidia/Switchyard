@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Unit tests for the IGW random-routing factory and its processors.
 
 Covers four boxes:

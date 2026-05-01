@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """End-to-end installation verifier for the V2 launchers.
 
 Mirrors the ``launch_claude`` / ``launch_codex`` flow but, instead of

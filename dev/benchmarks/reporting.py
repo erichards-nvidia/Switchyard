@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Benchmark reporting and comparison utilities.
 
 This module provides tools for comparing benchmark results between

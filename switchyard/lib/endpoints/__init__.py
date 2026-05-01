@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """V2 HTTP endpoint modules (and their SSE helpers).
 
 Note: HTTP endpoint classes require fastapi (install with [server] extra).

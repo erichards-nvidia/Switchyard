@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """One-command `claude` + V2 proxy supervisor.
 
 Implements two UXes on top of a single chain-agnostic runner:

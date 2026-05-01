@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """BFCL (Berkeley Function Calling Leaderboard) benchmark runner via Harbor.
 
 Runs the ``bfcl`` dataset through Harbor with the custom MiniSweAgent.

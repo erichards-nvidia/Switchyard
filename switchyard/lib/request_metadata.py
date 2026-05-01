@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """V2 request metadata helpers for HTTP endpoint context."""
 
 from __future__ import annotations

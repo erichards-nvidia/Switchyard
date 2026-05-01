@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Adversarial / edge-case tests for ChatRequest and ChatResponse translation engines.
 
 Every test targets a specific boundary condition, failure mode, or surprising

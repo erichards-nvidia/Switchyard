@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """``LLMBackend`` that dispatches across two tiers based on a routing decision.
 
 Subclass of :class:`MultiLLMBackend` whose ``_pick_tier`` reads the tier

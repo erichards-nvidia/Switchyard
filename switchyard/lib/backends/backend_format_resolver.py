@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Resolve generic backend tier formats into concrete backend wire formats.
 
 The Anthropic Messages probe lives here because ``BackendFormat.AUTO`` is

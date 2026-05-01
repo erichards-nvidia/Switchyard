@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Random routing — V2 usage case.
 
 Drop-in replacement for V1's ``NemoSwitchyardRouteLLMStrategy`` with

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Status view for launcher configuration and local tool readiness."""
 
 from __future__ import annotations

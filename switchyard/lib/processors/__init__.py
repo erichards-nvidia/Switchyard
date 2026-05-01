@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Concrete :class:`RequestProcessor` / :class:`ResponseProcessor` implementations."""
 
 from typing import Any

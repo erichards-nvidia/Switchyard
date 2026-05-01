@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """TerminalBench benchmark runner via Harbor.
 
 Runs the ``terminal-bench`` dataset through Harbor with the built-in

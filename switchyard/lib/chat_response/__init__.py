@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Typed response hierarchy for the V2 strategy chain.
 
 Six concrete subclasses cover the wire-format x delivery-mode matrix:

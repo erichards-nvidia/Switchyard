@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Production offline tests: SWE-bench smoke tests through V2 RouteLLM router.
 
 These tests launch Harbor with SWE-bench against a V2 RouteLLM router server to

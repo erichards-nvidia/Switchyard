@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Configuration for the V2 intake sink usage case."""
 
 from __future__ import annotations

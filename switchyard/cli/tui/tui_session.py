@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Reusable prompt session for Switchyard CLI TUI screens."""
 
 from __future__ import annotations

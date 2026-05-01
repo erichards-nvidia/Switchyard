@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Thread-safe accumulator for per-model stats (V1/TB-2.0 feature parity).
 
 Tracks:

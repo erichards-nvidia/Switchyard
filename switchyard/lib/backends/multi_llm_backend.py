@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Multi-tier ``LLMBackend`` base class — dispatch one tier per request.
 
 Accepts an arbitrary number of tiers — each tier is a (backend, model)

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Tests for ``switchyard.cli.launchers.codex_cli_launcher``.
 
 Exercises the public ``launch_codex`` entry, the private model-rewrite

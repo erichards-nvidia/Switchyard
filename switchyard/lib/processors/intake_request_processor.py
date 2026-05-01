@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Request processor that snapshots inbound metadata for the intake sink."""
 
 from __future__ import annotations

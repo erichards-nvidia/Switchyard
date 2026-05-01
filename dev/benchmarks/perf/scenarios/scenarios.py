@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Predefined performance test scenarios for the V2 profiling harness.
 
 Scenarios fall into two groups:

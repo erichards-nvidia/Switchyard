@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Searchable model selector used by launcher configuration."""
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Thread-safe per-model LLM usage statistics collector.
 
 Tracks token usage bucketed by model name, with an optional tier label

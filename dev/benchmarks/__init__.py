@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Benchmark suite for OpenAI-compatible endpoints via Harbor.
 
 Runs LLM benchmarks by delegating to Harbor for task execution,

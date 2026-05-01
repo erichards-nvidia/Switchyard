@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Tests for :func:`probe_anthropic_messages_support`.
 
 The probe is a single HTTP POST with empty body + real auth; responses

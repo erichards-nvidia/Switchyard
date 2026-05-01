@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Health enum and background poller for the Latency Service usage case.
 
 The Latency Service exposes a bulk health endpoint that returns one of

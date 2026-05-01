@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Accumulate streaming V2 responses into completed native responses."""
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """HTTP endpoint serving a ``SwitchyardV2`` as ``POST /v1/chat/completions``.
 
 Mirrors the composable pattern used by V1 endpoints in

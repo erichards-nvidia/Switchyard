@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Mock MCP server with dummy tools for testing.
 
 This server provides mock tools that return predictable dummy data,

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Shared Harbor invocation logic for all benchmark runners.
 
 Each benchmark runner specifies its dataset, agent, and defaults, then calls

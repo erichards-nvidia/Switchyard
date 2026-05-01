@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Integration tests for :class:`RandomRoutingLLMBackend` (V2).
 
 These tests make real LLM calls through the V2 random-routing backend

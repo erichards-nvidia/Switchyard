@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Token cost estimation for LLM models.
 
 Pricing is per 1 million tokens, stored on :class:`ModelPriceData`

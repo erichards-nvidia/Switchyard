@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Role ABCs for the V2 strategy chain.
 
 Four roles enforce the chain shape::

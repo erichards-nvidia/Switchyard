@@ -29,6 +29,33 @@ jobs:
       - name: ruff check
         run: uv run ruff check .
 
+  # SPDX headers are a hard gate — all Python files must have them.
+  spdx-headers:
+    name: SPDX License Headers
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check SPDX headers
+        run: |
+          missing=0
+          for file in $(find . -name '*.py' -type f \
+            ! -path './.venv/*' \
+            ! -path './.git/*' \
+            ! -path './__pycache__/*' \
+            ! -path '*/.pytest_cache/*' \
+            ! -path '*/.eggs/*' \
+            ! -path '*.egg-info/*'); do
+            if ! head -3 "$file" | grep -q "SPDX-License-Identifier"; then
+              echo "Missing SPDX header: $file"
+              ((missing++))
+            fi
+          done
+          if [ $missing -gt 0 ]; then
+            echo "FAIL: $missing Python files missing SPDX license header"
+            exit 1
+          fi
+          echo "OK: All Python files have SPDX license headers"
+
   typecheck:
     name: Typecheck (mypy)
     runs-on: ubuntu-latest

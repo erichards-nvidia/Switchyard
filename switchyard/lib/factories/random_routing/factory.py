@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Random-routing :class:`MiddlewareFactory` and its config.
 
 Single config + factory + recipe-helper, all in one module — same

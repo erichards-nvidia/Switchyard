@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Composite response processor pipeline for V2 chains."""
 
 from __future__ import annotations

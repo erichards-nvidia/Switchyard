@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """V2 performance test runner.
 
 Assembles a ``SwitchyardV2`` in-process with instrumented wrappers

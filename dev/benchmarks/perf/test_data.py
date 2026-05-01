@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Request generation for V2 performance scenarios.
 
 Produces concrete :class:`ChatRequest` subclasses — one per

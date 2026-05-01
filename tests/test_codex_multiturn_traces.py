@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Diagnostic tests for Codex multi-turn tool call history merging.
 
 Uses actual trace data from tmp/output/logs to verify whether the observed

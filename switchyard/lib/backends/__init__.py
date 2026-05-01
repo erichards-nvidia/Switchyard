@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Concrete :class:`LLMBackend` implementations + colocated backend config.
 
 Each file defines one ``LLMBackend`` (or a backend-scoped config dataclass —

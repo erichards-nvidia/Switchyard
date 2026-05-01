@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Tests for the ChatResponse type hierarchy and all stream wrappers."""
 
 from collections.abc import AsyncIterator

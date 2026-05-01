@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Profiling and instrumentation tools for the V2 chain."""
 
 from dev.benchmarks.perf.profilers.instrumented import (

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Embed a child process in a PTY with a live footer drawn below it.
 
 Uses DECSTBM to confine the child's output to the upper rows and a

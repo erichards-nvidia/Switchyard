@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """V2 production end-to-end tests.
 
 Tests in this subpackage exercise the ``SwitchyardV2`` chain end-to-end

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Unit tests for :class:`LLMBackendTuning`, :class:`ReasoningEffort`,
 and :data:`OPENAI_UNSUPPORTED_REASONING_EFFORTS`."""
 

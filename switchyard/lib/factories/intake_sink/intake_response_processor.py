@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Response processor that posts completed turns to the intake sink."""
 
 from __future__ import annotations

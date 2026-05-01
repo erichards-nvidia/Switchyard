@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """User-level configuration for the V2 launcher UX.
 
 This module owns the persistent, cross-repo defaults used by

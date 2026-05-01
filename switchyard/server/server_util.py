@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Shared CLI helpers for V1 and V2 ``run_server`` entry points.
 
 Hosts the bits that both ``switchyard.server.run_server`` (V1) and

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Terminal capability detection for optional interactive TUI flows."""
 
 from __future__ import annotations

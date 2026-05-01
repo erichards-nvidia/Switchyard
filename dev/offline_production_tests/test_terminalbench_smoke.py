@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Production offline tests: TerminalBench smoke tests through the RouteLLM router.
 
 These tests launch the ``tb`` CLI or ``harbor`` CLI against a RouteLLM router

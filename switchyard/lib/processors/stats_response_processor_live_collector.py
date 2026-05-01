@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """ResponseProcessor that records per-model token usage into a LiveStatsCollector.
 
 This is the single stats-recording mechanism for the V2 chain when using

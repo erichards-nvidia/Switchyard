@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Shared SSE serialization helpers for V2 HTTP endpoints.
 
 Pure async generators that turn typed response streams into the raw

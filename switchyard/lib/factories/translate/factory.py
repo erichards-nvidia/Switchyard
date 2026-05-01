@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Format translation :class:`MiddlewareFactory` for the IGW path.
 
 Handles wire-format translation between inbound client format and the

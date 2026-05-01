@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Default end-of-chain response translator.
 
 Delegates to ``ChatResponseTranslationEngine``, dispatching on the

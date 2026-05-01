@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Intake sink — V2 request/response processors for HTTP turn export."""
 
 from __future__ import annotations

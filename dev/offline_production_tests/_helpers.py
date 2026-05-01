@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Shared helpers for V2 passthrough e2e tests.
 
 Hosts the three vendor-specific ``get_weather`` tool definitions and

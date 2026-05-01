@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Tests for the V2 :class:`MiddlewareFactory` registry and built-in factories."""
 
 from __future__ import annotations

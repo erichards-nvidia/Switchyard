@@ -1,6 +1,12 @@
 repos:
   - repo: local
     hooks:
+      - id: spdx-headers
+        name: SPDX headers (auto-add)
+        entry: python .hooks/add_spdx_headers.py
+        language: system
+        types: [python]
+        stages: [pre-commit]
       - id: ruff-fix
         name: ruff (auto-fix, non-blocking)
         entry: bash -c 'ruff check --fix . || true'
@@ -10,7 +16,7 @@ repos:
         stages: [pre-commit]
       - id: mypy
         name: mypy (strict, non-blocking)
-        entry: bash -c 'mypy --config-file=pyproject.toml nemo_switchyard/ || true'
+        entry: bash -c 'mypy --config-file=pyproject.toml switchyard/ || true'
         language: system
         types: [python]
         pass_filenames: false
@@ -18,7 +24,7 @@ repos:
         stages: [pre-commit]
       - id: pyright
         name: pyright (non-blocking)
-        entry: bash -c 'pyright nemo_switchyard/ || true'
+        entry: bash -c 'pyright switchyard/ || true'
         language: system
         types: [python]
         pass_filenames: false

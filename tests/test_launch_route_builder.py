@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 from switchyard.cli.config.user_config import LaunchRouteConfig
 from switchyard.cli.routing.route_builder import (
     LaunchTierConnectivity,

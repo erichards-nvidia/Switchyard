@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Convenience factory — one-liner FastAPI app for a ``SwitchyardV2``.
 
 The default setup registers all three V2 inbound endpoints so the app

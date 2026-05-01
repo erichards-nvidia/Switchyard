@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Core library — typed chat request/response hierarchy, translation, routing, and recipes.
 
 This subpackage holds the protocol-agnostic building blocks used across the rest

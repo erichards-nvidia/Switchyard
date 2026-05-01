@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Tests for ``startup()`` / ``shutdown()`` lifecycle hooks on processors."""
 
 from __future__ import annotations

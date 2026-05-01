@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """End-to-end production gate for ``nemo-switchyard verify``.
 
 Shells out to the same CLI a fresh user runs after cloning the repo,

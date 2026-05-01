@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Configuration models for the Latency Service usage case.
 
 ``LatencyServiceEndpoint`` describes one LLM backend monitored by the

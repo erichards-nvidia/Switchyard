@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Tests for :class:`AnthropicNativeLLMBackend`.
 
 The backend is a thin wrapper around ``AsyncAnthropic.messages.create``

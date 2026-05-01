@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Benchmark runners for different evaluation suites."""
 
 from dev.benchmarks.runners.bfcl_runner import run_bfcl

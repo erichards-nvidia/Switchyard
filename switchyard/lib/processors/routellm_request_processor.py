@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """RouteLLM request processor — classifier-driven tier selection.
 
 Picks ``"strong"`` or ``"weak"`` based on a classifier score against a

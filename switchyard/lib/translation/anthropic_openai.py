@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Anthropic ↔ OpenAI format conversion utilities.
 
 This module provides pure functions for translating between Anthropic Messages API

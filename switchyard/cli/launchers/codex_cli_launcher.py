@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """One-command ``codex`` + V2 proxy supervisor.
 
 Sibling of :mod:`switchyard.core.launchers.claude_code_launcher`, but

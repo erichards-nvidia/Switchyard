@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Return value of :meth:`MiddlewareFactory.build`.
 
 A :class:`MiddlewareBundle` carries everything a factory contributes to a

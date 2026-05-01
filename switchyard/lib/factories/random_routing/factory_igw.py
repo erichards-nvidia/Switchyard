@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Random-routing :class:`MiddlewareFactory` for the IGW path.
 
 IGW counterpart of :class:`RandomRoutingFactory`. The host (NMP IGW)

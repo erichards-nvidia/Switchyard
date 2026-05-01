@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """OpenAI Chat Completions LLM backend."""
 
 from __future__ import annotations

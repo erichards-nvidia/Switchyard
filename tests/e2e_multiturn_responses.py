@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """E2E test: multi-turn Responses API with GPT-OSS-120B via NVIDIA API.
 
 Simulates Codex-like multi-turn tool-call conversations through the proxy's

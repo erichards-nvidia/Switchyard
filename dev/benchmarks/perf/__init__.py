@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Performance testing suite for nemo-switchyard V2.
 
 Offline benchmark harness that assembles a ``SwitchyardV2`` chain

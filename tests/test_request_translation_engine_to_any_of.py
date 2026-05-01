@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Unit tests for :meth:`ChatRequestTranslationEngine.to_any_of`.
 
 Covers the four behaviors:

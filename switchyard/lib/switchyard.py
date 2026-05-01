@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """SwitchyardV2 — the V2 chain executor.
 
 Enforces the chain shape::

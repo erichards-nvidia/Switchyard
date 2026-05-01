@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """ChatRequest translation engine — on-demand format conversion.
 
 Wraps existing pure functions in ``anthropic_openai`` and

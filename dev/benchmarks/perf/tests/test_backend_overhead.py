@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Per-backend overhead tests on the V2 chain.
 
 Replaces the V1 ``test_strategy_overhead.py`` — the V1 deepcopy-heavy

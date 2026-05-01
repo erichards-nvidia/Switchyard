@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Build V2 routing configs from persisted launcher routes."""
 
 from __future__ import annotations

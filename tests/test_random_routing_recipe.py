@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Unit tests for ``SwitchyardV2Recipes.random_routing_recipe``."""
 
 from __future__ import annotations

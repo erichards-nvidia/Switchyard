@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """``LLMBackend`` that routes across many endpoints by Latency Service verdicts.
 
 This is the V2 usage case for Inference Hub deployments where a central

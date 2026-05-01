@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """ChatResponse type enum and abstract base class."""
 
 from __future__ import annotations

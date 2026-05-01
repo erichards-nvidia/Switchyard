@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Interactive launcher configuration wizard."""
 
 from __future__ import annotations

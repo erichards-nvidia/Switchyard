@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Tests for SwitchyardV2 executor and OpenAILLMBackend."""
 
 from collections.abc import AsyncIterator

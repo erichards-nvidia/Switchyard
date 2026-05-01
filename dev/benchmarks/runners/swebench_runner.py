@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """SWE-bench Verified benchmark runner via Harbor.
 
 Runs the ``swebench-verified`` dataset through Harbor with the custom

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Unit tests for :class:`RandomRoutingLLMBackend` (V2 usage case)."""
 
 from __future__ import annotations

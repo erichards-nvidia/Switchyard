@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Unified CLI entry point for the V2 (``SwitchyardV2``) server.
 
 Exposed as the ``nemo-switchyard`` console script — V2 is the default

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Request processor that stamps the request start time onto the proxy context.
 
 Paired with :class:`StatsResponseProcessor` to compute per-request latency.

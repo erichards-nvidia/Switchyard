@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Generic backend tier configuration.
 
 A tier represents a single LLM backend endpoint with its connection parameters,

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 from __future__ import annotations
 
 from switchyard.cli.tui.launch_config_wizard import LaunchConfigWizard

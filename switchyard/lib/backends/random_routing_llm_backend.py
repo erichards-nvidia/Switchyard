@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """``LLMBackend`` that routes across two inner tiers by rolling a weighted dice.
 
 Subclass of :class:`MultiLLMBackend` with random-routing-specific additions:

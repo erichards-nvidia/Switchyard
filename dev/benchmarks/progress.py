@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Progress tracking utilities for benchmark runners.
 
 Provides tqdm-based progress bars with live accuracy display for benchmarks.

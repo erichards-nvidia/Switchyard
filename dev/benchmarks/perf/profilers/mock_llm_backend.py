@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Mock V2 ``LLMBackend`` for offline performance profiling.
 
 Eliminates upstream API latency by synthesising fully-typed

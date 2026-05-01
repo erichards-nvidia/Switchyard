@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Tests for ``switchyard.server.verify``.
 
 Covers the three top-level orchestrators (``verify_proxy``,

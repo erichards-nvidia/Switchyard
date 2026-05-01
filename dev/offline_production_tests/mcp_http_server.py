@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Streamable-HTTP MCP test server with deterministic mock tools.
 
 Run directly or via the ``mcp_http_server`` pytest fixture.  The port is

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """``MiddlewareFactory`` registry — typed config -> V2 pipelines.
 
 A ``MiddlewareFactory`` bridges declarative config (an entity-store

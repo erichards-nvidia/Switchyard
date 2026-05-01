@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Named :class:`RandomRoutingConfig` presets keyed by model pair.
 
 Each preset encodes an opinionated strong/weak model pair plus its

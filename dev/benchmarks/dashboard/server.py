@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Dashboard server — live V2 routing stats + Harbor benchmark history.
 
 Serves a single-page UI at ``/`` with two panels:

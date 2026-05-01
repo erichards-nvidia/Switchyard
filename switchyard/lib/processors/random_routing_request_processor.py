@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Random-routing :class:`RequestProcessor` for the IGW path.
 
 Standalone Switchyard puts random routing in the *backend* slot — see

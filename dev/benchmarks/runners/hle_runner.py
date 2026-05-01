@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Humanity's Last Exam (HLE) benchmark runner.
 
 HLE is a multi-modal benchmark at the frontier of human knowledge,

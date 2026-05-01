@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Small reusable selector for non-model CLI choices."""
 
 from __future__ import annotations

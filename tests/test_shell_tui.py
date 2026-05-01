@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Tests for ``ShellTUI`` drain + debounced footer painting.
 
 The visible failure mode these tests guard against: Claude Code's Ink

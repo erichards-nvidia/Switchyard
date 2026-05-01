@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Production end-to-end smoke test for ``SwitchyardV2`` passthrough.
 
 Exercises the real V2 production path end-to-end::

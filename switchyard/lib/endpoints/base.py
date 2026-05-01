@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Abstract base class for V2 HTTP endpoints."""
 
 from abc import ABC, abstractmethod

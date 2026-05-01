@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Pre-built ``SwitchyardV2`` configurations for common use cases.
 
 V2 counterpart to :class:`switchyard.core.recipes.NemoSwitchyardRecipes`.

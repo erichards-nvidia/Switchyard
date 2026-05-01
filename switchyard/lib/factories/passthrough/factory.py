@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Passthrough :class:`MiddlewareFactory`.
 
 Single source of truth for what a "passthrough" chain contains —

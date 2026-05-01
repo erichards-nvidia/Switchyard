@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """FastAPI endpoint module exposing V2 stats over HTTP.
 
 Serves both ``/v1/stats`` (V2-native) and ``/v1/routing/stats`` (alias

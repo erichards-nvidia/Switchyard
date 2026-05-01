@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Instrumented wrappers around the four V2 role ABCs.
 
 Each wrapper delegates a single async method call to an inner real

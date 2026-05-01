@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Minimal LLM client wrapper for V2 backends.
 
 This provides a thin wrapper around the OpenAI SDK to support

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """GAIA (General AI Assistants) benchmark runner via Harbor.
 
 Runs the ``gaia`` dataset through Harbor with the custom MiniSweAgent.

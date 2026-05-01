@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Add a dataset from harbor-datasets (or any git repo) to registry.json.
 
 Clones the repo shallowly, enumerates task subdirectories under the given

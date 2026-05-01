@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Pytest fixtures for OpenCode proxy integration tests."""
 
 import json

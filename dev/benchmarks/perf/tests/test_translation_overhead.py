@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Translation overhead tests for the V2 chain.
 
 The V2 backend's first line is

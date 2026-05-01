@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Backend wrapper that records backend-call latency + errors into stats.
 
 V2-idiomatic composition — wraps any :class:`LLMBackend` and attributes

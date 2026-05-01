@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Latency Service routing — V2 usage case.
 
 Production-grade routing for Inference Hub deployments where a central
