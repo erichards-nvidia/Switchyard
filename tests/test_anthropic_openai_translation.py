@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
 """Tests for switchyard/lib/translation/anthropic_openai.py."""
 
 from __future__ import annotations
