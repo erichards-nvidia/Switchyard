@@ -1,28 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) NVIDIA Corporation
 
-"""Shared CLI helpers for V1 and V2 ``run_server`` entry points.
+"""Shared CLI helpers for ``switchyard.cli.switchyard_v2_cli``.
 
-Hosts the bits that both ``switchyard.server.run_server`` (V1) and
-``switchyard.cli.switchyard_v2_cli`` (V2) need:
+Provides:
 
 - secrets-file loading
 - common argparse argument surface
 - credential resolution from CLI / env
-- :func:`build_and_serve`, the final wire-up that constructs
-  :class:`NemoSwitchyardServer` around a switchyard and runs uvicorn
-
-Everything is version-agnostic: :func:`build_and_serve` takes a
-``ServableSwitchyard`` (protocol-typed), so V1 callers wrap their
-strategy list in :class:`NemoSwitchyard` and V2 callers pass a
-:class:`SwitchyardV2` directly.
-
-.. note::
-
-   This module intentionally imports from ``switchyard.server.*``.
-   The long-term plan relocates ``server.py`` / ``server_config.py``
-   under ``foundation.server`` (making this a same-package import), but
-   that migration is out of scope for the V1/V2 CLI split.
+- :func:`build_and_serve`, which wraps a :class:`~switchyard.lib.switchyard.SwitchyardV2`
+  in a FastAPI app via :func:`~switchyard.server.switchyard_v2_app.build_switchyard_v2_app`
+  and starts uvicorn
 """
 
 from __future__ import annotations
@@ -32,16 +20,13 @@ import json
 import logging
 import os
 from collections.abc import Mapping
-
-# TODO: foundation/server needs refactoring to remove V1 server dependencies
-# For now, create stubs or import lazily in functions that use them.
 from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 
 class InboundFormat(Enum):
-    """Stub for V1 InboundFormat enum - will be imported lazily when needed."""
+    """Inbound wire format accepted by the proxy."""
     OPENAI = "openai"
     ANTHROPIC = "anthropic"
     BOTH = "both"
@@ -49,7 +34,7 @@ class InboundFormat(Enum):
 
 if TYPE_CHECKING:
     from switchyard.lib.endpoints.base import Endpoint as NemoSwitchyardEndpoint
-    from switchyard.server.server import ServableSwitchyard
+    from switchyard.lib.switchyard import SwitchyardV2
 
 logger = logging.getLogger(__name__)
 
@@ -333,18 +318,17 @@ def ensure_openai_api_key_env(api_key: str | None) -> None:
 
 def build_and_serve(
     args: argparse.Namespace,
-    switchyard: ServableSwitchyard,
+    switchyard: SwitchyardV2,
     *,
     inbound_default: str = "openai",
     disable_backend_streaming: bool = False,
     extra_endpoints: list[NemoSwitchyardEndpoint] | None = None,
 ) -> None:
-    """Wire endpoints + server config + uvicorn around *switchyard* and run.
+    """Wire a :class:`~switchyard.lib.switchyard.SwitchyardV2` into a FastAPI app and serve it.
 
-    Works with any ``ServableSwitchyard`` — :class:`NemoSwitchyard`
-    (V1) or :class:`SwitchyardV2` (V2).  :func:`build_endpoints`
-    dispatches on ``switchyard.state_key`` to pick the right endpoint
-    classes for each version.
+    Builds the app via :func:`~switchyard.server.switchyard_v2_app.build_switchyard_v2_app`
+    (which registers all three inbound formats — OpenAI Chat, Anthropic Messages, and
+    OpenAI Responses API), optionally appends *extra_endpoints*, then starts uvicorn.
 
     Expected attributes on *args*:
         * ``host`` (str), ``port`` (int | None), ``inbound`` (str | None),
@@ -352,34 +336,21 @@ def build_and_serve(
 
     Args:
         args: Parsed CLI namespace.
-        switchyard: Already-built switchyard instance to serve.
-        inbound_default: Inbound format to use when ``args.inbound`` is
-            unset (e.g. ``"openai"`` or ``"anthropic"``).
-        disable_backend_streaming: V1-only — forwarded to
-            :class:`OpenAIResponsesEndpoint` when the backend's tool
-            call parser can't stream.
-        extra_endpoints: Additional endpoint modules to register after
-            the default inbound set (e.g. ``RoutingStatsEndpoint``).
+        switchyard: Already-built V2 switchyard instance to serve.
+        inbound_default: Unused — V2 always registers all inbound formats.
+        disable_backend_streaming: Unused — kept for signature compatibility.
+        extra_endpoints: Additional endpoint modules to register after the defaults.
     """
-    # Lazy imports for V1 server dependencies
-    from switchyard.server.endpoint_sets import build_endpoints
-    from switchyard.server.server import NemoSwitchyardServer
-    from switchyard.server.server_config import NemoSwitchyardServerConfig, resolve_port
+    import uvicorn
 
-    inbound = InboundFormat(args.inbound or inbound_default)
-    endpoints = build_endpoints(
-        inbound,
-        switchyard=switchyard,
-        disable_backend_streaming=disable_backend_streaming,
-    )
+    from switchyard.server.switchyard_v2_app import build_switchyard_v2_app
+
+    app = build_switchyard_v2_app(switchyard)
+
     if extra_endpoints:
-        endpoints.extend(extra_endpoints)
+        for endpoint in extra_endpoints:
+            endpoint.register(app)
 
-    port = args.port or resolve_port()
+    port = args.port or 4000
     workers = getattr(args, "workers", 1)
-    server = NemoSwitchyardServer(
-        switchyard=switchyard,
-        endpoints=endpoints,
-        config=NemoSwitchyardServerConfig(host=args.host, port=port, workers=workers),
-    )
-    server.serve(reload=args.reload)
+    uvicorn.run(app, host=args.host, port=port, reload=args.reload, workers=workers)

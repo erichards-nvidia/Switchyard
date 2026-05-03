@@ -61,8 +61,7 @@ def build_switchyard_v2_app(switchyard: SwitchyardV2) -> FastAPI:
     """
     app = FastAPI(title="SwitchyardV2")
 
-    # Store switchyard in app state for endpoints to access
-    app.state.switchyard = switchyard
+    app.state.switchyard_v2 = switchyard
 
     # Register V2 endpoints
     for endpoint in [
