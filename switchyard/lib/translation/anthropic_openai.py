@@ -829,6 +829,9 @@ async def stream_openai_to_anthropic(
     }
 
     output_tokens = 0
+    # Real usage from the backend (populated from the final stream chunk
+    # when the upstream honours stream_options.include_usage=True).
+    backend_usage: dict[str, Any] | None = None
     # Monotonically increasing index assigned to each content block in order.
     # Incremented when a block is *started*, so every block (text and tool_use)
     # gets a unique, gapless index regardless of how many tool calls there are.
@@ -839,6 +842,20 @@ async def stream_openai_to_anthropic(
     stop_reason = "end_turn"
 
     async for chunk in response:
+        # Capture usage from any chunk (typically the final one when
+        # stream_options.include_usage is set).
+        chunk_usage = getattr(chunk, "usage", None)
+        if chunk_usage is not None:
+            backend_usage = {
+                "input_tokens": getattr(chunk_usage, "prompt_tokens", 0) or 0,
+                "output_tokens": getattr(chunk_usage, "completion_tokens", 0) or 0,
+            }
+            details = getattr(chunk_usage, "prompt_tokens_details", None)
+            if details is not None:
+                backend_usage["cache_read_input_tokens"] = (
+                    getattr(details, "cached_tokens", 0) or 0
+                )
+
         if not (hasattr(chunk, "choices") and chunk.choices):
             continue
 
@@ -965,10 +982,15 @@ async def stream_openai_to_anthropic(
         }
         yield {"type": "content_block_stop", "index": 0}
 
+    # Prefer real usage from the backend over the heuristic delta counter.
+    final_usage: dict[str, Any] = {"output_tokens": output_tokens}
+    if backend_usage is not None:
+        final_usage.update(backend_usage)
+
     yield {
         "type": "message_delta",
         "delta": {"stop_reason": stop_reason, "stop_sequence": None},
-        "usage": {"output_tokens": output_tokens},
+        "usage": final_usage,
     }
 
     yield {"type": "message_stop"}

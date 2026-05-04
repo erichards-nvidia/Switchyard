@@ -1,8 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) NVIDIA Corporation
 
-"""Tests for ChatResponseTranslationEngine."""
+"""Tests for ChatResponseTranslationEngine and stream_openai_to_anthropic."""
 
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -25,6 +29,7 @@ from switchyard.lib.chat_response.openai_responses import (
     ResponsesApiChatResponse,
     ResponsesApiStreamingChatResponse,
 )
+from switchyard.lib.translation.anthropic_openai import stream_openai_to_anthropic
 from switchyard.lib.translation.response_engine import ChatResponseTranslationEngine
 
 E = ChatResponseTranslationEngine
@@ -209,3 +214,93 @@ class TestToResponses:
         resp = AnthropicChatResponse(_make_anthropic_message())
         with pytest.raises(NotImplementedError):
             E.to_responses(resp, original_body={"model": "gpt-4o"})
+
+
+# =========================================================================
+# stream_openai_to_anthropic — usage propagation
+# =========================================================================
+
+
+def _chunk(
+    content: str | None = None,
+    finish_reason: str | None = None,
+    usage: SimpleNamespace | None = None,
+) -> SimpleNamespace:
+    """Build a minimal OpenAI-shaped streaming chunk."""
+    delta = SimpleNamespace(content=content, reasoning=None, tool_calls=None)
+    choice = SimpleNamespace(delta=delta, finish_reason=finish_reason)
+    chunk = SimpleNamespace(choices=[choice])
+    if usage is not None:
+        chunk.usage = usage
+    return chunk
+
+
+async def _async_iter(items: list) -> AsyncIterator:
+    for item in items:
+        yield item
+
+
+async def _collect_events(chunks: list) -> list[dict]:
+    events: list[dict] = []
+    async for ev in stream_openai_to_anthropic(_async_iter(chunks), model="test-model"):
+        events.append(ev)
+    return events
+
+
+def _find_event(events: list[dict], event_type: str) -> dict:
+    return next(ev for ev in events if ev["type"] == event_type)
+
+
+class TestStreamOpenAIToAnthropicUsage:
+    @pytest.mark.asyncio
+    async def test_backend_usage_preferred_over_heuristic(self):
+        """Real usage from the backend replaces the per-delta +1 counter."""
+        usage = SimpleNamespace(
+            prompt_tokens=500,
+            completion_tokens=42,
+            total_tokens=542,
+            prompt_tokens_details=None,
+        )
+        chunks = [
+            _chunk(content="Hello"),
+            _chunk(content=" world", usage=usage),
+            _chunk(finish_reason="stop"),
+        ]
+        events = await _collect_events(chunks)
+        msg_delta = _find_event(events, "message_delta")
+
+        assert msg_delta["usage"]["input_tokens"] == 500
+        assert msg_delta["usage"]["output_tokens"] == 42
+
+    @pytest.mark.asyncio
+    async def test_cached_tokens_propagated(self):
+        """cache_read_input_tokens is set when prompt_tokens_details.cached_tokens is present."""
+        usage = SimpleNamespace(
+            prompt_tokens=1000,
+            completion_tokens=10,
+            total_tokens=1010,
+            prompt_tokens_details=SimpleNamespace(cached_tokens=800),
+        )
+        chunks = [_chunk(content="Hi", usage=usage)]
+        events = await _collect_events(chunks)
+        msg_delta = _find_event(events, "message_delta")
+
+        assert msg_delta["usage"]["cache_read_input_tokens"] == 800
+        assert msg_delta["usage"]["input_tokens"] == 1000
+
+    @pytest.mark.asyncio
+    async def test_heuristic_fallback_when_no_backend_usage(self):
+        """Without backend usage, output_tokens falls back to delta counting."""
+        chunks = [
+            _chunk(content="a"),
+            _chunk(content="b"),
+            _chunk(content="c"),
+            _chunk(finish_reason="stop"),
+        ]
+        events = await _collect_events(chunks)
+        msg_delta = _find_event(events, "message_delta")
+
+        assert msg_delta["usage"]["output_tokens"] == 3
+        assert "input_tokens" not in msg_delta["usage"]
+        assert "cache_read_input_tokens" not in msg_delta["usage"]
+
