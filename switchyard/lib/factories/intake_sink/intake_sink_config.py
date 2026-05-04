@@ -11,12 +11,12 @@ from pydantic import BaseModel, ConfigDict
 
 
 class IntakeSinkConfig(BaseModel):
-    """Configuration for posting completed turns to an intake service."""
+    """Configuration for posting completed turns to intake."""
 
     model_config = ConfigDict(frozen=True)
 
-    intake_base_url: str
-    workspace: str = "default"
+    intake_base_url: str | None = None
+    workspace: str | None = None
     user_id: str = "switchyard"
     api_key: str | None = None
     max_queue_size: int = 1000

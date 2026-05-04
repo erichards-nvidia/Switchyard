@@ -109,6 +109,7 @@ Optional extras:
 
 ```bash
 pip install "nemo-switchyard[gpu]"        # RouteLLM for cost-optimized routing
+pip install "nemo-switchyard[intake]"     # NMP SDK-backed intake logging
 pip install "nemo-switchyard[langgraph]"  # V2 LangGraph orchestrator
 pip install "nemo-switchyard[benchmark]"  # Benchmark suite (BFCL, HLE, GAIA, etc.)
 ```

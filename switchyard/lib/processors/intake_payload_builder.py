@@ -254,7 +254,7 @@ def _coerce_int(value: object) -> int | None:
 @cache
 def _switchyard_version() -> str:
     try:
-        return version("nemo-switchyard")
+        return version("switchyard")
     except PackageNotFoundError:
         return "0.2.0.dev0"
 

@@ -30,6 +30,8 @@ from switchyard.cli.config.user_config import (
     resolve_provider_connectivity,
 )
 from switchyard.cli.configure_command import cmd_configure
+from switchyard.cli.intake_cli_config import IntakeCliConfig
+from switchyard.cli.launchers.launch_intake_config import LaunchIntakeConfig
 from switchyard.cli.output import format_dry_run
 from switchyard.cli.routing import (
     LaunchTierConnectivity,
@@ -329,6 +331,28 @@ def placeholder_launch_tier_key(
     return replace(connectivity, api_key="dummy")
 
 
+def resolve_launch_intake_config(
+    args: argparse.Namespace,
+    *,
+    target: str,
+    default_app: str,
+) -> LaunchIntakeConfig | None:
+    """Build launch intake config from CLI args / env, or ``None``."""
+    intake = IntakeCliConfig.from_launch_args(args)
+    if not intake.enabled:
+        return None
+
+    return LaunchIntakeConfig.from_resolved(
+        base_url=intake.base_url,
+        workspace=intake.workspace,
+        api_key=intake.api_key,
+        app=intake.app or default_app,
+        task=intake.task or "developer-session",
+        session_id=intake.session_id,
+        target=target,
+    )
+
+
 def cmd_launch_claude(args: argparse.Namespace) -> None:
     """Start a V2 proxy and spawn ``claude`` against it."""
 
@@ -441,6 +465,10 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
             f"{', '.join(REASONING_EFFORT_CHOICES)}."
         ) from exc
 
+    intake = resolve_launch_intake_config(
+        args, target="claude", default_app="claude-code-switchyard",
+    )
+
     if not args.preset and route.type == "single":
         primary_connectivity = require_launch_tier_key(
             target="claude",
@@ -455,6 +483,7 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
             timeout=args.timeout,
             reasoning_effort=reasoning_effort,
             claude_args=claude_args,
+            intake=intake,
         ))
 
     if route.type == "random" and not args.preset:
@@ -478,6 +507,7 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
             config=config,
             port=args.port,
             claude_args=claude_args,
+            intake=intake,
         ))
 
     factory = RandomRoutingPresets.get(args.preset)
@@ -505,6 +535,7 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
         config=config,
         port=args.port,
         claude_args=claude_args,
+        intake=intake,
     ))
 
 
@@ -569,6 +600,10 @@ def cmd_launch_codex(args: argparse.Namespace) -> None:
         ))
         return
 
+    intake = resolve_launch_intake_config(
+        args, target="codex", default_app="codex-switchyard",
+    )
+
     if route.type == "random":
         primary_connectivity = require_launch_tier_key(
             target="codex",
@@ -590,6 +625,7 @@ def cmd_launch_codex(args: argparse.Namespace) -> None:
             config=config,
             port=args.port,
             codex_args=codex_args,
+            intake=intake,
         ))
 
     primary_connectivity = require_launch_tier_key(
@@ -604,6 +640,7 @@ def cmd_launch_codex(args: argparse.Namespace) -> None:
         port=args.port,
         timeout=args.timeout,
         codex_args=codex_args,
+        intake=intake,
     ))
 
 
@@ -613,6 +650,7 @@ __all__ = [
     "launch_requirements_satisfied",
     "maybe_bootstrap_launch_config",
     "resolve_launch_connectivity",
+    "resolve_launch_intake_config",
     "resolve_route_tier_connectivity",
     "route_from_launch_args",
     "route_from_random_config",

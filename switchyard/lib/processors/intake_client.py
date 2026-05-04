@@ -1,20 +1,23 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) NVIDIA Corporation
 
-"""Async HTTP client with bounded background queue for intake payloads."""
+"""Async intake client backed by the NeMo Platform SDK."""
 
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import logging
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 from urllib.parse import quote
-
-import httpx
 
 from switchyard.lib.factories.intake_sink.intake_sink_config import (
     IntakeSinkConfig,
 )
+
+if TYPE_CHECKING:
+    from nemo_platform import AsyncNeMoPlatform
 
 log = logging.getLogger(__name__)
 JsonObject = dict[str, object]
@@ -23,23 +26,43 @@ JsonObject = dict[str, object]
 #: bailing out and closing the HTTP client anyway.
 _DRAIN_TIMEOUT_S = 30.0
 
+_SDK_INSTALL_HINT = (
+    "Install the NeMo Platform SDK with the `intake` extra, e.g. "
+    "`uv run --extra intake switchyard launch claude --enable-intake`."
+)
+
+_SDK_LOGIN_HINT = (
+    "Run `uv run nmp auth login --base-url https://nmp.dev.aire.nvidia.com`, "
+    "or pass --intake-base-url and --intake-api-key."
+)
+
 
 class IntakeClient:
-    """Fail-open queue + worker that POSTs completed turns to intake."""
+    """Fail-open queue + worker that POSTs completed turns through AsyncNeMoPlatform.
+
+    The SDK handles config bootstrap, auth, and retries. Intake still uses a
+    generic POST path because the stable SDK does not expose a generated
+    ``client.intake`` resource.
+    """
 
     def __init__(self, config: IntakeSinkConfig) -> None:
-        self._config = config
+        self._client: AsyncNeMoPlatform = _build_sdk_client(config)
+        # Payloads need a concrete workspace even when the SDK resolves it.
+        self._config = config.model_copy(update={
+            "workspace": config.workspace or _sdk_workspace(self._client) or "default",
+        })
         self._queue: asyncio.Queue[JsonObject | None] = asyncio.Queue(
-            maxsize=config.max_queue_size,
-        )
-        self._client = httpx.AsyncClient(
-            headers=_auth_headers(config.api_key),
-            timeout=config.request_timeout_s,
+            maxsize=self._config.max_queue_size,
         )
         self._worker_task: asyncio.Task[None] | None = None
         self._background_tasks: set[asyncio.Task[None]] = set()
         self._closed = False
         self._dropped = 0
+
+    @property
+    def effective_config(self) -> IntakeSinkConfig:
+        """Config with workspace resolved against SDK / nmp config."""
+        return self._config
 
     async def enqueue(self, payload: JsonObject) -> None:
         """Queue a payload for background POST."""
@@ -96,7 +119,7 @@ class IntakeClient:
                 log.warning("Timed out draining intake queue during shutdown")
                 self._worker_task.cancel()
                 await asyncio.gather(self._worker_task, return_exceptions=True)
-        await self._client.aclose()
+        await self._client.close()
 
     async def _wait_for_background_tasks(self) -> None:
         if not self._background_tasks:
@@ -124,44 +147,61 @@ class IntakeClient:
                 self._queue.task_done()
                 return
             try:
-                await self._post_with_retries(payload)
+                await self._post_payload(payload)
+            except Exception:
+                log.exception("Intake worker failed while posting payload; dropping")
             finally:
                 self._queue.task_done()
 
-    async def _post_with_retries(self, payload: JsonObject) -> None:
-        delay_s = 0.25
-        url = self._entries_url()
-        for attempt in range(self._config.max_retries + 1):
-            try:
-                response = await self._client.post(url, json=payload)
-                if response.status_code < 400:
-                    return
-                if response.status_code < 500:
-                    log.warning(
-                        "Intake rejected payload with %d: %s",
-                        response.status_code,
-                        response.text[:200],
-                    )
-                    return
-                raise httpx.HTTPStatusError(
-                    "server error",
-                    request=response.request,
-                    response=response,
-                )
-            except (httpx.HTTPError, httpx.NetworkError) as exc:
-                if attempt >= self._config.max_retries:
-                    log.warning("Intake POST failed after retries: %s", exc)
-                    return
-                await asyncio.sleep(delay_s)
-                delay_s *= 4
-
-    def _entries_url(self) -> str:
-        base_url = self._config.intake_base_url.rstrip("/")
-        workspace = quote(self._config.workspace, safe="")
-        return f"{base_url}/apis/intake/v2/workspaces/{workspace}/entries"
+    async def _post_payload(self, payload: JsonObject) -> None:
+        try:
+            await self._client.post(
+                _entries_path(self._config.workspace or "default"),
+                cast_to=object,
+                body=payload,
+            )
+        except Exception as exc:
+            status_code = getattr(exc, "status_code", None)
+            if not isinstance(status_code, int):
+                raise
+            log.warning(
+                "Intake rejected payload with %d: %s",
+                status_code,
+                str(exc)[:200],
+            )
 
 
-def _auth_headers(api_key: str | None) -> dict[str, str]:
-    if not api_key:
-        return {}
-    return {"Authorization": f"Bearer {api_key}"}
+def _build_sdk_client(config: IntakeSinkConfig) -> AsyncNeMoPlatform:
+    """Build an ``AsyncNeMoPlatform`` for the intake POST path."""
+    if importlib.util.find_spec("nemo_platform") is None:
+        raise RuntimeError(_SDK_INSTALL_HINT)
+
+    from nemo_platform import AsyncNeMoPlatform
+
+    client_kwargs: dict[str, object] = {
+        "timeout": config.request_timeout_s,
+        "max_retries": config.max_retries,
+    }
+    if config.workspace is not None:
+        client_kwargs["workspace"] = config.workspace
+    if config.intake_base_url is not None:
+        client_kwargs["base_url"] = config.intake_base_url
+    if config.api_key is not None:
+        client_kwargs["access_token"] = config.api_key
+
+    try:
+        return AsyncNeMoPlatform(**client_kwargs)
+    except Exception as exc:
+        raise RuntimeError(
+            f"Failed to construct AsyncNeMoPlatform for intake: {exc}. "
+            + _SDK_LOGIN_HINT,
+        ) from exc
+
+
+def _sdk_workspace(client: AsyncNeMoPlatform) -> str | None:
+    workspace = getattr(client, "workspace", None)
+    return workspace if isinstance(workspace, str) else None
+
+
+def _entries_path(workspace: str) -> str:
+    return f"/apis/intake/v2/workspaces/{quote(workspace, safe='')}/entries"

@@ -49,6 +49,7 @@ from switchyard.lib.config import (
     LatencyServiceEndpoint,
 )
 from switchyard.lib.factories.intake_sink import (
+    IntakeSinkConfig,
     IntakeSinkFactory,
 )
 from switchyard.lib.factories.passthrough import (
@@ -66,6 +67,11 @@ from switchyard.lib.factories.routellm import (
     RouteLLMFactory,
 )
 from switchyard.lib.middleware_bundle import MiddlewareBundle
+from switchyard.lib.processors import (
+    IntakePayloadBuilder,
+    IntakeRequestProcessor,
+    IntakeResponseProcessor,
+)
 from switchyard.lib.processors.routellm_request_processor import (
     RouteLLMRequestProcessor,
 )

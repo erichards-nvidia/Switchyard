@@ -13,9 +13,6 @@ ResponseTranslator) into coherent end-to-end pipelines for common use cases:
 """
 
 from switchyard.lib.factories.intake_sink import (
-    IntakePayloadBuilder,
-    IntakeRequestProcessor,
-    IntakeResponseProcessor,
     IntakeSinkConfig,
     IntakeSinkFactory,
 )
@@ -48,9 +45,6 @@ __all__ = [
     "RandomRoutingLLMBackend",
     "RandomRoutingPresets",
     # Intake Sink
-    "IntakePayloadBuilder",
-    "IntakeRequestProcessor",
-    "IntakeResponseProcessor",
     "IntakeSinkConfig",
     "IntakeSinkFactory",
 ]

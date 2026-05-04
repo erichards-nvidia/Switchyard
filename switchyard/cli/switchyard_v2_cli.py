@@ -79,6 +79,7 @@ from switchyard.cli.config.user_config import (
 from switchyard.cli.configure_command import (
     cmd_configure,
 )
+from switchyard.cli.intake_cli_config import IntakeCliConfig
 from switchyard.cli.launch_command import (
     cmd_launch_claude,
     cmd_launch_codex,
@@ -121,50 +122,30 @@ _strip_forwarded_args = strip_forwarded_args
 _DEFAULT_INFERENCE_HUB_BASE_URL = DEFAULT_INFERENCE_HUB_BASE_URL
 
 
-def _resolve_intake_config(
-    args: argparse.Namespace,
-    *,
-    command_name: str,
-) -> IntakeSinkConfig | None:
-    intake_enabled = args.intake_enabled or _env_bool("SWITCHYARD_INTAKE_ENABLED")
-    intake_base_url = args.intake_base_url or os.environ.get("SWITCHYARD_INTAKE_BASE_URL")
-    intake_workspace = (
-        args.intake_workspace or os.environ.get("SWITCHYARD_INTAKE_WORKSPACE") or "default"
-    )
-    intake_api_key = args.intake_api_key or os.environ.get("SWITCHYARD_INTAKE_API_KEY")
-    if not intake_enabled:
+def _resolve_intake_config(args: argparse.Namespace) -> IntakeSinkConfig | None:
+    intake = IntakeCliConfig.from_server_args(args)
+    if not intake.enabled:
         return None
-    if not intake_base_url:
-        raise SystemExit(
-            f"{command_name} intake sink requires --intake-base-url or "
-            "SWITCHYARD_INTAKE_BASE_URL when --intake-enabled is set."
-        )
     return IntakeSinkConfig(
-        intake_base_url=intake_base_url,
-        workspace=intake_workspace,
-        api_key=intake_api_key,
+        intake_base_url=intake.base_url,
+        workspace=intake.workspace,
+        api_key=intake.api_key,
     )
 
 
 def _resolve_intake_processors(
     args: argparse.Namespace,
-    *,
-    command_name: str,
 ) -> tuple[list[RequestProcessor], list[ResponseProcessor]]:
-    intake = _resolve_intake_config(args, command_name=command_name)
+    intake = _resolve_intake_config(args)
     if intake is None:
         return [], []
     factory = IntakeSinkFactory()
-    request_pipeline = factory.build_request_pipeline(intake)
-    response_pipeline = factory.build_response_pipeline(intake)
+    try:
+        request_pipeline = factory.build_request_pipeline(intake)
+        response_pipeline = factory.build_response_pipeline(intake)
+    except RuntimeError as exc:
+        raise SystemExit(f"--intake-enabled: {exc}") from exc
     return list(request_pipeline.processors), list(response_pipeline.processors)
-
-
-def _env_bool(name: str) -> bool:
-    raw = os.environ.get(name)
-    if raw is None:
-        return False
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _add_intake_args(parser: argparse.ArgumentParser) -> None:
@@ -180,19 +161,80 @@ def _add_intake_args(parser: argparse.ArgumentParser) -> None:
         "--intake-base-url",
         type=str,
         default=None,
-        help="Intake service base URL used when --intake-enabled is set",
+        help="Intake base URL override (default: NMP SDK config)",
     )
     parser.add_argument(
         "--intake-workspace",
         type=str,
         default=None,
-        help="Workspace name for intake entries (default: default)",
+        help="Workspace name override (default: NMP SDK config)",
     )
     parser.add_argument(
         "--intake-api-key",
         type=str,
         default=None,
-        help="Bearer token for authenticated Intake deployments",
+        help="Bearer token override (default: SDK auth or NMP_ACCESS_TOKEN)",
+    )
+
+
+def _add_launch_intake_args(parser: argparse.ArgumentParser) -> None:
+    """
+    Attach ``--enable-intake`` + companion args to a ``launch`` subparser.
+    """
+    parser.add_argument(
+        "--enable-intake",
+        action="store_true",
+        help=(
+            "Wire intake into both the in-process proxy and the spawned "
+            "client. Uses the NMP SDK's configured credentials by default "
+            "(run `nmp auth login --base-url https://nmp.dev.aire.nvidia.com` "
+            "once). Override with --intake-base-url / --intake-api-key for "
+            "headless or CI use."
+        ),
+    )
+    parser.add_argument(
+        "--intake-base-url", type=str, default=None,
+        help=(
+            "Override the intake base URL (default: read from nmp config "
+            "or $SWITCHYARD_INTAKE_BASE_URL)."
+        ),
+    )
+    parser.add_argument(
+        "--intake-workspace", type=str, default=None,
+        help=(
+            "Override the workspace for intake entries (default: "
+            "$SWITCHYARD_INTAKE_WORKSPACE, then the NMP SDK config)."
+        ),
+    )
+    parser.add_argument(
+        "--intake-api-key", type=str, default=None,
+        help=(
+            "Override the bearer token (default: read from nmp config — "
+            "with refresh — or fall back to $SWITCHYARD_INTAKE_API_KEY / "
+            "$NMP_ACCESS_TOKEN). Setting this opts out of the SDK's "
+            "config-based bootstrap and disables transparent refresh."
+        ),
+    )
+    parser.add_argument(
+        "--intake-app", type=str, default=None,
+        help=(
+            "App name for entry context (default: $SWITCHYARD_INTAKE_APP, "
+            "then a launcher-specific default)."
+        ),
+    )
+    parser.add_argument(
+        "--intake-task", type=str, default=None,
+        help=(
+            "Task name for entry context (default: $SWITCHYARD_INTAKE_TASK, "
+            "then 'developer-session')."
+        ),
+    )
+    parser.add_argument(
+        "--intake-session-id", type=str, default=None,
+        help=(
+            "Session id stamped on every entry. Defaults to "
+            "$SWITCHYARD_SESSION_ID, then '<target>-<unix-ms>-<rand>'."
+        ),
     )
 
 
@@ -246,7 +288,6 @@ def _cmd_passthrough(args: argparse.Namespace) -> None:
 
     extra_request_processors, extra_response_processors = _resolve_intake_processors(
         args,
-        command_name="passthrough",
     )
 
     switchyard = SwitchyardV2Recipes.passthrough_recipe(
@@ -475,7 +516,6 @@ def _cmd_random_routing(args: argparse.Namespace) -> None:
 
     extra_request_processors, extra_response_processors = _resolve_intake_processors(
         args,
-        command_name="random-routing",
     )
 
     # ``args.preset`` is truthy only on the preset CLI path; raw-flag
@@ -1290,6 +1330,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "(passthrough mode only; presets use their own default)"
         ),
     )
+    _add_launch_intake_args(lc)
     lc.add_argument(
         "claude_args", nargs=argparse.REMAINDER,
         help="Args forwarded to claude (prefix with `--`, e.g. `-- --version`)",
@@ -1383,6 +1424,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--timeout", type=float, default=None,
         help="Request timeout in seconds for the backend LLM client",
     )
+    _add_launch_intake_args(cx)
     cx.add_argument(
         "codex_args", nargs=argparse.REMAINDER,
         help="Args forwarded to codex (prefix with `--`, e.g. `-- exec \"hi\"`)",

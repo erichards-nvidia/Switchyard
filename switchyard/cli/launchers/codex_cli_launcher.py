@@ -37,8 +37,12 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from switchyard.cli.launchers.launch_intake_config import (
+    build_intake_processors,
+    print_intake_warning,
+)
 from switchyard.lib.backends.openai_llm_backend import OpenAILLMBackend
 from switchyard.lib.chat_request.base import ChatRequest
 from switchyard.lib.factories.random_routing import RandomRoutingConfig
@@ -49,6 +53,14 @@ from switchyard.lib.switchyard import SwitchyardV2
 from switchyard.lib.translators.default_response_translator import (
     DefaultResponseTranslator,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from switchyard.cli.launchers.launch_intake_config import (
+        LaunchIntakeConfig,
+    )
+    from switchyard.lib.roles import ResponseProcessor
 
 logger = logging.getLogger(__name__)
 
@@ -126,6 +138,9 @@ def _build_switchyard(
     api_key: str,
     base_url: str,
     timeout: float | None,
+    *,
+    extra_request_processors: Sequence[RequestProcessor] = (),
+    extra_response_processors: Sequence[ResponseProcessor] = (),
 ) -> SwitchyardV2:
     """OpenAI translation chain — model-rewrite → OpenAI backend → translator.
 
@@ -139,8 +154,12 @@ def _build_switchyard(
     """
     client = OpenAILLMClient(api_key=api_key, base_url=base_url, timeout=timeout)
     return SwitchyardV2(
-        request_processors=[_ModelRewriteRequestProcessor(model)],
+        request_processors=[
+            *extra_request_processors,
+            _ModelRewriteRequestProcessor(model),
+        ],
         backend=OpenAILLMBackend(client),
+        response_processors=list(extra_response_processors),
         translator=DefaultResponseTranslator(),
     )
 
@@ -166,7 +185,19 @@ def _spawn_proxy_thread(
     return server, thread
 
 
-def _provider_overrides(port: int) -> list[str]:
+def _format_codex_http_headers(headers: dict[str, str]) -> str:
+    """Encode header dict as a TOML inline table for codex's ``-c`` flag.
+
+    Codex parses each ``-c key=value`` pair as TOML, so the value side has
+    to be a literal inline-table string with double-quoted keys/values.
+    """
+    parts = ", ".join(f'"{name}"="{value}"' for name, value in headers.items())
+    return "{" + parts + "}"
+
+
+def _provider_overrides(
+    port: int, *, intake: LaunchIntakeConfig | None = None,
+) -> list[str]:
     """Build the ``-c key=value`` argv pairs that point codex at the proxy.
 
     Codex's ``-c`` flag takes a dotted ``key=value`` pair and parses the
@@ -189,7 +220,7 @@ def _provider_overrides(port: int) -> list[str]:
       uses; we want the env-key path, full stop.
     """
     base_url = f"http://127.0.0.1:{port}/v1"
-    return [
+    overrides = [
         "-c", f'model_provider="{_PROVIDER_ID}"',
         "-c", f'model_providers.{_PROVIDER_ID}.name="{_PROVIDER_ID}"',
         "-c", f'model_providers.{_PROVIDER_ID}.base_url="{base_url}"',
@@ -197,6 +228,12 @@ def _provider_overrides(port: int) -> list[str]:
         "-c", f'model_providers.{_PROVIDER_ID}.env_key="OPENAI_API_KEY"',
         "-c", f"model_providers.{_PROVIDER_ID}.requires_openai_auth=false",
     ]
+    if intake is not None:
+        headers_toml = _format_codex_http_headers(intake.opt_in_headers())
+        overrides.extend([
+            "-c", f"model_providers.{_PROVIDER_ID}.http_headers={headers_toml}",
+        ])
+    return overrides
 
 
 def _supervise_codex(
@@ -204,6 +241,8 @@ def _supervise_codex(
     codex_args: list[str],
     port: int,
     model: str,
+    *,
+    intake: LaunchIntakeConfig | None = None,
 ) -> int:
     """Run ``codex`` with proxy provider injected; return its exit code.
 
@@ -230,10 +269,12 @@ def _supervise_codex(
     header; the real upstream credential is injected by
     :class:`OpenAILLMBackend` at call time.
     """
-    overrides = _provider_overrides(port)
+    overrides = _provider_overrides(port, intake=intake)
 
     env = os.environ.copy()
     env["OPENAI_API_KEY"] = "switchyard"
+    if intake is not None:
+        env["SWITCHYARD_SESSION_ID"] = intake.session_id
 
     try:
         result = subprocess.run(
@@ -251,6 +292,7 @@ def _run_codex_with_switchyard(
     display_model: str,
     port: int | None,
     codex_args: list[str],
+    intake: LaunchIntakeConfig | None = None,
 ) -> int:
     """Chain-agnostic supervisor: host ``switchyard`` then spawn codex."""
     codex_bin = _find_codex_binary()
@@ -284,12 +326,16 @@ def _run_codex_with_switchyard(
             )
             return 1
 
+        if intake is not None:
+            print_intake_warning()
+
         # One concise status line before handing off to codex.
         logger.info(
             "switchyard → %s (proxy :%d)", display_model, resolved_port,
         )
         return _supervise_codex(
             codex_bin, codex_args, resolved_port, display_model,
+            intake=intake,
         )
     finally:
         server.should_exit = True
@@ -304,6 +350,7 @@ def launch_codex(
     port: int | None,
     timeout: float | None,
     codex_args: list[str],
+    intake: LaunchIntakeConfig | None = None,
 ) -> int:
     """Start a V2 passthrough proxy and run ``codex`` against it.
 
@@ -311,15 +358,25 @@ def launch_codex(
     rewritten to ``model`` and forwarded to ``base_url`` via the
     OpenAI translation chain.
 
+    When ``intake`` is provided, the in-process proxy gets the intake-sink
+    processors attached and the spawned ``codex`` is given the per-request
+    opt-in headers via ``model_providers.switchyard.http_headers``.
+
     Returns the ``codex`` process's exit code (or ``127`` if the
     binary wasn't found, ``130`` on Ctrl-C).
     """
-    switchyard = _build_switchyard(model, api_key, base_url, timeout)
+    intake_request, intake_response = build_intake_processors(intake)
+    switchyard = _build_switchyard(
+        model, api_key, base_url, timeout,
+        extra_request_processors=intake_request,
+        extra_response_processors=intake_response,
+    )
     return _run_codex_with_switchyard(
         switchyard,
         display_model=model,
         port=port,
         codex_args=codex_args,
+        intake=intake,
     )
 
 
@@ -328,15 +385,22 @@ def launch_codex_random_routing(
     config: RandomRoutingConfig,
     port: int | None,
     codex_args: list[str],
+    intake: LaunchIntakeConfig | None = None,
 ) -> int:
     """Start a V2 random-routing proxy and run ``codex`` against it."""
 
     from switchyard.lib.recipes import SwitchyardV2Recipes
 
-    switchyard = SwitchyardV2Recipes.random_routing_recipe(config)
+    intake_request, intake_response = build_intake_processors(intake)
+    switchyard = SwitchyardV2Recipes.random_routing_recipe(
+        config,
+        extra_request_processors=intake_request,
+        extra_response_processors=intake_response,
+    )
     return _run_codex_with_switchyard(
         switchyard,
         display_model=config.strong.model,
         port=port,
         codex_args=codex_args,
+        intake=intake,
     )

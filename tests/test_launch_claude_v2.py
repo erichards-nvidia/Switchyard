@@ -31,6 +31,7 @@ from switchyard.cli.launchers.claude_code_launcher import (
     _print_ready_banner,
     launch_claude,
 )
+from switchyard.cli.launchers.launch_intake_config import LaunchIntakeConfig
 from switchyard.lib.chat_request import (
     AnthropicChatRequest,
     OpenAIChatRequest,
@@ -218,6 +219,62 @@ class TestLaunchClaude:
         # Proxy torn down on return
         assert fake_server.should_exit is True
 
+    def test_intake_injects_custom_headers(self, monkeypatch):
+        fake_server = _make_fake_server(started=True)
+        fake_sdk = MagicMock()
+        fake_sdk.workspace = "sdk-workspace"
+
+        monkeypatch.setattr(
+            "switchyard.cli.launchers.claude_code_launcher._find_claude_binary",
+            lambda: "/fake/bin/claude",
+        )
+        monkeypatch.setattr(
+            "switchyard.cli.launchers.claude_code_launcher._find_free_port",
+            lambda: 54321,
+        )
+        monkeypatch.setattr(
+            "switchyard.cli.launchers.claude_code_launcher._spawn_proxy_thread",
+            _stub_spawn_proxy(fake_server),
+        )
+        monkeypatch.setattr(
+            "switchyard.lib.processors.intake_client._build_sdk_client",
+            lambda config: fake_sdk,
+        )
+
+        captured: dict = {}
+
+        def fake_run(cmd, env, check):
+            captured["env"] = env
+            return subprocess.CompletedProcess(cmd, returncode=0)
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+
+        intake = LaunchIntakeConfig.from_resolved(
+            base_url=None,
+            workspace=None,
+            api_key=None,
+            app="claude-code",
+            task="developer-session",
+            session_id="sess-xyz",
+            target="claude",
+        )
+        exit_code = launch_claude(
+            model="nvidia/moonshotai/kimi-k2.5",
+            base_url="https://inference-api.nvidia.com/v1",
+            api_key="test-key",
+            port=None,
+            timeout=None,
+            claude_args=[],
+            intake=intake,
+        )
+
+        assert exit_code == 0
+        assert captured["env"]["SWITCHYARD_SESSION_ID"] == "sess-xyz"
+        custom = captured["env"]["ANTHROPIC_CUSTOM_HEADERS"]
+        assert "x-switchyard-intake-enabled: true" in custom
+        assert "x-switchyard-intake-app: claude-code" in custom
+        assert "proxy_x_session_id: sess-xyz" in custom
+
     def test_port_override(self, monkeypatch):
         fake_server = _make_fake_server(started=True)
 
@@ -348,6 +405,51 @@ class TestLaunchClaude:
 
         # Handler stripped the '--' before forwarding.
         assert captured["claude_args"] == ["--version"]
+
+    def test_cmd_launch_claude_resolves_intake_args(self, monkeypatch, tmp_path):
+        from switchyard.cli.switchyard_v2_cli import (
+            _build_parser,
+            _cmd_launch_claude,
+        )
+
+        parser = _build_parser()
+        args = parser.parse_args([
+            "launch", "claude",
+            "--model", "nvidia/moonshotai/kimi-k2.5",
+            "--api-key", "sk-test",
+            "--enable-intake",
+            "--intake-base-url", "https://nmp.example",
+            "--intake-api-key", "ci-token",
+            "--intake-app", "cli-app",
+            "--intake-task", "custom-task",
+            "--intake-session-id", "sess-cli",
+        ])
+
+        captured: dict = {}
+
+        def fake_launch(**kwargs):
+            captured.update(kwargs)
+            raise SystemExit(0)
+
+        monkeypatch.setenv("NEMO_SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        monkeypatch.setattr(
+            "switchyard.cli.launch_command.resolve_launch_connectivity",
+            lambda args, **_kw: ("sk-test", "https://inference-api.nvidia.com/v1"),
+        )
+        monkeypatch.setattr(
+            "switchyard.cli.launchers.claude_code_launcher.launch_claude",
+            fake_launch,
+        )
+
+        with pytest.raises(SystemExit):
+            _cmd_launch_claude(args)
+
+        intake = captured["intake"]
+        assert intake.base_url == "https://nmp.example"
+        assert intake.api_key == "ci-token"
+        assert intake.app == "cli-app"
+        assert intake.task == "custom-task"
+        assert intake.session_id == "sess-cli"
 
     def test_selects_native_backend_when_probe_true(self, monkeypatch):
         """Probe returning True → chain uses AnthropicNativeLLMBackend."""

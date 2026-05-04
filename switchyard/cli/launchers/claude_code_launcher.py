@@ -50,6 +50,10 @@ from typing import TYPE_CHECKING, Any, cast
 from anthropic import AsyncAnthropic
 
 from switchyard.cli.config.user_config import get_user_config_dir
+from switchyard.cli.launchers.launch_intake_config import (
+    build_intake_processors,
+    print_intake_warning,
+)
 from switchyard.lib.backends.anthropic_native_llm_backend import (
     AnthropicNativeLLMBackend,
 )
@@ -76,9 +80,15 @@ from switchyard.lib.translators.default_response_translator import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from switchyard.cli.launchers.launch_intake_config import (
+        LaunchIntakeConfig,
+    )
     from switchyard.lib.factories.random_routing import (
         RandomRoutingConfig,
     )
+    from switchyard.lib.roles import ResponseProcessor
 
 logger = logging.getLogger(__name__)
 
@@ -229,6 +239,9 @@ def _build_switchyard_native(
     timeout: float | None,
     reasoning_effort: ReasoningEffort | None,
     collector: LiveStatsCollector,
+    *,
+    extra_request_processors: Sequence[RequestProcessor] = (),
+    extra_response_processors: Sequence[ResponseProcessor] = (),
 ) -> SwitchyardV2:
     """Native chain: model-rewrite → Anthropic backend → stats → default translator.
 
@@ -250,9 +263,15 @@ def _build_switchyard_native(
         if reasoning_effort is not None else None
     )
     return SwitchyardV2(
-        request_processors=[_ModelRewriteRequestProcessor(model)],
+        request_processors=[
+            *extra_request_processors,
+            _ModelRewriteRequestProcessor(model),
+        ],
         backend=AnthropicNativeLLMBackend(client, tuning=tuning),
-        response_processors=[StatsResponseProcessor(collector)],
+        response_processors=[
+            StatsResponseProcessor(collector),
+            *extra_response_processors,
+        ],
         translator=DefaultResponseTranslator(),
     )
 
@@ -264,6 +283,9 @@ def _build_switchyard_translated(
     timeout: float | None,
     reasoning_effort: ReasoningEffort | None,
     collector: LiveStatsCollector,
+    *,
+    extra_request_processors: Sequence[RequestProcessor] = (),
+    extra_response_processors: Sequence[ResponseProcessor] = (),
 ) -> SwitchyardV2:
     """Translation chain: model-rewrite → OpenAI backend → stats → default translator.
 
@@ -279,9 +301,15 @@ def _build_switchyard_translated(
         if reasoning_effort is not None else None
     )
     return SwitchyardV2(
-        request_processors=[_ModelRewriteRequestProcessor(model)],
+        request_processors=[
+            *extra_request_processors,
+            _ModelRewriteRequestProcessor(model),
+        ],
         backend=OpenAILLMBackend(client, tuning=tuning),
-        response_processors=[StatsResponseProcessor(collector)],
+        response_processors=[
+            StatsResponseProcessor(collector),
+            *extra_response_processors,
+        ],
         translator=DefaultResponseTranslator(),
     )
 
@@ -293,6 +321,9 @@ def _select_and_build_switchyard(
     timeout: float | None,
     reasoning_effort: ReasoningEffort | None,
     collector: LiveStatsCollector,
+    *,
+    extra_request_processors: Sequence[RequestProcessor] = (),
+    extra_response_processors: Sequence[ResponseProcessor] = (),
 ) -> SwitchyardV2:
     """Probe the backend (sync) and pick the right chain.
 
@@ -310,12 +341,16 @@ def _select_and_build_switchyard(
         )
         return _build_switchyard_native(
             model, api_key, base_url, timeout, reasoning_effort, collector,
+            extra_request_processors=extra_request_processors,
+            extra_response_processors=extra_response_processors,
         )
     logger.info(
         "Backend does not support /v1/messages — using OpenAI translation.",
     )
     return _build_switchyard_translated(
         model, api_key, base_url, timeout, reasoning_effort, collector,
+        extra_request_processors=extra_request_processors,
+        extra_response_processors=extra_response_processors,
     )
 
 
@@ -340,7 +375,18 @@ def _spawn_proxy_thread(
     return server, thread
 
 
-def _claude_env(port: int, model: str) -> dict[str, str]:
+def _format_anthropic_custom_headers(headers: dict[str, str]) -> str:
+    """Encode header dict as Claude Code's ``ANTHROPIC_CUSTOM_HEADERS`` value.
+
+    Claude Code parses this env var as one ``Name: Value`` pair per line.
+    Newline-separated so the entire payload survives a single env-var slot.
+    """
+    return "\n".join(f"{name}: {value}" for name, value in headers.items())
+
+
+def _claude_env(
+    port: int, model: str, *, intake: LaunchIntakeConfig | None = None,
+) -> dict[str, str]:
     """Build the env-var overrides that route Claude Code through our proxy.
 
     Matches the ollama convention for routing Claude Code to a custom
@@ -372,7 +418,7 @@ def _claude_env(port: int, model: str) -> dict[str, str]:
       switches for the lifetime of the Claude Code process.
     """
     short_label = model.split("/")[-1]
-    return {
+    env: dict[str, str] = {
         "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{port}",
         "ANTHROPIC_AUTH_TOKEN": "switchyard",
         "ANTHROPIC_API_KEY": "",
@@ -384,6 +430,12 @@ def _claude_env(port: int, model: str) -> dict[str, str]:
             f"Routed via switchyard → {model}"
         ),
     }
+    if intake is not None:
+        env["ANTHROPIC_CUSTOM_HEADERS"] = _format_anthropic_custom_headers(
+            intake.opt_in_headers(),
+        )
+        env["SWITCHYARD_SESSION_ID"] = intake.session_id
+    return env
 
 
 def _supervise_claude_plain(
@@ -391,6 +443,8 @@ def _supervise_claude_plain(
     claude_args: list[str],
     port: int,
     model: str,
+    *,
+    intake: LaunchIntakeConfig | None = None,
 ) -> int:
     """Run ``claude`` via plain subprocess (non-TTY / headless fallback).
 
@@ -398,7 +452,7 @@ def _supervise_claude_plain(
     ``KeyboardInterrupt`` is translated to exit code 130.
     """
     env = os.environ.copy()
-    env.update(_claude_env(port, model))
+    env.update(_claude_env(port, model, intake=intake))
     try:
         result = subprocess.run([claude_bin, *claude_args], env=env, check=False)
         return result.returncode
@@ -535,6 +589,7 @@ def _run_claude_with_switchyard(
     claude_args: list[str],
     collector: LiveStatsCollector,
     tier_breakdown: bool = False,
+    intake: LaunchIntakeConfig | None = None,
 ) -> int:
     """Chain-agnostic supervisor: host ``switchyard`` then spawn claude.
 
@@ -642,6 +697,9 @@ def _run_claude_with_switchyard(
 
         logger.info("proxy ready on port %d", resolved_port)
 
+        if intake is not None:
+            print_intake_warning()
+
         sys.stderr.write(
             f"switchyard → {display_model} (proxy :{resolved_port})"
             f"  [debug log: {log_path}]\n"
@@ -649,7 +707,7 @@ def _run_claude_with_switchyard(
         sys.stderr.flush()
 
         health = ProxyHealthMonitor(resolved_port)
-        env_overrides = _claude_env(resolved_port, display_model)
+        env_overrides = _claude_env(resolved_port, display_model, intake=intake)
         try:
             _stdin_is_tty = os.isatty(sys.stdin.fileno())
         except Exception:
@@ -670,6 +728,7 @@ def _run_claude_with_switchyard(
         else:
             return _supervise_claude_plain(
                 claude_bin, claude_args, resolved_port, display_model,
+                intake=intake,
             )
     finally:
         server.should_exit = True
@@ -685,6 +744,7 @@ def launch_claude(
     timeout: float | None,
     reasoning_effort: ReasoningEffort | None = None,
     claude_args: list[str],
+    intake: LaunchIntakeConfig | None = None,
 ) -> int:
     """Start a V2 passthrough proxy and run ``claude`` against it.
 
@@ -692,6 +752,10 @@ def launch_claude(
     carry ``model`` and forwarded to ``base_url`` via the probe-selected
     chain (native Anthropic if the backend speaks it, OpenAI Chat
     translation otherwise).
+
+    When ``intake`` is provided, the in-process proxy gets the intake-sink
+    processors attached and the spawned ``claude`` is given the per-request
+    opt-in headers so every turn ships to NMP intake.
 
     Returns the ``claude`` process's exit code (or ``127`` if the
     binary wasn't found, ``130`` on Ctrl-C).
@@ -702,8 +766,11 @@ def launch_claude(
     # rather than to a now-closed startup loop.
     _quiet_launch_loggers()
     collector = LiveStatsCollector()
+    intake_request, intake_response = build_intake_processors(intake)
     switchyard = _select_and_build_switchyard(
         model, api_key, base_url, timeout, reasoning_effort, collector,
+        extra_request_processors=intake_request,
+        extra_response_processors=intake_response,
     )
     return _run_claude_with_switchyard(
         switchyard,
@@ -711,6 +778,7 @@ def launch_claude(
         port=port,
         claude_args=claude_args,
         collector=collector,
+        intake=intake,
     )
 
 
@@ -719,6 +787,7 @@ def launch_claude_random_routing(
     config: RandomRoutingConfig,
     port: int | None,
     claude_args: list[str],
+    intake: LaunchIntakeConfig | None = None,
 ) -> int:
     """Start a V2 random-routing proxy and run ``claude`` against it.
 
@@ -739,10 +808,16 @@ def launch_claude_random_routing(
     )
 
     collector = LiveStatsCollector()
+    intake_request, intake_response = build_intake_processors(intake)
     from switchyard.lib.roles import LLMBackend
+
     switchyard = SwitchyardV2(
+        request_processors=intake_request,
         backend=cast(LLMBackend, RandomRoutingLLMBackend(config)),
-        response_processors=[StatsResponseProcessor(collector)],
+        response_processors=[
+            StatsResponseProcessor(collector),
+            *intake_response,
+        ],
         translator=DefaultResponseTranslator(),
     )
     return _run_claude_with_switchyard(
@@ -752,4 +827,5 @@ def launch_claude_random_routing(
         claude_args=claude_args,
         collector=collector,
         tier_breakdown=True,
+        intake=intake,
     )

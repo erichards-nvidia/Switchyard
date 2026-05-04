@@ -9,16 +9,11 @@ from typing import Any, ClassVar
 
 from pydantic import BaseModel
 
-from switchyard.lib.factories.intake_sink.intake_client import IntakeClient
-from switchyard.lib.factories.intake_sink.intake_request_processor import (
-    IntakeRequestProcessor,
-)
-from switchyard.lib.factories.intake_sink.intake_response_processor import (
-    IntakeResponseProcessor,
-)
 from switchyard.lib.factories.intake_sink.intake_sink_config import (
     IntakeSinkConfig,
 )
+from switchyard.lib.processors import IntakeRequestProcessor, IntakeResponseProcessor
+from switchyard.lib.processors.intake_client import IntakeClient
 from switchyard.lib.registry import BaseMiddlewareFactory, register
 from switchyard.lib.request_pipeline import RequestPipeline
 from switchyard.lib.response_pipeline import ResponsePipeline
@@ -48,7 +43,7 @@ class IntakeSinkFactory(BaseMiddlewareFactory[IntakeSinkConfig]):
 
     def build_response_pipeline(self, config: IntakeSinkConfig) -> ResponsePipeline:
         client = IntakeClient(config)
-        return ResponsePipeline([IntakeResponseProcessor(config, client)])
+        return ResponsePipeline([IntakeResponseProcessor(client.effective_config, client)])
 
 
 register(IntakeSinkFactory())

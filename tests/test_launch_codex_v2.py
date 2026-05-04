@@ -33,6 +33,7 @@ from switchyard.cli.launchers.codex_cli_launcher import (
     launch_codex,
     launch_codex_random_routing,
 )
+from switchyard.cli.launchers.launch_intake_config import LaunchIntakeConfig
 from switchyard.lib.chat_request import (
     AnthropicChatRequest,
     OpenAIChatRequest,
@@ -178,6 +179,25 @@ class TestProviderOverrides:
         assert (
             f"model_providers.{_PROVIDER_ID}.requires_openai_auth=false" in out
         )
+
+    def test_intake_appends_http_headers(self):
+        intake = LaunchIntakeConfig.from_resolved(
+            base_url=None,
+            workspace=None,
+            api_key=None,
+            app="codex",
+            task="developer-session",
+            session_id="sess-xyz",
+            target="codex",
+        )
+        out = _provider_overrides(54321, intake=intake)
+        http_overrides = [arg for arg in out if "http_headers" in arg]
+
+        assert len(http_overrides) == 1
+        value = http_overrides[0].split("=", 1)[1]
+        assert '"x-switchyard-intake-enabled"="true"' in value
+        assert '"x-switchyard-intake-app"="codex"' in value
+        assert '"proxy_x_session_id"="sess-xyz"' in value
 
 # ---------------------------------------------------------------------------
 # launch_codex — integration (with mocked externals)
@@ -448,7 +468,7 @@ class TestLaunchCodex:
         captured_switchyard: dict = {}
 
         def stub_spawn(switchyard, port):
-            captured_switchyard["backend"] = switchyard._backend
+            captured_switchyard["components"] = list(switchyard.iter_components())
             return _make_fake_server(started=True), MagicMock()
 
         monkeypatch.setattr(
@@ -474,7 +494,10 @@ class TestLaunchCodex:
             api_key="sk-test",
             port=None, timeout=None, codex_args=[],
         )
-        assert isinstance(captured_switchyard["backend"], OpenAILLMBackend)
+        assert any(
+            isinstance(component, OpenAILLMBackend)
+            for component in captured_switchyard["components"]
+        )
 
     def test_random_routing_uses_random_backend(self, monkeypatch):
         """Codex can launch against a stats-wrapped random-routing Switchyard."""

@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock, Mock
 
+import pytest
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from openai.types.chat.chat_completion import Choice
 from openai.types.chat.chat_completion_chunk import Choice as ChunkChoice
@@ -133,18 +134,38 @@ def _responses_response_dict(
 
 
 class _FakeIntakeClient:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        effective_config: IntakeSinkConfig | None = None,
+    ) -> None:
         self.enqueue = AsyncMock()
         self.enqueue_background = Mock(side_effect=self._enqueue_background)
         self.aclose = AsyncMock()
         self.background_payloads: list[dict[str, object]] = []
         self.background_errors: list[Exception] = []
+        self.effective_config = effective_config or IntakeSinkConfig(
+            intake_base_url="http://localhost:8080",
+            workspace="default",
+            user_id="brian",
+        )
 
     def _enqueue_background(self, payload_factory):
         try:
             self.background_payloads.append(payload_factory())
         except Exception as exc:
             self.background_errors.append(exc)
+
+
+def _stub_sdk_client(monkeypatch) -> AsyncMock:
+    """Replace ``_build_sdk_client`` so IntakeClient tests don't need the SDK installed."""
+    fake = AsyncMock()
+    fake.close = AsyncMock()
+    fake.workspace = "default"
+    monkeypatch.setattr(
+        "switchyard.lib.processors.intake_client._build_sdk_client",
+        lambda config: fake,
+    )
+    return fake
 
 
 class TestRequestMetadata:
@@ -340,13 +361,7 @@ class TestIntakeRequestProcessor:
 class TestIntakeResponseProcessor:
     async def test_skip_metadata_leaves_response_untouched(self):
         client = _FakeIntakeClient()
-        processor = IntakeResponseProcessor(
-            IntakeSinkConfig(
-                intake_base_url="http://localhost:8080",
-                user_id="brian",
-            ),
-            client,
-        )
+        processor = IntakeResponseProcessor(client.effective_config, client)
         response = CompletionChatResponse(_completion(content="world"))
         ctx = ProxyContext(metadata={INTAKE_SKIP_KEY: True})
 
@@ -357,13 +372,7 @@ class TestIntakeResponseProcessor:
 
     async def test_non_streaming_response_enqueues_payload(self):
         client = _FakeIntakeClient()
-        processor = IntakeResponseProcessor(
-            IntakeSinkConfig(
-                intake_base_url="http://localhost:8080",
-                user_id="brian",
-            ),
-            client,
-        )
+        processor = IntakeResponseProcessor(client.effective_config, client)
         request = OpenAIChatRequest({
             "model": "openai/openai/gpt-5.2",
             "messages": [{"role": "user", "content": "hi"}],
@@ -392,13 +401,7 @@ class TestIntakeResponseProcessor:
 
     async def test_processor_failures_do_not_break_response(self):
         client = _FakeIntakeClient()
-        processor = IntakeResponseProcessor(
-            IntakeSinkConfig(
-                intake_base_url="http://localhost:8080",
-                user_id="brian",
-            ),
-            client,
-        )
+        processor = IntakeResponseProcessor(client.effective_config, client)
         response = CompletionChatResponse(_completion(content="world"))
         ctx = ProxyContext()
 
@@ -411,13 +414,7 @@ class TestIntakeResponseProcessor:
 
     async def test_streaming_response_enqueues_after_stream_end(self):
         client = _FakeIntakeClient()
-        processor = IntakeResponseProcessor(
-            IntakeSinkConfig(
-                intake_base_url="http://localhost:8080",
-                user_id="brian",
-            ),
-            client,
-        )
+        processor = IntakeResponseProcessor(client.effective_config, client)
         request = OpenAIChatRequest({
             "model": "openai/openai/gpt-5.2",
             "messages": [{"role": "user", "content": "hi"}],
@@ -452,13 +449,7 @@ class TestIntakeResponseProcessor:
 
     async def test_streaming_response_enqueues_after_stream_end_without_usage(self):
         client = _FakeIntakeClient()
-        processor = IntakeResponseProcessor(
-            IntakeSinkConfig(
-                intake_base_url="http://localhost:8080",
-                user_id="brian",
-            ),
-            client,
-        )
+        processor = IntakeResponseProcessor(client.effective_config, client)
         request = OpenAIChatRequest({
             "model": "openai/openai/gpt-5.2",
             "messages": [{"role": "user", "content": "hi"}],
@@ -486,13 +477,7 @@ class TestIntakeResponseProcessor:
 
     async def test_anthropic_streaming_response_enqueues_after_stream_end(self):
         client = _FakeIntakeClient()
-        processor = IntakeResponseProcessor(
-            IntakeSinkConfig(
-                intake_base_url="http://localhost:8080",
-                user_id="brian",
-            ),
-            client,
-        )
+        processor = IntakeResponseProcessor(client.effective_config, client)
         request = OpenAIChatRequest({
             "model": "claude-opus-4-6",
             "messages": [{"role": "user", "content": "hi"}],
@@ -544,13 +529,7 @@ class TestIntakeResponseProcessor:
 
     async def test_responses_streaming_response_enqueues_after_stream_end(self):
         client = _FakeIntakeClient()
-        processor = IntakeResponseProcessor(
-            IntakeSinkConfig(
-                intake_base_url="http://localhost:8080",
-                user_id="brian",
-            ),
-            client,
-        )
+        processor = IntakeResponseProcessor(client.effective_config, client)
         request = ResponsesChatRequest({
             "model": "gpt-4o",
             "input": "hi",
@@ -588,6 +567,7 @@ class TestIntakeResponseProcessor:
 
 class TestIntakeClient:
     async def test_aclose_flushes_background_payloads(self, monkeypatch):
+        _stub_sdk_client(monkeypatch)
         client = IntakeClient(
             IntakeSinkConfig(
                 intake_base_url="http://localhost:8080",
@@ -599,9 +579,39 @@ class TestIntakeClient:
         async def fake_post(payload: dict[str, object]) -> None:
             posted.append(payload)
 
-        monkeypatch.setattr(client, "_post_with_retries", fake_post)
+        monkeypatch.setattr(client, "_post_payload", fake_post)
 
         client.enqueue_background(lambda: {"ok": True})
         await client.aclose()
 
         assert posted == [{"ok": True}]
+
+    async def test_post_payload_uses_sdk_generic_post(self, monkeypatch):
+        sdk_client = _stub_sdk_client(monkeypatch)
+        client = IntakeClient(
+            IntakeSinkConfig(
+                intake_base_url="http://localhost:8080",
+                workspace="team space",
+            )
+        )
+        payload = {"data": {"ok": True}}
+
+        await client._post_payload(payload)
+
+        sdk_client.post.assert_awaited_once_with(
+            "/apis/intake/v2/workspaces/team%20space/entries",
+            cast_to=object,
+            body=payload,
+        )
+
+    def test_missing_sdk_raises_clear_error(self, monkeypatch):
+        import sys
+
+        monkeypatch.setitem(sys.modules, "nemo_platform", None)
+        with pytest.raises(RuntimeError, match="NeMo Platform SDK"):
+            IntakeClient(
+                IntakeSinkConfig(
+                    intake_base_url="http://localhost:8080",
+                    workspace="default",
+                )
+            )

@@ -1,0 +1,151 @@
+# SPDX-License-Identifier: Apache-2.0
+
+"""Resolved intake configuration for the ``launch claude`` / ``launch codex`` flows.
+
+Both launchers compose two pieces when ``--enable-intake`` is set:
+
+* server-side — the in-process V2 proxy gets an :class:`IntakeRequestProcessor`
+  + :class:`IntakeResponseProcessor` attached to its chain so each completed
+  turn is shipped to NMP intake.
+* client-side — the spawned ``claude`` / ``codex`` process is given the
+  per-request opt-in headers so every request the user issues actually
+  triggers the sink (the intake processors short-circuit when the inbound
+  request lacks the opt-in).
+
+This module owns the resolved-config dataclass that flows from CLI args /
+env vars through both seams. CLI parsing lives in
+``switchyard.cli.switchyard_v2_cli`` and the resolver in
+``switchyard.cli.launch_command``.
+"""
+
+from __future__ import annotations
+
+import sys
+import time
+import uuid
+from dataclasses import dataclass
+from typing import IO, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from switchyard.lib.factories.intake_sink import IntakeSinkConfig
+    from switchyard.lib.roles import (
+        RequestProcessor,
+        ResponseProcessor,
+    )
+
+
+_INTAKE_WARNING_LINES = (
+    "",
+    "  WARNING: Intake logging is enabled — your requests and responses will be",
+    "           logged to a database. Ensure you are following all inference",
+    "           rules and compliance requirements for LLM use.",
+    "",
+)
+
+
+def print_intake_warning(stream: IO[str] | None = None) -> None:
+    """Emit the compliance warning that runs whenever intake logging is on."""
+    target = stream if stream is not None else sys.stderr
+    target.write("\n".join(_INTAKE_WARNING_LINES) + "\n")
+    target.flush()
+
+
+@dataclass(frozen=True)
+class LaunchIntakeConfig:
+    """Everything a launcher needs to wire up the intake sink end-to-end.
+
+    The auth-side fields (``base_url``, ``workspace``, ``api_key``) are
+    optional because the path of least resistance is the docs' recommended
+    one: leave them all unset, run ``uv run nmp auth login --base-url https://nmp.dev.aire.nvidia.com`` once, and the SDK
+    reads everything (including a refresh-token-backed access token) from
+    ``~/.config/nmp/config.yaml``. Set any of them to override that
+    bootstrap (e.g. for CI/CD).
+
+    ``app`` / ``task`` / ``session_id`` are always concrete because they
+    drive the per-request opt-in headers regardless of which auth path the
+    SDK takes.
+    """
+
+    base_url: str | None
+    workspace: str | None
+    api_key: str | None
+    app: str
+    task: str
+    session_id: str
+
+    @classmethod
+    def from_resolved(
+        cls,
+        *,
+        base_url: str | None,
+        workspace: str | None,
+        api_key: str | None,
+        app: str,
+        task: str,
+        session_id: str | None,
+        target: str,
+    ) -> LaunchIntakeConfig:
+        """Resolve any blank fields and return the immutable config.
+
+        ``session_id`` defaults to ``<target>-<unix-ms>-<uuid4-short>`` so each
+        launch is uniquely identifiable in the intake store. Pass an explicit
+        value to override (e.g. for re-runs that should join an existing
+        thread).
+        """
+        return cls(
+            base_url=base_url,
+            workspace=workspace,
+            api_key=api_key,
+            app=app,
+            task=task,
+            session_id=session_id or _default_session_id(target),
+        )
+
+    def opt_in_headers(self) -> dict[str, str]:
+        """Headers the spawned client must send on every request to opt in.
+
+        ``IntakeRequestProcessor`` reads these via
+        :meth:`RequestMetadata.from_headers` and stashes them on
+        :class:`ProxyContext`; without them the sink short-circuits and no
+        entry is shipped.
+        """
+        return {
+            "x-switchyard-intake-enabled": "true",
+            "x-switchyard-intake-app": self.app,
+            "x-switchyard-intake-task": self.task,
+            "proxy_x_session_id": self.session_id,
+        }
+
+    def to_sink_config(self) -> IntakeSinkConfig:
+        """Build the server-side intake sink config for this launch."""
+        from switchyard.lib.factories.intake_sink import IntakeSinkConfig
+
+        return IntakeSinkConfig(
+            intake_base_url=self.base_url,
+            workspace=self.workspace,
+            api_key=self.api_key,
+        )
+
+
+def build_intake_processors(
+    intake: LaunchIntakeConfig | None,
+) -> tuple[list[RequestProcessor], list[ResponseProcessor]]:
+    """Return intake processor lists for launchers, or empty lists when disabled."""
+    if intake is None:
+        return [], []
+
+    from switchyard.lib.factories.intake_sink import IntakeSinkFactory
+
+    factory = IntakeSinkFactory()
+    config = intake.to_sink_config()
+    try:
+        request_pipeline = factory.build_request_pipeline(config)
+        response_pipeline = factory.build_response_pipeline(config)
+    except RuntimeError as exc:
+        raise SystemExit(f"--enable-intake: {exc}") from exc
+
+    return list(request_pipeline.processors), list(response_pipeline.processors)
+
+
+def _default_session_id(target: str) -> str:
+    return f"{target}-{int(time.time() * 1000)}-{uuid.uuid4().hex[:8]}"
