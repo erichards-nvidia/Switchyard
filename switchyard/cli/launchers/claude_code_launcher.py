@@ -78,6 +78,7 @@ from switchyard.lib.switchyard import SwitchyardV2
 from switchyard.lib.translators.default_response_translator import (
     DefaultResponseTranslator,
 )
+from switchyard.telemetry import get_telemetry_headers
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -257,6 +258,7 @@ def _build_switchyard_native(
     anthropic_kwargs: dict[str, Any] = {"api_key": api_key, "base_url": strip_v1_suffix(base_url)}
     if timeout is not None:
         anthropic_kwargs["timeout"] = timeout
+    anthropic_kwargs["default_headers"] = get_telemetry_headers()
     client = AsyncAnthropic(**anthropic_kwargs)
     tuning = (
         LLMBackendTuning(reasoning_effort=reasoning_effort)

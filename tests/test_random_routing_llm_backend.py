@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import random
 from typing import Any, cast
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 import pytest
 
@@ -215,6 +215,7 @@ class TestBuildBackend:
             api_key="sk-ant",
             base_url="https://api.anthropic.com",
             timeout=30.0,
+            default_headers=ANY,
         )
         # Tier's (default-empty) tuning propagates to the backend ctor.
         mock_backend_cls.assert_called_once_with(
@@ -237,7 +238,7 @@ class TestBuildBackend:
 
         # Only ``api_key`` should have been passed — ``base_url`` /
         # ``timeout`` must NOT appear as kwargs.
-        mock_async_anth.assert_called_once_with(api_key="sk-ant")
+        mock_async_anth.assert_called_once_with(api_key="sk-ant", default_headers=ANY)
 
     def test_anthropic_without_timeout_omits_timeout_kwarg(self):
         tier = BackendTier(
@@ -255,6 +256,7 @@ class TestBuildBackend:
         mock_async_anth.assert_called_once_with(
             api_key="sk-ant",
             base_url="https://api.anthropic.com",
+            default_headers=ANY,
         )
 
     def test_auto_format_uses_openai_when_messages_probe_fails(self):

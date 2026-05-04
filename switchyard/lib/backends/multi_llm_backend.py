@@ -197,6 +197,7 @@ class MultiLLMBackend(LLMBackend):
         from switchyard.lib.backends.backend_format_resolver import (
             strip_v1_suffix,
         )
+        from switchyard.telemetry import get_telemetry_headers
 
         # ``AsyncAnthropic`` rejects ``base_url=None`` / ``timeout=None``
         # on some older SDK versions, so pass only args the caller set.
@@ -205,21 +206,27 @@ class MultiLLMBackend(LLMBackend):
             if tier.base_url is not None
             else None
         )
+        telemetry = get_telemetry_headers()
         if base_url is None and tier.timeout is None:
-            client = AsyncAnthropic(api_key=tier.api_key)
+            client = AsyncAnthropic(api_key=tier.api_key, default_headers=telemetry)
         elif base_url is not None and tier.timeout is None:
             client = AsyncAnthropic(
-                api_key=tier.api_key, base_url=base_url,
+                api_key=tier.api_key,
+                base_url=base_url,
+                default_headers=telemetry,
             )
         elif base_url is None and tier.timeout is not None:
             client = AsyncAnthropic(
-                api_key=tier.api_key, timeout=tier.timeout,
+                api_key=tier.api_key,
+                timeout=tier.timeout,
+                default_headers=telemetry,
             )
         else:
             client = AsyncAnthropic(
                 api_key=tier.api_key,
                 base_url=base_url,
                 timeout=tier.timeout,
+                default_headers=telemetry,
             )
         return AnthropicNativeLLMBackend(client, tuning=tier.tuning)
 

@@ -13,6 +13,8 @@ from typing import Any
 
 from openai import AsyncOpenAI, OpenAI
 
+from switchyard.telemetry import get_telemetry_headers
+
 
 class OpenAILLMClient:
     """Client that wraps the official OpenAI Python SDK.
@@ -50,6 +52,7 @@ class OpenAILLMClient:
             client_kwargs["base_url"] = base_url
         if timeout is not None:
             client_kwargs["timeout"] = timeout
+        client_kwargs["default_headers"] = get_telemetry_headers()
 
         self.client = OpenAI(**client_kwargs)
         self.async_client = AsyncOpenAI(**client_kwargs)
