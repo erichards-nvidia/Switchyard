@@ -129,6 +129,15 @@ class ShellTUI:
         # Monotonic time of the most recent footer paint. Throttled by
         # ``refresh_interval`` so we don't repaint at the polling rate.
         self._last_paint_ts: float = float("-inf")
+        # Set by ``_on_winch`` (the SIGWINCH handler) and drained by the main
+        # loop, which calls ``_handle_winch`` to perform the deferred resize
+        # work. The handler must do no I/O of its own: CPython delivers
+        # signals to the main thread between bytecodes — including bytecodes
+        # inside the main thread's ``with self._out_lock:`` block in
+        # ``_drain`` — and re-acquiring a non-reentrant lock from the same
+        # thread deadlocks the input-forwarding loop. Doing the work in the
+        # main loop sidesteps that entirely.
+        self._winch_pending: bool = False
 
     def _write(self, data: bytes) -> None:
         with self._out_lock:
@@ -255,13 +264,49 @@ class ShellTUI:
             self._stop.wait(_FOOTER_POLL_INTERVAL_S)
 
     def _on_winch(self, _signum: int, _frame: types.FrameType | None) -> None:
+        # Async-signal-safe: only set a flag. ``_handle_winch`` runs from the
+        # main loop where ``_out_lock`` is uncontended. See SWITCH-216.
+        self._winch_pending = True
+
+    def _handle_winch(self) -> None:
+        """Perform deferred resize work scheduled by ``_on_winch``.
+
+        Runs from the main loop, never from a signal handler. Steps:
+
+        * Re-query the outer terminal size.
+        * Forward the new size to the child PTY so the child receives its
+          own SIGWINCH and redraws — the child's redraw is what repaints
+          the upper region.
+        * Reapply DECSTBM for the new shell-rows count.
+        * Repaint the footer at the new geometry.
+        * Stamp ``_last_activity_ts`` so the footer thread's quiet-window
+          debounce blocks paints during the child's resize burst.
+
+        Deliberately does NOT issue ``CSI 2J``: clearing the user's screen
+        on resize would wipe primary-screen content the user can scroll
+        back to and serves no purpose for alt-screen TUIs (the child's
+        own SIGWINCH-driven full redraw covers the in-region content).
+        """
         if self._master_fd is None:
             return
-        rows, cols = _get_winsize(sys.stdout.fileno())
+        try:
+            rows, cols = _get_winsize(sys.stdout.fileno())
+        except OSError:
+            return
         shell_rows = max(1, rows - self.footer_height)
-        _set_winsize(self._master_fd, shell_rows, cols)
-        self._apply_scroll_region(shell_rows)
-        self._draw_footer(rows, cols)
+        try:
+            _set_winsize(self._master_fd, shell_rows, cols)
+        except OSError:
+            return
+        with self._out_lock:
+            _writeall(
+                sys.stdout.fileno(),
+                CSI + f"1;{shell_rows}r".encode() + CSI + b"1;1H",
+            )
+            _writeall(sys.stdout.fileno(), self._build_footer_bytes(rows, cols))
+            now = time.monotonic()
+            self._last_paint_ts = now
+            self._last_activity_ts = now
 
     def run(self) -> int:
         """Start the child and block until it exits.  Returns its exit code."""
@@ -325,6 +370,9 @@ class ShellTUI:
 
         try:
             while True:
+                if self._winch_pending:
+                    self._winch_pending = False
+                    self._handle_winch()
                 try:
                     r, _, _ = select.select([stdin_fd, master_fd], [], [], 0.1)
                 except (InterruptedError, OSError):
