@@ -13,7 +13,8 @@ right type.
 from __future__ import annotations
 
 import functools
-from unittest.mock import AsyncMock, MagicMock
+import inspect
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
@@ -504,3 +505,98 @@ class TestAnthropicNativeLLMBackendTuning:
 
         call_kwargs = client.messages.create.spy.call_args.kwargs
         assert call_kwargs["max_tokens"] == 500
+
+
+# ---------------------------------------------------------------------------
+# inspect.signature robustness
+# ---------------------------------------------------------------------------
+
+
+class _RequiredKwargMessages:
+    """messages.create fake that enforces Anthropic's required kwargs."""
+
+    def __init__(self) -> None:
+        self.call_kwargs: dict[str, object] | None = None
+
+    async def create(
+        self,
+        *,
+        max_tokens: int,
+        messages: list[dict[str, object]],
+        model: str,
+        stream: bool | None = None,
+        system: object | None = None,
+        temperature: float | None = None,
+        tools: object | None = None,
+        tool_choice: object | None = None,
+        extra_body: dict[str, object] | None = None,
+        extra_headers: object | None = None,
+        extra_query: object | None = None,
+        timeout: float | None = None,
+    ) -> MagicMock:
+        self.call_kwargs = {
+            "max_tokens": max_tokens,
+            "messages": messages,
+            "model": model,
+            "stream": stream,
+            "system": system,
+            "temperature": temperature,
+            "tools": tools,
+            "tool_choice": tool_choice,
+            "extra_body": extra_body,
+            "extra_headers": extra_headers,
+            "extra_query": extra_query,
+            "timeout": timeout,
+        }
+        return MagicMock()
+
+
+class TestAnthropicNativeLLMBackendInitRobustness:
+    def test_init_does_not_crash_when_signature_raises_type_error(self) -> None:
+        """inspect.signature also raises TypeError for some built-in wrappers."""
+        client = MagicMock()
+        with patch.object(
+            inspect, "signature", side_effect=TypeError("unsupported callable"),
+        ):
+            backend = AnthropicNativeLLMBackend(client)
+
+        assert "model" in backend._sdk_known_kwargs
+        assert "messages" in backend._sdk_known_kwargs
+        assert "max_tokens" in backend._sdk_known_kwargs
+
+    async def test_signature_failure_fallback_preserves_required_call_kwargs(self) -> None:
+        """Fallback must keep SDK-required kwargs out of ``extra_body``.
+
+        If the fallback allowlist is empty, ``_split_kwargs`` routes
+        ``model``, ``messages``, and ``max_tokens`` into ``extra_body`` and
+        this fake ``messages.create`` raises TypeError before any request can
+        be constructed.
+        """
+        messages = _RequiredKwargMessages()
+        client = MagicMock()
+        client.messages.create = messages.create
+        with patch.object(
+            inspect, "signature", side_effect=ValueError("callable not supported"),
+        ):
+            backend = AnthropicNativeLLMBackend(client)
+
+        await backend.call(
+            ProxyContext(),
+            _request_with(
+                model="claude-opus-4-7",
+                max_tokens=123,
+                stream=False,
+                future_beta_field={"enabled": True},
+                extra_body={"caller_extra": "kept"},
+            ),
+        )
+
+        assert messages.call_kwargs is not None
+        assert messages.call_kwargs["model"] == "claude-opus-4-7"
+        assert messages.call_kwargs["max_tokens"] == 123
+        assert messages.call_kwargs["messages"] == [{"role": "user", "content": "hi"}]
+        assert messages.call_kwargs["timeout"] == 3600.0
+        assert messages.call_kwargs["extra_body"] == {
+            "caller_extra": "kept",
+            "future_beta_field": {"enabled": True},
+        }

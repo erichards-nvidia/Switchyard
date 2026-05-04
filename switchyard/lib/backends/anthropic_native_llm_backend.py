@@ -116,6 +116,35 @@ _THINKING_REJECTION_MARKERS = (
     "reasoning",
 )
 
+_FALLBACK_SDK_KNOWN_KWARGS: frozenset[str] = frozenset({
+    # Required by the Anthropic SDK overload; routing these into extra_body
+    # makes messages.create fail before request construction.
+    "max_tokens",
+    "messages",
+    "model",
+    # Current optional Anthropic Messages fields.
+    "cache_control",
+    "container",
+    "inference_geo",
+    "metadata",
+    "output_config",
+    "service_tier",
+    "stop_sequences",
+    "stream",
+    "system",
+    "temperature",
+    "thinking",
+    "tool_choice",
+    "tools",
+    "top_k",
+    "top_p",
+    # Transport / passthrough kwargs accepted by the SDK.
+    "extra_body",
+    "extra_headers",
+    "extra_query",
+    "timeout",
+})
+
 
 def _bad_request_mentions_thinking_effort(exc: BadRequestError) -> bool:
     """Return whether a 400 appears to reject thinking/output effort."""
@@ -203,9 +232,16 @@ class AnthropicNativeLLMBackend(LLMBackend):
         # SDK's TypedDict. Anything the SDK doesn't name we shuttle
         # through ``extra_body``, which the SDK merges into the wire
         # payload without validation.
-        self._sdk_known_kwargs: frozenset[str] = frozenset(
-            inspect.signature(client.messages.create).parameters.keys(),
-        )
+        try:
+            self._sdk_known_kwargs = frozenset(
+                inspect.signature(client.messages.create).parameters.keys(),
+            )
+        except (ValueError, TypeError):
+            log.debug(
+                "AnthropicNativeLLMBackend: could not introspect "
+                "messages.create signature; using fallback kwarg allowlist",
+            )
+            self._sdk_known_kwargs = _FALLBACK_SDK_KNOWN_KWARGS
 
     @property
     def supported_request_types(self) -> list[ChatRequestType]:
