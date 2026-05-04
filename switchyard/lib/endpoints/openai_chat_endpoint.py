@@ -25,7 +25,7 @@ Streaming contract:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -34,6 +34,7 @@ from openai.types.chat.completion_create_params import CompletionCreateParamsBas
 from switchyard.lib.chat_request.openai_chat import OpenAIChatRequest
 from switchyard.lib.endpoints.base import Endpoint as NemoSwitchyardEndpoint
 from switchyard.lib.endpoints.sse_helpers import iter_chat_completion_sse
+from switchyard.lib.middleware_registry import MiddlewareRegistry
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.request_metadata import (
     CTX_REQUEST_METADATA,
@@ -66,8 +67,24 @@ class SwitchyardV2OpenAIChatEndpoint(NemoSwitchyardEndpoint):
 
         @router.post("/v1/chat/completions", response_model=None)
         async def chat_completions(request: Request) -> Response:
-            switchyard = request.app.state.switchyard_v2
+            obj = request.app.state.switchyard_v2
             body: CompletionCreateParamsBase = await request.json()
+            switchyard: Any
+            if isinstance(obj, MiddlewareRegistry):
+                model = str(body.get("model", ""))
+                try:
+                    switchyard = obj.lookup_switchyard(model)
+                except KeyError:
+                    return JSONResponse(
+                        status_code=404,
+                        content={"error": {
+                            "message": f"No chain registered for model {model!r} and no default set",
+                            "type": "model_not_found",
+                            "code": "model_not_found",
+                        }},
+                    )
+            else:
+                switchyard = obj
             chat_request = OpenAIChatRequest(body)
             ctx = ProxyContext()
             ctx.metadata[CTX_REQUEST_METADATA] = RequestMetadata.from_headers(request.headers)

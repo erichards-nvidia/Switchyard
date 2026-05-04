@@ -27,7 +27,7 @@ Streaming contract:
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from anthropic.types.message_create_params import MessageCreateParamsBase
 from fastapi import APIRouter, Request
@@ -36,6 +36,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from switchyard.lib.chat_request.anthropic import AnthropicChatRequest
 from switchyard.lib.endpoints.base import Endpoint as NemoSwitchyardEndpoint
 from switchyard.lib.endpoints.sse_helpers import iter_anthropic_sse
+from switchyard.lib.middleware_registry import MiddlewareRegistry
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.request_metadata import (
     CTX_REQUEST_METADATA,
@@ -57,9 +58,24 @@ class SwitchyardV2AnthropicMessagesEndpoint(NemoSwitchyardEndpoint):
 
         @router.post("/v1/messages", response_model=None)
         async def anthropic_messages(request: Request) -> Response:
-            switchyard = request.app.state.switchyard_v2
+            obj = request.app.state.switchyard_v2
             body: MessageCreateParamsBase = await request.json()
-            model = body.get("model", "<none>")
+            model = str(body.get("model", "<none>"))
+            switchyard: Any
+            if isinstance(obj, MiddlewareRegistry):
+                try:
+                    switchyard = obj.lookup_switchyard(model)
+                except KeyError:
+                    return JSONResponse(
+                        status_code=404,
+                        content={"error": {
+                            "message": f"No chain registered for model {model!r} and no default set",
+                            "type": "model_not_found",
+                            "code": "model_not_found",
+                        }},
+                    )
+            else:
+                switchyard = obj
             stream = bool(body.get("stream"))
             log.debug(
                 "POST /v1/messages model=%s stream=%s keys=%s",

@@ -26,10 +26,11 @@ from switchyard.lib.endpoints.responses_endpoint import (
 )
 
 if TYPE_CHECKING:
+    from switchyard.lib.middleware_registry import MiddlewareRegistry
     from switchyard.lib.switchyard import SwitchyardV2
 
 
-def build_switchyard_v2_app(switchyard: SwitchyardV2) -> FastAPI:
+def build_switchyard_v2_app(switchyard: SwitchyardV2 | MiddlewareRegistry) -> FastAPI:
     """Create a FastAPI app serving *switchyard* over all V2 inbound formats.
 
     Registers three LLM endpoints plus a liveness probe:

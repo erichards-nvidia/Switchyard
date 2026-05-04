@@ -67,6 +67,7 @@ from switchyard.lib.factories.routellm import (
     RouteLLMFactory,
 )
 from switchyard.lib.middleware_bundle import MiddlewareBundle
+from switchyard.lib.middleware_registry import MiddlewareRegistry
 from switchyard.lib.processors import (
     IntakePayloadBuilder,
     IntakeRequestProcessor,
@@ -127,6 +128,7 @@ __all__ = [
     # Middleware factory registry
     "MiddlewareBundle",
     "MiddlewareFactory",
+    "MiddlewareRegistry",
     "PassthroughConfig",
     "PassthroughFactory",
     "lookup",
