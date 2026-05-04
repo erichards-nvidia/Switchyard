@@ -198,7 +198,7 @@ class RandomRoutingLLMBackend(MultiLLMBackend):
         lossless-enough proxy.
         """
         try:
-            switchyard_version: str | None = version("nemo-switchyard")
+            switchyard_version: str | None = version("switchyard")
         except PackageNotFoundError:
             switchyard_version = None
 

@@ -253,7 +253,7 @@ def _switchyard_version() -> str:
     try:
         return version("switchyard")
     except PackageNotFoundError:
-        return "0.2.0.dev0"
+        return "unknown"
 
 
 def _created_at_iso(started_at_ms: int | None, ended_at_ms: int | None) -> str:
