@@ -39,6 +39,18 @@ cat > secrets/secrets.json <<EOF
 EOF
 ```
 
+## Telemetry header and opt-out
+
+Switchyard adds a lightweight `X-Switchyard-Version` header to outbound LLM SDK calls. The header contains the installed `switchyard` package version so upstream request logs can attribute traffic to a Switchyard release. No request or response content is added by this telemetry helper.
+
+To disable the header, set:
+
+```bash
+export SWITCHYARD_TELEMETRY_OPT_OUT=1
+```
+
+For compatibility with older environments, `NEMO_SWITCHYARD_TELEMETRY_OPT_OUT=1` is also honored.
+
 ## Step 3: Start a proxy server
 
 The simplest way to try Switchyard is to run a passthrough proxy that accepts OpenAI and/or Anthropic requests and forwards them to your backend:
