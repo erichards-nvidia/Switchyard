@@ -7,7 +7,7 @@ name = "switchyard"
 version = "1.0.0"
 description = "V2 foundation: typed, composable LLM routing with request/response translation and multi-backend orchestration"
 readme = "README.md"
-license = "MIT"
+license = "Apache-2.0"
 requires-python = ">=3.10"
 authors = [{ name = "NVIDIA Corporation" }]
 maintainers = [{ name = "NVIDIA Corporation" }]

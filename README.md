@@ -142,4 +142,4 @@ pip install "nemo-switchyard[benchmark]"  # Benchmark suite (BFCL, HLE, GAIA, et
 
 ## License
 
-[MIT License](LICENSE) — copyright NVIDIA Corporation
+[Apache 2.0 License](LICENSE) — copyright NVIDIA Corporation
