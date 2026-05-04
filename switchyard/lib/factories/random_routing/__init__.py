@@ -27,7 +27,7 @@ See ``docs/random_routing_v2_design.md`` for the full design rationale.
 """
 
 # Backend + config now organized under recipes/random_routing/
-# The actual backend and tier classes live in switchyard.core.backends
+# The actual backend and tier classes live in switchyard.lib.backends
 from switchyard.lib.backends.backend_tier import (
     BackendFormat,
     BackendTier,

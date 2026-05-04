@@ -28,8 +28,7 @@ preset's whole point is "this specific pair is the one we ship" —
 every model override reopens that decision, so we force the explicit
 path instead.
 
-Migration note — V1's
-:meth:`switchyard.core.recipes.NemoSwitchyardRecipes.claude_code_recipe`
+Migration note — V1's ``claude_code_recipe`` (now removed)
 took ``threshold`` (higher = more weak traffic).  V2 uses
 ``strong_probability`` with the intuitive polarity (higher = more
 strong).  To port a V1 config:

@@ -1,0 +1,226 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
+"""Tests for ``switchyard.server.server_util.build_and_serve``.
+
+``build_and_serve`` is the second app-construction code path (the first is
+``build_switchyard_v2_app`` directly). PR #28 fixed a regression where this
+function lazy-imported three V1 modules that no longer exist after the
+open-source cleanup, raising ``ModuleNotFoundError`` for every CLI subcommand
+that called it (e.g., ``random-routing``).
+
+These tests exercise the function offline by patching out ``uvicorn.run``,
+capturing the FastAPI app it would have served, and driving real HTTP
+requests through that app via ``httpx.ASGITransport``. A regression in any
+of build_and_serve's imports, app construction, or extra-endpoint wiring
+fails one of these tests.
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections.abc import AsyncIterator
+from typing import Any
+
+import httpx
+import pytest
+from fastapi import APIRouter, FastAPI
+from openai.types.chat import ChatCompletion
+from openai.types.chat.chat_completion import Choice
+from openai.types.chat.chat_completion_message import ChatCompletionMessage
+from openai.types.completion_usage import CompletionUsage
+
+from switchyard.lib.chat_request.base import ChatRequest, ChatRequestType
+from switchyard.lib.chat_response.base import ChatResponse
+from switchyard.lib.chat_response.openai_chat import CompletionChatResponse
+from switchyard.lib.endpoints.base import Endpoint
+from switchyard.lib.proxy_context import ProxyContext
+from switchyard.lib.roles import LLMBackend
+from switchyard.lib.switchyard import SwitchyardV2
+from switchyard.lib.translators.default_response_translator import DefaultResponseTranslator
+from switchyard.server import server_util
+
+# ---------------------------------------------------------------------------
+# Fakes
+# ---------------------------------------------------------------------------
+
+
+class _StubBackend(LLMBackend):
+    def supported_request_types(self) -> list[ChatRequestType]:
+        return list(ChatRequestType)
+
+    async def call(self, ctx: ProxyContext, request: ChatRequest) -> ChatResponse:
+        completion = ChatCompletion(
+            id="chatcmpl-stub",
+            object="chat.completion",
+            created=1700000000,
+            model="stub",
+            choices=[
+                Choice(
+                    index=0,
+                    message=ChatCompletionMessage(role="assistant", content="ok"),
+                    finish_reason="stop",
+                )
+            ],
+            usage=CompletionUsage(prompt_tokens=1, completion_tokens=1, total_tokens=2),
+        )
+        return CompletionChatResponse(completion)
+
+
+class _SentinelEndpoint(Endpoint):
+    """Adds ``GET /sentinel`` so tests can verify ``extra_endpoints`` are wired."""
+
+    def register(self, app: FastAPI) -> None:
+        router = APIRouter()
+
+        @router.get("/sentinel")
+        async def _sentinel() -> dict[str, str]:
+            return {"sentinel": "ok"}
+
+        app.include_router(router)
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _ns(**overrides: Any) -> argparse.Namespace:
+    """Build the argparse namespace ``build_and_serve`` expects."""
+    defaults = {"host": "127.0.0.1", "port": 4000, "reload": False, "workers": 1}
+    defaults.update(overrides)
+    return argparse.Namespace(**defaults)
+
+
+def _capture_uvicorn(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Patch ``uvicorn.run`` to capture its kwargs without starting a server."""
+    captured: dict[str, Any] = {}
+
+    def _fake_run(app: FastAPI, **kwargs: Any) -> None:
+        captured["app"] = app
+        captured["kwargs"] = kwargs
+
+    import uvicorn
+
+    monkeypatch.setattr(uvicorn, "run", _fake_run)
+    return captured
+
+
+def _switchyard() -> SwitchyardV2:
+    return SwitchyardV2(backend=_StubBackend(), translator=DefaultResponseTranslator())
+
+
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
+
+
+def test_build_and_serve_imports_succeed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Direct guard for PR #28: ``build_and_serve`` must not raise on import.
+
+    The previous regression was a lazy import of deleted V1 modules
+    (``endpoint_sets``, ``server``, ``server_config``); the function ran
+    cleanly until called, then crashed at the lazy-import line. Calling
+    it with a stub uvicorn proves all of its imports resolve.
+    """
+    captured = _capture_uvicorn(monkeypatch)
+    server_util.build_and_serve(_ns(), _switchyard())
+    assert "app" in captured, "build_and_serve never reached uvicorn.run"
+
+
+def test_build_and_serve_passes_host_and_port_through(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured = _capture_uvicorn(monkeypatch)
+    server_util.build_and_serve(_ns(host="0.0.0.0", port=5555), _switchyard())
+    assert captured["kwargs"]["host"] == "0.0.0.0"
+    assert captured["kwargs"]["port"] == 5555
+
+
+def test_build_and_serve_defaults_port_to_4000_when_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Documented default in --port help; regression-guard the fallback path."""
+    captured = _capture_uvicorn(monkeypatch)
+    server_util.build_and_serve(_ns(port=None), _switchyard())
+    assert captured["kwargs"]["port"] == 4000
+
+
+def test_build_and_serve_workers_default_to_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Namespace without ``workers`` must not raise — ``getattr`` fallback applies."""
+    captured = _capture_uvicorn(monkeypatch)
+    args = argparse.Namespace(host="127.0.0.1", port=4000, reload=False)
+    server_util.build_and_serve(args, _switchyard())
+    assert captured["kwargs"]["workers"] == 1
+
+
+def test_build_and_serve_registers_extra_endpoints(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``extra_endpoints`` must be registered onto the app before serving."""
+    captured = _capture_uvicorn(monkeypatch)
+    server_util.build_and_serve(
+        _ns(),
+        _switchyard(),
+        extra_endpoints=[_SentinelEndpoint()],
+    )
+    routes = {getattr(r, "path", None) for r in captured["app"].routes}
+    assert "/sentinel" in routes
+
+
+@pytest.fixture
+async def served_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[httpx.AsyncClient]:
+    """Drive the app ``build_and_serve`` would have served through ASGI.
+
+    The full app boot path runs (build_switchyard_v2_app → endpoint
+    registration → app.state wiring) but uvicorn never starts.
+    """
+    captured = _capture_uvicorn(monkeypatch)
+    server_util.build_and_serve(_ns(), _switchyard(), extra_endpoints=[_SentinelEndpoint()])
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=captured["app"]),
+        base_url="http://test",
+    ) as client:
+        yield client
+
+
+class TestBuiltAppRoundTrips:
+    """Round-trip through the app build_and_serve assembled.
+
+    Catches the kind of failure PR #28 fixed: server starts cleanly, but
+    every request hits ``AttributeError`` because of an internal wiring
+    mismatch. A unit test on ``build_and_serve`` alone wouldn't have
+    caught the ``app.state.switchyard`` vs ``app.state.switchyard_v2``
+    bug — only a real request through the assembled app does.
+    """
+
+    async def test_health(self, served_client: httpx.AsyncClient) -> None:
+        resp = await served_client.get("/health")
+        assert resp.status_code == 200
+        assert resp.json() == {"status": "ok"}
+
+    async def test_openai_chat_completions(self, served_client: httpx.AsyncClient) -> None:
+        resp = await served_client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "any",
+                "messages": [{"role": "user", "content": "hi"}],
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["choices"][0]["message"]["content"] == "ok"
+
+    async def test_anthropic_messages(self, served_client: httpx.AsyncClient) -> None:
+        resp = await served_client.post(
+            "/v1/messages",
+            json={
+                "model": "any",
+                "max_tokens": 16,
+                "messages": [{"role": "user", "content": "hi"}],
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["content"][0]["text"] == "ok"
+
+    async def test_extra_endpoint_reachable(self, served_client: httpx.AsyncClient) -> None:
+        resp = await served_client.get("/sentinel")
+        assert resp.status_code == 200
+        assert resp.json() == {"sentinel": "ok"}

@@ -3,7 +3,6 @@
 
 """Pre-built ``SwitchyardV2`` configurations for common use cases.
 
-V2 counterpart to :class:`switchyard.core.recipes.NemoSwitchyardRecipes`.
 Each static factory method returns a ready-to-use ``SwitchyardV2`` with a
 sensible chain preset (request processors + backend + response processors
 + translator), so callers don't have to hand-assemble the four roles for

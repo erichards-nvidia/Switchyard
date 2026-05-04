@@ -11,7 +11,7 @@ Tracks:
 - Global: total requests / errors / token aggregate / routing overhead
   histogram (chain time minus backend time).
 - Cost: computed from token counters using
-  :func:`switchyard.core.cost_estimator.estimate_cost`.
+  :func:`switchyard.lib.cost_estimator.estimate_cost`.
 
 Schema mirrors V1's ``/v1/routing/stats`` and
 ``foundation/usage_cases/random_routing/random_routing_stats.py`` so the

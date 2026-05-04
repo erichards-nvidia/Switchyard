@@ -3,7 +3,7 @@
 
 """One-command ``codex`` + V2 proxy supervisor.
 
-Sibling of :mod:`switchyard.core.launchers.claude_code_launcher`, but
+Sibling of :mod:`switchyard.cli.launchers.claude_code_launcher`, but
 spawns the OpenAI Codex CLI instead of Claude Code:
 
 * ``nemo-switchyard launch codex --model <name>`` — single-model

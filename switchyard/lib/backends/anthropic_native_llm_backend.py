@@ -46,7 +46,7 @@ models reject:
   ``thinking={"type": "adaptive"}`` + ``output_config={"effort":
   …}`` directly) avoids the broken translator.  See the
   ``opus_47_*`` presets in
-  :mod:`switchyard.core.recipes.random_routing.random_routing_presets`
+  :mod:`switchyard.lib.factories.random_routing.random_routing_presets`
   — they all force ``BackendFormat.ANTHROPIC`` for the strong tier.
 
 * **Hub-side thinking-config loss on the

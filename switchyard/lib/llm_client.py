@@ -20,7 +20,7 @@ class OpenAILLMClient:
     Works with any OpenAI-compatible API (OpenAI, NVIDIA NIM, Azure,
     vLLM, etc.) by accepting a custom ``base_url``.
 
-    Used by :class:`~switchyard.core.infra.backends.openai_llm_backend.OpenAILLMBackend`
+    Used by :class:`~switchyard.lib.backends.openai_llm_backend.OpenAILLMBackend`
     and other OpenAI-compatible backends.
     """
 

@@ -16,11 +16,16 @@ from collections.abc import AsyncIterator
 
 import httpx
 import pytest
+from fastapi import FastAPI
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from openai.types.chat.chat_completion import Choice
 from openai.types.chat.chat_completion_chunk import Choice as ChunkChoice
 from openai.types.chat.chat_completion_chunk import ChoiceDelta
 from openai.types.chat.chat_completion_message import ChatCompletionMessage
+from openai.types.chat.chat_completion_message_function_tool_call import (
+    ChatCompletionMessageFunctionToolCall,
+    Function,
+)
 from openai.types.completion_usage import CompletionUsage
 
 from switchyard.lib.chat_request.base import ChatRequest, ChatRequestType
@@ -75,6 +80,19 @@ class _StreamingMockLLMBackend(LLMBackend):
         return StreamingChatResponse(ResponseStream(_iter()))
 
 
+class _RaisingMockLLMBackend(LLMBackend):
+    """Raises ``exc`` for every call — exercises the error path through the chain."""
+
+    def __init__(self, exc: BaseException) -> None:
+        self._exc = exc
+
+    def supported_request_types(self) -> list[ChatRequestType]:
+        return list(ChatRequestType)
+
+    async def call(self, ctx: ProxyContext, request: ChatRequest) -> ChatResponse:
+        raise self._exc
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -94,6 +112,40 @@ def _make_completion(*, model: str = "mock-model", content: str = _REPLY) -> Cha
             )
         ],
         usage=CompletionUsage(prompt_tokens=5, completion_tokens=3, total_tokens=8),
+    )
+
+
+def _make_tool_call_completion(
+    *,
+    model: str = "mock-model",
+    tool_name: str = "get_weather",
+    tool_args: str = '{"city": "Paris"}',
+    tool_call_id: str = "call_test_123",
+) -> ChatCompletion:
+    """Completion whose assistant message contains a single tool call."""
+    return ChatCompletion(
+        id="chatcmpl-test-tool",
+        object="chat.completion",
+        created=1700000000,
+        model=model,
+        choices=[
+            Choice(
+                index=0,
+                message=ChatCompletionMessage(
+                    role="assistant",
+                    content=None,
+                    tool_calls=[
+                        ChatCompletionMessageFunctionToolCall(
+                            id=tool_call_id,
+                            type="function",
+                            function=Function(name=tool_name, arguments=tool_args),
+                        )
+                    ],
+                ),
+                finish_reason="tool_calls",
+            )
+        ],
+        usage=CompletionUsage(prompt_tokens=20, completion_tokens=10, total_tokens=30),
     )
 
 
@@ -129,7 +181,7 @@ def _make_chunks(*, model: str = "mock-model", content: str = _REPLY) -> list[Ch
 
 
 @pytest.fixture
-def app() -> object:
+def app() -> FastAPI:
     switchyard = SwitchyardV2(
         backend=_MockLLMBackend(_make_completion()),
         translator=DefaultResponseTranslator(),
@@ -138,7 +190,7 @@ def app() -> object:
 
 
 @pytest.fixture
-def streaming_app() -> object:
+def streaming_app() -> FastAPI:
     switchyard = SwitchyardV2(
         backend=_StreamingMockLLMBackend(_make_chunks()),
         translator=DefaultResponseTranslator(),
@@ -147,18 +199,59 @@ def streaming_app() -> object:
 
 
 @pytest.fixture
-async def client(app: object) -> AsyncIterator[httpx.AsyncClient]:
+async def client(app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app),  # type: ignore[arg-type]
+        transport=httpx.ASGITransport(app=app),
         base_url="http://test",
     ) as c:
         yield c
 
 
 @pytest.fixture
-async def streaming_client(streaming_app: object) -> AsyncIterator[httpx.AsyncClient]:
+async def streaming_client(streaming_app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=streaming_app),  # type: ignore[arg-type]
+        transport=httpx.ASGITransport(app=streaming_app),
+        base_url="http://test",
+    ) as c:
+        yield c
+
+
+@pytest.fixture
+def tool_call_app() -> FastAPI:
+    """App backed by a mock that always returns a tool-calling completion."""
+    switchyard = SwitchyardV2(
+        backend=_MockLLMBackend(_make_tool_call_completion()),
+        translator=DefaultResponseTranslator(),
+    )
+    return build_switchyard_v2_app(switchyard)
+
+
+@pytest.fixture
+async def tool_call_client(tool_call_app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=tool_call_app),
+        base_url="http://test",
+    ) as c:
+        yield c
+
+
+@pytest.fixture
+def raising_app() -> FastAPI:
+    """App backed by a mock that always raises a generic backend error."""
+    switchyard = SwitchyardV2(
+        backend=_RaisingMockLLMBackend(RuntimeError("backend boom")),
+        translator=DefaultResponseTranslator(),
+    )
+    return build_switchyard_v2_app(switchyard)
+
+
+@pytest.fixture
+async def raising_client(raising_app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
+    # ``raise_app_exceptions=False`` mirrors uvicorn's behavior in production:
+    # an unhandled exception inside a route is mapped to a 500 response, not
+    # propagated up the call stack. Required for the error-path tests below.
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=raising_app, raise_app_exceptions=False),
         base_url="http://test",
     ) as c:
         yield c
@@ -253,3 +346,157 @@ class TestInferenceE2E:
         assert msg["role"] == "assistant"
         assert msg["content"][0]["type"] == "output_text"
         assert msg["content"][0]["text"] == _REPLY
+
+    async def test_anthropic_messages_streaming(
+        self, streaming_client: httpx.AsyncClient
+    ) -> None:
+        """Streaming through the Anthropic inbound — chunks must be Anthropic SSE shape."""
+        resp = await streaming_client.post(
+            "/v1/messages",
+            json={
+                "model": "any-model",
+                "max_tokens": 100,
+                "messages": [{"role": "user", "content": "hello"}],
+                "stream": True,
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        assert "text/event-stream" in resp.headers["content-type"]
+
+        events = [
+            json.loads(line[6:])
+            for line in resp.text.split("\n")
+            if line.startswith("data: ") and line != "data: [DONE]"
+        ]
+        assert events, "expected at least one Anthropic SSE event"
+
+        # Anthropic streaming uses an event-typed envelope (message_start /
+        # content_block_delta / message_stop). Pin the contract: at least
+        # one event carries the canonical Anthropic event 'type' field.
+        anthropic_event_types = {"message_start", "content_block_delta", "message_stop"}
+        seen_types = {e.get("type") for e in events}
+        assert seen_types & anthropic_event_types, (
+            f"no Anthropic-shaped event types in stream: {seen_types}"
+        )
+
+        # The reply text should be reconstructible from text deltas.
+        text_deltas = [
+            e["delta"]["text"]
+            for e in events
+            if e.get("type") == "content_block_delta"
+            and e.get("delta", {}).get("type") == "text_delta"
+        ]
+        if text_deltas:
+            assert "".join(text_deltas) == _REPLY
+
+    async def test_openai_responses_streaming(
+        self, streaming_client: httpx.AsyncClient
+    ) -> None:
+        """Streaming through the Responses API inbound — chunks must be Responses SSE shape."""
+        resp = await streaming_client.post(
+            "/v1/responses",
+            json={
+                "model": "any-model",
+                "input": "hello",
+                "stream": True,
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        assert "text/event-stream" in resp.headers["content-type"]
+
+        events = [
+            json.loads(line[6:])
+            for line in resp.text.split("\n")
+            if line.startswith("data: ") and line != "data: [DONE]"
+        ]
+        assert events, "expected at least one Responses SSE event"
+
+        # Responses streaming events all carry a 'type' starting with
+        # 'response.' — a regression that emits Chat Completions chunks
+        # on this endpoint would fail this assertion.
+        types = {e.get("type", "") for e in events}
+        assert any(t.startswith("response.") for t in types), (
+            f"no Responses-shaped event types in stream: {types}"
+        )
+
+    async def test_backend_exception_returns_500(
+        self, raising_client: httpx.AsyncClient
+    ) -> None:
+        """A backend that raises must surface as an HTTP error, not 200 with garbage."""
+        resp = await raising_client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "any-model",
+                "messages": [{"role": "user", "content": "hello"}],
+            },
+        )
+        assert resp.status_code != 200, (
+            f"Backend raised but request returned 200: body={resp.text!r}"
+        )
+        assert resp.status_code >= 500
+
+
+class TestToolCallRoundTrip:
+    """Backend returns OpenAI tool_calls; verify each inbound format renders correctly.
+
+    Tool-call translation is a frequent break point in refactors because
+    the format-specific shapes diverge sharply (OpenAI: ``tool_calls`` on
+    the assistant message; Anthropic: a ``tool_use`` block in ``content``;
+    Responses: a top-level ``function_call`` output item).
+    """
+
+    async def test_openai_tool_calls_passthrough(
+        self, tool_call_client: httpx.AsyncClient
+    ) -> None:
+        resp = await tool_call_client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "any-model",
+                "messages": [{"role": "user", "content": "what's the weather?"}],
+                "tools": [
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "get_weather",
+                            "parameters": {"type": "object"},
+                        },
+                    }
+                ],
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        choice = resp.json()["choices"][0]
+        assert choice["finish_reason"] == "tool_calls"
+        tool_calls = choice["message"]["tool_calls"]
+        assert len(tool_calls) == 1
+        assert tool_calls[0]["function"]["name"] == "get_weather"
+        assert tool_calls[0]["function"]["arguments"] == '{"city": "Paris"}'
+
+    async def test_anthropic_tool_use_translation(
+        self, tool_call_client: httpx.AsyncClient
+    ) -> None:
+        """OpenAI ``tool_calls`` from the backend must be translated to Anthropic ``tool_use``."""
+        resp = await tool_call_client.post(
+            "/v1/messages",
+            json={
+                "model": "any-model",
+                "max_tokens": 100,
+                "messages": [{"role": "user", "content": "what's the weather?"}],
+                "tools": [
+                    {
+                        "name": "get_weather",
+                        "input_schema": {"type": "object"},
+                    }
+                ],
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["type"] == "message"
+        assert body["stop_reason"] == "tool_use"
+
+        tool_use_blocks = [b for b in body["content"] if b.get("type") == "tool_use"]
+        assert len(tool_use_blocks) == 1, f"expected one tool_use block, got: {body['content']}"
+        block = tool_use_blocks[0]
+        assert block["name"] == "get_weather"
+        assert block["input"] == {"city": "Paris"}
