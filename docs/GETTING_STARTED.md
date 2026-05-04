@@ -129,7 +129,7 @@ switchyard routellm \
 
 ```python
 from switchyard import SwitchyardRecipes
-from switchyard.lib.chat_request.openai_chat import OpenAIChatRequest
+from switchyard import OpenAIChatRequest, SwitchyardRecipes
 import asyncio
 
 switchyard = SwitchyardRecipes.passthrough_recipe(
@@ -196,11 +196,11 @@ uv run ruff check .
 uv run mypy switchyard
 ```
 
-See [CONTRIBUTING.md](../CONTRIBUTING.md) and [DEVELOPMENT.md](../DEVELOPMENT.md) for more.
+See [CONTRIBUTING.md](https://github.com/NVIDIA-dev/switchyard/blob/main/CONTRIBUTING.md) and [DEVELOPMENT.md](https://github.com/NVIDIA-dev/switchyard/blob/main/DEVELOPMENT.md) for more.
 
 ## Next Steps
 
 - **[ARCHITECTURE.md](ARCHITECTURE.md)** — understand the chain architecture
-- **[README.md](../README.md)** — explore other use cases
-- **[AGENTS.md](../AGENTS.md)** — deep dive into design philosophy
+- **[README.md](https://github.com/NVIDIA-dev/switchyard/blob/main/README.md)** — explore other use cases
+- **[AGENTS.md](https://github.com/NVIDIA-dev/switchyard/blob/main/AGENTS.md)** — deep dive into design philosophy
 - **[GitHub Issues](https://github.com/NVIDIA-dev/switchyard/issues)** — report bugs or request features

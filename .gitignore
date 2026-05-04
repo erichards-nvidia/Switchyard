@@ -79,8 +79,11 @@ venv.bak/
 # Rope project settings
 .ropeproject
 
-# mkdocs documentation
-/site
+# MkDocs build artifacts
+site/
+.venv-mkdocs/
+docs/.venv-docs/
+docs/.venv-mkdocs/
 
 # mypy
 .mypy_cache/
