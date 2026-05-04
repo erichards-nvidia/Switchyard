@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterable, Mapping
+from typing import TypeAlias
 
 from anthropic.types import Message as AnthropicMessage
 from anthropic.types import RawMessageStreamEvent
@@ -29,7 +30,7 @@ from switchyard.lib.proxy_context import ProxyContext
 # Union covers all three formats × (non-streaming | streaming) plus the
 # dict-returning converters (Anthropic/Responses synthesize plain dicts
 # today — their internals are Tier-C work).
-TranslatedStream = (
+TranslatedStream: TypeAlias = (
     AsyncIterable[ChatCompletionChunk]
     | AsyncIterable[RawMessageStreamEvent]
     | AsyncIterable[ResponseStreamEvent]
@@ -37,7 +38,7 @@ TranslatedStream = (
     | AsyncIterable[str]
 )
 
-TranslatedResponse = (
+TranslatedResponse: TypeAlias = (
     ChatCompletion
     | OpenAIResponse
     | AnthropicMessage

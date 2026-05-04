@@ -110,6 +110,7 @@ from switchyard.server.server_util import (
     load_secrets,
     resolve_config_with_secrets,
     resolve_credentials_from_env,
+    resolve_port,
 )
 
 logger = logging.getLogger(__name__)
@@ -308,7 +309,8 @@ def _cmd_passthrough(args: argparse.Namespace) -> None:
     from switchyard.server.switchyard_v2_app import build_switchyard_v2_app
 
     app = build_switchyard_v2_app(switchyard)
-    uvicorn.run(app, host=args.host, port=args.port, reload=args.reload)
+    port = args.port if isinstance(args.port, int) else resolve_port()
+    uvicorn.run(app, host=args.host, port=port, reload=args.reload)
 
 
 # ---------------------------------------------------------------------------

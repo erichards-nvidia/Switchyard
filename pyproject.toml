@@ -124,6 +124,7 @@ addopts = "-x"  # Stop on first failure by default (use --no-x to override)
 [tool.mypy]
 python_version = "3.12"
 strict = true
+files = ["switchyard"]
 warn_return_any = true
 warn_unused_configs = true
 warn_unreachable = true
@@ -145,6 +146,21 @@ show_column_numbers = true
 [[tool.mypy.overrides]]
 module = "tests.*"
 ignore_errors = true
+
+[tool.pyright]
+include = ["switchyard"]
+exclude = [
+    ".claude",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".venv",
+    ".worktrees",
+    "build",
+    "nemo-switchyard-rs",
+    "tests",
+]
+pythonVersion = "3.12"
 
 [tool.ruff]
 line-length = 100

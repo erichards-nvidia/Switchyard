@@ -11,13 +11,15 @@ translation internally.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Callable, Iterable
+from typing import TYPE_CHECKING, cast
 
 from fastapi import FastAPI
 
 from switchyard.lib.endpoints.anthropic_messages_endpoint import (
     SwitchyardV2AnthropicMessagesEndpoint,
 )
+from switchyard.lib.endpoints.base import Endpoint
 from switchyard.lib.endpoints.openai_chat_endpoint import (
     SwitchyardV2OpenAIChatEndpoint,
 )
@@ -62,7 +64,11 @@ def build_switchyard_v2_app(switchyard: SwitchyardV2 | MiddlewareRegistry) -> Fa
     """
     app = FastAPI(title="SwitchyardV2")
 
+    # Store switchyard in app state for endpoints to access.  Endpoints
+    # historically read ``switchyard_v2``; keep ``switchyard`` as the shorter
+    # alias for direct app users.
     app.state.switchyard_v2 = switchyard
+    app.state.switchyard = switchyard
 
     # Register V2 endpoints
     for endpoint in [
@@ -71,6 +77,17 @@ def build_switchyard_v2_app(switchyard: SwitchyardV2 | MiddlewareRegistry) -> Fa
         SwitchyardV2ResponsesEndpoint(),
     ]:
         endpoint.register(app)
+
+    iter_components = getattr(switchyard, "iter_components", None)
+    if callable(iter_components):
+        component_iter = cast(Callable[[], Iterable[object]], iter_components)
+        for component in component_iter():
+            get_endpoint = getattr(component, "get_endpoint", None)
+            if not callable(get_endpoint):
+                continue
+            contributed = cast(Endpoint | None, get_endpoint())
+            if contributed is not None:
+                contributed.register(app)
 
     @app.get("/health", include_in_schema=False)
     async def _health() -> dict[str, str]:

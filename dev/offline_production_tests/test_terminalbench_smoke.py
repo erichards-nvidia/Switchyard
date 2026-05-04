@@ -128,17 +128,42 @@ def _start_router_server(
     threshold: float = DEFAULT_THRESHOLD,
 ) -> subprocess.Popen:
     """Start a RouteLLM router server subprocess."""
-    cmd = [
-        sys.executable, "-m", "nemo_switchyard.server.run_router_server",
-        "--host", "127.0.0.1",
-        "--port", str(port),
-        "--strong-model", strong_model,
-        "--weak-model", weak_model,
-        "--router-type", router_type,
-        "--threshold", str(threshold),
-        "--api-key", api_key,
-        "--api-base", api_base,
-    ]
+    script = f'''
+import uvicorn
+from switchyard.lib.backends.backend_tier import BackendFormat, BackendTier
+from switchyard.lib.factories.routellm import RouteLLMConfig, RouteLLMFactory
+from switchyard.lib.middleware_bundle import MiddlewareBundle
+from switchyard.server.switchyard_v2_app import build_switchyard_v2_app
+
+config = RouteLLMConfig(
+    strong=BackendTier(
+        model="{strong_model}",
+        backend_format=BackendFormat.OPENAI,
+        api_key="{api_key}",
+        base_url="{api_base}",
+    ),
+    weak=BackendTier(
+        model="{weak_model}",
+        backend_format=BackendFormat.OPENAI,
+        api_key="{api_key}",
+        base_url="{api_base}",
+    ),
+    threshold={threshold},
+    router_type="{router_type}",
+)
+switchyard = MiddlewareBundle.from_factory(RouteLLMFactory(), config).to_switchyard_v2()
+app = build_switchyard_v2_app(switchyard)
+
+if __name__ == "__main__":
+    uvicorn.run(app, host="127.0.0.1", port={port})
+'''
+    import tempfile
+
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".py", delete=False, dir="/tmp") as f:
+        f.write(script)
+        script_path = f.name
+
+    cmd = [sys.executable, script_path]
 
     logger.info(f"[RouterServer] Starting: {' '.join(cmd)}")
 
@@ -443,22 +468,20 @@ HARBOR_TIMEOUT = 600  # 10 minutes
 
 
 def _harbor_cli_path() -> str:
-    """Return the path to the harbor CLI in the project venv."""
-    path = REPO_ROOT / ".venv" / "bin" / "harbor"
-    return str(path)
+    """Return the path to the harbor CLI."""
+    return shutil.which("harbor") or str(REPO_ROOT / ".venv" / "bin" / "harbor")
 
 
 def _harbor_available() -> bool:
-    """Return True if the harbor CLI is installed in the project venv."""
-    path = REPO_ROOT / ".venv" / "bin" / "harbor"
-    return path.exists()
+    """Return True if the harbor CLI is installed."""
+    return shutil.which("harbor") is not None or (REPO_ROOT / ".venv" / "bin" / "harbor").exists()
 
 
 def _assert_harbor_available() -> None:
     """Assert that harbor CLI is installed. Fails the test if not."""
     assert _harbor_available(), (
-        "Harbor CLI not found in .venv/bin/harbor. "
-        "Install with: uv pip install -e '.[dev]'"
+        "Harbor CLI not found in PATH or .venv/bin/harbor. "
+        "Install Harbor before running this smoke test."
     )
 
 

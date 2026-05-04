@@ -346,25 +346,25 @@ class _AnthropicStreamAccumulator:
             return
 
         if isinstance(typed_event, RawContentBlockDeltaEvent):
-            block = self._content_blocks.setdefault(
+            state = self._content_blocks.setdefault(
                 typed_event.index,
                 _AnthropicContentBlockState(kind="text"),
-            )  # type: ignore[assignment]
+            )
             delta = typed_event.delta
             if isinstance(delta, InputJSONDelta):
-                if block.kind != "tool_use":  # type: ignore[union-attr]
-                    block.kind = "tool_use"  # type: ignore[union-attr]
-                    block.text = ""  # type: ignore[union-attr]
-                    block.id = None  # type: ignore[union-attr]
-                    block.name = None  # type: ignore[union-attr]
-                    block.arguments = ""  # type: ignore[union-attr]
-                block.arguments += delta.partial_json  # type: ignore[union-attr]
+                if state.kind != "tool_use":
+                    state.kind = "tool_use"
+                    state.text = ""
+                    state.id = None
+                    state.name = None
+                    state.arguments = ""
+                state.arguments += delta.partial_json
                 return
-            if isinstance(delta, TextDelta) and block.kind == "text":  # type: ignore[union-attr]
-                block.text += delta.text  # type: ignore[union-attr]
+            if isinstance(delta, TextDelta) and state.kind == "text":
+                state.text += delta.text
                 return
-            if isinstance(delta, ThinkingDelta) and block.kind == "text":  # type: ignore[union-attr]
-                block.text += delta.thinking  # type: ignore[union-attr]
+            if isinstance(delta, ThinkingDelta) and state.kind == "text":
+                state.text += delta.thinking
                 return
 
         if isinstance(typed_event, RawMessageDeltaEvent):

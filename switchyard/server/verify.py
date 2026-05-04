@@ -55,7 +55,7 @@ from switchyard.cli.launchers.codex_cli_launcher import (
 from switchyard.lib.backends.backend_format_resolver import (
     probe_anthropic_messages_support,
 )
-from switchyard.lib.live_stats_collector import LiveStatsCollector
+from switchyard.lib.stats_accumulator import StatsAccumulator
 from switchyard.lib.switchyard import SwitchyardV2
 from switchyard.server.switchyard_v2_app import build_switchyard_v2_app
 
@@ -871,7 +871,7 @@ def verify_proxy(
 
     def _start() -> str:
         switchyard = _select_and_build_switchyard(
-            model, api_key, base_url, timeout, None, LiveStatsCollector(),
+            model, api_key, base_url, timeout, None, StatsAccumulator(),
         )
         server, thread, resolved_port = _start_proxy(switchyard, port)
         state.server = server
@@ -935,7 +935,7 @@ def verify_claude(
 
     def _start() -> str:
         switchyard = _select_and_build_switchyard(
-            model, api_key, base_url, timeout, None, LiveStatsCollector(),
+            model, api_key, base_url, timeout, None, StatsAccumulator(),
         )
         server, thread, resolved_port = _start_proxy(switchyard, port)
         state.server = server
@@ -1015,7 +1015,9 @@ def verify_codex(
     def _start() -> str:
         # Codex always speaks OpenAI Responses, so we always build the
         # translation chain — no probe required (matches launch_codex).
-        switchyard = _build_codex_switchyard(model, api_key, base_url, timeout)
+        switchyard = _build_codex_switchyard(
+            model, api_key, base_url, timeout, StatsAccumulator(),
+        )
         server, thread, resolved_port = _start_proxy(switchyard, port)
         state.server = server
         state.thread = thread

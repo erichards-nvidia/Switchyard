@@ -9,8 +9,22 @@ from switchyard.lib.factories.intake_sink.intake_sink_config import IntakeSinkCo
 from switchyard.lib.factories.intake_sink.intake_sink_factory import (
     IntakeSinkFactory,
 )
+from switchyard.lib.processors.intake_client import IntakeClient
+from switchyard.lib.processors.intake_payload_builder import (
+    IntakePayloadBuilder,
+)
+from switchyard.lib.processors.intake_request_processor import (
+    IntakeRequestProcessor,
+)
+from switchyard.lib.processors.intake_response_processor import (
+    IntakeResponseProcessor,
+)
 
 __all__ = [
+    "IntakeClient",
+    "IntakePayloadBuilder",
+    "IntakeRequestProcessor",
+    "IntakeResponseProcessor",
     "IntakeSinkConfig",
     "IntakeSinkFactory",
 ]

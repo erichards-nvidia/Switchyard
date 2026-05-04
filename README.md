@@ -12,7 +12,7 @@ Typed, composable LLM routing and format translation for Python. Route traffic b
 - **Multi-Backend Routing** — random routing, RouteLLM cost-optimized routing, or custom routers
 - **Strong Types** — typed request/response containers for OpenAI, Anthropic, and Responses APIs
 - **Four-Role Chain** — composable RequestProcessor → LLMBackend → ResponseProcessor → ResponseTranslator architecture
-- **One-Command Launchers** — `nemo-switchyard launch claude` spins up a local proxy and drops you into Claude Code
+- **One-Command Launchers** — `nemo-switchyard launch claude` and `nemo-switchyard launch codex` spin up a local proxy and drop you into the target CLI
 - **Statistics & Telemetry** — collect per-request stats (latency, tokens, cost) and export to observability backends
 - **Health-Aware Routing** — multi-endpoint routing with automatic fallback on failed backends
 
@@ -24,14 +24,15 @@ Install from PyPI:
 pip install nemo-switchyard
 ```
 
-### 1. Launch Claude Code through Switchyard
+### 1. Launch Claude Code or Codex through Switchyard
 
 ```bash
 export OPENAI_API_KEY="your-openai-key"
 nemo-switchyard launch claude --base-url https://api.openai.com/v1
+nemo-switchyard launch codex --base-url https://api.openai.com/v1
 ```
 
-This starts a local proxy on an auto-picked port, injects the right env vars into Claude Code, and drops you into the interactive shell. Exit Claude → proxy shuts down automatically.
+This starts a local proxy on an auto-picked port, injects the right env vars into the target CLI, and drops you into the interactive shell. Interactive Claude Code and Codex launches show live request/token totals in the status footer. Exit the CLI → proxy shuts down automatically.
 
 ### 2. Run a standalone proxy server
 
@@ -54,8 +55,7 @@ curl http://localhost:4000/v1/chat/completions \
 ### 3. Use as a Python library
 
 ```python
-from nemo_switchyard import SwitchyardV2Recipes
-from nemo_switchyard.foundation.chat_request.openai_chat import OpenAIChatRequest
+from switchyard import OpenAIChatRequest, SwitchyardV2Recipes
 import asyncio
 
 switchyard = SwitchyardV2Recipes.passthrough_recipe(

@@ -101,6 +101,9 @@ from switchyard.lib.chat_response.anthropic import (
 from switchyard.lib.chat_response.base import ChatResponse
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.roles import LLMBackend
+from switchyard.lib.translation.anthropic_openai import (
+    normalize_anthropic_tool_use_ids,
+)
 from switchyard.lib.translation.request_engine import (
     ChatRequestTranslationEngine,
 )
@@ -278,6 +281,7 @@ class AnthropicNativeLLMBackend(LLMBackend):
 
         body = dict(anthropic_request.body)
         self._apply_tuning(body)
+        self._normalize_tool_use_ids(body)
 
         model = body.get("model", "<unknown>")
         is_stream = bool(body.get("stream"))
@@ -411,6 +415,13 @@ class AnthropicNativeLLMBackend(LLMBackend):
             "output_config.effort=%r (tuning)",
             effort.value,
         )
+
+    @staticmethod
+    def _normalize_tool_use_ids(body: dict[str, object]) -> None:
+        messages = body.get("messages")
+        normalized_messages = normalize_anthropic_tool_use_ids(messages)
+        if normalized_messages is not messages:
+            body["messages"] = normalized_messages
 
     def _split_kwargs(self, body: dict[str, Any]) -> dict[str, Any]:
         """Route unknown-to-SDK fields through ``extra_body``.

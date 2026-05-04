@@ -211,6 +211,54 @@ class TestAnthropicNativeLLMBackend:
         # ``extra_body`` should be absent (no other unknowns).
         assert "extra_body" not in call_kwargs
 
+    async def test_invalid_tool_use_ids_are_sanitized_before_native_call(self):
+        """OpenAI-compatible tool IDs can contain characters Anthropic rejects.
+
+        Claude Code replays prior ``tool_use`` blocks in request history; if a
+        previous OpenAI-format backend emitted an invalid ID, the Anthropic
+        native route must normalize it and the matching tool result together.
+        """
+        client = _make_client()
+        backend = AnthropicNativeLLMBackend(client)
+        invalid_id = "call.bad:id/with space"
+        messages = [
+            {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": invalid_id,
+                        "name": "search",
+                        "input": {"q": "x"},
+                    },
+                ],
+            },
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": invalid_id,
+                        "content": "ok",
+                    },
+                ],
+            },
+        ]
+        req = AnthropicChatRequest({
+            "model": "claude-sonnet-4-5",
+            "messages": messages,
+            "max_tokens": 100,
+        })
+
+        await backend.call(ProxyContext(), req)
+
+        call_kwargs = client.messages.create.spy.call_args.kwargs
+        sent_messages = call_kwargs["messages"]
+        sanitized_id = "call_bad_id_with_space"
+        assert sent_messages[0]["content"][0]["id"] == sanitized_id
+        assert sent_messages[1]["content"][0]["tool_use_id"] == sanitized_id
+        assert messages[0]["content"][0]["id"] == invalid_id
+
     async def test_caller_supplied_extra_body_is_preserved(self):
         """If the request body already carries ``extra_body`` (e.g. a
         sophisticated caller pre-bundled some fields), merge rather than

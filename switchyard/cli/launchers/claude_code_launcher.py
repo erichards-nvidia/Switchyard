@@ -37,23 +37,35 @@ from __future__ import annotations
 import logging
 import os
 import shutil
-import socket
 import subprocess
-import sys
 import threading
-import time
-import urllib.request
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
+import uvicorn
 from anthropic import AsyncAnthropic
 
-from switchyard.cli.config.user_config import get_user_config_dir
 from switchyard.cli.launchers.launch_intake_config import (
     build_intake_processors,
     print_intake_warning,
 )
+from switchyard.cli.launchers.launcher_runtime import (
+    configure_debug_file_logging,
+    find_free_port,
+    print_ready_banner,
+    print_startup_failure,
+    silence_launch_loggers,
+    spawn_proxy_thread,
+    stdin_is_tty,
+    suppress_uvicorn_stream_handlers,
+    wait_for_proxy_ready,
+)
+from switchyard.cli.launchers.live_stats_footer import (
+    TIER_BREAKDOWN_ROWS,
+    LiveStatsFooter,
+)
+from switchyard.cli.launchers.proxy_health_monitor import ProxyHealthMonitor
 from switchyard.lib.backends.anthropic_native_llm_backend import (
     AnthropicNativeLLMBackend,
 )
@@ -66,30 +78,31 @@ from switchyard.lib.backends.llm_backend_tuning import (
     ReasoningEffort,
 )
 from switchyard.lib.backends.openai_llm_backend import OpenAILLMBackend
-from switchyard.lib.chat_request.base import ChatRequest
-from switchyard.lib.live_stats_collector import LiveStatsCollector
+from switchyard.lib.backends.stats_llm_backend import StatsLLMBackend
 from switchyard.lib.llm_client import OpenAILLMClient
-from switchyard.lib.processors.stats_response_processor_live_collector import (
+from switchyard.lib.processors.model_rewrite_request_processor import (
+    ModelRewriteRequestProcessor,
+)
+from switchyard.lib.processors.stats_request_processor import StatsRequestProcessor
+from switchyard.lib.processors.stats_response_processor_accumulator import (
     StatsResponseProcessor,
 )
-from switchyard.lib.proxy_context import ProxyContext
-from switchyard.lib.roles import RequestProcessor
+from switchyard.lib.stats_accumulator import StatsAccumulator
 from switchyard.lib.switchyard import SwitchyardV2
 from switchyard.lib.translators.default_response_translator import (
     DefaultResponseTranslator,
 )
+from switchyard.server.shell_tui import ShellTUI
 from switchyard.telemetry import get_telemetry_headers
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from switchyard.cli.launchers.launch_intake_config import (
-        LaunchIntakeConfig,
-    )
+    from switchyard.cli.launchers.launch_intake_config import LaunchIntakeConfig
     from switchyard.lib.factories.random_routing import (
         RandomRoutingConfig,
     )
-    from switchyard.lib.roles import ResponseProcessor
+    from switchyard.lib.roles import RequestProcessor, ResponseProcessor
 
 logger = logging.getLogger(__name__)
 
@@ -101,56 +114,11 @@ _EXIT_SIGINT = 130
 
 def _quiet_launch_loggers() -> None:
     """Keep dependency chatter out of Claude Code's terminal UI."""
-
-    # Silence INFO chatter from every logger that shares our stderr with
-    # Claude Code's TUI. Without this, each of the following interleaves
-    # with the interactive UI and corrupts the rendering:
-    #   * switchyard.* — endpoint registration, client init, router picks
-    #   * httpx/httpcore — one INFO line per upstream HTTP call
-    #   * uvicorn / uvicorn.access — HTTP access log per request
-    #   * openai / anthropic — SDK retry / rate-limit chatter
-    # WARNING / ERROR still surface so real problems aren't hidden.
-    for noisy in (
-        "switchyard",
-        "httpx",
-        "httpcore",
-        "uvicorn",
-        "uvicorn.access",
-        "uvicorn.error",
-        "openai",
-        "anthropic",
-    ):
-        logging.getLogger(noisy).setLevel(logging.WARNING)
-    # Keep *this* module's logger at INFO so launch-ready status still renders.
-    logger.setLevel(logging.INFO)
+    silence_launch_loggers(local_logger=logger)
 
 
-class _ModelRewriteRequestProcessor(RequestProcessor):
-    """Force-rewrite ``request.body['model']`` to a fixed value.
-
-    Works for any ``ChatRequest`` subclass — Anthropic / OpenAI Chat /
-    Responses all expose a top-level ``model`` key in their body dict.
-    Kept private here because there's only one consumer today; promote
-    to ``foundation/infra/`` if a second one shows up.
-    """
-
-    def __init__(self, model: str) -> None:
-        self._model = model
-
-    async def process(self, ctx: ProxyContext, request: ChatRequest) -> ChatRequest:
-        # ChatRequest subclasses (Anthropic/OpenAI Chat/Responses) all expose
-        # a top-level ``body["model"]`` key via their provider TypedDict.
-        # The abstract base doesn't declare ``body``, so mypy can't see it.
-        request.body["model"] = self._model  # type: ignore[attr-defined]
-        return request
-
-
-def _find_free_port() -> int:
-    """Bind to ``127.0.0.1:0``, let the OS pick, return the chosen port."""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        port: int = s.getsockname()[1]
-        return port
+_ModelRewriteRequestProcessor = ModelRewriteRequestProcessor
+_find_free_port = find_free_port
 
 
 def _find_claude_binary() -> str | None:
@@ -173,64 +141,8 @@ def _find_claude_binary() -> str | None:
 
 
 def _wait_ready(port: int, timeout_s: float = _READY_TIMEOUT_S) -> bool:
-    """Probe ``GET /health`` until HTTP 200 or timeout.
-
-    More reliable than polling ``server.started``: a successful HTTP
-    response confirms the socket is bound, the event loop is running,
-    *and* the FastAPI lifespan completed — the minimal bar for the
-    server to handle real requests.
-    """
-    url = f"http://127.0.0.1:{port}/health"
-    deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
-        try:
-            with urllib.request.urlopen(url, timeout=0.5):
-                return True
-        except Exception:
-            time.sleep(0.05)
-    return False
-
-
-class ProxyHealthMonitor:
-    """Periodic liveness probe for the in-process proxy.
-
-    Designed to be called from the footer-render thread: ``poll()``
-    runs a quick ``GET /health`` check when the check interval has
-    elapsed, caches the result, and returns immediately otherwise —
-    no blocking on non-check frames.
-
-    Not thread-safe; intended for single-thread (footer loop) use only.
-    """
-
-    _CHECK_INTERVAL_S = 2.0
-
-    def __init__(self, port: int) -> None:
-        self._url = f"http://127.0.0.1:{port}/health"
-        self._healthy: bool | None = None  # None = not yet checked
-        self._last_check: float = 0.0
-
-    def poll(self) -> None:
-        """Run a health check if the check interval has elapsed."""
-        now = time.monotonic()
-        if now - self._last_check < self._CHECK_INTERVAL_S:
-            return
-        self._last_check = now
-        try:
-            with urllib.request.urlopen(self._url, timeout=0.5):
-                self._healthy = True
-        except Exception:
-            self._healthy = False
-
-    @property
-    def indicator(self) -> tuple[str, int]:
-        """Return ``(styled_str, visible_width)`` for the footer.
-
-        ``●`` in bright-green (healthy), yellow (not yet checked),
-        or bright-red (unhealthy).
-        """
-        if self._healthy is None:
-            return "\x1b[33m●\x1b[0m", 1
-        return ("\x1b[92m●\x1b[0m", 1) if self._healthy else ("\x1b[91m●\x1b[0m", 1)
+    """Probe ``GET /health`` until HTTP 200 or timeout."""
+    return wait_for_proxy_ready(port, timeout_s=timeout_s)
 
 
 def _build_switchyard_native(
@@ -239,7 +151,7 @@ def _build_switchyard_native(
     base_url: str,
     timeout: float | None,
     reasoning_effort: ReasoningEffort | None,
-    collector: LiveStatsCollector,
+    stats: StatsAccumulator,
     *,
     extra_request_processors: Sequence[RequestProcessor] = (),
     extra_response_processors: Sequence[ResponseProcessor] = (),
@@ -255,7 +167,10 @@ def _build_switchyard_native(
     # its own default (600 s total / 5 s connect).  Passing timeout=None
     # to AsyncAnthropic means "no timeout" — which would cause the proxy
     # to hang indefinitely if the upstream stalls.
-    anthropic_kwargs: dict[str, Any] = {"api_key": api_key, "base_url": strip_v1_suffix(base_url)}
+    anthropic_kwargs: dict[str, Any] = {
+        "api_key": api_key,
+        "base_url": strip_v1_suffix(base_url),
+    }
     if timeout is not None:
         anthropic_kwargs["timeout"] = timeout
     anthropic_kwargs["default_headers"] = get_telemetry_headers()
@@ -266,12 +181,13 @@ def _build_switchyard_native(
     )
     return SwitchyardV2(
         request_processors=[
+            StatsRequestProcessor(),
             *extra_request_processors,
             _ModelRewriteRequestProcessor(model),
         ],
-        backend=AnthropicNativeLLMBackend(client, tuning=tuning),
+        backend=StatsLLMBackend(AnthropicNativeLLMBackend(client, tuning=tuning), stats),
         response_processors=[
-            StatsResponseProcessor(collector),
+            StatsResponseProcessor(stats),
             *extra_response_processors,
         ],
         translator=DefaultResponseTranslator(),
@@ -284,7 +200,7 @@ def _build_switchyard_translated(
     base_url: str,
     timeout: float | None,
     reasoning_effort: ReasoningEffort | None,
-    collector: LiveStatsCollector,
+    stats: StatsAccumulator,
     *,
     extra_request_processors: Sequence[RequestProcessor] = (),
     extra_response_processors: Sequence[ResponseProcessor] = (),
@@ -304,12 +220,13 @@ def _build_switchyard_translated(
     )
     return SwitchyardV2(
         request_processors=[
+            StatsRequestProcessor(),
             *extra_request_processors,
             _ModelRewriteRequestProcessor(model),
         ],
-        backend=OpenAILLMBackend(client, tuning=tuning),
+        backend=StatsLLMBackend(OpenAILLMBackend(client, tuning=tuning), stats),
         response_processors=[
-            StatsResponseProcessor(collector),
+            StatsResponseProcessor(stats),
             *extra_response_processors,
         ],
         translator=DefaultResponseTranslator(),
@@ -322,7 +239,7 @@ def _select_and_build_switchyard(
     base_url: str,
     timeout: float | None,
     reasoning_effort: ReasoningEffort | None,
-    collector: LiveStatsCollector,
+    stats: StatsAccumulator,
     *,
     extra_request_processors: Sequence[RequestProcessor] = (),
     extra_response_processors: Sequence[ResponseProcessor] = (),
@@ -342,7 +259,7 @@ def _select_and_build_switchyard(
             "Backend supports /v1/messages natively — using Anthropic passthrough.",
         )
         return _build_switchyard_native(
-            model, api_key, base_url, timeout, reasoning_effort, collector,
+            model, api_key, base_url, timeout, reasoning_effort, stats,
             extra_request_processors=extra_request_processors,
             extra_response_processors=extra_response_processors,
         )
@@ -350,7 +267,7 @@ def _select_and_build_switchyard(
         "Backend does not support /v1/messages — using OpenAI translation.",
     )
     return _build_switchyard_translated(
-        model, api_key, base_url, timeout, reasoning_effort, collector,
+        model, api_key, base_url, timeout, reasoning_effort, stats,
         extra_request_processors=extra_request_processors,
         extra_response_processors=extra_response_processors,
     )
@@ -358,31 +275,15 @@ def _select_and_build_switchyard(
 
 def _spawn_proxy_thread(
     switchyard: SwitchyardV2, port: int,
-) -> tuple[Any, threading.Thread]:
+) -> tuple[uvicorn.Server, threading.Thread]:
     """Run uvicorn in a background daemon thread, return (server, thread)."""
-    import uvicorn
-
-    from switchyard.server.switchyard_v2_app import build_switchyard_v2_app
-
-    app = build_switchyard_v2_app(switchyard)
-    config = uvicorn.Config(
-        app,
-        host="127.0.0.1",
-        port=port,
-        log_level="warning",
+    return spawn_proxy_thread(
+        switchyard, port, thread_name="launch-claude-proxy",
     )
-    server = uvicorn.Server(config)
-    thread = threading.Thread(target=server.run, name="launch-claude-proxy", daemon=True)
-    thread.start()
-    return server, thread
 
 
 def _format_anthropic_custom_headers(headers: dict[str, str]) -> str:
-    """Encode header dict as Claude Code's ``ANTHROPIC_CUSTOM_HEADERS`` value.
-
-    Claude Code parses this env var as one ``Name: Value`` pair per line.
-    Newline-separated so the entire payload survives a single env-var slot.
-    """
+    """Encode header dict as Claude Code's ``ANTHROPIC_CUSTOM_HEADERS`` value."""
     return "\n".join(f"{name}: {value}" for name, value in headers.items())
 
 
@@ -420,7 +321,7 @@ def _claude_env(
       switches for the lifetime of the Claude Code process.
     """
     short_label = model.split("/")[-1]
-    env: dict[str, str] = {
+    env = {
         "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{port}",
         "ANTHROPIC_AUTH_TOKEN": "switchyard",
         "ANTHROPIC_API_KEY": "",
@@ -464,123 +365,27 @@ def _supervise_claude_plain(
 
 def _print_ready_banner(port: int, display_model: str) -> None:
     """Write the ready banner to stderr, bypassing the logger silencer above."""
-    base = f"http://127.0.0.1:{port}"
-    lines = [
-        "",
-        f"  switchyard ready → {display_model}",
-        f"    proxy:  {base}",
-        f"    stats:  curl -s {base}/v1/routing/stats | python3 -m json.tool",
-        "",
-    ]
-    sys.stderr.write("\n".join(lines) + "\n")
-    sys.stderr.flush()
+    print_ready_banner(port=port, display_model=display_model)
 
 
-_TIER_BREAKDOWN_ROWS = 3
-"""Footer height when ``tier_breakdown=True``: 1 aggregate row + up to 2 tier rows.
-
-Random routing today has exactly two tiers (strong / weak); the limit is set
-here rather than dynamically so ``ShellTUI``'s scroll region stays stable
-across the session even before any traffic has rolled.
-"""
+_TIER_BREAKDOWN_ROWS = TIER_BREAKDOWN_ROWS
 
 
 def _make_footer_fn(
-    collector: LiveStatsCollector,
+    stats: StatsAccumulator,
     model: str,
     health: ProxyHealthMonitor,
     *,
     tier_breakdown: bool = False,
 ) -> Callable[[int], list[tuple[str, int]]]:
     """Return a footer renderer that shows proxy health and live token-usage.
-
-    Two layouts:
-
-    * ``tier_breakdown=False`` (passthrough — single backend): one row::
-
-        ● switchyard · <model-short> · N req · P in  C out  [K cached]
-
-    * ``tier_breakdown=True`` (random routing — strong/weak split): three
-      rows, aggregate on top and per-tier breakdown stacked below::
-
-        ● switchyard · N req · P in  C out  [K cached]
-          strong  <model-short>  N req · P in  C out
-          weak    <model-short>  N req · P in  C out
-
-      Per-tier rows render in stable ``strong → weak → other`` order so
-      the footer doesn't flicker between paints.  Rows are padded to
-      :data:`_TIER_BREAKDOWN_ROWS` so ``ShellTUI``'s reserved scroll
-      region stays consistent before any traffic has hit a tier.
-
-    The leading ``●`` is green (healthy), yellow (not yet checked), or
-    red (unhealthy).  Visible width is tracked manually so ANSI escape
-    codes don't skew the padding in ``ShellTUI._draw_footer``.
     """
-    model_short = model.split("/")[-1]
-
-    def _render(cols: int) -> list[tuple[str, int]]:
-        health.poll()
-        s = collector.snapshot()
-
-        h_str, h_w = health.indicator
-
-        # Aggregate row.  Drop the model name from the prefix when
-        # tier_breakdown=True — the per-tier rows below carry per-model
-        # detail, and a single name on the aggregate row would lie about
-        # which tier served any given request.
-        if tier_breakdown:
-            prefix_plain = f" switchyard · {s.request_count:,} req"
-        else:
-            prefix_plain = f" switchyard · {model_short} · {s.request_count:,} req"
-        prefix_styled = f"\x1b[2m{prefix_plain}\x1b[0m"
-
-        # prompt_tokens already sums base input + cache reads + cache writes
-        # (see ModelStats docstring), so display it directly.
-        in_plain = f" · {s.prompt_tokens:,} in"
-        in_styled = f" · \x1b[96m{s.prompt_tokens:,}\x1b[0m in"
-
-        out_plain = f"  {s.completion_tokens:,} out"
-        out_styled = f"  \x1b[92m{s.completion_tokens:,}\x1b[0m out"
-
-        if s.cache_read_tokens:
-            cache_plain = f"  {s.cache_read_tokens:,} cached"
-            cache_styled = f"  \x1b[33m{s.cache_read_tokens:,}\x1b[0m cached"
-        else:
-            cache_plain = cache_styled = ""
-
-        line = " " + h_str + prefix_styled + in_styled + out_styled + cache_styled
-        visible = (
-            1 + h_w + len(prefix_plain) + len(in_plain) + len(out_plain) + len(cache_plain)
-        )
-        rows: list[tuple[str, int]] = [(line, visible)]
-
-        if tier_breakdown:
-            for name, b in collector.tier_breakdown():
-                tier_label = (b.tier or "other").ljust(6)
-                m_short = name.split("/")[-1]
-                row_plain = (
-                    f"   {tier_label}  {m_short}  "
-                    f"{b.calls:,} req · {b.prompt_tokens:,} in  "
-                    f"{b.completion_tokens:,} out"
-                )
-                row_styled = (
-                    f"\x1b[2m   {tier_label}\x1b[0m  "
-                    f"\x1b[1m{m_short}\x1b[0m  "
-                    f"\x1b[2m{b.calls:,} req · \x1b[0m"
-                    f"\x1b[96m{b.prompt_tokens:,}\x1b[0m in  "
-                    f"\x1b[92m{b.completion_tokens:,}\x1b[0m out"
-                )
-                rows.append((row_styled, len(row_plain)))
-                if len(rows) >= _TIER_BREAKDOWN_ROWS:
-                    break
-            # Pad to the reserved height so ShellTUI doesn't blank-out
-            # rows that haven't been written yet (would flash).
-            while len(rows) < _TIER_BREAKDOWN_ROWS:
-                rows.append(("", 0))
-
-        return rows
-
-    return _render
+    return LiveStatsFooter(
+        stats,
+        model,
+        health,
+        tier_breakdown=tier_breakdown,
+    ).as_footer_fn()
 
 
 def _run_claude_with_switchyard(
@@ -589,7 +394,7 @@ def _run_claude_with_switchyard(
     display_model: str,
     port: int | None,
     claude_args: list[str],
-    collector: LiveStatsCollector,
+    stats: StatsAccumulator,
     tier_breakdown: bool = False,
     intake: LaunchIntakeConfig | None = None,
 ) -> int:
@@ -625,113 +430,49 @@ def _run_claude_with_switchyard(
         )
         return _EXIT_BINARY_NOT_FOUND
 
-    # Redirect logging to a file so nothing corrupts the ShellTUI terminal.
-    #
-    # Why NOT root logger:
-    #   uvicorn calls logging.config.dictConfig() during startup (in its own
-    #   thread).  That call re-adds StreamHandlers to "uvicorn" / "uvicorn.access"
-    #   pointing at stderr/stdout — AFTER we stripped root.  We can suppress
-    #   those post-startup (see below), but we can't predict what other libs do
-    #   to root.
-    #
-    # Why per-logger with propagate=False:
-    #   We attach the file handler directly to "switchyard", "httpx", etc.
-    #   with propagate=False.  dictConfig never touches these loggers so the
-    #   file handler survives.  The root logger is left with no handlers and
-    #   level=WARNING — any unrecognised lib that propagates to root is silently
-    #   dropped.
-    log_dir = get_user_config_dir() / "logs"
-    log_dir.mkdir(parents=True, exist_ok=True)
-    log_path = log_dir / f"switchyard-{os.getpid()}.log"
-    _fh = logging.FileHandler(log_path, mode="w", encoding="utf-8")
-    _fh.setLevel(logging.DEBUG)
-    _fh.setFormatter(logging.Formatter(
-        "%(asctime)s %(levelname)-8s %(name)s  %(message)s",
-        datefmt="%H:%M:%S",
-    ))
-
-    # Strip root's StreamHandler (added by basicConfig in main()).
-    _root = logging.getLogger()
-    for _h in _root.handlers[:]:
-        _root.removeHandler(_h)
-        _h.close()
-    _root.setLevel(logging.WARNING)
-
-    # Attach file handler to the loggers we care about.
-    for _name in ("switchyard", "httpx", "openai", "anthropic"):
-        _lg = logging.getLogger(_name)
-        _lg.addHandler(_fh)
-        _lg.setLevel(logging.DEBUG)
-        _lg.propagate = False  # don't also emit to root
-
-    # Write an opener so we can confirm the file is live.
-    logging.getLogger("switchyard").info(
-        "=== switchyard debug log: model=%s pid=%d ===", display_model, os.getpid(),
-    )
-
+    log_path = configure_debug_file_logging(display_model=display_model)
     resolved_port = port if port is not None else _find_free_port()
     server, thread = _spawn_proxy_thread(switchyard, resolved_port)
 
     try:
         if not _wait_ready(resolved_port):
-            sys.stderr.write(
-                f"switchyard: proxy failed to become ready within {_READY_TIMEOUT_S:.1f}s — "
-                f"GET http://127.0.0.1:{resolved_port}/health never returned 200\n"
-                f"Check {log_path} for details.\n"
+            print_startup_failure(
+                port=resolved_port,
+                timeout_s=_READY_TIMEOUT_S,
+                log_path=log_path,
             )
-            sys.stderr.flush()
             return 1
 
-        # Suppress uvicorn's StreamHandlers now that startup is complete.
-        # uvicorn.Config.configure_logging() calls dictConfig() inside the
-        # background thread, which re-adds StreamHandlers pointing at
-        # stderr/stdout to "uvicorn", "uvicorn.error", and "uvicorn.access".
-        # We must remove them here (after startup so we don't race) to
-        # prevent uvicorn's periodic access-log lines from corrupting the
-        # ShellTUI scroll region.
-        for _uname in ("uvicorn", "uvicorn.error", "uvicorn.access"):
-            _ulg = logging.getLogger(_uname)
-            for _uh in _ulg.handlers[:]:
-                _ulg.removeHandler(_uh)
-                _uh.close()
-            _ulg.setLevel(logging.CRITICAL)
-            _ulg.propagate = False
-
+        suppress_uvicorn_stream_handlers()
         logger.info("proxy ready on port %d", resolved_port)
-
         if intake is not None:
             print_intake_warning()
-
-        sys.stderr.write(
-            f"switchyard → {display_model} (proxy :{resolved_port})"
-            f"  [debug log: {log_path}]\n"
+        print_ready_banner(
+            port=resolved_port,
+            display_model=display_model,
+            log_path=log_path,
         )
-        sys.stderr.flush()
 
         health = ProxyHealthMonitor(resolved_port)
         env_overrides = _claude_env(resolved_port, display_model, intake=intake)
-        try:
-            _stdin_is_tty = os.isatty(sys.stdin.fileno())
-        except Exception:
-            _stdin_is_tty = False
-        if _stdin_is_tty:
-            from switchyard.server.shell_tui import ShellTUI
-
+        if stdin_is_tty():
+            footer = LiveStatsFooter(
+                stats,
+                display_model,
+                health,
+                tier_breakdown=tier_breakdown,
+            )
             tui = ShellTUI(
                 command=[claude_bin, *claude_args],
-                footer_fn=_make_footer_fn(
-                    collector, display_model, health,
-                    tier_breakdown=tier_breakdown,
-                ),
-                footer_height=_TIER_BREAKDOWN_ROWS if tier_breakdown else 1,
+                footer_fn=footer.as_footer_fn(),
+                footer_height=footer.height,
                 env=env_overrides,
             )
             return tui.run()
-        else:
-            return _supervise_claude_plain(
-                claude_bin, claude_args, resolved_port, display_model,
-                intake=intake,
-            )
+        return _supervise_claude_plain(
+            claude_bin, claude_args, resolved_port, display_model,
+            intake=intake,
+        )
     finally:
         server.should_exit = True
         thread.join(timeout=_SHUTDOWN_JOIN_S)
@@ -755,10 +496,6 @@ def launch_claude(
     chain (native Anthropic if the backend speaks it, OpenAI Chat
     translation otherwise).
 
-    When ``intake`` is provided, the in-process proxy gets the intake-sink
-    processors attached and the spawned ``claude`` is given the per-request
-    opt-in headers so every turn ships to NMP intake.
-
     Returns the ``claude`` process's exit code (or ``127`` if the
     binary wasn't found, ``130`` on Ctrl-C).
     """
@@ -767,10 +504,10 @@ def launch_claude(
     # below bind their connection pools to uvicorn's loop on first use
     # rather than to a now-closed startup loop.
     _quiet_launch_loggers()
-    collector = LiveStatsCollector()
+    stats = StatsAccumulator()
     intake_request, intake_response = build_intake_processors(intake)
     switchyard = _select_and_build_switchyard(
-        model, api_key, base_url, timeout, reasoning_effort, collector,
+        model, api_key, base_url, timeout, reasoning_effort, stats,
         extra_request_processors=intake_request,
         extra_response_processors=intake_response,
     )
@@ -779,7 +516,7 @@ def launch_claude(
         display_model=model,
         port=port,
         claude_args=claude_args,
-        collector=collector,
+        stats=stats,
         intake=intake,
     )
 
@@ -809,15 +546,16 @@ def launch_claude_random_routing(
         RandomRoutingLLMBackend,
     )
 
-    collector = LiveStatsCollector()
+    stats = StatsAccumulator()
     intake_request, intake_response = build_intake_processors(intake)
-    from switchyard.lib.roles import LLMBackend
-
     switchyard = SwitchyardV2(
-        request_processors=intake_request,
-        backend=cast(LLMBackend, RandomRoutingLLMBackend(config)),
+        request_processors=[
+            StatsRequestProcessor(),
+            *intake_request,
+        ],
+        backend=StatsLLMBackend(RandomRoutingLLMBackend(config), stats),
         response_processors=[
-            StatsResponseProcessor(collector),
+            StatsResponseProcessor(stats),
             *intake_response,
         ],
         translator=DefaultResponseTranslator(),
@@ -827,7 +565,7 @@ def launch_claude_random_routing(
         display_model=config.strong.model,
         port=port,
         claude_args=claude_args,
-        collector=collector,
+        stats=stats,
         tier_breakdown=True,
         intake=intake,
     )

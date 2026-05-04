@@ -5,6 +5,8 @@
 
 from unittest.mock import MagicMock
 
+import pytest
+
 from switchyard.lib.translation.responses_openai import (
     convert_chat_response_to_responses,
     convert_responses_request_to_chat_completions,
@@ -41,7 +43,7 @@ class TestConvertResponsesRequestToChatCompletions:
         assert result["messages"][0] == {"role": "system", "content": "You are a math tutor."}
         assert result["messages"][1] == {"role": "user", "content": "What is 2+2?"}
 
-    def test_max_output_tokens_becomes_max_tokens(self):
+    def test_max_output_tokens_becomes_max_completion_tokens(self):
         body = {
             "model": "gpt-4",
             "input": "Hi",
@@ -49,7 +51,8 @@ class TestConvertResponsesRequestToChatCompletions:
         }
         result = convert_responses_request_to_chat_completions(body)
 
-        assert result["max_tokens"] == 1024
+        assert result["max_completion_tokens"] == 1024
+        assert "max_tokens" not in result
         assert "max_output_tokens" not in result
 
     def test_tools_conversion(self):
@@ -79,6 +82,36 @@ class TestConvertResponsesRequestToChatCompletions:
         assert tool["function"]["name"] == "get_weather"
         assert tool["function"]["description"] == "Get the weather"
         assert tool["function"]["parameters"]["type"] == "object"
+
+    def test_tools_preserve_strict_and_nested_chat_shape(self):
+        body = {
+            "model": "gpt-4",
+            "input": "Get weather",
+            "tools": [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "lookup",
+                        "description": "Lookup data",
+                        "parameters": {"type": "object"},
+                        "strict": True,
+                    },
+                }
+            ],
+        }
+        result = convert_responses_request_to_chat_completions(body)
+
+        assert result["tools"] == [
+            {
+                "type": "function",
+                "function": {
+                    "name": "lookup",
+                    "description": "Lookup data",
+                    "parameters": {"type": "object"},
+                    "strict": True,
+                },
+            }
+        ]
 
     def test_codex_tools_format(self):
         """Codex CLI sends tools with id/inputSchema instead of name/parameters."""
@@ -161,6 +194,30 @@ class TestConvertResponsesRequestToChatCompletions:
         result = convert_responses_request_to_chat_completions(body)
         assert result["tool_choice"] == "required"
 
+    def test_function_tool_choice_maps_to_chat_shape(self):
+        body = {
+            "model": "gpt-4",
+            "input": "Hi",
+            "tools": [{"type": "function", "name": "lookup", "parameters": {}}],
+            "tool_choice": {"type": "function", "name": "lookup"},
+        }
+        result = convert_responses_request_to_chat_completions(body)
+        assert result["tool_choice"] == {
+            "type": "function",
+            "function": {"name": "lookup"},
+        }
+
+    def test_unsupported_hosted_tools_and_tool_choice_are_dropped(self):
+        body = {
+            "model": "gpt-4",
+            "input": "Search the web",
+            "tools": [{"type": "web_search_preview"}],
+            "tool_choice": {"type": "web_search_preview"},
+        }
+        result = convert_responses_request_to_chat_completions(body)
+        assert "tools" not in result
+        assert "tool_choice" not in result
+
     def test_passthrough_params(self):
         body = {
             "model": "gpt-4",
@@ -168,12 +225,71 @@ class TestConvertResponsesRequestToChatCompletions:
             "temperature": 0.7,
             "top_p": 0.9,
             "stream": True,
+            "parallel_tool_calls": False,
+            "metadata": {"trace": "abc"},
+            "store": False,
+            "stream_options": {"include_usage": True},
+            "prompt_cache_key": "session-1",
+            "service_tier": "flex",
+            "user": "u-123",
         }
         result = convert_responses_request_to_chat_completions(body)
 
         assert result["temperature"] == 0.7
         assert result["top_p"] == 0.9
         assert result["stream"] is True
+        assert result["parallel_tool_calls"] is False
+        assert result["metadata"] == {"trace": "abc"}
+        assert result["store"] is False
+        assert result["stream_options"] == {"include_usage": True}
+        assert result["prompt_cache_key"] == "session-1"
+        assert result["service_tier"] == "flex"
+        assert result["user"] == "u-123"
+
+    def test_reasoning_and_text_format_map_to_chat_fields(self):
+        body = {
+            "model": "gpt-5",
+            "input": "Return JSON",
+            "reasoning": {"effort": "high"},
+            "text": {
+                "format": {
+                    "type": "json_schema",
+                    "name": "answer",
+                    "schema": {"type": "object"},
+                    "strict": True,
+                }
+            },
+        }
+        result = convert_responses_request_to_chat_completions(body)
+        assert result["reasoning_effort"] == "high"
+        assert result["response_format"] == {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "answer",
+                "schema": {"type": "object"},
+                "strict": True,
+            },
+        }
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("previous_response_id", "resp_123"),
+            ("conversation", "conv_123"),
+            ("conversation", {"id": "conv_123"}),
+        ],
+    )
+    def test_stateful_responses_fields_are_forgotten(self, field, value):
+        body = {
+            "model": "gpt-4",
+            "input": "Continue",
+            field: value,
+        }
+        result = convert_responses_request_to_chat_completions(body)
+
+        assert result["messages"] == [{"role": "user", "content": "Continue"}]
+        assert result["model"] == "gpt-4"
+        assert field not in result
 
     def test_multi_turn_input_with_messages(self):
         body = {
@@ -393,6 +509,79 @@ class TestConvertResponsesRequestToChatCompletions:
         }
         result = convert_responses_request_to_chat_completions(body)
         assert result["messages"][0]["content"] == "Hello \nworld"
+
+    def test_multimodal_content_blocks_preserved_for_chat(self):
+        body = {
+            "model": "gpt-4o",
+            "input": [
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [
+                        {"type": "input_text", "text": "Describe this"},
+                        {
+                            "type": "input_image",
+                            "image_url": "https://example.test/cat.png",
+                            "detail": "low",
+                        },
+                    ],
+                },
+            ],
+        }
+        result = convert_responses_request_to_chat_completions(body)
+
+        assert result["messages"][0]["content"] == [
+            {"type": "text", "text": "Describe this"},
+            {
+                "type": "image_url",
+                "image_url": {
+                    "url": "https://example.test/cat.png",
+                    "detail": "low",
+                },
+            },
+        ]
+
+    def test_orphan_function_call_output_becomes_user_context(self):
+        body = {
+            "model": "gpt-4",
+            "input": [
+                {
+                    "type": "function_call_output",
+                    "call_id": "call_orphan",
+                    "output": "result",
+                },
+            ],
+        }
+        result = convert_responses_request_to_chat_completions(body)
+
+        assert result["messages"] == [
+            {"role": "user", "content": "Tool result call_orphan: result"}
+        ]
+
+    def test_non_json_tool_payloads_fall_back_to_text(self):
+        recursive: list[object] = []
+        recursive.append(recursive)
+        body = {
+            "model": "gpt-4",
+            "input": [
+                {
+                    "type": "function_call",
+                    "name": "lookup",
+                    "call_id": "call_recursive",
+                    "arguments": recursive,
+                },
+                {
+                    "type": "function_call_output",
+                    "call_id": "call_recursive",
+                    "output": recursive,
+                },
+            ],
+        }
+        result = convert_responses_request_to_chat_completions(body)
+
+        messages = result["messages"]
+        assert messages[0]["tool_calls"][0]["function"]["arguments"] == "[[...]]"
+        assert messages[1]["content"] == "[[...]]"
 
 
 # ---------------------------------------------------------------------------

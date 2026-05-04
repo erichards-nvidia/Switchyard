@@ -152,18 +152,27 @@ def _start_v2_router_server(
     # Create a temporary script that builds and serves the V2 router
     script = f'''
 import uvicorn
+from switchyard.lib.backends.backend_tier import BackendFormat, BackendTier
 from switchyard.lib.factories.routellm import RouteLLMConfig, RouteLLMFactory
-from switchyard.lib.app import build_switchyard_v2_app
+from switchyard.lib.middleware_bundle import MiddlewareBundle
+from switchyard.server.switchyard_v2_app import build_switchyard_v2_app
 
 config = RouteLLMConfig(
-    strong_model="{strong_model}",
-    weak_model="{weak_model}",
+    strong=BackendTier(
+        model="{strong_model}",
+        backend_format=BackendFormat.OPENAI,
+        api_key="{api_key}",
+        base_url="{api_base}",
+    ),
+    weak=BackendTier(
+        model="{weak_model}",
+        backend_format=BackendFormat.OPENAI,
+        api_key="{api_key}",
+        base_url="{api_base}",
+    ),
     threshold={threshold},
-    api_key="{api_key}",
-    base_url="{api_base}",
 )
-factory = RouteLLMFactory(config)
-switchyard = factory.build()
+switchyard = MiddlewareBundle.from_factory(RouteLLMFactory(), config).to_switchyard_v2()
 app = build_switchyard_v2_app(switchyard)
 
 if __name__ == "__main__":

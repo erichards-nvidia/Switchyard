@@ -52,7 +52,7 @@ from switchyard.cli.launchers.claude_code_launcher import (
 from switchyard.lib.backends.backend_format_resolver import (
     probe_anthropic_messages_support_sync,
 )
-from switchyard.lib.live_stats_collector import LiveStatsCollector
+from switchyard.lib.stats_accumulator import StatsAccumulator
 
 _BASE_URL = "https://fake-inference.example.com/v1"
 _MESSAGES_URL = "https://fake-inference.example.com/v1/messages"
@@ -185,7 +185,7 @@ def test_no_asyncio_run_during_switchyard_construction():
             base_url=_BASE_URL,
             timeout=1.0,
             reasoning_effort=None,
-            collector=LiveStatsCollector(),
+            stats=StatsAccumulator(),
         )
 
     assert not run_calls, (
@@ -223,7 +223,7 @@ def test_proxy_request_completes_not_hanging():
     from switchyard.lib.chat_response.openai_chat import CompletionChatResponse
 
     port = _find_free_port()
-    collector = LiveStatsCollector()
+    stats = StatsAccumulator()
 
     # Build the switchyard with no running event loop — the correct pattern.
     switchyard = _build_switchyard_translated(
@@ -232,7 +232,7 @@ def test_proxy_request_completes_not_hanging():
         base_url=_BASE_URL,
         timeout=2.0,
         reasoning_effort=None,
-        collector=collector,
+        stats=stats,
     )
 
     canned = ChatCompletion.model_validate(_minimal_openai_completion())
@@ -303,14 +303,14 @@ def test_proxy_built_after_closed_loop_documents_hang_risk():
 
     # Step 2 — build async clients (now with no running loop, but L1 is gone).
     port = _find_free_port()
-    collector = LiveStatsCollector()
+    stats = StatsAccumulator()
     switchyard = _build_switchyard_translated(
         model="test-model",
         api_key="test-key",
         base_url=_BASE_URL,
         timeout=1.0,
         reasoning_effort=None,
-        collector=collector,
+        stats=stats,
     )
 
     canned = ChatCompletion.model_validate(_minimal_openai_completion())

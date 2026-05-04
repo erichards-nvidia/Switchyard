@@ -64,14 +64,14 @@ from switchyard.lib.chat_response import (
 )
 from switchyard.lib.chat_response.base import ChatResponse
 from switchyard.lib.cost_estimator import estimate_cost
-from switchyard.lib.factories.passthrough.factory import (
-    RandomRoutingFactory,
-)
 from switchyard.lib.factories.random_routing import (
     BackendFormat,
     BackendTier,
     RandomRoutingConfig,
     RandomRoutingLLMBackend,
+)
+from switchyard.lib.factories.random_routing.factory import (
+    RandomRoutingFactory,
 )
 from switchyard.lib.middleware_bundle import MiddlewareBundle
 from switchyard.lib.proxy_context import ProxyContext

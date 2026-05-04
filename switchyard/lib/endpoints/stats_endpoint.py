@@ -14,10 +14,14 @@ from typing import TYPE_CHECKING, Any
 from fastapi import APIRouter
 
 from switchyard.lib.endpoints.base import Endpoint as NemoSwitchyardEndpoint
+from switchyard.lib.live_stats_collector import LiveStatsCollector
 from switchyard.lib.stats_accumulator import StatsAccumulator
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
+
+
+StatsSource = StatsAccumulator | LiveStatsCollector
 
 
 class StatsEndpoint(NemoSwitchyardEndpoint):
@@ -32,20 +36,25 @@ class StatsEndpoint(NemoSwitchyardEndpoint):
     dashboards) work against passthrough without any config change.
     """
 
-    def __init__(self, accumulator: StatsAccumulator) -> None:
-        self._accumulator = accumulator
+    def __init__(self, stats: StatsSource) -> None:
+        self._stats = stats
 
     def register(self, app: FastAPI) -> None:
         routes = APIRouter()
-        acc = self._accumulator
+        stats = self._stats
 
         async def get_stats() -> dict[str, Any]:
             """Snapshot of per-model request / token / latency / cost stats."""
-            return await acc.snapshot()
+            if isinstance(stats, LiveStatsCollector):
+                return stats.to_dict()
+            return await stats.snapshot()
 
         async def reset_stats() -> dict[str, str]:
             """Zero all stats counters."""
-            await acc.reset()
+            if isinstance(stats, LiveStatsCollector):
+                stats.reset()
+            else:
+                await stats.reset()
             return {"status": "reset"}
 
         # V2-native path.

@@ -11,6 +11,7 @@ spawn a child process.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import subprocess
 from pathlib import Path
@@ -37,8 +38,8 @@ from switchyard.lib.chat_request import (
     OpenAIChatRequest,
     ResponsesChatRequest,
 )
-from switchyard.lib.live_stats_collector import LiveStatsCollector
 from switchyard.lib.proxy_context import ProxyContext
+from switchyard.lib.stats_accumulator import StatsAccumulator
 
 # ---------------------------------------------------------------------------
 # _ModelRewriteRequestProcessor
@@ -452,10 +453,11 @@ class TestLaunchClaude:
         assert intake.session_id == "sess-cli"
 
     def test_selects_native_backend_when_probe_true(self, monkeypatch):
-        """Probe returning True → chain uses AnthropicNativeLLMBackend."""
+        """Probe returning True → chain stats-wraps AnthropicNativeLLMBackend."""
         from switchyard.lib.backends.anthropic_native_llm_backend import (
             AnthropicNativeLLMBackend,
         )
+        from switchyard.lib.backends.stats_llm_backend import StatsLLMBackend
 
         monkeypatch.setattr(
             "switchyard.cli.launchers.claude_code_launcher."
@@ -493,13 +495,16 @@ class TestLaunchClaude:
             api_key="sk-test",
             port=None, timeout=None, claude_args=[],
         )
-        assert isinstance(captured_switchyard["backend"], AnthropicNativeLLMBackend)
+        backend = captured_switchyard["backend"]
+        assert isinstance(backend, StatsLLMBackend)
+        assert isinstance(backend._inner, AnthropicNativeLLMBackend)
 
     def test_selects_translated_backend_when_probe_false(self, monkeypatch):
-        """Probe returning False → chain uses OpenAILLMBackend (current behavior)."""
+        """Probe returning False → chain stats-wraps OpenAILLMBackend."""
         from switchyard.lib.backends.openai_llm_backend import (
             OpenAILLMBackend,
         )
+        from switchyard.lib.backends.stats_llm_backend import StatsLLMBackend
         # Default autouse fixture already sets probe to False; no override needed.
 
         captured_switchyard: dict = {}
@@ -532,7 +537,9 @@ class TestLaunchClaude:
             api_key="sk-test",
             port=None, timeout=None, claude_args=[],
         )
-        assert isinstance(captured_switchyard["backend"], OpenAILLMBackend)
+        backend = captured_switchyard["backend"]
+        assert isinstance(backend, StatsLLMBackend)
+        assert isinstance(backend._inner, OpenAILLMBackend)
 
     def test_proxy_never_ready_returns_error(self, monkeypatch):
         fake_server = _make_fake_server(started=False)  # never flips to True
@@ -629,6 +636,25 @@ def _strip_ansi(s: str) -> str:
     return re.sub(r"\x1b\[[0-9;]*m", "", s)
 
 
+def _record_stats(
+    stats: StatsAccumulator,
+    *,
+    model: str,
+    tier: str | None = None,
+    prompt_tokens: int,
+    completion_tokens: int,
+) -> None:
+    asyncio.run(stats.record_success(model=model, tier=tier))
+    asyncio.run(
+        stats.record_usage(
+            model=model,
+            tier=tier,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+        ),
+    )
+
+
 class TestMakeFooterFn:
     """Layout contract: passthrough = 1 row, random routing = 3 rows.
 
@@ -643,13 +669,14 @@ class TestMakeFooterFn:
         legacy single-row layout — model name on the prefix, totals
         after.  Random-routing styling must NOT bleed in.
         """
-        collector = LiveStatsCollector()
-        collector.record(
+        stats = StatsAccumulator()
+        _record_stats(
+            stats,
             model="kimi-k2.5", tier="strong",
             prompt_tokens=800, completion_tokens=400,
         )
         fn = _make_footer_fn(
-            collector, "openai/openai/kimi-k2.5", cast(ProxyHealthMonitor, _StubHealth()),
+            stats, "openai/openai/kimi-k2.5", cast(ProxyHealthMonitor, _StubHealth()),
             tier_breakdown=False,
         )
         rows = fn(120)
@@ -672,23 +699,26 @@ class TestMakeFooterFn:
         first — without this the footer would flicker between paints
         and confuse the user mid-session.
         """
-        collector = LiveStatsCollector()
+        stats = StatsAccumulator()
         # Record weak first so insertion order does NOT match output order.
-        collector.record(
+        _record_stats(
+            stats,
             model="nemotron", tier="weak",
             prompt_tokens=434, completion_tokens=167,
         )
-        collector.record(
+        _record_stats(
+            stats,
             model="kimi-k2.5", tier="strong",
             prompt_tokens=800, completion_tokens=400,
         )
-        collector.record(
+        _record_stats(
+            stats,
             model="kimi-k2.5", tier="strong",
             prompt_tokens=200, completion_tokens=100,
         )
 
         fn = _make_footer_fn(
-            collector, "openai/openai/kimi-k2.5", cast(ProxyHealthMonitor, _StubHealth()),
+            stats, "openai/openai/kimi-k2.5", cast(ProxyHealthMonitor, _StubHealth()),
             tier_breakdown=True,
         )
         rows = fn(120)
@@ -728,9 +758,9 @@ class TestMakeFooterFn:
         the padding ShellTUI would blank out the reserved rows on every
         paint and flash the screen.
         """
-        collector = LiveStatsCollector()
+        stats = StatsAccumulator()
         fn = _make_footer_fn(
-            collector, "m", cast(ProxyHealthMonitor, _StubHealth()), tier_breakdown=True,
+            stats, "m", cast(ProxyHealthMonitor, _StubHealth()), tier_breakdown=True,
         )
         rows = fn(120)
         assert len(rows) == _TIER_BREAKDOWN_ROWS

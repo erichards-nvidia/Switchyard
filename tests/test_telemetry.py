@@ -13,7 +13,7 @@ import pytest
 
 from switchyard.lib.backends.backend_tier import BackendFormat, BackendTier
 from switchyard.lib.backends.multi_llm_backend import MultiLLMBackend
-from switchyard.lib.live_stats_collector import LiveStatsCollector
+from switchyard.lib.stats_accumulator import StatsAccumulator
 from switchyard.telemetry import (
     HEADER_NAME,
     LEGACY_OPT_OUT_ENVVAR,
@@ -197,7 +197,7 @@ def test_claude_code_native_builder_passes_default_headers(
             base_url="https://api.anthropic.com/v1",
             timeout=None,
             reasoning_effort=None,
-            collector=LiveStatsCollector(),
+            stats=StatsAccumulator(),
         )
 
     mock_client.assert_called_once_with(

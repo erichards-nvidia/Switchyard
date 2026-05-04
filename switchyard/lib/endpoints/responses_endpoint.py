@@ -24,6 +24,7 @@ Streaming contract:
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, Request
@@ -43,6 +44,8 @@ from switchyard.lib.request_metadata import (
 if TYPE_CHECKING:
     from fastapi import FastAPI
 
+log = logging.getLogger(__name__)
+
 
 class SwitchyardV2ResponsesEndpoint(NemoSwitchyardEndpoint):
     """Composable endpoint that exposes ``POST /v1/responses`` for V2."""
@@ -55,28 +58,48 @@ class SwitchyardV2ResponsesEndpoint(NemoSwitchyardEndpoint):
         async def responses(request: Request) -> Response:
             obj = request.app.state.switchyard_v2
             body: ResponseCreateParamsBase = await request.json()
+            model = str(body.get("model", "<none>"))
+            stream = bool(body.get("stream"))
+            log.debug(
+                "POST /v1/responses model=%s stream=%s keys=%s",
+                model, stream, list(body.keys()),
+            )
+
             switchyard: Any
             if isinstance(obj, MiddlewareRegistry):
-                model = str(body.get("model", ""))
                 try:
                     switchyard = obj.lookup_switchyard(model)
                 except KeyError:
                     return JSONResponse(
                         status_code=404,
-                        content={"error": {
-                            "message": f"No chain registered for model {model!r} and no default set",
-                            "type": "model_not_found",
-                            "code": "model_not_found",
-                        }},
+                        content={
+                            "error": {
+                                "message": (
+                                    f"No chain registered for model {model!r} "
+                                    "and no default set"
+                                ),
+                                "type": "model_not_found",
+                                "code": "model_not_found",
+                            }
+                        },
                     )
             else:
                 switchyard = obj
             chat_request = ResponsesChatRequest(body)
             ctx = ProxyContext()
             ctx.metadata[CTX_REQUEST_METADATA] = RequestMetadata.from_headers(request.headers)
-            result = await switchyard.call(chat_request, ctx=ctx)
+            try:
+                result = await switchyard.call(chat_request, ctx=ctx)
+            except Exception:
+                log.exception("POST /v1/responses chain raised model=%s", model)
+                raise
 
-            if body.get("stream") and hasattr(result, "__aiter__"):
+            log.debug(
+                "POST /v1/responses chain returned model=%s stream=%s result=%s",
+                model, stream, type(result).__name__,
+            )
+
+            if stream and hasattr(result, "__aiter__"):
                 return StreamingResponse(
                     iter_preframed_sse(result),
                     media_type="text/event-stream",

@@ -42,7 +42,7 @@ from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.roles import ResponseProcessor
 
 if TYPE_CHECKING:
-    from switchyard.server.endpoints.endpoint_base import SwitchyardEndpoint
+    from switchyard.lib.endpoints.base import Endpoint
 
 
 class StatsResponseProcessor(ResponseProcessor):
@@ -64,8 +64,14 @@ class StatsResponseProcessor(ResponseProcessor):
     * :class:`ResponsesApiStreamingChatResponse` — streaming OpenAI Responses
     """
 
-    def __init__(self, collector: LiveStatsCollector) -> None:
+    def __init__(
+        self,
+        collector: LiveStatsCollector,
+        *,
+        expose_endpoint: bool = True,
+    ) -> None:
         self._collector = collector
+        self._expose_endpoint = expose_endpoint
 
     async def process(self, ctx: ProxyContext, response: ChatResponse) -> ChatResponse:
         model: str = ctx.metadata.get("_proxy_actual_model", "unknown")
@@ -97,12 +103,15 @@ class StatsResponseProcessor(ResponseProcessor):
         """Reset all accumulated statistics to zero."""
         self._collector.reset()
 
-    def get_endpoint(self) -> SwitchyardEndpoint | None:
+    def get_endpoint(self) -> Endpoint | None:
         """Contribute ``GET /v1/routing/stats`` to the server."""
-        from switchyard.server.endpoints.routing_stats_endpoint import (
-            RoutingStatsEndpoint,
+        if not self._expose_endpoint:
+            return None
+        from switchyard.lib.endpoints.stats_endpoint import (
+            StatsEndpoint,
         )
-        return RoutingStatsEndpoint(self)
+
+        return StatsEndpoint(self._collector)
 
 
 # ---------------------------------------------------------------------------

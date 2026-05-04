@@ -261,7 +261,7 @@ class TestBuildBackend:
 
     def test_auto_format_uses_openai_when_messages_probe_fails(self):
         tier = BackendTier(
-            model="maybe-chat-only",
+            model="anthropic/claude-chat-only",
             backend_format=BackendFormat.AUTO,
             api_key="sk-test",
             base_url="https://provider.test/v1",
@@ -282,9 +282,33 @@ class TestBuildBackend:
             api_key="sk-test",
         )
 
+    def test_auto_format_uses_openai_for_non_anthropic_model_without_probe(self):
+        tier = BackendTier(
+            model="openai/gpt-5.2",
+            backend_format=BackendFormat.AUTO,
+            api_key="sk-test",
+            base_url="https://provider.test/v1",
+        )
+        with patch(
+            "switchyard.lib.llm_client.OpenAILLMClient"
+        ) as mock_client_cls, patch(
+            "switchyard.lib.backends.backend_format_resolver."
+            "probe_anthropic_messages_support_sync",
+            side_effect=AssertionError("should not probe non-Anthropic model"),
+        ):
+            mock_client_cls.return_value = "mock-openai-client"
+            backend = RandomRoutingLLMBackend._build_backend(tier)
+
+        assert isinstance(backend, OpenAILLMBackend)
+        mock_client_cls.assert_called_once_with(
+            api_key="sk-test",
+            base_url="https://provider.test/v1",
+            timeout=None,
+        )
+
     def test_auto_format_uses_anthropic_when_messages_probe_succeeds(self):
         tier = BackendTier(
-            model="maybe-native",
+            model="anthropic/claude-maybe-native",
             backend_format=BackendFormat.AUTO,
             api_key="sk-test",
             base_url="https://provider.test/v1",
@@ -313,7 +337,7 @@ class TestBuildBackend:
 
     def test_auto_format_can_use_native_only_for_anthropic_only_tuning(self):
         tier = BackendTier(
-            model="maybe-native",
+            model="anthropic/claude-maybe-native",
             backend_format=BackendFormat.AUTO,
             api_key="sk-test",
             base_url="https://provider.test/v1",

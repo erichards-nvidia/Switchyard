@@ -13,10 +13,11 @@ Mapping summary (request):
 - Responses ``input`` (string) -> single user message
 - Responses ``input`` (array of items) -> messages list
 - Responses ``instructions`` -> system message
-- Responses ``max_output_tokens`` -> ``max_tokens``
+- Responses ``max_output_tokens`` -> ``max_completion_tokens``
 - Responses ``tools[i].{name, description, parameters}``
     -> ``tools[i].{type: "function", function: {name, description, parameters}}``
-- ``tool_choice``, ``model``, ``temperature``, ``top_p``, ``stream`` -> passthrough
+- Chat-compatible fields such as ``model``, ``temperature``, ``top_p``,
+  ``stream``, ``parallel_tool_calls``, ``metadata`` -> passthrough
 
 Mapping summary (response):
 - ``choices[0].message.content`` -> output message with output_text
@@ -51,7 +52,13 @@ def convert_responses_request_to_chat_completions(body: dict[str, Any]) -> dict[
     # instructions -> system message
     instructions = body.get("instructions")
     if instructions:
-        messages.append({"role": "system", "content": instructions})
+        messages.append({
+            "role": "system",
+            "content": _convert_responses_message_content_to_chat(
+                instructions,
+                role="system",
+            ),
+        })
 
     # input -> user/assistant/tool messages
     input_data = body.get("input", "")
@@ -66,21 +73,52 @@ def convert_responses_request_to_chat_completions(body: dict[str, Any]) -> dict[
     if "model" in body:
         result["model"] = body["model"]
 
-    # -- max_output_tokens -> max_tokens --
+    # -- max_output_tokens -> max_completion_tokens --
     if "max_output_tokens" in body:
-        result["max_tokens"] = body["max_output_tokens"]
+        result["max_completion_tokens"] = body["max_output_tokens"]
 
     # -- tools --
     tools = body.get("tools")
     if tools:
-        result["tools"] = _convert_responses_tools_to_chat(tools)
+        chat_tools = _convert_responses_tools_to_chat(tools)
+        if chat_tools:
+            result["tools"] = chat_tools
 
-    # -- tool_choice (passthrough: auto, required, none) --
+    # -- tool_choice --
     if "tool_choice" in body:
-        result["tool_choice"] = body["tool_choice"]
+        tool_choice = _convert_responses_tool_choice_to_chat(body["tool_choice"])
+        if tool_choice is not None:
+            result["tool_choice"] = tool_choice
 
-    # -- simple passthrough params --
-    for key in ("temperature", "top_p", "stream"):
+    # -- Responses reasoning/text fields that have Chat equivalents --
+    reasoning = body.get("reasoning")
+    if isinstance(reasoning, dict) and reasoning.get("effort") is not None:
+        result["reasoning_effort"] = reasoning["effort"]
+
+    response_format = _convert_responses_text_to_chat_response_format(
+        body.get("text"),
+    )
+    if response_format is not None:
+        result["response_format"] = response_format
+
+    # -- simple Chat-compatible passthrough params --
+    # Responses state handles such as previous_response_id and conversation
+    # have no Chat Completions equivalent, so they are intentionally omitted.
+    for key in (
+        "metadata",
+        "parallel_tool_calls",
+        "prompt_cache_key",
+        "prompt_cache_retention",
+        "safety_identifier",
+        "service_tier",
+        "store",
+        "stream",
+        "stream_options",
+        "temperature",
+        "top_logprobs",
+        "top_p",
+        "user",
+    ):
         if key in body:
             result[key] = body[key]
 
@@ -88,7 +126,7 @@ def convert_responses_request_to_chat_completions(body: dict[str, Any]) -> dict[
 
 
 def _convert_input_items_to_messages(
-    items: list[dict[str, Any]],
+    items: list[Any],
 ) -> list[dict[str, Any]]:
     """Convert Responses API input items array to Chat Completions messages.
 
@@ -110,6 +148,8 @@ def _convert_input_items_to_messages(
     pending_tool_outputs: list[dict[str, Any]] = []
 
     for item in items:
+        if not isinstance(item, dict):
+            continue
         item_type = item.get("type")
 
         if item_type == "message":
@@ -122,7 +162,10 @@ def _convert_input_items_to_messages(
                 pending_tool_outputs = []
 
             role = item.get("role", "user")
-            content = _extract_text_from_content(item.get("content", ""))
+            content = _convert_responses_message_content_to_chat(
+                item.get("content", ""),
+                role=role,
+            )
             messages.append({"role": role, "content": content})
 
         elif item_type == "function_call":
@@ -138,11 +181,11 @@ def _convert_input_items_to_messages(
 
             # Buffer tool calls — they'll be merged into one assistant message
             pending_tool_calls.append({
-                "id": item.get("call_id", f"call_{uuid.uuid4().hex[:24]}"),
+                "id": item.get("call_id") or f"call_{uuid.uuid4().hex[:24]}",
                 "type": "function",
                 "function": {
                     "name": item.get("name", ""),
-                    "arguments": item.get("arguments", "{}"),
+                    "arguments": _json_string(item.get("arguments", "{}")),
                 },
             })
 
@@ -150,8 +193,8 @@ def _convert_input_items_to_messages(
             # Buffer tool outputs — they'll follow the merged assistant message
             pending_tool_outputs.append({
                 "role": "tool",
-                "tool_call_id": item.get("call_id", ""),
-                "content": item.get("output", ""),
+                "tool_call_id": item.get("call_id") or "",
+                "content": _tool_output_to_text(item.get("output", "")),
             })
 
     # Flush remaining tool block
@@ -173,41 +216,125 @@ def _flush_tool_block(
     message and appends all ``function_call_output`` items as tool messages.
     """
     result: list[dict[str, Any]] = []
+    tool_call_ids = {
+        tool_call.get("id")
+        for tool_call in tool_calls
+        if tool_call.get("id")
+    }
     if tool_calls:
         result.append({
             "role": "assistant",
             "content": None,
             "tool_calls": list(tool_calls),
         })
-    result.extend(tool_outputs)
+    for output in tool_outputs:
+        if output.get("tool_call_id") in tool_call_ids:
+            result.append(output)
+        else:
+            result.append(_orphan_tool_output_to_user_message(output))
     return result
 
 
-def _extract_text_from_content(content: Any) -> str:
-    """Flatten content blocks to a plain string.
+def _convert_responses_message_content_to_chat(
+    content: Any,
+    *,
+    role: Any,
+) -> str | list[dict[str, Any]]:
+    """Convert Responses message content to a Chat message content value.
 
-    Handles:
-    - str: returned as-is
-    - list of content blocks: text from ``input_text``/``output_text``/``text``
-      type blocks is concatenated
+    Text-only content stays a string to preserve the long-standing
+    Chat-Completions shape. User multimodal content becomes Chat content
+    parts so images/files/audio survive the Responses -> Chat hop.
     """
     if isinstance(content, str):
         return content
 
-    if isinstance(content, list):
-        parts = []
-        for block in content:
-            if isinstance(block, dict):
-                btype = block.get("type", "")
-                if btype in ("input_text", "output_text", "text"):
-                    parts.append(block.get("text", ""))
-        return "\n".join(parts) if parts else ""
+    if not isinstance(content, list):
+        return str(content) if content else ""
 
-    return str(content) if content else ""
+    text_parts: list[str] = []
+    chat_parts: list[dict[str, Any]] = []
+    has_non_text_part = False
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        block_type = block.get("type", "")
+        if block_type in {"input_text", "output_text", "text"}:
+            text = block.get("text", "")
+            if isinstance(text, str):
+                text_parts.append(text)
+                chat_parts.append({"type": "text", "text": text})
+        elif block_type == "refusal":
+            refusal = block.get("refusal")
+            if isinstance(refusal, str):
+                text_parts.append(refusal)
+                chat_parts.append({"type": "text", "text": refusal})
+        elif block_type == "input_image":
+            image_part = _convert_responses_image_to_chat(block)
+            if image_part is not None:
+                chat_parts.append(image_part)
+                has_non_text_part = True
+        elif block_type == "input_file":
+            file_part = _convert_responses_file_to_chat(block)
+            if file_part is not None:
+                chat_parts.append(file_part)
+                has_non_text_part = True
+
+    if has_non_text_part and role == "user":
+        return chat_parts
+    return "\n".join(text_parts) if text_parts else ""
+
+
+def _convert_responses_image_to_chat(block: dict[str, Any]) -> dict[str, Any] | None:
+    image_url = block.get("image_url")
+    if not image_url:
+        return None
+    if isinstance(image_url, dict):
+        payload = dict(image_url)
+    else:
+        payload = {"url": str(image_url)}
+    detail = block.get("detail")
+    if detail in {"auto", "low", "high"}:
+        payload["detail"] = detail
+    return {"type": "image_url", "image_url": payload}
+
+
+def _convert_responses_file_to_chat(block: dict[str, Any]) -> dict[str, Any] | None:
+    file_payload: dict[str, Any] = {}
+    for key in ("file_data", "file_id", "filename"):
+        value = block.get(key)
+        if value is not None:
+            file_payload[key] = value
+    if not file_payload:
+        return None
+    return {"type": "file", "file": file_payload}
+
+
+def _orphan_tool_output_to_user_message(output: dict[str, Any]) -> dict[str, str]:
+    call_id = output.get("tool_call_id")
+    content = _tool_output_to_text(output.get("content", ""))
+    if call_id:
+        return {"role": "user", "content": f"Tool result {call_id}: {content}"}
+    return {"role": "user", "content": f"Tool result: {content}"}
+
+
+def _tool_output_to_text(output: Any) -> str:
+    if isinstance(output, str):
+        return output
+    return _json_string(output)
+
+
+def _json_string(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    try:
+        return json.dumps(value, default=str)
+    except (TypeError, ValueError):
+        return str(value)
 
 
 def _convert_responses_tools_to_chat(
-    tools: list[dict[str, Any]],
+    tools: list[Any],
 ) -> list[dict[str, Any]]:
     """Convert Responses API tool definitions to Chat Completions format.
 
@@ -217,8 +344,25 @@ def _convert_responses_tools_to_chat(
     """
     chat_tools: list[dict[str, Any]] = []
     for tool in tools:
-        # Tool name: prefer "name", fall back to "id" (Codex format)
-        name = tool.get("name") or tool.get("id", "")
+        if not isinstance(tool, dict):
+            continue
+        tool_type = tool.get("type")
+        is_codex_tool = "id" in tool and "inputSchema" in tool
+        if tool_type not in (None, "function") and not is_codex_tool:
+            continue
+
+        nested_function = tool.get("function")
+        if isinstance(nested_function, dict):
+            name = nested_function.get("name", "")
+            description = nested_function.get("description", "")
+            parameters = nested_function.get("parameters", {})
+            strict = nested_function.get("strict")
+        else:
+            # Tool name: prefer "name", fall back to "id" (Codex format)
+            name = tool.get("name") or tool.get("id", "")
+            description = tool.get("description", "")
+            parameters = tool.get("parameters")
+            strict = tool.get("strict")
 
         # Skip tools with empty names (e.g. ghost entries from Codex)
         if not name:
@@ -226,7 +370,6 @@ def _convert_responses_tools_to_chat(
 
         # Parameters: prefer "parameters", fall back to
         # "inputSchema.jsonSchema" (Codex format)
-        parameters = tool.get("parameters")
         if parameters is None:
             input_schema = tool.get("inputSchema")
             if isinstance(input_schema, dict):
@@ -234,15 +377,57 @@ def _convert_responses_tools_to_chat(
             else:
                 parameters = {}
 
-        chat_tools.append({
-            "type": "function",
-            "function": {
-                "name": name,
-                "description": tool.get("description", ""),
-                "parameters": parameters,
-            },
-        })
+        function: dict[str, Any] = {
+            "name": name,
+            "description": description,
+            "parameters": parameters,
+        }
+        if strict is not None:
+            function["strict"] = strict
+        chat_tools.append({"type": "function", "function": function})
     return chat_tools
+
+
+def _convert_responses_tool_choice_to_chat(choice: Any) -> str | dict[str, Any] | None:
+    if isinstance(choice, str):
+        if choice in {"auto", "none", "required"}:
+            return choice
+        return None
+    if not isinstance(choice, dict):
+        return None
+    choice_type = choice.get("type")
+    if choice_type == "function":
+        name = choice.get("name")
+        if isinstance(name, str) and name:
+            return {"type": "function", "function": {"name": name}}
+    if choice_type == "tool":
+        name = choice.get("name")
+        if isinstance(name, str) and name:
+            return {"type": "function", "function": {"name": name}}
+    return None
+
+
+def _convert_responses_text_to_chat_response_format(
+    text: Any,
+) -> dict[str, Any] | None:
+    if not isinstance(text, dict):
+        return None
+    fmt = text.get("format")
+    if not isinstance(fmt, dict):
+        return None
+    fmt_type = fmt.get("type")
+    if fmt_type == "json_schema":
+        if isinstance(fmt.get("json_schema"), dict):
+            return {"type": "json_schema", "json_schema": fmt["json_schema"]}
+        json_schema: dict[str, Any] = {}
+        for key in ("name", "description", "schema", "strict"):
+            if key in fmt:
+                json_schema[key] = fmt[key]
+        if json_schema:
+            return {"type": "json_schema", "json_schema": json_schema}
+    if fmt_type in {"json_object", "text"}:
+        return {"type": fmt_type}
+    return None
 
 
 # -----------------------------------------------------------------------------
@@ -284,7 +469,7 @@ def convert_chat_response_to_responses(
         choice = choices[0]
         message = choice.get("message", {})
         # Text content
-        text = message.get("content")
+        text = _chat_message_content_to_text(message.get("content"))
         if text:
             output.append({
                 "type": "message",
@@ -309,7 +494,7 @@ def convert_chat_response_to_responses(
                 })
 
     # Usage
-    usage_data = resp.get("usage", {})
+    usage_data = _dump_response_mapping(resp.get("usage"))
     usage = {
         "input_tokens": usage_data.get("prompt_tokens", 0),
         "output_tokens": usage_data.get("completion_tokens", 0),
@@ -324,6 +509,26 @@ def convert_chat_response_to_responses(
         "output": output,
         "usage": usage,
     }
+
+
+def _chat_message_content_to_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for part in content:
+            if not isinstance(part, dict):
+                continue
+            if part.get("type") == "text":
+                text = part.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+            elif part.get("type") == "refusal":
+                refusal = part.get("refusal")
+                if isinstance(refusal, str):
+                    parts.append(refusal)
+        return "\n".join(parts)
+    return str(content) if content else ""
 
 
 def convert_responses_response_to_chat_completions(

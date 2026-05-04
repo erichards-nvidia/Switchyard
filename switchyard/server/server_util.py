@@ -22,7 +22,9 @@ import os
 from collections.abc import Mapping
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING
+
+from switchyard.lib.endpoints.base import Endpoint as NemoSwitchyardEndpoint
+from switchyard.lib.switchyard import SwitchyardV2
 
 
 class InboundFormat(Enum):
@@ -31,10 +33,6 @@ class InboundFormat(Enum):
     ANTHROPIC = "anthropic"
     BOTH = "both"
 
-
-if TYPE_CHECKING:
-    from switchyard.lib.endpoints.base import Endpoint as NemoSwitchyardEndpoint
-    from switchyard.lib.switchyard import SwitchyardV2
 
 logger = logging.getLogger(__name__)
 
@@ -311,6 +309,21 @@ def ensure_openai_api_key_env(api_key: str | None) -> None:
         os.environ["OPENAI_API_KEY"] = api_key
 
 
+def resolve_port(default: int = 4000) -> int:
+    """Resolve the server port from ``secrets.json`` with a fixed fallback."""
+    server_section = load_secrets().get("server", {})
+    if isinstance(server_section, Mapping):
+        value = server_section.get("port")
+        if isinstance(value, int):
+            return value
+        if isinstance(value, str):
+            try:
+                return int(value)
+            except ValueError:
+                logger.warning("Ignoring non-integer secrets.json server.port=%r", value)
+    return default
+
+
 # ---------------------------------------------------------------------------
 # Build + serve
 # ---------------------------------------------------------------------------
@@ -341,16 +354,23 @@ def build_and_serve(
         disable_backend_streaming: Unused — kept for signature compatibility.
         extra_endpoints: Additional endpoint modules to register after the defaults.
     """
+    del inbound_default, disable_backend_streaming
+
     import uvicorn
 
     from switchyard.server.switchyard_v2_app import build_switchyard_v2_app
 
     app = build_switchyard_v2_app(switchyard)
-
     if extra_endpoints:
         for endpoint in extra_endpoints:
             endpoint.register(app)
 
-    port = args.port or 4000
+    port = args.port if isinstance(args.port, int) else resolve_port()
     workers = getattr(args, "workers", 1)
-    uvicorn.run(app, host=args.host, port=port, reload=args.reload, workers=workers)
+    uvicorn.run(
+        app,
+        host=args.host,
+        port=port,
+        reload=args.reload,
+        workers=workers,
+    )

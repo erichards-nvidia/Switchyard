@@ -210,8 +210,10 @@ def _float_value(
 
 def _route_type_value(data: Mapping[str, object], key: str) -> LaunchRouteType | None:
     value = data.get(key)
-    if value in ("single", "random"):
-        return cast(LaunchRouteType, value)
+    if value == "single":
+        return "single"
+    if value == "random":
+        return "random"
     return None
 
 

@@ -19,10 +19,9 @@ custom endpoint requires defining a ``[model_providers.<id>]`` block in
 ``-c`` flags.  We use the second path so the user's existing
 ``config.toml`` is untouched and the proxy is fully self-contained.
 
-Deliberately a near-duplicate of ``claude_code_launcher.py`` (file
-lookup, free-port scan, uvicorn-in-a-thread, supervised subprocess)
-rather than sharing helpers — keeping the working ``launch claude``
-code path stable is the explicit requirement.
+Shared launcher helpers handle the proxy process, debug logging, and live
+Switchyard stats footer so Codex and Claude Code expose the same operator
+surface.
 
 When ``codex`` exits (or Ctrl-C), the proxy thread is torn down cleanly.
 """
@@ -32,35 +31,55 @@ from __future__ import annotations
 import logging
 import os
 import shutil
-import socket
 import subprocess
 import threading
-import time
+from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
+
+import uvicorn
 
 from switchyard.cli.launchers.launch_intake_config import (
     build_intake_processors,
     print_intake_warning,
 )
+from switchyard.cli.launchers.launcher_runtime import (
+    configure_debug_file_logging,
+    find_free_port,
+    print_ready_banner,
+    print_startup_failure,
+    silence_launch_loggers,
+    spawn_proxy_thread,
+    stdin_is_tty,
+    suppress_uvicorn_stream_handlers,
+    wait_for_proxy_ready,
+)
+from switchyard.cli.launchers.live_stats_footer import LiveStatsFooter
+from switchyard.cli.launchers.proxy_health_monitor import ProxyHealthMonitor
 from switchyard.lib.backends.openai_llm_backend import OpenAILLMBackend
-from switchyard.lib.chat_request.base import ChatRequest
-from switchyard.lib.factories.random_routing import RandomRoutingConfig
+from switchyard.lib.backends.stats_llm_backend import StatsLLMBackend
+from switchyard.lib.factories.random_routing import (
+    RandomRoutingConfig,
+    RandomRoutingLLMBackend,
+)
 from switchyard.lib.llm_client import OpenAILLMClient
-from switchyard.lib.proxy_context import ProxyContext
-from switchyard.lib.roles import RequestProcessor
+from switchyard.lib.processors.model_rewrite_request_processor import (
+    ModelRewriteRequestProcessor,
+)
+from switchyard.lib.processors.stats_request_processor import StatsRequestProcessor
+from switchyard.lib.processors.stats_response_processor_accumulator import (
+    StatsResponseProcessor,
+)
+from switchyard.lib.stats_accumulator import StatsAccumulator
 from switchyard.lib.switchyard import SwitchyardV2
 from switchyard.lib.translators.default_response_translator import (
     DefaultResponseTranslator,
 )
+from switchyard.server.shell_tui import ShellTUI
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
-
-    from switchyard.cli.launchers.launch_intake_config import (
-        LaunchIntakeConfig,
-    )
-    from switchyard.lib.roles import ResponseProcessor
+    from switchyard.cli.launchers.launch_intake_config import LaunchIntakeConfig
+    from switchyard.lib.roles import RequestProcessor, ResponseProcessor
 
 logger = logging.getLogger(__name__)
 
@@ -75,30 +94,8 @@ _EXIT_SIGINT = 130
 _PROVIDER_ID = "switchyard"
 
 
-class _ModelRewriteRequestProcessor(RequestProcessor):
-    """Force-rewrite ``request.body['model']`` to a fixed value.
-
-    Same shape as the namesake in ``claude_code_launcher.py`` — duplicated
-    on purpose so this module is independent of any private symbol there.
-    """
-
-    def __init__(self, model: str) -> None:
-        self._model = model
-
-    async def process(self, ctx: ProxyContext, request: ChatRequest) -> ChatRequest:
-        # ChatRequest subclasses (Anthropic/OpenAI Chat/Responses) all expose
-        # a top-level ``body["model"]`` key via their provider TypedDict.
-        # The abstract base doesn't declare ``body``, so mypy can't see it.
-        request.body["model"] = self._model  # type: ignore[attr-defined]
-        return request
-
-
-def _find_free_port() -> int:
-    """Bind to ``127.0.0.1:0``, let the OS pick, return the chosen port."""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        port: int = s.getsockname()[1]
-        return port
+_ModelRewriteRequestProcessor = ModelRewriteRequestProcessor
+_find_free_port = find_free_port
 
 
 def _find_codex_binary() -> str | None:
@@ -121,16 +118,9 @@ def _find_codex_binary() -> str | None:
     return None
 
 
-def _wait_ready(server: Any, timeout_s: float | None = None) -> bool:
-    """Poll ``server.started`` until true or timeout elapses."""
-    deadline = time.monotonic() + (
-        timeout_s if timeout_s is not None else _READY_TIMEOUT_S
-    )
-    while time.monotonic() < deadline:
-        if server.started:
-            return True
-        time.sleep(0.05)
-    return False
+def _wait_ready(port: int, timeout_s: float = _READY_TIMEOUT_S) -> bool:
+    """Probe ``GET /health`` until HTTP 200 or timeout."""
+    return wait_for_proxy_ready(port, timeout_s=timeout_s)
 
 
 def _build_switchyard(
@@ -138,11 +128,12 @@ def _build_switchyard(
     api_key: str,
     base_url: str,
     timeout: float | None,
+    stats: StatsAccumulator,
     *,
     extra_request_processors: Sequence[RequestProcessor] = (),
     extra_response_processors: Sequence[ResponseProcessor] = (),
 ) -> SwitchyardV2:
-    """OpenAI translation chain — model-rewrite → OpenAI backend → translator.
+    """OpenAI translation chain with live stats.
 
     Codex always speaks ``POST /v1/responses``; ``OpenAILLMBackend``
     translates that to Chat Completions on the way to the upstream via
@@ -155,42 +146,30 @@ def _build_switchyard(
     client = OpenAILLMClient(api_key=api_key, base_url=base_url, timeout=timeout)
     return SwitchyardV2(
         request_processors=[
+            StatsRequestProcessor(),
             *extra_request_processors,
             _ModelRewriteRequestProcessor(model),
         ],
-        backend=OpenAILLMBackend(client),
-        response_processors=list(extra_response_processors),
+        backend=StatsLLMBackend(OpenAILLMBackend(client), stats),
+        response_processors=[
+            StatsResponseProcessor(stats),
+            *extra_response_processors,
+        ],
         translator=DefaultResponseTranslator(),
     )
 
 
 def _spawn_proxy_thread(
     switchyard: SwitchyardV2, port: int,
-) -> tuple[Any, threading.Thread]:
+) -> tuple[uvicorn.Server, threading.Thread]:
     """Run uvicorn in a background daemon thread, return (server, thread)."""
-    import uvicorn
-
-    from switchyard.server.switchyard_v2_app import build_switchyard_v2_app
-
-    app = build_switchyard_v2_app(switchyard)
-    config = uvicorn.Config(
-        app,
-        host="127.0.0.1",
-        port=port,
-        log_level="warning",
+    return spawn_proxy_thread(
+        switchyard, port, thread_name="launch-codex-proxy",
     )
-    server = uvicorn.Server(config)
-    thread = threading.Thread(target=server.run, name="launch-codex-proxy", daemon=True)
-    thread.start()
-    return server, thread
 
 
 def _format_codex_http_headers(headers: dict[str, str]) -> str:
-    """Encode header dict as a TOML inline table for codex's ``-c`` flag.
-
-    Codex parses each ``-c key=value`` pair as TOML, so the value side has
-    to be a literal inline-table string with double-quoted keys/values.
-    """
+    """Encode header dict as a TOML inline table for codex's ``-c`` flag."""
     parts = ", ".join(f'"{name}"="{value}"' for name, value in headers.items())
     return "{" + parts + "}"
 
@@ -236,6 +215,33 @@ def _provider_overrides(
     return overrides
 
 
+def _codex_env(*, intake: LaunchIntakeConfig | None = None) -> dict[str, str]:
+    """Environment that makes Codex accept the transient Switchyard provider."""
+    env = os.environ.copy()
+    env["OPENAI_API_KEY"] = "switchyard"
+    if intake is not None:
+        env["SWITCHYARD_SESSION_ID"] = intake.session_id
+    return env
+
+
+def _codex_command(
+    codex_bin: str,
+    codex_args: list[str],
+    port: int,
+    model: str,
+    *,
+    intake: LaunchIntakeConfig | None = None,
+) -> list[str]:
+    """Build the exact Codex argv for the transient Switchyard provider."""
+    return [
+        codex_bin,
+        *_provider_overrides(port, intake=intake),
+        "-m",
+        model,
+        *codex_args,
+    ]
+
+
 def _supervise_codex(
     codex_bin: str,
     codex_args: list[str],
@@ -269,17 +275,11 @@ def _supervise_codex(
     header; the real upstream credential is injected by
     :class:`OpenAILLMBackend` at call time.
     """
-    overrides = _provider_overrides(port, intake=intake)
-
-    env = os.environ.copy()
-    env["OPENAI_API_KEY"] = "switchyard"
-    if intake is not None:
-        env["SWITCHYARD_SESSION_ID"] = intake.session_id
-
     try:
         result = subprocess.run(
-            [codex_bin, *overrides, "-m", model, *codex_args],
-            env=env, check=False,
+            _codex_command(codex_bin, codex_args, port, model, intake=intake),
+            env=_codex_env(intake=intake),
+            check=False,
         )
         return result.returncode
     except KeyboardInterrupt:
@@ -292,6 +292,8 @@ def _run_codex_with_switchyard(
     display_model: str,
     port: int | None,
     codex_args: list[str],
+    stats: StatsAccumulator,
+    tier_breakdown: bool = False,
     intake: LaunchIntakeConfig | None = None,
 ) -> int:
     """Chain-agnostic supervisor: host ``switchyard`` then spawn codex."""
@@ -303,36 +305,50 @@ def _run_codex_with_switchyard(
         )
         return _EXIT_BINARY_NOT_FOUND
 
-    # Silence INFO chatter from every logger that shares our stderr with
-    # codex's TUI.  Same reasoning as ``launch_claude``: each of these
-    # would otherwise interleave with the interactive UI and corrupt the
-    # rendering — endpoint registration, per-request HTTP access logs,
-    # SDK retry chatter, etc.  WARNING / ERROR still surface.
-    for noisy in ("switchyard", "httpx", "uvicorn", "uvicorn.access",
-                  "uvicorn.error", "openai", "anthropic"):
-        logging.getLogger(noisy).setLevel(logging.WARNING)
-    # Keep this module's logger at INFO so the launch-ready status line
-    # still renders before codex takes over the terminal.
-    logger.setLevel(logging.INFO)
-
+    silence_launch_loggers(local_logger=logger)
+    log_path = configure_debug_file_logging(display_model=display_model)
     resolved_port = port if port is not None else _find_free_port()
     server, thread = _spawn_proxy_thread(switchyard, resolved_port)
 
     try:
-        if not _wait_ready(server):
-            logger.error(
-                "switchyard: proxy failed to become ready within %.1fs",
-                _READY_TIMEOUT_S,
+        if not _wait_ready(resolved_port):
+            print_startup_failure(
+                port=resolved_port,
+                timeout_s=_READY_TIMEOUT_S,
+                log_path=log_path,
             )
             return 1
 
+        suppress_uvicorn_stream_handlers()
+        logger.info("proxy ready on port %d", resolved_port)
         if intake is not None:
             print_intake_warning()
-
-        # One concise status line before handing off to codex.
-        logger.info(
-            "switchyard → %s (proxy :%d)", display_model, resolved_port,
+        print_ready_banner(
+            port=resolved_port,
+            display_model=display_model,
+            log_path=log_path,
         )
+
+        if stdin_is_tty():
+            footer = LiveStatsFooter(
+                stats,
+                display_model,
+                ProxyHealthMonitor(resolved_port),
+                tier_breakdown=tier_breakdown,
+            )
+            return ShellTUI(
+                command=_codex_command(
+                    codex_bin,
+                    codex_args,
+                    resolved_port,
+                    display_model,
+                    intake=intake,
+                ),
+                footer_fn=footer.as_footer_fn(),
+                footer_height=footer.height,
+                env=_codex_env(intake=intake),
+            ).run()
+
         return _supervise_codex(
             codex_bin, codex_args, resolved_port, display_model,
             intake=intake,
@@ -358,16 +374,17 @@ def launch_codex(
     rewritten to ``model`` and forwarded to ``base_url`` via the
     OpenAI translation chain.
 
-    When ``intake`` is provided, the in-process proxy gets the intake-sink
-    processors attached and the spawned ``codex`` is given the per-request
-    opt-in headers via ``model_providers.switchyard.http_headers``.
-
     Returns the ``codex`` process's exit code (or ``127`` if the
     binary wasn't found, ``130`` on Ctrl-C).
     """
+    stats = StatsAccumulator()
     intake_request, intake_response = build_intake_processors(intake)
     switchyard = _build_switchyard(
-        model, api_key, base_url, timeout,
+        model,
+        api_key,
+        base_url,
+        timeout,
+        stats,
         extra_request_processors=intake_request,
         extra_response_processors=intake_response,
     )
@@ -376,6 +393,7 @@ def launch_codex(
         display_model=model,
         port=port,
         codex_args=codex_args,
+        stats=stats,
         intake=intake,
     )
 
@@ -389,18 +407,26 @@ def launch_codex_random_routing(
 ) -> int:
     """Start a V2 random-routing proxy and run ``codex`` against it."""
 
-    from switchyard.lib.recipes import SwitchyardV2Recipes
-
+    stats = StatsAccumulator()
     intake_request, intake_response = build_intake_processors(intake)
-    switchyard = SwitchyardV2Recipes.random_routing_recipe(
-        config,
-        extra_request_processors=intake_request,
-        extra_response_processors=intake_response,
+    switchyard = SwitchyardV2(
+        request_processors=[
+            StatsRequestProcessor(),
+            *intake_request,
+        ],
+        backend=StatsLLMBackend(RandomRoutingLLMBackend(config), stats),
+        response_processors=[
+            StatsResponseProcessor(stats),
+            *intake_response,
+        ],
+        translator=DefaultResponseTranslator(),
     )
     return _run_codex_with_switchyard(
         switchyard,
         display_model=config.strong.model,
         port=port,
         codex_args=codex_args,
+        stats=stats,
+        tier_breakdown=True,
         intake=intake,
     )

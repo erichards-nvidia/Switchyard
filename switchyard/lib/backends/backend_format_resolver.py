@@ -63,6 +63,15 @@ class BackendFormatResolver:
                 "probe Anthropic Messages support.",
             )
 
+        if not _looks_like_anthropic_model(tier.model):
+            return BackendFormatResolution(
+                backend_format=BackendFormat.OPENAI,
+                reason=(
+                    "model does not look Anthropic-native; using OpenAI "
+                    "Chat Completions format"
+                ),
+            )
+
         if probe_anthropic_messages_support_sync(
             base_url=tier.base_url,
             api_key=tier.api_key,
@@ -76,6 +85,22 @@ class BackendFormatResolver:
             backend_format=BackendFormat.OPENAI,
             reason="endpoint did not expose Anthropic Messages support",
         )
+
+
+def _looks_like_anthropic_model(model: str) -> bool:
+    """Return whether a model id should prefer Anthropic Messages probing.
+
+    Mixed providers such as NVIDIA Inference Hub can expose ``/v1/messages``
+    at the endpoint level while many routed models on that same endpoint are
+    still OpenAI-Chat-native.  Probing the endpoint alone would then classify
+    every ``BackendFormat.AUTO`` tier as Anthropic.  Use the tier model id as
+    the first discriminator and only probe for Anthropic-looking model names.
+    """
+    lowered = model.lower()
+    if "claude" in lowered:
+        return True
+    parts = [part for part in lowered.replace(":", "/").split("/") if part]
+    return "anthropic" in parts
 
 
 def _interpret_status(status: int) -> bool:

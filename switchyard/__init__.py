@@ -9,7 +9,7 @@ requests across multiple LLM backends with intelligent tier selection,
 format translation, and extensible middleware.
 """
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from switchyard.lib.backends import (
     EndpointHealthStatus,
@@ -49,6 +49,9 @@ from switchyard.lib.config import (
     LatencyServiceEndpoint,
 )
 from switchyard.lib.factories.intake_sink import (
+    IntakePayloadBuilder,
+    IntakeRequestProcessor,
+    IntakeResponseProcessor,
     IntakeSinkConfig,
     IntakeSinkFactory,
 )
@@ -60,6 +63,7 @@ from switchyard.lib.factories.random_routing import (
     BackendFormat,
     BackendTier,
     RandomRoutingConfig,
+    RandomRoutingLLMBackend,
     RandomRoutingPresets,
 )
 from switchyard.lib.factories.routellm import (
@@ -68,11 +72,6 @@ from switchyard.lib.factories.routellm import (
 )
 from switchyard.lib.middleware_bundle import MiddlewareBundle
 from switchyard.lib.middleware_registry import MiddlewareRegistry
-from switchyard.lib.processors import (
-    IntakePayloadBuilder,
-    IntakeRequestProcessor,
-    IntakeResponseProcessor,
-)
 from switchyard.lib.processors.routellm_request_processor import (
     RouteLLMRequestProcessor,
 )
@@ -99,6 +98,42 @@ from switchyard.lib.translation import (
     ChatResponseTranslationEngine,
 )
 from switchyard.lib.translators import DefaultResponseTranslator
+
+if TYPE_CHECKING:
+    from switchyard.lib.endpoints.anthropic_messages_endpoint import (
+        SwitchyardV2AnthropicMessagesEndpoint,
+    )
+    from switchyard.lib.endpoints.openai_chat_endpoint import (
+        SwitchyardV2OpenAIChatEndpoint,
+    )
+    from switchyard.lib.endpoints.responses_endpoint import SwitchyardV2ResponsesEndpoint
+    from switchyard.server.switchyard_v2_app import build_switchyard_v2_app
+
+
+def __getattr__(name: str) -> Any:
+    """Lazy-load optional server exports that require the ``server`` extra."""
+    if name == "SwitchyardV2OpenAIChatEndpoint":
+        from switchyard.lib.endpoints.openai_chat_endpoint import (
+            SwitchyardV2OpenAIChatEndpoint,
+        )
+
+        return SwitchyardV2OpenAIChatEndpoint
+    if name == "SwitchyardV2AnthropicMessagesEndpoint":
+        from switchyard.lib.endpoints.anthropic_messages_endpoint import (
+            SwitchyardV2AnthropicMessagesEndpoint,
+        )
+
+        return SwitchyardV2AnthropicMessagesEndpoint
+    if name == "SwitchyardV2ResponsesEndpoint":
+        from switchyard.lib.endpoints.responses_endpoint import SwitchyardV2ResponsesEndpoint
+
+        return SwitchyardV2ResponsesEndpoint
+    if name == "build_switchyard_v2_app":
+        from switchyard.server.switchyard_v2_app import build_switchyard_v2_app
+
+        return build_switchyard_v2_app
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 __all__ = [
     # ChatRequest types
@@ -175,46 +210,5 @@ __all__ = [
     "AnthropicResponseStream",
     "AnyResponseStream",
 ]
-
-
-def __getattr__(name: str) -> Any:
-    """Lazy load HTTP endpoint classes and app factory that require fastapi."""
-    if name == "SwitchyardV2AnthropicMessagesEndpoint":
-        from switchyard.lib.endpoints.anthropic_messages_endpoint import (
-            SwitchyardV2AnthropicMessagesEndpoint,
-        )
-        return SwitchyardV2AnthropicMessagesEndpoint
-    elif name == "SwitchyardV2OpenAIChatEndpoint":
-        from switchyard.lib.endpoints.openai_chat_endpoint import (
-            SwitchyardV2OpenAIChatEndpoint,
-        )
-        return SwitchyardV2OpenAIChatEndpoint
-    elif name == "SwitchyardV2ResponsesEndpoint":
-        from switchyard.lib.endpoints.responses_endpoint import (
-            SwitchyardV2ResponsesEndpoint,
-        )
-        return SwitchyardV2ResponsesEndpoint
-    elif name == "build_switchyard_v2_app":
-        from switchyard.server.switchyard_v2_app import (
-            build_switchyard_v2_app,
-        )
-        return build_switchyard_v2_app
-    elif name == "IntakePayloadBuilder":
-        from switchyard.lib.processors.intake_payload_builder import IntakePayloadBuilder
-        return IntakePayloadBuilder
-    elif name == "IntakeRequestProcessor":
-        from switchyard.lib.processors.intake_request_processor import IntakeRequestProcessor
-        return IntakeRequestProcessor
-    elif name == "IntakeResponseProcessor":
-        from switchyard.lib.processors.intake_response_processor import IntakeResponseProcessor
-        return IntakeResponseProcessor
-    elif name == "IntakeSinkConfig":
-        from switchyard.lib.factories.intake_sink.intake_sink_config import IntakeSinkConfig
-        return IntakeSinkConfig
-    elif name == "RandomRoutingLLMBackend":
-        from switchyard.lib.backends.random_routing_llm_backend import RandomRoutingLLMBackend
-        return RandomRoutingLLMBackend
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
 
 __version__ = "1.0.0"

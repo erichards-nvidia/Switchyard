@@ -54,7 +54,7 @@ def test_auto_format_uses_anthropic_when_messages_probe_succeeds(
 
     resolution = resolver_mod.BackendFormatResolver.resolve(
         BackendTier(
-            model="m",
+            model="anthropic/claude-test",
             backend_format=BackendFormat.AUTO,
             base_url="https://provider.test/v1",
             api_key="sk-test",
@@ -66,6 +66,31 @@ def test_auto_format_uses_anthropic_when_messages_probe_succeeds(
         "base_url": "https://provider.test/v1",
         "api_key": "sk-test",
     }]
+
+
+def test_auto_format_uses_openai_for_non_anthropic_model_without_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail_probe(*, base_url: str, api_key: str) -> bool:  # noqa: ARG001
+        pytest.fail("non-Anthropic model ids should not probe /v1/messages")
+
+    monkeypatch.setattr(
+        resolver_mod,
+        "probe_anthropic_messages_support_sync",
+        fail_probe,
+    )
+
+    resolution = resolver_mod.BackendFormatResolver.resolve(
+        BackendTier(
+            model="openai/gpt-5.2",
+            backend_format=BackendFormat.AUTO,
+            base_url="https://provider.test/v1",
+            api_key="sk-test",
+        ),
+    )
+
+    assert resolution.backend_format is BackendFormat.OPENAI
+    assert "OpenAI Chat Completions" in resolution.reason
 
 
 def test_auto_format_uses_openai_when_messages_probe_fails(
@@ -80,7 +105,7 @@ def test_auto_format_uses_openai_when_messages_probe_fails(
 
     resolution = resolver_mod.BackendFormatResolver.resolve(
         BackendTier(
-            model="m",
+            model="anthropic/claude-test",
             backend_format=BackendFormat.AUTO,
             base_url="https://provider.test/v1",
             api_key="sk-test",

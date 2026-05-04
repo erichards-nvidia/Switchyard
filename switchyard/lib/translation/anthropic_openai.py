@@ -18,11 +18,14 @@ Mapping summary:
 - Anthropic `stop_reason` ↔ OpenAI `finish_reason`
 """
 
+import hashlib
 import json
 import logging
+import re
 import uuid
 from collections.abc import AsyncGenerator, Iterable, Mapping
 from typing import Any
+from urllib.parse import unquote
 
 from anthropic._types import SequenceNotStr
 from anthropic.types import (
@@ -34,8 +37,8 @@ from anthropic.types import (
 from openai.types.chat import (
     ChatCompletionMessageParam,
     ChatCompletionToolChoiceOptionParam,
-    ChatCompletionToolUnionParam,
 )
+from openai.types.chat.chat_completion_tool_union_param import ChatCompletionToolUnionParam
 from openai.types.chat.completion_create_params import CompletionCreateParamsBase
 
 log = logging.getLogger(__name__)
@@ -59,6 +62,122 @@ _OPENAI_CHAT_ALLOWED_TOP_LEVEL_FIELDS = frozenset(
 )
 
 logger = logging.getLogger(__name__)
+
+_ANTHROPIC_TOOL_USE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
+_ANTHROPIC_TOOL_USE_ID_INVALID_CHARS_RE = re.compile(r"[^a-zA-Z0-9_-]")
+
+
+def sanitize_anthropic_tool_use_id(tool_use_id: object) -> str:
+    """Return a non-empty Anthropic-compatible ``tool_use.id`` string."""
+    raw = "" if tool_use_id is None else str(tool_use_id)
+    if _ANTHROPIC_TOOL_USE_ID_RE.fullmatch(raw):
+        return raw
+
+    sanitized = _ANTHROPIC_TOOL_USE_ID_INVALID_CHARS_RE.sub("_", raw)
+    if sanitized:
+        return sanitized
+
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+    return f"toolu_{digest}"
+
+
+def normalize_anthropic_tool_use_ids(messages: object) -> object:
+    """Normalize ``tool_use.id`` / matching ``tool_result.tool_use_id`` values.
+
+    Claude Code stores returned ``tool_use.id`` values in later request history.
+    OpenAI-compatible backends can emit tool call IDs with characters Anthropic
+    rejects, so normalize IDs before a native Anthropic request leaves
+    Switchyard. Matching tool results are rewritten through the same map.
+    """
+    if not isinstance(messages, list):
+        return messages
+
+    id_map: dict[str, str] = {}
+    used_ids: dict[str, str] = {}
+    normalized_messages: list[object] = []
+    changed = False
+
+    for message in messages:
+        if not isinstance(message, Mapping):
+            normalized_messages.append(message)
+            continue
+
+        content = message.get("content")
+        if not isinstance(content, list):
+            normalized_messages.append(message)
+            continue
+
+        normalized_content: list[object] = []
+        message_changed = False
+
+        for block in content:
+            if not isinstance(block, Mapping):
+                normalized_content.append(block)
+                continue
+
+            block_type = block.get("type")
+            normalized_block = block
+
+            if block_type == "tool_use":
+                raw_id = block.get("id")
+                normalized_id = _mapped_anthropic_tool_use_id(
+                    raw_id, id_map=id_map, used_ids=used_ids,
+                )
+                if normalized_id != raw_id:
+                    normalized_block = dict(block)
+                    normalized_block["id"] = normalized_id
+                    message_changed = True
+
+            elif block_type == "tool_result":
+                raw_id = block.get("tool_use_id")
+                raw_key = _tool_use_id_key(raw_id)
+                mapped_id = id_map.get(raw_key)
+                if mapped_id is None:
+                    mapped_id = _mapped_anthropic_tool_use_id(
+                        raw_id, id_map=id_map, used_ids=used_ids,
+                    )
+                if mapped_id != raw_id:
+                    normalized_block = dict(block)
+                    normalized_block["tool_use_id"] = mapped_id
+                    message_changed = True
+
+            normalized_content.append(normalized_block)
+
+        if message_changed:
+            normalized_message = dict(message)
+            normalized_message["content"] = normalized_content
+            normalized_messages.append(normalized_message)
+            changed = True
+        else:
+            normalized_messages.append(message)
+
+    return normalized_messages if changed else messages
+
+
+def _tool_use_id_key(tool_use_id: object) -> str:
+    return "" if tool_use_id is None else str(tool_use_id)
+
+
+def _mapped_anthropic_tool_use_id(
+    tool_use_id: object,
+    *,
+    id_map: dict[str, str],
+    used_ids: dict[str, str],
+) -> str:
+    raw = _tool_use_id_key(tool_use_id)
+    existing = id_map.get(raw)
+    if existing is not None:
+        return existing
+
+    candidate = sanitize_anthropic_tool_use_id(raw)
+    owner = used_ids.get(candidate)
+    if owner is not None and owner != raw:
+        digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:8]
+        candidate = f"{candidate}_{digest}"
+
+    id_map[raw] = candidate
+    used_ids[candidate] = raw
+    return candidate
 
 
 def convert_anthropic_request_to_openai(
@@ -429,14 +548,16 @@ def _convert_openai_message_to_anthropic_content(
 
     # Convert tool_calls to tool_use blocks
     if tool_calls:
+        id_map: dict[str, str] = {}
+        used_ids: dict[str, str] = {}
         for tc in tool_calls:
             if hasattr(tc, "id"):
-                tc_id = tc.id
+                tc_id = tc.id or f"call_{uuid.uuid4().hex[:24]}"
                 tc_function = tc.function
                 tc_name = tc_function.name if hasattr(tc_function, "name") else ""
                 tc_args = tc_function.arguments if hasattr(tc_function, "arguments") else "{}"
             elif isinstance(tc, dict):
-                tc_id = tc.get("id", f"call_{uuid.uuid4().hex[:24]}")
+                tc_id = tc.get("id") or f"call_{uuid.uuid4().hex[:24]}"
                 tc_function = tc.get("function", {})
                 tc_name = tc_function.get("name", "")
                 tc_args = tc_function.get("arguments", "{}")
@@ -451,7 +572,9 @@ def _convert_openai_message_to_anthropic_content(
 
             content_blocks.append({
                 "type": "tool_use",
-                "id": tc_id,
+                "id": _mapped_anthropic_tool_use_id(
+                    tc_id, id_map=id_map, used_ids=used_ids,
+                ),
                 "name": tc_name,
                 "input": input_obj,
             })
@@ -523,7 +646,17 @@ def convert_openai_request_to_anthropic(
         Anthropic-format request dict.
     """
     anthropic_messages: list[dict[str, Any]] = []
-    system_prompt: str | None = None
+    system_parts: list[str] = []
+    pending_tool_results: list[dict[str, Any]] = []
+
+    def flush_tool_results() -> None:
+        nonlocal pending_tool_results
+        if pending_tool_results:
+            anthropic_messages.append({
+                "role": "user",
+                "content": pending_tool_results,
+            })
+            pending_tool_results = []
 
     for msg in messages:
         role = msg.get("role", "user")
@@ -531,35 +664,36 @@ def convert_openai_request_to_anthropic(
         tool_calls = msg.get("tool_calls")
         tool_call_id = msg.get("tool_call_id")
 
-        if role == "system":
-            # Extract system prompt
-            system_prompt = content if isinstance(content, str) else str(content)
+        if role in {"system", "developer"}:
+            # Extract system/developer prompts into Anthropic's top-level system.
+            flush_tool_results()
+            system_text = _openai_content_to_text(content)
+            if system_text:
+                system_parts.append(system_text)
             continue
 
         if role == "tool":
             # OpenAI tool message → Anthropic user message with tool_result block
-            anthropic_messages.append({
-                "role": "user",
-                "content": [
-                    {
-                        "type": "tool_result",
-                        "tool_use_id": tool_call_id or "",
-                        "content": content if isinstance(content, str) else str(content),
-                    }
-                ],
+            pending_tool_results.append({
+                "type": "tool_result",
+                "tool_use_id": tool_call_id or "",
+                "content": _openai_content_to_text(content),
             })
             continue
+
+        flush_tool_results()
 
         if role == "assistant" and isinstance(tool_calls, list):
             # Assistant with tool_calls → Anthropic assistant with tool_use blocks
             content_blocks: list[dict[str, Any]] = []
-            if content:
-                content_blocks.append({"type": "text", "text": str(content)})
+            text = _openai_content_to_text(content)
+            if text:
+                content_blocks.append({"type": "text", "text": text})
             for tc in tool_calls:
                 if not isinstance(tc, dict):
                     logger.warning("Skipping non-dict tool call of type %s", type(tc).__name__)
                     continue
-                tc_id = tc.get("id", f"call_{uuid.uuid4().hex[:24]}")
+                tc_id = tc.get("id") or f"call_{uuid.uuid4().hex[:24]}"
                 tc_function = tc.get("function", {})
                 tc_name = tc_function.get("name", "")
                 tc_args = tc_function.get("arguments", "{}")
@@ -589,16 +723,7 @@ def convert_openai_request_to_anthropic(
             # OpenAI multimodal content blocks → Anthropic blocks.
             # SDK content parts are TypedDicts (ChatCompletionContentPart*);
             # treat them as structural mappings for pass-through.
-            anthropic_blocks: list[Mapping[str, Any]] = []
-            for block in content:
-                if isinstance(block, dict):
-                    if block.get("type") == "text":
-                        anthropic_blocks.append({"type": "text", "text": block.get("text", "")})
-                    elif block.get("type") == "image_url":
-                        # Pass through as-is (may need adjustment)
-                        anthropic_blocks.append(block)
-                    else:
-                        anthropic_blocks.append(block)
+            anthropic_blocks = _convert_openai_content_parts_to_anthropic(content)
             anthropic_messages.append({
                 "role": role,
                 "content": anthropic_blocks if anthropic_blocks else "",
@@ -609,6 +734,12 @@ def convert_openai_request_to_anthropic(
                 "content": str(content) if content else "",
             })
 
+    flush_tool_results()
+
+    normalized_messages = normalize_anthropic_tool_use_ids(anthropic_messages)
+    if isinstance(normalized_messages, list):
+        anthropic_messages = normalized_messages
+
     # Build request
     request: dict[str, Any] = {
         "messages": anthropic_messages,
@@ -616,8 +747,11 @@ def convert_openai_request_to_anthropic(
 
     if model:
         request["model"] = model
+    max_completion_tokens = extra_kwargs.get("max_completion_tokens")
     if max_tokens is not None:
         request["max_tokens"] = max_tokens
+    elif isinstance(max_completion_tokens, int):
+        request["max_tokens"] = max_completion_tokens
     else:
         # Anthropic requires ``max_tokens``.  Default generous for coding
         # workloads — long diffs, multi-file refactors, and whole-file
@@ -638,8 +772,8 @@ def convert_openai_request_to_anthropic(
         else:
             request["stop_sequences"] = stop
 
-    if system_prompt:
-        request["system"] = system_prompt
+    if system_parts:
+        request["system"] = "\n\n".join(system_parts)
 
     # Convert tools
     if tools:
@@ -649,7 +783,99 @@ def convert_openai_request_to_anthropic(
     if tool_choice:
         request["tool_choice"] = _convert_openai_tool_choice_to_anthropic(tool_choice)
 
+    reasoning_effort = extra_kwargs.get("reasoning_effort")
+    if isinstance(reasoning_effort, str):
+        if reasoning_effort in {"disabled", "none"}:
+            request["thinking"] = {"type": "disabled"}
+        else:
+            request["thinking"] = {"type": "adaptive"}
+            request["output_config"] = {"effort": reasoning_effort}
+
     return request
+
+
+def _openai_content_to_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            if not isinstance(block, Mapping):
+                continue
+            block_type = block.get("type")
+            if block_type == "text":
+                text = block.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+            elif block_type == "refusal":
+                refusal = block.get("refusal")
+                if isinstance(refusal, str):
+                    parts.append(refusal)
+        return "\n".join(parts)
+    return str(content) if content else ""
+
+
+def _convert_openai_content_parts_to_anthropic(
+    content: Iterable[Any],
+) -> list[Mapping[str, Any]]:
+    anthropic_blocks: list[Mapping[str, Any]] = []
+    for block in content:
+        if not isinstance(block, Mapping):
+            continue
+        block_type = block.get("type")
+        if block_type == "text":
+            anthropic_blocks.append({"type": "text", "text": block.get("text", "")})
+        elif block_type == "image_url":
+            image_block = _convert_openai_image_part_to_anthropic(block)
+            if image_block is not None:
+                anthropic_blocks.append(image_block)
+        else:
+            # Preserve unsupported content as text rather than sending an
+            # Anthropic-invalid block type.
+            anthropic_blocks.append({"type": "text", "text": json.dumps(dict(block))})
+    return anthropic_blocks
+
+
+def _convert_openai_image_part_to_anthropic(
+    block: Mapping[str, Any],
+) -> dict[str, Any] | None:
+    image_url = block.get("image_url")
+    if isinstance(image_url, Mapping):
+        url = image_url.get("url")
+    else:
+        url = image_url
+    if not isinstance(url, str) or not url:
+        return None
+    data_url = _parse_data_url(url)
+    if data_url is not None:
+        media_type, data = data_url
+        return {
+            "type": "image",
+            "source": {
+                "type": "base64",
+                "media_type": media_type,
+                "data": data,
+            },
+        }
+    return {
+        "type": "image",
+        "source": {
+            "type": "url",
+            "url": url,
+        },
+    }
+
+
+def _parse_data_url(url: str) -> tuple[str, str] | None:
+    if not url.startswith("data:"):
+        return None
+    header, sep, data = url.partition(",")
+    if not sep:
+        return None
+    media_type = header.removeprefix("data:").split(";", 1)[0]
+    if not media_type:
+        return None
+    return media_type, unquote(data)
 
 
 def _convert_openai_tools_to_anthropic(
@@ -904,7 +1130,9 @@ async def stream_openai_to_anthropic(
 
             if tc_index not in tool_calls:
                 tool_calls[tc_index] = {
-                    "id": tc_id or f"toolu_{uuid.uuid4().hex[:24]}",
+                    "id": sanitize_anthropic_tool_use_id(
+                        tc_id or f"toolu_{uuid.uuid4().hex[:24]}",
+                    ),
                     "name": "",
                     "input_json": "",
                     "started": False,
@@ -912,7 +1140,7 @@ async def stream_openai_to_anthropic(
                 }
 
             if tc_id and not tool_calls[tc_index]["id"]:
-                tool_calls[tc_index]["id"] = tc_id
+                tool_calls[tc_index]["id"] = sanitize_anthropic_tool_use_id(tc_id)
 
             if tc_function:
                 fn_name = getattr(tc_function, "name", None)

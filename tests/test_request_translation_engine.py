@@ -203,6 +203,173 @@ class TestToAnthropic:
         assert result.body["system"] == "Be helpful."
         assert result.body["model"] == "gpt-4o"
 
+    def test_openai_to_anthropic_developer_and_system_concat(self):
+        """OpenAI developer/system messages must not leak as invalid Anthropic roles."""
+        body = {
+            "model": "gpt-4o",
+            "messages": [
+                {"role": "system", "content": "System rules."},
+                {"role": "developer", "content": "Developer rules."},
+                {"role": "user", "content": "Hello"},
+            ],
+        }
+        req = OpenAIChatRequest(body)
+        result = E.to_anthropic(req)
+
+        assert result.body["system"] == "System rules.\n\nDeveloper rules."
+        assert [m["role"] for m in result.body["messages"]] == ["user"]
+
+    def test_openai_to_anthropic_uses_max_completion_tokens(self):
+        body = {
+            "model": "gpt-4o",
+            "messages": [{"role": "user", "content": "Hello"}],
+            "max_completion_tokens": 512,
+        }
+        req = OpenAIChatRequest(body)
+        result = E.to_anthropic(req)
+        assert result.body["max_tokens"] == 512
+
+    def test_openai_to_anthropic_maps_reasoning_effort(self):
+        body = {
+            "model": "gpt-4o",
+            "messages": [{"role": "user", "content": "Hello"}],
+            "reasoning_effort": "high",
+        }
+        req = OpenAIChatRequest(body)
+        result = E.to_anthropic(req)
+        assert result.body["thinking"] == {"type": "adaptive"}
+        assert result.body["output_config"] == {"effort": "high"}
+
+    def test_openai_to_anthropic_maps_image_url_content(self):
+        body = {
+            "model": "gpt-4o",
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "Describe"},
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": "https://example.test/image.png",
+                            },
+                        },
+                    ],
+                }
+            ],
+        }
+        req = OpenAIChatRequest(body)
+        result = E.to_anthropic(req)
+        content = result.body["messages"][0]["content"]
+        assert content == [
+            {"type": "text", "text": "Describe"},
+            {
+                "type": "image",
+                "source": {
+                    "type": "url",
+                    "url": "https://example.test/image.png",
+                },
+            },
+        ]
+
+    def test_openai_to_anthropic_merges_consecutive_tool_results(self):
+        body = {
+            "model": "gpt-4o",
+            "messages": [
+                {"role": "user", "content": "call tools"},
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {"name": "a", "arguments": "{}"},
+                        },
+                        {
+                            "id": "call_2",
+                            "type": "function",
+                            "function": {"name": "b", "arguments": "{}"},
+                        },
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "call_1", "content": "one"},
+                {"role": "tool", "tool_call_id": "call_2", "content": "two"},
+            ],
+        }
+        req = OpenAIChatRequest(body)
+        result = E.to_anthropic(req)
+
+        tool_result_msg = result.body["messages"][2]
+        assert tool_result_msg["role"] == "user"
+        assert tool_result_msg["content"] == [
+            {"type": "tool_result", "tool_use_id": "call_1", "content": "one"},
+            {"type": "tool_result", "tool_use_id": "call_2", "content": "two"},
+        ]
+
+    def test_anthropic_tool_result_followup_text_is_preserved(self):
+        body = {
+            "model": "claude-sonnet-4-20250514",
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": "toolu_1",
+                            "content": "72F",
+                        },
+                        {"type": "text", "text": "Now summarize it."},
+                    ],
+                }
+            ],
+            "max_tokens": 1024,
+        }
+        req = AnthropicChatRequest(body)
+        result = E.to_openai_chat(req)
+        assert result.body["messages"] == [
+            {"role": "tool", "tool_call_id": "toolu_1", "content": "72F"},
+            {"role": "user", "content": "Now summarize it."},
+        ]
+
+    def test_openai_to_anthropic_sanitizes_tool_call_ids(self):
+        """Tool call IDs and matching tool results must stay valid together."""
+        invalid_id = "call.bad:id/with space"
+        body = {
+            "model": "gpt-4o",
+            "messages": [
+                {"role": "user", "content": "search"},
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": invalid_id,
+                            "type": "function",
+                            "function": {
+                                "name": "search",
+                                "arguments": '{"q":"test"}',
+                            },
+                        },
+                    ],
+                },
+                {
+                    "role": "tool",
+                    "tool_call_id": invalid_id,
+                    "content": "ok",
+                },
+            ],
+            "max_tokens": 1024,
+        }
+        req = OpenAIChatRequest(body)
+
+        result = E.to_anthropic(req)
+
+        messages = result.body["messages"]
+        sanitized_id = "call_bad_id_with_space"
+        assert messages[1]["content"][0]["id"] == sanitized_id
+        assert messages[2]["content"][0]["tool_use_id"] == sanitized_id
+
     def test_responses_to_anthropic_not_implemented(self):
         """Responses → Anthropic is not implemented in Phase 1."""
         body = {"model": "gpt-4o", "input": "Hi"}

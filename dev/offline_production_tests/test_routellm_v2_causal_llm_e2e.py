@@ -51,7 +51,7 @@ from switchyard.lib.chat_request.openai_chat import OpenAIChatRequest
 from switchyard.lib.chat_response.openai_chat import (
     CompletionChatResponse,
 )
-from switchyard.lib.factories.passthrough.factory import (
+from switchyard.lib.factories.routellm import (
     RouteLLMConfig,
     RouteLLMFactory,
 )

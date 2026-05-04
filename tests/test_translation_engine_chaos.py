@@ -738,7 +738,7 @@ class TestRequestEngineEdgeCases:
 
     def test_responses_orphan_function_call_output(self, req_engine):
         """A function_call_output without a preceding function_call should
-        still produce a tool message (even though it's semantically broken).
+        not produce an invalid Chat ``tool`` message.
         """
         body = {
             "model": "gpt-4o",
@@ -752,16 +752,17 @@ class TestRequestEngineEdgeCases:
         }
         req = ResponsesChatRequest(body)
         result = req_engine.to_openai_chat(req)
-        tool_msgs = [m for m in result.body["messages"] if m["role"] == "tool"]
-        assert len(tool_msgs) == 1
-        assert tool_msgs[0]["tool_call_id"] == "call_orphan"
+        assert result.body["messages"] == [
+            {"role": "user", "content": "Tool result call_orphan: result"}
+        ]
 
-    def test_responses_max_output_tokens_to_max_tokens(self, req_engine):
-        """max_output_tokens should be mapped to max_tokens."""
+    def test_responses_max_output_tokens_to_max_completion_tokens(self, req_engine):
+        """max_output_tokens should map to Chat's current max token cap."""
         body = {"model": "gpt-4o", "input": "hi", "max_output_tokens": 4096}
         req = ResponsesChatRequest(body)
         result = req_engine.to_openai_chat(req)
-        assert result.body["max_tokens"] == 4096
+        assert result.body["max_completion_tokens"] == 4096
+        assert "max_tokens" not in result.body
         assert "max_output_tokens" not in result.body
 
     def test_responses_tool_with_codex_format(self, req_engine):
@@ -1130,6 +1131,31 @@ class TestResponseEngineEdgeCases:
         assert text_blocks[0]["text"] == "Let me search for that."
         assert len(tool_blocks) == 1
         assert tool_blocks[0]["name"] == "search"
+
+    def test_anthropic_tool_call_ids_are_sanitized(self, resp_engine):
+        """OpenAI tool call IDs must become valid Anthropic ``tool_use.id``s."""
+        tc = _mock_tool_call(
+            call_id="call.bad:id/with space",
+            name="search",
+            arguments='{"q":"test"}',
+        )
+        completion = _mock_completion(
+            content=None,
+            tool_calls_mock=[tc],
+            finish_reason="tool_calls",
+        )
+        resp = CompletionChatResponse(completion)
+        req = AnthropicChatRequest({
+            "model": "claude-sonnet-4-20250514",
+            "messages": [{"role": "user", "content": "search"}],
+            "max_tokens": 1024,
+        })
+
+        result = resp_engine.translate(req, resp)
+
+        tool_blocks = [b for b in result["content"] if b["type"] == "tool_use"]
+        assert len(tool_blocks) == 1
+        assert tool_blocks[0]["id"] == "call_bad_id_with_space"
 
     def test_anthropic_model_fallback_chain(self, resp_engine):
         """When the Anthropic request body has no 'model' key, the response

@@ -8,10 +8,9 @@ request processor, the codex provider override builder, and the
 ``codex`` binary lookup. Real uvicorn and ``subprocess.run`` are mocked
 — these tests don't start a server or spawn a child process.
 
-Mirrors :mod:`tests.test_launch_claude_v2`. The two modules share no
-production code (intentional duplication — the ``launch claude`` path
-is the load-bearing one and we keep it untouched), so tests are split
-cleanly along the same line.
+Mirrors :mod:`tests.test_launch_claude_v2`; shared launcher helpers cover
+the proxy process and live stats footer, while harness-specific tests stay
+split by child process.
 """
 
 from __future__ import annotations
@@ -218,6 +217,19 @@ def _stub_spawn_proxy(server: MagicMock):
         thread = MagicMock()
         return server, thread
     return _inner
+
+
+@pytest.fixture(autouse=True)
+def _mock_ready_and_tty(monkeypatch):
+    """Launcher tests use fake servers, so bypass real HTTP readiness checks."""
+    monkeypatch.setattr(
+        "switchyard.cli.launchers.codex_cli_launcher._wait_ready",
+        lambda port, timeout_s=10.0: True,
+    )
+    monkeypatch.setattr(
+        "switchyard.cli.launchers.codex_cli_launcher.stdin_is_tty",
+        lambda: False,
+    )
 
 
 class TestLaunchCodex:
@@ -440,10 +452,10 @@ class TestLaunchCodex:
             "switchyard.cli.launchers.codex_cli_launcher._spawn_proxy_thread",
             _stub_spawn_proxy(fake_server),
         )
-        # Shorten the readiness wait so the test doesn't sit for 10s
+        # Override the autouse readiness mock to simulate a timeout.
         monkeypatch.setattr(
-            "switchyard.cli.launchers.codex_cli_launcher._READY_TIMEOUT_S",
-            0.1,
+            "switchyard.cli.launchers.codex_cli_launcher._wait_ready",
+            lambda port, timeout_s=10.0: False,
         )
 
         def _should_not_run(*args, **kwargs):
@@ -464,11 +476,16 @@ class TestLaunchCodex:
         from switchyard.lib.backends.openai_llm_backend import (
             OpenAILLMBackend,
         )
+        from switchyard.lib.backends.stats_llm_backend import StatsLLMBackend
+        from switchyard.lib.processors.stats_response_processor_accumulator import (
+            StatsResponseProcessor,
+        )
 
         captured_switchyard: dict = {}
 
         def stub_spawn(switchyard, port):
-            captured_switchyard["components"] = list(switchyard.iter_components())
+            captured_switchyard["switchyard"] = switchyard
+            captured_switchyard["backend"] = switchyard._backend
             return _make_fake_server(started=True), MagicMock()
 
         monkeypatch.setattr(
@@ -494,10 +511,70 @@ class TestLaunchCodex:
             api_key="sk-test",
             port=None, timeout=None, codex_args=[],
         )
+        assert isinstance(captured_switchyard["backend"], StatsLLMBackend)
+        assert isinstance(captured_switchyard["backend"]._inner, OpenAILLMBackend)
         assert any(
-            isinstance(component, OpenAILLMBackend)
-            for component in captured_switchyard["components"]
+            isinstance(component, StatsResponseProcessor)
+            for component in captured_switchyard["switchyard"].iter_components()
         )
+
+    def test_tty_mode_wraps_codex_with_stats_footer(self, monkeypatch):
+        """Interactive Codex launches should get the same Switchyard footer."""
+        captured: dict = {}
+
+        class FakeShellTUI:
+            def __init__(self, command, footer_fn, footer_height, env):
+                captured["command"] = command
+                captured["footer_fn"] = footer_fn
+                captured["footer_height"] = footer_height
+                captured["env"] = env
+
+            def run(self):
+                return 0
+
+        monkeypatch.setattr(
+            "switchyard.cli.launchers.codex_cli_launcher._find_codex_binary",
+            lambda: "/fake/bin/codex",
+        )
+        monkeypatch.setattr(
+            "switchyard.cli.launchers.codex_cli_launcher._find_free_port",
+            lambda: 54321,
+        )
+        monkeypatch.setattr(
+            "switchyard.cli.launchers.codex_cli_launcher._spawn_proxy_thread",
+            _stub_spawn_proxy(_make_fake_server(started=True)),
+        )
+        monkeypatch.setattr(
+            "switchyard.cli.launchers.codex_cli_launcher.stdin_is_tty",
+            lambda: True,
+        )
+        monkeypatch.setattr(
+            "switchyard.cli.launchers.codex_cli_launcher.ShellTUI",
+            FakeShellTUI,
+        )
+
+        exit_code = launch_codex(
+            model="nvidia/moonshotai/kimi-k2.5",
+            base_url="https://inference-api.nvidia.com/v1",
+            api_key="sk-test",
+            port=None,
+            timeout=None,
+            codex_args=["exec", "hi"],
+        )
+
+        assert exit_code == 0
+        assert captured["command"][0] == "/fake/bin/codex"
+        assert captured["command"][-4:] == [
+            "-m",
+            "nvidia/moonshotai/kimi-k2.5",
+            "exec",
+            "hi",
+        ]
+        assert captured["footer_height"] == 1
+        rows = captured["footer_fn"](120)
+        assert len(rows) == 1
+        assert "switchyard" in rows[0][0]
+        assert captured["env"]["OPENAI_API_KEY"] == "switchyard"
 
     def test_random_routing_uses_random_backend(self, monkeypatch):
         """Codex can launch against a stats-wrapped random-routing Switchyard."""

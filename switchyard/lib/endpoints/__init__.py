@@ -7,7 +7,17 @@ Note: HTTP endpoint classes require fastapi (install with [server] extra).
 They are lazily loaded to avoid hard dependency on fastapi for library-only users.
 """
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from switchyard.lib.endpoints.anthropic_messages_endpoint import (
+        SwitchyardV2AnthropicMessagesEndpoint,
+    )
+    from switchyard.lib.endpoints.openai_chat_endpoint import (
+        SwitchyardV2OpenAIChatEndpoint,
+    )
+    from switchyard.lib.endpoints.responses_endpoint import SwitchyardV2ResponsesEndpoint
+    from switchyard.lib.endpoints.stats_endpoint import StatsEndpoint
 
 __all__ = [
     "StatsEndpoint",
