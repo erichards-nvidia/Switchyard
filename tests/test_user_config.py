@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import stat
 
+import pytest
+
 from switchyard.cli.config.user_config import (
     DEFAULT_INFERENCE_HUB_BASE_URL,
     PRIMARY_TIER,
@@ -23,6 +25,13 @@ from switchyard.cli.config.user_config import (
     save_user_config,
     save_user_credentials,
 )
+
+
+@pytest.fixture(autouse=True)
+def _clear_provider_env_vars(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Prevent the developer's shell credentials from influencing any test in this file."""
+    monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
+    monkeypatch.delenv("NVIDIA_BASE_URL", raising=False)
 
 
 def test_user_config_round_trips_and_credentials_are_private(tmp_path):
