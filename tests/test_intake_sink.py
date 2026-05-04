@@ -34,9 +34,11 @@ from switchyard.lib.processors import (
     IntakeResponseProcessor,
 )
 from switchyard.lib.processors.intake_payload_builder import (
+    INTAKE_ENDED_AT_MS_KEY,
     INTAKE_INBOUND_FORMAT_KEY,
     INTAKE_REQUEST_SNAPSHOT_KEY,
     INTAKE_SKIP_KEY,
+    INTAKE_STARTED_AT_MS_KEY,
 )
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.request_metadata import (
@@ -51,6 +53,7 @@ def _completion(
     response_id: str = "chatcmpl-test",
     model: str = "openai/openai/gpt-5.2",
     content: str = "hello",
+    include_usage: bool = True,
 ) -> ChatCompletion:
     return ChatCompletion(
         id=response_id,
@@ -64,7 +67,11 @@ def _completion(
                 finish_reason="stop",
             )
         ],
-        usage=CompletionUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+        usage=(
+            CompletionUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15)
+            if include_usage
+            else None
+        ),
     )
 
 
@@ -218,7 +225,8 @@ class TestIntakePayloadBuilder:
         assert payload["context"]["app"] == "default/codex"
         assert payload["context"]["task"] == "developer-session"
         assert payload["external_id"] == "chatcmpl-test"
-        assert payload["data"]["response"]["switchyard"]["estimated_cost_usd"]["total"] is not None
+        assert "switchyard" not in payload["data"]["response"]
+        assert payload["usage"]["model"] == "openai/openai/gpt-5.2"
 
     def test_synthetic_stream_id_is_not_used_as_external_id(self):
         builder = IntakePayloadBuilder(
@@ -247,7 +255,7 @@ class TestIntakePayloadBuilder:
 
         assert "external_id" not in payload
 
-    def test_missing_served_model_uses_unknown(self):
+    def test_missing_served_model_yields_null_usage_model(self):
         builder = IntakePayloadBuilder(
             IntakeSinkConfig(
                 intake_base_url="http://localhost:8080",
@@ -269,8 +277,115 @@ class TestIntakePayloadBuilder:
             stream=False,
         )
 
-        assert payload["data"]["request"]["switchyard"]["served_model"] == "unknown"
-        assert payload["data"]["response"]["switchyard"]["served_model"] == "unknown"
+        assert payload["usage"]["model"] is None
+        assert "served_model" not in payload["data"]["request"]["switchyard"]
+        assert "switchyard" not in payload["data"]["response"]
+
+    def test_usage_block_carries_timing_and_tokens(self):
+        builder = IntakePayloadBuilder(
+            IntakeSinkConfig(
+                intake_base_url="http://localhost:8080",
+                workspace="default",
+            )
+        )
+        request = OpenAIChatRequest({
+            "model": "gpt-4o",
+            "messages": [{"role": "user", "content": "hi"}],
+        })
+        ctx = ProxyContext(metadata={
+            INTAKE_INBOUND_FORMAT_KEY: request.request_type.value,
+            "_proxy_actual_model": "gpt-4o",
+            INTAKE_STARTED_AT_MS_KEY: 1_700_000_000_000,
+            INTAKE_ENDED_AT_MS_KEY: 1_700_000_001_840,
+        })
+
+        payload = builder.build(
+            ctx=ctx,
+            request_snapshot=request,
+            response=CompletionChatResponse(_completion()),
+            stream=False,
+        )
+
+        usage = payload["usage"]
+        assert usage["model"] == "gpt-4o"
+        assert usage["latency_ms"] == 1840
+        assert usage["started_at"] is not None
+        assert usage["ended_at"] is not None
+        assert usage["input_tokens"] == 10
+        assert usage["output_tokens"] == 5
+
+        # Switchyard request metadata is now lighter — no served_model / timing duplication.
+        request_switchyard = payload["data"]["request"]["switchyard"]
+        assert "served_model" not in request_switchyard
+        assert "started_at_ms" not in request_switchyard
+        assert "ended_at_ms" not in request_switchyard
+        assert "duration_ms" not in request_switchyard
+        assert request_switchyard["stream"] is False
+        assert request_switchyard["inbound_format"] == request.request_type.value
+
+        # Response no longer carries a switchyard cost block — cost moved to top-level usage.
+        assert "switchyard" not in payload["data"]["response"]
+
+    def test_usage_omits_cost_for_unknown_model(self):
+        """When the served model isn't in MODEL_PRICING, cost fields are None (not zeros)."""
+        builder = IntakePayloadBuilder(
+            IntakeSinkConfig(
+                intake_base_url="http://localhost:8080",
+                workspace="default",
+            )
+        )
+        request = OpenAIChatRequest({
+            "model": "made-up-model",
+            "messages": [{"role": "user", "content": "hi"}],
+        })
+        ctx = ProxyContext(metadata={
+            INTAKE_INBOUND_FORMAT_KEY: request.request_type.value,
+            "_proxy_actual_model": "made-up-model",
+        })
+
+        payload = builder.build(
+            ctx=ctx,
+            request_snapshot=request,
+            response=CompletionChatResponse(_completion(model="made-up-model")),
+            stream=False,
+        )
+
+        usage = payload["usage"]
+        assert usage["model"] == "made-up-model"
+        assert usage["cost_usd"] is None
+        assert usage["cost_input_usd"] is None
+        assert usage["cost_output_usd"] is None
+
+    def test_usage_omits_cost_when_tokens_are_missing_for_known_model(self):
+        builder = IntakePayloadBuilder(
+            IntakeSinkConfig(
+                intake_base_url="http://localhost:8080",
+                workspace="default",
+            )
+        )
+        request = OpenAIChatRequest({
+            "model": "openai/openai/gpt-5.2",
+            "messages": [{"role": "user", "content": "hi"}],
+        })
+        ctx = ProxyContext(metadata={
+            INTAKE_INBOUND_FORMAT_KEY: request.request_type.value,
+            "_proxy_actual_model": "openai/openai/gpt-5.2",
+        })
+
+        payload = builder.build(
+            ctx=ctx,
+            request_snapshot=request,
+            response=CompletionChatResponse(_completion(include_usage=False)),
+            stream=False,
+        )
+
+        usage = payload["usage"]
+        assert usage["model"] == "openai/openai/gpt-5.2"
+        assert usage["input_tokens"] is None
+        assert usage["output_tokens"] is None
+        assert usage["cost_usd"] is None
+        assert usage["cost_input_usd"] is None
+        assert usage["cost_output_usd"] is None
 
 
 class TestIntakeRequestProcessor:

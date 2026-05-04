@@ -70,7 +70,7 @@ class IntakePayloadBuilder:
         openai_response = self._build_openai_response_dict(response)
         started_at_ms = _coerce_int(ctx.metadata.get(INTAKE_STARTED_AT_MS_KEY))
         ended_at_ms = _coerce_int(ctx.metadata.get(INTAKE_ENDED_AT_MS_KEY))
-        duration_ms = (
+        latency_ms = (
             ended_at_ms - started_at_ms
             if started_at_ms is not None and ended_at_ms is not None
             else None
@@ -84,17 +84,9 @@ class IntakePayloadBuilder:
                 "request": self._build_request_entry(
                     ctx=ctx,
                     openai_request=dict(openai_request.body),
-                    served_model=served_model,
                     stream=stream,
-                    started_at_ms=started_at_ms,
-                    ended_at_ms=ended_at_ms,
-                    duration_ms=duration_ms,
                 ),
-                "response": self._build_response_entry(
-                    ctx=ctx,
-                    openai_response=openai_response,
-                    served_model=served_model,
-                ),
+                "response": dict(openai_response),
             },
             "context": {
                 "app": self._context_app(ctx),
@@ -104,6 +96,13 @@ class IntakePayloadBuilder:
                 "session_id": session_id,
                 "created_at": _created_at_iso(started_at_ms, ended_at_ms),
             },
+            "usage": self._build_usage(
+                served_model=served_model,
+                openai_response=openai_response,
+                started_at_ms=started_at_ms,
+                ended_at_ms=ended_at_ms,
+                latency_ms=latency_ms,
+            ),
         }
         external_id = _response_external_id(openai_response)
         if external_id is not None:
@@ -141,21 +140,13 @@ class IntakePayloadBuilder:
         *,
         ctx: ProxyContext,
         openai_request: JsonObject,
-        served_model: str,
         stream: bool,
-        started_at_ms: int | None,
-        ended_at_ms: int | None,
-        duration_ms: int | None,
     ) -> JsonObject:
         request_entry = dict(openai_request)
-        switchyard_metadata = {
+        switchyard_metadata: JsonObject = {
             "version": _switchyard_version(),
-            "served_model": served_model,
             "inbound_format": ctx.metadata.get(INTAKE_INBOUND_FORMAT_KEY),
             "stream": stream,
-            "started_at_ms": started_at_ms,
-            "ended_at_ms": ended_at_ms,
-            "duration_ms": duration_ms,
         }
         routing = self._build_routing(ctx)
         if routing:
@@ -163,50 +154,56 @@ class IntakePayloadBuilder:
         request_entry["switchyard"] = switchyard_metadata
         return request_entry
 
-    def _build_response_entry(
+    def _build_usage(
         self,
         *,
-        ctx: ProxyContext,
-        openai_response: JsonObject,
         served_model: str,
+        openai_response: Mapping[str, object],
+        started_at_ms: int | None,
+        ended_at_ms: int | None,
+        latency_ms: int | None,
     ) -> JsonObject:
-        response_entry = dict(openai_response)
-        response_entry["switchyard"] = {
-            "served_model": served_model,
-            "estimated_cost_usd": self._estimate_cost(served_model, openai_response),
-        }
-        return response_entry
-
-    def _estimate_cost(self, model: str, openai_response: Mapping[str, object]) -> JsonObject:
+        """Build the structured top-level ``usage`` block consumed by the intake service."""
         usage = openai_response.get("usage")
-        if not isinstance(usage, Mapping):
-            return {
-                "input": None,
-                "output": None,
-                "total": None,
-                "price_source": "unknown",
-            }
-        prompt_tokens = _coerce_int(usage.get("prompt_tokens")) or 0
-        completion_tokens = _coerce_int(usage.get("completion_tokens")) or 0
-        prompt_details = usage.get("prompt_tokens_details")
-        cached_tokens = 0
+        input_tokens: int | None = None
+        output_tokens: int | None = None
+        cached_tokens: int | None = None
         cache_creation_tokens = 0
-        if isinstance(prompt_details, Mapping):
-            cached_tokens = _coerce_int(prompt_details.get("cached_tokens")) or 0
-            cache_creation_tokens = _coerce_int(prompt_details.get("cache_creation_tokens")) or 0
-        breakdown = estimate_model_cost(
-            model=model,
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-            cached_tokens=cached_tokens,
-            cache_creation_tokens=cache_creation_tokens,
-        )
-        price_source = f"core.cost_estimator:{model}" if model in MODEL_PRICING else "unknown"
+        if isinstance(usage, Mapping):
+            input_tokens = _coerce_int(usage.get("prompt_tokens"))
+            output_tokens = _coerce_int(usage.get("completion_tokens"))
+            prompt_details = usage.get("prompt_tokens_details")
+            if isinstance(prompt_details, Mapping):
+                cached_tokens = _coerce_int(prompt_details.get("cached_tokens"))
+                cache_creation_tokens = _coerce_int(prompt_details.get("cache_creation_tokens")) or 0
+
+        cost_input: float | None = None
+        cost_output: float | None = None
+        cost_total: float | None = None
+        has_token_usage = input_tokens is not None or output_tokens is not None
+        if served_model in MODEL_PRICING and has_token_usage:
+            breakdown = estimate_model_cost(
+                model=served_model,
+                prompt_tokens=input_tokens or 0,
+                completion_tokens=output_tokens or 0,
+                cached_tokens=cached_tokens or 0,
+                cache_creation_tokens=cache_creation_tokens,
+            )
+            cost_input = breakdown["input_cost"]
+            cost_output = breakdown["output_cost"]
+            cost_total = breakdown["total_cost"]
+
         return {
-            "input": breakdown["input_cost"],
-            "output": breakdown["output_cost"],
-            "total": breakdown["total_cost"],
-            "price_source": price_source,
+            "model": served_model if served_model != UNKNOWN_MODEL else None,
+            "started_at": _ms_to_iso(started_at_ms),
+            "ended_at": _ms_to_iso(ended_at_ms),
+            "latency_ms": latency_ms,
+            "cost_usd": cost_total,
+            "cost_input_usd": cost_input,
+            "cost_output_usd": cost_output,
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "cached_tokens": cached_tokens,
         }
 
     def _context_app(self, ctx: ProxyContext) -> str:
@@ -264,3 +261,9 @@ def _created_at_iso(started_at_ms: int | None, ended_at_ms: int | None) -> str:
     if source_ms is None:
         return datetime.now(timezone.utc).isoformat()
     return datetime.fromtimestamp(source_ms / 1000, tz=timezone.utc).isoformat()
+
+
+def _ms_to_iso(value_ms: int | None) -> str | None:
+    if value_ms is None:
+        return None
+    return datetime.fromtimestamp(value_ms / 1000, tz=timezone.utc).isoformat()
