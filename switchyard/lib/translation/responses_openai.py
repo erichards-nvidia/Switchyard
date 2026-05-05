@@ -905,7 +905,8 @@ async def stream_chat_to_responses_sse(
     text_content = ""
     tool_calls: dict[int, dict[str, Any]] = {}
     usage = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
-    output_index_offset = 0  # text message takes index 0 if present
+    next_output_index = 0
+    text_output_index: int | None = None
 
     # 1. response.created
     created_event = {
@@ -959,12 +960,13 @@ async def stream_chat_to_responses_sse(
             if content:
                 if not text_started:
                     text_started = True
-                    output_index_offset = 1
+                    text_output_index = next_output_index
+                    next_output_index += 1
 
                     msg_id = f"msg_{uuid.uuid4().hex[:24]}"
                     item_added = {
                         "type": "response.output_item.added",
-                        "output_index": 0,
+                        "output_index": text_output_index,
                         "item": {
                             "type": "message",
                             "id": msg_id,
@@ -980,7 +982,7 @@ async def stream_chat_to_responses_sse(
 
                     part_added = {
                         "type": "response.content_part.added",
-                        "output_index": 0,
+                        "output_index": text_output_index,
                         "content_index": 0,
                         "part": {"type": "output_text", "text": ""},
                     }
@@ -989,10 +991,11 @@ async def stream_chat_to_responses_sse(
                         f"data: {json.dumps(part_added)}\n\n"
                     )
 
+                assert text_output_index is not None
                 text_content += content
                 text_delta = {
                     "type": "response.output_text.delta",
-                    "output_index": 0,
+                    "output_index": text_output_index,
                     "content_index": 0,
                     "delta": content,
                 }
@@ -1015,6 +1018,7 @@ async def stream_chat_to_responses_sse(
                             "call_id": tc_id or f"call_{uuid.uuid4().hex[:24]}",
                             "arguments": "",
                             "started": False,
+                            "output_index": None,
                         }
 
                     if tc_id and tc_id != tool_calls[tc_index]["call_id"]:
@@ -1035,7 +1039,9 @@ async def stream_chat_to_responses_sse(
                         and not tool_calls[tc_index]["started"]
                     ):
                         tool_calls[tc_index]["started"] = True
-                        output_idx = output_index_offset + tc_index
+                        output_idx = next_output_index
+                        next_output_index += 1
+                        tool_calls[tc_index]["output_index"] = output_idx
 
                         fc_id = f"fc_{uuid.uuid4().hex[:24]}"
                         tool_calls[tc_index]["fc_id"] = fc_id
@@ -1071,10 +1077,12 @@ async def stream_chat_to_responses_sse(
                     elif tool_calls[tc_index]["started"] and tc_function:
                         fn_args = getattr(tc_function, "arguments", None)
                         if fn_args:
-                            output_idx = output_index_offset + tc_index
+                            output_idx_value = tool_calls[tc_index].get("output_index")
+                            if not isinstance(output_idx_value, int):
+                                continue
                             args_delta = {
                                 "type": "response.function_call_arguments.delta",
-                                "output_index": output_idx,
+                                "output_index": output_idx_value,
                                 "delta": fn_args,
                             }
                             yield (
@@ -1084,10 +1092,10 @@ async def stream_chat_to_responses_sse(
 
     # --- Close lifecycle events ---
 
-    if text_started:
+    if text_started and text_output_index is not None:
         part_done = {
             "type": "response.content_part.done",
-            "output_index": 0,
+            "output_index": text_output_index,
             "content_index": 0,
             "part": {"type": "output_text", "text": text_content},
         }
@@ -1098,7 +1106,7 @@ async def stream_chat_to_responses_sse(
 
         item_done = {
             "type": "response.output_item.done",
-            "output_index": 0,
+            "output_index": text_output_index,
             "item": {
                 "type": "message",
                 "role": "assistant",
@@ -1115,11 +1123,13 @@ async def stream_chat_to_responses_sse(
         tc_info = tool_calls[tc_index]
         if not tc_info.get("started"):
             continue
-        output_idx = output_index_offset + tc_index
+        output_idx_value = tc_info.get("output_index")
+        if not isinstance(output_idx_value, int):
+            continue
 
         args_done = {
             "type": "response.function_call_arguments.done",
-            "output_index": output_idx,
+            "output_index": output_idx_value,
             "arguments": tc_info["arguments"],
         }
         yield (
@@ -1129,7 +1139,7 @@ async def stream_chat_to_responses_sse(
 
         item_done = {
             "type": "response.output_item.done",
-            "output_index": output_idx,
+            "output_index": output_idx_value,
             "item": {
                 "type": "function_call",
                 "id": tc_info.get("fc_id", f"fc_{uuid.uuid4().hex[:24]}"),
@@ -1145,25 +1155,39 @@ async def stream_chat_to_responses_sse(
         )
 
     # Build final output array
-    final_output: list[dict[str, Any]] = []
-    if text_started:
-        final_output.append({
-            "type": "message",
-            "role": "assistant",
-            "status": "completed",
-            "content": [{"type": "output_text", "text": text_content}],
-        })
+    final_items: list[tuple[int, dict[str, Any]]] = []
+    if text_started and text_output_index is not None:
+        final_items.append(
+            (
+                text_output_index,
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [{"type": "output_text", "text": text_content}],
+                },
+            ),
+        )
     for tc_index in sorted(tool_calls.keys()):
         tc_info = tool_calls[tc_index]
         if tc_info.get("started"):
-            final_output.append({
-                "type": "function_call",
-                "id": tc_info.get("fc_id", f"fc_{uuid.uuid4().hex[:24]}"),
-                "call_id": tc_info["call_id"],
-                "name": tc_info["name"],
-                "arguments": tc_info["arguments"],
-                "status": "completed",
-            })
+            output_idx_value = tc_info.get("output_index")
+            if not isinstance(output_idx_value, int):
+                continue
+            final_items.append(
+                (
+                    output_idx_value,
+                    {
+                        "type": "function_call",
+                        "id": tc_info.get("fc_id", f"fc_{uuid.uuid4().hex[:24]}"),
+                        "call_id": tc_info["call_id"],
+                        "name": tc_info["name"],
+                        "arguments": tc_info["arguments"],
+                        "status": "completed",
+                    },
+                ),
+            )
+    final_output = [item for _, item in sorted(final_items, key=lambda pair: pair[0])]
 
     completed_event = {
         "type": "response.completed",

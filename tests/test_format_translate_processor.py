@@ -62,6 +62,43 @@ def _chat_chunk(
     )
 
 
+def _chat_tool_chunk(
+    *,
+    name: str | None = None,
+    arguments: str | None = None,
+    finish_reason: str | None = None,
+) -> ChatCompletionChunk:
+    function: dict[str, str] = {}
+    if name is not None:
+        function["name"] = name
+    if arguments is not None:
+        function["arguments"] = arguments
+    return ChatCompletionChunk.model_validate(
+        {
+            "id": "chatcmpl-test",
+            "object": "chat.completion.chunk",
+            "created": 1700000000,
+            "model": "backend-model",
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call_search",
+                                "type": "function",
+                                "function": function,
+                            }
+                        ]
+                    },
+                    "finish_reason": finish_reason,
+                }
+            ],
+        }
+    )
+
+
 def _anthropic_events() -> list[dict[str, Any]]:
     return [
         {
@@ -301,6 +338,52 @@ async def test_streaming_openai_response_translates_back_to_responses() -> None:
         == "hello"
     )
     assert payloads[-1]["type"] == "response.completed"
+
+
+@pytest.mark.asyncio
+async def test_streaming_openai_to_responses_keeps_unique_output_indexes() -> None:
+    ctx = ProxyContext(
+        metadata={
+            CTX_ORIGINAL_FORMAT: ChatRequestType.OPENAI_RESPONSES,
+            CTX_ORIGINAL_REQUEST: {"model": "responses-client", "input": "search"},
+        }
+    )
+    response = StreamingChatResponse(
+        ResponseStream(
+            _aiter(
+                [
+                    _chat_tool_chunk(name="search", arguments='{"q":"x"}'),
+                    _chat_chunk(content="Checking"),
+                    _chat_chunk(finish_reason="tool_calls"),
+                ]
+            )
+        )
+    )
+
+    result = await FormatTranslateResponseProcessor().process(ctx, response)
+
+    assert isinstance(result, ResponsesApiStreamingChatResponse)
+    payloads = [_frame_data(frame) for frame in await _collect(result.stream)]
+    added = [
+        (payload["output_index"], payload["item"]["type"])
+        for payload in payloads
+        if payload["type"] == "response.output_item.added"
+    ]
+    assert added == [(0, "function_call"), (1, "message")]
+
+    function_index = added[0][0]
+    args_done = next(
+        payload
+        for payload in payloads
+        if payload["type"] == "response.function_call_arguments.done"
+    )
+    assert args_done["output_index"] == function_index
+
+    completed = payloads[-1]["response"]
+    assert [item["type"] for item in completed["output"]] == [
+        "function_call",
+        "message",
+    ]
 
 
 @pytest.mark.asyncio
