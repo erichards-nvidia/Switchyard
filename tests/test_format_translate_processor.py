@@ -248,6 +248,26 @@ async def test_streaming_openai_response_translates_back_to_anthropic() -> None:
 
 
 @pytest.mark.asyncio
+async def test_streaming_openai_length_finish_translates_to_anthropic_max_tokens() -> None:
+    ctx = ProxyContext(
+        metadata={
+            CTX_ORIGINAL_FORMAT: ChatRequestType.ANTHROPIC,
+            CTX_ORIGINAL_REQUEST: {"model": "claude-client"},
+        }
+    )
+    response = StreamingChatResponse(
+        ResponseStream(_aiter([_chat_chunk(content="truncated", finish_reason="length")]))
+    )
+
+    result = await FormatTranslateResponseProcessor().process(ctx, response)
+
+    assert isinstance(result, AnthropicStreamingChatResponse)
+    events = await _collect(result.stream)
+    message_delta = next(event for event in events if event["type"] == "message_delta")
+    assert message_delta["delta"]["stop_reason"] == "max_tokens"
+
+
+@pytest.mark.asyncio
 async def test_streaming_openai_response_translates_back_to_responses() -> None:
     ctx = ProxyContext(
         metadata={

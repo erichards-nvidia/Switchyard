@@ -1387,8 +1387,8 @@ async def stream_openai_to_anthropic(
         delta = getattr(choice, "delta", None)
         finish_reason = getattr(choice, "finish_reason", None)
 
-        if finish_reason == "tool_calls":
-            stop_reason = "tool_use"
+        if finish_reason is not None:
+            stop_reason = _map_openai_finish_reason_to_anthropic(finish_reason)
 
         if not delta:
             continue
