@@ -1,5 +1,5 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-# Copyright (c) NVIDIA Corporation
 
 """Contract tests for the ``app.state`` wiring between
 ``build_switchyard_v2_app`` and the three V2 inbound endpoint handlers.

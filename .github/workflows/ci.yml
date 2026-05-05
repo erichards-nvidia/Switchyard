@@ -29,7 +29,11 @@ jobs:
       - name: ruff check
         run: uv run ruff check .
 
-  # SPDX headers are a hard gate — all Python files must have them.
+  # SPDX headers are a hard gate — every Python file must carry the exact
+  # NVIDIA OSRB-required two-line form (SPDX-FileCopyrightText with the
+  # canonical wording, immediately followed by SPDX-License-Identifier:
+  # Apache-2.0). A leading shebang is permitted; the header must appear
+  # within the first four lines.
   spdx-headers:
     name: SPDX License Headers
     runs-on: ubuntu-latest
@@ -37,24 +41,34 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check SPDX headers
         run: |
+          set -u
+          copyright_re='^# SPDX-FileCopyrightText: Copyright \(c\) [0-9]{4}(-[0-9]{4})? NVIDIA CORPORATION & AFFILIATES\. All rights reserved\.$'
+          license_re='^# SPDX-License-Identifier: Apache-2\.0$'
           missing=0
-          for file in $(find . -name '*.py' -type f \
+          while IFS= read -r file; do
+            head4=$(head -4 "$file")
+            if ! printf '%s\n' "$head4" | grep -Eq "$copyright_re"; then
+              echo "FAIL ($file): missing or malformed SPDX-FileCopyrightText line"
+              missing=$((missing+1))
+              continue
+            fi
+            if ! printf '%s\n' "$head4" | grep -Eq "$license_re"; then
+              echo "FAIL ($file): missing SPDX-License-Identifier: Apache-2.0"
+              missing=$((missing+1))
+              continue
+            fi
+          done < <(find . -name '*.py' -type f \
             ! -path './.venv/*' \
             ! -path './.git/*' \
             ! -path './__pycache__/*' \
             ! -path '*/.pytest_cache/*' \
             ! -path '*/.eggs/*' \
-            ! -path '*.egg-info/*'); do
-            if ! head -3 "$file" | grep -q "SPDX-License-Identifier"; then
-              echo "Missing SPDX header: $file"
-              ((missing++))
-            fi
-          done
-          if [ $missing -gt 0 ]; then
-            echo "FAIL: $missing Python files missing SPDX license header"
+            ! -path '*.egg-info/*')
+          if [ "$missing" -gt 0 ]; then
+            echo "FAIL: $missing Python files missing or malformed SPDX header"
             exit 1
           fi
-          echo "OK: All Python files have SPDX license headers"
+          echo "OK: All Python files carry the required SPDX header"
 
   typecheck:
     name: Typecheck (mypy)
