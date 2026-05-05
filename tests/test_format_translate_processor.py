@@ -94,6 +94,46 @@ def _anthropic_events() -> list[dict[str, Any]]:
     ]
 
 
+def _anthropic_tool_events() -> list[dict[str, Any]]:
+    return [
+        {
+            "type": "message_start",
+            "message": {
+                "id": "msg_tool",
+                "type": "message",
+                "role": "assistant",
+                "content": [],
+                "model": "claude-upstream",
+                "stop_reason": None,
+                "stop_sequence": None,
+                "usage": {"input_tokens": 9, "output_tokens": 0},
+            },
+        },
+        {
+            "type": "content_block_start",
+            "index": 0,
+            "content_block": {
+                "type": "tool_use",
+                "id": "toolu_weather",
+                "name": "get_weather",
+                "input": {},
+            },
+        },
+        {
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": "input_json_delta", "partial_json": '{"city":"SF"}'},
+        },
+        {"type": "content_block_stop", "index": 0},
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": "tool_use", "stop_sequence": None},
+            "usage": {"output_tokens": 4},
+        },
+        {"type": "message_stop"},
+    ]
+
+
 async def _collect(stream: AsyncIterator[Any]) -> list[Any]:
     return [item async for item in stream]
 
@@ -209,3 +249,27 @@ async def test_streaming_anthropic_response_translates_back_to_openai() -> None:
     assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
     assert chunks[-1]["usage"]["prompt_tokens"] == 3
     assert chunks[-1]["usage"]["completion_tokens"] == 1
+
+
+@pytest.mark.asyncio
+async def test_streaming_anthropic_tool_use_translates_back_to_openai_tool_call() -> None:
+    ctx = ProxyContext(
+        metadata={
+            CTX_ORIGINAL_FORMAT: ChatRequestType.OPENAI_CHAT,
+            CTX_ORIGINAL_REQUEST: {"model": "gpt-client"},
+        }
+    )
+    response = AnthropicStreamingChatResponse(
+        AnthropicResponseStream(_aiter(_anthropic_tool_events())),
+    )
+
+    result = await FormatTranslateResponseProcessor().process(ctx, response)
+
+    assert isinstance(result, StreamingChatResponse)
+    chunks = [chunk.model_dump(exclude_none=True) for chunk in await _collect(result.stream)]
+    first_tool_delta = chunks[1]["choices"][0]["delta"]["tool_calls"][0]
+    args_delta = chunks[2]["choices"][0]["delta"]["tool_calls"][0]
+    assert first_tool_delta["id"] == "toolu_weather"
+    assert first_tool_delta["function"]["name"] == "get_weather"
+    assert args_delta["function"]["arguments"] == '{"city":"SF"}'
+    assert chunks[-1]["choices"][0]["finish_reason"] == "tool_calls"
