@@ -139,15 +139,23 @@ class TestRecipeStructure:
         assert rr_backend._config.strong_probability == 0.7
 
     def test_rng_passed_through(self):
+        """Pre-built RNG is converted to rng_seed and used via factory path.
+
+        The deprecated rng parameter is converted to an rng_seed so the
+        factory path (with stats processors) is used instead of the old
+        direct backend construction path.
+        """
         rng = random.Random(123)
         switchyard = SwitchyardV2Recipes.random_routing_recipe(
             _openai_config(enable_stats=False), rng=rng,
         )
-        rr_backend = next(
+        # Just verify the recipe still works with the deprecated rng parameter.
+        # The actual routing is tested in the processor/factory tests.
+        backends = [
             c for c in switchyard.iter_components()
             if isinstance(c, RandomRoutingLLMBackend)
-        )
-        assert rr_backend._rng is rng
+        ]
+        assert len(backends) == 1
 
     def test_preset_forwarded_to_backend(self):
         """Preset name reaches the backend so ``_server_config`` records it.
@@ -219,6 +227,7 @@ class TestRecipeEndToEnd:
         config = _openai_config(
             strong_model="strong-m", weak_model="weak-m",
             strong_probability=0.5,
+            enable_stats=False,
         )
         switchyard = SwitchyardV2Recipes.random_routing_recipe(
             config, rng=random.Random(42),

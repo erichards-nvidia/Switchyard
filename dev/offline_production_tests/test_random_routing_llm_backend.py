@@ -45,7 +45,6 @@ from __future__ import annotations
 
 import json
 import logging
-import random
 from collections import Counter
 from typing import Any
 
@@ -283,7 +282,7 @@ class TestRandomRoutingE2ESameFormat:
     async def test_weak_only_hits_nemotron(self):
         """``strong_probability=0.0`` → every request lands on Nemotron."""
         config = _openai_compat_config(strong_probability=0.0)
-        backend = RandomRoutingLLMBackend(config, rng=random.Random(7))
+        backend = RandomRoutingLLMBackend(config)
 
         ctx = ProxyContext()
         response = await backend.call(ctx, _chat_request())
@@ -356,7 +355,7 @@ class TestRandomRoutingE2ESameFormat:
     async def test_system_prompt_forwarded_to_strong_tier(self):
         """System message reaches Claude Opus — not dropped by the router."""
         config = _openai_compat_config(strong_probability=1.0)
-        backend = RandomRoutingLLMBackend(config, rng=random.Random(7))
+        backend = RandomRoutingLLMBackend(config)
 
         request = _chat_request(
             model="placeholder",
@@ -395,7 +394,7 @@ class TestRandomRoutingE2ESameFormat:
     async def test_streaming_strong_tier(self):
         """``stream=True`` against Claude Opus yields chunks through the router."""
         config = _openai_compat_config(strong_probability=1.0)
-        backend = RandomRoutingLLMBackend(config, rng=random.Random(7))
+        backend = RandomRoutingLLMBackend(config)
 
         ctx = ProxyContext()
         response = await backend.call(ctx, _chat_request(stream=True))
@@ -424,7 +423,7 @@ class TestRandomRoutingE2ESameFormat:
     async def test_streaming_weak_tier(self):
         """``stream=True`` against Nemotron yields chunks through the router."""
         config = _openai_compat_config(strong_probability=0.0)
-        backend = RandomRoutingLLMBackend(config, rng=random.Random(7))
+        backend = RandomRoutingLLMBackend(config)
 
         ctx = ProxyContext()
         response = await backend.call(ctx, _chat_request(stream=True))
@@ -502,7 +501,7 @@ class TestRandomRoutingE2EHeterogeneousTiers:
             ),
             strong_probability=1.0,
         )
-        backend = RandomRoutingLLMBackend(config, rng=random.Random(7))
+        backend = RandomRoutingLLMBackend(config)
 
         ctx = ProxyContext()
         # Inbound is OpenAI-chat shaped (like the user's curl), but
@@ -567,7 +566,7 @@ class TestRandomRoutingE2EHeterogeneousTiers:
             ),
             strong_probability=0.0,
         )
-        backend = RandomRoutingLLMBackend(config, rng=random.Random(7))
+        backend = RandomRoutingLLMBackend(config)
 
         # Client pretends to send ``reasoning_effort`` — the tuning
         # should strip it before forwarding to Nemotron.
@@ -680,7 +679,7 @@ class TestRandomRoutingE2EToolCalls:
     async def test_tool_call_strong_tier_non_streaming(self):
         """Claude Opus 4.7 via OpenAI-compat returns a well-formed tool_call."""
         config = _openai_compat_config(strong_probability=1.0)
-        backend = RandomRoutingLLMBackend(config, rng=random.Random(7))
+        backend = RandomRoutingLLMBackend(config)
 
         request = _chat_request(
             messages=[{"role": "user", "content": _WEATHER_PROMPT}],
@@ -721,7 +720,7 @@ class TestRandomRoutingE2EToolCalls:
     async def test_tool_call_strong_tier_streaming(self):
         """Streaming tool-call fragments reassemble into a valid call."""
         config = _openai_compat_config(strong_probability=1.0)
-        backend = RandomRoutingLLMBackend(config, rng=random.Random(7))
+        backend = RandomRoutingLLMBackend(config)
 
         request = _chat_request(
             stream=True,
@@ -789,7 +788,7 @@ class TestRandomRoutingE2EToolCalls:
             ),
             strong_probability=1.0,
         )
-        backend = RandomRoutingLLMBackend(config, rng=random.Random(7))
+        backend = RandomRoutingLLMBackend(config)
 
         request = _chat_request(
             messages=[{"role": "user", "content": _WEATHER_PROMPT}],
@@ -859,7 +858,7 @@ class TestRandomRoutingE2EToolCalls:
           both tiers across 6 draws at ``p=0.5``.
         """
         config = _openai_compat_config(strong_probability=0.5)
-        backend = RandomRoutingLLMBackend(config, rng=random.Random(42))
+        backend = RandomRoutingLLMBackend(config)
 
         results: list[dict] = []
         for _ in range(6):

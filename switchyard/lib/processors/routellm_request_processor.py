@@ -6,7 +6,7 @@
 Picks ``"strong"`` or ``"weak"`` based on a classifier score against a
 threshold and stamps the result into ``ctx.metadata[CTX_ROUTELLM_TIER]``
 for the downstream :class:`RouteLLMLLMBackend` to dispatch on. Mirrors
-:class:`RandomRoutingIGWRequestProcessor`'s shape; the only difference
+:class:`RandomRoutingRequestProcessor`'s shape; the only difference
 is the picking logic (classifier score vs. weighted coin).
 
 Classifier weights are loaded once per process via

@@ -32,7 +32,6 @@ See ``docs/random_routing_v2_design.md`` for the full design.
 from __future__ import annotations
 
 import logging
-import random
 from importlib.metadata import PackageNotFoundError, version
 from typing import TYPE_CHECKING, Any
 
@@ -71,7 +70,7 @@ CTX_RANDOM_ROUTING_TIER = "_random_routing_tier"
 
 
 class RandomRoutingLLMBackend(MultiLLMBackend):
-    """Weighted-coin LLM router across two inner ``LLMBackend`` tiers.
+    """LLM router across two inner ``LLMBackend`` tiers.
 
     Built from a :class:`RandomRoutingConfig`. On construction the
     router turns each :class:`BackendTier` into the appropriate
@@ -79,14 +78,18 @@ class RandomRoutingLLMBackend(MultiLLMBackend):
     fresh client instance per tier, so strong and weak can have
     independent ``api_key`` / ``base_url`` / wire format.
 
+    Tier selection is driven by :class:`RandomRoutingRequestProcessor`,
+    which makes the coin-flip decision and stamps the result in
+    ``ctx.metadata[CTX_RANDOM_ROUTING_TIER]``. This backend reads that
+    decision and dispatches to the appropriate tier.
+
     Per-request flow (inherited from :class:`MultiLLMBackend`):
 
-    1. :meth:`_pick_tier` draws ``rng.random()`` and returns
-       ``"strong"`` when below :attr:`RandomRoutingConfig.strong_probability`.
+    1. :meth:`_pick_tier` reads the tier choice from context (set by
+       the upstream request processor).
     2. Base class rewrites ``request.body["model"]`` to the picked
-       tier's model, stamps ``ctx.metadata`` with the tier label and
-       picked model, records the routing decision, and delegates to
-       the inner backend.
+       tier's model, stamps ``ctx.metadata`` with the picked model,
+       records the routing decision, and delegates to the inner backend.
     3. Base class taps the response for usage stats (handles all six
        streaming + non-streaming :class:`ChatResponse` variants).
 
@@ -97,10 +100,6 @@ class RandomRoutingLLMBackend(MultiLLMBackend):
             happens on the config's ``__post_init__`` so
             misconfigurations fail at config construction rather than
             at backend construction.
-        rng: Optional pre-seeded :class:`random.Random` for
-            deterministic tests. When ``None``, a fresh per-instance
-            :class:`random.Random` is constructed so tests don't
-            collide on the module-level RNG.
         preset: Optional name of the :class:`RandomRoutingPresets`
             factory that produced ``config``. Surfaced back through
             :meth:`get_routing_stats` under ``_server_config.preset``
@@ -112,8 +111,6 @@ class RandomRoutingLLMBackend(MultiLLMBackend):
     def __init__(
         self,
         config: RandomRoutingConfig,
-        *,
-        rng: random.Random | None = None,
     ) -> None:
         super().__init__(
             tiers=self.build_tiers({
@@ -125,17 +122,6 @@ class RandomRoutingLLMBackend(MultiLLMBackend):
         self._config = config
         self._preset = config.preset
         self._enable_stats = config.enable_stats
-
-        # Pre-built ``Random`` instance wins over ``config.rng_seed``
-        # — the instance kwarg is the Python escape hatch for tests
-        # that need to inject specific RNG state. Config-driven hosts
-        # use ``rng_seed`` because instances don't serialize.
-        if rng is not None:
-            self._rng = rng
-        elif config.rng_seed is not None:
-            self._rng = random.Random(config.rng_seed)
-        else:
-            self._rng = random.Random()
 
         log.info(
             "RandomRoutingLLMBackend: strong=%s[%s], weak=%s[%s], "
@@ -172,14 +158,15 @@ class RandomRoutingLLMBackend(MultiLLMBackend):
     # ------------------------------------------------------------------
 
     def _pick_tier(self, ctx: ProxyContext, request: ChatRequest) -> str:  # noqa: ARG002
-        """Coin-flip tier choice. Strict ``<`` so p=0.0 always picks weak."""
-        tier = "strong" if self._rng.random() < self._config.strong_probability else "weak"
+        """Read tier choice from context (set by RandomRoutingRequestProcessor).
 
-        # Set metadata key for tier attribution (used by StatsLLMBackend + StatsResponseProcessor
-        # to track per-tier usage via StatsAccumulator).
-        ctx.metadata[CTX_RANDOM_ROUTING_TIER] = tier
-
-        return tier
+        Defaults to ``"strong"`` if the upstream processor didn't run for
+        some reason (defensive — matches V1 behaviour).
+        """
+        # The tier label is set by RandomRoutingRequestProcessor (upstream in the chain).
+        # This backend only reads the label and dispatches to the matching inner backend.
+        tier = ctx.metadata.get(CTX_RANDOM_ROUTING_TIER, "strong")
+        return tier if isinstance(tier, str) else "strong"
 
     def _on_response(
         self, ctx: ProxyContext, response: ChatResponse, tier: str, model: str,

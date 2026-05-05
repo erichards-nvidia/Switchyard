@@ -3,20 +3,14 @@
 
 """Random-routing :class:`MiddlewareFactory` and its config.
 
-Single config + factory + recipe-helper, all in one module — same
-shape as ``passthrough.py`` (Pydantic config beside the factory it
-configures).
+Single unified factory for all random-routing use cases:
+- Standalone: uses processor + backend + translator
+- IGW: uses only processor (ignores backend/translator)
 
 Two tier instances — ``strong`` and ``weak`` — bundled with the coin
 bias define the routing behaviour. Each tier picks its own
 :class:`BackendFormat`, so strong and weak can mix OpenAI Chat
-Completions and Anthropic-native ``/v1/messages`` freely; each tier's
-inner :class:`LLMBackend` runs its own
-:meth:`ChatRequestTranslationEngine.to_any_of` normalisation, so the
-picked wire format is decoupled from the inbound client format.
-
-The IGW path (processor-only random routing, no backend) is a
-separate factory; see ``random_routing_igw.py`` (SWITCH-175 phase 3).
+Completions and Anthropic-native ``/v1/messages`` freely.
 
 Importing this module registers ``RandomRoutingFactory`` under the
 name ``"random_routing"`` in the process-wide registry. Re-imports
@@ -33,6 +27,9 @@ from switchyard.lib.backends.backend_tier import (
     BackendTier,
 )
 from switchyard.lib.middleware_bundle import MiddlewareBundle
+from switchyard.lib.processors.random_routing_request_processor import (
+    RandomRoutingRequestProcessor,
+)
 from switchyard.lib.processors.stats_request_processor import (
     StatsRequestProcessor,
 )
@@ -120,17 +117,19 @@ class RandomRoutingConfig(BaseModel):
 
 
 class RandomRoutingFactory(BaseMiddlewareFactory[RandomRoutingConfig]):
-    """Builds a complete random-routing chain via granular part-builders.
+    """Unified random-routing factory for all use cases.
 
-    Mirrors :class:`PassthroughFactory`'s shape:
+    Builds complete bundle with processor + backend + translator.
+    Standalone deployments use all three; IGW hosts can use only
+    the processor and ignore backend/translator.
 
-    * Pydantic config in this same module.
-    * ``validate(raw)`` accepts dict / Pydantic.
-    * Part-builders return empty pipelines + a
-      :class:`RandomRoutingLLMBackend` + a
-      :class:`DefaultResponseTranslator`.
-
-    The IGW path is a separate factory; see ``random_routing_igw.py``.
+    Bundle shape:
+    | Slot              | RandomRoutingFactory |
+    |-------------------| -------------------- |
+    | request_pipeline  | [RandomRoutingIGW]   |
+    | backend           | RandomRoutingLLMBackend (+ stats wrapper) |
+    | response_pipeline | [StatsResponseProcessor] |
+    | translator        | DefaultResponseTranslator |
     """
 
     name: ClassVar[str] = "random_routing"
@@ -170,6 +169,7 @@ class RandomRoutingFactory(BaseMiddlewareFactory[RandomRoutingConfig]):
         processors: list[RequestProcessor] = []
         if config.enable_stats:
             processors.append(StatsRequestProcessor())
+        processors.append(RandomRoutingRequestProcessor(config))
         return RequestPipeline(processors)
 
     def build_response_pipeline(self, config: RandomRoutingConfig) -> ResponsePipeline:
@@ -181,7 +181,7 @@ class RandomRoutingFactory(BaseMiddlewareFactory[RandomRoutingConfig]):
     def build_backend(self, config: RandomRoutingConfig) -> LLMBackend:
         # Local import: pulls in the multi-tier backend + (transitively)
         # the OpenAI / Anthropic SDKs. Deferred until ``build_backend``
-        # is actually called so the IGW path doesn't pay the cost.
+        # is actually called so IGW hosts don't pay the cost.
         from switchyard.lib.backends.random_routing_llm_backend import (
             RandomRoutingLLMBackend,
         )

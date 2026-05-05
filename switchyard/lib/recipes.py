@@ -29,9 +29,6 @@ from typing import TYPE_CHECKING
 from switchyard.lib.middleware_bundle import MiddlewareBundle
 from switchyard.lib.roles import RequestProcessor, ResponseProcessor
 from switchyard.lib.switchyard import SwitchyardV2
-from switchyard.lib.translators.default_response_translator import (
-    DefaultResponseTranslator,
-)
 
 if TYPE_CHECKING:
     from switchyard.lib.factories.latency_service import (
@@ -324,27 +321,20 @@ class SwitchyardV2Recipes:
         # (Python-only ergonomic for tests / reproducible A/B runs).
         # ``RandomRoutingConfig.rng_seed`` is the serializable
         # equivalent for config-driven hosts; the instance kwarg
-        # overrides the seed when both are present.
+        # is now converted to rng_seed for the factory path.
         if rng is not None:
             import warnings
 
             warnings.warn(
                 "Passing a pre-built random.Random instance to random_routing_recipe() "
-                "is deprecated. Use RandomRoutingConfig.rng_seed instead. The rng= "
-                "bypass skips stats processors and factory-level wiring.",
+                "is deprecated. Use RandomRoutingConfig.rng_seed instead.",
                 DeprecationWarning,
                 stacklevel=2,
             )
-            from switchyard.lib.backends.random_routing_llm_backend import (
-                RandomRoutingLLMBackend,
-            )
-
-            return SwitchyardV2(
-                backend=RandomRoutingLLMBackend(config, rng=rng),
-                translator=DefaultResponseTranslator(),
-                request_processors=list(extra_request_processors) or None,
-                response_processors=list(extra_response_processors) or None,
-            )
+            # Get a seed from the pre-built RNG and use the factory path with rng_seed.
+            # This ensures stats processors and factory-level wiring are used.
+            seed = rng.randint(0, 2**32 - 1)
+            config = config.model_copy(update={"rng_seed": seed})
 
         return _bundle_to_switchyard_v2(
             MiddlewareBundle.from_factory(RandomRoutingFactory(), config),

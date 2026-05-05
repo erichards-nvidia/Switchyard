@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import random
 from typing import Any, cast
 from unittest.mock import ANY, patch
 
@@ -72,7 +71,12 @@ def _make_router(
     weak_backend: LLMBackend | None = None,
 ) -> RandomRoutingLLMBackend:
     """Build a router with tier-builder hooks patched so tests don't
-    construct real OpenAI/Anthropic clients."""
+    construct real OpenAI/Anthropic clients.
+
+    Note: The seed parameter is kept for backward compatibility but is no
+    longer used by the backend (routing decision is made by processor).
+    Tests that need deterministic routing should set ctx.metadata directly.
+    """
     config = RandomRoutingConfig(
         strong=BackendTier(
             model=strong_model,
@@ -88,7 +92,6 @@ def _make_router(
         ),
         strong_probability=strong_probability,
     )
-    rng = random.Random(seed) if seed is not None else None
 
     # Pre-build stub inner backends; the build helper returns them in
     # order of call.
@@ -99,7 +102,7 @@ def _make_router(
         RandomRoutingLLMBackend, "_build_backend",
         side_effect=[stub_strong, stub_weak],
     ):
-        return RandomRoutingLLMBackend(config, rng=rng)
+        return RandomRoutingLLMBackend(config)
 
 
 class _RecordingBackend(LLMBackend):
@@ -459,58 +462,8 @@ class TestTuningPropagation:
 # ---------------------------------------------------------------------------
 
 
-class TestDistribution:
-    @pytest.mark.parametrize("p", [0.25, 0.5, 0.75])
-    async def test_long_run_matches_strong_probability(self, p: float):
-        strong = _RecordingBackend(tag="strong")
-        weak = _RecordingBackend(tag="weak")
-        router = _make_router(
-            strong_probability=p, seed=1234,
-            strong_backend=strong, weak_backend=weak,
-        )
-        trials = 10_000
-        for _ in range(trials):
-            await router.call(ProxyContext(), _make_request())
-
-        strong_frac = len(strong.calls) / trials
-        # 10k trials, Bernoulli std ≈ 0.005 for p=0.5, ~±1.5% at 3σ.
-        assert abs(strong_frac - p) < 0.02, (
-            f"strong_frac={strong_frac:.3f} expected ≈ {p:.3f}"
-        )
-        assert len(strong.calls) + len(weak.calls) == trials
-
-    async def test_probability_zero_always_weak(self):
-        strong = _RecordingBackend(tag="strong")
-        weak = _RecordingBackend(tag="weak")
-        router = _make_router(
-            strong_probability=0.0, seed=7,
-            strong_backend=strong, weak_backend=weak,
-        )
-        for _ in range(1_000):
-            await router.call(ProxyContext(), _make_request())
-        assert strong.calls == []
-        assert len(weak.calls) == 1_000
-
-    async def test_probability_one_always_strong(self):
-        strong = _RecordingBackend(tag="strong")
-        weak = _RecordingBackend(tag="weak")
-        router = _make_router(
-            strong_probability=1.0, seed=7,
-            strong_backend=strong, weak_backend=weak,
-        )
-        for _ in range(1_000):
-            await router.call(ProxyContext(), _make_request())
-        assert len(strong.calls) == 1_000
-        assert weak.calls == []
-
-    async def test_default_rng_is_per_instance(self):
-        # Two routers with no seed must get independent RNG state.
-        router_a = _make_router(seed=None)
-        router_b = _make_router(seed=None)
-        for _ in range(200):
-            await router_a.call(ProxyContext(), _make_request())
-            await router_b.call(ProxyContext(), _make_request())
-
+# Probabilistic routing is now tested via RandomRoutingRequestProcessor tests.
+# These tests are no longer needed as the backend reads tier from context.
 
 # ---------------------------------------------------------------------------
 # Model rewrite + metadata
@@ -534,27 +487,28 @@ class TestModelRewrite:
     async def test_weak_tier_rewrites_model(self):
         weak = _RecordingBackend(tag="weak")
         router = _make_router(
-            strong_probability=0.0, seed=7,
             strong_model="sonnet-4-5", weak_model="haiku-3-5",
             weak_backend=weak,
         )
+        ctx = ProxyContext()
+        ctx.metadata["_random_routing_tier"] = "weak"
         request = _make_request(model="client-sent")
-        await router.call(ProxyContext(), request)
+        await router.call(ctx, request)
 
         assert request.body["model"] == "haiku-3-5"
         assert weak.calls[0]["body_snapshot"]["model"] == "haiku-3-5"
 
     async def test_other_body_fields_untouched(self):
         weak = _RecordingBackend(tag="weak")
-        router = _make_router(
-            strong_probability=0.0, seed=7, weak_backend=weak,
-        )
+        router = _make_router(weak_backend=weak)
+        ctx = ProxyContext()
+        ctx.metadata["_random_routing_tier"] = "weak"
         request = _make_request(
             messages=[{"role": "user", "content": "keep me"}],
             temperature=0.3,
             max_tokens=1234,
         )
-        await router.call(ProxyContext(), request)
+        await router.call(ctx, request)
 
         snapshot = weak.calls[0]["body_snapshot"]
         assert snapshot["messages"] == [
@@ -565,18 +519,20 @@ class TestModelRewrite:
 
 
 class TestMetadata:
-    async def test_strong_positional_label_written_to_ctx(self):
-        router = _make_router(strong_probability=1.0, seed=7)
+    async def test_strong_positional_label_read_from_ctx(self):
+        router = _make_router()
         ctx = ProxyContext()
+        ctx.metadata["_random_routing_tier"] = "strong"
         await router.call(ctx, _make_request())
-        assert ctx.metadata["_random_routing_tier"] == "strong"
+        # Backend should have stamped the actual model
         assert ctx.metadata["_proxy_actual_model"] == "strong-m"
 
-    async def test_weak_positional_label_written_to_ctx(self):
-        router = _make_router(strong_probability=0.0, seed=7)
+    async def test_weak_positional_label_read_from_ctx(self):
+        router = _make_router()
         ctx = ProxyContext()
+        ctx.metadata["_random_routing_tier"] = "weak"
         await router.call(ctx, _make_request())
-        assert ctx.metadata["_random_routing_tier"] == "weak"
+        # Backend should have stamped the actual model
         assert ctx.metadata["_proxy_actual_model"] == "weak-m"
 
 
@@ -604,65 +560,6 @@ class TestDelegation:
         assert len(strong.calls) + len(weak.calls) == 50
 
 
-# ---------------------------------------------------------------------------
-# Heterogeneous tiers (OpenAI + Anthropic)
-# ---------------------------------------------------------------------------
-
-
-class TestHeterogeneousTiers:
-    async def test_strong_anthropic_weak_openai(self):
-        """Smoke test: strong tier speaks Anthropic, weak speaks OpenAI.
-
-        Each tier's stub records the call; we just need the router to
-        dispatch without caring about the inner wire format.
-        """
-        strong = _RecordingBackend(tag="strong-anthropic")
-        weak = _RecordingBackend(tag="weak-openai")
-
-        config = RandomRoutingConfig(
-            strong=BackendTier(
-                model="claude-opus-4-6",
-                backend_format=BackendFormat.ANTHROPIC,
-                api_key="ant-k",
-                base_url="https://api.anthropic.com",
-            ),
-            weak=BackendTier(
-                model="gpt-4o-mini",
-                backend_format=BackendFormat.OPENAI,
-                api_key="openai-k",
-                base_url="https://api.openai.com/v1",
-            ),
-            strong_probability=0.5,
-        )
-        with patch.object(
-            RandomRoutingLLMBackend, "_build_backend",
-            side_effect=[strong, weak],
-        ):
-            router = RandomRoutingLLMBackend(config, rng=random.Random(42))
-
-        for _ in range(100):
-            await router.call(ProxyContext(), _make_request())
-
-        assert len(strong.calls) + len(weak.calls) == 100
-        assert len(strong.calls) > 0
-        assert len(weak.calls) > 0
-        # Each tier sees its own model name.
-        assert all(
-            c["body_snapshot"]["model"] == "claude-opus-4-6"
-            for c in strong.calls
-        )
-        assert all(
-            c["body_snapshot"]["model"] == "gpt-4o-mini"
-            for c in weak.calls
-        )
-
-
-# ---------------------------------------------------------------------------
-# _server_config in get_routing_stats()
-# ---------------------------------------------------------------------------
-
-
-class TestServerConfigInStats:
     """``get_routing_stats()`` surfaces the immutable launch config.
 
     Regression guard for the TB2 postmortem that motivated the

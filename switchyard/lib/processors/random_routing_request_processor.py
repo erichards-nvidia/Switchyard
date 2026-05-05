@@ -3,10 +3,9 @@
 
 """Random-routing :class:`RequestProcessor` for the IGW path.
 
-Standalone Switchyard puts random routing in the *backend* slot — see
-:class:`RandomRoutingLLMBackend` — because Switchyard owns the LLM
-call. NMP IGW supplies its own backend, so the routing decision must
-happen in a request processor instead.
+The routing decision happens in this request processor, decoupled from
+backend ownership. Standalone deployments can use this processor with
+their own backend; IGW hosts (NMP, Platform) use it with their backends.
 
 This processor is the IGW counterpart of
 :meth:`RandomRoutingLLMBackend._pick_tier` plus the request-mutation
@@ -36,8 +35,8 @@ from switchyard.lib.proxy_context import CTX_PROXY_ACTUAL_MODEL
 
 if TYPE_CHECKING:
     from switchyard.lib.chat_request.base import ChatRequest
-    from switchyard.lib.factories.random_routing.factory_igw import (
-        RandomRoutingIGWConfig,
+    from switchyard.lib.factories.random_routing import (
+        RandomRoutingConfig,
     )
     from switchyard.lib.proxy_context import ProxyContext
 
@@ -46,21 +45,19 @@ from switchyard.lib.roles import RequestProcessor
 log = logging.getLogger(__name__)
 
 
-class RandomRoutingIGWRequestProcessor(RequestProcessor):
-    """IGW-specific: pick a tier per request and stamp routing decision into context.
+class RandomRoutingRequestProcessor(RequestProcessor):
+    """Pick a tier per request and stamp routing decision into context.
 
-    Mirrors :meth:`RandomRoutingLLMBackend._pick_tier` semantics —
-    strict ``rng.random() < strong_probability`` so ``p=0.0`` always
-    picks weak and ``p=1.0`` always picks strong. The pre-built
-    ``rng`` argument exists for deterministic tests; production
+    Implements weighted-coin routing: ``rng.random() < strong_probability``
+    so ``p=0.0`` always picks weak and ``p=1.0`` always picks strong. The
+    pre-built ``rng`` argument exists for deterministic tests; production
     callers leave it ``None`` to get a fresh per-instance RNG seeded
-    from ``config.rng_seed`` (or system entropy if that's also
-    ``None``).
+    from ``config.rng_seed`` (or system entropy if that's also ``None``).
     """
 
     def __init__(
         self,
-        config: RandomRoutingIGWConfig,
+        config: RandomRoutingConfig,
         *,
         rng: random.Random | None = None,
     ) -> None:
