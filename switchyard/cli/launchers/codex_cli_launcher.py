@@ -66,6 +66,9 @@ from switchyard.lib.llm_client import OpenAILLMClient
 from switchyard.lib.processors.model_rewrite_request_processor import (
     ModelRewriteRequestProcessor,
 )
+from switchyard.lib.processors.random_routing_request_processor import (
+    RandomRoutingRequestProcessor,
+)
 from switchyard.lib.processors.stats_request_processor import StatsRequestProcessor
 from switchyard.lib.processors.stats_response_processor_accumulator import (
     StatsResponseProcessor,
@@ -413,6 +416,7 @@ def launch_codex_random_routing(
         request_processors=[
             StatsRequestProcessor(),
             *intake_request,
+            RandomRoutingRequestProcessor(config),
         ],
         backend=StatsLLMBackend(RandomRoutingLLMBackend(config), stats),
         response_processors=[

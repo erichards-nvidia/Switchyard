@@ -43,6 +43,9 @@ from switchyard.lib.factories.random_routing import (
     BackendTier,
     RandomRoutingConfig,
 )
+from switchyard.lib.processors.random_routing_request_processor import (
+    RandomRoutingRequestProcessor,
+)
 from switchyard.lib.proxy_context import ProxyContext
 
 # ---------------------------------------------------------------------------
@@ -588,6 +591,7 @@ class TestLaunchCodex:
         captured_switchyard: dict = {}
 
         def stub_spawn(switchyard, port):
+            captured_switchyard["switchyard"] = switchyard
             captured_switchyard["backend"] = switchyard._backend
             return _make_fake_server(started=True), MagicMock()
 
@@ -628,3 +632,7 @@ class TestLaunchCodex:
         backend = captured_switchyard["backend"]
         assert isinstance(backend, StatsLLMBackend)
         assert isinstance(backend._inner, RandomRoutingLLMBackend)
+        assert any(
+            isinstance(component, RandomRoutingRequestProcessor)
+            for component in captured_switchyard["switchyard"].iter_components()
+        )

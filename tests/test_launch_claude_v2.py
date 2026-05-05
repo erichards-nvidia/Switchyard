@@ -31,12 +31,21 @@ from switchyard.cli.launchers.claude_code_launcher import (
     _ModelRewriteRequestProcessor,
     _print_ready_banner,
     launch_claude,
+    launch_claude_random_routing,
 )
 from switchyard.cli.launchers.launch_intake_config import LaunchIntakeConfig
 from switchyard.lib.chat_request import (
     AnthropicChatRequest,
     OpenAIChatRequest,
     ResponsesChatRequest,
+)
+from switchyard.lib.factories.random_routing import (
+    BackendFormat,
+    BackendTier,
+    RandomRoutingConfig,
+)
+from switchyard.lib.processors.random_routing_request_processor import (
+    RandomRoutingRequestProcessor,
 )
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.stats_accumulator import StatsAccumulator
@@ -540,6 +549,61 @@ class TestLaunchClaude:
         backend = captured_switchyard["backend"]
         assert isinstance(backend, StatsLLMBackend)
         assert isinstance(backend._inner, OpenAILLMBackend)
+
+    def test_random_routing_launch_includes_routing_processor(self, monkeypatch):
+        """Launcher-built random routing must coin-flip before the backend."""
+        from switchyard.lib.backends.stats_llm_backend import StatsLLMBackend
+        from switchyard.lib.factories.random_routing import RandomRoutingLLMBackend
+
+        captured_switchyard: dict = {}
+
+        def stub_spawn(switchyard, port):
+            captured_switchyard["switchyard"] = switchyard
+            captured_switchyard["backend"] = switchyard._backend
+            fake_server = _make_fake_server(started=True)
+            return fake_server, MagicMock()
+
+        monkeypatch.setattr(
+            "switchyard.cli.launchers.claude_code_launcher._find_claude_binary",
+            lambda: "/fake/bin/claude",
+        )
+        monkeypatch.setattr(
+            "switchyard.cli.launchers.claude_code_launcher._find_free_port",
+            lambda: 54321,
+        )
+        monkeypatch.setattr(
+            "switchyard.cli.launchers.claude_code_launcher._spawn_proxy_thread",
+            stub_spawn,
+        )
+        monkeypatch.setattr(
+            subprocess, "run",
+            lambda cmd, env, check: subprocess.CompletedProcess(cmd, returncode=0),
+        )
+
+        config = RandomRoutingConfig(
+            strong=BackendTier(
+                model="strong/model",
+                backend_format=BackendFormat.OPENAI,
+                api_key="sk-test",
+                base_url="https://inference-api.nvidia.com/v1",
+            ),
+            weak=BackendTier(
+                model="weak/model",
+                backend_format=BackendFormat.OPENAI,
+                api_key="sk-test",
+                base_url="https://inference-api.nvidia.com/v1",
+            ),
+            strong_probability=0.25,
+        )
+        launch_claude_random_routing(config=config, port=None, claude_args=[])
+
+        backend = captured_switchyard["backend"]
+        assert isinstance(backend, StatsLLMBackend)
+        assert isinstance(backend._inner, RandomRoutingLLMBackend)
+        assert any(
+            isinstance(component, RandomRoutingRequestProcessor)
+            for component in captured_switchyard["switchyard"].iter_components()
+        )
 
     def test_proxy_never_ready_returns_error(self, monkeypatch):
         fake_server = _make_fake_server(started=False)  # never flips to True

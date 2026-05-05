@@ -13,11 +13,11 @@ Implements two UXes on top of a single chain-agnostic runner:
   with translation), then spawn ``claude`` against the proxy.
 * ``nemo-switchyard launch claude --preset <id>`` — weighted-coin
   random routing across the preset's strong / weak tiers.  Same
-  supervisor loop, different chain: the
-  :class:`RandomRoutingLLMBackend` picks a tier per request so every
-  Claude Code call is a fresh coin toss, while ``ANTHROPIC_MODEL`` is
-  pinned to the preset's strong model for display purposes only (the
-  router rewrites ``body["model"]`` regardless).
+  supervisor loop, different chain: a
+  :class:`RandomRoutingRequestProcessor` picks a tier per request and
+  the :class:`RandomRoutingLLMBackend` dispatches to that tier, while
+  ``ANTHROPIC_MODEL`` is pinned to the preset's strong model for
+  display purposes only.
 
 In both modes ``ANTHROPIC_BASE_URL`` / ``ANTHROPIC_AUTH_TOKEN`` /
 ``ANTHROPIC_MODEL`` are preset (ollama convention) so Claude Code
@@ -82,6 +82,9 @@ from switchyard.lib.backends.stats_llm_backend import StatsLLMBackend
 from switchyard.lib.llm_client import OpenAILLMClient
 from switchyard.lib.processors.model_rewrite_request_processor import (
     ModelRewriteRequestProcessor,
+)
+from switchyard.lib.processors.random_routing_request_processor import (
+    RandomRoutingRequestProcessor,
 )
 from switchyard.lib.processors.stats_request_processor import StatsRequestProcessor
 from switchyard.lib.processors.stats_response_processor_accumulator import (
@@ -530,11 +533,10 @@ def launch_claude_random_routing(
 ) -> int:
     """Start a V2 random-routing proxy and run ``claude`` against it.
 
-    Each request rolls ``rng.random() < strong_probability`` inside
-    the :class:`RandomRoutingLLMBackend`; the picked tier's model
-    and wire format are used for that request only.  The
-    ``ANTHROPIC_MODEL`` env var is pinned to ``config.strong.model``
-    (cosmetic only — the router rewrites the body model per request).
+    Each request rolls ``rng.random() < strong_probability`` in
+    :class:`RandomRoutingRequestProcessor`; the backend reads that
+    decision and dispatches to the picked tier.  The ``ANTHROPIC_MODEL``
+    env var is pinned to ``config.strong.model`` (cosmetic only).
 
     Returns the ``claude`` process's exit code (or ``127`` if the
     binary wasn't found, ``130`` on Ctrl-C).
@@ -552,6 +554,7 @@ def launch_claude_random_routing(
         request_processors=[
             StatsRequestProcessor(),
             *intake_request,
+            RandomRoutingRequestProcessor(config),
         ],
         backend=StatsLLMBackend(RandomRoutingLLMBackend(config), stats),
         response_processors=[
