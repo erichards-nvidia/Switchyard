@@ -438,6 +438,35 @@ async def test_streaming_anthropic_response_translates_back_to_openai() -> None:
 
 
 @pytest.mark.asyncio
+async def test_streaming_anthropic_cache_usage_translates_back_to_openai() -> None:
+    ctx = ProxyContext(
+        metadata={
+            CTX_ORIGINAL_FORMAT: ChatRequestType.OPENAI_CHAT,
+            CTX_ORIGINAL_REQUEST: {"model": "gpt-client"},
+        }
+    )
+    events = _anthropic_events()
+    events[0]["message"]["usage"] = {
+        "input_tokens": 3,
+        "cache_creation_input_tokens": 4,
+        "cache_read_input_tokens": 2,
+        "output_tokens": 0,
+    }
+    response = AnthropicStreamingChatResponse(AnthropicResponseStream(_aiter(events)))
+
+    result = await FormatTranslateResponseProcessor().process(ctx, response)
+
+    assert isinstance(result, StreamingChatResponse)
+    chunks = [chunk.model_dump(exclude_none=True) for chunk in await _collect(result.stream)]
+    usage = chunks[-1]["usage"]
+    assert usage["prompt_tokens"] == 9
+    assert usage["completion_tokens"] == 1
+    assert usage["total_tokens"] == 10
+    assert usage["prompt_tokens_details"]["cached_tokens"] == 2
+    assert usage["prompt_tokens_details"]["cache_creation_tokens"] == 4
+
+
+@pytest.mark.asyncio
 async def test_streaming_responses_response_translates_back_to_openai() -> None:
     ctx = ProxyContext(
         metadata={

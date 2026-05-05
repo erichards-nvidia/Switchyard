@@ -1268,6 +1268,7 @@ def _merge_anthropic_usage(target: dict[str, int], usage: object) -> None:
     for key in (
         "input_tokens",
         "output_tokens",
+        "cache_creation_input_tokens",
         "cache_read_input_tokens",
     ):
         value = usage.get(key)
@@ -1278,16 +1279,24 @@ def _merge_anthropic_usage(target: dict[str, int], usage: object) -> None:
 def _openai_usage_from_anthropic(usage: Mapping[str, int]) -> dict[str, Any] | None:
     if not usage:
         return None
-    prompt_tokens = usage.get("input_tokens", 0)
+    cache_creation_tokens = usage.get("cache_creation_input_tokens", 0)
+    cache_read_tokens = usage.get("cache_read_input_tokens", 0)
+    prompt_tokens = (
+        usage.get("input_tokens", 0)
+        + cache_creation_tokens
+        + cache_read_tokens
+    )
     completion_tokens = usage.get("output_tokens", 0)
     result: dict[str, Any] = {
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
         "total_tokens": prompt_tokens + completion_tokens,
     }
-    cached_tokens = usage.get("cache_read_input_tokens")
-    if isinstance(cached_tokens, int):
-        result["prompt_tokens_details"] = {"cached_tokens": cached_tokens}
+    if cache_creation_tokens or cache_read_tokens:
+        result["prompt_tokens_details"] = {
+            "cached_tokens": cache_read_tokens,
+            "cache_creation_tokens": cache_creation_tokens,
+        }
     return result
 
 
