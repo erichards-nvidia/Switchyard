@@ -1,0 +1,211 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) NVIDIA Corporation
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator
+from typing import Any
+
+import pytest
+from openai.types.chat import ChatCompletionChunk
+
+from switchyard.lib.chat_request.base import ChatRequestType
+from switchyard.lib.chat_request.openai_chat import OpenAIChatRequest
+from switchyard.lib.chat_response.anthropic import (
+    AnthropicResponseStream,
+    AnthropicStreamingChatResponse,
+)
+from switchyard.lib.chat_response.openai_chat import ResponseStream, StreamingChatResponse
+from switchyard.lib.chat_response.openai_responses import ResponsesApiStreamingChatResponse
+from switchyard.lib.processors.format_translate import (
+    FormatTranslateResponseProcessor,
+    StampOriginalFormatProcessor,
+)
+from switchyard.lib.proxy_context import (
+    CTX_ORIGINAL_FORMAT,
+    CTX_ORIGINAL_REQUEST,
+    ProxyContext,
+)
+
+
+async def _aiter(items: list[Any]) -> AsyncIterator[Any]:
+    for item in items:
+        yield item
+
+
+def _chat_chunk(
+    *,
+    content: str | None = None,
+    finish_reason: str | None = None,
+) -> ChatCompletionChunk:
+    delta: dict[str, Any] = {}
+    if content is not None:
+        delta["content"] = content
+    return ChatCompletionChunk.model_validate(
+        {
+            "id": "chatcmpl-test",
+            "object": "chat.completion.chunk",
+            "created": 1700000000,
+            "model": "backend-model",
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": delta,
+                    "finish_reason": finish_reason,
+                }
+            ],
+        }
+    )
+
+
+def _anthropic_events() -> list[dict[str, Any]]:
+    return [
+        {
+            "type": "message_start",
+            "message": {
+                "id": "msg_test",
+                "type": "message",
+                "role": "assistant",
+                "content": [],
+                "model": "claude-upstream",
+                "stop_reason": None,
+                "stop_sequence": None,
+                "usage": {"input_tokens": 3, "output_tokens": 0},
+            },
+        },
+        {
+            "type": "content_block_start",
+            "index": 0,
+            "content_block": {"type": "text", "text": ""},
+        },
+        {
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": "text_delta", "text": "hello"},
+        },
+        {"type": "content_block_stop", "index": 0},
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+            "usage": {"output_tokens": 1},
+        },
+        {"type": "message_stop"},
+    ]
+
+
+async def _collect(stream: AsyncIterator[Any]) -> list[Any]:
+    return [item async for item in stream]
+
+
+def _frame_data(frame: str) -> dict[str, Any]:
+    data_line = next(line for line in frame.splitlines() if line.startswith("data: "))
+    return json.loads(data_line.removeprefix("data: "))
+
+
+@pytest.mark.asyncio
+async def test_stamp_original_format_preserves_original_body_snapshot() -> None:
+    body = {"model": "gpt-client", "messages": [{"role": "user", "content": "hi"}]}
+    ctx = ProxyContext()
+
+    await StampOriginalFormatProcessor().process(ctx, OpenAIChatRequest(body))
+    body["messages"][0]["content"] = "mutated"
+
+    assert ctx.metadata[CTX_ORIGINAL_FORMAT] is ChatRequestType.OPENAI_CHAT
+    assert ctx.metadata[CTX_ORIGINAL_REQUEST] == {
+        "model": "gpt-client",
+        "messages": [{"role": "user", "content": "hi"}],
+    }
+
+
+@pytest.mark.asyncio
+async def test_streaming_openai_response_translates_back_to_anthropic() -> None:
+    ctx = ProxyContext(
+        metadata={
+            CTX_ORIGINAL_FORMAT: ChatRequestType.ANTHROPIC,
+            CTX_ORIGINAL_REQUEST: {"model": "claude-client"},
+        }
+    )
+    response = StreamingChatResponse(
+        ResponseStream(
+            _aiter(
+                [
+                    _chat_chunk(content="hel"),
+                    _chat_chunk(content="lo", finish_reason="stop"),
+                ]
+            )
+        )
+    )
+
+    result = await FormatTranslateResponseProcessor().process(ctx, response)
+
+    assert isinstance(result, AnthropicStreamingChatResponse)
+    events = await _collect(result.stream)
+    text = "".join(
+        event["delta"]["text"]
+        for event in events
+        if event["type"] == "content_block_delta" and event["delta"]["type"] == "text_delta"
+    )
+    assert events[0]["message"]["model"] == "claude-client"
+    assert text == "hello"
+    assert [event["type"] for event in events].count("content_block_start") == 1
+
+
+@pytest.mark.asyncio
+async def test_streaming_openai_response_translates_back_to_responses() -> None:
+    ctx = ProxyContext(
+        metadata={
+            CTX_ORIGINAL_FORMAT: ChatRequestType.OPENAI_RESPONSES,
+            CTX_ORIGINAL_REQUEST: {"model": "responses-client", "input": "hi"},
+        }
+    )
+    response = StreamingChatResponse(
+        ResponseStream(
+            _aiter(
+                [
+                    _chat_chunk(content="hel"),
+                    _chat_chunk(content="lo", finish_reason="stop"),
+                ]
+            )
+        )
+    )
+
+    result = await FormatTranslateResponseProcessor().process(ctx, response)
+
+    assert isinstance(result, ResponsesApiStreamingChatResponse)
+    frames = await _collect(result.stream)
+    payloads = [_frame_data(frame) for frame in frames]
+    assert payloads[0]["response"]["model"] == "responses-client"
+    assert (
+        "".join(
+            payload["delta"]
+            for payload in payloads
+            if payload["type"] == "response.output_text.delta"
+        )
+        == "hello"
+    )
+    assert payloads[-1]["type"] == "response.completed"
+
+
+@pytest.mark.asyncio
+async def test_streaming_anthropic_response_translates_back_to_openai() -> None:
+    ctx = ProxyContext(
+        metadata={
+            CTX_ORIGINAL_FORMAT: ChatRequestType.OPENAI_CHAT,
+            CTX_ORIGINAL_REQUEST: {"model": "gpt-client"},
+        }
+    )
+    response = AnthropicStreamingChatResponse(
+        AnthropicResponseStream(_aiter(_anthropic_events())),
+    )
+
+    result = await FormatTranslateResponseProcessor().process(ctx, response)
+
+    assert isinstance(result, StreamingChatResponse)
+    chunks = [chunk.model_dump(exclude_none=True) for chunk in await _collect(result.stream)]
+    assert chunks[0]["choices"][0]["delta"] == {"role": "assistant"}
+    assert chunks[1]["model"] == "claude-upstream"
+    assert chunks[1]["choices"][0]["delta"]["content"] == "hello"
+    assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
+    assert chunks[-1]["usage"]["prompt_tokens"] == 3
+    assert chunks[-1]["usage"]["completion_tokens"] == 1

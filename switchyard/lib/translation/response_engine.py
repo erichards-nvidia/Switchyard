@@ -40,6 +40,7 @@ from switchyard.lib.chat_response.openai_responses import (
 from switchyard.lib.translation.anthropic_openai import (
     convert_anthropic_response_to_openai,
     convert_openai_response_to_anthropic,
+    stream_anthropic_to_openai,
     stream_openai_to_anthropic,
 )
 from switchyard.lib.translation.responses_openai import (
@@ -80,6 +81,7 @@ class ChatResponseTranslationEngine:
         - ``ResponsesApiChatResponse`` → ``CompletionChatResponse``
     - Streaming (``translate_stream``):
         - ``StreamingChatResponse``   → OpenAI chunks (passthrough)
+        - ``AnthropicStreamingChatResponse`` → OpenAI chunks
         - ``StreamingChatResponse``   → Anthropic event dicts
         - ``StreamingChatResponse``   → Responses SSE frames
 
@@ -251,6 +253,9 @@ class ChatResponseTranslationEngine:
         if isinstance(request, OpenAIChatRequest):
             if isinstance(response, StreamingChatResponse):
                 return response.stream
+            if isinstance(response, AnthropicStreamingChatResponse):
+                model = request.body.get("model", "unknown")
+                return stream_anthropic_to_openai(response.stream, model=str(model))
         elif isinstance(request, AnthropicChatRequest):
             if isinstance(response, AnthropicStreamingChatResponse):
                 return response.stream

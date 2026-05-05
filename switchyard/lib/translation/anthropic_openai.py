@@ -22,6 +22,7 @@ import hashlib
 import json
 import logging
 import re
+import time
 import uuid
 from collections.abc import AsyncGenerator, Iterable, Mapping
 from typing import Any
@@ -35,6 +36,7 @@ from anthropic.types import (
     ToolUnionParam,
 )
 from openai.types.chat import (
+    ChatCompletionChunk,
     ChatCompletionMessageParam,
     ChatCompletionToolChoiceOptionParam,
 )
@@ -1018,6 +1020,300 @@ def _map_anthropic_stop_reason_to_openai(stop_reason: str | None) -> str:
 
 
 # -----------------------------------------------------------------------------
+# Anthropic → OpenAI (Streaming Response)
+# -----------------------------------------------------------------------------
+
+async def stream_anthropic_to_openai(
+    events: Any,
+    *,
+    model: str = "unknown",
+) -> AsyncGenerator[ChatCompletionChunk, None]:
+    """Convert Anthropic streaming events to OpenAI ChatCompletionChunk objects."""
+    stream_id = f"chatcmpl_{uuid.uuid4().hex[:24]}"
+    created = int(time.time())
+    current_model = model
+    started = False
+    finished = False
+    next_tool_index = 0
+    tool_indexes: dict[int, int] = {}
+    usage: dict[str, int] = {}
+
+    async for event in events:
+        event_dict = _anthropic_stream_event_dict(event)
+        event_type = event_dict.get("type")
+
+        if event_type == "message_start":
+            message = event_dict.get("message")
+            if isinstance(message, Mapping):
+                msg_id = message.get("id")
+                msg_model = message.get("model")
+                if isinstance(msg_id, str) and msg_id:
+                    stream_id = _chat_completion_stream_id(msg_id)
+                if isinstance(msg_model, str) and msg_model:
+                    current_model = msg_model
+                _merge_anthropic_usage(usage, message.get("usage"))
+            if not started:
+                yield _openai_stream_chunk(
+                    stream_id=stream_id,
+                    created=created,
+                    model=current_model,
+                    delta={"role": "assistant"},
+                )
+                started = True
+            continue
+
+        if event_type == "content_block_start":
+            if not started:
+                yield _openai_stream_chunk(
+                    stream_id=stream_id,
+                    created=created,
+                    model=current_model,
+                    delta={"role": "assistant"},
+                )
+                started = True
+
+            index = _int_value(event_dict.get("index"), 0)
+            block = event_dict.get("content_block")
+            if not isinstance(block, Mapping):
+                continue
+            block_type = block.get("type")
+            if block_type == "text":
+                text = block.get("text")
+                if isinstance(text, str) and text:
+                    yield _openai_stream_chunk(
+                        stream_id=stream_id,
+                        created=created,
+                        model=current_model,
+                        delta={"content": text},
+                    )
+                continue
+            if block_type == "tool_use":
+                tool_index = tool_indexes.setdefault(index, next_tool_index)
+                if tool_index == next_tool_index:
+                    next_tool_index += 1
+                yield _openai_tool_call_chunk(
+                    stream_id=stream_id,
+                    created=created,
+                    model=current_model,
+                    index=tool_index,
+                    tool_id=_str_value(block.get("id")),
+                    name=_str_value(block.get("name")),
+                    arguments=_json_arguments_delta(block.get("input")),
+                )
+            continue
+
+        if event_type == "content_block_delta":
+            if not started:
+                yield _openai_stream_chunk(
+                    stream_id=stream_id,
+                    created=created,
+                    model=current_model,
+                    delta={"role": "assistant"},
+                )
+                started = True
+
+            delta = event_dict.get("delta")
+            if not isinstance(delta, Mapping):
+                continue
+            delta_type = delta.get("type")
+            if delta_type == "text_delta":
+                text = delta.get("text")
+                if isinstance(text, str) and text:
+                    yield _openai_stream_chunk(
+                        stream_id=stream_id,
+                        created=created,
+                        model=current_model,
+                        delta={"content": text},
+                    )
+                continue
+            if delta_type == "thinking_delta":
+                thinking = delta.get("thinking")
+                if isinstance(thinking, str) and thinking:
+                    yield _openai_stream_chunk(
+                        stream_id=stream_id,
+                        created=created,
+                        model=current_model,
+                        delta={"reasoning_content": thinking},
+                    )
+                continue
+            if delta_type == "input_json_delta":
+                block_index = _int_value(event_dict.get("index"), 0)
+                tool_index = tool_indexes.setdefault(block_index, next_tool_index)
+                if tool_index == next_tool_index:
+                    next_tool_index += 1
+                partial_json = delta.get("partial_json")
+                if isinstance(partial_json, str) and partial_json:
+                    yield _openai_tool_call_chunk(
+                        stream_id=stream_id,
+                        created=created,
+                        model=current_model,
+                        index=tool_index,
+                        arguments=partial_json,
+                    )
+            continue
+
+        if event_type == "message_delta":
+            delta = event_dict.get("delta")
+            stop_reason = None
+            if isinstance(delta, Mapping):
+                stop_reason = delta.get("stop_reason")
+            _merge_anthropic_usage(usage, event_dict.get("usage"))
+            if not started:
+                yield _openai_stream_chunk(
+                    stream_id=stream_id,
+                    created=created,
+                    model=current_model,
+                    delta={"role": "assistant"},
+                )
+                started = True
+            yield _openai_stream_chunk(
+                stream_id=stream_id,
+                created=created,
+                model=current_model,
+                delta={},
+                finish_reason=_map_anthropic_stop_reason_to_openai(
+                    stop_reason if isinstance(stop_reason, str) else None,
+                ),
+                usage=_openai_usage_from_anthropic(usage),
+            )
+            finished = True
+            continue
+
+        if event_type == "message_stop" and not finished:
+            if not started:
+                yield _openai_stream_chunk(
+                    stream_id=stream_id,
+                    created=created,
+                    model=current_model,
+                    delta={"role": "assistant"},
+                )
+            yield _openai_stream_chunk(
+                stream_id=stream_id,
+                created=created,
+                model=current_model,
+                delta={},
+                finish_reason="stop",
+                usage=_openai_usage_from_anthropic(usage),
+            )
+            finished = True
+
+
+def _anthropic_stream_event_dict(event: object) -> Mapping[str, Any]:
+    if isinstance(event, Mapping):
+        return event
+    if hasattr(event, "model_dump"):
+        dumped = event.model_dump(exclude_none=True)
+        return dumped if isinstance(dumped, Mapping) else {}
+    return {}
+
+
+def _openai_stream_chunk(
+    *,
+    stream_id: str,
+    created: int,
+    model: str,
+    delta: Mapping[str, Any],
+    finish_reason: str | None = None,
+    usage: Mapping[str, Any] | None = None,
+) -> ChatCompletionChunk:
+    payload: dict[str, Any] = {
+        "id": stream_id,
+        "object": "chat.completion.chunk",
+        "created": created,
+        "model": model,
+        "choices": [{
+            "index": 0,
+            "delta": dict(delta),
+            "finish_reason": finish_reason,
+        }],
+    }
+    if usage is not None:
+        payload["usage"] = dict(usage)
+    return ChatCompletionChunk.model_validate(payload)
+
+
+def _openai_tool_call_chunk(
+    *,
+    stream_id: str,
+    created: int,
+    model: str,
+    index: int,
+    tool_id: str | None = None,
+    name: str | None = None,
+    arguments: str | None = None,
+) -> ChatCompletionChunk:
+    function: dict[str, str] = {}
+    if name:
+        function["name"] = name
+    if arguments:
+        function["arguments"] = arguments
+    tool_call: dict[str, Any] = {
+        "index": index,
+        "type": "function",
+        "function": function,
+    }
+    if tool_id:
+        tool_call["id"] = tool_id
+    return _openai_stream_chunk(
+        stream_id=stream_id,
+        created=created,
+        model=model,
+        delta={"tool_calls": [tool_call]},
+    )
+
+
+def _merge_anthropic_usage(target: dict[str, int], usage: object) -> None:
+    if not isinstance(usage, Mapping):
+        return
+    for key in (
+        "input_tokens",
+        "output_tokens",
+        "cache_read_input_tokens",
+    ):
+        value = usage.get(key)
+        if isinstance(value, int):
+            target[key] = value
+
+
+def _openai_usage_from_anthropic(usage: Mapping[str, int]) -> dict[str, Any] | None:
+    if not usage:
+        return None
+    prompt_tokens = usage.get("input_tokens", 0)
+    completion_tokens = usage.get("output_tokens", 0)
+    result: dict[str, Any] = {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": prompt_tokens + completion_tokens,
+    }
+    cached_tokens = usage.get("cache_read_input_tokens")
+    if isinstance(cached_tokens, int):
+        result["prompt_tokens_details"] = {"cached_tokens": cached_tokens}
+    return result
+
+
+def _chat_completion_stream_id(message_id: str) -> str:
+    if message_id.startswith("chatcmpl"):
+        return message_id
+    return f"chatcmpl_{message_id.removeprefix('msg_')}"
+
+
+def _json_arguments_delta(value: object) -> str | None:
+    if isinstance(value, str):
+        return value if value else None
+    if isinstance(value, Mapping) and value:
+        return json.dumps(dict(value))
+    return None
+
+
+def _int_value(value: object, default: int) -> int:
+    return value if isinstance(value, int) else default
+
+
+def _str_value(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+# -----------------------------------------------------------------------------
 # OpenAI → Anthropic (Streaming Response)
 # -----------------------------------------------------------------------------
 
@@ -1065,6 +1361,7 @@ async def stream_openai_to_anthropic(
     next_block_idx = 0
     text_block_idx = 0
     text_block_started = False
+    emitted_content_block = False
     tool_calls: dict[int, dict[str, Any]] = {}
     stop_reason = "end_turn"
 
@@ -1110,6 +1407,7 @@ async def stream_openai_to_anthropic(
                     "content_block": {"type": "text", "text": ""},
                 }
                 text_block_started = True
+                emitted_content_block = True
 
             output_tokens += 1
             yield {
@@ -1171,6 +1469,7 @@ async def stream_openai_to_anthropic(
                     },
                 }
                 tool_calls[tc_index]["started"] = True
+                emitted_content_block = True
 
                 # Flush any buffered input_json
                 if tool_calls[tc_index]["input_json"]:
@@ -1203,7 +1502,7 @@ async def stream_openai_to_anthropic(
             yield {"type": "content_block_stop", "index": tc_data["block_index"]}
 
     # Empty response: emit a minimal text block so the event stream is valid
-    if not text_block_started and not tool_calls:
+    if not emitted_content_block:
         yield {
             "type": "content_block_start",
             "index": 0,

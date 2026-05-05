@@ -40,24 +40,30 @@ decoupled — neither imports the other.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from collections.abc import AsyncIterator, Mapping
+from copy import deepcopy
+from typing import TYPE_CHECKING, cast
 
 from switchyard.lib.backends.backend_tier import BackendFormat
 from switchyard.lib.chat_request import ChatRequest, ChatRequestType
 from switchyard.lib.chat_response.anthropic import (
     AnthropicChatResponse,
+    AnthropicResponseStream,
     AnthropicStreamingChatResponse,
 )
 from switchyard.lib.chat_response.openai_chat import (
     CompletionChatResponse,
+    ResponseStream,
     StreamingChatResponse,
 )
 from switchyard.lib.chat_response.openai_responses import (
     ResponsesApiChatResponse,
+    ResponsesApiStream,
     ResponsesApiStreamingChatResponse,
 )
 from switchyard.lib.proxy_context import (
     CTX_ORIGINAL_FORMAT,
+    CTX_ORIGINAL_REQUEST,
     CTX_PROXY_ACTUAL_MODEL,
     CTX_TARGET_FORMAT,
 )
@@ -70,6 +76,13 @@ from switchyard.lib.translation.response_engine import (
 )
 
 if TYPE_CHECKING:
+    from anthropic.types import RawMessageStreamEvent
+    from anthropic.types.message_create_params import MessageCreateParamsBase
+    from openai.types.chat import ChatCompletionChunk
+    from openai.types.chat.completion_create_params import CompletionCreateParamsBase
+    from openai.types.responses import ResponseStreamEvent
+    from openai.types.responses.response_create_params import ResponseCreateParamsBase
+
     from switchyard.lib.chat_response.base import ChatResponse
     from switchyard.lib.factories.translate.factory import TranslateConfig
     from switchyard.lib.proxy_context import ProxyContext
@@ -140,6 +153,10 @@ class StampOriginalFormatProcessor(RequestProcessor):
 
     async def process(self, ctx: ProxyContext, request: ChatRequest) -> ChatRequest:
         ctx.metadata[CTX_ORIGINAL_FORMAT] = request.request_type
+        if CTX_ORIGINAL_REQUEST not in ctx.metadata:
+            body = getattr(request, "body", None)
+            if isinstance(body, Mapping):
+                ctx.metadata[CTX_ORIGINAL_REQUEST] = deepcopy(dict(body))
         return request
 
 
@@ -181,11 +198,9 @@ class FormatTranslateResponseProcessor(ResponseProcessor):
     is already in the original format or when ``CTX_ORIGINAL_FORMAT``
     is absent.
 
-    Streaming responses pass through unchanged for the moment —
-    :class:`ChatResponseTranslationEngine` does support streaming
-    translation but only when the original ``ChatRequest`` is in
-    hand, and IGW's response-processor slot doesn't carry the
-    request. Streaming + cross-format on the IGW path is a follow-up.
+    Streaming responses use the original request body captured in
+    context to preserve target-format stream metadata such as model
+    names while translating lazily.
     """
 
     async def process(self, ctx: ProxyContext, response: ChatResponse) -> ChatResponse:
@@ -197,14 +212,12 @@ class FormatTranslateResponseProcessor(ResponseProcessor):
                 f"ctx.metadata[{CTX_ORIGINAL_FORMAT!r}] must be a ChatRequestType, "
                 f"got {type(original).__name__}",
             )
-        # Streaming translation needs the original request body for
-        # Responses API model-name plumbing; defer to a later iteration.
         if isinstance(response, (
             StreamingChatResponse,
             AnthropicStreamingChatResponse,
             ResponsesApiStreamingChatResponse,
         )):
-            return response
+            return _translate_streaming_response(ctx, response, original)
         if _matches_format(response, original):
             return response
         if original is ChatRequestType.OPENAI_CHAT:
@@ -212,19 +225,67 @@ class FormatTranslateResponseProcessor(ResponseProcessor):
         if original is ChatRequestType.ANTHROPIC:
             return ChatResponseTranslationEngine.to_anthropic(response)
         if original is ChatRequestType.OPENAI_RESPONSES:
-            # ``to_responses`` needs the original request body to fill
-            # in the model name; pull it from context if present, else
-            # pass an empty dict and let the engine fall back to the
-            # response body's model field.
-            from switchyard.lib.proxy_context import CTX_ORIGINAL_REQUEST
-
-            original_body = ctx.metadata.get(CTX_ORIGINAL_REQUEST) or {}
             return ChatResponseTranslationEngine.to_responses(
-                response, original_body=original_body,
+                response, original_body=_original_body(ctx),
             )
         raise NotImplementedError(
             f"Unsupported original format for response translation: {original!r}",
         )
+
+
+def _translate_streaming_response(
+    ctx: ProxyContext,
+    response: ChatResponse,
+    original: ChatRequestType,
+) -> ChatResponse:
+    if _matches_streaming_format(response, original):
+        return response
+
+    translated = ChatResponseTranslationEngine.translate_stream(
+        _request_for_original_format(original, _original_body(ctx)),
+        response,
+    )
+    if original is ChatRequestType.OPENAI_CHAT:
+        return StreamingChatResponse(
+            ResponseStream(cast("AsyncIterator[ChatCompletionChunk]", translated)),
+        )
+    if original is ChatRequestType.ANTHROPIC:
+        return AnthropicStreamingChatResponse(
+            AnthropicResponseStream(
+                cast("AsyncIterator[RawMessageStreamEvent]", translated),
+            ),
+        )
+    if original is ChatRequestType.OPENAI_RESPONSES:
+        return ResponsesApiStreamingChatResponse(
+            ResponsesApiStream(cast("AsyncIterator[ResponseStreamEvent]", translated)),
+        )
+    raise NotImplementedError(
+        f"Unsupported original format for streaming response translation: {original!r}",
+    )
+
+
+def _request_for_original_format(
+    original: ChatRequestType,
+    body: dict[str, object],
+) -> ChatRequest:
+    from switchyard.lib.chat_request.anthropic import AnthropicChatRequest
+    from switchyard.lib.chat_request.openai_chat import OpenAIChatRequest
+    from switchyard.lib.chat_request.openai_responses import ResponsesChatRequest
+
+    if original is ChatRequestType.OPENAI_CHAT:
+        return OpenAIChatRequest(cast("CompletionCreateParamsBase", body))
+    if original is ChatRequestType.ANTHROPIC:
+        return AnthropicChatRequest(cast("MessageCreateParamsBase", body))
+    if original is ChatRequestType.OPENAI_RESPONSES:
+        return ResponsesChatRequest(cast("ResponseCreateParamsBase", body))
+    raise NotImplementedError(f"Unsupported original format: {original!r}")
+
+
+def _original_body(ctx: ProxyContext) -> dict[str, object]:
+    body = ctx.metadata.get(CTX_ORIGINAL_REQUEST)
+    if isinstance(body, Mapping):
+        return dict(body)
+    return {}
 
 
 def _matches_format(response: ChatResponse, target: ChatRequestType) -> bool:
@@ -235,6 +296,16 @@ def _matches_format(response: ChatResponse, target: ChatRequestType) -> bool:
         return isinstance(response, AnthropicChatResponse)
     if target is ChatRequestType.OPENAI_RESPONSES:
         return isinstance(response, ResponsesApiChatResponse)
+    raise AssertionError(f"Exhausted all ChatRequestType variants: {target}")
+
+
+def _matches_streaming_format(response: ChatResponse, target: ChatRequestType) -> bool:
+    if target is ChatRequestType.OPENAI_CHAT:
+        return isinstance(response, StreamingChatResponse)
+    if target is ChatRequestType.ANTHROPIC:
+        return isinstance(response, AnthropicStreamingChatResponse)
+    if target is ChatRequestType.OPENAI_RESPONSES:
+        return isinstance(response, ResponsesApiStreamingChatResponse)
     raise AssertionError(f"Exhausted all ChatRequestType variants: {target}")
 
 
