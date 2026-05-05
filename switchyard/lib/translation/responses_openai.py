@@ -27,9 +27,12 @@ Mapping summary (response):
 """
 
 import json
+import time
 import uuid
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Mapping
 from typing import Any
+
+from openai.types.chat import ChatCompletionChunk
 
 # -----------------------------------------------------------------------------
 # Responses API -> Chat Completions (Request)
@@ -639,6 +642,237 @@ def _responses_usage_to_chat_completion(usage: Any) -> dict[str, Any] | None:
                 "reasoning_tokens": reasoning_tokens,
             }
     return result
+
+
+# -----------------------------------------------------------------------------
+# Responses API -> Chat Completions (Streaming)
+# -----------------------------------------------------------------------------
+
+async def stream_responses_to_chat_completion_chunks(
+    responses_stream: Any,
+    *,
+    model: str = "unknown",
+) -> AsyncGenerator[ChatCompletionChunk, None]:
+    """Convert Responses API streaming events to ChatCompletionChunk objects."""
+    stream_id = f"chatcmpl_{uuid.uuid4().hex[:24]}"
+    created = int(time.time())
+    current_model = model
+    started = False
+    finished = False
+    saw_tool_call = False
+    tool_indexes: dict[int, int] = {}
+    next_tool_index = 0
+    tool_arguments: dict[int, str] = {}
+
+    async for event in responses_stream:
+        event_dict = _dump_response_mapping(event)
+        event_type = event_dict.get("type")
+        response = event_dict.get("response")
+        if isinstance(response, dict):
+            stream_id = _chat_completion_stream_id(str(response.get("id") or stream_id))
+            current_model = str(response.get("model") or current_model)
+            created_at = response.get("created_at")
+            if isinstance(created_at, (int, float)):
+                created = int(created_at)
+
+        if event_type == "response.created":
+            if not started:
+                yield _chat_stream_chunk(
+                    stream_id=stream_id,
+                    created=created,
+                    model=current_model,
+                    delta={"role": "assistant"},
+                )
+                started = True
+            continue
+
+        if event_type == "response.output_text.delta":
+            if not started:
+                yield _chat_stream_chunk(
+                    stream_id=stream_id,
+                    created=created,
+                    model=current_model,
+                    delta={"role": "assistant"},
+                )
+                started = True
+            delta = event_dict.get("delta")
+            if isinstance(delta, str) and delta:
+                yield _chat_stream_chunk(
+                    stream_id=stream_id,
+                    created=created,
+                    model=current_model,
+                    delta={"content": delta},
+                )
+            continue
+
+        if event_type == "response.output_item.added":
+            item = event_dict.get("item")
+            if not isinstance(item, dict) or item.get("type") != "function_call":
+                continue
+            output_index = _int_value(event_dict.get("output_index"), 0)
+            tool_index = tool_indexes.setdefault(output_index, next_tool_index)
+            if tool_index == next_tool_index:
+                next_tool_index += 1
+            saw_tool_call = True
+            arguments = _str_value(item.get("arguments"))
+            if arguments:
+                tool_arguments[output_index] = arguments
+            yield _chat_tool_call_chunk(
+                stream_id=stream_id,
+                created=created,
+                model=current_model,
+                index=tool_index,
+                tool_id=_str_value(item.get("call_id") or item.get("id")),
+                name=_str_value(item.get("name")),
+                arguments=arguments,
+            )
+            continue
+
+        if event_type == "response.function_call_arguments.delta":
+            output_index = _int_value(event_dict.get("output_index"), 0)
+            tool_index = tool_indexes.setdefault(output_index, next_tool_index)
+            if tool_index == next_tool_index:
+                next_tool_index += 1
+            delta = event_dict.get("delta")
+            if isinstance(delta, str) and delta:
+                saw_tool_call = True
+                tool_arguments[output_index] = tool_arguments.get(output_index, "") + delta
+                yield _chat_tool_call_chunk(
+                    stream_id=stream_id,
+                    created=created,
+                    model=current_model,
+                    index=tool_index,
+                    arguments=delta,
+                )
+            continue
+
+        if event_type == "response.output_item.done":
+            item = event_dict.get("item")
+            if not isinstance(item, dict) or item.get("type") != "function_call":
+                continue
+            output_index = _int_value(event_dict.get("output_index"), 0)
+            arguments = _str_value(item.get("arguments"))
+            if arguments and arguments != tool_arguments.get(output_index):
+                tool_index = tool_indexes.setdefault(output_index, next_tool_index)
+                if tool_index == next_tool_index:
+                    next_tool_index += 1
+                saw_tool_call = True
+                yield _chat_tool_call_chunk(
+                    stream_id=stream_id,
+                    created=created,
+                    model=current_model,
+                    index=tool_index,
+                    arguments=arguments,
+                )
+            continue
+
+        if event_type == "response.completed":
+            if not started:
+                yield _chat_stream_chunk(
+                    stream_id=stream_id,
+                    created=created,
+                    model=current_model,
+                    delta={"role": "assistant"},
+                )
+                started = True
+            yield _chat_stream_chunk(
+                stream_id=stream_id,
+                created=created,
+                model=current_model,
+                delta={},
+                finish_reason="tool_calls" if saw_tool_call else "stop",
+                usage=(
+                    _responses_usage_to_chat_completion(response.get("usage"))
+                    if isinstance(response, dict)
+                    else None
+                ),
+            )
+            finished = True
+
+    if not finished:
+        if not started:
+            yield _chat_stream_chunk(
+                stream_id=stream_id,
+                created=created,
+                model=current_model,
+                delta={"role": "assistant"},
+            )
+        yield _chat_stream_chunk(
+            stream_id=stream_id,
+            created=created,
+            model=current_model,
+            delta={},
+            finish_reason="tool_calls" if saw_tool_call else "stop",
+        )
+
+
+def _chat_stream_chunk(
+    *,
+    stream_id: str,
+    created: int,
+    model: str,
+    delta: Mapping[str, Any],
+    finish_reason: str | None = None,
+    usage: Mapping[str, Any] | None = None,
+) -> ChatCompletionChunk:
+    payload: dict[str, Any] = {
+        "id": stream_id,
+        "object": "chat.completion.chunk",
+        "created": created,
+        "model": model,
+        "choices": [{
+            "index": 0,
+            "delta": dict(delta),
+            "finish_reason": finish_reason,
+        }],
+    }
+    if usage is not None:
+        payload["usage"] = dict(usage)
+    return ChatCompletionChunk.model_validate(payload)
+
+
+def _chat_tool_call_chunk(
+    *,
+    stream_id: str,
+    created: int,
+    model: str,
+    index: int,
+    tool_id: str | None = None,
+    name: str | None = None,
+    arguments: str | None = None,
+) -> ChatCompletionChunk:
+    function: dict[str, str] = {}
+    if name:
+        function["name"] = name
+    if arguments:
+        function["arguments"] = arguments
+    tool_call: dict[str, Any] = {
+        "index": index,
+        "type": "function",
+        "function": function,
+    }
+    if tool_id:
+        tool_call["id"] = tool_id
+    return _chat_stream_chunk(
+        stream_id=stream_id,
+        created=created,
+        model=model,
+        delta={"tool_calls": [tool_call]},
+    )
+
+
+def _chat_completion_stream_id(response_id: str) -> str:
+    if response_id.startswith("chatcmpl"):
+        return response_id
+    return f"chatcmpl_{response_id.removeprefix('resp_')}"
+
+
+def _int_value(value: object, default: int) -> int:
+    return value if isinstance(value, int) else default
+
+
+def _str_value(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
 
 
 # -----------------------------------------------------------------------------

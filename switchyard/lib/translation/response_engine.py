@@ -47,6 +47,7 @@ from switchyard.lib.translation.responses_openai import (
     convert_chat_response_to_responses,
     convert_responses_response_to_chat_completions,
     stream_chat_to_responses_sse,
+    stream_responses_to_chat_completion_chunks,
 )
 
 if TYPE_CHECKING:
@@ -82,8 +83,11 @@ class ChatResponseTranslationEngine:
     - Streaming (``translate_stream``):
         - ``StreamingChatResponse``   → OpenAI chunks (passthrough)
         - ``AnthropicStreamingChatResponse`` → OpenAI chunks
+        - ``ResponsesApiStreamingChatResponse`` → OpenAI chunks
         - ``StreamingChatResponse``   → Anthropic event dicts
+        - ``ResponsesApiStreamingChatResponse`` → Anthropic event dicts
         - ``StreamingChatResponse``   → Responses SSE frames
+        - ``AnthropicStreamingChatResponse`` → Responses SSE frames
 
     All other combinations raise ``NotImplementedError``.
     """
@@ -256,18 +260,41 @@ class ChatResponseTranslationEngine:
             if isinstance(response, AnthropicStreamingChatResponse):
                 model = request.body.get("model", "unknown")
                 return stream_anthropic_to_openai(response.stream, model=str(model))
+            if isinstance(response, ResponsesApiStreamingChatResponse):
+                model = request.body.get("model", "unknown")
+                return stream_responses_to_chat_completion_chunks(
+                    response.stream,
+                    model=str(model),
+                )
         elif isinstance(request, AnthropicChatRequest):
             if isinstance(response, AnthropicStreamingChatResponse):
                 return response.stream
             if isinstance(response, StreamingChatResponse):
                 model = request.body.get("model", "unknown")
                 return stream_openai_to_anthropic(response.stream, model=model)
+            if isinstance(response, ResponsesApiStreamingChatResponse):
+                model = str(request.body.get("model", "unknown"))
+                chat_stream = stream_responses_to_chat_completion_chunks(
+                    response.stream,
+                    model=model,
+                )
+                return stream_openai_to_anthropic(chat_stream, model=model)
         elif isinstance(request, ResponsesChatRequest):
             if isinstance(response, ResponsesApiStreamingChatResponse):
                 return response.stream
             if isinstance(response, StreamingChatResponse):
                 return stream_chat_to_responses_sse(
                     response.stream, original_body=dict(request.body),
+                )
+            if isinstance(response, AnthropicStreamingChatResponse):
+                model = str(request.body.get("model", "unknown"))
+                chat_stream = stream_anthropic_to_openai(
+                    response.stream,
+                    model=model,
+                )
+                return stream_chat_to_responses_sse(
+                    chat_stream,
+                    original_body=dict(request.body),
                 )
         else:
             raise NotImplementedError(
