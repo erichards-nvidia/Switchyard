@@ -3,7 +3,7 @@
 
 """End-to-end inference tests using a mock LLM backend.
 
-Exercises the full HTTP stack — FastAPI endpoints → SwitchyardV2 chain →
+Exercises the full HTTP stack — FastAPI endpoints → Switchyard chain →
 mock backend → response translation — without touching any live LLM provider.
 
 All tests run offline: no API keys, no network access, no running model.
@@ -37,9 +37,9 @@ from switchyard.lib.chat_response.openai_chat import (
 )
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.roles import LLMBackend
-from switchyard.lib.switchyard import SwitchyardV2
+from switchyard.lib.switchyard import Switchyard
 from switchyard.lib.translators.default_response_translator import DefaultResponseTranslator
-from switchyard.server.switchyard_v2_app import build_switchyard_v2_app
+from switchyard.server.switchyard_app import build_switchyard_app
 
 # ---------------------------------------------------------------------------
 # Mock LLM backends
@@ -182,20 +182,20 @@ def _make_chunks(*, model: str = "mock-model", content: str = _REPLY) -> list[Ch
 
 @pytest.fixture
 def app() -> FastAPI:
-    switchyard = SwitchyardV2(
+    switchyard = Switchyard(
         backend=_MockLLMBackend(_make_completion()),
         translator=DefaultResponseTranslator(),
     )
-    return build_switchyard_v2_app(switchyard)
+    return build_switchyard_app(switchyard)
 
 
 @pytest.fixture
 def streaming_app() -> FastAPI:
-    switchyard = SwitchyardV2(
+    switchyard = Switchyard(
         backend=_StreamingMockLLMBackend(_make_chunks()),
         translator=DefaultResponseTranslator(),
     )
-    return build_switchyard_v2_app(switchyard)
+    return build_switchyard_app(switchyard)
 
 
 @pytest.fixture
@@ -219,11 +219,11 @@ async def streaming_client(streaming_app: FastAPI) -> AsyncIterator[httpx.AsyncC
 @pytest.fixture
 def tool_call_app() -> FastAPI:
     """App backed by a mock that always returns a tool-calling completion."""
-    switchyard = SwitchyardV2(
+    switchyard = Switchyard(
         backend=_MockLLMBackend(_make_tool_call_completion()),
         translator=DefaultResponseTranslator(),
     )
-    return build_switchyard_v2_app(switchyard)
+    return build_switchyard_app(switchyard)
 
 
 @pytest.fixture
@@ -238,11 +238,11 @@ async def tool_call_client(tool_call_app: FastAPI) -> AsyncIterator[httpx.AsyncC
 @pytest.fixture
 def raising_app() -> FastAPI:
     """App backed by a mock that always raises a generic backend error."""
-    switchyard = SwitchyardV2(
+    switchyard = Switchyard(
         backend=_RaisingMockLLMBackend(RuntimeError("backend boom")),
         translator=DefaultResponseTranslator(),
     )
-    return build_switchyard_v2_app(switchyard)
+    return build_switchyard_app(switchyard)
 
 
 @pytest.fixture

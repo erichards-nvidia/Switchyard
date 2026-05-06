@@ -8,10 +8,10 @@ host's chain: the request pipeline, the response pipeline, and
 **optionally** an :class:`LLMBackend` and a :class:`ResponseTranslator`.
 Hosts that own their own backend (NMP IGW today) ignore the optional
 slots and slot the request/response pipelines around their own backend.
-Standalone callers (the SwitchyardV2 CLI, tests, internal recipes) can
+Standalone callers (the Switchyard CLI, tests, internal recipes) can
 ask the factory for a full chain by populating all four slots and then
-call :meth:`MiddlewareBundle.to_switchyard_v2` to get a runnable
-:class:`SwitchyardV2`.
+call :meth:`MiddlewareBundle.to_switchyard` to get a runnable
+:class:`Switchyard`.
 
 Why a dataclass and not a 4-tuple:
 
@@ -22,7 +22,7 @@ Why a dataclass and not a 4-tuple:
   protocol (e.g. a factory that contributes both pipelines and a
   pre-validated translator is just three populated fields, not a
   signature change).
-* Lets us add helpers — ``to_switchyard_v2`` here, lifecycle wiring
+* Lets us add helpers — ``to_switchyard`` here, lifecycle wiring
   later — on a single type instead of free functions taking a tuple.
 """
 
@@ -38,7 +38,7 @@ if TYPE_CHECKING:
     from switchyard.lib.request_pipeline import RequestPipeline
     from switchyard.lib.response_pipeline import ResponsePipeline
     from switchyard.lib.roles import LLMBackend, ResponseTranslator
-    from switchyard.lib.switchyard import SwitchyardV2
+    from switchyard.lib.switchyard import Switchyard
 
 
 @dataclass(frozen=True)
@@ -73,7 +73,7 @@ class MiddlewareBundle:
         """Assemble a bundle by calling all four part-builders on ``factory``.
 
         Use this from standalone-Switchyard call sites (recipes, the
-        SwitchyardV2 CLI, tests) that want a full chain. Hosts that only
+        Switchyard CLI, tests) that want a full chain. Hosts that only
         need pipelines (NMP IGW) should call
         :meth:`MiddlewareFactory.build_request_pipeline` /
         :meth:`MiddlewareFactory.build_response_pipeline` directly so
@@ -87,14 +87,14 @@ class MiddlewareBundle:
             translator=factory.build_translator(config),
         )
 
-    def to_switchyard_v2(self) -> SwitchyardV2:
-        """Build a runnable :class:`SwitchyardV2` from this bundle.
+    def to_switchyard(self) -> Switchyard:
+        """Build a runnable :class:`Switchyard` from this bundle.
 
         Requires both :attr:`backend` and :attr:`translator` to be
         populated — a full chain needs all four roles. Raises
         ``ValueError`` otherwise so misuse fails fast at the call site.
         """
-        from switchyard.lib.switchyard import SwitchyardV2
+        from switchyard.lib.switchyard import Switchyard
 
         if self.backend is None or self.translator is None:
             missing = [
@@ -106,9 +106,9 @@ class MiddlewareBundle:
                 if value is None
             ]
             raise ValueError(
-                f"MiddlewareBundle.to_switchyard_v2() requires {missing} to be set"
+                f"MiddlewareBundle.to_switchyard() requires {missing} to be set"
             )
-        return SwitchyardV2(
+        return Switchyard(
             request_processors=list(self.request_pipeline.processors) or None,
             backend=self.backend,
             response_processors=list(self.response_pipeline.processors) or None,

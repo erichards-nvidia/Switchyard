@@ -1,13 +1,13 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""One-command ``codex`` + V2 proxy supervisor.
+"""One-command ``codex`` + proxy supervisor.
 
 Sibling of :mod:`switchyard.cli.launchers.claude_code_launcher`, but
 spawns the OpenAI Codex CLI instead of Claude Code:
 
-* ``nemo-switchyard launch codex --model <name>`` — single-model
-  passthrough.  Spin up an in-process V2 passthrough proxy on a free
+* ``switchyard launch codex --model <name>`` — single-model
+  passthrough.  Spin up an in-process passthrough proxy on a free
   local port, wire up an OpenAI Chat backend with a model-rewrite
   request processor, then spawn ``codex`` against the proxy.
 
@@ -74,7 +74,7 @@ from switchyard.lib.processors.stats_response_processor_accumulator import (
     StatsResponseProcessor,
 )
 from switchyard.lib.stats_accumulator import StatsAccumulator
-from switchyard.lib.switchyard import SwitchyardV2
+from switchyard.lib.switchyard import Switchyard
 from switchyard.lib.translators.default_response_translator import (
     DefaultResponseTranslator,
 )
@@ -135,7 +135,7 @@ def _build_switchyard(
     *,
     extra_request_processors: Sequence[RequestProcessor] = (),
     extra_response_processors: Sequence[ResponseProcessor] = (),
-) -> SwitchyardV2:
+) -> Switchyard:
     """OpenAI translation chain with live stats.
 
     Codex always speaks ``POST /v1/responses``; ``OpenAILLMBackend``
@@ -147,7 +147,7 @@ def _build_switchyard(
     have a "native passthrough" path to fall through to.
     """
     client = OpenAILLMClient(api_key=api_key, base_url=base_url, timeout=timeout)
-    return SwitchyardV2(
+    return Switchyard(
         request_processors=[
             StatsRequestProcessor(),
             *extra_request_processors,
@@ -163,7 +163,7 @@ def _build_switchyard(
 
 
 def _spawn_proxy_thread(
-    switchyard: SwitchyardV2, port: int,
+    switchyard: Switchyard, port: int,
 ) -> tuple[uvicorn.Server, threading.Thread]:
     """Run uvicorn in a background daemon thread, return (server, thread)."""
     return spawn_proxy_thread(
@@ -194,7 +194,7 @@ def _provider_overrides(
       — point at the local proxy.
     * ``model_providers.switchyard.wire_api="responses"`` — codex's
       Responses-API wire format, which our
-      :class:`SwitchyardV2ResponsesEndpoint` accepts at ``/v1/responses``.
+      :class:`ResponsesEndpoint` accepts at ``/v1/responses``.
     * ``model_providers.switchyard.env_key="OPENAI_API_KEY"`` — name of
       the env var codex reads the bearer token from.
     * ``model_providers.switchyard.requires_openai_auth=false`` — opt
@@ -290,7 +290,7 @@ def _supervise_codex(
 
 
 def _run_codex_with_switchyard(
-    switchyard: SwitchyardV2,
+    switchyard: Switchyard,
     *,
     display_model: str,
     port: int | None,
@@ -371,7 +371,7 @@ def launch_codex(
     codex_args: list[str],
     intake: LaunchIntakeConfig | None = None,
 ) -> int:
-    """Start a V2 passthrough proxy and run ``codex`` against it.
+    """Start a passthrough proxy and run ``codex`` against it.
 
     Single-model UX — every ``/v1/responses`` request has its model
     rewritten to ``model`` and forwarded to ``base_url`` via the
@@ -408,11 +408,11 @@ def launch_codex_random_routing(
     codex_args: list[str],
     intake: LaunchIntakeConfig | None = None,
 ) -> int:
-    """Start a V2 random-routing proxy and run ``codex`` against it."""
+    """Start a random-routing proxy and run ``codex`` against it."""
 
     stats = StatsAccumulator()
     intake_request, intake_response = build_intake_processors(intake)
-    switchyard = SwitchyardV2(
+    switchyard = Switchyard(
         request_processors=[
             StatsRequestProcessor(),
             *intake_request,

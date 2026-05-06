@@ -18,7 +18,7 @@ ModelListTarget = Literal["all", "claude", "codex"]
 
 @dataclass(frozen=True)
 class ModelListRequest:
-    """Inputs for rendering ``nemo-switchyard models``."""
+    """Inputs for rendering ``switchyard models``."""
 
     target: ModelListTarget = "all"
     query: str | None = None

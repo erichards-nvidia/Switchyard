@@ -1,18 +1,13 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""HTTP endpoint serving a ``SwitchyardV2`` as ``POST /v1/messages`` (Anthropic Messages API).
+"""HTTP endpoint serving a ``Switchyard`` as ``POST /v1/messages`` (Anthropic Messages API).
 
 Paper-thin by design: wrap the raw JSON body in ``AnthropicChatRequest``,
-run the V2 chain, serialize the result.  All Anthropic ↔ OpenAI format
+run the chain, serialize the result.  All Anthropic ↔ OpenAI format
 conversion lives inside the chain (``ChatRequestTranslationEngine`` and
 ``ChatResponseTranslationEngine``), so the endpoint itself contains zero
 translation logic.
-
-Contrast with V1's ``AnthropicMessagesEndpoint`` which does the
-conversion inline (message format, tool_use/tool_result extraction,
-streaming SSE) — several hundred lines collapse to ~30 here because the
-chain owns the heavy lifting.
 
 Streaming contract:
 
@@ -49,8 +44,8 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
-class SwitchyardV2AnthropicMessagesEndpoint(NemoSwitchyardEndpoint):
-    """Composable endpoint that exposes ``POST /v1/messages`` for V2."""
+class AnthropicMessagesEndpoint(NemoSwitchyardEndpoint):
+    """Composable endpoint that exposes ``POST /v1/messages``."""
 
     def register(self, app: FastAPI) -> None:
         """Attach ``POST /v1/messages`` onto *app*."""
@@ -58,7 +53,7 @@ class SwitchyardV2AnthropicMessagesEndpoint(NemoSwitchyardEndpoint):
 
         @router.post("/v1/messages", response_model=None)
         async def anthropic_messages(request: Request) -> Response:
-            obj = request.app.state.switchyard_v2
+            obj = request.app.state.switchyard
             body: MessageCreateParamsBase = await request.json()
             model = str(body.get("model", "<none>"))
             switchyard: Any
@@ -106,4 +101,4 @@ class SwitchyardV2AnthropicMessagesEndpoint(NemoSwitchyardEndpoint):
                 return JSONResponse(content=result.model_dump())
             return JSONResponse(content=result)
 
-        app.include_router(router, tags=["Anthropic Compatible (V2)"])
+        app.include_router(router, tags=["Anthropic Compatible"])

@@ -12,17 +12,17 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from switchyard.lib.endpoints.anthropic_messages_endpoint import (
-    SwitchyardV2AnthropicMessagesEndpoint,
+    AnthropicMessagesEndpoint,
 )
-from switchyard.lib.endpoints.openai_chat_endpoint import SwitchyardV2OpenAIChatEndpoint
-from switchyard.lib.endpoints.responses_endpoint import SwitchyardV2ResponsesEndpoint
+from switchyard.lib.endpoints.openai_chat_endpoint import OpenAIChatEndpoint
+from switchyard.lib.endpoints.responses_endpoint import ResponsesEndpoint
 from switchyard.lib.middleware_registry import MiddlewareRegistry
-from switchyard.lib.switchyard import SwitchyardV2
-from switchyard.server.switchyard_v2_app import build_switchyard_v2_app
+from switchyard.lib.switchyard import Switchyard
+from switchyard.server.switchyard_app import build_switchyard_app
 
 
 def _make_chain(name: str = "chain") -> MagicMock:
-    chain = MagicMock(spec=SwitchyardV2)
+    chain = MagicMock(spec=Switchyard)
     chain.call = AsyncMock(return_value={"chain": name})
     chain.iter_components.return_value = [MagicMock(name=f"{name}-component")]
     return chain
@@ -30,10 +30,10 @@ def _make_chain(name: str = "chain") -> MagicMock:
 
 def _make_app(registry: MiddlewareRegistry) -> TestClient:
     app = FastAPI()
-    app.state.switchyard_v2 = registry
-    SwitchyardV2OpenAIChatEndpoint().register(app)
-    SwitchyardV2AnthropicMessagesEndpoint().register(app)
-    SwitchyardV2ResponsesEndpoint().register(app)
+    app.state.switchyard = registry
+    OpenAIChatEndpoint().register(app)
+    AnthropicMessagesEndpoint().register(app)
+    ResponsesEndpoint().register(app)
     return TestClient(app, raise_server_exceptions=False)
 
 
@@ -77,16 +77,16 @@ class TestMiddlewareRegistry:
 
         assert registry.lookup_switchyard("gpt-4o") is specific
 
-    def test_state_key_matches_switchyard_v2(self) -> None:
-        assert MiddlewareRegistry.state_key == SwitchyardV2.state_key == "switchyard_v2"
+    def test_state_key_matches_switchyard(self) -> None:
+        assert MiddlewareRegistry.state_key == Switchyard.state_key == "switchyard"
 
     def test_iter_components_deduplicates_shared_instances(self) -> None:
         shared = MagicMock(name="shared")
         unique_a = MagicMock(name="unique-a")
         unique_b = MagicMock(name="unique-b")
-        default = MagicMock(spec=SwitchyardV2)
+        default = MagicMock(spec=Switchyard)
         default.iter_components.return_value = [shared, unique_a]
-        specific = MagicMock(spec=SwitchyardV2)
+        specific = MagicMock(spec=Switchyard)
         specific.iter_components.return_value = [shared, unique_b]
         registry = MiddlewareRegistry()
         registry.set_default(default)
@@ -100,11 +100,11 @@ class TestMiddlewareRegistry:
         assert len(components) == 3
 
 
-def test_build_switchyard_v2_app_accepts_registry() -> None:
+def test_build_switchyard_app_accepts_registry() -> None:
     registry = MiddlewareRegistry()
-    app = build_switchyard_v2_app(registry)
+    app = build_switchyard_app(registry)
 
-    assert app.state.switchyard_v2 is registry
+    assert app.state.switchyard is registry
 
 
 @pytest.mark.parametrize(

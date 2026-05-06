@@ -2,14 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """Contract tests for the ``app.state`` wiring between
-``build_switchyard_v2_app`` and the three V2 inbound endpoint handlers.
+``build_switchyard_app`` and the three inbound endpoint handlers.
 
 The bug fixed in PR #28 was that the factory wrote ``app.state.switchyard``
-while every endpoint read ``app.state.switchyard_v2`` — the server started
+while every endpoint read ``app.state.switchyard`` — the server started
 cleanly and unit tests stayed green, but every request hit
 ``AttributeError`` at runtime.
 
-These tests pin both sides of the contract against ``SwitchyardV2.state_key``
+These tests pin both sides of the contract against ``Switchyard.state_key``
 so a future rename either updates everything together or fails CI.
 """
 
@@ -28,24 +28,24 @@ from switchyard.lib.chat_request.base import ChatRequest, ChatRequestType
 from switchyard.lib.chat_response.base import ChatResponse
 from switchyard.lib.chat_response.openai_chat import CompletionChatResponse
 from switchyard.lib.endpoints.anthropic_messages_endpoint import (
-    SwitchyardV2AnthropicMessagesEndpoint,
+    AnthropicMessagesEndpoint,
 )
 from switchyard.lib.endpoints.openai_chat_endpoint import (
-    SwitchyardV2OpenAIChatEndpoint,
+    OpenAIChatEndpoint,
 )
 from switchyard.lib.endpoints.responses_endpoint import (
-    SwitchyardV2ResponsesEndpoint,
+    ResponsesEndpoint,
 )
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.roles import LLMBackend
-from switchyard.lib.switchyard import SwitchyardV2
+from switchyard.lib.switchyard import Switchyard
 from switchyard.lib.translators.default_response_translator import DefaultResponseTranslator
-from switchyard.server.switchyard_v2_app import build_switchyard_v2_app
+from switchyard.server.switchyard_app import build_switchyard_app
 
 _ENDPOINT_CLASSES = (
-    SwitchyardV2OpenAIChatEndpoint,
-    SwitchyardV2AnthropicMessagesEndpoint,
-    SwitchyardV2ResponsesEndpoint,
+    OpenAIChatEndpoint,
+    AnthropicMessagesEndpoint,
+    ResponsesEndpoint,
 )
 
 
@@ -71,25 +71,25 @@ class _StubBackend(LLMBackend):
         return CompletionChatResponse(completion)
 
 
-def _build_app() -> tuple[FastAPI, SwitchyardV2]:
-    switchyard = SwitchyardV2(backend=_StubBackend(), translator=DefaultResponseTranslator())
-    app = build_switchyard_v2_app(switchyard)
+def _build_app() -> tuple[FastAPI, Switchyard]:
+    switchyard = Switchyard(backend=_StubBackend(), translator=DefaultResponseTranslator())
+    app = build_switchyard_app(switchyard)
     return app, switchyard
 
 
-def test_state_key_constant_is_switchyard_v2() -> None:
+def test_state_key_constant_is_switchyard() -> None:
     """Pin the expected key. If this changes, every reader must change too."""
-    assert SwitchyardV2.state_key == "switchyard_v2"
+    assert Switchyard.state_key == "switchyard"
 
 
 def test_factory_writes_switchyard_to_state_key_constant() -> None:
-    """``build_switchyard_v2_app`` must store the instance under ``SwitchyardV2.state_key``.
+    """``build_switchyard_app`` must store the instance under ``Switchyard.state_key``.
 
     Direct regression guard for PR #28: the factory previously wrote to
-    ``app.state.switchyard`` (wrong) instead of ``app.state.switchyard_v2``.
+    ``app.state.switchyard`` (wrong) instead of ``app.state.switchyard``.
     """
     app, switchyard = _build_app()
-    stored = getattr(app.state, SwitchyardV2.state_key)
+    stored = getattr(app.state, Switchyard.state_key)
     assert stored is switchyard
 
 
@@ -99,16 +99,16 @@ def test_factory_writes_switchyard_to_state_key_constant() -> None:
     ids=lambda c: c.__name__,
 )
 def test_endpoint_module_reads_state_key_constant(endpoint_cls: type) -> None:
-    """Each V2 endpoint module must read from the same key the factory writes.
+    """Each endpoint module must read from the same key the factory writes.
 
     Source-level check rather than a runtime assertion because the contract
     is "the literal attribute name agrees" — a runtime test still passes if
     both sides are wrong-and-matching, but the source check fails the moment
-    either side drifts from ``SwitchyardV2.state_key``.
+    either side drifts from ``Switchyard.state_key``.
     """
     module = inspect.getmodule(endpoint_cls)
     assert module is not None
-    expected = f"request.app.state.{SwitchyardV2.state_key}"
+    expected = f"request.app.state.{Switchyard.state_key}"
     source = inspect.getsource(module)
     assert expected in source, (
         f"{endpoint_cls.__name__} does not read from {expected!r}; "

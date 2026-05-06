@@ -1,84 +1,83 @@
-# Nemo Switchyard — Development Guide
+# Switchyard — Development Guide
 
 Setup, testing, project layout, and contribution conventions for hacking on
-Nemo Switchyard itself. If you only want to **use** the package, see
+Switchyard itself. If you only want to **use** the package, see
 [README.md](README.md).
 
-For deeper architectural docs, see [AGENTS.md](AGENTS.md),
-[docs/V2_REFACTOR.md](docs/V2_REFACTOR.md), and
-[docs/STRONG_TYPES.md](docs/STRONG_TYPES.md).
+For deeper architectural docs, see [AGENTS.md](AGENTS.md) and
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Setup
 
-Clone the repo and run `setup.sh`, which installs [uv](https://github.com/astral-sh/uv)
-if needed and creates a `.venv`:
+Switchyard uses [uv](https://github.com/astral-sh/uv) to manage the virtualenv
+and dependencies. Install `uv` first if you don't have it
+(`curl -LsSf https://astral.sh/uv/install.sh | sh`), then:
 
 ```bash
-git clone https://github.com/NVIDIA/nemo-switchyard.git
-cd nemo-switchyard
+git clone https://github.com/NVIDIA-dev/switchyard.git
+cd switchyard
 
-./setup.sh
+uv sync                      # creates .venv, installs core + dev tooling
 source .venv/bin/activate
 ```
 
-### Setup Options
+`dev` is a PEP 735 dependency group (uv's default), so a bare `uv sync` already
+installs pytest, ruff, mypy, and friends. Use `uv sync --group dev` if you want
+to be explicit. Dev tooling is **not** part of the published wheel's METADATA,
+so it never appears in downstream vulnerability scans.
+
+To pull in optional user-facing features as well:
 
 ```bash
-./setup.sh              # Basic installation
-./setup.sh --dev        # Development (pytest, ruff, mypy)
-./setup.sh --test       # Dev + Claude CLI + OpenCode CLI
-./setup.sh --python 3.12 --dev  # Specify Python version
+uv sync --extra cli      # add prompt-toolkit
+uv sync --extra gpu      # add routellm + torch + transformers
+uv sync --extra intake   # add nemo-platform
+uv sync --all-extras     # everything (dev group is still included by default)
 ```
 
-### Direct uv Commands
-
-```bash
-uv sync                 # Basic install (creates .venv)
-uv sync --extra dev     # Development dependencies
-```
+(`server` is already pulled in by the dev group, so you don't need
+`--extra server` for local development.)
 
 ## Project Structure
 
 ```
-nemo-switchyard/
-├── nemo_switchyard/
-│   ├── __init__.py                        # Public API exports (V2 only)
-│   └── foundation/                        # V2 typed chain, CLI, launchers, recipes
-│       ├── chat_request/                  # Typed request containers
-│       ├── chat_response/                 # Typed response containers
-│       ├── translation/                   # Request/response conversion engines
-│       ├── cli/
-│       │   ├── switchyard_v2_cli.py       # V2 CLI: nemo-switchyard
-│       │   ├── config/user_config.py      # User-level defaults + credentials
-│       │   ├── model_catalog/             # GET /models discovery + default selection
-│       │   └── tui/                       # Interactive model/config selection
-│       ├── launchers/                     # Claude Code and Codex supervisors
-│       ├── infra/                         # SwitchyardV2 roles, backends, endpoints
-│       ├── server/                        # V2 app factory and shared server plumbing
-│       └── usage_cases/                   # Production V2 wirings
-├── examples/                              # Usage examples
-├── tests/
-│   ├── test_*.py                          # Unit tests
-│   ├── v2/                                # V2-specific tests
-│   └── offline_production_tests/          # End-to-end integration tests
-├── benchmark/                             # Benchmark suite (BFCL, HLE, GAIA, etc.)
-├── secrets/                               # API keys (git-ignored)
-├── setup.sh
+switchyard/
+├── switchyard/                    # The package itself
+│   ├── __init__.py                # Public API exports (single source of truth)
+│   ├── lib/                       # Core library
+│   │   ├── roles.py               # RequestProcessor, LLMBackend, ResponseProcessor, ResponseTranslator ABCs
+│   │   ├── switchyard.py          # Switchyard chain executor
+│   │   ├── recipes.py             # SwitchyardRecipes (passthrough, random_routing, routellm, …)
+│   │   ├── proxy_context.py       # ProxyContext — per-request state
+│   │   ├── chat_request/          # Typed request hierarchy
+│   │   ├── chat_response/         # Typed response hierarchy
+│   │   ├── translation/           # Format conversion engines
+│   │   ├── backends/              # LLMBackend implementations
+│   │   ├── processors/            # RequestProcessor / ResponseProcessor implementations
+│   │   ├── translators/           # ResponseTranslator implementations
+│   │   ├── factories/             # MiddlewareFactory implementations + configs
+│   │   └── endpoints/             # FastAPI endpoint wrappers (require [server])
+│   ├── cli/                       # CLI entry point + launchers (requires [cli])
+│   └── server/                    # FastAPI app factory + verify helpers (requires [server])
+├── tests/                         # Pytest unit tests (no API keys required)
+├── examples/                      # Minimal usage examples
+├── docs/                          # Architecture, getting started, publication
+├── secrets/                       # Local credential template (git-ignored)
 └── pyproject.toml
 ```
 
 ## Development Workflow
 
 ```bash
-./setup.sh --dev
+uv sync
 source .venv/bin/activate
 
 # Run unit tests
-pytest tests/ -v
+uv run pytest tests/ -v
 
 # Lint and type check
-ruff check .
-mypy nemo_switchyard
+uv run ruff check .
+uv run mypy switchyard
 ```
 
 > **Pre-commit gate:** `uv run ruff check .` must pass with zero errors before
@@ -86,45 +85,20 @@ mypy nemo_switchyard
 
 ## Integration Tests
 
-Integration tests run the full server flow with real API calls against the
-NVIDIA inference API.
+The default unit suite runs without any API keys or network access. Live
+end-to-end tests against real LLM backends are not part of the public CI
+pipeline today; if you want to write one, set credentials and target your
+backend directly:
 
 ```bash
-# Set credentials
-export NVIDIA_API_KEY="your-key"
-# Or use secrets file:
-cp secrets/secrets.template.json secrets/secrets.json
+export OPENAI_API_KEY="sk-..."
+# or NVIDIA_API_KEY / ANTHROPIC_API_KEY for the matching backend
 
-# Run integration tests
-pytest tests/offline_production_tests/ -v
-
-# Install test CLI dependencies (Claude CLI, OpenCode CLI)
-./setup.sh --test
+uv run pytest tests/your_e2e_test.py -v -x
 ```
 
-See [tests/offline_production_tests/README.md](tests/offline_production_tests/README.md)
-for details.
-
-## Benchmarks
-
-```bash
-./setup.sh --benchmark
-source .venv/bin/activate
-
-# List available benchmarks
-nemo-switchyard-benchmark --list
-
-# Run a specific benchmark
-nemo-switchyard-benchmark --benchmark bfcl
-
-# Run all benchmarks
-nemo-switchyard-benchmark --all
-
-# Compare against a baseline
-nemo-switchyard-benchmark --benchmark bfcl --compare-baseline ./benchmark/results/baseline.json
-```
-
-See [benchmark/readme.md](benchmark/readme.md) for details.
+`secrets/secrets.template.json` shows the structure expected by
+`secrets/secrets.json` if you prefer a credential file over env vars.
 
 ## Human-AI Development Convention
 

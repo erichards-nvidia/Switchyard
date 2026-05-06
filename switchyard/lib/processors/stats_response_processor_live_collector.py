@@ -3,13 +3,13 @@
 
 """ResponseProcessor that records per-model token usage into a LiveStatsCollector.
 
-This is the single stats-recording mechanism for the V2 chain when using
+This is the single stats-recording mechanism for the chain when using
 LiveStatsCollector (vs StatsAccumulator). It is format-agnostic (handles
 Anthropic Messages, OpenAI Chat Completions, and OpenAI Responses API)
 and routing-policy-agnostic (works with any LLMBackend).
 
 Model attribution uses ``ctx.metadata["_proxy_actual_model"]`` which
-every V2 backend writes before returning its response. Tier labelling
+every backend writes before returning its response. Tier labelling
 uses ``ctx.metadata["_random_routing_tier"]`` (written by
 RandomRoutingLLMBackend) and defaults to ``""`` for single-backend chains.
 

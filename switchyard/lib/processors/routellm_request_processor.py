@@ -138,7 +138,7 @@ class RouteLLMRequestProcessor(RequestProcessor):
             "weak_model": self._config.weak.model,
         }
         # Override the router's default checkpoint when the caller
-        # supplied one. Mirrors V1's routellm strategy:
+        # supplied one:
         #   config={router_type: {"checkpoint_path": <model id>}}
         # The ``random`` router has no checkpoint to override.
         if self._config.classifier_model and self._config.router_type != "random":
@@ -162,7 +162,7 @@ def _extract_user_prompt(request: ChatRequest) -> str | None:
 
     Dispatches on the concrete request subclass — no blind body probing.
     Returns ``None`` when no user text is found; the processor falls
-    back to the strong tier in that case (matches V1 behaviour).
+    back to the strong tier in that case (defensive default).
 
     The inner message-list iteration still uses ``.get`` because the
     elements are heterogeneous TypedDicts (user, assistant, tool, ...);

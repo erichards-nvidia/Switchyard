@@ -1,17 +1,13 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""HTTP endpoint serving a ``SwitchyardV2`` as ``POST /v1/responses`` (OpenAI Responses API).
+"""HTTP endpoint serving a ``Switchyard`` as ``POST /v1/responses`` (OpenAI Responses API).
 
 Paper-thin by design: wrap the raw JSON body in ``ResponsesChatRequest``,
-run the V2 chain, serialize the result.  All Responses ↔ Chat Completions
+run the chain, serialize the result.  All Responses ↔ Chat Completions
 format conversion lives inside the chain (``ChatRequestTranslationEngine``
 and ``ChatResponseTranslationEngine``), so the endpoint itself contains
 zero translation logic.
-
-Contrast with V1's ``OpenAIResponsesEndpoint`` which does inbound
-translation inline — several hundred lines collapse to ~30 here because
-the chain owns the heavy lifting.
 
 Streaming contract:
 
@@ -47,8 +43,8 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
-class SwitchyardV2ResponsesEndpoint(NemoSwitchyardEndpoint):
-    """Composable endpoint that exposes ``POST /v1/responses`` for V2."""
+class ResponsesEndpoint(NemoSwitchyardEndpoint):
+    """Composable endpoint that exposes ``POST /v1/responses``."""
 
     def register(self, app: FastAPI) -> None:
         """Attach ``POST /v1/responses`` onto *app*."""
@@ -56,7 +52,7 @@ class SwitchyardV2ResponsesEndpoint(NemoSwitchyardEndpoint):
 
         @router.post("/v1/responses", response_model=None)
         async def responses(request: Request) -> Response:
-            obj = request.app.state.switchyard_v2
+            obj = request.app.state.switchyard
             body: ResponseCreateParamsBase = await request.json()
             model = str(body.get("model", "<none>"))
             stream = bool(body.get("stream"))
@@ -109,4 +105,4 @@ class SwitchyardV2ResponsesEndpoint(NemoSwitchyardEndpoint):
                 return JSONResponse(content=result.model_dump())
             return JSONResponse(content=result)
 
-        app.include_router(router, tags=["OpenAI Responses (V2)"])
+        app.include_router(router, tags=["OpenAI Responses"])

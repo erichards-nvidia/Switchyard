@@ -11,7 +11,7 @@ pip install switchyard
 ```
 
 **Includes:**
-- Core routing logic and V2 foundation
+- Core routing logic
 - All recipe factories (Passthrough, RandomRouting, RouteLLM, etc.)
 - Format translation engine (Anthropic ↔ OpenAI)
 - Request/response processors
@@ -42,7 +42,7 @@ pip install switchyard[server]
 
 ### `[cli]` — Claude Code Launcher
 
-Add terminal UI support for the `nemo-switchyard launch claude` command:
+Add terminal UI support for the `switchyard launch claude` command:
 
 ```bash
 pip install switchyard[cli]
@@ -66,7 +66,20 @@ pip install switchyard[gpu]
 - routellm (semantic classifier)
 - torch, transformers, scikit-learn, scipy, tokenizers, datasets, pandas (~800 MB)
 
-**Use case:** Using RouteLLMFactory for strong/weak model routing based on request complexity.
+**Use case:** Using `RouteLLMFactory` for strong/weak model routing based on request complexity.
+
+### `[intake]` — Intake Sink for nemo-platform
+
+Add the NeMo Platform SDK auth/config and POST client used by `switchyard launch ... --enable-intake`:
+
+```bash
+pip install switchyard[intake]
+```
+
+**Adds:**
+- nemo-platform
+
+**Use case:** Forwarding request/response traces to a NeMo Platform intake endpoint.
 
 ## Combined Extras
 
@@ -78,7 +91,7 @@ All optional dependencies for complete feature set:
 pip install switchyard[all]
 ```
 
-Equivalent to: `switchyard[server,cli,gpu]`
+Equivalent to: `switchyard[server,cli,gpu,intake]`
 
 ### Common Combinations
 
@@ -118,42 +131,20 @@ pip install switchyard[all]
 |-------|------|---------|
 | `[server]` | ~50 MB | HTTP proxy (FastAPI + Uvicorn) |
 | `[cli]` | ~5 MB | Terminal UI (prompt-toolkit) |
-| `[gpu]` | ~800 MB | Intelligent routing (routellm + torch) |
+| `[gpu]` | ~800 MB | Intelligent routing (routellm + torch + transformers) |
+| `[intake]` | ~10 MB | NeMo Platform intake sink |
 
-## Platform Integration
-
-### For IGW Middleware Plugins
-
-Your `pyproject.toml`:
-
-```toml
-[project]
-dependencies = [
-    "nemo-plugin",
-    "pydantic>=2.0.0",
-    "switchyard",        # Core only
-    # OR if using RouteLLMFactory:
-    # "switchyard[gpu]",
-]
-
-[project.entry-points."nemo.inference_middleware"]
-my-middleware = "my_package.middleware:MyMiddleware"
-```
-
-**Why no `[server]` or `[cli]`?**
-- IGW host provides its own HTTP server
-- Middleware doesn't run the launcher
-- Only core routing + recipe logic needed
+## Embedding in Your Own Application
 
 ### For Custom Applications
 
 Embed Switchyard with minimal overhead:
 
 ```python
-from switchyard.lib.factories.passthrough.recipe import PassthroughRecipe
+from switchyard import SwitchyardRecipes
 
 # Core library only — no server/CLI dependencies
-recipe = PassthroughRecipe(
+switchyard = SwitchyardRecipes.passthrough_recipe(
     api_key="sk-...",
     base_url="https://api.openai.com/v1",
 )
@@ -168,23 +159,25 @@ You're trying to run the HTTP server without the `[server]` extra:
 ```bash
 # Install with server support
 pip install switchyard[server]
+```
 
-# Or if embedding in your own app, import from core only
-from switchyard.core.switchyard import SwitchyardV2  # ✓ Works
-from switchyard.server.app import build_app          # ✗ Needs [server]
+```python
+from switchyard import Switchyard                                       # OK (core)
+from switchyard.server.switchyard_app import build_switchyard_app   # needs [server]
 ```
 
 ### Import Error: "No module named 'routellm'"
 
-You're trying to use RouteLLMFactory without the `[gpu]` extra:
+You're trying to use `RouteLLMFactory` without the `[gpu]` extra:
 
 ```bash
 # Install with GPU/ML stack
 pip install switchyard[gpu]
+```
 
-# Or use a different recipe
-from switchyard.lib.factories.random_routing.recipe import RandomRoutingFactory  # ✓ Works
-from switchyard.lib.factories.routellm.recipe import RouteLLMFactory             # ✗ Needs [gpu]
+```python
+from switchyard.lib.factories.random_routing import RandomRoutingPresets  # OK (core)
+from switchyard.lib.factories.routellm import RouteLLMFactory             # needs [gpu]
 ```
 
 ### Import Error: "No module named 'prompt_toolkit'"
@@ -194,24 +187,37 @@ You're trying to run the CLI launcher without the `[cli]` extra:
 ```bash
 # Install CLI support
 pip install switchyard[cli]
+```
 
-# Or use the library API directly
-from switchyard.core.switchyard import SwitchyardV2  # ✓ Works
-from switchyard.cli.launchers.claude_code_launcher import launch_claude  # ✗ Needs [cli]
+```python
+from switchyard import Switchyard                                  # OK (core)
+from switchyard.cli.launchers.claude_code_launcher import launch_claude  # needs [cli]
 ```
 
 ## Development
 
-For development with all testing tools:
+For development with all testing tools, use `uv` (recommended):
 
 ```bash
-pip install switchyard[all]
-pip install -e ".[dev]"
+uv sync                  # core + dev tooling (dev is uv's default group)
+uv sync --all-extras     # add every user-facing extra as well
+```
+
+Or with pip ≥ 25.1 from a checkout:
+
+```bash
+pip install -e ".[all]"
+pip install --group dev .
 ```
 
 This includes:
 - Core + all optional extras
 - pytest, ruff, mypy, respx for testing
+
+> **Note:** dev tooling lives in a PEP 735 dependency group, not an extra,
+> so `pip install switchyard[dev]` is **not supported** and dev tooling
+> never appears in the published wheel's METADATA (it's invisible to
+> downstream vulnerability scans).
 
 ## Version Compatibility
 

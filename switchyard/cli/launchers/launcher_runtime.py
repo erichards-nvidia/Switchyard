@@ -17,8 +17,8 @@ from pathlib import Path
 import uvicorn
 
 from switchyard.cli.config.user_config import get_user_config_dir
-from switchyard.lib.switchyard import SwitchyardV2
-from switchyard.server.switchyard_v2_app import build_switchyard_v2_app
+from switchyard.lib.switchyard import Switchyard
+from switchyard.server.switchyard_app import build_switchyard_app
 
 _debug_file_handler: logging.FileHandler | None = None
 
@@ -45,13 +45,13 @@ def wait_for_proxy_ready(port: int, *, timeout_s: float) -> bool:
 
 
 def spawn_proxy_thread(
-    switchyard: SwitchyardV2,
+    switchyard: Switchyard,
     port: int,
     *,
     thread_name: str,
 ) -> tuple[uvicorn.Server, threading.Thread]:
     """Run uvicorn in a background daemon thread."""
-    app = build_switchyard_v2_app(switchyard)
+    app = build_switchyard_app(switchyard)
     config = uvicorn.Config(
         app,
         host="127.0.0.1",

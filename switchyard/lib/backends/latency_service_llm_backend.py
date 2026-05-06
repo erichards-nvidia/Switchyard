@@ -3,7 +3,7 @@
 
 """``LLMBackend`` that routes across many endpoints by Latency Service verdicts.
 
-This is the V2 usage case for Inference Hub deployments where a central
+This is the usage case for Inference Hub deployments where a central
 Latency Service owns heartbeat probing and statistical profiling.  The
 backend holds a pool of ``OpenAILLMClient`` instances keyed by model ID,
 reads health verdicts from a locally-cached map maintained by a

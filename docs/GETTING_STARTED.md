@@ -1,4 +1,4 @@
-# Getting Started with Nemo Switchyard
+# Getting Started with Switchyard
 
 This guide walks you through setting up Switchyard and running your first request in under 10 minutes.
 
@@ -11,13 +11,13 @@ This guide walks you through setting up Switchyard and running your first reques
 ## Step 1: Install
 
 ```bash
-pip install nemo-switchyard
+pip install switchyard
 ```
 
 Optional: install with RouteLLM support for intelligent cost-optimized routing:
 
 ```bash
-pip install "nemo-switchyard[gpu]"
+pip install "switchyard[gpu]"
 ```
 
 ## Step 2: Set your API key
@@ -57,7 +57,7 @@ The simplest way to try Switchyard is to run a passthrough proxy that accepts Op
 
 ```bash
 # Start proxy on port 4000
-nemo-switchyard passthrough --port 4000 --inbound both
+switchyard passthrough --port 4000 --inbound both
 ```
 
 You should see:
@@ -86,7 +86,7 @@ You should get back a JSON response with the LLM's answer.
 Switchyard shines when integrated with Claude Code:
 
 ```bash
-nemo-switchyard launch claude --base-url https://api.openai.com/v1
+switchyard launch claude --base-url https://api.openai.com/v1
 ```
 
 This:
@@ -104,7 +104,7 @@ No manual proxy management needed!
 Route 50/50 between two models:
 
 ```bash
-nemo-switchyard random-routing \
+switchyard random-routing \
   --strong-model gpt-4o \
   --weak-model gpt-4o-mini \
   --strong-probability 0.5 \
@@ -116,23 +116,23 @@ nemo-switchyard random-routing \
 Use BERT-based routing to intelligently choose between a strong and weak model:
 
 ```bash
-nemo-switchyard routellm \
+switchyard routellm \
   --strong-model gpt-4o \
   --weak-model gpt-4o-mini \
   --threshold 0.5 \
   --port 4000
 ```
 
-(Requires `pip install "nemo-switchyard[gpu]"`)
+(Requires `pip install "switchyard[gpu]"`)
 
 ### Use as a Python Library
 
 ```python
-from nemo_switchyard import SwitchyardV2Recipes
-from nemo_switchyard.foundation.chat_request.openai_chat import OpenAIChatRequest
+from switchyard import SwitchyardRecipes
+from switchyard.lib.chat_request.openai_chat import OpenAIChatRequest
 import asyncio
 
-switchyard = SwitchyardV2Recipes.passthrough_recipe(
+switchyard = SwitchyardRecipes.passthrough_recipe(
     api_key="sk-...",
     base_url="https://api.openai.com/v1",
 )
@@ -163,7 +163,7 @@ echo $OPENAI_API_KEY  # Should print your key
 Or use the `--api-key` flag:
 
 ```bash
-nemo-switchyard passthrough --api-key sk-... --port 4000
+switchyard passthrough --api-key sk-... --port 4000
 ```
 
 ### "Connection refused"
@@ -183,17 +183,17 @@ The model name you send in the request must be valid for the backend. Check:
 To hack on Switchyard itself:
 
 ```bash
-git clone https://github.com/NVIDIA/nemo-switchyard.git
-cd nemo-switchyard
-./setup.sh --dev
+git clone https://github.com/NVIDIA-dev/switchyard.git
+cd switchyard
+uv sync
 source .venv/bin/activate
 
 # Run tests
-pytest tests/ -v
+uv run pytest tests/ -v
 
 # Run linting and type checks
 uv run ruff check .
-uv run mypy nemo_switchyard
+uv run mypy switchyard
 ```
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md) and [DEVELOPMENT.md](../DEVELOPMENT.md) for more.
@@ -203,4 +203,4 @@ See [CONTRIBUTING.md](../CONTRIBUTING.md) and [DEVELOPMENT.md](../DEVELOPMENT.md
 - **[ARCHITECTURE.md](ARCHITECTURE.md)** — understand the chain architecture
 - **[README.md](../README.md)** — explore other use cases
 - **[AGENTS.md](../AGENTS.md)** — deep dive into design philosophy
-- **[GitHub Issues](https://github.com/NVIDIA/nemo-switchyard/issues)** — report bugs or request features
+- **[GitHub Issues](https://github.com/NVIDIA-dev/switchyard/issues)** — report bugs or request features

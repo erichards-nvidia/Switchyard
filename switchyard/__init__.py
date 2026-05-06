@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """
-NemoSwitchyard V2 Foundation - Typed LLM routing and orchestration.
+Switchyard - Typed LLM routing and orchestration.
 
 This library provides a composable, type-safe foundation for routing
 requests across multiple LLM backends with intelligent tier selection,
@@ -75,7 +75,7 @@ from switchyard.lib.middleware_registry import MiddlewareRegistry
 from switchyard.lib.processors.routellm_request_processor import (
     RouteLLMRequestProcessor,
 )
-from switchyard.lib.recipes import SwitchyardV2Recipes
+from switchyard.lib.recipes import SwitchyardRecipes
 from switchyard.lib.registry import (
     MiddlewareFactory,
     lookup,
@@ -92,7 +92,7 @@ from switchyard.lib.roles import (
     ResponseProcessor,
     ResponseTranslator,
 )
-from switchyard.lib.switchyard import SwitchyardV2
+from switchyard.lib.switchyard import Switchyard
 from switchyard.lib.translation import (
     ChatRequestTranslationEngine,
     ChatResponseTranslationEngine,
@@ -101,37 +101,37 @@ from switchyard.lib.translators import DefaultResponseTranslator
 
 if TYPE_CHECKING:
     from switchyard.lib.endpoints.anthropic_messages_endpoint import (
-        SwitchyardV2AnthropicMessagesEndpoint,
+        AnthropicMessagesEndpoint,
     )
     from switchyard.lib.endpoints.openai_chat_endpoint import (
-        SwitchyardV2OpenAIChatEndpoint,
+        OpenAIChatEndpoint,
     )
-    from switchyard.lib.endpoints.responses_endpoint import SwitchyardV2ResponsesEndpoint
-    from switchyard.server.switchyard_v2_app import build_switchyard_v2_app
+    from switchyard.lib.endpoints.responses_endpoint import ResponsesEndpoint
+    from switchyard.server.switchyard_app import build_switchyard_app
 
 
 def __getattr__(name: str) -> Any:
     """Lazy-load optional server exports that require the ``server`` extra."""
-    if name == "SwitchyardV2OpenAIChatEndpoint":
+    if name == "OpenAIChatEndpoint":
         from switchyard.lib.endpoints.openai_chat_endpoint import (
-            SwitchyardV2OpenAIChatEndpoint,
+            OpenAIChatEndpoint,
         )
 
-        return SwitchyardV2OpenAIChatEndpoint
-    if name == "SwitchyardV2AnthropicMessagesEndpoint":
+        return OpenAIChatEndpoint
+    if name == "AnthropicMessagesEndpoint":
         from switchyard.lib.endpoints.anthropic_messages_endpoint import (
-            SwitchyardV2AnthropicMessagesEndpoint,
+            AnthropicMessagesEndpoint,
         )
 
-        return SwitchyardV2AnthropicMessagesEndpoint
-    if name == "SwitchyardV2ResponsesEndpoint":
-        from switchyard.lib.endpoints.responses_endpoint import SwitchyardV2ResponsesEndpoint
+        return AnthropicMessagesEndpoint
+    if name == "ResponsesEndpoint":
+        from switchyard.lib.endpoints.responses_endpoint import ResponsesEndpoint
 
-        return SwitchyardV2ResponsesEndpoint
-    if name == "build_switchyard_v2_app":
-        from switchyard.server.switchyard_v2_app import build_switchyard_v2_app
+        return ResponsesEndpoint
+    if name == "build_switchyard_app":
+        from switchyard.server.switchyard_app import build_switchyard_app
 
-        return build_switchyard_v2_app
+        return build_switchyard_app
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -143,8 +143,8 @@ __all__ = [
     "ResponsesChatRequest",
     "AnthropicChatRequest",
     # Chain infrastructure
-    "SwitchyardV2",
-    "SwitchyardV2Recipes",
+    "Switchyard",
+    "SwitchyardRecipes",
     "RequestProcessor",
     "LLMBackend",
     "LLMBackendTuning",
@@ -156,10 +156,10 @@ __all__ = [
     "ResponseTranslator",
     "OpenAILLMBackend",
     "DefaultResponseTranslator",
-    "SwitchyardV2OpenAIChatEndpoint",
-    "SwitchyardV2AnthropicMessagesEndpoint",
-    "SwitchyardV2ResponsesEndpoint",
-    "build_switchyard_v2_app",
+    "OpenAIChatEndpoint",
+    "AnthropicMessagesEndpoint",
+    "ResponsesEndpoint",
+    "build_switchyard_app",
     # Middleware factory registry
     "MiddlewareBundle",
     "MiddlewareFactory",

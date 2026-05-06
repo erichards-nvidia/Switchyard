@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Configuration models for V2 usage cases.
+"""Configuration models for usage cases.
 
 Note: IntakeSinkConfig has moved to switchyard.lib.factories.intake_sink
 for consistency with other factory configurations. It is still re-exported
