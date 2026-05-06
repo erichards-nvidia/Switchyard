@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Build routing configs from persisted launcher routes."""
+"""Build V2 routing configs from persisted launcher routes."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ def require_route_model(route: LaunchRouteConfig, *, target: str) -> str:
         return route.model
     raise SystemExit(
         f"launch {target}: requires a configured model. Run "
-        f"`switchyard configure --target {target}` or pass --model."
+        f"`nemo-switchyard configure --target {target}` or pass --model."
     )
 
 

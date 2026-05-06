@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""backend that calls ``/v1/messages`` directly, no format translation.
+"""V2 backend that calls ``/v1/messages`` directly, no format translation.
 
 Counterpart to :class:`OpenAILLMBackend`, but for backends that speak
 the Anthropic Messages API natively (e.g. ``aws/anthropic/*`` and
@@ -171,9 +171,9 @@ def _thinking_reconfiguration_message(
         f"tuning with effort={effort!r}. Reconfigure this LLM to use a model "
         "that supports adaptive thinking/output_config.effort, or disable "
         "Switchyard reasoning tuning for this route. For Claude Code "
-        "passthrough: `switchyard configure --target claude "
+        "passthrough: `nemo-switchyard configure --target claude "
         "--claude-reasoning-effort none`, or one-off "
-        "`switchyard launch claude --reasoning-effort none`. "
+        "`nemo-switchyard launch claude --reasoning-effort none`. "
         "For random-routing, set the affected tier to "
         "`--strong-reasoning-effort none` or `--weak-reasoning-effort none`. "
         f"Upstream error: {upstream_error}"

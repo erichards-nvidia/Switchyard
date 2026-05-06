@@ -3,7 +3,7 @@
 
 """RouteLLM :class:`MiddlewareFactory` and its config.
 
-Port of the legacy ``NemoSwitchyardRouteLLMStrategy`` (under
+V2 port of the legacy ``NemoSwitchyardRouteLLMStrategy`` (under
 ``switchyard/strategy/routellm.py``, kept for back-compat).
 Routing logic is split across two slots:
 
@@ -57,12 +57,12 @@ class RouteLLMConfig(BaseModel):
             when ``classifier_score >= threshold``.
         weak: Weak tier — cheaper / faster fallback. Picked when
             ``classifier_score < threshold``.
-        threshold: Decision threshold in ``[0.0, 1.0]``. The legacy strategy
+        threshold: Decision threshold in ``[0.0, 1.0]``. The V1 strategy
             uses the same polarity (higher score = more likely to need
-            the strong model).
+            the strong model), so this knob ports 1:1 from V1 configs.
         router_type: ``routellm`` package router name (``"mf"``,
             ``"bert"``, ``"causal_llm"``, ...). Default ``"mf"`` — the
-            matrix-factorisation router.
+            matrix-factorisation router used by V1.
         classifier_model: Optional override for the classifier weights
             path / HuggingFace id. ``None`` lets the routellm package
             pick its default for ``router_type``. Combined with
@@ -101,7 +101,7 @@ class RouteLLMConfig(BaseModel):
     def _coerce_legacy_string_models(cls, raw: Any) -> Any:
         """Promote legacy ``strong_model`` / ``weak_model`` strings into tiers.
 
-        Legacy ``routellm_config`` payloads carried the model names as bare
+        V1 ``routellm_config`` payloads carried the model names as bare
         strings (``strong_model: "..."`` / ``weak_model: "..."``).
         Accept that shape and lift each into a :class:`BackendTier` so
         existing configs keep validating. Reject payloads that mix the

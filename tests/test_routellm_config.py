@@ -60,7 +60,7 @@ class TestRouteLLMConfigBasics:
 
 
 class TestRouteLLMLegacyCoercion:
-    """Legacy ``routellm_config`` carried bare ``strong_model`` / ``weak_model`` strings."""
+    """V1 ``routellm_config`` carried bare ``strong_model`` / ``weak_model`` strings."""
 
     def test_legacy_strings_coerced(self):
         cfg = RouteLLMConfig(  # type: ignore[arg-type]

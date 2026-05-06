@@ -151,7 +151,7 @@ async def _record(
     # base) plus ``cache_read_input_tokens`` and
     # ``cache_creation_input_tokens``.  The full prompt budget billed
     # for the call is the sum of the three siblings; recording only
-    # ``input_tokens`` undercounts (the bug this wiring fixes —
+    # ``input_tokens`` undercounts (the V1 bug this V2 wiring fixes —
     # see ``test_all_three_cache_buckets_sum_into_prompt_tokens``).
     prompt = 0
     completion = 0

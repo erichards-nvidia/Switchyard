@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for the :class:`MiddlewareFactory` registry and built-in factories."""
+"""Tests for the V2 :class:`MiddlewareFactory` registry and built-in factories."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from switchyard.lib.processors.stats_request_processor import (
 from switchyard.lib.processors.stats_response_processor_accumulator import (
     StatsResponseProcessor,
 )
-from switchyard.lib.recipes import SwitchyardRecipes
+from switchyard.lib.recipes import SwitchyardV2Recipes
 from switchyard.lib.registry import (
     BaseMiddlewareFactory,
     MiddlewareFactory,
@@ -201,7 +201,7 @@ def test_passthrough_factory_default_is_no_stats() -> None:
     and would double-count if switchyard's stats endpoint also fired.
     Factory consumers opt into stats explicitly via ``enable_stats=True``.
     The factory still ships a complete bundle (backend + translator) so
-    callers can immediately convert it via ``to_switchyard()``.
+    callers can immediately convert it via ``to_switchyard_v2()``.
     """
     factory = PassthroughFactory()
     cfg = factory.validate({"api_key": "test", "base_url": "https://example.invalid/v1"})
@@ -275,22 +275,22 @@ def test_passthrough_factory_igw_path_skips_backend_construction(
     )
 
 
-def test_middleware_bundle_to_switchyard_requires_backend_and_translator() -> None:
+def test_middleware_bundle_to_switchyard_v2_requires_backend_and_translator() -> None:
     bundle = MiddlewareBundle(
         request_pipeline=RequestPipeline([]),
         response_pipeline=ResponsePipeline([]),
     )
     with pytest.raises(ValueError, match="backend"):
-        bundle.to_switchyard()
+        bundle.to_switchyard_v2()
 
 
-def test_middleware_bundle_to_switchyard_returns_full_chain() -> None:
-    """A fully populated bundle converts to a runnable Switchyard."""
+def test_middleware_bundle_to_switchyard_v2_returns_full_chain() -> None:
+    """A fully populated bundle converts to a runnable SwitchyardV2."""
     from switchyard.lib.backends.openai_llm_backend import (
         OpenAILLMBackend,
     )
     from switchyard.lib.llm_client import OpenAILLMClient
-    from switchyard.lib.switchyard import Switchyard
+    from switchyard.lib.switchyard import SwitchyardV2
     from switchyard.lib.translators import DefaultResponseTranslator
 
     backend = OpenAILLMBackend(
@@ -302,8 +302,8 @@ def test_middleware_bundle_to_switchyard_returns_full_chain() -> None:
         backend=backend,
         translator=DefaultResponseTranslator(),
     )
-    sy = bundle.to_switchyard()
-    assert isinstance(sy, Switchyard)
+    sy = bundle.to_switchyard_v2()
+    assert isinstance(sy, SwitchyardV2)
 
 
 # ---------------------------------------------------------------------------
@@ -335,7 +335,7 @@ def test_passthrough_recipe_delegates_to_factory_part_builders() -> None:
          patch.object(PF, "build_response_pipeline", _wrap("response", PF.build_response_pipeline)), \
          patch.object(PF, "build_backend", _wrap("backend", PF.build_backend)), \
          patch.object(PF, "build_translator", _wrap("translator", PF.build_translator)):
-        SwitchyardRecipes.passthrough_recipe(
+        SwitchyardV2Recipes.passthrough_recipe(
             api_key="test",
             base_url="https://example.invalid/v1",
             enable_stats=True,
@@ -353,9 +353,9 @@ def test_passthrough_recipe_delegates_to_factory_part_builders() -> None:
 # Existing public API still works
 # ---------------------------------------------------------------------------
 
-def test_passthrough_recipe_still_returns_switchyard() -> None:
+def test_passthrough_recipe_still_returns_switchyard_v2() -> None:
     """The existing recipe API is unchanged — SWITCH-166 is non-breaking."""
-    sy = SwitchyardRecipes.passthrough_recipe(
+    sy = SwitchyardV2Recipes.passthrough_recipe(
         api_key="test", base_url="https://example.invalid/v1",
     )
     components = sy.iter_components()
@@ -367,15 +367,15 @@ def test_passthrough_recipe_still_returns_switchyard() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Switchyard registry tests (SWITCH-219)
+# SwitchyardV2 registry tests (SWITCH-219)
 # ---------------------------------------------------------------------------
 
 
 def test_register_switchyard_by_model() -> None:
-    """Register a Switchyard instance for a model name."""
+    """Register a SwitchyardV2 instance for a model name."""
     clear_switchyards()
     try:
-        switchyard = SwitchyardRecipes.passthrough_recipe(
+        switchyard = SwitchyardV2Recipes.passthrough_recipe(
             api_key="test", base_url="https://example.invalid/v1",
         )
         register_switchyard("gpt-4o", switchyard)
@@ -388,7 +388,7 @@ def test_register_switchyard_duplicate_raises() -> None:
     """Registering the same model twice raises ValueError."""
     clear_switchyards()
     try:
-        switchyard = SwitchyardRecipes.passthrough_recipe(
+        switchyard = SwitchyardV2Recipes.passthrough_recipe(
             api_key="test", base_url="https://example.invalid/v1",
         )
         register_switchyard("gpt-4o", switchyard)
@@ -402,10 +402,10 @@ def test_lookup_switchyard_with_fallback_to_default() -> None:
     """lookup_switchyard falls back to default if model not found."""
     clear_switchyards()
     try:
-        default_switchyard = SwitchyardRecipes.passthrough_recipe(
+        default_switchyard = SwitchyardV2Recipes.passthrough_recipe(
             api_key="default", base_url="https://example.invalid/v1",
         )
-        specific_switchyard = SwitchyardRecipes.passthrough_recipe(
+        specific_switchyard = SwitchyardV2Recipes.passthrough_recipe(
             api_key="specific", base_url="https://example.invalid/v1",
         )
         register_switchyard("gpt-4o", specific_switchyard)
@@ -421,12 +421,12 @@ def test_lookup_switchyard_raises_without_default() -> None:
     """lookup_switchyard raises KeyError if model not found and no default."""
     clear_switchyards()
     try:
-        switchyard = SwitchyardRecipes.passthrough_recipe(
+        switchyard = SwitchyardV2Recipes.passthrough_recipe(
             api_key="test", base_url="https://example.invalid/v1",
         )
         register_switchyard("gpt-4o", switchyard)
         # Unregistered models raise KeyError, matching lookup() behavior
-        with pytest.raises(KeyError, match="No Switchyard registered"):
+        with pytest.raises(KeyError, match="No SwitchyardV2 registered"):
             lookup_switchyard("claude-opus-4-6")
     finally:
         clear_switchyards()
@@ -436,7 +436,7 @@ def test_set_default_switchyard() -> None:
     """set_default_switchyard sets the fallback for unregistered models."""
     clear_switchyards()
     try:
-        switchyard = SwitchyardRecipes.passthrough_recipe(
+        switchyard = SwitchyardV2Recipes.passthrough_recipe(
             api_key="test", base_url="https://example.invalid/v1",
         )
         set_default_switchyard(switchyard)
@@ -449,10 +449,10 @@ def test_registered_models_lists_all() -> None:
     """registered_models returns all currently registered model names."""
     clear_switchyards()
     try:
-        sy1 = SwitchyardRecipes.passthrough_recipe(
+        sy1 = SwitchyardV2Recipes.passthrough_recipe(
             api_key="test", base_url="https://example.invalid/v1",
         )
-        sy2 = SwitchyardRecipes.passthrough_recipe(
+        sy2 = SwitchyardV2Recipes.passthrough_recipe(
             api_key="test", base_url="https://example.invalid/v1",
         )
         register_switchyard("gpt-4o", sy1)
@@ -466,7 +466,7 @@ def test_unregister_switchyard() -> None:
     """unregister_switchyard removes a registered model."""
     clear_switchyards()
     try:
-        switchyard = SwitchyardRecipes.passthrough_recipe(
+        switchyard = SwitchyardV2Recipes.passthrough_recipe(
             api_key="test", base_url="https://example.invalid/v1",
         )
         register_switchyard("gpt-4o", switchyard)
@@ -481,10 +481,10 @@ def test_clear_switchyards() -> None:
     """clear_switchyards removes all registered models and the default."""
     clear_switchyards()
     try:
-        sy1 = SwitchyardRecipes.passthrough_recipe(
+        sy1 = SwitchyardV2Recipes.passthrough_recipe(
             api_key="test", base_url="https://example.invalid/v1",
         )
-        sy2 = SwitchyardRecipes.passthrough_recipe(
+        sy2 = SwitchyardV2Recipes.passthrough_recipe(
             api_key="test", base_url="https://example.invalid/v1",
         )
         register_switchyard("gpt-4o", sy1)

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Build intake payloads from request/response primitives."""
+"""Build intake payloads from V2 request/response primitives."""
 
 from __future__ import annotations
 

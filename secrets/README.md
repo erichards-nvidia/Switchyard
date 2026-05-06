@@ -7,7 +7,7 @@ Local credentials for development and testing.
 Copy the template and add your API keys:
 
 ```bash
-cp secrets/secrets.template.json secrets/secrets.json
+cp secrets/secrets.json secrets/secrets.template.json
 ```
 
 Edit `secrets/secrets.json` and fill in your credentials:
@@ -31,14 +31,14 @@ Edit `secrets/secrets.json` and fill in your credentials:
 The server CLI automatically loads credentials from this file when environment variables aren't set:
 
 ```bash
-switchyard passthrough  # Uses credentials from secrets/secrets.json
+nemo-switchyard passthrough  # Uses credentials from secrets/secrets.json
 ```
 
 You can also set environment variables to override:
 
 ```bash
 export OPENAI_API_KEY="sk-..."
-switchyard passthrough
+nemo-switchyard passthrough
 ```
 
 ## Security

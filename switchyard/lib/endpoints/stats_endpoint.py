@@ -1,10 +1,10 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""FastAPI endpoint module exposing stats over HTTP.
+"""FastAPI endpoint module exposing V2 stats over HTTP.
 
-Serves both ``/v1/stats`` (native) and ``/v1/routing/stats`` (alias
-for backwards compatibility — same response body).
+Serves both ``/v1/stats`` (V2-native) and ``/v1/routing/stats`` (alias
+for V1/TB-2.0 compatibility — same response body).
 """
 
 from __future__ import annotations
@@ -25,14 +25,14 @@ StatsSource = StatsAccumulator | LiveStatsCollector
 
 
 class StatsEndpoint(NemoSwitchyardEndpoint):
-    """Exposes stats via ``GET /v1/stats`` (+ ``/v1/routing/stats`` alias).
+    """Exposes V2 stats via ``GET /v1/stats`` (+ ``/v1/routing/stats`` alias).
 
-    Contributed
+    V2 counterpart of V1's :class:`RoutingStatsEndpoint`. Contributed
     automatically by :class:`StatsResponseProcessor.get_endpoint` — no
     manual wiring required.
 
     The ``/v1/routing/stats`` alias exists so existing consumers of the
-    historical endpoint path (``benchmark/run_terminal_bench_harbor.sh``, external
+    V1 endpoint path (``benchmark/run_terminal_bench_harbor.sh``, external
     dashboards) work against passthrough without any config change.
     """
 
@@ -57,10 +57,10 @@ class StatsEndpoint(NemoSwitchyardEndpoint):
                 await stats.reset()
             return {"status": "reset"}
 
-        # native path.
+        # V2-native path.
         routes.get("/v1/stats")(get_stats)
         routes.post("/v1/stats/reset")(reset_stats)
-        # Compatibility alias.
+        # V1/TB-2.0 compatibility alias.
         routes.get("/v1/routing/stats")(get_stats)
         routes.post("/v1/routing/stats/reset")(reset_stats)
 

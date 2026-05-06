@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Middleware factory for the intake sink."""
+"""Middleware factory for the V2 intake sink."""
 
 from __future__ import annotations
 

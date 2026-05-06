@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""request metadata helpers for HTTP endpoint context."""
+"""V2 request metadata helpers for HTTP endpoint context."""
 
 from __future__ import annotations
 
@@ -29,10 +29,10 @@ class IntakeRequestMetadata:
 
 @dataclass(frozen=True)
 class RequestMetadata:
-    """Explicit metadata extracted by filters and processors.
+    """Explicit metadata extracted by V2 filters and processors.
 
     This is intentionally not a generic header passthrough. Add fields
-    only for headers with an existing Switchyard meaning or a concrete
+    only for headers with an existing Switchyard meaning or a concrete V2
     processor consumer.
     """
 

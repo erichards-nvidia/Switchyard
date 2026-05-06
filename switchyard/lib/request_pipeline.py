@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Composite request processor pipeline for chains."""
+"""Composite request processor pipeline for V2 chains."""
 
 from __future__ import annotations
 

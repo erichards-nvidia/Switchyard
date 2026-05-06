@@ -34,7 +34,7 @@ _BASE_URL_ENV_VARS = ("NVIDIA_BASE_URL", "OPENAI_BASE_URL")
 
 @dataclass(frozen=True)
 class StatusRequest:
-    """Inputs for rendering ``switchyard status``."""
+    """Inputs for rendering ``nemo-switchyard status``."""
 
     cli_api_key: str | None = None
     cli_base_url: str | None = None

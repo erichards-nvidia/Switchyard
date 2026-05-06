@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Shared tuning knobs applied by LLM backends before the upstream call.
+"""Shared tuning knobs applied by V2 LLM backends before the upstream call.
 
 Two cross-cutting concerns land in one small module:
 

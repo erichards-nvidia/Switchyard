@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Abstract base class for HTTP endpoints."""
+"""Abstract base class for V2 HTTP endpoints."""
 
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING
@@ -12,13 +12,13 @@ if TYPE_CHECKING:
 
 class Endpoint(ABC):
     """
-    Abstract base class for composable HTTP endpoint modules.
+    Abstract base class for composable V2 HTTP endpoint modules.
 
     Each endpoint module encapsulates a set of HTTP routes (e.g., OpenAI chat,
     Anthropic messages, health checks) and registers them onto a FastAPI app.
 
     Endpoint modules are composed into a list and registered via
-    :func:`build_switchyard_app`.
+    :func:`build_switchyard_v2_app`.
     """
 
     @abstractmethod

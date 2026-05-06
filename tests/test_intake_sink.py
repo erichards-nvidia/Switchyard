@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for the intake sink usage case."""
+"""Tests for the V2 intake sink usage case."""
 
 from __future__ import annotations
 

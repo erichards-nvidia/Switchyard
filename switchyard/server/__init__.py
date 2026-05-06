@@ -1,12 +1,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""HTTP serving primitives.
+"""HTTP serving primitives shared by V1 and V2 switchyards.
 
 Exposes:
 
-* ``server_util`` — CLI helpers.
-* ``switchyard_app`` — FastAPI app factory for a ``Switchyard`` chain.
+* ``server_util`` — CLI helpers used by both V1 and V2 switchyards.
+* ``switchyard_v2_app`` — FastAPI app factory for a ``SwitchyardV2`` chain.
 """
 
 from switchyard.server.server_util import (

@@ -1,4 +1,4 @@
-# Contributing to Switchyard
+# Contributing to Nemo Switchyard
 
 Thank you for your interest in contributing! This document outlines the development workflow, testing practices, and code standards.
 
@@ -9,9 +9,9 @@ See [DEVELOPMENT.md](DEVELOPMENT.md) for full setup instructions.
 Quick start:
 
 ```bash
-git clone https://github.com/NVIDIA-dev/switchyard.git
-cd switchyard
-uv sync
+git clone https://github.com/NVIDIA/nemo-switchyard.git
+cd nemo-switchyard
+./setup.sh --dev
 source .venv/bin/activate
 ```
 
@@ -38,7 +38,7 @@ All code must pass these gates before a PR is merged:
 uv run ruff check .
 
 # Type checking — strict mode
-uv run mypy switchyard
+uv run mypy nemo_switchyard
 
 # Tests — no failures
 uv run pytest tests/ -v
@@ -77,11 +77,13 @@ Start with one of:
 
 2. **Write tests** for new functionality or bug fixes. Tests live in `tests/`:
    - Unit tests: `tests/test_*.py`
+   - Integration tests: `tests/offline_production_tests/`
+   - V2-specific: `tests/v2/`
 
 3. **Run the full test suite locally** before pushing:
    ```bash
    uv run ruff check .
-   uv run mypy switchyard
+   uv run mypy nemo_switchyard
    uv run pytest tests/ -v
    ```
 
@@ -104,30 +106,39 @@ uv run pytest tests/ -v
 
 ### Integration tests (requires API keys)
 
-Integration tests hit live LLM APIs. Set credentials before running:
+Integration tests hit live LLM APIs. Before running:
 
 ```bash
-export OPENAI_API_KEY="sk-..."
-# or NVIDIA_API_KEY / ANTHROPIC_API_KEY depending on the backend you target
+export NVIDIA_API_KEY="your-key"
+# or configure secrets.json:
+cp secrets/secrets.template.json secrets/secrets.json
+# edit to add credentials
 ```
 
-The default unit test suite runs with no network access and no API keys. Live, end-to-end tests are not currently part of the public CI pipeline.
+Then:
+
+```bash
+uv run pytest tests/offline_production_tests/ -v
+```
+
+See [tests/offline_production_tests/README.md](tests/offline_production_tests/README.md) for details.
 
 ## Architecture
 
 See [AGENTS.md](AGENTS.md) for the full architecture guide. Key points:
 
+- **V2 only** — all new features go in `nemo_switchyard/foundation/`
 - **Typed requests/responses** — use `ChatRequest` and `ChatResponse` subtypes
 - **Four-role chain** — `RequestProcessor` → `LLMBackend` → `ResponseProcessor` → `ResponseTranslator`
-- **Recipes** — pre-built chains in `switchyard/lib/recipes.py`
+- **Recipes** — pre-built chains in `foundation/infra/recipes.py`
 
 When adding a new component:
 
-1. Decide the role: `RequestProcessor`, `LLMBackend`, `ResponseProcessor`, or `ResponseTranslator`.
-2. Subclass the ABC from `switchyard/lib/roles.py`.
-3. Put the implementation in the matching subpackage (`switchyard/lib/processors/`, `switchyard/lib/backends/`, `switchyard/lib/translators/`).
-4. Add tests in `tests/`.
-5. Export from the relevant `__init__.py` and from `switchyard/__init__.py`'s `__all__`.
+1. Decide the role: RequestProcessor, LLMBackend, ResponseProcessor, or ResponseTranslator
+2. Subclass the ABC from `foundation/infra/roles.py`
+3. Put implementation in `foundation/infra/` or under `foundation/usage_cases/<feature>/`
+4. Add tests in `tests/` or `tests/v2/`
+5. Export from `__init__.py` and update `__all__`
 
 ## Documentation
 
@@ -141,7 +152,7 @@ When adding a new component:
 - **Setup issues?** See [DEVELOPMENT.md](DEVELOPMENT.md)
 - **Architecture questions?** See [AGENTS.md](AGENTS.md)
 - **Design docs?** See [docs/](docs/)
-- **Report a bug?** [Open an issue](https://github.com/NVIDIA-dev/switchyard/issues)
+- **Report a bug?** [Open an issue](https://github.com/NVIDIA/nemo-switchyard/issues)
 
 ## Code of Conduct
 

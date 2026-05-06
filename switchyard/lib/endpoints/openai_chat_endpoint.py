@@ -1,11 +1,14 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""HTTP endpoint serving a ``Switchyard`` as ``POST /v1/chat/completions``.
+"""HTTP endpoint serving a ``SwitchyardV2`` as ``POST /v1/chat/completions``.
 
-The class is stateless — at request time it reads the switchyard from
-``request.app.state.switchyard``.  Wire-up is performed by the
-``build_switchyard_app()`` convenience factory.
+Mirrors the composable pattern used by V1 endpoints in
+``switchyard.server.endpoints``.  The class is stateless — at
+request time it reads the switchyard from ``request.app.state.switchyard_v2``,
+parallel to how V1 endpoints read ``request.app.state.proxy``.  Wire-up
+is performed by ``SwitchyardV2Server.create_app()`` (or the
+``build_switchyard_v2_app()`` convenience factory).
 
 Streaming contract:
 
@@ -42,12 +45,12 @@ if TYPE_CHECKING:
     from fastapi import FastAPI
 
 
-class OpenAIChatEndpoint(NemoSwitchyardEndpoint):
-    """Composable endpoint that exposes ``POST /v1/chat/completions``.
+class SwitchyardV2OpenAIChatEndpoint(NemoSwitchyardEndpoint):
+    """Composable endpoint that exposes ``POST /v1/chat/completions`` for V2.
 
     Reads the raw JSON body, wraps it in ``OpenAIChatRequest`` (no
     validation or field-stripping, so provider-specific fields pass
-    through transparently), runs the chain, and either JSON-serializes
+    through transparently), runs the V2 chain, and either JSON-serializes
     the result (non-streaming) or wraps the async chunk iterator in an
     SSE ``StreamingResponse`` (streaming).
 
@@ -64,7 +67,7 @@ class OpenAIChatEndpoint(NemoSwitchyardEndpoint):
 
         @router.post("/v1/chat/completions", response_model=None)
         async def chat_completions(request: Request) -> Response:
-            obj = request.app.state.switchyard
+            obj = request.app.state.switchyard_v2
             body: CompletionCreateParamsBase = await request.json()
             switchyard: Any
             if isinstance(obj, MiddlewareRegistry):
@@ -97,4 +100,4 @@ class OpenAIChatEndpoint(NemoSwitchyardEndpoint):
                 return JSONResponse(content=result.model_dump())
             return JSONResponse(content=result)
 
-        app.include_router(router, tags=["OpenAI Compatible"])
+        app.include_router(router, tags=["OpenAI Compatible (V2)"])

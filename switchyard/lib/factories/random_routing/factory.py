@@ -56,7 +56,7 @@ class RandomRoutingConfig(BaseModel):
 
     Bundles both tiers + coin bias + recipe extras (``rng_seed``,
     ``preset``). Passed directly to :class:`RandomRoutingLLMBackend`
-    and to :meth:`SwitchyardRecipes.random_routing_recipe`.
+    and to :meth:`SwitchyardV2Recipes.random_routing_recipe`.
 
     Attributes:
         strong: Strong tier — typically the higher-quality model.
@@ -64,8 +64,13 @@ class RandomRoutingConfig(BaseModel):
         weak: Weak tier — typically the cheap / fast model. Picked
             with probability ``1 - strong_probability``.
         strong_probability: Probability in ``[0.0, 1.0]`` of routing
-            to ``strong``. Default ``0.5`` (even coin flip). Higher
-            value = more strong-tier traffic.
+            to ``strong``. Default ``0.5`` (even coin flip).
+            Migration note: V1
+            ``NemoSwitchyardRouteLLMStrategyConfig.threshold`` was
+            inverted (higher threshold = more weak traffic); the V2
+            knob has the intuitive polarity (higher = more strong).
+            To port a V1 config: ``strong_probability =
+            1.0 - v1_threshold``.
         enable_stats: When ``True`` (default), per-tier + per-model
             usage stats are recorded and exposed via
             ``GET /v1/routing/stats`` /
@@ -199,7 +204,7 @@ class RandomRoutingFactory(BaseMiddlewareFactory[RandomRoutingConfig]):
 def _bundle_from_config(config: RandomRoutingConfig) -> MiddlewareBundle:
     """Build a bundle from the unified config (used by the recipe).
 
-    Convenience for :meth:`SwitchyardRecipes.random_routing_recipe`
+    Convenience for :meth:`SwitchyardV2Recipes.random_routing_recipe`
     so the recipe stays a one-liner.
     """
     return MiddlewareBundle.from_factory(RandomRoutingFactory(), config)

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Thread-safe accumulator for per-model stats.
+"""Thread-safe accumulator for per-model stats (V1/TB-2.0 feature parity).
 
 Tracks:
 - Per-model: calls / errors / token counts (prompt / completion / cached /
@@ -13,7 +13,7 @@ Tracks:
 - Cost: computed from token counters using
   :func:`switchyard.lib.cost_estimator.estimate_cost`.
 
-Schema serves ``/v1/routing/stats`` and
+Schema mirrors V1's ``/v1/routing/stats`` and
 ``foundation/usage_cases/random_routing/random_routing_stats.py`` so the
 existing ``benchmark/run_terminal_bench_harbor.sh`` consumer works
 unchanged against passthrough.
@@ -91,7 +91,7 @@ class _ModelStats:
 
 
 class StatsAccumulator:
-    """Thread-safe stats store.
+    """Thread-safe stats store with full V1/TB-2.0 feature parity.
 
     Writes are serialized via :class:`threading.Lock`. Reads return a fully
     computed snapshot suitable for JSON serialization.

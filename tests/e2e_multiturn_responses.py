@@ -11,10 +11,10 @@ message (i.e. the turn-merge bug is fixed).
 
 Usage:
   1. Start the proxy in a separate terminal:
-       source .venv/bin/activate
-       switchyard passthrough \
+       cd /mnt/nfs/homes/zengyuanl/nemo-switchyard && source .venv/bin/activate
+       nemo-switchyard-openai \
          --port 4000 \
-         --api-key "$OPENAI_API_KEY" \
+         --api-key sk-BfLBx0XVh6xnztaUd5PK0Q \
          --base-url https://inference-api.nvidia.com/v1 \
          --enable-rl-logging --rl-log-dir ./e2e_traces
 

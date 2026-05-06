@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""End-to-end installation verifier for the launchers.
+"""End-to-end installation verifier for the V2 launchers.
 
 Mirrors the ``launch_claude`` / ``launch_codex`` flow but, instead of
 dropping the user into an interactive TUI, runs a sequenced checklist
@@ -16,7 +16,7 @@ and reports pass/fail for each step.  Three modes:
   overrides ``launch_codex`` uses, so this validates the wire shape too).
 
 Designed to double as our offline e2e production gate: a pytest test
-that shells out to ``switchyard verify <mode>`` and asserts
+that shells out to ``nemo-switchyard verify <mode>`` and asserts
 ``returncode == 0`` protects the user-facing UX automatically.
 
 The checklist runner intentionally writes to ``sys.stdout`` rather than
@@ -56,8 +56,8 @@ from switchyard.lib.backends.backend_format_resolver import (
     probe_anthropic_messages_support,
 )
 from switchyard.lib.stats_accumulator import StatsAccumulator
-from switchyard.lib.switchyard import Switchyard
-from switchyard.server.switchyard_app import build_switchyard_app
+from switchyard.lib.switchyard import SwitchyardV2
+from switchyard.server.switchyard_v2_app import build_switchyard_v2_app
 
 logger = logging.getLogger(__name__)
 
@@ -258,7 +258,7 @@ def _wait_ready(server: uvicorn.Server, timeout_s: float = _READY_TIMEOUT_S) -> 
 
 
 def _spawn_proxy_thread(
-    switchyard: Switchyard,
+    switchyard: SwitchyardV2,
     port: int,
 ) -> tuple[uvicorn.Server, threading.Thread]:
     """Run uvicorn in a background daemon thread, return (server, thread).
@@ -275,7 +275,7 @@ def _spawn_proxy_thread(
     overwriting the level we already set in
     :func:`_silence_chatty_loggers`.
     """
-    app = build_switchyard_app(switchyard)
+    app = build_switchyard_v2_app(switchyard)
     config = uvicorn.Config(
         app,
         host="127.0.0.1",
@@ -406,7 +406,7 @@ async def _check_anthropic_probe(base_url: str, api_key: str) -> str:
 
 
 def _start_proxy(
-    switchyard: Switchyard, port: int | None,
+    switchyard: SwitchyardV2, port: int | None,
 ) -> tuple[uvicorn.Server, threading.Thread, int]:
     """Step helper: spin up a proxy and wait for ``server.started``.
 
@@ -430,7 +430,7 @@ def _proxy_roundtrip(port: int, model: str) -> str:
     """Step body: send one ``/v1/chat/completions`` request through the proxy.
 
     Picks Chat Completions (not Responses, not Anthropic Messages)
-    because every chain we build serves it as the canonical
+    because every V2 chain we build serves it as the canonical
     inbound, and the response shape is the smallest of the three.
 
     Verify's contract is *"did the chain correctly translate, forward,
@@ -832,7 +832,7 @@ def verify_proxy(
     1. Resolve credentials
     2. Reach backend
     3. Probe ``/v1/messages`` (informational)
-    4. Start proxy
+    4. Start V2 proxy
     5. Round-trip a chat completion through the chain
     6. Tear down proxy
 
@@ -879,7 +879,7 @@ def verify_proxy(
         state.port = resolved_port
         return f"127.0.0.1:{resolved_port}"
 
-    checklist.run("Starting proxy", _start)
+    checklist.run("Starting V2 proxy", _start)
 
     def _roundtrip() -> str:
         assert state.port is not None  # set by _start; halt-on-fail prevents reaching here otherwise
@@ -943,7 +943,7 @@ def verify_claude(
         state.port = resolved_port
         return f"127.0.0.1:{resolved_port}"
 
-    checklist.run("Starting proxy", _start)
+    checklist.run("Starting V2 proxy", _start)
 
     def _locate() -> str:
         bin_path = _locate_claude()
@@ -1024,7 +1024,7 @@ def verify_codex(
         state.port = resolved_port
         return f"127.0.0.1:{resolved_port}"
 
-    checklist.run("Starting proxy", _start)
+    checklist.run("Starting V2 proxy", _start)
 
     def _locate() -> str:
         bin_path = _locate_codex()

@@ -51,7 +51,7 @@ def test_argparse_prog_is_switchyard() -> None:
     # The ArgumentParser is built inside main() / build_parser() — search for it
     import inspect
 
-    import switchyard.cli.switchyard_cli as cli_module
+    import switchyard.cli.switchyard_v2_cli as cli_module
     source = inspect.getsource(cli_module)
     assert 'prog="nemo-switchyard"' not in source, (
         "argparse prog still set to 'nemo-switchyard'; should be 'switchyard'"

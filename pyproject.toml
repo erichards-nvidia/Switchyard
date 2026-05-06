@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "switchyard"
 version = "1.0.0"
-description = "Typed, composable LLM routing with request/response translation and multi-backend orchestration"
+description = "V2 foundation: typed, composable LLM routing with request/response translation and multi-backend orchestration"
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.10"
@@ -23,7 +23,7 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 
-# Core dependencies — minimal set for the foundation library (core/ + recipes/).
+# Core dependencies — minimal set for V2 foundation library (core/ + recipes/).
 # No server, CLI, ML, GPU, or orchestrator packages.
 # Users install extras based on their use case:
 #   pip install switchyard                 # Core + recipes only
@@ -31,10 +31,10 @@ classifiers = [
 #   pip install switchyard[cli]            # Add prompt-toolkit for CLI
 #   pip install switchyard[all]            # Everything
 dependencies = [
-    "openai>=2.34.0,<3.0",
-    "anthropic>=0.99.0,<1.0",
-    "httpx>=0.28.1,<1.0",
-    "pydantic>=2.13.3,<3.0",
+    "openai>=2.30.0,<3.0",
+    "anthropic>=0.94.1,<1.0",
+    "httpx>=0.28.0,<1.0",
+    "pydantic>=2.0.0,<3.0",
 ]
 
 [project.optional-dependencies]
@@ -47,9 +47,9 @@ intake = [
 # Server dependencies — FastAPI + Uvicorn for e2e users who want to run
 # switchyard as a proxy. Not needed for library-only usage.
 server = [
-    "fastapi>=0.136.1,<1.0",
-    "uvicorn[standard]>=0.46.0,<1.0",
-    "sse-starlette>=3.4.1,<4.0",
+    "fastapi>=0.109.0,<1.0",
+    "uvicorn[standard]>=0.27.0,<1.0",
+    "sse-starlette>=2.0.0,<3.0",
 ]
 
 # CLI dependencies — prompt-toolkit for Claude Code launcher and ShellTUI.
@@ -58,19 +58,13 @@ cli = [
     "prompt-toolkit>=3.0.52,<4.0",
 ]
 
-# GPU / ML stack needed for RouteLLM-based routing (RouteLLMFactory
+# GPU / ML stack needed for RouteLLM-based routing (V2 RouteLLMFactory
 # and RouteLLMRequestProcessor). Also used by the random-routing
 # usage-case. Drags torch, transformers, scikit-learn, scipy, tokenizers,
 # datasets, pandas, pyarrow, numpy — ~800 MB of wheels. Named ``gpu``
 # because that's the real cost the user opts into.
-#
-# ``transformers>=5.8.0`` is a security floor, not a feature requirement:
-# routellm itself doesn't pin transformers, and several pre-5.x releases
-# carry known CVEs. Keep this floor in lockstep with the latest secure
-# transformers release; bump on every routine dependency refresh.
 gpu = [
-    "routellm[serve]>=0.2.0,<1.0",
-    "transformers>=5.8.0",
+    "routellm[serve]>=0.1.0,<1.0",
 ]
 
 # Everything — all optional dependencies for full-featured deployment.
@@ -78,27 +72,17 @@ all = [
     "switchyard[server,cli,gpu,intake]",
 ]
 
-# Dev tooling lives in a PEP 735 dependency group rather than an optional
-# extra so it is not advertised in the published wheel's METADATA. This
-# keeps pytest / ruff / mypy / pygments-via-pytest out of downstream
-# vulnerability scans, since they're never installed by `pip install
-# switchyard` or any of the user-facing extras above.
-#
-# Install dev tooling with `uv sync` (the `dev` group is uv's default and
-# is installed automatically) or `uv sync --group dev` to be explicit.
-# With pip >= 25.1, use `pip install --group dev .` from a checkout.
-[dependency-groups]
 dev = [
-    "pytest>=9.0.3,<10.0",
-    "pytest-asyncio>=1.3.0,<2.0",
-    "pytest-cov>=7.1.0,<8.0",
-    "pytest-mock>=3.15.1,<4.0",
-    "pytest-timeout>=2.4.0,<3.0",
-    "respx>=0.23.1,<1.0",
-    "ruff>=0.15.12,<1.0",
-    "mypy>=1.20.2,<2.0",
-    "httpx>=0.28.1,<1.0",
-    "socksio>=1.0.0,<2.0",
+    "pytest>=7.4.0",
+    "pytest-asyncio>=0.21.0",
+    "pytest-cov>=4.1.0",
+    "pytest-mock>=3.12.0",
+    "pytest-timeout>=2.2.0",
+    "respx>=0.20.0",
+    "ruff>=0.1.0",
+    "mypy>=1.0.0",
+    "httpx>=0.28.0",
+    "socksio>=1.0.0",
     "switchyard[server]",
 ]
 
@@ -111,7 +95,7 @@ url = "https://urm.nvidia.com/artifactory/api/pypi/nv-shared-pypi-local/simple"
 explicit = true
 
 [project.scripts]
-switchyard = "switchyard.cli.switchyard_cli:main"
+switchyard = "switchyard.cli.switchyard_v2_cli:main"
 
 [project.urls]
 Homepage = "https://github.com/NVIDIA-dev/switchyard"
@@ -148,7 +132,7 @@ ignore_missing_imports = true
 
 # Problem 2 scoreboard: every `data: Any` annotation is a tracked error.
 # 303 violations today — each one fixed = one step toward typed chain.
-# Disabled for open-source release; can be re-enabled as part of gradual typing effort.
+# Disabled for V2-only release; can be re-enabled as part of gradual typing effort.
 # disallow_any_explicit = true
 
 # Readability
@@ -173,6 +157,7 @@ exclude = [
     ".venv",
     ".worktrees",
     "build",
+    "nemo-switchyard-rs",
     "tests",
 ]
 pythonVersion = "3.12"

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Unit tests for :class:`RandomRoutingLLMBackend` (usage case)."""
+"""Unit tests for :class:`RandomRoutingLLMBackend` (V2 usage case)."""
 
 from __future__ import annotations
 
@@ -199,7 +199,7 @@ class TestBuildBackend:
             base_url="https://api.anthropic.com/v1",  # note trailing /v1
             timeout=30.0,
         )
-        # Mock both the SDK client constructor and the backend
+        # Mock both the SDK client constructor and the V2 backend
         # constructor at their source modules — ``_build_backend`` uses
         # local ``from X import Y``, so patches need to intercept the
         # name in X's namespace.  Asserting just ``_build_backend``'s
@@ -683,5 +683,5 @@ class TestDelegation:
 # :class:`OpenAILLMBackend` itself (``_ensure_stream_usage``), covering
 # every consumer of the backend — passthrough, latency-service, codex,
 # claude-code launches, and random routing.  See
-# ``tests/test_switchyard.py::TestOpenAILLMBackend`` for the
+# ``tests/test_switchyard_v2.py::TestOpenAILLMBackend`` for the
 # canonical regression tests.

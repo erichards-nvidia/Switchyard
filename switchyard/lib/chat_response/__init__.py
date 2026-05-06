@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Typed response hierarchy for the strategy chain.
+"""Typed response hierarchy for the V2 strategy chain.
 
 Six concrete subclasses cover the wire-format x delivery-mode matrix:
 OpenAI Chat Completions, OpenAI Responses API, and Anthropic Messages,

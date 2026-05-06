@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Terminal UI helpers for the Switchyard CLI."""
+"""Terminal UI helpers for the Switchyard V2 CLI."""
 
 from switchyard.cli.tui.choice_selector import (
     ChoiceOption,

@@ -1,15 +1,15 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Shared CLI helpers for ``switchyard.cli.switchyard_cli``.
+"""Shared CLI helpers for ``switchyard.cli.switchyard_v2_cli``.
 
 Provides:
 
 - secrets-file loading
 - common argparse argument surface
 - credential resolution from CLI / env
-- :func:`build_and_serve`, which wraps a :class:`~switchyard.lib.switchyard.Switchyard`
-  in a FastAPI app via :func:`~switchyard.server.switchyard_app.build_switchyard_app`
+- :func:`build_and_serve`, which wraps a :class:`~switchyard.lib.switchyard.SwitchyardV2`
+  in a FastAPI app via :func:`~switchyard.server.switchyard_v2_app.build_switchyard_v2_app`
   and starts uvicorn
 """
 
@@ -24,7 +24,7 @@ from enum import Enum
 from pathlib import Path
 
 from switchyard.lib.endpoints.base import Endpoint as NemoSwitchyardEndpoint
-from switchyard.lib.switchyard import Switchyard
+from switchyard.lib.switchyard import SwitchyardV2
 
 
 class InboundFormat(Enum):
@@ -65,7 +65,7 @@ def load_secrets(secrets_file: Path | None = None) -> SecretsFile:
 
 
 # ---------------------------------------------------------------------------
-# Argparse surfaces
+# Argparse surfaces shared by V1 + V2
 # ---------------------------------------------------------------------------
 
 
@@ -105,8 +105,10 @@ def add_common_args(
     Args:
         parser: Target parser (subcommand parser, typically).
         include_model: Whether to expose ``--model`` for backend model
-            override.  Subcommands that don't yet support a model-override
-            request processor should pass ``False``.
+            override.  V1 subcommands (``passthrough``, ``opencode``,
+            ``orchestrator``) rely on it; V2 recipes that don't yet
+            support a model-override request processor should pass
+            ``False``.
     """
     add_transport_args(parser)
     parser.add_argument(
@@ -130,7 +132,7 @@ def add_common_args(
 
 
 def add_rl_logging_args(parser: argparse.ArgumentParser) -> None:
-    """Register RL / trace logging arguments."""
+    """Register RL / trace logging arguments (V1 only for now)."""
     parser.add_argument(
         "--enable-rl-logging", action="store_true",
         help="Enable RL data logging for training data collection",
@@ -217,7 +219,7 @@ def resolve_config_with_secrets(
         * port:     ``args.port`` (if set) else ``secrets["server"]["port"]``
 
     The secrets-section traversal mirrors the pattern used by the
-    legacy subcommands: a priority-list of sections (e.g.
+    pre-refactor V1 subcommands: a priority-list of sections (e.g.
     ``("nvidia",)``) is checked first, and if none of them yielded an
     api_key we fall all the way back to the first provider entry —
     whichever section happens to come first in ``secrets.json``.
@@ -329,15 +331,15 @@ def resolve_port(default: int = 4000) -> int:
 
 def build_and_serve(
     args: argparse.Namespace,
-    switchyard: Switchyard,
+    switchyard: SwitchyardV2,
     *,
     inbound_default: str = "openai",
     disable_backend_streaming: bool = False,
     extra_endpoints: list[NemoSwitchyardEndpoint] | None = None,
 ) -> None:
-    """Wire a :class:`~switchyard.lib.switchyard.Switchyard` into a FastAPI app and serve it.
+    """Wire a :class:`~switchyard.lib.switchyard.SwitchyardV2` into a FastAPI app and serve it.
 
-    Builds the app via :func:`~switchyard.server.switchyard_app.build_switchyard_app`
+    Builds the app via :func:`~switchyard.server.switchyard_v2_app.build_switchyard_v2_app`
     (which registers all three inbound formats — OpenAI Chat, Anthropic Messages, and
     OpenAI Responses API), optionally appends *extra_endpoints*, then starts uvicorn.
 
@@ -347,8 +349,8 @@ def build_and_serve(
 
     Args:
         args: Parsed CLI namespace.
-        switchyard: Already-built switchyard instance to serve.
-        inbound_default: Unused — always registers all inbound formats.
+        switchyard: Already-built V2 switchyard instance to serve.
+        inbound_default: Unused — V2 always registers all inbound formats.
         disable_backend_streaming: Unused — kept for signature compatibility.
         extra_endpoints: Additional endpoint modules to register after the defaults.
     """
@@ -356,9 +358,9 @@ def build_and_serve(
 
     import uvicorn
 
-    from switchyard.server.switchyard_app import build_switchyard_app
+    from switchyard.server.switchyard_v2_app import build_switchyard_v2_app
 
-    app = build_switchyard_app(switchyard)
+    app = build_switchyard_v2_app(switchyard)
     if extra_endpoints:
         for endpoint in extra_endpoints:
             endpoint.register(app)

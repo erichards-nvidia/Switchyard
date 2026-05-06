@@ -1,13 +1,14 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Random routing — usage case.
+"""Random routing — V2 usage case.
 
-Built on the four-role chain.  Rolls a weighted coin per request and
-delegates to one of two inner :class:`LLMBackend` tiers — no RouteLLM,
-no HuggingFace, no LiteLLM.
+Drop-in replacement for V1's ``NemoSwitchyardRouteLLMStrategy`` with
+``router_type="random"``, built on the V2 four-role chain.  Rolls a
+weighted coin per request and delegates to one of two inner
+:class:`LLMBackend` tiers — no RouteLLM, no HuggingFace, no LiteLLM.
 
-The backend fits into the standard chain::
+The backend fits into the standard V2 chain::
 
     [RequestProcessor*] → RandomRoutingLLMBackend → [ResponseProcessor*] → ResponseTranslator
 
@@ -21,6 +22,8 @@ normalisation via :class:`ChatRequestTranslationEngine`.
 Token usage and latency are recorded by :class:`StatsResponseProcessor`
 and :class:`StatsLLMBackend` downstream in the chain (when
 ``enable_stats=True`` in the config).
+
+See ``docs/random_routing_v2_design.md`` for the full design rationale.
 """
 
 # Backend + config now organized under recipes/random_routing/

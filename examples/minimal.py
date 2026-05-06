@@ -3,9 +3,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """
-Minimal Switchyard Example
+Minimal SwitchyardV2 Example
 
-This example demonstrates how to use Switchyard as a Python library
+This example demonstrates how to use SwitchyardV2 as a Python library
 to route LLM requests through a backend.
 
 Configuration (in priority order):
@@ -25,12 +25,12 @@ from pathlib import Path
 # Add package to path for development (not needed when installed via pip)
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from switchyard import SwitchyardRecipes
+from switchyard import SwitchyardV2Recipes
 from switchyard.lib.chat_request.openai_chat import OpenAIChatRequest
 
 
 async def main():
-    """Run a minimal Switchyard example."""
+    """Run a minimal SwitchyardV2 example."""
 
     # Get API key from environment or secrets file
     api_key = os.environ.get("OPENAI_API_KEY")
@@ -40,13 +40,13 @@ async def main():
         return
 
     # Create a passthrough proxy that forwards to OpenAI
-    switchyard = SwitchyardRecipes.passthrough_recipe(
+    switchyard = SwitchyardV2Recipes.passthrough_recipe(
         api_key=api_key,
         base_url="https://api.openai.com/v1",
     )
 
     print("=" * 60)
-    print("Switchyard Minimal Example")
+    print("SwitchyardV2 Minimal Example")
     print("=" * 60)
 
     # Create a chat request

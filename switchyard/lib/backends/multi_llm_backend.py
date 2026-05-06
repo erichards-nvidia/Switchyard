@@ -83,7 +83,7 @@ class MultiLLMBackend(LLMBackend):
         """Build ``__init__`` tier tuples from generic ``BackendTier`` config.
 
         This keeps wire-format dispatch reusable for any multi-backend
-        router. Random routing uses it today; a RouteLLM backend can
+        router. Random routing uses it today; a RouteLLM V2 backend can
         use the same helper later without copying OpenAI / Anthropic /
         auto-format construction logic.
         """

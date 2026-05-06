@@ -1,10 +1,10 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""User-level configuration for the launcher UX.
+"""User-level configuration for the V2 launcher UX.
 
 This module owns the persistent, cross-repo defaults used by
-``switchyard configure`` and the one-command launchers.  It is
+``nemo-switchyard configure`` and the one-command launchers.  It is
 intentionally independent of argparse so tests and future non-CLI entry
 points can reuse the same read/write and resolution behavior.
 """

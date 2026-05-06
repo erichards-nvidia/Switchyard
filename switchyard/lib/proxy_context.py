@@ -38,7 +38,7 @@ CTX_TARGET_FORMAT = "_target_format"
 @dataclass
 class ProxyContext:
     """
-    Shared metadata context passed through the chain.
+    Shared metadata context passed through the V2 chain.
 
     This is a generic metadata container that chain components
     (processors, backends, translators) can use to share data across

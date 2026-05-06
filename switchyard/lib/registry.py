@@ -1,18 +1,18 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""``MiddlewareFactory`` registry — typed config -> request/response pipelines.
+"""``MiddlewareFactory`` registry — typed config -> V2 pipelines.
 
 A ``MiddlewareFactory`` bridges declarative config (an entity-store
 payload, an NMP VirtualModel descriptor, a CLI flag bundle) to a pair of
-:class:`RequestPipeline` / :class:`ResponsePipeline`. Hosts that own
+V2 :class:`RequestPipeline` / :class:`ResponsePipeline`. Hosts that own
 their own LLM backend — NMP IGW today, possibly Studio / Evaluator
 later — look up a factory by name, validate their raw config through it,
 and slot the resulting pipelines around their backend.
 
 Factories are deliberately host-agnostic: they live in
 ``switchyard/lib/factories/``, they don't know about IGW or NMP, and
-the same registry is usable from the Switchyard CLI / standalone
+the same registry is usable from the SwitchyardV2 CLI / standalone
 server. NMP-specific concerns (IGW ``ModelProvider`` resolution,
 request-id keying, etc.) belong to the bridge layer, not here.
 
@@ -31,7 +31,7 @@ if TYPE_CHECKING:
     from switchyard.lib.request_pipeline import RequestPipeline
     from switchyard.lib.response_pipeline import ResponsePipeline
     from switchyard.lib.roles import LLMBackend, ResponseTranslator
-    from switchyard.lib.switchyard import Switchyard
+    from switchyard.lib.switchyard import SwitchyardV2
 
 
 # ``ConfigT`` is contravariant in the part-builders (the factory consumes a
@@ -110,8 +110,8 @@ class BaseMiddlewareFactory(Generic[ConfigT]):
 
 
 _FACTORIES: dict[str, MiddlewareFactory[Any]] = {}
-_SWITCHYARDS: dict[str, Switchyard] = {}
-_DEFAULT_SWITCHYARD: Switchyard | None = None
+_SWITCHYARDS: dict[str, SwitchyardV2] = {}
+_DEFAULT_SWITCHYARD: SwitchyardV2 | None = None
 
 
 def register(factory: MiddlewareFactory[Any], *, replace: bool = False) -> None:
@@ -195,35 +195,35 @@ def discover() -> list[str]:
 
 
 # ============================================================================
-# Switchyard Registry — model name → pre-built chains
+# SwitchyardV2 Registry — model name → pre-built chains
 # ============================================================================
 
 
-def register_switchyard(model: str, switchyard: Switchyard) -> None:
-    """Register a Switchyard instance for a model name.
+def register_switchyard(model: str, switchyard: SwitchyardV2) -> None:
+    """Register a SwitchyardV2 instance for a model name.
 
     Args:
         model: Model identifier (e.g., "gpt-4o", "claude-opus-4-6").
-        switchyard: Pre-built Switchyard instance.
+        switchyard: Pre-built SwitchyardV2 instance.
 
     Raises:
         ValueError: model is already registered.
     """
     if model in _SWITCHYARDS:
         raise ValueError(
-            f"Switchyard for model {model!r} is already registered"
+            f"SwitchyardV2 for model {model!r} is already registered"
         )
     _SWITCHYARDS[model] = switchyard
 
 
-def lookup_switchyard(model: str) -> Switchyard:
-    """Retrieve the Switchyard for a model, with fallback to default.
+def lookup_switchyard(model: str) -> SwitchyardV2:
+    """Retrieve the SwitchyardV2 for a model, with fallback to default.
 
     Args:
         model: Model identifier.
 
     Returns:
-        The registered Switchyard for this model, or the default if set.
+        The registered SwitchyardV2 for this model, or the default if set.
 
     Raises:
         KeyError: model is not registered and no default is set.
@@ -233,17 +233,17 @@ def lookup_switchyard(model: str) -> Switchyard:
     if _DEFAULT_SWITCHYARD is not None:
         return _DEFAULT_SWITCHYARD
     raise KeyError(
-        f"No Switchyard registered for model {model!r}; "
+        f"No SwitchyardV2 registered for model {model!r}; "
         f"available models: {sorted(_SWITCHYARDS.keys())}. "
         f"Set a default with set_default_switchyard()."
     )
 
 
-def set_default_switchyard(switchyard: Switchyard | None) -> None:
-    """Set the default Switchyard for unregistered models.
+def set_default_switchyard(switchyard: SwitchyardV2 | None) -> None:
+    """Set the default SwitchyardV2 for unregistered models.
 
     Args:
-        switchyard: Switchyard instance, or None to clear the default.
+        switchyard: SwitchyardV2 instance, or None to clear the default.
     """
     global _DEFAULT_SWITCHYARD
     _DEFAULT_SWITCHYARD = switchyard
@@ -255,7 +255,7 @@ def registered_models() -> list[str]:
 
 
 def unregister_switchyard(model: str) -> None:
-    """Drop the Switchyard registered for ``model``. No-op if absent.
+    """Drop the SwitchyardV2 registered for ``model``. No-op if absent.
 
     Used primarily by tests.
     """
@@ -263,7 +263,7 @@ def unregister_switchyard(model: str) -> None:
 
 
 def clear_switchyards() -> None:
-    """Clear all registered Switchyard instances and the default.
+    """Clear all registered SwitchyardV2 instances and the default.
 
     Used primarily by tests.
     """

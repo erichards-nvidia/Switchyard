@@ -22,13 +22,13 @@ jobs:
         uses: astral-sh/setup-uv@v3
 
       - name: Install dependencies
-        run: uv sync
+        run: uv sync --extra dev
 
       - name: Run lint checks
         run: uv run ruff check .
 
       - name: Run tests
-        run: uv run pytest tests/ -v -x
+        run: uv run pytest tests/ -v --ignore=tests/offline_production_tests -x
 
       - name: Build distribution
         run: uv build

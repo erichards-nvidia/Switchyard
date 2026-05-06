@@ -1,23 +1,23 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Pre-built ``Switchyard`` configurations for common use cases.
+"""Pre-built ``SwitchyardV2`` configurations for common use cases.
 
-Each static factory method returns a ready-to-use ``Switchyard`` with a
+Each static factory method returns a ready-to-use ``SwitchyardV2`` with a
 sensible chain preset (request processors + backend + response processors
 + translator), so callers don't have to hand-assemble the four roles for
 common setups.
 
 Example::
 
-    from switchyard import SwitchyardRecipes, build_switchyard_app
+    from switchyard import SwitchyardV2Recipes, build_switchyard_v2_app
     import uvicorn
 
-    switchyard = SwitchyardRecipes.passthrough_recipe(
+    switchyard = SwitchyardV2Recipes.passthrough_recipe(
         api_key="sk-...",
         base_url="https://api.openai.com/v1",
     )
-    uvicorn.run(build_switchyard_app(switchyard), port=4000)
+    uvicorn.run(build_switchyard_v2_app(switchyard), port=4000)
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING
 
 from switchyard.lib.middleware_bundle import MiddlewareBundle
 from switchyard.lib.roles import RequestProcessor, ResponseProcessor
-from switchyard.lib.switchyard import Switchyard
+from switchyard.lib.switchyard import SwitchyardV2
 
 if TYPE_CHECKING:
     from switchyard.lib.factories.latency_service import (
@@ -39,13 +39,13 @@ if TYPE_CHECKING:
     )
 
 
-def _bundle_to_switchyard(
+def _bundle_to_switchyard_v2(
     bundle: MiddlewareBundle,
     *,
     extra_request_processors: Sequence[RequestProcessor] = (),
     extra_response_processors: Sequence[ResponseProcessor] = (),
-) -> Switchyard:
-    """Convert a full bundle to Switchyard, appending processor middleware."""
+) -> SwitchyardV2:
+    """Convert a full bundle to SwitchyardV2, appending processor middleware."""
     if bundle.backend is None or bundle.translator is None:
         missing = [
             slot
@@ -65,7 +65,7 @@ def _bundle_to_switchyard(
         *bundle.response_pipeline.processors,
         *extra_response_processors,
     ]
-    return Switchyard(
+    return SwitchyardV2(
         request_processors=request_processors or None,
         backend=bundle.backend,
         response_processors=response_processors or None,
@@ -73,17 +73,17 @@ def _bundle_to_switchyard(
     )
 
 
-class SwitchyardRecipes:
-    """Factory methods returning pre-configured ``Switchyard`` instances.
+class SwitchyardV2Recipes:
+    """Factory methods returning pre-configured ``SwitchyardV2`` instances.
 
-    Each recipe encapsulates a full chain for a specific use case.
+    Each recipe encapsulates a full V2 chain for a specific use case.
     Power users who need bespoke processor chains should drop to the raw
-    ``Switchyard(...)`` constructor; recipes are the shortcut for the
+    ``SwitchyardV2(...)`` constructor; recipes are the shortcut for the
     common paths.
 
     Example::
 
-        switchyard = SwitchyardRecipes.passthrough_recipe(
+        switchyard = SwitchyardV2Recipes.passthrough_recipe(
             api_key="sk-...",
             base_url="https://api.openai.com/v1",
         )
@@ -103,7 +103,7 @@ class SwitchyardRecipes:
         enable_stats: bool = True,
         extra_request_processors: Sequence[RequestProcessor] = (),
         extra_response_processors: Sequence[ResponseProcessor] = (),
-    ) -> Switchyard:
+    ) -> SwitchyardV2:
         """Direct proxy to an OpenAI-compatible endpoint.
 
         Chain: ``OpenAILLMBackend`` → ``DefaultResponseTranslator``
@@ -118,7 +118,7 @@ class SwitchyardRecipes:
         Thin wrapper around :class:`PassthroughFactory` — the factory is
         the single source of truth for what a passthrough chain contains.
         This recipe just maps kwargs to a :class:`PassthroughConfig` and
-        unwraps the resulting bundle into a runnable ``Switchyard``.
+        unwraps the resulting bundle into a runnable ``SwitchyardV2``.
 
         Args:
             api_key: API key for the backend LLM provider.
@@ -150,7 +150,7 @@ class SwitchyardRecipes:
             ),
             enable_stats=enable_stats,
         )
-        return _bundle_to_switchyard(
+        return _bundle_to_switchyard_v2(
             MiddlewareBundle.from_factory(PassthroughFactory(), config),
             extra_request_processors=extra_request_processors,
             extra_response_processors=extra_response_processors,
@@ -168,11 +168,12 @@ class SwitchyardRecipes:
         poll_interval_s: float = 10.0,
         poll_timeout_s: float = 5.0,
         max_retries: int = 2,
-    ) -> Switchyard:
+    ) -> SwitchyardV2:
         """Route across many endpoints by Latency Service health verdicts.
 
         Chain: ``LatencyServiceLLMBackend`` → ``DefaultResponseTranslator``
 
+        The V2 counterpart to V1's ``latency_service_routing_recipe``.
         Designed for Inference Hub deployments where a central Latency
         Service owns heartbeat probing and statistical profiling; a
         background poller inside the backend caches health verdicts so
@@ -195,7 +196,7 @@ class SwitchyardRecipes:
             max_retries: Max retries on a different endpoint per request.
         """
         # Local import to avoid pulling the usage case (and its
-        # ``httpx.Client``) into ``SwitchyardRecipes`` at module load
+        # ``httpx.Client``) into ``SwitchyardV2Recipes`` at module load
         # time.  Parallels ``passthrough_recipe``'s local ``OpenAILLMClient``
         # import for the same reason.
         from switchyard.lib.config import LatencyServiceBackendConfig
@@ -208,7 +209,7 @@ class SwitchyardRecipes:
             poll_timeout_s=poll_timeout_s,
             max_retries=max_retries,
         )
-        return _bundle_to_switchyard(
+        return _bundle_to_switchyard_v2(
             MiddlewareBundle.from_factory(LatencyServiceFactory(), config)
         )
 
@@ -224,11 +225,13 @@ class SwitchyardRecipes:
         preset: str | None = None,
         extra_request_processors: Sequence[RequestProcessor] = (),
         extra_response_processors: Sequence[ResponseProcessor] = (),
-    ) -> Switchyard:
+    ) -> SwitchyardV2:
         """Weighted-coin routing across two configured tiers.
 
         Chain: ``RandomRoutingLLMBackend → DefaultResponseTranslator``.
 
+        V2 equivalent of V1's ``claude_code_recipe`` random path, minus
+        the RouteLLM / HuggingFace / LiteLLM stack.  The
         :class:`RandomRoutingConfig` bundles both tiers and the coin
         bias; :class:`RandomRoutingLLMBackend` dispatches each tier to
         the appropriate concrete backend (``OpenAILLMBackend`` for
@@ -241,14 +244,17 @@ class SwitchyardRecipes:
         :class:`ChatRequestTranslationEngine` normalisation, so the
         picked wire format is decoupled from the inbound client format.
 
-        ``RandomRoutingConfig.strong_probability`` is the routing knob:
-        higher value = more strong-tier traffic.
+        Migration note: V1 ``router_type="random"`` used an inverted
+        ``threshold`` (higher value = more weak traffic).  The V2
+        ``RandomRoutingConfig.strong_probability`` knob has the
+        intuitive polarity (higher = more strong).  To port a V1
+        config: ``strong_probability = 1.0 - v1_threshold``.
 
         Example — tiers on the same OpenAI-compat backend::
 
             from switchyard import (
                 BackendFormat, BackendTier, RandomRoutingConfig,
-                SwitchyardRecipes,
+                SwitchyardV2Recipes,
             )
 
             config = RandomRoutingConfig(
@@ -266,7 +272,7 @@ class SwitchyardRecipes:
                 ),
                 strong_probability=0.5,
             )
-            switchyard = SwitchyardRecipes.random_routing_recipe(config)
+            switchyard = SwitchyardV2Recipes.random_routing_recipe(config)
 
         Example — heterogeneous tiers (Anthropic-native strong +
         OpenAI-compat weak)::
@@ -330,7 +336,7 @@ class SwitchyardRecipes:
             seed = rng.randint(0, 2**32 - 1)
             config = config.model_copy(update={"rng_seed": seed})
 
-        return _bundle_to_switchyard(
+        return _bundle_to_switchyard_v2(
             MiddlewareBundle.from_factory(RandomRoutingFactory(), config),
             extra_request_processors=extra_request_processors,
             extra_response_processors=extra_response_processors,

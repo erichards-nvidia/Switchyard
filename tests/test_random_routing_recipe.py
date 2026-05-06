@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Unit tests for ``SwitchyardRecipes.random_routing_recipe``."""
+"""Unit tests for ``SwitchyardV2Recipes.random_routing_recipe``."""
 
 from __future__ import annotations
 
@@ -25,9 +25,9 @@ from switchyard.lib.factories.random_routing import (
     RandomRoutingLLMBackend,
 )
 from switchyard.lib.proxy_context import ProxyContext
-from switchyard.lib.recipes import SwitchyardRecipes
+from switchyard.lib.recipes import SwitchyardV2Recipes
 from switchyard.lib.roles import RequestProcessor, ResponseProcessor
-from switchyard.lib.switchyard import Switchyard
+from switchyard.lib.switchyard import SwitchyardV2
 from switchyard.lib.translators.default_response_translator import (
     DefaultResponseTranslator,
 )
@@ -96,15 +96,15 @@ class _NoopResponseProcessor(ResponseProcessor):
 
 
 class TestRecipeStructure:
-    def test_returns_switchyard(self):
-        switchyard = SwitchyardRecipes.random_routing_recipe(
+    def test_returns_switchyard_v2(self):
+        switchyard = SwitchyardV2Recipes.random_routing_recipe(
             _openai_config(),
         )
-        assert isinstance(switchyard, Switchyard)
+        assert isinstance(switchyard, SwitchyardV2)
 
     def test_backend_is_random_routing(self):
         config = _openai_config(enable_stats=False)
-        switchyard = SwitchyardRecipes.random_routing_recipe(config)
+        switchyard = SwitchyardV2Recipes.random_routing_recipe(config)
         backends = [
             c for c in switchyard.iter_components()
             if isinstance(c, RandomRoutingLLMBackend)
@@ -112,7 +112,7 @@ class TestRecipeStructure:
         assert len(backends) == 1
 
     def test_default_response_translator(self):
-        switchyard = SwitchyardRecipes.random_routing_recipe(
+        switchyard = SwitchyardV2Recipes.random_routing_recipe(
             _openai_config(),
         )
         translators = [
@@ -126,7 +126,7 @@ class TestRecipeStructure:
             strong_model="s-123", weak_model="w-456", strong_probability=0.7,
             enable_stats=False,
         )
-        switchyard = SwitchyardRecipes.random_routing_recipe(config)
+        switchyard = SwitchyardV2Recipes.random_routing_recipe(config)
         rr_backend = next(
             c for c in switchyard.iter_components()
             if isinstance(c, RandomRoutingLLMBackend)
@@ -146,7 +146,7 @@ class TestRecipeStructure:
         direct backend construction path.
         """
         rng = random.Random(123)
-        switchyard = SwitchyardRecipes.random_routing_recipe(
+        switchyard = SwitchyardV2Recipes.random_routing_recipe(
             _openai_config(enable_stats=False), rng=rng,
         )
         # Just verify the recipe still works with the deprecated rng parameter.
@@ -166,7 +166,7 @@ class TestRecipeStructure:
         ``get_routing_stats`` to emit.
         """
         config = _openai_config(enable_stats=False).model_copy(update={"preset": "opus_47_minimax"})
-        switchyard = SwitchyardRecipes.random_routing_recipe(config)
+        switchyard = SwitchyardV2Recipes.random_routing_recipe(config)
         rr_backend = next(
             c for c in switchyard.iter_components()
             if isinstance(c, RandomRoutingLLMBackend)
@@ -175,7 +175,7 @@ class TestRecipeStructure:
 
     def test_preset_defaults_to_none(self):
         """No ``preset`` on config → backend records ``None``."""
-        switchyard = SwitchyardRecipes.random_routing_recipe(_openai_config(enable_stats=False))
+        switchyard = SwitchyardV2Recipes.random_routing_recipe(_openai_config(enable_stats=False))
         rr_backend = next(
             c for c in switchyard.iter_components()
             if isinstance(c, RandomRoutingLLMBackend)
@@ -185,7 +185,7 @@ class TestRecipeStructure:
     def test_extra_processors_are_wired(self):
         request_processor = _NoopRequestProcessor()
         response_processor = _NoopResponseProcessor()
-        switchyard = SwitchyardRecipes.random_routing_recipe(
+        switchyard = SwitchyardV2Recipes.random_routing_recipe(
             _openai_config(),
             extra_request_processors=[request_processor],
             extra_response_processors=[response_processor],
@@ -229,7 +229,7 @@ class TestRecipeEndToEnd:
             strong_probability=0.5,
             enable_stats=False,
         )
-        switchyard = SwitchyardRecipes.random_routing_recipe(
+        switchyard = SwitchyardV2Recipes.random_routing_recipe(
             config, rng=random.Random(42),
         )
         rr_backend = next(

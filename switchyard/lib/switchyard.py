@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Switchyard — the chain executor.
+"""SwitchyardV2 — the V2 chain executor.
 
 Enforces the chain shape::
 
@@ -31,8 +31,8 @@ from switchyard.lib.roles import (
 log = logging.getLogger(__name__)
 
 
-class Switchyard:
-    """Chain executor.
+class SwitchyardV2:
+    """V2 chain executor.
 
     Accepts a list of request processors, exactly one backend, an
     optional list of response processors, and exactly one translator.
@@ -40,10 +40,10 @@ class Switchyard:
     fail fast, not at request time.
     """
 
-    #: Name of the attribute the server stashes this instance onto via
-    #: ``app.state``.  Endpoint handlers read it back as
-    #: ``request.app.state.switchyard``.
-    state_key: ClassVar[str] = "switchyard"
+    #: Name of the attribute ``NemoSwitchyardServer`` stashes this instance
+    #: onto via ``app.state``.  V2 endpoint handlers read it back as
+    #: ``request.app.state.switchyard_v2``.
+    state_key: ClassVar[str] = "switchyard_v2"
 
     def __init__(
         self,
@@ -63,13 +63,13 @@ class Switchyard:
     ) -> list[RequestProcessor | LLMBackend | ResponseProcessor | ResponseTranslator]:
         """Return all chain components in execution order.
 
-        The app factory iterates this list to:
+        ``NemoSwitchyardServer`` iterates this list to:
 
         - call ``component.shutdown()`` during app teardown (if defined)
         - collect ``component.get_endpoint()`` contributions during setup
           (if defined)
 
-        Components are heterogeneous: request processors, the single
+        V2's components are heterogeneous: request processors, the single
         backend, response processors, and the terminal translator.
         """
         return [

@@ -4,8 +4,8 @@
 """Tests for ``switchyard.server.server_util.build_and_serve``.
 
 ``build_and_serve`` is the second app-construction code path (the first is
-``build_switchyard_app`` directly). PR #28 fixed a regression where this
-function lazy-imported three modules that no longer exist after the
+``build_switchyard_v2_app`` directly). PR #28 fixed a regression where this
+function lazy-imported three V1 modules that no longer exist after the
 open-source cleanup, raising ``ModuleNotFoundError`` for every CLI subcommand
 that called it (e.g., ``random-routing``).
 
@@ -36,7 +36,7 @@ from switchyard.lib.chat_response.openai_chat import CompletionChatResponse
 from switchyard.lib.endpoints.base import Endpoint
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.roles import LLMBackend
-from switchyard.lib.switchyard import Switchyard
+from switchyard.lib.switchyard import SwitchyardV2
 from switchyard.lib.translators.default_response_translator import DefaultResponseTranslator
 from switchyard.server import server_util
 
@@ -106,8 +106,8 @@ def _capture_uvicorn(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return captured
 
 
-def _switchyard() -> Switchyard:
-    return Switchyard(backend=_StubBackend(), translator=DefaultResponseTranslator())
+def _switchyard() -> SwitchyardV2:
+    return SwitchyardV2(backend=_StubBackend(), translator=DefaultResponseTranslator())
 
 
 # ---------------------------------------------------------------------------
@@ -118,7 +118,7 @@ def _switchyard() -> Switchyard:
 def test_build_and_serve_imports_succeed(monkeypatch: pytest.MonkeyPatch) -> None:
     """Direct guard for PR #28: ``build_and_serve`` must not raise on import.
 
-    The previous regression was a lazy import of deleted modules
+    The previous regression was a lazy import of deleted V1 modules
     (``endpoint_sets``, ``server``, ``server_config``); the function ran
     cleanly until called, then crashed at the lazy-import line. Calling
     it with a stub uvicorn proves all of its imports resolve.
@@ -170,7 +170,7 @@ async def served_client(
 ) -> AsyncIterator[httpx.AsyncClient]:
     """Drive the app ``build_and_serve`` would have served through ASGI.
 
-    The full app boot path runs (build_switchyard_app → endpoint
+    The full app boot path runs (build_switchyard_v2_app → endpoint
     registration → app.state wiring) but uvicorn never starts.
     """
     captured = _capture_uvicorn(monkeypatch)
@@ -188,7 +188,7 @@ class TestBuiltAppRoundTrips:
     Catches the kind of failure PR #28 fixed: server starts cleanly, but
     every request hits ``AttributeError`` because of an internal wiring
     mismatch. A unit test on ``build_and_serve`` alone wouldn't have
-    caught the ``app.state.switchyard`` vs ``app.state.switchyard``
+    caught the ``app.state.switchyard`` vs ``app.state.switchyard_v2``
     bug — only a real request through the assembled app does.
     """
 
