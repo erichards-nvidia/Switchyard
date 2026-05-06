@@ -149,6 +149,18 @@ def _convert_input_items_to_messages(
     # Buffers for a contiguous block of tool calls / outputs
     pending_tool_calls: list[dict[str, Any]] = []
     pending_tool_outputs: list[dict[str, Any]] = []
+    deferred_messages: list[dict[str, Any]] = []
+
+    def flush_tool_block() -> None:
+        nonlocal pending_tool_calls, pending_tool_outputs, deferred_messages
+        messages.extend(
+            _flush_tool_block(pending_tool_calls, pending_tool_outputs)
+        )
+        pending_tool_calls = []
+        pending_tool_outputs = []
+        if deferred_messages:
+            messages.extend(deferred_messages)
+            deferred_messages = []
 
     for item in items:
         if not isinstance(item, dict):
@@ -156,31 +168,29 @@ def _convert_input_items_to_messages(
         item_type = item.get("type")
 
         if item_type == "message":
-            # Flush any pending tool block first
-            if pending_tool_calls or pending_tool_outputs:
-                messages.extend(
-                    _flush_tool_block(pending_tool_calls, pending_tool_outputs)
-                )
-                pending_tool_calls = []
-                pending_tool_outputs = []
-
             role = item.get("role", "user")
             content = _convert_responses_message_content_to_chat(
                 item.get("content", ""),
                 role=role,
             )
-            messages.append({"role": role, "content": content})
+            message = {"role": role, "content": content}
+
+            if pending_tool_calls and not pending_tool_outputs:
+                deferred_messages.append(message)
+                continue
+
+            # Flush any pending tool block first
+            if pending_tool_calls or pending_tool_outputs:
+                flush_tool_block()
+
+            messages.append(message)
 
         elif item_type == "function_call":
             # If we already have pending outputs, a new function_call means
             # we've crossed a turn boundary (the previous turn's outputs are
             # done and a new LLM response is starting).  Flush first.
             if pending_tool_outputs:
-                messages.extend(
-                    _flush_tool_block(pending_tool_calls, pending_tool_outputs)
-                )
-                pending_tool_calls = []
-                pending_tool_outputs = []
+                flush_tool_block()
 
             # Buffer tool calls — they'll be merged into one assistant message
             pending_tool_calls.append({
@@ -202,9 +212,7 @@ def _convert_input_items_to_messages(
 
     # Flush remaining tool block
     if pending_tool_calls or pending_tool_outputs:
-        messages.extend(
-            _flush_tool_block(pending_tool_calls, pending_tool_outputs)
-        )
+        flush_tool_block()
 
     return messages
 

@@ -492,6 +492,70 @@ class TestConvertResponsesRequestToChatCompletions:
         assert msgs[5]["role"] == "tool"
         assert len(msgs) == 6
 
+    def test_message_between_function_call_and_output_is_deferred(self):
+        """Codex can inject warnings between a function_call and its output.
+
+        Chat/Anthropic-compatible histories need the tool result immediately
+        after the assistant tool call, so preserve the warning as later context.
+        """
+        body = {
+            "model": "gpt-4",
+            "input": [
+                {"type": "message", "role": "user", "content": "Do task"},
+                {
+                    "type": "function_call",
+                    "name": "shell",
+                    "call_id": "tooluse_1",
+                    "arguments": '{"command":["apply_patch","..."]}',
+                },
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "input_text",
+                            "text": (
+                                "Warning: apply_patch was requested via shell. "
+                                "Use the apply_patch tool instead."
+                            ),
+                        }
+                    ],
+                },
+                {
+                    "type": "function_call_output",
+                    "call_id": "tooluse_1",
+                    "output": "Success",
+                },
+            ],
+        }
+        result = convert_responses_request_to_chat_completions(body)
+
+        assert result["messages"] == [
+            {"role": "user", "content": "Do task"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "tooluse_1",
+                        "type": "function",
+                        "function": {
+                            "name": "shell",
+                            "arguments": '{"command":["apply_patch","..."]}',
+                        },
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "tooluse_1", "content": "Success"},
+            {
+                "role": "user",
+                "content": (
+                    "Warning: apply_patch was requested via shell. "
+                    "Use the apply_patch tool instead."
+                ),
+            },
+        ]
+
     def test_content_blocks_flattened(self):
         """Content blocks with input_text/output_text types should be flattened."""
         body = {
