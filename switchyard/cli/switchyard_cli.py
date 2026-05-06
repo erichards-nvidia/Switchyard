@@ -435,12 +435,14 @@ def _cmd_latency_service(args: argparse.Namespace) -> None:
                 "(set base_url=... on the endpoint, pass --base-url, "
                 "or set NVIDIA_BASE_URL / OPENAI_BASE_URL)"
             )
-        endpoints.append(LatencyServiceEndpoint(
-            model=parsed["model"],
-            base_url=endpoint_base_url,
-            api_key=endpoint_api_key,
-            timeout=timeout,
-        ))
+        endpoints.append(
+            LatencyServiceEndpoint(
+                model=parsed["model"],
+                base_url=endpoint_base_url,
+                api_key=endpoint_api_key,
+                timeout=timeout,
+            )
+        )
 
     switchyard = SwitchyardRecipes.latency_service_recipe(
         latency_service_url=latency_url,
@@ -458,6 +460,25 @@ def _cmd_latency_service(args: argparse.Namespace) -> None:
         args.poll_interval_s,
         args.max_retries,
     )
+
+    import uvicorn
+
+    from switchyard.server.switchyard_app import build_switchyard_app
+
+    app = build_switchyard_app(switchyard)
+    port = args.port if isinstance(args.port, int) else resolve_port()
+    uvicorn.run(app, host=args.host, port=port, reload=args.reload)
+
+
+# ---------------------------------------------------------------------------
+# Subcommand: noop
+# ---------------------------------------------------------------------------
+
+
+def _cmd_noop(args: argparse.Namespace) -> None:
+    """No-Op backend — fixed response, no LLM call. For proxy benchmarking."""
+    switchyard = SwitchyardRecipes.noop_recipe()
+    logger.info("Switchyard noop: all requests answered with a fixed response")
 
     import uvicorn
 
@@ -1057,6 +1078,26 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     _add_intake_args(pt)
     pt.set_defaults(func=_cmd_passthrough)
+
+    # -- noop --
+    noop = subparsers.add_parser(
+        "noop",
+        help="No-Op backend — fixed response, no LLM call (proxy benchmarking)",
+        description=(
+            "Start the proxy with a No-Op LLM backend that returns a fixed "
+            "minimal response for every request without making any real LLM "
+            "call. Use this to measure the proxy's own overhead (latency, "
+            "throughput) in isolation from backend variability. Serves "
+            "OpenAI Chat Completions, OpenAI Responses, and Anthropic Messages "
+            "inbound formats simultaneously.\n\n"
+            "Benchmark example:\n"
+            "  switchyard noop --port 4000\n"
+            "  aiperf profile --model noop --url http://localhost:4000 "
+            "--endpoint-type chat --streaming --concurrency 10"
+        ),
+    )
+    add_common_args(noop, include_model=False)
+    noop.set_defaults(func=_cmd_noop)
 
     # -- random-routing --
     rr = subparsers.add_parser(

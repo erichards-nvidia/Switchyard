@@ -27,6 +27,9 @@ from switchyard.lib.backends.llm_backend_tuning import (
     LLMBackendTuning,
     ReasoningEffort,
 )
+from switchyard.lib.backends.noop_llm_backend import (
+    NoOpLLMBackend,
+)
 from switchyard.lib.backends.openai_llm_backend import (
     OpenAILLMBackend,
 )
@@ -45,6 +48,7 @@ __all__ = [
     "HealthPoller",
     "LatencyServiceLLMBackend",
     "LLMBackendTuning",
+    "NoOpLLMBackend",
     "OpenAILLMBackend",
     "ReasoningEffort",
     "StatsLLMBackend",

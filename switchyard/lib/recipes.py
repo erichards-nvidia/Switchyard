@@ -491,3 +491,41 @@ class SwitchyardRecipes:
             extra_request_processors=extra_request_processors,
             extra_response_processors=extra_response_processors,
         )
+
+    # ------------------------------------------------------------------
+    # No-Op — fixed minimal response, no real LLM call
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def noop_recipe(
+        *,
+        extra_request_processors: Sequence[RequestProcessor] = (),
+        extra_response_processors: Sequence[ResponseProcessor] = (),
+    ) -> Switchyard:
+        """No-Op backend: fixed ``"pong"`` response, no real LLM call.
+
+        Intended for benchmarking proxy overhead in isolation. Every
+        request — streaming or non-streaming, any inbound format — is
+        answered immediately with a minimal ``ChatCompletion``/chunk
+        containing ``"pong"``.
+
+        Example::
+
+            switchyard = SwitchyardRecipes.noop_recipe()
+            uvicorn.run(build_switchyard_app(switchyard), port=4000)
+
+        Or via the CLI::
+
+            switchyard noop --port 4000
+        """
+        from switchyard.lib.backends.noop_llm_backend import NoOpLLMBackend
+        from switchyard.lib.translators.default_response_translator import (
+            DefaultResponseTranslator,
+        )
+
+        return Switchyard(
+            backend=NoOpLLMBackend(),
+            translator=DefaultResponseTranslator(),
+            request_processors=list(extra_request_processors) or None,
+            response_processors=list(extra_response_processors) or None,
+        )

@@ -17,6 +17,7 @@ from switchyard.lib.backends import (
     HealthPoller,
     LatencyServiceLLMBackend,
     LLMBackendTuning,
+    NoOpLLMBackend,
     OpenAILLMBackend,
     ReasoningEffort,
 )
@@ -165,6 +166,7 @@ __all__ = [
     "ResponseProcessor",
     "ResponsePipeline",
     "ResponseTranslator",
+    "NoOpLLMBackend",
     "OpenAILLMBackend",
     "DefaultResponseTranslator",
     "OpenAIChatEndpoint",
