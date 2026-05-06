@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/logo.png" alt="Nemo Switchyard" width="400">
+  <img src="assets/logo.png" alt="Switchyard" width="400">
 </p>
 
-# Nemo Switchyard
+# Switchyard
 
 Typed, composable LLM routing and format translation for Python. Route traffic between multiple LLM providers, translate between OpenAI and Anthropic APIs, collect usage statistics, and build complex request/response pipelines — all with strong typing and minimal boilerplate.
 
@@ -12,7 +12,7 @@ Typed, composable LLM routing and format translation for Python. Route traffic b
 - **Multi-Backend Routing** — random routing, RouteLLM cost-optimized routing, or custom routers
 - **Strong Types** — typed request/response containers for OpenAI, Anthropic, and Responses APIs
 - **Four-Role Chain** — composable RequestProcessor → LLMBackend → ResponseProcessor → ResponseTranslator architecture
-- **One-Command Launchers** — `nemo-switchyard launch claude` and `nemo-switchyard launch codex` spin up a local proxy and drop you into the target CLI
+- **One-Command Launchers** — `switchyard launch claude` and `switchyard launch codex` spin up a local proxy and drop you into the target CLI
 - **Statistics & Telemetry** — collect per-request stats (latency, tokens, cost) and export to observability backends
 - **Health-Aware Routing** — multi-endpoint routing with automatic fallback on failed backends
 
@@ -21,15 +21,15 @@ Typed, composable LLM routing and format translation for Python. Route traffic b
 Install from PyPI:
 
 ```bash
-pip install nemo-switchyard
+pip install switchyard
 ```
 
 ### 1. Launch Claude Code or Codex through Switchyard
 
 ```bash
 export OPENAI_API_KEY="your-openai-key"
-nemo-switchyard launch claude --base-url https://api.openai.com/v1
-nemo-switchyard launch codex --base-url https://api.openai.com/v1
+switchyard launch claude --base-url https://api.openai.com/v1
+switchyard launch codex --base-url https://api.openai.com/v1
 ```
 
 This starts a local proxy on an auto-picked port, injects the right env vars into the target CLI, and drops you into the interactive shell. Interactive Claude Code and Codex launches show live request/token totals in the status footer. Exit the CLI → proxy shuts down automatically.
@@ -38,7 +38,7 @@ This starts a local proxy on an auto-picked port, injects the right env vars int
 
 ```bash
 export OPENAI_API_KEY="your-openai-key"
-nemo-switchyard passthrough --port 4000 --inbound both
+switchyard passthrough --port 4000 --inbound both
 ```
 
 Now point any OpenAI or Anthropic client at `http://localhost:4000`:
@@ -55,10 +55,10 @@ curl http://localhost:4000/v1/chat/completions \
 ### 3. Use as a Python library
 
 ```python
-from switchyard import OpenAIChatRequest, SwitchyardV2Recipes
+from switchyard import OpenAIChatRequest, SwitchyardRecipes
 import asyncio
 
-switchyard = SwitchyardV2Recipes.passthrough_recipe(
+switchyard = SwitchyardRecipes.passthrough_recipe(
     api_key="sk-...",
     base_url="https://api.openai.com/v1",
 )
@@ -93,7 +93,7 @@ Each role has a single async method:
 
 Request and response types are **strongly typed** (`ChatRequest`, `ChatResponse` with OpenAI/Anthropic/Responses subtypes), so you get IDE autocompletion and type checking across the chain.
 
-**Recipes** pre-wire common configurations (passthrough, random routing, etc.) — see `foundation/infra/recipes.py`.
+**Recipes** pre-wire common configurations (passthrough, random routing, etc.) — see `switchyard/lib/recipes.py`.
 
 For details, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -102,17 +102,20 @@ For details, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 Install from PyPI:
 
 ```bash
-pip install nemo-switchyard
+pip install switchyard
 ```
 
 Optional extras:
 
 ```bash
-pip install "nemo-switchyard[gpu]"        # RouteLLM for cost-optimized routing
-pip install "nemo-switchyard[intake]"     # NMP SDK-backed intake logging
-pip install "nemo-switchyard[langgraph]"  # V2 LangGraph orchestrator
-pip install "nemo-switchyard[benchmark]"  # Benchmark suite (BFCL, HLE, GAIA, etc.)
+pip install "switchyard[server]"   # FastAPI / Uvicorn HTTP endpoints
+pip install "switchyard[cli]"      # Interactive CLI launchers (Claude / Codex)
+pip install "switchyard[gpu]"      # RouteLLM cost-optimized routing (drags torch + transformers)
+pip install "switchyard[intake]"   # Intake sink for nemo-platform
+pip install "switchyard[all]"      # Everything above
 ```
+
+See [INSTALLATION.md](INSTALLATION.md) for a full breakdown of what each extra adds.
 
 ## Documentation
 
@@ -137,7 +140,7 @@ pip install "nemo-switchyard[benchmark]"  # Benchmark suite (BFCL, HLE, GAIA, et
 
 ## Community
 
-- **Issues** — [GitHub Issues](https://github.com/NVIDIA/nemo-switchyard/issues)
+- **Issues** — [GitHub Issues](https://github.com/NVIDIA-dev/switchyard/issues)
 - **Code of Conduct** — [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
 - **Contributing** — [CONTRIBUTING.md](CONTRIBUTING.md)
 

@@ -152,7 +152,7 @@ def estimate_model_cost(
         model: Model name (looked up in *pricing*, defaults to
             :data:`MODEL_PRICING`).
         prompt_tokens: **Total** input tokens billed.  Must include
-            the cached and cache-creation subsets — V2 stats
+            the cached and cache-creation subsets — stats
             normalise Anthropic's three sibling counters into this
             semantic.
         completion_tokens: Output tokens.

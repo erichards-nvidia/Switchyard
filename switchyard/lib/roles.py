@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Role ABCs for the V2 strategy chain.
+"""Role ABCs for the strategy chain.
 
 Four roles enforce the chain shape::
 
@@ -56,7 +56,7 @@ class RequestProcessor(ABC):
 
     Lifecycle:
 
-    * ``startup()`` — optional async hook. Callers (the IGW shim, the V2
+    * ``startup()`` — optional async hook. Callers (the IGW shim, the
       FastAPI lifespan) MUST ``await`` it once after construction and
       before the first request. Default no-op.
     * ``shutdown()`` — optional async hook. Callers MUST ``await`` it once

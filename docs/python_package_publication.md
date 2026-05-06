@@ -1,6 +1,6 @@
 # Python Package Publication
 
-How `nemo-switchyard` gets built into a wheel and published to PyPI.
+How `switchyard` gets built into a wheel and published to PyPI.
 
 The pipeline is tag-driven: bump the version, push a tag, GitHub Actions builds and publishes the wheel to PyPI.
 
@@ -17,7 +17,7 @@ Update both files — they must agree:
   [project]
   version = "X.Y.Z"
   ```
-- `nemo_switchyard/__init__.py`:
+- `switchyard/__init__.py`:
   ```python
   __version__ = "X.Y.Z"
   ```
@@ -27,10 +27,10 @@ For pre-release builds use PEP 440 dev/rc suffixes (e.g. `0.3.0.dev1`, `0.3.0rc1
 ### 2. Run the local pre-flight
 
 ```bash
-uv sync --extra dev
-uv run ruff check .                                       # must be zero
-uv run pytest tests/ -v --ignore=tests/offline_production_tests
-uv build                                                  # sanity build into dist/
+uv sync
+uv run ruff check .   # must be zero
+uv run pytest tests/ -v
+uv build              # sanity build into dist/
 ```
 
 `uv run ruff check .` is the pre-commit gate — CI runs the same command and fails noisily.
@@ -38,7 +38,7 @@ uv build                                                  # sanity build into di
 ### 3. Commit and push the bump
 
 ```bash
-git add pyproject.toml nemo_switchyard/__init__.py
+git add pyproject.toml switchyard/__init__.py
 git commit -m "chore: bump version to X.Y.Z"
 git push
 ```
@@ -52,9 +52,9 @@ git tag vX.Y.Z
 git push origin vX.Y.Z
 ```
 
-The tag push triggers the GitHub Actions publish workflow. Watch the progress at the [Actions tab](https://github.com/NVIDIA/nemo-switchyard/actions).
+The tag push triggers the GitHub Actions publish workflow. Watch the progress at the [Actions tab](https://github.com/NVIDIA-dev/switchyard/actions).
 
-When the workflow finishes green, the wheel is live on [PyPI](https://pypi.org/project/nemo-switchyard/).
+When the workflow finishes green, the wheel is live on [PyPI](https://pypi.org/project/switchyard/).
 
 ## Tag and version conventions
 
@@ -68,13 +68,13 @@ When the workflow finishes green, the wheel is live on [PyPI](https://pypi.org/p
 Once a release tag has shipped, downstream users install with plain `pip`:
 
 ```bash
-pip install nemo-switchyard
+pip install switchyard
 ```
 
 Pin a specific version:
 
 ```bash
-pip install nemo-switchyard==X.Y.Z
+pip install switchyard==X.Y.Z
 ```
 
 ### Optional extras
@@ -82,8 +82,9 @@ pip install nemo-switchyard==X.Y.Z
 The default install is intentionally slim (no `torch`, no `routellm`). Heavier feature sets live behind extras:
 
 ```bash
-pip install "nemo-switchyard[gpu]"        # RouteLLM support
-pip install "nemo-switchyard[langgraph]"  # V2 LangGraph orchestrator
-pip install "nemo-switchyard[benchmark]"  # Benchmarking suite
-pip install "nemo-switchyard[gpu,langgraph,benchmark]"  # Everything
+pip install "switchyard[server]"   # FastAPI / Uvicorn endpoints
+pip install "switchyard[cli]"      # Interactive CLI / launchers
+pip install "switchyard[gpu]"      # RouteLLM support (drags torch + transformers)
+pip install "switchyard[intake]"   # Intake sink for nemo-platform
+pip install "switchyard[all]"      # Everything above
 ```

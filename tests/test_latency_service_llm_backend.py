@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Unit tests for :class:`LatencyServiceLLMBackend` (V2 usage case)."""
+"""Unit tests for :class:`LatencyServiceLLMBackend` (usage case)."""
 
 import threading
 import time

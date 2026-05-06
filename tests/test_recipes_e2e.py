@@ -9,7 +9,7 @@ a fake ``LLMBackend`` subclass — bypassing the entire ``OpenAILLMBackend`` +
 openai-SDK + httpx code path — these tests exercise that path end-to-end:
 
     inbound HTTP request
-       → SwitchyardV2 chain (real RequestProcessors / ResponseProcessors)
+       → Switchyard chain (real RequestProcessors / ResponseProcessors)
        → OpenAILLMBackend (real openai SDK call)
        → respx-intercepted upstream
        → response back through the chain
@@ -32,8 +32,8 @@ import httpx
 import pytest
 import respx
 
-from switchyard import SwitchyardV2Recipes
-from switchyard.server.switchyard_v2_app import build_switchyard_v2_app
+from switchyard import SwitchyardRecipes
+from switchyard.server.switchyard_app import build_switchyard_app
 
 _UPSTREAM_BASE = "https://upstream-openai.test/v1"
 _UPSTREAM_CHAT_URL = f"{_UPSTREAM_BASE}/chat/completions"
@@ -97,12 +97,12 @@ async def passthrough_client() -> AsyncIterator[httpx.AsyncClient]:
     ``_UPSTREAM_BASE`` — tests stack a respx route on
     ``_UPSTREAM_CHAT_URL`` to control the upstream response.
     """
-    switchyard = SwitchyardV2Recipes.passthrough_recipe(
+    switchyard = SwitchyardRecipes.passthrough_recipe(
         api_key="test-key-not-used",
         base_url=_UPSTREAM_BASE,
         enable_stats=False,
     )
-    app = build_switchyard_v2_app(switchyard)
+    app = build_switchyard_app(switchyard)
     # ``raise_app_exceptions=False`` mirrors what uvicorn does in
     # production: an unhandled exception inside a route is mapped to a
     # 500 response, not propagated up the call stack.  Without this the

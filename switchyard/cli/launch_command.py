@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Implement ``nemo-switchyard launch`` subcommands."""
+"""Implement ``switchyard launch`` subcommands."""
 
 from __future__ import annotations
 
@@ -161,7 +161,7 @@ def maybe_bootstrap_launch_config(
         )
         raise SystemExit(
             f"Switchyard is missing {target} launch defaults. Run "
-            f"`nemo-switchyard configure --target {target}` or pass "
+            f"`switchyard configure --target {target}` or pass "
             f"{one_off} for a one-off launch."
         )
 
@@ -315,7 +315,7 @@ def require_launch_tier_key(
         return connectivity
     logger.warning(
         "No API key resolved for %s %s tier. Set --api-key, an API key env "
-        "var, run `nemo-switchyard configure`, or add secrets/secrets.json. "
+        "var, run `switchyard configure`, or add secrets/secrets.json. "
         "Using 'dummy' as placeholder.",
         target,
         tier,
@@ -354,7 +354,7 @@ def resolve_launch_intake_config(
 
 
 def cmd_launch_claude(args: argparse.Namespace) -> None:
-    """Start a V2 proxy and spawn ``claude`` against it."""
+    """Start a proxy and spawn ``claude`` against it."""
 
     from switchyard.cli.launchers.claude_code_launcher import (
         launch_claude,
@@ -448,7 +448,7 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
     if args.preset and not api_key:
         logger.warning(
             "No API key resolved. Set --api-key, NVIDIA_API_KEY, OPENAI_API_KEY, "
-            "run `nemo-switchyard configure`, or add secrets/secrets.json. "
+            "run `switchyard configure`, or add secrets/secrets.json. "
             "Using 'dummy' as placeholder.",
         )
         api_key = "dummy"
@@ -540,7 +540,7 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
 
 
 def cmd_launch_codex(args: argparse.Namespace) -> None:
-    """Start a V2 proxy and spawn ``codex`` against it."""
+    """Start a proxy and spawn ``codex`` against it."""
 
     from switchyard.cli.launchers.codex_cli_launcher import (
         launch_codex,

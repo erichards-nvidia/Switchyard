@@ -12,7 +12,7 @@ Everything flows through a fixed-shape chain enforced at construction time:
 [RequestProcessor*] → LLMBackend → [ResponseProcessor*] → ResponseTranslator
 ```
 
-The chain executor is `SwitchyardV2` (`switchyard/lib/switchyard.py`). All methods are async-only.
+The chain executor is `Switchyard` (`switchyard/lib/switchyard.py`). All methods are async-only.
 
 | Role | ABC | Method | Purpose |
 |------|-----|--------|---------|
@@ -28,9 +28,9 @@ switchyard/
 ├── __init__.py                     # Public API — all exports live here
 ├── lib/                            # Core library
 │   ├── roles.py                    # RequestProcessor, LLMBackend, ResponseProcessor, ResponseTranslator ABCs
-│   ├── switchyard.py               # SwitchyardV2 — chain executor
+│   ├── switchyard.py               # Switchyard — chain executor
 │   ├── proxy_context.py            # ProxyContext — per-request state carrier
-│   ├── recipes.py                  # SwitchyardV2Recipes — pre-built chains
+│   ├── recipes.py                  # SwitchyardRecipes — pre-built chains
 │   ├── registry.py                 # MiddlewareFactory registry (discover / register / lookup)
 │   ├── middleware_bundle.py        # MiddlewareBundle — factory output type
 │   ├── request_pipeline.py         # RequestPipeline
@@ -82,9 +82,9 @@ switchyard/
 │   │   ├── intake_payload_builder.py
 │   │   └── intake_client.py
 │   ├── endpoints/                  # FastAPI endpoint wrappers (require `switchyard[server]`)
-│   │   ├── openai_chat_endpoint.py         # SwitchyardV2OpenAIChatEndpoint
-│   │   ├── anthropic_messages_endpoint.py  # SwitchyardV2AnthropicMessagesEndpoint
-│   │   ├── responses_endpoint.py           # SwitchyardV2ResponsesEndpoint
+│   │   ├── openai_chat_endpoint.py         # OpenAIChatEndpoint
+│   │   ├── anthropic_messages_endpoint.py  # AnthropicMessagesEndpoint
+│   │   ├── responses_endpoint.py           # ResponsesEndpoint
 │   │   ├── stats_endpoint.py               # StatsEndpoint
 │   │   ├── sse_helpers.py
 │   │   └── base.py
@@ -97,7 +97,7 @@ switchyard/
 │   └── config/
 │       └── latency_service_backend_config.py
 ├── cli/                            # CLI (requires `switchyard[cli]`)
-│   ├── switchyard_v2_cli.py        # `switchyard` entry point
+│   ├── switchyard_cli.py           # `switchyard` entry point
 │   ├── launch_command.py           # `switchyard launch claude/codex`
 │   ├── configure_command.py        # `switchyard configure`
 │   ├── status.py                   # `switchyard status`
@@ -110,7 +110,7 @@ switchyard/
 │   └── config/
 │       └── user_config.py          # Saved user defaults (~/.config/switchyard/)
 └── server/                         # FastAPI app factory + server utilities
-    ├── switchyard_v2_app.py        # build_switchyard_v2_app()
+    ├── switchyard_app.py           # build_switchyard_app()
     ├── server_util.py              # Shared CLI / server plumbing
     ├── shell_tui.py                # Shell TUI session
     └── verify.py                   # e2e verification helpers
@@ -133,10 +133,14 @@ tests/                              # Unit tests (pytest)
 ## Setup
 
 ```bash
-uv sync               # Core + dev deps
-uv sync --extra dev   # Explicit dev extras
+uv sync               # Core + dev tooling (dev is uv's default group)
+uv sync --group dev   # Explicit form, equivalent to the above
 source .venv/bin/activate
 ```
+
+`dev` lives in `[dependency-groups]` (PEP 735), not in `[project.optional-dependencies]`,
+so it is **not** advertised in the published wheel's METADATA — pytest, ruff, mypy,
+and their transitives never appear in downstream vulnerability scans.
 
 ## Commands
 
@@ -173,11 +177,13 @@ switchyard status
 uv run pytest tests/ -v
 
 # Single test file / function
-uv run pytest tests/test_switchyard_v2.py -v
+uv run pytest tests/test_switchyard.py -v
 uv run pytest tests/test_random_routing_llm_backend.py::test_server_config -v
 
-# Integration tests — require OPENAI_API_KEY or NVIDIA_API_KEY
-uv run pytest tests/v2/ -v -x
+# Live end-to-end tests are not part of the public test suite; if you write
+# one, set OPENAI_API_KEY / NVIDIA_API_KEY / ANTHROPIC_API_KEY and run it
+# directly, e.g.:
+#   OPENAI_API_KEY=sk-... uv run pytest tests/your_e2e_test.py -v -x
 
 # Lint / type check (run before every commit)
 uv run ruff check .
@@ -210,14 +216,14 @@ class MyRequestProcessor(RequestProcessor):
 ### Recipes and app factory
 
 ```python
-from switchyard import SwitchyardV2Recipes, build_switchyard_v2_app
+from switchyard import SwitchyardRecipes, build_switchyard_app
 import uvicorn
 
-switchyard = SwitchyardV2Recipes.passthrough_recipe(
+switchyard = SwitchyardRecipes.passthrough_recipe(
     api_key="sk-...",
     base_url="https://api.openai.com/v1",
 )
-uvicorn.run(build_switchyard_v2_app(switchyard), port=4000)
+uvicorn.run(build_switchyard_app(switchyard), port=4000)
 ```
 
 ## Environment Variables

@@ -13,7 +13,7 @@ from switchyard.lib.roles import RequestProcessor
 class ModelRewriteRequestProcessor(RequestProcessor):
     """Force-rewrite ``request.body["model"]`` to a fixed value.
 
-    All V2 request subclasses expose a top-level ``model`` key in their provider
+    All request subclasses expose a top-level ``model`` key in their provider
     body. Launchers use this as a safety net so the child process can display a
     model while Switchyard remains authoritative about the upstream route.
     """

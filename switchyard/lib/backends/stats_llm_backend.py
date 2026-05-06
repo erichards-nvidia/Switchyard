@@ -3,7 +3,7 @@
 
 """Backend wrapper that records backend-call latency + errors into stats.
 
-V2-idiomatic composition — wraps any :class:`LLMBackend` and attributes
+idiomatic composition — wraps any :class:`LLMBackend` and attributes
 the wrapped backend's call duration to the routed model in the shared
 :class:`StatsAccumulator`. Lets :class:`StatsResponseProcessor` compute
 ``routing_overhead = total_latency - backend_latency`` without reaching

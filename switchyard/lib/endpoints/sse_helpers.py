@@ -1,14 +1,14 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Shared SSE serialization helpers for V2 HTTP endpoints.
+"""Shared SSE serialization helpers for HTTP endpoints.
 
 Pure async generators that turn typed response streams into the raw
 SSE frames FastAPI's ``StreamingResponse`` expects.  Each wire format
 (OpenAI Chat Completions, Anthropic Messages, Responses API) has its
 own helper with the format-specific framing contract.
 
-Error contract (shared across all helpers) mirrors V1
+Error contract (shared across all helpers):
 (:mod:`switchyard.server.endpoints.openai_endpoint`):
 
 - The endpoint awaits ``switchyard.call()`` *before* handing the stream
@@ -67,7 +67,7 @@ async def iter_chat_completion_sse(
         yield "data: [DONE]\n\n"
 
     except Exception as e:
-        log.error("Error during V2 chat completions streaming: %s: %s", type(e).__name__, e)
+        log.error("Error during chat completions streaming: %s: %s", type(e).__name__, e)
         error_data = {
             "error": {
                 "message": str(e),
@@ -119,7 +119,7 @@ async def iter_anthropic_sse(
             event_type = event_dict.get("type", "message")
             yield f"event: {event_type}\ndata: {json.dumps(event_dict)}\n\n"
     except Exception as e:
-        log.error("Error during V2 anthropic streaming: %s: %s", type(e).__name__, e)
+        log.error("Error during anthropic streaming: %s: %s", type(e).__name__, e)
         error_data = {
             "type": "error",
             "error": {
@@ -151,7 +151,7 @@ async def iter_preframed_sse(
         async for frame in frames:
             yield frame
     except Exception as e:
-        log.error("Error during V2 responses streaming: %s: %s", type(e).__name__, e)
+        log.error("Error during responses streaming: %s: %s", type(e).__name__, e)
         error_data = {
             "type": "error",
             "error": {

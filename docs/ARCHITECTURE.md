@@ -30,9 +30,9 @@ Runs *before* the LLM call. Examples:
 Multiple processors chain: output of one becomes input to the next.
 
 ```python
-from nemo_switchyard.foundation.infra.roles import RequestProcessor
-from nemo_switchyard.foundation.chat_request.base import ChatRequest
-from nemo_switchyard.core.proxy_context import ProxyContext
+from switchyard.lib.roles import RequestProcessor
+from switchyard.lib.chat_request.base import ChatRequest
+from switchyard.lib.proxy_context import ProxyContext
 
 class CustomRequestProcessor(RequestProcessor):
     async def process(self, ctx: ProxyContext, request: ChatRequest) -> ChatRequest:
@@ -58,8 +58,8 @@ Runs the actual LLM API call. Always exactly one per chain. Examples:
 The backend receives a strongly-typed `ChatRequest` (one of `OpenAIChatRequest`, `AnthropicChatRequest`, `ResponsesChatRequest`) and returns a `ChatResponse`.
 
 ```python
-from nemo_switchyard.foundation.infra.roles import LLMBackend
-from nemo_switchyard.foundation.chat_response.base import ChatResponse
+from switchyard.lib.roles import LLMBackend
+from switchyard.lib.chat_response.base import ChatResponse
 
 class CustomLLMBackend(LLMBackend):
     async def call(self, ctx: ProxyContext, request: ChatRequest) -> ChatResponse:
@@ -104,7 +104,7 @@ Examples:
 - **Format converter** — normalize all responses to a custom schema
 
 ```python
-from nemo_switchyard.foundation.translation.response_engine import ChatResponseTranslationEngine
+from switchyard.lib.translation.response_engine import ChatResponseTranslationEngine
 
 class DefaultResponseTranslator(ResponseTranslator):
     async def translate(
@@ -157,7 +157,7 @@ Switchyard includes engines to convert between formats:
 Converts any `ChatRequest` format to OpenAI Chat Completions (the internal lingua franca):
 
 ```python
-from nemo_switchyard.foundation.translation.request_engine import ChatRequestTranslationEngine
+from switchyard.lib.translation.request_engine import ChatRequestTranslationEngine
 
 if isinstance(request, OpenAIChatRequest):
     openai_request = request  # Already OpenAI
@@ -171,7 +171,7 @@ else:
 Converts OpenAI responses back to the client's original format:
 
 ```python
-from nemo_switchyard.foundation.translation.response_engine import ChatResponseTranslationEngine
+from switchyard.lib.translation.response_engine import ChatResponseTranslationEngine
 
 if isinstance(original_request, OpenAIChatRequest):
     result = response.body  # Return as-is
@@ -180,17 +180,17 @@ else:
     result = ChatResponseTranslationEngine.to_anthropic(response.body, ...)
 ```
 
-## The SwitchyardV2 Executor
+## The Switchyard Executor
 
-`SwitchyardV2` is the chain executor. It wires up the four roles and runs every request through the chain:
+`Switchyard` is the chain executor. It wires up the four roles and runs every request through the chain:
 
 ```python
-from nemo_switchyard import SwitchyardV2
-from nemo_switchyard.foundation.infra.roles import (
+from switchyard import Switchyard
+from switchyard.lib.roles import (
     RequestProcessor, LLMBackend, ResponseProcessor, ResponseTranslator
 )
 
-switchyard = SwitchyardV2(
+switchyard = Switchyard(
     request_processors=[processor1, processor2],
     llm_backend=backend,
     response_processors=[processor3],
@@ -206,7 +206,7 @@ response = await switchyard.call(request)
 ### Custom RequestProcessor
 
 ```python
-from nemo_switchyard.foundation.infra.roles import RequestProcessor
+from switchyard.lib.roles import RequestProcessor
 
 class RateLimitProcessor(RequestProcessor):
     def __init__(self, tokens_per_minute: int):
@@ -223,8 +223,8 @@ class RateLimitProcessor(RequestProcessor):
 ### Custom LLMBackend
 
 ```python
-from nemo_switchyard.foundation.infra.roles import LLMBackend
-from nemo_switchyard.foundation.chat_response.openai_chat import CompletionChatResponse
+from switchyard.lib.roles import LLMBackend
+from switchyard.lib.chat_response.openai_chat import CompletionChatResponse
 
 class MyCustomBackend(LLMBackend):
     async def call(self, ctx, request):
@@ -240,16 +240,16 @@ class MyCustomBackend(LLMBackend):
 Instead of wiring components manually, use pre-built **recipes**:
 
 ```python
-from nemo_switchyard import SwitchyardV2Recipes
+from switchyard import SwitchyardRecipes
 
 # Passthrough: single OpenAI-compatible backend
-switchyard = SwitchyardV2Recipes.passthrough_recipe(
+switchyard = SwitchyardRecipes.passthrough_recipe(
     api_key="sk-...",
     base_url="https://api.openai.com/v1",
 )
 
 # Random routing: 50/50 between two models
-switchyard = SwitchyardV2Recipes.random_routing_recipe(
+switchyard = SwitchyardRecipes.random_routing_recipe(
     api_key="sk-...",
     base_url="https://api.openai.com/v1",
     strong_model="gpt-4o",
@@ -258,7 +258,7 @@ switchyard = SwitchyardV2Recipes.random_routing_recipe(
 )
 ```
 
-See `foundation/infra/recipes.py` for all available recipes.
+See `switchyard/lib/recipes.py` for all available recipes.
 
 ## Metadata Context
 
@@ -304,7 +304,7 @@ Switchyard provides three HTTP endpoints (one per inbound format). Each endpoint
 3. Calls `switchyard.call(request)`
 4. Returns the translator's output as JSON or SSE
 
-See `foundation/infra/endpoints/` for the implementations.
+See `switchyard/lib/endpoints/` for the implementations.
 
 ## Next Steps
 

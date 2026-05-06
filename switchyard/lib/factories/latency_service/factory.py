@@ -15,7 +15,7 @@ custom :class:`LLMBackend` that owns:
 
 Request-format translation (Anthropic / Responses API → OpenAI Chat) is
 delegated to :class:`ChatRequestTranslationEngine`, so the backend
-transparently accepts any inbound format supported by V2.
+transparently accepts any inbound format.
 
 See ``docs/latency_service_routing_design.md`` for the full design rationale.
 

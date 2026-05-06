@@ -5,7 +5,7 @@
 
 Both launchers compose two pieces when ``--enable-intake`` is set:
 
-* server-side — the in-process V2 proxy gets an :class:`IntakeRequestProcessor`
+* server-side — the in-process proxy gets an :class:`IntakeRequestProcessor`
   + :class:`IntakeResponseProcessor` attached to its chain so each completed
   turn is shipped to NMP intake.
 * client-side — the spawned ``claude`` / ``codex`` process is given the
@@ -15,7 +15,7 @@ Both launchers compose two pieces when ``--enable-intake`` is set:
 
 This module owns the resolved-config dataclass that flows from CLI args /
 env vars through both seams. CLI parsing lives in
-``switchyard.cli.switchyard_v2_cli`` and the resolver in
+``switchyard.cli.switchyard_cli`` and the resolver in
 ``switchyard.cli.launch_command``.
 """
 

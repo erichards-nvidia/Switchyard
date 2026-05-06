@@ -42,7 +42,7 @@ from switchyard.lib.translation.response_engine import (
 class DefaultResponseTranslator(ResponseTranslator):
     """Dispatches to the right ``ChatResponseTranslationEngine`` method by response type.
 
-    This is the standard translator used in most V2 chains — every format
+    This is the standard translator used in most chains — every format
     flows through the same centralized translation engine, so new formats
     or new conversions don't require changes to individual chains.
     """

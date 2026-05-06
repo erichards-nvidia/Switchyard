@@ -1,9 +1,9 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Switchyard V2 recipes — production-grade wiring compositions.
+"""Switchyard recipes — production-grade wiring compositions.
 
-Recipes compose core V2 components (RequestProcessor, LLMBackend, ResponseProcessor,
+Recipes compose core components (RequestProcessor, LLMBackend, ResponseProcessor,
 ResponseTranslator) into coherent end-to-end pipelines for common use cases:
 - RouteLLM strong/weak routing with intelligent cost-optimization
 - Latency-aware health-polling across endpoints

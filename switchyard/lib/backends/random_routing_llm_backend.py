@@ -161,7 +161,7 @@ class RandomRoutingLLMBackend(MultiLLMBackend):
         """Read tier choice from context (set by RandomRoutingRequestProcessor).
 
         Defaults to ``"strong"`` if the upstream processor didn't run for
-        some reason (defensive — matches V1 behaviour).
+        some reason (defensive — defensive default).
         """
         # The tier label is set by RandomRoutingRequestProcessor (upstream in the chain).
         # This backend only reads the label and dispatches to the matching inner backend.
@@ -238,7 +238,7 @@ class RandomRoutingLLMBackend(MultiLLMBackend):
         """
         if not self._enable_stats:
             return None
-        # V1 RoutingStatsEndpoint removed; V2 stats exposed via StatsResponseProcessor
+        # stats exposed via StatsResponseProcessor
         return None
 
     # ------------------------------------------------------------------

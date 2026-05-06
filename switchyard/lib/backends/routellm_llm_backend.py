@@ -51,7 +51,7 @@ class RouteLLMLLMBackend(MultiLLMBackend):
     inner backend — no scoring logic here.
 
     Defaults to ``"strong"`` if the upstream processor didn't run for
-    some reason (defensive — matches V1 behaviour when no prompt could
+    some reason (defensive — defensive default when no prompt could
     be extracted).
     """
 

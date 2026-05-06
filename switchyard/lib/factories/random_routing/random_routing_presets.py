@@ -28,21 +28,18 @@ preset's whole point is "this specific pair is the one we ship" —
 every model override reopens that decision, so we force the explicit
 path instead.
 
-Migration note — V1's ``claude_code_recipe`` (now removed)
-took ``threshold`` (higher = more weak traffic).  V2 uses
-``strong_probability`` with the intuitive polarity (higher = more
-strong).  To port a V1 config:
-``strong_probability = 1.0 - v1_threshold``.
+``strong_probability`` controls routing — higher value = more
+strong-tier traffic.
 
 Example::
 
-    from switchyard import RandomRoutingPresets, SwitchyardV2Recipes
+    from switchyard import RandomRoutingPresets, SwitchyardRecipes
 
     config = RandomRoutingPresets.opus_nemotron_super(
         api_key=nvidia_api_key,
         strong_probability=0.3,
     )
-    switchyard = SwitchyardV2Recipes.random_routing_recipe(config)
+    switchyard = SwitchyardRecipes.random_routing_recipe(config)
 """
 
 from __future__ import annotations
@@ -130,7 +127,7 @@ _MODEL_KIMI_K2_6 = "nvidia/moonshotai/kimi-k2.6"
 _MODEL_MINIMAX_M2_7 = "nvidia/minimaxai/minimax-m2.7"
 
 # Canonical per-tier output budget.  Matches
-# ``nemo-switchyard random-routing`` CLI defaults.  Servers clamp
+# ``switchyard random-routing`` CLI defaults.  Servers clamp
 # to the model's real ceiling so oversizing is safe **for most
 # models**; Nemotron is the documented exception (see
 # :data:`_NEMOTRON_MAX_OUTPUT_TOKENS`).  Undersizing silently truncates
@@ -262,7 +259,7 @@ class RandomRoutingPresets:
 
         The flagship Inference Hub pair — strong-signal reasoning from
         Opus for multi-step work, cheap reasoning from Nemotron for
-        straightforward calls.  V2-native upgrade of V1's
+        straightforward calls.  native upgrade of the legacy
         :meth:`NemoSwitchyardRecipes.claude_code_recipe` at a 50/50
         split.  PinchBench on the original Opus 4.6 + Nemotron pair
         showed balanced routing matching all-strong accuracy, which is
@@ -303,9 +300,9 @@ class RandomRoutingPresets:
 
         Same weak tier as :meth:`opus_nemotron_super` but swaps Opus
         for GPT-5.2 on the strong side.  Matches the default
-        strong+weak pair in V1's
+        strong+weak pair in the legacy
         :meth:`NemoSwitchyardRecipes.default_routellm_recipe` and the
-        CLI example in ``nemo-switchyard random-routing``'s
+        CLI example in ``switchyard random-routing``'s
         docstring.
 
         Tuning: both tiers use :attr:`ReasoningEffort.HIGH` with a

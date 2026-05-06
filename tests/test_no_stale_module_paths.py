@@ -3,12 +3,6 @@
 
 """Regression guard for stale Python module-path references in source code.
 
-PR #22 fixed two docstring cross-references that pointed at module paths
-deleted by the ``nemo_switchyard`` → ``switchyard`` rename and the V1 →
-V2 cleanup. The bug shipped because the original PR (#12) was 100 files
-and reviewers couldn't catch every stray ``:class:`` / ``:mod:`` /
-``:func:`` reference.
-
 Runtime tests don't catch this class of bug — broken docstring paths
 don't fail at import or at request time, only when someone follows the
 reference (Sphinx build, IDE go-to-definition, copying the path into an
@@ -16,15 +10,21 @@ import). Hence this dedicated source-scan test.
 
 Patterns checked:
 
-* ``switchyard.core.`` — intermediate V2 path that was flattened into
+* ``switchyard.core.`` — intermediate path that was flattened into
   ``switchyard.lib.`` / ``switchyard.cli.`` during the open-source
   cleanup. No file in the current tree should reference it.
-* ``switchyard.foundation`` — pre-rename V2 sub-package. Renamed to
+* ``switchyard.foundation`` — pre-rename sub-package. Renamed to
   ``switchyard.lib`` in the same cleanup.
 * ``nemo_switchyard.`` — original Python package name. Renamed to
   ``switchyard``. ``test_cli_stale_names.py`` covers user-facing CLI
   strings (``nemo-switchyard`` with a dash); this guards Python-import
   paths (``nemo_switchyard`` with an underscore).
+* ``SwitchyardV2`` / ``switchyard_v2`` — V2 vs V1 was a transient
+  migration concept that has since been collapsed to a single,
+  unversioned ``Switchyard`` API. Make sure the V2 suffix does not
+  creep back into module paths or symbols.
+* ``switchyard_v2_cli`` / ``switchyard_v2_app`` / ``build_switchyard_v2_app``
+  — old module/function names from the V2 era.
 """
 
 from __future__ import annotations
@@ -33,11 +33,13 @@ from pathlib import Path
 
 import pytest
 
-# Substrings that must not appear in any source file under switchyard/.
 _STALE_PATH_PATTERNS = (
     "switchyard.core.",
     "switchyard.foundation",
     "nemo_switchyard.",
+    "SwitchyardV2",
+    "switchyard_v2",
+    "build_switchyard_v2_app",
 )
 
 # Repo root: tests/<this file> → tests/ → repo root.

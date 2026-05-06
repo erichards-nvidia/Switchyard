@@ -1,17 +1,17 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""One-command `claude` + V2 proxy supervisor.
+"""One-command `claude` + proxy supervisor.
 
 Implements two UXes on top of a single chain-agnostic runner:
 
-* ``nemo-switchyard launch claude --model <name>`` — single-model
-  passthrough.  Spin up an in-process V2 passthrough proxy on a free
+* ``switchyard launch claude --model <name>`` — single-model
+  passthrough.  Spin up an in-process passthrough proxy on a free
   local port, probe the backend for native ``POST /v1/messages``
   support, build the matching chain
   (:class:`AnthropicNativeLLMBackend` or :class:`OpenAILLMBackend`
   with translation), then spawn ``claude`` against the proxy.
-* ``nemo-switchyard launch claude --preset <id>`` — weighted-coin
+* ``switchyard launch claude --preset <id>`` — weighted-coin
   random routing across the preset's strong / weak tiers.  Same
   supervisor loop, different chain: a
   :class:`RandomRoutingRequestProcessor` picks a tier per request and
@@ -91,7 +91,7 @@ from switchyard.lib.processors.stats_response_processor_accumulator import (
     StatsResponseProcessor,
 )
 from switchyard.lib.stats_accumulator import StatsAccumulator
-from switchyard.lib.switchyard import SwitchyardV2
+from switchyard.lib.switchyard import Switchyard
 from switchyard.lib.translators.default_response_translator import (
     DefaultResponseTranslator,
 )
@@ -158,7 +158,7 @@ def _build_switchyard_native(
     *,
     extra_request_processors: Sequence[RequestProcessor] = (),
     extra_response_processors: Sequence[ResponseProcessor] = (),
-) -> SwitchyardV2:
+) -> Switchyard:
     """Native chain: model-rewrite → Anthropic backend → stats → default translator.
 
     Used when the upstream accepts ``POST /v1/messages`` directly, so
@@ -182,7 +182,7 @@ def _build_switchyard_native(
         LLMBackendTuning(reasoning_effort=reasoning_effort)
         if reasoning_effort is not None else None
     )
-    return SwitchyardV2(
+    return Switchyard(
         request_processors=[
             StatsRequestProcessor(),
             *extra_request_processors,
@@ -207,7 +207,7 @@ def _build_switchyard_translated(
     *,
     extra_request_processors: Sequence[RequestProcessor] = (),
     extra_response_processors: Sequence[ResponseProcessor] = (),
-) -> SwitchyardV2:
+) -> Switchyard:
     """Translation chain: model-rewrite → OpenAI backend → stats → default translator.
 
     Fallback used when the upstream only exposes OpenAI Chat Completions.
@@ -221,7 +221,7 @@ def _build_switchyard_translated(
         LLMBackendTuning(reasoning_effort=reasoning_effort)
         if reasoning_effort is not None else None
     )
-    return SwitchyardV2(
+    return Switchyard(
         request_processors=[
             StatsRequestProcessor(),
             *extra_request_processors,
@@ -246,7 +246,7 @@ def _select_and_build_switchyard(
     *,
     extra_request_processors: Sequence[RequestProcessor] = (),
     extra_response_processors: Sequence[ResponseProcessor] = (),
-) -> SwitchyardV2:
+) -> Switchyard:
     """Probe the backend (sync) and pick the right chain.
 
     Uses the synchronous probe so no asyncio event loop is created here.
@@ -277,7 +277,7 @@ def _select_and_build_switchyard(
 
 
 def _spawn_proxy_thread(
-    switchyard: SwitchyardV2, port: int,
+    switchyard: Switchyard, port: int,
 ) -> tuple[uvicorn.Server, threading.Thread]:
     """Run uvicorn in a background daemon thread, return (server, thread)."""
     return spawn_proxy_thread(
@@ -296,7 +296,7 @@ def _claude_env(
     """Build the env-var overrides that route Claude Code through our proxy.
 
     Matches the ollama convention for routing Claude Code to a custom
-    endpoint, plus ``ANTHROPIC_MODEL`` from V1's ``run_claude_trace.sh``
+    endpoint, plus ``ANTHROPIC_MODEL`` from the legacy ``run_claude_trace.sh``
     for display-layer correctness:
 
     * ``ANTHROPIC_BASE_URL`` — our proxy URL.
@@ -392,7 +392,7 @@ def _make_footer_fn(
 
 
 def _run_claude_with_switchyard(
-    switchyard: SwitchyardV2,
+    switchyard: Switchyard,
     *,
     display_model: str,
     port: int | None,
@@ -403,7 +403,7 @@ def _run_claude_with_switchyard(
 ) -> int:
     """Chain-agnostic supervisor: host ``switchyard`` then spawn claude.
 
-    Takes a pre-built :class:`SwitchyardV2` and a display-only model
+    Takes a pre-built :class:`Switchyard` and a display-only model
     name.  The caller decides what's in the chain (single-model
     passthrough, random routing across a preset, latency-service
     pool, …) — this function owns only the uvicorn-in-a-thread +
@@ -492,7 +492,7 @@ def launch_claude(
     claude_args: list[str],
     intake: LaunchIntakeConfig | None = None,
 ) -> int:
-    """Start a V2 passthrough proxy and run ``claude`` against it.
+    """Start a passthrough proxy and run ``claude`` against it.
 
     Single-model UX — every ``/v1/messages`` request is rewritten to
     carry ``model`` and forwarded to ``base_url`` via the probe-selected
@@ -531,7 +531,7 @@ def launch_claude_random_routing(
     claude_args: list[str],
     intake: LaunchIntakeConfig | None = None,
 ) -> int:
-    """Start a V2 random-routing proxy and run ``claude`` against it.
+    """Start a random-routing proxy and run ``claude`` against it.
 
     Each request rolls ``rng.random() < strong_probability`` in
     :class:`RandomRoutingRequestProcessor`; the backend reads that
@@ -550,7 +550,7 @@ def launch_claude_random_routing(
 
     stats = StatsAccumulator()
     intake_request, intake_response = build_intake_processors(intake)
-    switchyard = SwitchyardV2(
+    switchyard = Switchyard(
         request_processors=[
             StatsRequestProcessor(),
             *intake_request,

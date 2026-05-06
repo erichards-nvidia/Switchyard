@@ -8,35 +8,35 @@ The package is published to PyPI and can be installed with pip.
 
 ### Default install is slim
 
-The default install is ~64 MB and covers the V2 hot paths: `launch claude` (V2 random-routing is a lightweight reimplementation that doesn't require RouteLLM), `passthrough`, and basic translation. **No torch, no transformers, no huggingface, no langgraph** — those live in optional extras and only get pulled in when you explicitly opt in.
+The default install is ~64 MB and covers the hot paths: `launch claude` (random-routing is a lightweight reimplementation that doesn't require RouteLLM), `passthrough`, and basic translation. **No torch, no transformers, no huggingface, no langgraph** — those live in optional extras and only get pulled in when you explicitly opt in.
 
 | What you want to run | Install command |
 |---|---|
-| `nemo-switchyard launch claude`, `passthrough` | `pip install nemo-switchyard` |
-| RouteLLM strong/weak routing | `pip install 'nemo-switchyard[gpu]'` |
-| V2 LangGraph orchestrator | `pip install 'nemo-switchyard[langgraph]'` |
-| Benchmarks | `pip install 'nemo-switchyard[benchmark]'` |
-| Everything | `pip install 'nemo-switchyard[gpu,langgraph,benchmark]'` |
+| `switchyard launch claude`, `passthrough` | `pip install switchyard` |
+| FastAPI server endpoints | `pip install 'switchyard[server]'` |
+| Interactive CLI / launchers | `pip install 'switchyard[cli]'` |
+| RouteLLM strong/weak routing | `pip install 'switchyard[gpu]'` |
+| Everything | `pip install 'switchyard[all]'` |
 
 Extras compose — combine any of the above in one command with commas.
 
 ### Install from PyPI
 
 ```bash
-pip install nemo-switchyard
+pip install switchyard
 ```
 
 Or with optional dependencies:
 
 ```bash
-pip install 'nemo-switchyard[gpu,langgraph]'
+pip install 'switchyard[server,cli]'
 ```
 
 ### Install from source
 
 ```bash
-git clone https://github.com/NVIDIA/nemo-switchyard.git
-cd nemo-switchyard
+git clone https://github.com/NVIDIA-dev/switchyard.git
+cd switchyard
 pip install .
 ```
 
@@ -46,10 +46,10 @@ One command, one terminal:
 
 ```bash
 export NVIDIA_API_KEY="your-nvidia-api-key"
-nemo-switchyard launch claude --model nvidia/moonshotai/kimi-k2.5
+switchyard launch claude --model nvidia/moonshotai/kimi-k2.5
 ```
 
-Switchyard starts a V2 passthrough proxy on an auto-picked free local port, spawns `claude` against it with the right env vars preset, and drops you straight into the Claude Code interactive shell. Exit claude → proxy shuts down automatically.
+Switchyard starts a passthrough proxy on an auto-picked free local port, spawns `claude` against it with the right env vars preset, and drops you straight into the Claude Code interactive shell. Exit claude → proxy shuts down automatically.
 
 Swap `--model` for any model NVIDIA Inference Hub exposes, e.g. `aws/anthropic/bedrock-claude-opus-4-7`.
 
@@ -65,9 +65,9 @@ Claude Code (Anthropic Messages API)
         │  POST /v1/messages
         ▼
 ┌──────────────────────────────────────────┐
-│  SwitchyardV2 passthrough (auto port)    │
+│  Switchyard passthrough (auto port)    │
 │                                          │
-│  SwitchyardV2AnthropicMessagesEndpoint   │  ← wraps body in AnthropicChatRequest
+│  AnthropicMessagesEndpoint   │  ← wraps body in AnthropicChatRequest
 │         │                                │
 │         ▼                                │
 │  RequestProcessor: model rewrite         │  ← sets body["model"] = --model
@@ -103,7 +103,7 @@ The `launch claude` command:
 ## CLI Options (`launch claude`)
 
 ```
-nemo-switchyard launch claude [OPTIONS] [-- CLAUDE_ARGS...]
+switchyard launch claude [OPTIONS] [-- CLAUDE_ARGS...]
 ```
 
 | Flag | Default | Description |
@@ -124,7 +124,7 @@ Two-terminal flow:
 ```bash
 # Terminal A
 export NVIDIA_API_KEY="your-nvidia-api-key"
-nemo-switchyard random-routing --strong-model openai/aws/anthropic/bedrock-claude-opus-4-6 \
+switchyard random-routing --strong-model openai/aws/anthropic/bedrock-claude-opus-4-6 \
   --weak-model openai/nvidia/nvidia/nemotron-3-super-v3 --port 4000
 
 # Terminal B
@@ -190,17 +190,17 @@ If no base URL is provided, it defaults to `https://inference-api.nvidia.com/v1`
 
 ```bash
 # 70% strong, 30% weak
-nemo-switchyard random-routing --strong-probability 0.7 \
+switchyard random-routing --strong-probability 0.7 \
   --strong-model openai/aws/anthropic/bedrock-claude-opus-4-6 \
   --weak-model openai/nvidia/nvidia/nemotron-3-super-v3
 
 # All strong (no cost savings, full quality)
-nemo-switchyard random-routing --strong-probability 1.0 \
+switchyard random-routing --strong-probability 1.0 \
   --strong-model openai/aws/anthropic/bedrock-claude-opus-4-6 \
   --weak-model openai/nvidia/nvidia/nemotron-3-super-v3
 
 # All weak (maximum cost savings)
-nemo-switchyard random-routing --strong-probability 0.0 \
+switchyard random-routing --strong-probability 0.0 \
   --strong-model openai/aws/anthropic/bedrock-claude-opus-4-6 \
   --weak-model openai/nvidia/nvidia/nemotron-3-super-v3
 ```
@@ -208,7 +208,7 @@ nemo-switchyard random-routing --strong-probability 0.0 \
 ### Use different models
 
 ```bash
-nemo-switchyard random-routing \
+switchyard random-routing \
   --strong-model openai/openai/gpt-5.2 \
   --weak-model openai/nvidia/nvidia/llama-3.3-nemotron-super-49b-v1.5
 ```
@@ -217,7 +217,7 @@ nemo-switchyard random-routing \
 
 ```bash
 # Expose both /v1/messages (Anthropic) and /v1/chat/completions (OpenAI)
-nemo-switchyard random-routing --inbound both \
+switchyard random-routing --inbound both \
   --strong-model openai/aws/anthropic/bedrock-claude-opus-4-6 \
   --weak-model openai/nvidia/nvidia/nemotron-3-super-v3
 ```

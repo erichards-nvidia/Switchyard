@@ -25,7 +25,7 @@ jobs:
           python-version: "3.12"
           enable-cache: true
           cache-dependency-glob: "uv.lock"
-      - run: uv sync --extra dev
+      - run: uv sync
       - name: ruff check
         run: uv run ruff check .
 
@@ -81,14 +81,12 @@ jobs:
           python-version: "3.12"
           enable-cache: true
           cache-dependency-glob: "uv.lock"
-      - run: uv sync --extra dev
+      - run: uv sync
       - name: mypy
         run: uv run mypy switchyard
 
-  # Unit tests on supported Python versions. Excludes tests/offline_production_tests/
-  # — those need live API keys (OPENAI_API_KEY / NVIDIA_API_KEY /
-  # ANTHROPIC_API_KEY) and will be wired up under a separate ticket
-  # once secrets are in place.
+  # Unit tests on supported Python versions. The default suite under tests/
+  # is fully hermetic — no live API keys, no network egress.
   test:
     name: Tests (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
@@ -103,9 +101,9 @@ jobs:
           python-version: ${{ matrix.python-version }}
           enable-cache: true
           cache-dependency-glob: "uv.lock"
-      - run: uv sync --extra dev
+      - run: uv sync
       - name: pytest
-        run: uv run pytest tests/ -v --ignore=tests/offline_production_tests
+        run: uv run pytest tests/ -v
 
   # Regression guard: the default `pip install switchyard` (without extras)
   # must NOT drag in torch / transformers / routellm / litellm /

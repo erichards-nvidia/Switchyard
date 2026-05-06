@@ -107,7 +107,7 @@ class TestRouteLLMRequestProcessor:
         assert ctx.metadata[CTX_ROUTELLM_TIER] == "weak"
 
     async def test_score_equal_threshold_picks_strong(self):
-        # `>=` semantics matches V1 (`score >= threshold` → strong).
+        # `>=` semantics: score >= threshold → strong tier.
         proc = RouteLLMRequestProcessor(_config(threshold=0.5), classifier=FakeClassifier(0.5))
         await proc.startup()
         ctx = ProxyContext()
@@ -117,7 +117,7 @@ class TestRouteLLMRequestProcessor:
 
     async def test_no_user_prompt_defaults_to_strong(self):
         # Conservative — when classification can't run, route to the
-        # higher-quality tier (matches V1 _classify_and_route).
+        # higher-quality tier.
         clf = FakeClassifier(0.0)  # would pick weak if it ran
         proc = RouteLLMRequestProcessor(_config(threshold=0.5), classifier=clf)
         await proc.startup()

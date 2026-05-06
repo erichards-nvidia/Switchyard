@@ -2,7 +2,7 @@
 
 ## Our Commitment
 
-We are committed to providing a welcoming, diverse, and inclusive environment for all members of the Nemo Switchyard community. We value the participation of individuals from all backgrounds and experiences, and we pledge to foster an environment of mutual respect and collaboration.
+We are committed to providing a welcoming, diverse, and inclusive environment for all members of the Switchyard community. We value the participation of individuals from all backgrounds and experiences, and we pledge to foster an environment of mutual respect and collaboration.
 
 ## Our Standards
 
