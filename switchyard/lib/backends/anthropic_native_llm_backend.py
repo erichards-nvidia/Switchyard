@@ -66,7 +66,7 @@ models reject:
   the correct shape; the loss happens on a hop we don't control.
   Currently mitigated by keeping ``harbor_model=openai/gpt-5.2`` (or
   any other ``openai/`` prefix) for Opus benchmarks.  See
-  ``.claude/skills/run-tb-experiment/SKILL.md`` "Known limitation:
+  ``.agents/skills/run-tb-experiment/SKILL.md`` "Known limitation:
   ``harbor_model=anthropic/<opus-model>`` is broken on the NVIDIA
   hub" for the operator-facing note.
 

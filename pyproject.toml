@@ -169,7 +169,7 @@ ignore_errors = true
 [tool.pyright]
 include = ["switchyard"]
 exclude = [
-    ".claude",
+    ".agents",
     ".mypy_cache",
     ".pytest_cache",
     ".ruff_cache",
@@ -183,7 +183,7 @@ pythonVersion = "3.12"
 [tool.ruff]
 line-length = 100
 target-version = "py310"
-exclude = [".claude", ".worktrees"]
+exclude = [".agents", ".worktrees"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "W", "UP", "B", "C4"]

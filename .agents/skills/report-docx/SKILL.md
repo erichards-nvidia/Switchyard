@@ -16,7 +16,7 @@ pip install python-docx
 
 ## Workflow
 
-1. Write the docx generation script to `/private/tmp/claude-501/generate_docx.py`
+1. Write the docx generation script to `/tmp/switchyard-agent/generate_docx.py`
 2. Reference images from `reports/` directory (generate with chart-maker skill first)
 3. Run the script to produce the `.docx` in `reports/`
 4. To add a section: edit the existing script, don't rewrite from scratch

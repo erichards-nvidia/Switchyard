@@ -10,7 +10,7 @@ Generate publication-quality matplotlib charts for benchmark and experiment anal
 ## Workflow
 
 1. Gather the data — read from reports, JSON stats files, or user-provided values
-2. Write a self-contained Python script to `/private/tmp/claude-501/` (never to the repo source tree)
+2. Write a self-contained Python script to `/tmp/switchyard-agent/` (never to the repo source tree)
 3. Save the output PNG to `reports/` in the project directory
 4. Run the script and visually verify the result by reading the PNG
 5. Iterate if labels overlap, annotations collide, or the chart looks unprofessional
