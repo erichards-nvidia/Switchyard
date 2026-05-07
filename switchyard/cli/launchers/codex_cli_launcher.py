@@ -1,15 +1,15 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""One-command ``codex`` + proxy supervisor.
+"""One-command ``codex`` + V2 proxy supervisor.
 
 Sibling of :mod:`switchyard.cli.launchers.claude_code_launcher`, but
 spawns the OpenAI Codex CLI instead of Claude Code:
 
-* ``switchyard launch codex --model <name>`` — single-model
-  passthrough.  Spin up an in-process passthrough proxy on a free
-  local port, wire up an OpenAI Chat backend with a model-rewrite
-  request processor, then spawn ``codex`` against the proxy.
+* ``nemo-switchyard launch codex --model <name>`` — single-model
+  passthrough.  Spin up an in-process V2 passthrough proxy on a free
+  local port, wire up an OpenAI Chat backend through the generic
+  ``BackendTier`` recipe, then spawn ``codex`` against the proxy.
 
 Codex is OpenAI-Responses-API-only (the inbound request hits
 ``POST /v1/responses`` on the proxy), and its built-in ``openai``
@@ -28,14 +28,17 @@ When ``codex`` exits (or Ctrl-C), the proxy thread is torn down cleanly.
 
 from __future__ import annotations
 
+import copy
+import json
 import logging
 import os
 import shutil
 import subprocess
+import tempfile
 import threading
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, TypeAlias
 
 import uvicorn
 
@@ -55,29 +58,23 @@ from switchyard.cli.launchers.launcher_runtime import (
     wait_for_proxy_ready,
 )
 from switchyard.cli.launchers.live_stats_footer import LiveStatsFooter
+from switchyard.cli.launchers.model_routing import (
+    SwitchyardApp,
+    build_random_routing_registry,
+    build_random_routing_switchyard,
+    random_routing_virtual_model_id,
+)
 from switchyard.cli.launchers.proxy_health_monitor import ProxyHealthMonitor
-from switchyard.lib.backends.openai_llm_backend import OpenAILLMBackend
-from switchyard.lib.backends.stats_llm_backend import StatsLLMBackend
+from switchyard.lib.backends.backend_tier import BackendFormat, BackendTier
 from switchyard.lib.factories.random_routing import (
     RandomRoutingConfig,
-    RandomRoutingLLMBackend,
 )
-from switchyard.lib.llm_client import OpenAILLMClient
 from switchyard.lib.processors.model_rewrite_request_processor import (
     ModelRewriteRequestProcessor,
 )
-from switchyard.lib.processors.random_routing_request_processor import (
-    RandomRoutingRequestProcessor,
-)
-from switchyard.lib.processors.stats_request_processor import StatsRequestProcessor
-from switchyard.lib.processors.stats_response_processor_accumulator import (
-    StatsResponseProcessor,
-)
+from switchyard.lib.recipes import SwitchyardRecipes
 from switchyard.lib.stats_accumulator import StatsAccumulator
 from switchyard.lib.switchyard import Switchyard
-from switchyard.lib.translators.default_response_translator import (
-    DefaultResponseTranslator,
-)
 from switchyard.server.shell_tui import ShellTUI
 
 if TYPE_CHECKING:
@@ -95,6 +92,10 @@ _EXIT_SIGINT = 130
 # Arbitrary — codex only cares that ``model_provider`` matches a key in
 # ``model_providers``.  Kept short so the ``codex`` argv stays readable.
 _PROVIDER_ID = "switchyard"
+_CODEX_CATALOG_TEMPLATE_MODEL = "gpt-5.5"
+_CODEX_CATALOG_LOAD_TIMEOUT_S = 2.0
+
+CodexModelCatalogEntry: TypeAlias = tuple[str, str, str]
 
 
 _ModelRewriteRequestProcessor = ModelRewriteRequestProcessor
@@ -146,24 +147,22 @@ def _build_switchyard(
     No backend probe is needed — unlike ``launch_claude``, codex doesn't
     have a "native passthrough" path to fall through to.
     """
-    client = OpenAILLMClient(api_key=api_key, base_url=base_url, timeout=timeout)
-    return Switchyard(
-        request_processors=[
-            StatsRequestProcessor(),
-            *extra_request_processors,
-            _ModelRewriteRequestProcessor(model),
-        ],
-        backend=StatsLLMBackend(OpenAILLMBackend(client), stats),
-        response_processors=[
-            StatsResponseProcessor(stats),
-            *extra_response_processors,
-        ],
-        translator=DefaultResponseTranslator(),
+    return SwitchyardRecipes.backend_tier_recipe(
+        BackendTier(
+            model=model,
+            backend_format=BackendFormat.OPENAI,
+            api_key=api_key,
+            base_url=base_url,
+            timeout=timeout,
+        ),
+        stats_accumulator=stats,
+        extra_request_processors=extra_request_processors,
+        extra_response_processors=extra_response_processors,
     )
 
 
 def _spawn_proxy_thread(
-    switchyard: Switchyard, port: int,
+    switchyard: SwitchyardApp, port: int,
 ) -> tuple[uvicorn.Server, threading.Thread]:
     """Run uvicorn in a background daemon thread, return (server, thread)."""
     return spawn_proxy_thread(
@@ -177,8 +176,177 @@ def _format_codex_http_headers(headers: dict[str, str]) -> str:
     return "{" + parts + "}"
 
 
+def _fallback_codex_model_template() -> dict[str, Any]:
+    """Minimum model metadata shape accepted by Codex's model catalog parser."""
+    return {
+        "slug": "switchyard",
+        "display_name": "Switchyard",
+        "description": "Switchyard-routed model.",
+        "default_reasoning_level": "xhigh",
+        "supported_reasoning_levels": [
+            {"effort": "low", "description": "Fast responses with lighter reasoning"},
+            {"effort": "medium", "description": "Balances speed and reasoning depth"},
+            {"effort": "high", "description": "Greater reasoning depth"},
+            {"effort": "xhigh", "description": "Extra high reasoning depth"},
+        ],
+        "shell_type": "shell_command",
+        "visibility": "list",
+        "supported_in_api": True,
+        "priority": 0,
+        "additional_speed_tiers": [],
+        "availability_nux": None,
+        "upgrade": None,
+        "base_instructions": "You are Codex, a coding agent.",
+        "supports_reasoning_summaries": True,
+        "default_reasoning_summary": "none",
+        "support_verbosity": True,
+        "default_verbosity": "low",
+        "apply_patch_tool_type": "freeform",
+        "web_search_tool_type": "text",
+        "truncation_policy": {"mode": "tokens", "limit": 10000},
+        "supports_parallel_tool_calls": True,
+        "supports_image_detail_original": False,
+        "context_window": 128000,
+        "max_context_window": 128000,
+        "effective_context_window_percent": 95,
+        "experimental_supported_tools": [],
+        "input_modalities": ["text"],
+        "supports_search_tool": False,
+    }
+
+
+def _copy_string_keyed_dict(value: object) -> dict[str, Any] | None:
+    if not isinstance(value, dict):
+        return None
+    return {key: item for key, item in value.items() if isinstance(key, str)}
+
+
+def _load_codex_model_template(codex_bin: str) -> dict[str, Any]:
+    """Copy the installed Codex catalog shape so custom models stay compatible."""
+    try:
+        raw = subprocess.check_output(
+            [codex_bin, "debug", "models", "--bundled"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=_CODEX_CATALOG_LOAD_TIMEOUT_S,
+        )
+        catalog = json.loads(raw)
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+        logger.debug("failed to load bundled Codex model catalog", exc_info=True)
+        return _fallback_codex_model_template()
+
+    catalog_dict = _copy_string_keyed_dict(catalog)
+    models = catalog_dict.get("models") if catalog_dict is not None else None
+    if not isinstance(models, list):
+        return _fallback_codex_model_template()
+
+    for raw_model in models:
+        model = _copy_string_keyed_dict(raw_model)
+        if model is not None and model.get("slug") == _CODEX_CATALOG_TEMPLATE_MODEL:
+            return model
+    for raw_model in models:
+        model = _copy_string_keyed_dict(raw_model)
+        if model is not None:
+            return model
+    return _fallback_codex_model_template()
+
+
+def _build_codex_model_catalog(
+    codex_bin: str, entries: Sequence[CodexModelCatalogEntry],
+) -> dict[str, list[dict[str, Any]]]:
+    template = _load_codex_model_template(codex_bin)
+    models: list[dict[str, Any]] = []
+    for priority, (model_id, display_name, description) in enumerate(entries):
+        model = copy.deepcopy(template)
+        model["slug"] = model_id
+        model["display_name"] = display_name
+        model["description"] = description
+        model["priority"] = priority
+        model["visibility"] = "list"
+        model["supported_in_api"] = True
+        model["availability_nux"] = None
+        model["upgrade"] = None
+        models.append(model)
+    return {"models": models}
+
+
+def _write_codex_model_catalog(
+    codex_bin: str, entries: Sequence[CodexModelCatalogEntry],
+) -> str | None:
+    if not entries:
+        return None
+
+    catalog = _build_codex_model_catalog(codex_bin, entries)
+    with tempfile.NamedTemporaryFile(
+        "w",
+        encoding="utf-8",
+        prefix="switchyard-codex-models-",
+        suffix=".json",
+        delete=False,
+    ) as handle:
+        json.dump(catalog, handle, separators=(",", ":"))
+        handle.write("\n")
+        return handle.name
+
+
+def _remove_codex_model_catalog(path: str | None) -> None:
+    if path is None:
+        return
+    try:
+        os.unlink(path)
+    except OSError:
+        logger.debug("failed to remove temporary Codex model catalog %s", path, exc_info=True)
+
+
+def _codex_model_display_name(model_id: str) -> str:
+    return model_id.rsplit("/", maxsplit=1)[-1]
+
+
+def _codex_catalog_entry_for_registered_model(
+    *,
+    model_id: str,
+    config: RandomRoutingConfig,
+) -> CodexModelCatalogEntry:
+    """Build a Codex picker entry for *model_id*, matching its role in *config*.
+
+    The routing virtual id, the configured strong/weak models, and any
+    discovered model each get a tailored display name and description so the
+    Codex ``model`` picker explains what it would route to.
+    """
+    routing_model = random_routing_virtual_model_id(config)
+    if model_id == routing_model:
+        return (
+            model_id,
+            "Switchyard random routing",
+            (
+                "Random routes "
+                f"{config.strong.model} (strong) and {config.weak.model} (weak), "
+                f"p_strong={config.strong_probability:.2f}."
+            ),
+        )
+    if model_id == config.strong.model:
+        return (
+            model_id,
+            f"{_codex_model_display_name(model_id)} (Switchyard strong)",
+            f"Direct Switchyard route to {model_id}.",
+        )
+    if model_id == config.weak.model:
+        return (
+            model_id,
+            f"{_codex_model_display_name(model_id)} (Switchyard weak)",
+            f"Direct Switchyard route to {model_id}.",
+        )
+    return (
+        model_id,
+        f"{_codex_model_display_name(model_id)} (Switchyard)",
+        f"Direct Switchyard passthrough to discovered model {model_id}.",
+    )
+
+
 def _provider_overrides(
-    port: int, *, intake: LaunchIntakeConfig | None = None,
+    port: int, *,
+    intake: LaunchIntakeConfig | None = None,
+    model_catalog_json: str | None = None,
 ) -> list[str]:
     """Build the ``-c key=value`` argv pairs that point codex at the proxy.
 
@@ -186,7 +354,7 @@ def _provider_overrides(
     value as TOML, so string values must be wrapped in literal double
     quotes inside the argv string.
 
-    Six overrides:
+    Base overrides:
 
     * ``model_provider="switchyard"`` — switch the active provider.
     * ``model_providers.switchyard.name="switchyard"`` — display name.
@@ -200,6 +368,8 @@ def _provider_overrides(
     * ``model_providers.switchyard.requires_openai_auth=false`` — opt
       out of the OAuth/login flow that the built-in ``openai`` provider
       uses; we want the env-key path, full stop.
+    * ``model_catalog_json="..."`` — optional Switchyard-only catalog so
+      Codex's ``/model`` picker can switch back to routed models.
     """
     base_url = f"http://127.0.0.1:{port}/v1"
     overrides = [
@@ -210,6 +380,10 @@ def _provider_overrides(
         "-c", f'model_providers.{_PROVIDER_ID}.env_key="OPENAI_API_KEY"',
         "-c", f"model_providers.{_PROVIDER_ID}.requires_openai_auth=false",
     ]
+    if model_catalog_json is not None:
+        overrides.extend([
+            "-c", f"model_catalog_json={json.dumps(model_catalog_json)}",
+        ])
     if intake is not None:
         headers_toml = _format_codex_http_headers(intake.opt_in_headers())
         overrides.extend([
@@ -234,11 +408,12 @@ def _codex_command(
     model: str,
     *,
     intake: LaunchIntakeConfig | None = None,
+    model_catalog_json: str | None = None,
 ) -> list[str]:
     """Build the exact Codex argv for the transient Switchyard provider."""
     return [
         codex_bin,
-        *_provider_overrides(port, intake=intake),
+        *_provider_overrides(port, intake=intake, model_catalog_json=model_catalog_json),
         "-m",
         model,
         *codex_args,
@@ -252,6 +427,7 @@ def _supervise_codex(
     model: str,
     *,
     intake: LaunchIntakeConfig | None = None,
+    model_catalog_json: str | None = None,
 ) -> int:
     """Run ``codex`` with proxy provider injected; return its exit code.
 
@@ -261,14 +437,13 @@ def _supervise_codex(
 
     Argv layout:
 
-    * Six ``-c`` overrides from :func:`_provider_overrides` register
+    * ``-c`` overrides from :func:`_provider_overrides` register
       the transient ``switchyard`` provider and switch to it (no edits
       to ``~/.codex/config.toml``).
-    * ``-m <model>`` pins the model on the codex side so its session
-      header / status line shows the right name.  The proxy's
-      :class:`_ModelRewriteRequestProcessor` rewrites it again as a
-      safety net in case codex sends a different model in the body
-      (e.g. for background summarization).
+    * ``-m <model>`` pins the initial model on the codex side so its
+      session header / status line shows the right name. The proxy
+      preserves Codex's request model so client-side model selection can
+      route through the same process.
     * Caller-supplied ``codex_args`` (anything after the ``--``
       sentinel) are forwarded last so they can override our flags.
 
@@ -280,7 +455,14 @@ def _supervise_codex(
     """
     try:
         result = subprocess.run(
-            _codex_command(codex_bin, codex_args, port, model, intake=intake),
+            _codex_command(
+                codex_bin,
+                codex_args,
+                port,
+                model,
+                intake=intake,
+                model_catalog_json=model_catalog_json,
+            ),
             env=_codex_env(intake=intake),
             check=False,
         )
@@ -290,7 +472,7 @@ def _supervise_codex(
 
 
 def _run_codex_with_switchyard(
-    switchyard: Switchyard,
+    switchyard: SwitchyardApp,
     *,
     display_model: str,
     port: int | None,
@@ -298,6 +480,7 @@ def _run_codex_with_switchyard(
     stats: StatsAccumulator,
     tier_breakdown: bool = False,
     intake: LaunchIntakeConfig | None = None,
+    codex_model_catalog: Sequence[CodexModelCatalogEntry] = (),
 ) -> int:
     """Chain-agnostic supervisor: host ``switchyard`` then spawn codex."""
     codex_bin = _find_codex_binary()
@@ -308,12 +491,15 @@ def _run_codex_with_switchyard(
         )
         return _EXIT_BINARY_NOT_FOUND
 
+    model_catalog_json = _write_codex_model_catalog(codex_bin, codex_model_catalog)
     silence_launch_loggers(local_logger=logger)
     log_path = configure_debug_file_logging(display_model=display_model)
     resolved_port = port if port is not None else _find_free_port()
-    server, thread = _spawn_proxy_thread(switchyard, resolved_port)
+    server: uvicorn.Server | None = None
+    thread: threading.Thread | None = None
 
     try:
+        server, thread = _spawn_proxy_thread(switchyard, resolved_port)
         if not _wait_ready(resolved_port):
             print_startup_failure(
                 port=resolved_port,
@@ -346,6 +532,7 @@ def _run_codex_with_switchyard(
                     resolved_port,
                     display_model,
                     intake=intake,
+                    model_catalog_json=model_catalog_json,
                 ),
                 footer_fn=footer.as_footer_fn(),
                 footer_height=footer.height,
@@ -354,11 +541,14 @@ def _run_codex_with_switchyard(
 
         return _supervise_codex(
             codex_bin, codex_args, resolved_port, display_model,
-            intake=intake,
+            intake=intake, model_catalog_json=model_catalog_json,
         )
     finally:
-        server.should_exit = True
-        thread.join(timeout=_SHUTDOWN_JOIN_S)
+        if server is not None:
+            server.should_exit = True
+        if thread is not None:
+            thread.join(timeout=_SHUTDOWN_JOIN_S)
+        _remove_codex_model_catalog(model_catalog_json)
 
 
 def launch_codex(
@@ -371,11 +561,11 @@ def launch_codex(
     codex_args: list[str],
     intake: LaunchIntakeConfig | None = None,
 ) -> int:
-    """Start a passthrough proxy and run ``codex`` against it.
+    """Start a V2 passthrough proxy and run ``codex`` against it.
 
-    Single-model UX — every ``/v1/responses`` request has its model
-    rewritten to ``model`` and forwarded to ``base_url`` via the
-    OpenAI translation chain.
+    Single-model UX — ``model`` seeds the Codex session, while the proxy
+    preserves any model Codex sends later so client-side model selection
+    remains effective.
 
     Returns the ``codex`` process's exit code (or ``127`` if the
     binary wasn't found, ``130`` on Ctrl-C).
@@ -398,6 +588,13 @@ def launch_codex(
         codex_args=codex_args,
         stats=stats,
         intake=intake,
+        codex_model_catalog=[
+            (
+                model,
+                f"{_codex_model_display_name(model)} (Switchyard)",
+                f"Routed through Switchyard to {model}.",
+            ),
+        ],
     )
 
 
@@ -407,30 +604,58 @@ def launch_codex_random_routing(
     port: int | None,
     codex_args: list[str],
     intake: LaunchIntakeConfig | None = None,
+    discovery_disabled: bool = False,
 ) -> int:
-    """Start a random-routing proxy and run ``codex`` against it."""
+    """Start a V2 random-routing proxy and run ``codex`` against it.
+
+    A Switchyard virtual model uses the random-routing chain. Requests for the
+    configured strong or weak model use direct single-tier chains.
+    """
 
     stats = StatsAccumulator()
     intake_request, intake_response = build_intake_processors(intake)
-    switchyard = Switchyard(
-        request_processors=[
-            StatsRequestProcessor(),
-            *intake_request,
-            RandomRoutingRequestProcessor(config),
-        ],
-        backend=StatsLLMBackend(RandomRoutingLLMBackend(config), stats),
-        response_processors=[
-            StatsResponseProcessor(stats),
-            *intake_response,
-        ],
-        translator=DefaultResponseTranslator(),
+    switchyard = build_random_routing_switchyard(
+        config,
+        stats,
+        pre_routing_request_processors=intake_request,
+        extra_response_processors=intake_response,
     )
+    routing_model = random_routing_virtual_model_id(config)
+    model_registry = build_random_routing_registry(
+        config=config,
+        stats=stats,
+        random_routing_switchyard=switchyard,
+        routing_model=routing_model,
+        pre_routing_request_processors=intake_request,
+        extra_response_processors=intake_response,
+        discovery_disabled=discovery_disabled,
+    )
+    codex_model_catalog: list[CodexModelCatalogEntry] = [
+        _codex_catalog_entry_for_registered_model(
+            model_id=routing_model,
+            config=config,
+        ),
+        _codex_catalog_entry_for_registered_model(
+            model_id=config.strong.model,
+            config=config,
+        ),
+    ]
+    catalog_models = {entry[0] for entry in codex_model_catalog}
+    for model_id in model_registry.registered_models():
+        if model_id in catalog_models:
+            continue
+        codex_model_catalog.append(_codex_catalog_entry_for_registered_model(
+            model_id=model_id,
+            config=config,
+        ))
+        catalog_models.add(model_id)
     return _run_codex_with_switchyard(
-        switchyard,
+        model_registry,
         display_model=config.strong.model,
         port=port,
         codex_args=codex_args,
         stats=stats,
         tier_breakdown=True,
         intake=intake,
+        codex_model_catalog=codex_model_catalog,
     )

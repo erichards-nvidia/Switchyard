@@ -27,6 +27,7 @@ from switchyard.lib.factories.random_routing import (
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.recipes import SwitchyardRecipes
 from switchyard.lib.roles import RequestProcessor, ResponseProcessor
+from switchyard.lib.stats_accumulator import StatsAccumulator
 from switchyard.lib.switchyard import Switchyard
 from switchyard.lib.translators.default_response_translator import (
     DefaultResponseTranslator,
@@ -194,6 +195,90 @@ class TestRecipeStructure:
         components = list(switchyard.iter_components())
         assert request_processor in components
         assert response_processor in components
+
+    def test_pre_routing_processors_run_before_router(self):
+        from switchyard.lib.processors.random_routing_request_processor import (
+            RandomRoutingRequestProcessor,
+        )
+        from switchyard.lib.processors.stats_request_processor import (
+            StatsRequestProcessor,
+        )
+
+        request_processor = _NoopRequestProcessor()
+        switchyard = SwitchyardRecipes.random_routing_recipe(
+            _openai_config(),
+            pre_routing_request_processors=[request_processor],
+        )
+
+        components = list(switchyard.iter_components())
+        stats_index = next(
+            index
+            for index, component in enumerate(components)
+            if isinstance(component, StatsRequestProcessor)
+        )
+        pre_routing_index = components.index(request_processor)
+        router_index = next(
+            index
+            for index, component in enumerate(components)
+            if isinstance(component, RandomRoutingRequestProcessor)
+        )
+
+        assert stats_index < pre_routing_index < router_index
+
+    def test_uses_supplied_stats_accumulator(self):
+        from switchyard.lib.backends.stats_llm_backend import StatsLLMBackend
+        from switchyard.lib.processors.stats_response_processor_accumulator import (
+            StatsResponseProcessor,
+        )
+
+        stats = StatsAccumulator()
+        switchyard = SwitchyardRecipes.random_routing_recipe(
+            _openai_config(),
+            stats_accumulator=stats,
+        )
+
+        backend = next(
+            c for c in switchyard.iter_components()
+            if isinstance(c, StatsLLMBackend)
+        )
+        response_processor = next(
+            c for c in switchyard.iter_components()
+            if isinstance(c, StatsResponseProcessor)
+        )
+
+        assert backend._accumulator is stats
+        assert response_processor._accumulator is stats
+
+    def test_backend_tier_recipe_builds_single_tier_chain(self):
+        from switchyard.lib.backends.openai_llm_backend import OpenAILLMBackend
+        from switchyard.lib.backends.stats_llm_backend import StatsLLMBackend
+        from switchyard.lib.processors.stats_response_processor_accumulator import (
+            StatsResponseProcessor,
+        )
+
+        stats = StatsAccumulator()
+        switchyard = SwitchyardRecipes.backend_tier_recipe(
+            BackendTier(
+                model="single-m",
+                backend_format=BackendFormat.OPENAI,
+                api_key="sk-test",
+                base_url="https://example.invalid/v1",
+            ),
+            stats_accumulator=stats,
+        )
+
+        backend = next(
+            c for c in switchyard.iter_components()
+            if isinstance(c, StatsLLMBackend)
+        )
+        response_processor = next(
+            c for c in switchyard.iter_components()
+            if isinstance(c, StatsResponseProcessor)
+        )
+
+        assert isinstance(backend._inner, OpenAILLMBackend)
+        assert backend._accumulator is stats
+        assert response_processor._accumulator is stats
 
 
 # ---------------------------------------------------------------------------

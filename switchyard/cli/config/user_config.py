@@ -514,12 +514,64 @@ def get_configured_launch_model(
     return load_user_config(config_dir).launch_target(target).effective_route().model
 
 
-def _first_env_value(env_vars: tuple[str, ...]) -> str | None:
+def _first_env_setting(env_vars: tuple[str, ...]) -> tuple[str | None, str | None]:
     for env_var in env_vars:
         value = os.environ.get(env_var)
         if value:
-            return value
-    return None
+            return value, env_var
+    return None, None
+
+
+def _env_prefix_from_api_key_var(env_var: str) -> str | None:
+    suffix = "_API_KEY"
+    if not env_var.endswith(suffix):
+        return None
+    return env_var.removesuffix(suffix)
+
+
+def _env_prefix_from_provider(provider: str) -> str:
+    return provider.upper().replace("-", "_")
+
+
+def _base_url_env_for_prefix(
+    prefix: str | None,
+    base_url_env_vars: tuple[str, ...],
+) -> str | None:
+    if not prefix:
+        return None
+    env_var = f"{prefix}_BASE_URL"
+    if env_var not in base_url_env_vars:
+        return None
+    value = os.environ.get(env_var)
+    return value if value else None
+
+
+def _matching_base_url_env_value(
+    *,
+    api_key_env_var: str | None,
+    provider: str,
+    base_url_env_vars: tuple[str, ...],
+) -> str | None:
+    """Return a base URL env var that belongs to the selected credential source.
+
+    Launcher shells often contain unrelated provider variables, e.g.
+    ``OPENAI_BASE_URL`` from another CLI while Switchyard's configured provider
+    is NVIDIA. Treating the first configured base-url env var as global can pair
+    an NVIDIA key/model with OpenAI's endpoint. Prefer the base URL that matches
+    the API-key env var we actually selected, then the configured provider.
+    """
+
+    from_api_key = _base_url_env_for_prefix(
+        _env_prefix_from_api_key_var(api_key_env_var)
+        if api_key_env_var is not None else None,
+        base_url_env_vars,
+    )
+    if from_api_key is not None:
+        return from_api_key
+    return _base_url_env_for_prefix(
+        _env_prefix_from_provider(provider),
+        base_url_env_vars,
+    )
 
 
 def _secrets_provider_values(
@@ -563,8 +615,12 @@ def resolve_provider_connectivity(
     """Resolve provider connectivity using the launcher precedence rules.
 
     Precedence:
-        CLI flag > environment variable > user config/credentials >
-        repo-local secrets.json > built-in base-url default.
+        API key: CLI flag > environment variable > user credentials >
+        repo-local secrets.json.
+
+        Base URL: CLI flag > environment variable matching the selected
+        API-key/provider source > user config > repo-local secrets.json >
+        built-in base-url default.
     """
 
     user_config = load_user_config(config_dir)
@@ -576,15 +632,21 @@ def resolve_provider_connectivity(
         secrets_section_priority=secrets_section_priority,
     )
 
+    api_key_env_value, api_key_env_var = _first_env_setting(api_key_env_vars)
+
     api_key = (
         cli_api_key
-        or _first_env_value(api_key_env_vars)
+        or api_key_env_value
         or user_credentials.api_key(provider)
         or secrets_api_key
     )
     base_url = (
         cli_base_url
-        or _first_env_value(base_url_env_vars)
+        or _matching_base_url_env_value(
+            api_key_env_var=api_key_env_var,
+            provider=provider,
+            base_url_env_vars=base_url_env_vars,
+        )
         or user_provider.base_url
         or secrets_base_url
         or default_base_url

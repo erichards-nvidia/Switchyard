@@ -790,7 +790,7 @@ def _mock_verify_externals(monkeypatch):
     def _build_switchyard(*_args, **_kwargs):
         return MagicMock()
     monkeypatch.setattr(verify_mod, "probe_anthropic_messages_support", _probe_false)
-    monkeypatch.setattr(verify_mod, "_select_and_build_switchyard", _build_switchyard)
+    monkeypatch.setattr(verify_mod, "_build_claude_switchyard", _build_switchyard)
     monkeypatch.setattr(
         verify_mod, "_build_codex_switchyard", lambda *a, **kw: MagicMock(),
     )

@@ -19,6 +19,7 @@ are a no-op (Python caches module imports).
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any, ClassVar
 
 from pydantic import BaseModel, ConfigDict, field_validator
@@ -130,6 +131,15 @@ class RandomRoutingFactory(BaseMiddlewareFactory[RandomRoutingConfig]):
     name: ClassVar[str] = "random_routing"
     config_class: ClassVar[type[BaseModel]] = RandomRoutingConfig
 
+    def __init__(
+        self,
+        *,
+        stats_accumulator: StatsAccumulator | None = None,
+        pre_routing_request_processors: Sequence[RequestProcessor] = (),
+    ) -> None:
+        self._shared_stats_accumulator = stats_accumulator
+        self._pre_routing_request_processors = tuple(pre_routing_request_processors)
+
     def validate(self, raw: Any) -> RandomRoutingConfig:
         """Coerce a dict (or pre-built model) into ``RandomRoutingConfig``."""
         if isinstance(raw, RandomRoutingConfig):
@@ -151,6 +161,8 @@ class RandomRoutingFactory(BaseMiddlewareFactory[RandomRoutingConfig]):
         land in one bucket. Keyed by ``id(config)`` so separate build
         passes (different config objects) get independent accumulators.
         """
+        if self._shared_stats_accumulator is not None:
+            return self._shared_stats_accumulator
         cache: dict[int, StatsAccumulator] = self.__dict__.setdefault(
             "_accumulator_cache", {},
         )
@@ -164,6 +176,7 @@ class RandomRoutingFactory(BaseMiddlewareFactory[RandomRoutingConfig]):
         processors: list[RequestProcessor] = []
         if config.enable_stats:
             processors.append(StatsRequestProcessor())
+        processors.extend(self._pre_routing_request_processors)
         processors.append(RandomRoutingRequestProcessor(config))
         return RequestPipeline(processors)
 

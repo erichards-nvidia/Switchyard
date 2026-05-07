@@ -75,7 +75,7 @@ class OpenAIChatEndpoint(NemoSwitchyardEndpoint):
                     return JSONResponse(
                         status_code=404,
                         content={"error": {
-                            "message": f"No chain registered for model {model!r} and no default set",
+                            "message": f"No chain registered for model {model!r}",
                             "type": "model_not_found",
                             "code": "model_not_found",
                         }},

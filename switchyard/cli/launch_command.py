@@ -508,6 +508,7 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
             port=args.port,
             claude_args=claude_args,
             intake=intake,
+            discovery_disabled=bool(getattr(args, "no_model_discovery", False)),
         ))
 
     factory = RandomRoutingPresets.get(args.preset)
@@ -530,12 +531,12 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
         config.weak.model,
         config.strong_probability,
     )
-
     raise SystemExit(launch_claude_random_routing(
         config=config,
         port=args.port,
         claude_args=claude_args,
         intake=intake,
+        discovery_disabled=bool(getattr(args, "no_model_discovery", False)),
     ))
 
 
@@ -626,6 +627,7 @@ def cmd_launch_codex(args: argparse.Namespace) -> None:
             port=args.port,
             codex_args=codex_args,
             intake=intake,
+            discovery_disabled=bool(getattr(args, "no_model_discovery", False)),
         ))
 
     primary_connectivity = require_launch_tier_key(

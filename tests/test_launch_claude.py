@@ -34,6 +34,9 @@ from switchyard.cli.launchers.claude_code_launcher import (
     launch_claude_random_routing,
 )
 from switchyard.cli.launchers.launch_intake_config import LaunchIntakeConfig
+from switchyard.cli.launchers.model_routing import (
+    random_routing_virtual_model_id,
+)
 from switchyard.lib.chat_request import (
     AnthropicChatRequest,
     OpenAIChatRequest,
@@ -43,12 +46,33 @@ from switchyard.lib.factories.random_routing import (
     BackendFormat,
     BackendTier,
     RandomRoutingConfig,
+    RandomRoutingLLMBackend,
+)
+from switchyard.lib.middleware_registry import MiddlewareRegistry
+from switchyard.lib.processors.model_rewrite_request_processor import (
+    ModelRewriteRequestProcessor,
 )
 from switchyard.lib.processors.random_routing_request_processor import (
     RandomRoutingRequestProcessor,
 )
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.stats_accumulator import StatsAccumulator
+
+
+def test_random_routing_virtual_model_id_is_client_neutral() -> None:
+    config = RandomRoutingConfig(
+        strong=BackendTier(model="azure/anthropic/claude-opus-4-7"),
+        weak=BackendTier(model="nvidia/nvidia/nemotron-3-super-120b-long-ctx"),
+        strong_probability=0.25,
+    )
+
+    model = random_routing_virtual_model_id(config)
+
+    assert model.startswith("switchyard-default-random-")
+    assert "/" not in model
+    assert "claude-opus-4-7" not in model
+    assert "nemotron-3-super-120b-long-ctx" not in model
+
 
 # ---------------------------------------------------------------------------
 # _ModelRewriteRequestProcessor
@@ -154,7 +178,7 @@ def _stub_spawn_proxy(server: MagicMock):
 def _mock_probe(monkeypatch):
     """Mock sync probe and _wait_ready to avoid real HTTP calls in all tests."""
     monkeypatch.setattr(
-        "switchyard.cli.launchers.claude_code_launcher."
+        "switchyard.lib.backends.backend_format_resolver."
         "probe_anthropic_messages_support_sync",
         lambda **_: False,
     )
@@ -215,6 +239,7 @@ class TestLaunchClaude:
         # this at runtime.
         assert captured["env"]["ANTHROPIC_MODEL"] == "nvidia/moonshotai/kimi-k2.5"
         assert captured["env"]["ANTHROPIC_SMALL_FAST_MODEL"] == "nvidia/moonshotai/kimi-k2.5"
+        assert captured["env"]["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] == "1"
         # ANTHROPIC_CUSTOM_MODEL_OPTION (+ _NAME / _DESCRIPTION) registers
         # the Switchyard-routed model as a *persistent* /model picker
         # entry — the picker reads these env vars on every render, so the
@@ -441,7 +466,7 @@ class TestLaunchClaude:
             captured.update(kwargs)
             raise SystemExit(0)
 
-        monkeypatch.setenv("NEMO_SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        monkeypatch.setenv("SWITCHYARD_CONFIG_DIR", str(tmp_path))
         monkeypatch.setattr(
             "switchyard.cli.launch_command.resolve_launch_connectivity",
             lambda args, **_kw: ("sk-test", "https://inference-api.nvidia.com/v1"),
@@ -469,7 +494,7 @@ class TestLaunchClaude:
         from switchyard.lib.backends.stats_llm_backend import StatsLLMBackend
 
         monkeypatch.setattr(
-            "switchyard.cli.launchers.claude_code_launcher."
+            "switchyard.lib.backends.backend_format_resolver."
             "probe_anthropic_messages_support_sync",
             lambda **_: True,
         )
@@ -477,6 +502,7 @@ class TestLaunchClaude:
         captured_switchyard: dict = {}
 
         def stub_spawn(switchyard, port):
+            captured_switchyard["switchyard"] = switchyard
             captured_switchyard["backend"] = switchyard._backend
             fake_server = _make_fake_server(started=True)
             return fake_server, MagicMock()
@@ -507,6 +533,10 @@ class TestLaunchClaude:
         backend = captured_switchyard["backend"]
         assert isinstance(backend, StatsLLMBackend)
         assert isinstance(backend._inner, AnthropicNativeLLMBackend)
+        assert not any(
+            isinstance(component, ModelRewriteRequestProcessor)
+            for component in captured_switchyard["switchyard"].iter_components()
+        )
 
     def test_selects_translated_backend_when_probe_false(self, monkeypatch):
         """Probe returning False → chain stats-wraps OpenAILLMBackend."""
@@ -519,6 +549,7 @@ class TestLaunchClaude:
         captured_switchyard: dict = {}
 
         def stub_spawn(switchyard, port):
+            captured_switchyard["switchyard"] = switchyard
             captured_switchyard["backend"] = switchyard._backend
             fake_server = _make_fake_server(started=True)
             return fake_server, MagicMock()
@@ -549,17 +580,19 @@ class TestLaunchClaude:
         backend = captured_switchyard["backend"]
         assert isinstance(backend, StatsLLMBackend)
         assert isinstance(backend._inner, OpenAILLMBackend)
+        assert not any(
+            isinstance(component, ModelRewriteRequestProcessor)
+            for component in captured_switchyard["switchyard"].iter_components()
+        )
 
     def test_random_routing_launch_includes_routing_processor(self, monkeypatch):
-        """Launcher-built random routing must coin-flip before the backend."""
+        """Launcher-built random routing uses model dispatch for picker overrides."""
         from switchyard.lib.backends.stats_llm_backend import StatsLLMBackend
-        from switchyard.lib.factories.random_routing import RandomRoutingLLMBackend
 
         captured_switchyard: dict = {}
 
         def stub_spawn(switchyard, port):
-            captured_switchyard["switchyard"] = switchyard
-            captured_switchyard["backend"] = switchyard._backend
+            captured_switchyard["app"] = switchyard
             fake_server = _make_fake_server(started=True)
             return fake_server, MagicMock()
 
@@ -575,10 +608,14 @@ class TestLaunchClaude:
             "switchyard.cli.launchers.claude_code_launcher._spawn_proxy_thread",
             stub_spawn,
         )
-        monkeypatch.setattr(
-            subprocess, "run",
-            lambda cmd, env, check: subprocess.CompletedProcess(cmd, returncode=0),
-        )
+        captured_process: dict = {}
+
+        def fake_run(cmd, env, check):
+            captured_process["cmd"] = cmd
+            captured_process["env"] = env
+            return subprocess.CompletedProcess(cmd, returncode=0)
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
 
         config = RandomRoutingConfig(
             strong=BackendTier(
@@ -595,14 +632,69 @@ class TestLaunchClaude:
             ),
             strong_probability=0.25,
         )
-        launch_claude_random_routing(config=config, port=None, claude_args=[])
+        routing_model = random_routing_virtual_model_id(config)
+        monkeypatch.setattr(
+            "switchyard.cli.launchers.model_routing.discover_models",
+            lambda base_url, api_key, *, disabled: ["extra/model", "strong/model"],
+        )
+        launch_claude_random_routing(
+            config=config,
+            port=None,
+            claude_args=[],
+        )
 
-        backend = captured_switchyard["backend"]
+        registry = captured_switchyard["app"]
+        assert isinstance(registry, MiddlewareRegistry)
+        routing_chain = registry.lookup_switchyard(routing_model)
+        strong_chain = registry.lookup_switchyard("strong/model")
+        weak_chain = registry.lookup_switchyard("weak/model")
+        extra_chain = registry.lookup_switchyard("extra/model")
+        with pytest.raises(KeyError):
+            registry.lookup_switchyard("unregistered/model")
+        assert registry.registered_models() == [
+            "strong/model",
+            "weak/model",
+            "extra/model",
+            routing_model,
+        ]
+
+        assert captured_process["env"]["ANTHROPIC_MODEL"] == routing_model
+        assert captured_process["env"]["ANTHROPIC_SMALL_FAST_MODEL"] == routing_model
+        assert captured_process["env"]["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] == "1"
+        assert captured_process["env"]["ANTHROPIC_CUSTOM_MODEL_OPTION"] == routing_model
+        assert (
+            captured_process["env"]["ANTHROPIC_CUSTOM_MODEL_OPTION_NAME"]
+            == "Switchyard random routing"
+        )
+        assert "strong/model (strong)" in captured_process["env"][
+            "ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION"
+        ]
+        assert "weak/model (weak)" in captured_process["env"][
+            "ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION"
+        ]
+        assert (
+            captured_process["env"]["ANTHROPIC_CUSTOM_MODEL_OPTION_SUPPORTED_CAPABILITIES"]
+            == ""
+        )
+
+        backend = routing_chain._backend
         assert isinstance(backend, StatsLLMBackend)
         assert isinstance(backend._inner, RandomRoutingLLMBackend)
         assert any(
             isinstance(component, RandomRoutingRequestProcessor)
-            for component in captured_switchyard["switchyard"].iter_components()
+            for component in routing_chain.iter_components()
+        )
+        assert not any(
+            isinstance(component, RandomRoutingRequestProcessor)
+            for component in strong_chain.iter_components()
+        )
+        assert not any(
+            isinstance(component, RandomRoutingRequestProcessor)
+            for component in weak_chain.iter_components()
+        )
+        assert not any(
+            isinstance(component, RandomRoutingRequestProcessor)
+            for component in extra_chain.iter_components()
         )
 
     def test_proxy_never_ready_returns_error(self, monkeypatch):

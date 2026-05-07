@@ -186,12 +186,21 @@ def test_claude_code_native_builder_passes_default_headers(
 ) -> None:
     monkeypatch.setattr(importlib.metadata, "version", lambda _name: "3.0.0")
 
-    with patch("switchyard.cli.launchers.claude_code_launcher.AsyncAnthropic") as mock_client, patch(
-        "switchyard.cli.launchers.claude_code_launcher.AnthropicNativeLLMBackend",
+    with (
+        patch("anthropic.AsyncAnthropic") as mock_client,
+        patch(
+            "switchyard.lib.backends.anthropic_native_llm_backend."
+            "AnthropicNativeLLMBackend",
+        ),
+        patch(
+            "switchyard.lib.backends.backend_format_resolver."
+            "probe_anthropic_messages_support_sync",
+            return_value=True,
+        ),
     ):
-        from switchyard.cli.launchers.claude_code_launcher import _build_switchyard_native
+        from switchyard.cli.launchers.claude_code_launcher import _build_claude_switchyard
 
-        _build_switchyard_native(
+        _build_claude_switchyard(
             model="claude-sonnet-4-6",
             api_key="sk-ant",
             base_url="https://api.anthropic.com/v1",

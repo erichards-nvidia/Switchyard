@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from switchyard.lib.endpoints.anthropic_messages_endpoint import (
         AnthropicMessagesEndpoint,
     )
+    from switchyard.lib.endpoints.models_endpoint import ModelsEndpoint
     from switchyard.lib.endpoints.openai_chat_endpoint import (
         OpenAIChatEndpoint,
     )
@@ -22,6 +23,7 @@ if TYPE_CHECKING:
 __all__ = [
     "StatsEndpoint",
     "AnthropicMessagesEndpoint",
+    "ModelsEndpoint",
     "OpenAIChatEndpoint",
     "ResponsesEndpoint",
 ]
@@ -42,6 +44,9 @@ def __getattr__(name: str) -> Any:
             OpenAIChatEndpoint,
         )
         return OpenAIChatEndpoint
+    elif name == "ModelsEndpoint":
+        from switchyard.lib.endpoints.models_endpoint import ModelsEndpoint
+        return ModelsEndpoint
     elif name == "ResponsesEndpoint":
         from switchyard.lib.endpoints.responses_endpoint import (
             ResponsesEndpoint,

@@ -31,12 +31,14 @@ from switchyard.lib.roles import RequestProcessor, ResponseProcessor
 from switchyard.lib.switchyard import Switchyard
 
 if TYPE_CHECKING:
+    from switchyard.lib.backends.backend_tier import BackendTier
     from switchyard.lib.factories.latency_service import (
         LatencyServiceEndpoint,
     )
     from switchyard.lib.factories.random_routing import (
         RandomRoutingConfig,
     )
+    from switchyard.lib.stats_accumulator import StatsAccumulator
 
 
 def _bundle_to_switchyard(
@@ -76,7 +78,7 @@ def _bundle_to_switchyard(
 class SwitchyardRecipes:
     """Factory methods returning pre-configured ``Switchyard`` instances.
 
-    Each recipe encapsulates a full chain for a specific use case.
+    Each recipe encapsulates a full V2 chain for a specific use case.
     Power users who need bespoke processor chains should drop to the raw
     ``Switchyard(...)`` constructor; recipes are the shortcut for the
     common paths.
@@ -156,6 +158,54 @@ class SwitchyardRecipes:
             extra_response_processors=extra_response_processors,
         )
 
+    @staticmethod
+    def backend_tier_recipe(
+        tier: BackendTier,
+        *,
+        enable_stats: bool = True,
+        stats_accumulator: StatsAccumulator | None = None,
+        extra_request_processors: Sequence[RequestProcessor] = (),
+        extra_response_processors: Sequence[ResponseProcessor] = (),
+    ) -> Switchyard:
+        """Direct proxy to one generic backend tier.
+
+        Unlike :meth:`passthrough_recipe`, this honors
+        :attr:`BackendTier.backend_format` and :attr:`BackendTier.tuning`, so it
+        can build OpenAI-compatible, Anthropic-native, or auto-resolved tiers.
+        """
+        from switchyard.lib.backends.multi_llm_backend import MultiLLMBackend
+        from switchyard.lib.backends.stats_llm_backend import StatsLLMBackend
+        from switchyard.lib.processors.stats_request_processor import (
+            StatsRequestProcessor,
+        )
+        from switchyard.lib.processors.stats_response_processor_accumulator import (
+            StatsResponseProcessor,
+        )
+        from switchyard.lib.stats_accumulator import StatsAccumulator
+        from switchyard.lib.translators.default_response_translator import (
+            DefaultResponseTranslator,
+        )
+
+        stats = stats_accumulator or StatsAccumulator()
+        request_processors: list[RequestProcessor] = []
+        response_processors: list[ResponseProcessor] = []
+        if enable_stats:
+            request_processors.append(StatsRequestProcessor())
+            response_processors.append(StatsResponseProcessor(stats))
+        request_processors.extend(extra_request_processors)
+        response_processors.extend(extra_response_processors)
+
+        backend = MultiLLMBackend.build_backend(tier)
+        if enable_stats:
+            backend = StatsLLMBackend(backend, stats)
+
+        return Switchyard(
+            request_processors=request_processors or None,
+            backend=backend,
+            response_processors=response_processors or None,
+            translator=DefaultResponseTranslator(),
+        )
+
     # ------------------------------------------------------------------
     # Latency Service — health-aware routing across many endpoints
     # ------------------------------------------------------------------
@@ -173,6 +223,7 @@ class SwitchyardRecipes:
 
         Chain: ``LatencyServiceLLMBackend`` → ``DefaultResponseTranslator``
 
+        The V2 counterpart to V1's ``latency_service_routing_recipe``.
         Designed for Inference Hub deployments where a central Latency
         Service owns heartbeat probing and statistical profiling; a
         background poller inside the backend caches health verdicts so
@@ -222,6 +273,8 @@ class SwitchyardRecipes:
         *,
         rng: random.Random | None = None,
         preset: str | None = None,
+        stats_accumulator: StatsAccumulator | None = None,
+        pre_routing_request_processors: Sequence[RequestProcessor] = (),
         extra_request_processors: Sequence[RequestProcessor] = (),
         extra_response_processors: Sequence[ResponseProcessor] = (),
     ) -> Switchyard:
@@ -229,6 +282,8 @@ class SwitchyardRecipes:
 
         Chain: ``RandomRoutingLLMBackend → DefaultResponseTranslator``.
 
+        V2 equivalent of V1's ``claude_code_recipe`` random path, minus
+        the RouteLLM / HuggingFace / LiteLLM stack.  The
         :class:`RandomRoutingConfig` bundles both tiers and the coin
         bias; :class:`RandomRoutingLLMBackend` dispatches each tier to
         the appropriate concrete backend (``OpenAILLMBackend`` for
@@ -241,8 +296,11 @@ class SwitchyardRecipes:
         :class:`ChatRequestTranslationEngine` normalisation, so the
         picked wire format is decoupled from the inbound client format.
 
-        ``RandomRoutingConfig.strong_probability`` is the routing knob:
-        higher value = more strong-tier traffic.
+        Migration note: V1 ``router_type="random"`` used an inverted
+        ``threshold`` (higher value = more weak traffic).  The V2
+        ``RandomRoutingConfig.strong_probability`` knob has the
+        intuitive polarity (higher = more strong).  To port a V1
+        config: ``strong_probability = 1.0 - v1_threshold``.
 
         Example — tiers on the same OpenAI-compat backend::
 
@@ -300,6 +358,9 @@ class SwitchyardRecipes:
                 ``_server_config.preset`` so saved ``stats.json``
                 files self-document which shipping pair was used
                 (``None`` when the router was built from raw flags).
+            pre_routing_request_processors: Request processors that must run
+                after stats start-time stamping but before the router mutates
+                ``request.body["model"]``.
         """
         # Local import: avoids pulling the factory (and the OpenAI /
         # Anthropic SDKs via the multi-tier backend) into module load.
@@ -331,7 +392,13 @@ class SwitchyardRecipes:
             config = config.model_copy(update={"rng_seed": seed})
 
         return _bundle_to_switchyard(
-            MiddlewareBundle.from_factory(RandomRoutingFactory(), config),
+            MiddlewareBundle.from_factory(
+                RandomRoutingFactory(
+                    stats_accumulator=stats_accumulator,
+                    pre_routing_request_processors=pre_routing_request_processors,
+                ),
+                config,
+            ),
             extra_request_processors=extra_request_processors,
             extra_response_processors=extra_response_processors,
         )

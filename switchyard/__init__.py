@@ -103,6 +103,7 @@ if TYPE_CHECKING:
     from switchyard.lib.endpoints.anthropic_messages_endpoint import (
         AnthropicMessagesEndpoint,
     )
+    from switchyard.lib.endpoints.models_endpoint import ModelsEndpoint
     from switchyard.lib.endpoints.openai_chat_endpoint import (
         OpenAIChatEndpoint,
     )
@@ -128,6 +129,10 @@ def __getattr__(name: str) -> Any:
         from switchyard.lib.endpoints.responses_endpoint import ResponsesEndpoint
 
         return ResponsesEndpoint
+    if name == "ModelsEndpoint":
+        from switchyard.lib.endpoints.models_endpoint import ModelsEndpoint
+
+        return ModelsEndpoint
     if name == "build_switchyard_app":
         from switchyard.server.switchyard_app import build_switchyard_app
 
@@ -159,6 +164,7 @@ __all__ = [
     "OpenAIChatEndpoint",
     "AnthropicMessagesEndpoint",
     "ResponsesEndpoint",
+    "ModelsEndpoint",
     "build_switchyard_app",
     # Middleware factory registry
     "MiddlewareBundle",

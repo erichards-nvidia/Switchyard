@@ -17,14 +17,14 @@ primitives that were (silently) associated with the closed L1.  The coroutine
 never resolved — no exception, no timeout, just an indefinite hang.
 
 Fix: the probe became a synchronous ``httpx.Client`` call (no event loop
-created), and ``_select_and_build_switchyard`` became a plain ``def``.
+created), and ``_build_claude_switchyard`` remains a plain ``def``.
 Async clients are now constructed with *no* running loop; they bind their
 connection pools to uvicorn's L2 on first use.
 
 What these tests verify
 -----------------------
 1. Sync probe returns the correct True/False for each HTTP status class.
-2. ``_select_and_build_switchyard`` is a plain function (not ``async def``).
+2. ``_build_claude_switchyard`` is a plain function (not ``async def``).
 3. No ``asyncio.run()`` is called during switchyard construction.
 4. A proxy built and started the correct way handles requests end-to-end
    without hanging (backend mocked at the call() level, no real HTTP).
@@ -43,9 +43,8 @@ import pytest
 import respx
 
 from switchyard.cli.launchers.claude_code_launcher import (
-    _build_switchyard_translated,
+    _build_claude_switchyard,
     _find_free_port,
-    _select_and_build_switchyard,
     _spawn_proxy_thread,
     _wait_ready,
 )
@@ -143,14 +142,14 @@ def test_sync_probe_false_on_network_error():
 
 
 def test_select_and_build_is_not_async():
-    """_select_and_build_switchyard must be a plain def, not async def.
+    """_build_claude_switchyard must be a plain def, not async def.
 
     An async def (or a wrapper over asyncio.run()) creates and closes event
     loop L1.  Async clients built afterward may bind httpx connection pools to
     L1; when uvicorn's L2 awaits them the coroutine never resolves.
     """
-    assert not asyncio.iscoroutinefunction(_select_and_build_switchyard), (
-        "_select_and_build_switchyard must be a plain def. "
+    assert not asyncio.iscoroutinefunction(_build_claude_switchyard), (
+        "_build_claude_switchyard must be a plain def. "
         "Using async def or asyncio.run() here creates a loop that closes "
         "before uvicorn starts. Connection-pool primitives bound to the dead "
         "loop cause indefinite hangs on first use in uvicorn's loop."
@@ -171,15 +170,8 @@ def test_no_asyncio_run_during_switchyard_construction():
         run_calls.append(coro)
         return original_run(coro, **kwargs)
 
-    # Mock the probe so no real HTTP call is made.
-    with (
-        patch(
-            "switchyard.cli.launchers.claude_code_launcher.probe_anthropic_messages_support_sync",
-            return_value=False,
-        ),
-        patch("asyncio.run", spy_run),
-    ):
-        _select_and_build_switchyard(
+    with patch("asyncio.run", spy_run):
+        _build_claude_switchyard(
             model="test-model",
             api_key="test-key",
             base_url=_BASE_URL,
@@ -190,7 +182,7 @@ def test_no_asyncio_run_during_switchyard_construction():
 
     assert not run_calls, (
         f"asyncio.run() was called {len(run_calls)} time(s) inside "
-        "_select_and_build_switchyard. This creates and closes event loop L1 "
+        "_build_claude_switchyard. This creates and closes event loop L1 "
         "before uvicorn's L2 starts. Async clients built here may bind their "
         "connection-pool primitives to L1; awaiting them in L2 hangs forever."
     )
@@ -226,7 +218,7 @@ def test_proxy_request_completes_not_hanging():
     stats = StatsAccumulator()
 
     # Build the switchyard with no running event loop — the correct pattern.
-    switchyard = _build_switchyard_translated(
+    switchyard = _build_claude_switchyard(
         model="test-model",
         api_key="test-key",
         base_url=_BASE_URL,
@@ -275,7 +267,7 @@ def test_proxy_built_after_closed_loop_documents_hang_risk():
 
     Reproduces the old code pattern:
       asyncio.run(noop)  →  L1 created then closed
-      _build_switchyard_translated()  →  async clients constructed
+      _build_claude_switchyard()  →  async clients constructed
       uvicorn in background thread  →  uses L2
       POST /v1/messages  →  client awaits in L2, but pools may reference L1
 
@@ -304,7 +296,7 @@ def test_proxy_built_after_closed_loop_documents_hang_risk():
     # Step 2 — build async clients (now with no running loop, but L1 is gone).
     port = _find_free_port()
     stats = StatsAccumulator()
-    switchyard = _build_switchyard_translated(
+    switchyard = _build_claude_switchyard(
         model="test-model",
         api_key="test-key",
         base_url=_BASE_URL,

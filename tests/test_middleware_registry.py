@@ -45,14 +45,7 @@ class TestMiddlewareRegistry:
 
         assert registry.lookup_switchyard("gpt-4o") is chain
 
-    def test_lookup_falls_back_to_default(self) -> None:
-        default = _make_chain("default")
-        registry = MiddlewareRegistry()
-        registry.set_default(default)
-
-        assert registry.lookup_switchyard("unknown-model") is default
-
-    def test_lookup_raises_key_error_without_default(self) -> None:
+    def test_lookup_raises_key_error_for_unknown_model(self) -> None:
         registry = MiddlewareRegistry()
         registry.register("gpt-4o", _make_chain())
 
@@ -68,14 +61,12 @@ class TestMiddlewareRegistry:
 
         assert registry.lookup_switchyard("m") is second
 
-    def test_registered_model_takes_priority_over_default(self) -> None:
-        specific = _make_chain("specific")
-        default = _make_chain("default")
+    def test_registered_models_preserves_registration_order(self) -> None:
         registry = MiddlewareRegistry()
-        registry.set_default(default)
-        registry.register("gpt-4o", specific)
+        registry.register("first", _make_chain("first"))
+        registry.register("second", _make_chain("second"))
 
-        assert registry.lookup_switchyard("gpt-4o") is specific
+        assert registry.registered_models() == ["first", "second"]
 
     def test_state_key_matches_switchyard(self) -> None:
         assert MiddlewareRegistry.state_key == Switchyard.state_key == "switchyard"
@@ -84,13 +75,13 @@ class TestMiddlewareRegistry:
         shared = MagicMock(name="shared")
         unique_a = MagicMock(name="unique-a")
         unique_b = MagicMock(name="unique-b")
-        default = MagicMock(spec=Switchyard)
-        default.iter_components.return_value = [shared, unique_a]
-        specific = MagicMock(spec=Switchyard)
-        specific.iter_components.return_value = [shared, unique_b]
+        first = MagicMock(spec=Switchyard)
+        first.iter_components.return_value = [shared, unique_a]
+        second = MagicMock(spec=Switchyard)
+        second.iter_components.return_value = [shared, unique_b]
         registry = MiddlewareRegistry()
-        registry.set_default(default)
-        registry.register("m", specific)
+        registry.register("first", first)
+        registry.register("second", second)
 
         components = registry.iter_components()
 
@@ -107,6 +98,40 @@ def test_build_switchyard_app_accepts_registry() -> None:
     assert app.state.switchyard is registry
 
 
+def test_models_endpoint_lists_registered_models() -> None:
+    registry = MiddlewareRegistry()
+    registry.register(
+        "switchyard-default-random-12345678",
+        _make_chain("random"),
+        metadata={
+            "display_name": "Switchyard random routing",
+            "description": "Random routes strong and weak.",
+            "switchyard": {
+                "recipe": "random_routing",
+                "strong_model": "strong/model",
+                "weak_model": "weak/model",
+                "strong_probability": 0.5,
+            },
+        },
+    )
+    registry.register("strong/model", _make_chain("strong"))
+
+    with TestClient(build_switchyard_app(registry), raise_server_exceptions=False) as client:
+        response = client.get("/v1/models?limit=1000")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["object"] == "list"
+    assert body["has_more"] is False
+    assert [item["id"] for item in body["data"]] == [
+        "switchyard-default-random-12345678",
+        "strong/model",
+    ]
+    assert body["data"][0]["display_name"] == "Switchyard random routing"
+    assert body["data"][0]["description"] == "Random routes strong and weak."
+    assert body["data"][0]["switchyard"]["recipe"] == "random_routing"
+
+
 @pytest.mark.parametrize(
     ("path", "body"),
     [
@@ -117,9 +142,7 @@ def test_build_switchyard_app_accepts_registry() -> None:
 )
 def test_http_dispatch_uses_registered_chain(path: str, body: dict[str, object]) -> None:
     registered = _make_chain("registered")
-    default = _make_chain("default")
     registry = MiddlewareRegistry()
-    registry.set_default(default)
     registry.register("registered", registered)
 
     with _make_app(registry) as client:
@@ -128,7 +151,6 @@ def test_http_dispatch_uses_registered_chain(path: str, body: dict[str, object])
     assert response.status_code == 200
     assert response.json() == {"chain": "registered"}
     registered.call.assert_awaited_once()
-    default.call.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -139,17 +161,19 @@ def test_http_dispatch_uses_registered_chain(path: str, body: dict[str, object])
         ("/v1/responses", {"model": "unknown", "input": "hi"}),
     ],
 )
-def test_http_dispatch_falls_back_to_default(path: str, body: dict[str, object]) -> None:
-    default = _make_chain("default")
+def test_http_dispatch_returns_404_for_unknown_model(
+    path: str, body: dict[str, object],
+) -> None:
+    registered = _make_chain("registered")
     registry = MiddlewareRegistry()
-    registry.set_default(default)
+    registry.register("registered", registered)
 
     with _make_app(registry) as client:
         response = client.post(path, json=body)
 
-    assert response.status_code == 200
-    assert response.json() == {"chain": "default"}
-    default.call.assert_awaited_once()
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "model_not_found"
+    registered.call.assert_not_awaited()
 
 
 @pytest.mark.parametrize(

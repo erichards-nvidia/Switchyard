@@ -42,8 +42,8 @@ import httpx
 import uvicorn
 
 from switchyard.cli.launchers.claude_code_launcher import (
+    _build_claude_switchyard,
     _find_claude_binary,
-    _select_and_build_switchyard,
 )
 from switchyard.cli.launchers.codex_cli_launcher import (
     _build_switchyard as _build_codex_switchyard,
@@ -870,8 +870,13 @@ def verify_proxy(
     state = _VerifyState()
 
     def _start() -> str:
-        switchyard = _select_and_build_switchyard(
-            model, api_key, base_url, timeout, None, StatsAccumulator(),
+        switchyard = _build_claude_switchyard(
+            model=model,
+            api_key=api_key,
+            base_url=base_url,
+            timeout=timeout,
+            reasoning_effort=None,
+            stats=StatsAccumulator(),
         )
         server, thread, resolved_port = _start_proxy(switchyard, port)
         state.server = server
@@ -934,8 +939,13 @@ def verify_claude(
     state = _VerifyState()
 
     def _start() -> str:
-        switchyard = _select_and_build_switchyard(
-            model, api_key, base_url, timeout, None, StatsAccumulator(),
+        switchyard = _build_claude_switchyard(
+            model=model,
+            api_key=api_key,
+            base_url=base_url,
+            timeout=timeout,
+            reasoning_effort=None,
+            stats=StatsAccumulator(),
         )
         server, thread, resolved_port = _start_proxy(switchyard, port)
         state.server = server

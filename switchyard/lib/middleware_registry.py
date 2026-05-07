@@ -3,15 +3,17 @@
 
 """MiddlewareRegistry — route inbound requests to per-model Switchyard chains.
 
-Stores a mapping of model name → :class:`Switchyard` and an optional
-fallback chain for unregistered models.  The three HTTP endpoints read
-``body["model"]``, call :meth:`lookup_switchyard`, and dispatch to the returned
-chain.
+Stores a static mapping of model name → :class:`Switchyard`.  The launcher
+populates the registry at startup after building all chains from factory
+configuration.  The three V2 HTTP endpoints read ``body["model"]``, call
+:meth:`lookup_switchyard`, and dispatch to the returned chain before making any
+backend calls.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, ClassVar
 
 if TYPE_CHECKING:
@@ -23,60 +25,75 @@ log = logging.getLogger(__name__)
 class MiddlewareRegistry:
     """Registry that maps model names to pre-built :class:`Switchyard` chains.
 
-    Register one chain per model the proxy should handle explicitly and set an
-    optional default chain for all other models.  Endpoint handlers use
-    :meth:`lookup_switchyard` at request time.
+    Register one chain per model the proxy should handle explicitly. Unknown
+    models raise ``KeyError`` so endpoint handlers can return ``model_not_found``
+    instead of silently forwarding a request to the wrong backend.
     """
 
     #: Same key as :class:`Switchyard` so app factories store this under the
-    #: attribute the endpoint handlers already read.
+    #: attribute the V2 endpoint handlers already read.
     state_key: ClassVar[str] = "switchyard"
 
     def __init__(self) -> None:
         self._by_model: dict[str, Switchyard] = {}
-        self._default: Switchyard | None = None
+        self._metadata_by_model: dict[str, dict[str, Any]] = {}
 
-    def register(self, model: str, switchyard: Switchyard) -> None:
+    def register(
+        self,
+        model: str,
+        switchyard: Switchyard,
+        *,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> None:
         """Register *switchyard* as the exact-match chain for *model*."""
         self._by_model[model] = switchyard
+        self._metadata_by_model[model] = dict(metadata or {})
         log.debug("MiddlewareRegistry: registered chain for model=%r", model)
 
-    def set_default(self, switchyard: Switchyard) -> None:
-        """Set *switchyard* as the fallback chain for unregistered models."""
-        self._default = switchyard
-        log.debug("MiddlewareRegistry: set default chain %r", type(switchyard).__name__)
+    def registered_models(self) -> list[str]:
+        """Return registered model ids in registration order."""
+        return list(self._by_model)
 
     def lookup_switchyard(self, model: str) -> Switchyard:
-        """Return the chain for *model*, falling back to the default.
+        """Return the chain for *model*.
 
         Raises:
-            KeyError: *model* is unregistered and no default chain was set.
+            KeyError: *model* is unregistered.
         """
         chain = self._by_model.get(model)
         if chain is not None:
             log.debug("MiddlewareRegistry: model=%r → registered chain", model)
             return chain
-        if self._default is not None:
-            log.debug("MiddlewareRegistry: model=%r → default chain", model)
-            return self._default
         raise KeyError(model)
 
-    def get_default_switchyard(self) -> Switchyard | None:
-        """Return the default chain, or ``None`` if none was set."""
-        return self._default
+    def registered_model_entries(self) -> list[dict[str, Any]]:
+        """Return OpenAI-compatible model entries with optional metadata."""
+        entries: list[dict[str, Any]] = []
+        for model in self._by_model:
+            metadata = dict(self._metadata_by_model.get(model, {}))
+            display_name = metadata.pop("display_name", model)
+            metadata.pop("id", None)
+            metadata.pop("object", None)
+            metadata.pop("type", None)
+            entry: dict[str, Any] = {
+                "id": model,
+                "object": "model",
+                "type": "model",
+                "display_name": display_name,
+            }
+            entry.update(metadata)
+            entries.append(entry)
+        return entries
 
     def iter_components(self) -> list[Any]:
         """Return all chain components across registered chains, deduplicated.
 
-        The default chain's components appear first, followed by model-specific
-        chains in registration order.  Components shared by object identity are
-        returned once so endpoint/shutdown hooks are not double-registered.
+        Components shared by object identity are returned once so endpoint and
+        shutdown hooks are not double-registered.
         """
         seen: set[int] = set()
         result: list[Any] = []
-        for switchyard in [self._default, *self._by_model.values()]:
-            if switchyard is None:
-                continue
+        for switchyard in self._by_model.values():
             for component in switchyard.iter_components():
                 if id(component) in seen:
                     continue

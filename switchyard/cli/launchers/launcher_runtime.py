@@ -17,10 +17,12 @@ from pathlib import Path
 import uvicorn
 
 from switchyard.cli.config.user_config import get_user_config_dir
+from switchyard.lib.middleware_registry import MiddlewareRegistry
 from switchyard.lib.switchyard import Switchyard
 from switchyard.server.switchyard_app import build_switchyard_app
 
 _debug_file_handler: logging.FileHandler | None = None
+log = logging.getLogger(__name__)
 
 
 def find_free_port() -> int:
@@ -45,7 +47,7 @@ def wait_for_proxy_ready(port: int, *, timeout_s: float) -> bool:
 
 
 def spawn_proxy_thread(
-    switchyard: Switchyard,
+    switchyard: Switchyard | MiddlewareRegistry,
     port: int,
     *,
     thread_name: str,
@@ -59,8 +61,22 @@ def spawn_proxy_thread(
         log_level="warning",
     )
     server = uvicorn.Server(config)
-    thread = threading.Thread(target=server.run, name=thread_name, daemon=True)
+
+    def _run_server() -> None:
+        try:
+            server.run()
+        except Exception:
+            log.debug("uvicorn server thread crashed on port %d", port, exc_info=True)
+            raise
+
+    thread = threading.Thread(target=_run_server, name=thread_name, daemon=True)
     thread.start()
+    log.debug(
+        "spawned proxy thread name=%s port=%d alive=%s",
+        thread.name,
+        port,
+        thread.is_alive(),
+    )
     return server, thread
 
 

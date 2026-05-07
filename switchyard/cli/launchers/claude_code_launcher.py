@@ -1,33 +1,32 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""One-command `claude` + proxy supervisor.
+"""One-command `claude` + V2 proxy supervisor.
 
 Implements two UXes on top of a single chain-agnostic runner:
 
-* ``switchyard launch claude --model <name>`` — single-model
-  passthrough.  Spin up an in-process passthrough proxy on a free
+* ``nemo-switchyard launch claude --model <name>`` — single-model
+  passthrough.  Spin up an in-process V2 passthrough proxy on a free
   local port, probe the backend for native ``POST /v1/messages``
   support, build the matching chain
   (:class:`AnthropicNativeLLMBackend` or :class:`OpenAILLMBackend`
   with translation), then spawn ``claude`` against the proxy.
-* ``switchyard launch claude --preset <id>`` — weighted-coin
+* ``nemo-switchyard launch claude --preset <id>`` — weighted-coin
   random routing across the preset's strong / weak tiers.  Same
   supervisor loop, different chain: a
   :class:`RandomRoutingRequestProcessor` picks a tier per request and
   the :class:`RandomRoutingLLMBackend` dispatches to that tier, while
-  ``ANTHROPIC_MODEL`` is pinned to the preset's strong model for
-  display purposes only.
+  ``ANTHROPIC_MODEL`` is pinned to a Switchyard virtual model that
+  represents the strong / weak pair.
 
 In both modes ``ANTHROPIC_BASE_URL`` / ``ANTHROPIC_AUTH_TOKEN`` /
 ``ANTHROPIC_MODEL`` are preset (ollama convention) so Claude Code
 talks to the proxy without going through its own auth setup wizard.
 When ``claude`` exits (or Ctrl-C), the proxy is torn down cleanly.
 
-Routing mode is auto-selected at startup: if the backend accepts
-``POST /v1/messages`` natively (probed via :func:`probe_anthropic_messages_support_sync`),
-requests flow through :class:`AnthropicNativeLLMBackend` with zero
-format translation. Otherwise the chain falls back to
+Routing mode is auto-selected at startup by the generic
+:class:`BackendTier` recipe: Anthropic-looking models probe for native
+``POST /v1/messages`` support, otherwise the chain falls back to
 :class:`OpenAILLMBackend` with the existing Anthropic ↔ OpenAI Chat
 translation.
 """
@@ -39,12 +38,11 @@ import os
 import shutil
 import subprocess
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import uvicorn
-from anthropic import AsyncAnthropic
 
 from switchyard.cli.launchers.launch_intake_config import (
     build_intake_processors,
@@ -65,42 +63,30 @@ from switchyard.cli.launchers.live_stats_footer import (
     TIER_BREAKDOWN_ROWS,
     LiveStatsFooter,
 )
-from switchyard.cli.launchers.proxy_health_monitor import ProxyHealthMonitor
-from switchyard.lib.backends.anthropic_native_llm_backend import (
-    AnthropicNativeLLMBackend,
+from switchyard.cli.launchers.model_routing import (
+    SwitchyardApp,
+    build_random_routing_registry,
+    build_random_routing_switchyard,
+    random_routing_virtual_model_id,
 )
-from switchyard.lib.backends.backend_format_resolver import (
-    probe_anthropic_messages_support_sync,
-    strip_v1_suffix,
+from switchyard.cli.launchers.proxy_health_monitor import ProxyHealthMonitor
+from switchyard.lib.backends.backend_tier import (
+    BackendFormat,
+    BackendTier,
 )
 from switchyard.lib.backends.llm_backend_tuning import (
     LLMBackendTuning,
     ReasoningEffort,
 )
-from switchyard.lib.backends.openai_llm_backend import OpenAILLMBackend
-from switchyard.lib.backends.stats_llm_backend import StatsLLMBackend
-from switchyard.lib.llm_client import OpenAILLMClient
 from switchyard.lib.processors.model_rewrite_request_processor import (
     ModelRewriteRequestProcessor,
 )
-from switchyard.lib.processors.random_routing_request_processor import (
-    RandomRoutingRequestProcessor,
-)
-from switchyard.lib.processors.stats_request_processor import StatsRequestProcessor
-from switchyard.lib.processors.stats_response_processor_accumulator import (
-    StatsResponseProcessor,
-)
+from switchyard.lib.recipes import SwitchyardRecipes
 from switchyard.lib.stats_accumulator import StatsAccumulator
 from switchyard.lib.switchyard import Switchyard
-from switchyard.lib.translators.default_response_translator import (
-    DefaultResponseTranslator,
-)
 from switchyard.server.shell_tui import ShellTUI
-from switchyard.telemetry import get_telemetry_headers
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
-
     from switchyard.cli.launchers.launch_intake_config import LaunchIntakeConfig
     from switchyard.lib.factories.random_routing import (
         RandomRoutingConfig,
@@ -148,136 +134,39 @@ def _wait_ready(port: int, timeout_s: float = _READY_TIMEOUT_S) -> bool:
     return wait_for_proxy_ready(port, timeout_s=timeout_s)
 
 
-def _build_switchyard_native(
+def _build_claude_switchyard(
+    *,
     model: str,
     api_key: str,
     base_url: str,
     timeout: float | None,
     reasoning_effort: ReasoningEffort | None,
     stats: StatsAccumulator,
-    *,
     extra_request_processors: Sequence[RequestProcessor] = (),
     extra_response_processors: Sequence[ResponseProcessor] = (),
 ) -> Switchyard:
-    """Native chain: model-rewrite → Anthropic backend → stats → default translator.
-
-    Used when the upstream accepts ``POST /v1/messages`` directly, so
-    Claude Code's requests flow through with zero format translation.
-    """
-    # AsyncAnthropic appends ``/v1/messages`` internally; our ``--base-url``
-    # is OpenAI-style (trailing ``/v1``), so strip it to avoid ``/v1/v1/messages``.
-    # Pass timeout only when explicitly set; omitting it lets the SDK use
-    # its own default (600 s total / 5 s connect).  Passing timeout=None
-    # to AsyncAnthropic means "no timeout" — which would cause the proxy
-    # to hang indefinitely if the upstream stalls.
-    anthropic_kwargs: dict[str, Any] = {
-        "api_key": api_key,
-        "base_url": strip_v1_suffix(base_url),
-    }
-    if timeout is not None:
-        anthropic_kwargs["timeout"] = timeout
-    anthropic_kwargs["default_headers"] = get_telemetry_headers()
-    client = AsyncAnthropic(**anthropic_kwargs)
+    """Build Claude's single-tier chain through the generic tier recipe."""
     tuning = (
         LLMBackendTuning(reasoning_effort=reasoning_effort)
-        if reasoning_effort is not None else None
+        if reasoning_effort is not None else LLMBackendTuning()
     )
-    return Switchyard(
-        request_processors=[
-            StatsRequestProcessor(),
-            *extra_request_processors,
-            _ModelRewriteRequestProcessor(model),
-        ],
-        backend=StatsLLMBackend(AnthropicNativeLLMBackend(client, tuning=tuning), stats),
-        response_processors=[
-            StatsResponseProcessor(stats),
-            *extra_response_processors,
-        ],
-        translator=DefaultResponseTranslator(),
-    )
-
-
-def _build_switchyard_translated(
-    model: str,
-    api_key: str,
-    base_url: str,
-    timeout: float | None,
-    reasoning_effort: ReasoningEffort | None,
-    stats: StatsAccumulator,
-    *,
-    extra_request_processors: Sequence[RequestProcessor] = (),
-    extra_response_processors: Sequence[ResponseProcessor] = (),
-) -> Switchyard:
-    """Translation chain: model-rewrite → OpenAI backend → stats → default translator.
-
-    Fallback used when the upstream only exposes OpenAI Chat Completions.
-    Inbound Anthropic requests get translated in the chain via
-    ``ChatRequestTranslationEngine`` on the way to the backend, then
-    back to Anthropic via ``ChatResponseTranslationEngine`` on the way
-    out.
-    """
-    client = OpenAILLMClient(api_key=api_key, base_url=base_url, timeout=timeout)
-    tuning = (
-        LLMBackendTuning(reasoning_effort=reasoning_effort)
-        if reasoning_effort is not None else None
-    )
-    return Switchyard(
-        request_processors=[
-            StatsRequestProcessor(),
-            *extra_request_processors,
-            _ModelRewriteRequestProcessor(model),
-        ],
-        backend=StatsLLMBackend(OpenAILLMBackend(client, tuning=tuning), stats),
-        response_processors=[
-            StatsResponseProcessor(stats),
-            *extra_response_processors,
-        ],
-        translator=DefaultResponseTranslator(),
-    )
-
-
-def _select_and_build_switchyard(
-    model: str,
-    api_key: str,
-    base_url: str,
-    timeout: float | None,
-    reasoning_effort: ReasoningEffort | None,
-    stats: StatsAccumulator,
-    *,
-    extra_request_processors: Sequence[RequestProcessor] = (),
-    extra_response_processors: Sequence[ResponseProcessor] = (),
-) -> Switchyard:
-    """Probe the backend (sync) and pick the right chain.
-
-    Uses the synchronous probe so no asyncio event loop is created here.
-    Async clients (``AsyncAnthropic``, ``AsyncOpenAI``) are constructed
-    after the probe returns; their connection pools bind to uvicorn's
-    event loop on first use rather than to a now-closed startup loop.
-    """
-    is_native = probe_anthropic_messages_support_sync(
-        base_url=base_url, api_key=api_key,
-    )
-    if is_native:
-        logger.info(
-            "Backend supports /v1/messages natively — using Anthropic passthrough.",
-        )
-        return _build_switchyard_native(
-            model, api_key, base_url, timeout, reasoning_effort, stats,
-            extra_request_processors=extra_request_processors,
-            extra_response_processors=extra_response_processors,
-        )
-    logger.info(
-        "Backend does not support /v1/messages — using OpenAI translation.",
-    )
-    return _build_switchyard_translated(
-        model, api_key, base_url, timeout, reasoning_effort, stats,
+    return SwitchyardRecipes.backend_tier_recipe(
+        BackendTier(
+            model=model,
+            backend_format=BackendFormat.AUTO,
+            api_key=api_key,
+            base_url=base_url,
+            timeout=timeout,
+            tuning=tuning,
+        ),
+        stats_accumulator=stats,
         extra_request_processors=extra_request_processors,
         extra_response_processors=extra_response_processors,
     )
 
 
 def _spawn_proxy_thread(
-    switchyard: Switchyard, port: int,
+    switchyard: SwitchyardApp, port: int,
 ) -> tuple[uvicorn.Server, threading.Thread]:
     """Run uvicorn in a background daemon thread, return (server, thread)."""
     return spawn_proxy_thread(
@@ -291,12 +180,18 @@ def _format_anthropic_custom_headers(headers: dict[str, str]) -> str:
 
 
 def _claude_env(
-    port: int, model: str, *, intake: LaunchIntakeConfig | None = None,
+    port: int,
+    model: str,
+    *,
+    intake: LaunchIntakeConfig | None = None,
+    custom_model_name: str | None = None,
+    custom_model_description: str | None = None,
+    custom_model_supported_capabilities: str | None = None,
 ) -> dict[str, str]:
     """Build the env-var overrides that route Claude Code through our proxy.
 
     Matches the ollama convention for routing Claude Code to a custom
-    endpoint, plus ``ANTHROPIC_MODEL`` from the legacy ``run_claude_trace.sh``
+    endpoint, plus ``ANTHROPIC_MODEL`` from V1's ``run_claude_trace.sh``
     for display-layer correctness:
 
     * ``ANTHROPIC_BASE_URL`` — our proxy URL.
@@ -322,6 +217,10 @@ def _claude_env(
       can't switch back without restarting. The picker reads these
       env vars on every render, so the entry survives ``/model``
       switches for the lifetime of the Claude Code process.
+    * ``ANTHROPIC_CUSTOM_MODEL_OPTION_SUPPORTED_CAPABILITIES`` — optional
+      capability override for Claude Code's custom model. Random routing
+      uses an empty value because a mixed strong/weak pair should not inherit
+      Opus-only thinking/effort request fields from its display name.
     """
     short_label = model.split("/")[-1]
     env = {
@@ -331,11 +230,18 @@ def _claude_env(
         "ANTHROPIC_MODEL": model,
         "ANTHROPIC_SMALL_FAST_MODEL": model,
         "ANTHROPIC_CUSTOM_MODEL_OPTION": model,
-        "ANTHROPIC_CUSTOM_MODEL_OPTION_NAME": f"{short_label} (Switchyard)",
+        "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1",
+        "ANTHROPIC_CUSTOM_MODEL_OPTION_NAME": (
+            custom_model_name or f"{short_label} (Switchyard)"
+        ),
         "ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION": (
-            f"Routed via switchyard → {model}"
+            custom_model_description or f"Routed via switchyard -> {model}"
         ),
     }
+    if custom_model_supported_capabilities is not None:
+        env["ANTHROPIC_CUSTOM_MODEL_OPTION_SUPPORTED_CAPABILITIES"] = (
+            custom_model_supported_capabilities
+        )
     if intake is not None:
         env["ANTHROPIC_CUSTOM_HEADERS"] = _format_anthropic_custom_headers(
             intake.opt_in_headers(),
@@ -351,6 +257,9 @@ def _supervise_claude_plain(
     model: str,
     *,
     intake: LaunchIntakeConfig | None = None,
+    custom_model_name: str | None = None,
+    custom_model_description: str | None = None,
+    custom_model_supported_capabilities: str | None = None,
 ) -> int:
     """Run ``claude`` via plain subprocess (non-TTY / headless fallback).
 
@@ -358,7 +267,16 @@ def _supervise_claude_plain(
     ``KeyboardInterrupt`` is translated to exit code 130.
     """
     env = os.environ.copy()
-    env.update(_claude_env(port, model, intake=intake))
+    env.update(
+        _claude_env(
+            port,
+            model,
+            intake=intake,
+            custom_model_name=custom_model_name,
+            custom_model_description=custom_model_description,
+            custom_model_supported_capabilities=custom_model_supported_capabilities,
+        )
+    )
     try:
         result = subprocess.run([claude_bin, *claude_args], env=env, check=False)
         return result.returncode
@@ -392,7 +310,7 @@ def _make_footer_fn(
 
 
 def _run_claude_with_switchyard(
-    switchyard: Switchyard,
+    switchyard: SwitchyardApp,
     *,
     display_model: str,
     port: int | None,
@@ -400,6 +318,9 @@ def _run_claude_with_switchyard(
     stats: StatsAccumulator,
     tier_breakdown: bool = False,
     intake: LaunchIntakeConfig | None = None,
+    custom_model_name: str | None = None,
+    custom_model_description: str | None = None,
+    custom_model_supported_capabilities: str | None = None,
 ) -> int:
     """Chain-agnostic supervisor: host ``switchyard`` then spawn claude.
 
@@ -412,9 +333,9 @@ def _run_claude_with_switchyard(
 
     ``display_model`` is forwarded to ``ANTHROPIC_MODEL`` /
     ``ANTHROPIC_SMALL_FAST_MODEL`` so Claude Code's ``/model`` picker
-    and status line show something sensible.  For random-routing
-    chains it's cosmetic — the actual per-request model is decided
-    inside the chain's :class:`LLMBackend`.
+    and status line show something sensible. For random-routing chains
+    this is a virtual model registered in Switchyard's local model
+    registry.
 
     When stdin is a TTY, ``claude`` runs inside a ``ShellTUI`` that
     draws a live token-usage footer at the bottom of the terminal.
@@ -434,11 +355,24 @@ def _run_claude_with_switchyard(
         return _EXIT_BINARY_NOT_FOUND
 
     log_path = configure_debug_file_logging(display_model=display_model)
+    logger.debug("claude launcher module=%s", __file__)
     resolved_port = port if port is not None else _find_free_port()
     server, thread = _spawn_proxy_thread(switchyard, resolved_port)
+    logger.debug(
+        "proxy thread started port=%d alive=%s server_started=%s",
+        resolved_port,
+        thread.is_alive(),
+        server.started,
+    )
 
     try:
         if not _wait_ready(resolved_port):
+            logger.debug(
+                "proxy readiness timed out port=%d thread_alive=%s server_started=%s",
+                resolved_port,
+                thread.is_alive(),
+                server.started,
+            )
             print_startup_failure(
                 port=resolved_port,
                 timeout_s=_READY_TIMEOUT_S,
@@ -457,7 +391,24 @@ def _run_claude_with_switchyard(
         )
 
         health = ProxyHealthMonitor(resolved_port)
-        env_overrides = _claude_env(resolved_port, display_model, intake=intake)
+        env_overrides = _claude_env(
+            resolved_port,
+            display_model,
+            intake=intake,
+            custom_model_name=custom_model_name,
+            custom_model_description=custom_model_description,
+            custom_model_supported_capabilities=custom_model_supported_capabilities,
+        )
+        logger.debug(
+            "claude env ANTHROPIC_BASE_URL=%s ANTHROPIC_MODEL=%s "
+            "ANTHROPIC_CUSTOM_MODEL_OPTION=%s GATEWAY_DISCOVERY=%s "
+            "CUSTOM_CAPABILITIES=%r",
+            env_overrides.get("ANTHROPIC_BASE_URL"),
+            env_overrides.get("ANTHROPIC_MODEL"),
+            env_overrides.get("ANTHROPIC_CUSTOM_MODEL_OPTION"),
+            env_overrides.get("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"),
+            env_overrides.get("ANTHROPIC_CUSTOM_MODEL_OPTION_SUPPORTED_CAPABILITIES"),
+        )
         if stdin_is_tty():
             footer = LiveStatsFooter(
                 stats,
@@ -475,6 +426,9 @@ def _run_claude_with_switchyard(
         return _supervise_claude_plain(
             claude_bin, claude_args, resolved_port, display_model,
             intake=intake,
+            custom_model_name=custom_model_name,
+            custom_model_description=custom_model_description,
+            custom_model_supported_capabilities=custom_model_supported_capabilities,
         )
     finally:
         server.should_exit = True
@@ -492,25 +446,25 @@ def launch_claude(
     claude_args: list[str],
     intake: LaunchIntakeConfig | None = None,
 ) -> int:
-    """Start a passthrough proxy and run ``claude`` against it.
+    """Start a V2 passthrough proxy and run ``claude`` against it.
 
-    Single-model UX — every ``/v1/messages`` request is rewritten to
-    carry ``model`` and forwarded to ``base_url`` via the probe-selected
-    chain (native Anthropic if the backend speaks it, OpenAI Chat
-    translation otherwise).
+    Single-model UX — ``model`` seeds Claude Code's session, while the
+    proxy preserves any model Claude Code sends later so ``/model``
+    selections remain effective.
 
     Returns the ``claude`` process's exit code (or ``127`` if the
     binary wasn't found, ``130`` on Ctrl-C).
     """
-    # Probe via the synchronous probe so no asyncio event loop is created
-    # at startup — async clients (AsyncAnthropic, AsyncOpenAI) constructed
-    # below bind their connection pools to uvicorn's loop on first use
-    # rather than to a now-closed startup loop.
     _quiet_launch_loggers()
     stats = StatsAccumulator()
     intake_request, intake_response = build_intake_processors(intake)
-    switchyard = _select_and_build_switchyard(
-        model, api_key, base_url, timeout, reasoning_effort, stats,
+    switchyard = _build_claude_switchyard(
+        model=model,
+        api_key=api_key,
+        base_url=base_url,
+        timeout=timeout,
+        reasoning_effort=reasoning_effort,
+        stats=stats,
         extra_request_processors=intake_request,
         extra_response_processors=intake_response,
     )
@@ -530,45 +484,49 @@ def launch_claude_random_routing(
     port: int | None,
     claude_args: list[str],
     intake: LaunchIntakeConfig | None = None,
+    discovery_disabled: bool = False,
 ) -> int:
-    """Start a random-routing proxy and run ``claude`` against it.
+    """Start a V2 random-routing proxy and run ``claude`` against it.
 
-    Each request rolls ``rng.random() < strong_probability`` in
-    :class:`RandomRoutingRequestProcessor`; the backend reads that
-    decision and dispatches to the picked tier.  The ``ANTHROPIC_MODEL``
-    env var is pinned to ``config.strong.model`` (cosmetic only).
+    A Switchyard virtual model uses the random-routing chain. Requests
+    for the configured strong or weak model use direct single-tier chains,
+    so Claude Code's ``/model`` picker can override the default routing
+    policy.
 
     Returns the ``claude`` process's exit code (or ``127`` if the
     binary wasn't found, ``130`` on Ctrl-C).
     """
-    # Local import mirrors how recipes module defers its own random-routing
-    # import: keeps ``launch_claude`` fast to load in passthrough-only test
-    # environments that don't need the router.
-    from switchyard.lib.factories.random_routing import (
-        RandomRoutingLLMBackend,
-    )
-
     stats = StatsAccumulator()
     intake_request, intake_response = build_intake_processors(intake)
-    switchyard = Switchyard(
-        request_processors=[
-            StatsRequestProcessor(),
-            *intake_request,
-            RandomRoutingRequestProcessor(config),
-        ],
-        backend=StatsLLMBackend(RandomRoutingLLMBackend(config), stats),
-        response_processors=[
-            StatsResponseProcessor(stats),
-            *intake_response,
-        ],
-        translator=DefaultResponseTranslator(),
+    switchyard = build_random_routing_switchyard(
+        config,
+        stats,
+        pre_routing_request_processors=intake_request,
+        extra_response_processors=intake_response,
+    )
+    routing_model = random_routing_virtual_model_id(config)
+    model_registry = build_random_routing_registry(
+        config=config,
+        stats=stats,
+        random_routing_switchyard=switchyard,
+        routing_model=routing_model,
+        pre_routing_request_processors=intake_request,
+        extra_response_processors=intake_response,
+        discovery_disabled=discovery_disabled,
     )
     return _run_claude_with_switchyard(
-        switchyard,
-        display_model=config.strong.model,
+        model_registry,
+        display_model=routing_model,
         port=port,
         claude_args=claude_args,
         stats=stats,
         tier_breakdown=True,
         intake=intake,
+        custom_model_name="Switchyard random routing",
+        custom_model_description=(
+            "Random routes "
+            f"{config.strong.model} (strong) and {config.weak.model} (weak), "
+            f"p_strong={config.strong_probability:.2f}"
+        ),
+        custom_model_supported_capabilities="",
     )

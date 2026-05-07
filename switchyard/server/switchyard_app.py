@@ -20,6 +20,7 @@ from switchyard.lib.endpoints.anthropic_messages_endpoint import (
     AnthropicMessagesEndpoint,
 )
 from switchyard.lib.endpoints.base import Endpoint
+from switchyard.lib.endpoints.models_endpoint import ModelsEndpoint
 from switchyard.lib.endpoints.openai_chat_endpoint import (
     OpenAIChatEndpoint,
 )
@@ -40,6 +41,7 @@ def build_switchyard_app(switchyard: Switchyard | MiddlewareRegistry) -> FastAPI
     - ``POST /v1/chat/completions`` (OpenAI Chat Completions)
     - ``POST /v1/messages``         (Anthropic Messages)
     - ``POST /v1/responses``        (OpenAI Responses API)
+    - ``GET  /v1/models``           (local model discovery)
     - ``GET  /health``              (liveness — always 200 when the process is up)
 
     All three LLM routes go through the same chain — translation
@@ -70,6 +72,7 @@ def build_switchyard_app(switchyard: Switchyard | MiddlewareRegistry) -> FastAPI
         OpenAIChatEndpoint(),
         AnthropicMessagesEndpoint(),
         ResponsesEndpoint(),
+        ModelsEndpoint(),
     ]:
         endpoint.register(app)
 
