@@ -1,0 +1,4 @@
+interface:
+  display_name: "Switchyard Codebase Exploration"
+  short_description: "Map Switchyard code paths before editing."
+  default_prompt: "Explore the Switchyard codebase for this change, build an impact map, and propose the smallest safe edit plan."

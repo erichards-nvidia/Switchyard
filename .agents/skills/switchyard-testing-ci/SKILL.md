@@ -1,104 +1,111 @@
 ---
 name: switchyard-testing-ci
-description: Run and debug Switchyard's repository validation gates. Use when validating changes before a PR, fixing GitHub Actions or local CI failures, choosing the right pytest/ruff/mypy/SPDX/slim-install commands, or mapping Switchyard test, lint, typecheck, packaging, dependency, or optional-extra failures to fixes.
+description: Dynamic Switchyard validation and CI-debugging workflow. Use this skill whenever validating a Switchyard change, preparing or reviewing a PR, fixing local or GitHub Actions failures, choosing pytest/ruff/mypy/SPDX/slim-install commands, or diagnosing dependency, optional-extra, packaging, skill-script, generated-artifact, stale-name, CLI, server, routing, translation, stats, or live e2e test failures. Always select commands from the current diff with scripts/select_validation.py before claiming validation is CI-equivalent.
 ---
 
 # Switchyard Testing and CI
 
-Use this skill to validate Switchyard changes and turn CI failures into targeted fixes.
+Use this skill to select the smallest trustworthy validation set, then map failures to targeted
+fixes. Validation has two goals that often conflict: move fast locally, but never report a green run
+that is weaker than the CI gate you are claiming.
 
-Switchyard's hard CI gates are defined in `.github/workflows/ci.yml` and `pyproject.toml`:
+## Dynamic Selection First
+
+From the repo root, inspect the diff and let the selector propose focused gates:
+
+```bash
+cd "$(git rev-parse --show-toplevel)"
+git status -sb
+git diff --stat
+python .agents/skills/switchyard-testing-ci/scripts/select_validation.py --changed
+```
+
+For a not-yet-edited area, pass likely owners explicitly:
+
+```bash
+python .agents/skills/switchyard-testing-ci/scripts/select_validation.py \
+  --path switchyard/lib/translation/request_engine.py \
+  --path tests/test_request_translation_engine.py
+```
+
+Use the output as the starting plan, then add any tests revealed by code search or by the failure.
+
+## CI Gates and Local Equivalence
+
+The hard GitHub Actions gates live in `.github/workflows/ci.yml`:
 
 - `uv run ruff check .`
-- SPDX header check for every tracked Python file
+- SPDX header check for every Python file found by CI, including `.agents/skills/**/scripts/*.py`
 - `uv run pytest tests/ -v` on Python 3.10, 3.11, and 3.12
-- slim-install smoke test: `pip install .`, import checks, heavy-package absence, then `pip install .[cli,server]` CLI import checks
-- `uv run mypy switchyard` is currently a CI signal job (`continue-on-error`) but should still be run for code changes that touch types, public APIs, request/response models, factories, or backends.
+- slim-install smoke: default install imports, heavy-package absence, `pip install .[cli,server]`,
+  and CLI help checks including `switchyard launch claude --help | grep -- --preset`
+- `uv run mypy switchyard` is a signal job (`continue-on-error`) but should still be run for typed
+  package code, public APIs, factories, backends, request/response models, and translation changes.
 
-## Start Here
+A CI-equivalent `ruff` claim means a clean checkout or generated artifacts removed. Do not treat
+`uv run ruff check . --exclude docs/.venv-docs --exclude docs/_build` as canonical PR validation;
+that is only a dirty-workspace workaround.
 
-1. Resolve the repo root and inspect the diff before running broad commands:
+If generated docs artifacts exist locally, prefer:
 
-   ```bash
-   cd "$(git rev-parse --show-toplevel)"
-   git status -sb
-   git diff --stat
-   ```
+```bash
+rm -rf docs/.venv-docs docs/_build site/_build
+git status -sb
+uv run ruff check .
+```
 
-2. Confirm the change category:
-
-   - Python package code under `switchyard/` → run ruff, mypy, and relevant pytest first; run full pytest before PR.
-   - CLI/server/config changes → also run launcher/config/status/verify tests plus CLI `--help` smoke tests.
-   - Packaging/dependency/public import changes → run slim-install smoke locally.
-   - Tests only → run the touched tests, then full pytest when practical.
-   - Docs or `.agents/skills/` only → validate frontmatter/markdown and run `git diff --check`; ruff/pytest are optional unless code snippets or scripts changed.
-
-3. Use `uv` commands from the repo root. Do not run live provider tests unless credentials are intentionally available.
-
-   ```bash
-   uv sync
-   ```
-
-4. If a local docs build or docs virtualenv exists, keep it out of validation. These generated artifacts are not present in a clean CI checkout and can create thousands of third-party lint failures:
-
-   ```bash
-   uv run ruff check . --exclude docs/.venv-docs --exclude docs/_build
-   ```
-
-   Prefer deleting generated docs artifacts if they are not needed: `rm -rf docs/.venv-docs docs/_build`.
-
-## Standard Validation Commands
+## Standard Command Sets
 
 ### Fast local loop
-
-Run the narrowest relevant test while iterating:
 
 ```bash
 uv run pytest tests/test_<area>.py -v
 uv run pytest tests/test_<area>.py::test_name -v
 uv run ruff check .
-uv run mypy switchyard
 ```
 
-The project sets `addopts = "-x"`, so pytest stops at the first failure by default. When triaging CI or looking for all failures, override it:
+Pytest uses `addopts = "-x"`; use `--no-x --maxfail=10` when finding all failures:
 
 ```bash
-uv run pytest tests/ -v --no-x --maxfail=10
+uv run pytest tests/ -v --no-x --maxfail=10 -m "not integration"
 ```
 
 ### Pre-PR package-code gate
 
+Use the hermetic test gate by default so local credentials cannot trigger live provider calls:
+
 ```bash
 uv run ruff check .
 uv run mypy switchyard
-uv run pytest tests/ -v
-```
-
-Expected behavior: integration tests under `tests/e2e/` skip when `NVIDIA_API_KEY` is absent. Do not treat those skips as failures.
-
-### Hermetic-only test run
-
-Use this when you need to avoid any live provider calls even if credentials exist:
-
-```bash
 uv run pytest tests/ -v -m "not integration"
 ```
 
-### Integration/e2e run
+If you need to mirror the CI pytest command locally, run from a clean checkout or explicitly remove
+provider credentials first:
 
-Only run this when the user wants live validation and accepts upstream API calls:
+```bash
+env -u NVIDIA_API_KEY -u OPENAI_API_KEY -u ANTHROPIC_API_KEY uv run pytest tests/ -v
+```
+
+### Live integration/e2e gate
+
+Run this only when the user asked for live validation and accepts upstream API calls:
 
 ```bash
 NVIDIA_API_KEY=... uv run pytest tests/e2e/ -v -m integration --no-x --maxfail=10
 ```
 
-`tests/e2e/conftest.py` owns the skip behavior and credentials resolution for live tests.
+`tests/e2e/conftest.py` and per-file markers/skips own credential behavior. Do not run live e2e as
+a default PR gate.
 
-### Slim-install smoke test
+### Slim-install smoke gate
 
-Run this after touching `pyproject.toml`, dependency groups/extras, top-level imports, `switchyard/__init__.py`, optional server/CLI exports, or anything that might import heavyweight packages from the default install:
+Run after touching `pyproject.toml`, lockfiles, top-level imports, optional extras,
+`switchyard/__init__.py`, CLI/server exports, or anything that could pull heavy packages into the
+default install:
 
 ```bash
+rm -rf /tmp/switchyard-slim-smoke
 python -m venv /tmp/switchyard-slim-smoke
 /tmp/switchyard-slim-smoke/bin/python -m pip install --upgrade "pip>=25"
 /tmp/switchyard-slim-smoke/bin/python -m pip install .
@@ -119,173 +126,143 @@ print('OK: heavy packages absent')
 PY
 /tmp/switchyard-slim-smoke/bin/python -m pip install -q ".[cli,server]"
 /tmp/switchyard-slim-smoke/bin/switchyard launch claude --help >/dev/null
+/tmp/switchyard-slim-smoke/bin/switchyard launch claude --help 2>&1 \
+  | grep -q -- '--preset' || { echo 'FAIL: --preset flag missing from help'; exit 1; }
 /tmp/switchyard-slim-smoke/bin/switchyard passthrough --help >/dev/null
 ```
 
-Delete `/tmp/switchyard-slim-smoke` after inspection if needed.
+### Skill/docs-only gate
 
-### Skill/docs-only validation
-
-For `.agents/skills/` changes, validate the skill shape and whitespace:
+For `.agents/skills/` changes, validate YAML frontmatter, whitespace, and any Python helper scripts:
 
 ```bash
 python - <<'PY'
 from pathlib import Path
+import yaml
 for p in Path('.agents/skills').glob('*/SKILL.md'):
     text = p.read_text(encoding='utf-8')
-    assert text.startswith('---\n'), f'{p}: missing frontmatter start'
+    if not text.startswith('---\n'):
+        raise SystemExit(f'{p}: missing frontmatter start')
     end = text.find('\n---\n', 4)
-    assert end != -1, f'{p}: missing frontmatter end'
-    fm = text[4:end]
-    assert '\nname:' in '\n' + fm, f'{p}: missing name'
-    assert '\ndescription:' in '\n' + fm, f'{p}: missing description'
-print('OK: skill frontmatter present')
+    if end == -1:
+        raise SystemExit(f'{p}: missing frontmatter end')
+    data = yaml.safe_load(text[4:end])
+    if not isinstance(data, dict) or not data.get('name') or not data.get('description'):
+        raise SystemExit(f'{p}: missing name/description')
+print('OK: skill frontmatter parses')
 PY
 git diff --check
+find .agents/skills -path '*/scripts/*.py' -print
+```
+
+For any listed skill Python helper, run targeted lint and SPDX checks:
+
+```bash
+.venv/bin/ruff check --isolated .agents/skills/<skill>/scripts/<helper>.py
+python - <<'PY'
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+spdx = SourceFileLoader('spdx', '.hooks/add_spdx_headers.py').load_module()
+paths = [Path('.agents/skills/<skill>/scripts/<helper>.py')]
+bad = [str(p) for p in paths if not spdx.has_required_header(p)]
+if bad:
+    raise SystemExit('missing SPDX header: ' + ', '.join(bad))
+print('OK: SPDX headers present')
+PY
+```
+
+`.agents` is gitignored, so stage new or modified skills explicitly:
+
+```bash
+git status --ignored -sb .agents/skills
+git add -f .agents/skills/<skill>
 ```
 
 ## Failure Map
 
-### Ruff failures
+### Ruff
 
-Typical causes: import ordering, unused imports, Python-version modernization (`UP`), bugbear (`B`), comprehensions (`C4`), or simple `E/F/W` errors.
+- Generated docs/venv paths (`docs/.venv-docs/`, `docs/_build/`, `site/_build/`) are local debris;
+  remove them rather than editing vendored/generated files.
+- Use autofix narrowly, then inspect the diff:
 
-If failures are under `docs/.venv-docs/`, `docs/_build/`, `site/_build/`, or another generated tree, do not fix vendored/generated files. Remove the generated artifact or exclude it for the local run; a clean CI checkout should not contain it.
+  ```bash
+  uv run ruff check --fix .
+  uv run ruff check .
+  ```
 
-Fix loop:
+### SPDX
 
-```bash
-uv run ruff check --fix .
-uv run ruff check .
-```
-
-Inspect autofixes before committing. Do not accept unrelated mass formatting.
-
-### SPDX header failures
-
-CI requires this exact two-line header in every Python file, after an optional shebang:
+CI requires this exact header in every Python file, after an optional shebang:
 
 ```python
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 ```
 
-Fix with the repo hook:
+Fix with:
 
 ```bash
 python .hooks/add_spdx_headers.py path/to/file.py
-# or, for a broad cleanup:
-python .hooks/add_spdx_headers.py
+uv run ruff check .
 ```
 
-Re-run `uv run ruff check .` after adding headers because imports may shift.
+### Pytest
 
-### Pytest failures
+Classify before editing:
 
-First classify the failure:
+- Optional package import (`routellm`, `torch`, `fastapi`, `prompt_toolkit`, `nemo_platform`) → keep
+  optional deps out of top-level/default install paths; use lazy imports and clear runtime errors.
+- Unit test makes network call → mock with `respx`, `httpx.ASGITransport`, or a fake backend.
+- Translation mismatch → run translation-focused tests before touching broad plumbing.
+- Streaming failure → inspect streaming response accumulator, SSE helpers, and translation-stream tests.
+- CLI/config regression → run launcher/config/model/verify tests.
+- Routing/stats regression → run random-routing and RouteLLM suites separately.
 
-- `ModuleNotFoundError` for optional packages (`routellm`, `torch`, `fastapi`, `prompt_toolkit`) → a default import probably pulled optional extras too early. Move imports behind the feature path, use lazy `__getattr__`, or ensure the test installs the right extra.
-- Network call in a unit test → mock with `respx`, `httpx.ASGITransport`, or a fake backend. Default tests should not require API keys.
-- Integration skip unexpectedly became failure → inspect `tests/e2e/conftest.py` and credentials. Live tests should skip cleanly when `NVIDIA_API_KEY` is absent.
-- Streaming assertion failure → inspect `switchyard/lib/chat_response/streaming_response_accumulator.py`, endpoint SSE helpers, and translation-stream tests before changing response shapes.
-- Translation mismatch → run the focused translation tests before editing broad request/response plumbing:
-
-  ```bash
-  uv run pytest tests/test_anthropic_openai_translation.py tests/test_responses_openai_translation.py tests/test_translation_engine_chaos.py -v --no-x
-  ```
-
-- CLI/config regression → run the focused launcher/config/model tests:
-
-  ```bash
-  uv run pytest tests/test_launch_claude.py tests/test_launch_codex.py tests/test_launch_route_builder.py tests/test_user_config.py tests/test_model_discovery.py tests/test_verify.py -v --no-x
-  ```
-
-- Routing/stats regression → run random-routing and RouteLLM tests separately to avoid conflating light random-routing logic with optional GPU/RouteLLM paths:
-
-  ```bash
-  uv run pytest tests/test_random_routing_config.py tests/test_random_routing_llm_backend.py tests/test_random_routing_presets.py tests/test_random_routing_recipe.py -v --no-x
-  uv run pytest tests/test_routellm_config.py tests/test_routellm_factory.py tests/test_routellm_llm_backend.py tests/test_routellm_request_processor.py tests/test_routellm_resource_cache_integration.py -v --no-x
-  ```
-
-### Mypy failures
-
-Mypy runs strict on `switchyard/` and ignores tests. Common fixes:
-
-- Prefer concrete `ChatRequest` / `ChatResponse` subclasses after `isinstance` narrowing.
-- Keep public config models typed with Pydantic-compatible annotations.
-- Use `TYPE_CHECKING` imports for circular or optional types.
-- Keep optional extras out of top-level imports; use narrow local imports where the extra is required.
-- If a function returns translated wire data, use the aliases in `switchyard/lib/roles.py` rather than broad `Any`.
-
-Do not silence errors with broad `# type: ignore` unless the incompatibility is external and localized. Include the error code if a targeted ignore is truly needed.
-
-### Slim-install failures
-
-The default install must stay small. CI fails if the default wheel imports heavyweight packages:
-
-- `torch`, `transformers`, `huggingface_hub`, `routellm`, `litellm`, `datasets`, `tokenizers`, `safetensors`, `pyarrow`, `agents`, `mcp`, `docx`
-
-Fixes:
-
-- Keep heavyweight packages in optional extras or dev dependency groups, not `[project.dependencies]`.
-- Avoid importing optional modules from `switchyard/__init__.py`, package `__init__.py` files, or always-loaded factory modules.
-- Use lazy optional imports and clear runtime errors for missing extras.
-- Preserve the lazy server exports in `switchyard/__init__.py` for FastAPI-dependent objects.
-- Re-run the slim-install smoke test after changing imports or dependencies.
-
-### Dependency and lockfile failures
-
-Before editing dependencies, check `AGENTS.md`: dependency changes require explicit user intent. If dependencies change:
+Useful focused groups:
 
 ```bash
-uv lock
-uv sync
-uv run pytest tests/ -v
+uv run pytest tests/test_anthropic_openai_translation.py tests/test_responses_openai_translation.py tests/test_translation_engine_chaos.py -v --no-x
+uv run pytest tests/test_launch_claude.py tests/test_launch_codex.py tests/test_launch_route_builder.py tests/test_user_config.py tests/test_model_discovery.py tests/test_verify.py -v --no-x
+uv run pytest tests/test_random_routing_config.py tests/test_random_routing_llm_backend.py tests/test_random_routing_presets.py tests/test_random_routing_recipe.py -v --no-x
+uv run pytest tests/test_routellm_config.py tests/test_routellm_factory.py tests/test_routellm_llm_backend.py tests/test_routellm_request_processor.py tests/test_routellm_resource_cache_integration.py -v --no-x
 ```
 
-Keep dev tools in `[dependency-groups].dev`. Do not move pytest, ruff, mypy, docs/reporting, or benchmark-only packages into default dependencies.
+### Mypy
 
-### CLI stale-name failures
+Mypy is strict on `switchyard/` and ignores tests. Prefer concrete request/response subclasses after
+`isinstance` narrowing, `TYPE_CHECKING` imports for circular or optional types, and aliases from
+`switchyard/lib/roles.py` instead of broad `Any`. Use targeted ignores with error codes only when an
+external incompatibility is localized.
 
-This repo was renamed from `nemo-switchyard` to `switchyard`. If stale-name tests fail:
+### Slim install / dependencies
 
-- Use `switchyard` for the package, console command, docs, and public examples.
-- Do not reintroduce `nemo_switchyard` imports in source or docs unless the test explicitly permits legacy context.
-- Check `tests/test_cli_stale_names.py`, `tests/test_no_stale_module_paths.py`, and `tests/test_version_package_name.py`.
+Default install must not pull heavyweight packages:
 
-## Repository Anchors
+- `torch`, `transformers`, `huggingface_hub`, `routellm`, `litellm`, `datasets`, `tokenizers`,
+  `safetensors`, `pyarrow`, `agents`, `mcp`, `docx`
 
-Use these files to understand or fix validation failures:
+Keep them in optional extras or dev groups, not `[project.dependencies]`. Dependency changes require
+explicit user intent; after changing dependencies run `uv lock`, `uv sync`, and the selected tests.
 
-- CI: `.github/workflows/ci.yml`
-- Tool config: `pyproject.toml`
-- Pre-commit hooks: `.pre-commit-config.yaml`
-- SPDX updater: `.hooks/add_spdx_headers.py`
-- Public exports and lazy optional imports: `switchyard/__init__.py`
-- Chain role types: `switchyard/lib/roles.py`
-- Recipes/factory assembly: `switchyard/lib/recipes.py`, `switchyard/lib/factories/`
-- Translation engines: `switchyard/lib/translation/`
-- CLI parser: `switchyard/cli/switchyard_cli.py`
-- Server app/verify: `switchyard/server/`
-- Live integration behavior: `tests/e2e/conftest.py`
+### Stale package names
 
-## Stop and Ask Before
+The package and CLI are `switchyard`. Do not reintroduce `nemo_switchyard` imports or public docs
+unless a test explicitly preserves legacy context. Check:
 
-- Adding, removing, or moving default dependencies.
-- Renaming/removing public API exports from `switchyard/__init__.__all__`.
-- Changing the four-role chain shape or ABC methods in `switchyard/lib/roles.py`.
-- Adding new HTTP endpoints.
-- Making live API calls if the task can be validated hermetically.
+```bash
+uv run pytest tests/test_cli_stale_names.py tests/test_no_stale_module_paths.py tests/test_version_package_name.py -v --no-x
+```
 
-## PR Validation Summary
+## Report Format
 
-When reporting validation, include exactly what ran and whether live calls were involved:
+Report validation with exact commands and live-call status:
 
 ```markdown
 Validation:
 - `uv run ruff check .` — pass
-- `uv run mypy switchyard` — pass / not run (docs-only change)
-- `uv run pytest tests/ -v` — pass / not run (docs-only change)
-- Slim install smoke — pass / not run (no packaging/import changes)
-- Live provider tests — not run
+- `uv run mypy switchyard` — pass / not run (<reason>)
+- `uv run pytest tests/ -v -m "not integration"` — pass / not run (<reason>)
+- Slim install smoke — pass / not run (<reason>)
+- Live provider tests — not run / pass (<explicit user request>)
 ```
