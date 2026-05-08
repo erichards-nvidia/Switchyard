@@ -55,6 +55,11 @@ from switchyard.lib.factories.intake_sink import (
     IntakeSinkConfig,
     IntakeSinkFactory,
 )
+from switchyard.lib.factories.oss_router import (
+    OSSRouterConfig,
+    OSSRouterFactory,
+    OSSRouterTier,
+)
 from switchyard.lib.factories.passthrough import (
     PassthroughConfig,
     PassthroughFactory,
@@ -187,6 +192,10 @@ __all__ = [
     "IntakeResponseProcessor",
     "IntakeSinkConfig",
     "IntakeSinkFactory",
+    # OSS Router (external-process plugin)
+    "OSSRouterConfig",
+    "OSSRouterFactory",
+    "OSSRouterTier",
     # Random Routing usage case
     "BackendFormat",
     "RandomRoutingConfig",

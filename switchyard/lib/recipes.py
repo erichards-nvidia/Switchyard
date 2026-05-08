@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from switchyard.lib.factories.latency_service import (
         LatencyServiceEndpoint,
     )
+    from switchyard.lib.factories.oss_router import OSSRouterConfig
     from switchyard.lib.factories.random_routing import (
         RandomRoutingConfig,
     )
@@ -394,6 +395,94 @@ class SwitchyardRecipes:
         return _bundle_to_switchyard(
             MiddlewareBundle.from_factory(
                 RandomRoutingFactory(
+                    stats_accumulator=stats_accumulator,
+                    pre_routing_request_processors=pre_routing_request_processors,
+                ),
+                config,
+            ),
+            extra_request_processors=extra_request_processors,
+            extra_response_processors=extra_response_processors,
+        )
+
+    @staticmethod
+    def oss_router_recipe(
+        config: OSSRouterConfig,
+        *,
+        stats_accumulator: StatsAccumulator | None = None,
+        pre_routing_request_processors: Sequence[RequestProcessor] = (),
+        extra_request_processors: Sequence[RequestProcessor] = (),
+        extra_response_processors: Sequence[ResponseProcessor] = (),
+    ) -> Switchyard:
+        """Routing chain steered by an external OSS-router plugin.
+
+        Spawns the plugin subprocess at startup, calls it once per
+        request to pick a tier, and dispatches through the existing
+        :class:`OSSRouterLLMBackend`. The plugin is shut down with the
+        rest of the chain via the standard component-lifecycle hooks.
+
+        Chain shape::
+
+            [StatsRequestProcessor?,
+             *pre_routing_request_processors,
+             PluginRoutingRequestProcessor]
+                ↓
+            OSSRouterLLMBackend (+ stats wrapper if enabled)
+                ↓
+            [StatsResponseProcessor?, *extra_response_processors]
+                ↓
+            DefaultResponseTranslator
+
+        Example::
+
+            from switchyard import (
+                BackendFormat, BackendTier,
+                OSSRouterConfig, OSSRouterTier,
+                SwitchyardRecipes,
+            )
+
+            config = OSSRouterConfig(
+                plugin_command=["python", "-u", "examples/oss-routers/echo_router/echo_router.py", "--tier", "weak"],
+                tiers=(
+                    OSSRouterTier(label="strong", tier=BackendTier(
+                        model="openai/openai/gpt-5.2",
+                        backend_format=BackendFormat.OPENAI,
+                        api_key=nvidia_api_key,
+                        base_url="https://integrate.api.nvidia.com/v1",
+                    )),
+                    OSSRouterTier(label="weak", tier=BackendTier(
+                        model="nvidia/moonshotai/kimi-k2.6",
+                        backend_format=BackendFormat.OPENAI,
+                        api_key=nvidia_api_key,
+                        base_url="https://integrate.api.nvidia.com/v1",
+                    )),
+                ),
+                fallback_tier="weak",
+            )
+            switchyard = SwitchyardRecipes.oss_router_recipe(config)
+
+        Args:
+            config: Plugin command + tier list + safety knobs (timeouts,
+                fallback tier). See :class:`OSSRouterConfig`.
+            stats_accumulator: Optional shared accumulator so an external
+                stats endpoint and the chain land in the same bucket.
+            pre_routing_request_processors: Processors that run after
+                stats start-time stamping but before the plugin call.
+            extra_request_processors: Processors appended after the
+                plugin call (rare — most callers want pre-routing
+                processors).
+            extra_response_processors: Processors appended after the
+                stats response processor.
+        """
+        # Local import: pulls in the factory + (transitively) the
+        # multi-tier backend and provider SDKs only when this recipe
+        # is actually called.
+        from switchyard.lib.factories.oss_router.factory import (
+            OSSRouterFactory,
+        )
+
+        return _bundle_to_switchyard(
+            MiddlewareBundle.from_factory(
+                OSSRouterFactory(
                     stats_accumulator=stats_accumulator,
                     pre_routing_request_processors=pre_routing_request_processors,
                 ),
