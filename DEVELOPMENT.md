@@ -18,6 +18,7 @@ git clone https://github.com/NVIDIA-dev/switchyard.git
 cd switchyard
 
 uv sync                      # creates .venv, installs core + dev tooling
+uvx pre-commit install --install-hooks --hook-type pre-commit --hook-type commit-msg
 source .venv/bin/activate
 ```
 
@@ -79,6 +80,10 @@ uv run pytest tests/ -v
 uv run ruff check .
 uv run mypy switchyard
 ```
+
+> **Local Git hooks:** install both `pre-commit` and `commit-msg` hooks with
+> `uvx pre-commit install --install-hooks --hook-type pre-commit --hook-type commit-msg`.
+> The `commit-msg` hook runs commitlint against Conventional Commits.
 
 > **Pre-commit gate:** `uv run ruff check .` must pass with zero errors before
 > any commit or push. The CI lint job runs the same command.

@@ -12,6 +12,7 @@ Quick start:
 git clone https://github.com/NVIDIA-dev/switchyard.git
 cd switchyard
 uv sync
+uvx pre-commit install --install-hooks --hook-type pre-commit --hook-type commit-msg
 source .venv/bin/activate
 ```
 
@@ -52,21 +53,34 @@ uv run ruff check --fix .
 
 ### 3. Commit messages
 
-Use clear, imperative messages:
+Commit messages must follow
+[Conventional Commits v1.0.0](https://www.conventionalcommits.org/en/v1.0.0/).
+This is enforced locally by the `commit-msg` hook and in GitHub Actions.
 
-- ✓ `fix: Handle async context cleanup in ProxyContext`
-- ✓ `feat: Add RouteLLM backend wrapper`
+- ✓ `fix: handle async context cleanup in ProxyContext`
+- ✓ `feat: add RouteLLM backend wrapper`
 - ✗ `Fixed stuff` / `Updated code`
 
-Start with one of:
+Use one of:
 
+- `build:` — build system or packaging changes
 - `feat:` — new feature
 - `fix:` — bug fix
+- `ci:` — CI configuration
 - `docs:` — documentation
 - `refactor:` — code structure (no behavior change)
 - `test:` — test additions
 - `perf:` — performance improvement
 - `chore:` — tooling, dependencies, CI
+- `revert:` — revert a previous commit
+- `style:` — formatting-only changes
+
+Scopes are optional: `fix(cli): preserve launcher args`.
+Breaking changes use `!` or a `BREAKING CHANGE:` footer:
+
+```text
+feat(api)!: remove legacy route option
+```
 
 ### 4. Pull request process
 
@@ -93,6 +107,13 @@ Start with one of:
 5. **Address review feedback** — push additional commits (don't force-push unless explicitly asked).
 
 6. **Squash and merge** when approved. One commit per feature keeps history clean.
+   Keep the PR title conventional too, because GitHub can use the PR title for
+   the squash-merge commit.
+
+Maintainers should mark these GitHub status checks as required on `main`:
+
+- `Commitlint / Commit messages`
+- `PR Title / Validate PR title`
 
 ## Testing
 
@@ -156,7 +177,7 @@ We are committed to providing a welcoming and inclusive environment. See [CODE_O
 * To sign off on a commit you simply use the `--signoff` (or `-s`) option when committing your changes:
 
   ```bash
-  $ git commit -s -m "Add cool feature."
+  $ git commit -s -m "feat: add cool feature"
   ```
 
   This will append the following to your commit message:
@@ -203,4 +224,3 @@ We are committed to providing a welcoming and inclusive environment. See [CODE_O
         maintained indefinitely and may be redistributed consistent with
         this project or the open source license(s) involved.
   ```
-
