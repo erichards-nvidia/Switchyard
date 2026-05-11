@@ -26,6 +26,25 @@ from switchyard.experimental.rules_routing.config import (
     Tier,
     TierConfig,
 )
+from switchyard.experimental.rules_routing.recipe import rules_routing_recipe
+from switchyard.experimental.rules_routing.scorers import (
+    score_agentic_task,
+    score_code_presence,
+    score_constraint_count,
+    score_creative_markers,
+    score_domain_specificity,
+    score_imperative_verbs,
+    score_keyword_match,
+    score_multi_step_patterns,
+    score_negation_complexity,
+    score_output_format,
+    score_question_complexity,
+    score_reasoning_markers,
+    score_reference_complexity,
+    score_simple_indicators,
+    score_technical_terms,
+    score_token_count,
+)
 
 __all__ = [
     "DimensionScore",
@@ -40,4 +59,21 @@ __all__ = [
     "ScoringResult",
     "Tier",
     "TierConfig",
+    "rules_routing_recipe",
+    "score_agentic_task",
+    "score_code_presence",
+    "score_constraint_count",
+    "score_creative_markers",
+    "score_domain_specificity",
+    "score_imperative_verbs",
+    "score_keyword_match",
+    "score_multi_step_patterns",
+    "score_negation_complexity",
+    "score_output_format",
+    "score_question_complexity",
+    "score_reasoning_markers",
+    "score_reference_complexity",
+    "score_simple_indicators",
+    "score_technical_terms",
+    "score_token_count",
 ]
