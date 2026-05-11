@@ -4,6 +4,32 @@ Switchyard is a Python library for LLM traffic orchestration. It sits between cl
 
 > **Note:** The package was renamed from `nemo-switchyard` to `switchyard` in the open-source release. All imports use `switchyard.*`, and the CLI command is `switchyard` (registered via `pyproject.toml` scripts).
 
+## Start here: discover skills before doing anything
+
+This repo ships project-specific agent skills under `.agents/skills/`. **Before reading code, planning a change, debugging a failure, or running validation, list and consult these skills.** They encode the workflows the maintainers expect you to follow.
+
+```bash
+ls .agents/skills/
+```
+
+Two general-purpose entry points cover most tasks:
+
+- `.agents/skills/switchyard-codebase-exploration/SKILL.md` — read-before-edit workflow; builds an impact map of the files, symbols, and tests touched by a change.
+- `.agents/skills/switchyard-testing-ci/SKILL.md` — picks the smallest trustworthy local validation set and maps failures to fixes.
+
+Task-specific skills (deploy, host-model, run-pinchbench, run-swe-bench, manage-linear-issues, publish-package, etc.) live alongside them — scan the directory and read the SKILL.md of any whose `description` matches the task. If no skill applies, say so explicitly and proceed; do not silently skip discovery.
+
+### Keep skills in sync with the code they cover
+
+A skill that points at stale `file:line` references, removed flags, or a renamed symbol is worse than no skill — it actively misleads the next agent. **If your change modifies code that a skill describes, update the skill in the same change.** Specifically:
+
+- After editing any file referenced by a SKILL.md, re-grep the skill for the file path and verify each `file:line` and symbol still resolves.
+- If you rename a symbol, move a file, change a CLI flag, add or remove a factory/recipe/processor/backend/translator, or change a public export, update every skill that mentions it.
+- If you discover a workflow the skill does not cover but should, add a row to the skill's Quick Reference or Anti-Patterns table — do not let the gap survive the PR.
+- Anti-patterns called out in `switchyard-lib-core` and `switchyard-coding-agent-launchers` are the contract: if you change the golden patterns those skills describe (random-routing factory + recipe shape, CLI-launcher recipe consumption), update the skill first and have the skill change reviewed alongside the code.
+
+The skill files are part of the codebase. Treat them like tests or docs — drift is a real defect, caught only by the next person who consults the skill.
+
 ## Architecture: four-role chain
 
 Everything flows through a fixed-shape chain enforced at construction time:

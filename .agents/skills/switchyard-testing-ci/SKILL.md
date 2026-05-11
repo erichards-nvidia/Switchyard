@@ -1,13 +1,35 @@
 ---
 name: switchyard-testing-ci
-description: Dynamic Switchyard validation and CI-debugging workflow. Use this skill whenever validating a Switchyard change, preparing or reviewing a PR, fixing local or GitHub Actions failures, choosing pytest/ruff/mypy/SPDX/slim-install commands, or diagnosing dependency, optional-extra, packaging, skill-script, generated-artifact, stale-name, CLI, server, routing, translation, stats, or live e2e test failures. Always select commands from the current diff with scripts/select_validation.py before claiming validation is CI-equivalent.
+description: Use when validating a Switchyard change, preparing or reviewing a PR, debugging CI failures (ruff, mypy, SPDX, pytest, slim-install), choosing which local tests to run, or diagnosing dependency, optional-extra, stale-name, CLI, server, translation, routing, stats, or live e2e failures. Triggers on phrases like "is this ready to merge", "CI is failing", "which tests should I run", or "how do I reproduce this locally".
 ---
 
 # Switchyard Testing and CI
 
-Use this skill to select the smallest trustworthy validation set, then map failures to targeted
-fixes. Validation has two goals that often conflict: move fast locally, but never report a green run
-that is weaker than the CI gate you are claiming.
+## Overview
+
+**Pick the smallest local gate that is genuinely equivalent to what CI will run, then map failures
+to targeted fixes.** The two goals — move fast locally, never report a green run weaker than the CI
+gate you are claiming — usually conflict; this skill resolves that conflict from the current diff
+rather than from memory.
+
+If your change also touches code you have not yet read, run [`switchyard-codebase-exploration`](../switchyard-codebase-exploration/SKILL.md) first so the validation set covers the real impact, not just the diff surface.
+
+> TODO: add Rust pieces later. The Rust crates under `crates/` (switchyard-core,
+> switchyard-translation, switchyard-components, switchyard-py) live on the
+> `feat/rust-core` feature branch. Once they land on `main`, extend the failure
+> map and command sets with `cargo fmt --check`, `cargo clippy`, `cargo test`,
+> and PyO3 build gates. Until then this skill only covers Python validation.
+
+## Quick Reference
+
+| Situation | Command |
+|---|---|
+| Pick gates from the current diff | `python .agents/skills/switchyard-testing-ci/scripts/select_validation.py --changed` |
+| Pre-PR hermetic gate (default) | `uv run ruff check . && uv run mypy switchyard && uv run pytest tests/ -v -m "not integration"` |
+| Mirror CI pytest with no live creds | `env -u NVIDIA_API_KEY -u OPENAI_API_KEY -u ANTHROPIC_API_KEY uv run pytest tests/ -v` |
+| Slim-install regression guard | see [Slim-install smoke gate](#slim-install-smoke-gate) |
+| Live e2e (only on explicit user request) | `NVIDIA_API_KEY=… uv run pytest tests/e2e/ -v -m integration --no-x --maxfail=10` |
+| Skill/docs change only | YAML frontmatter check + `git diff --check` (see [Skill/docs-only gate](#skilldocs-only-gate)) |
 
 ## Dynamic Selection First
 
@@ -254,6 +276,18 @@ unless a test explicitly preserves legacy context. Check:
 uv run pytest tests/test_cli_stale_names.py tests/test_no_stale_module_paths.py tests/test_version_package_name.py -v --no-x
 ```
 
+## Common Mistakes
+
+| Mistake | Reality |
+|---|---|
+| Running `uv run ruff check . --exclude docs/.venv-docs --exclude docs/_build` and calling it CI-equivalent | That is a dirty-workspace workaround, not the CI command. Either remove the generated artifacts (`rm -rf docs/.venv-docs docs/_build site/_build`) or run from a clean checkout. |
+| Running `uv run pytest tests/ -v` with `NVIDIA_API_KEY`/`OPENAI_API_KEY`/`ANTHROPIC_API_KEY` set in your shell | Tests that mock providers can accidentally hit live endpoints. Default to `-m "not integration"`, or strip credentials with `env -u`. |
+| Treating mypy as optional because CI marks it `continue-on-error` | Mypy still catches real bugs in `switchyard/` typed code. Run it for any change to factories, backends, request/response models, or translation. |
+| Skipping the slim-install smoke gate after a dependency or top-level import change | This is the *actual* hard CI gate that catches `torch`/`transformers`/`routellm` accidentally landing in the default install. |
+| Claiming validation from `scripts/select_validation.py` without rerunning it after committing changes | The script diffs against `HEAD` plus untracked files; if your changes are already committed, `--changed` returns "no diff". Pass `--path` explicitly, or diff against the branch base. |
+| Adding `# noqa` or per-line ignores to make ruff green | Ruff is a hard CI gate. Fix the code or, if the rule is wrong here, lift the ignore to the file or project level with a one-line justification. |
+| Editing a generated artifact (e.g., `docs/.venv-docs/...`) because ruff complained about it | Delete the artifact instead. CI does not have it; you should not either. |
+
 ## Report Format
 
 Report validation with exact commands and live-call status:
@@ -266,3 +300,7 @@ Validation:
 - Slim install smoke — pass / not run (<reason>)
 - Live provider tests — not run / pass (<explicit user request>)
 ```
+
+## Related Skills
+
+- [`switchyard-codebase-exploration`](../switchyard-codebase-exploration/SKILL.md) — run this **before** the testing-ci skill on any non-trivial change, so the validation set you pick covers every file the change actually touches (importers, factories, tests), not just the diff surface.

@@ -1,9 +1,35 @@
 ---
 name: switchyard-codebase-exploration
-description: Dynamic read-before-edit workflow for the Switchyard repository. Use this skill whenever modifying, debugging, reviewing, or planning Switchyard work, even if the user only mentions a symptom, test failure, CLI flag, endpoint, model route, or file path. It builds a fresh impact map with scripts/codebase_map.py for four-role chain components, CLI/server ingress, FastAPI endpoints, factories, recipes, translation, routing backends, stats/intake, public exports, optional dependencies, tests, and CI traps so agents do not edit from stale static memory.
+description: Use when modifying, debugging, reviewing, refactoring, renaming, restructuring, or planning any Switchyard change — even if the user only names a symptom, test failure, CLI flag, endpoint, model route, or file path. Triggers on phrases like "fix this bug", "why is X failing", "where does Y live", "add a new factory", "rename X to Y", "refactor this", "explain how X works", or any request that will touch `switchyard/`, `tests/`, or `examples/`. Forces a fresh impact map before editing so agents do not edit from stale memory, and routes the agent to the matching workstream skill (`switchyard-lib-core`, `switchyard-coding-agent-launchers`, `switchyard-testing-ci`) before reading source.
 ---
 
 # Switchyard Codebase Exploration
+
+> TODO: add Rust pieces later. The Rust crates under `crates/` (switchyard-core,
+> switchyard-translation, switchyard-components, switchyard-py) live on the
+> `feat/rust-core` feature branch. Once they land on `main`, extend
+> `codebase_map.py` to scan `crates/**/src/`, classify Rust traits/impls, and
+> include `crates/*/tests/` in the test-relation index. Until then this skill
+> only covers Python sources under `switchyard/`, `tests/`, and `examples/`.
+
+## Overview
+
+**Read the current checkout before you edit it.** Branch state, factory wiring, exports, tests, and optional-dependency boundaries drift faster than any memorized map. This skill produces a fresh impact map for the specific change, so the edit plan is grounded in what is actually there — not what was there last week.
+
+**Load the matching workstream skill before diving into source.** Once you have classified the change (see [§ Decompose, step 1](#1-scope-packet)), open the workstream SKILL.md — [`switchyard-lib-core`](../switchyard-lib-core/SKILL.md) for anything under `lib/`, [`switchyard-coding-agent-launchers`](../switchyard-coding-agent-launchers/SKILL.md) for `cli/launchers/` work. Skipping this step is how agents reinvent existing factories, stats collectors, and CLI flags.
+
+If you are about to run validation (`pytest`, `ruff`, `mypy`, CI gates), pair this skill with [`switchyard-testing-ci`](../switchyard-testing-ci/SKILL.md): explore here first, then pick the validation set there.
+
+## Quick Reference
+
+| You need to… | Command |
+|---|---|
+| Map current diff | `python .agents/skills/switchyard-codebase-exploration/scripts/codebase_map.py --changed` |
+| Map a specific file's importers and tests | `… --path switchyard/lib/recipes.py --limit 12` |
+| Map by symbol (class/function name) | `… --symbol SwitchyardRecipes --symbol RandomRoutingPresets` |
+| Get JSON for scripting | `… --changed --format json > /tmp/switchyard-codebase-map.json` |
+| Find class/function definitions across repo | `rg -n "class \|def \|async def " switchyard tests` |
+| Trace a symbol through the codebase | `rg -n "<symbol-or-route-or-flag>" switchyard tests docs AGENTS.md` |
 
 ## Operating Rule
 
@@ -52,12 +78,19 @@ ignores generated docs build artifacts so local dirty workspaces do not dominate
 ## Examples
 
 Input: `fix the --preset help regression in launch claude`
-Output: Run the map with `--symbol RandomRoutingPresets` and CLI launcher paths, then inspect CLI
-parser, launcher wiring, slim-smoke command, and launch/verify tests before editing.
+Output: Map with `--symbol RandomRoutingPresets`, **load [`switchyard-coding-agent-launchers`](../switchyard-coding-agent-launchers/SKILL.md)** (ingress area), then inspect CLI parser, launcher wiring, slim-smoke command, and launch/verify tests before editing.
+
+Input: `add a new routing preset opus_qwen3` (or any "add a preset" / "new shipping pair" request)
+Output: factory/recipe area → **load [`switchyard-lib-core`](../switchyard-lib-core/SKILL.md)** for the `RandomRoutingPresets` shape (model pair fixed, only connectivity + coin bias overridable) and the "no parallel stats collector" rule. Also load [`switchyard-coding-agent-launchers`](../switchyard-coding-agent-launchers/SKILL.md) — its Quick Reference has the exact "Add a new shipping preset" row pointing at `random_routing_presets.py`. Then map `--symbol RandomRoutingPresets` to confirm test/CLI/cost-estimator touch points before adding the new id.
 
 Input: `this responses streaming test is failing`
-Output: Map the touched test or `ResponsesApiStreamingChatResponse`, then read response types,
-translation engine, SSE helpers, endpoint code, and focused streaming tests before changing shapes.
+Output: Map the touched test or `ResponsesApiStreamingChatResponse`, **load [`switchyard-lib-core`](../switchyard-lib-core/SKILL.md)** (chain-core + wire-types area) and [`switchyard-testing-ci`](../switchyard-testing-ci/SKILL.md), then read response types, translation engine, SSE helpers, endpoint code, and focused streaming tests before changing shapes.
+
+Input: `rename random_routing to weighted_routing everywhere`
+Output: **Load [`switchyard-lib-core`](../switchyard-lib-core/SKILL.md) first** — it flags random routing as the golden design standard and lists the anti-patterns that block thoughtless renames of public/factory/recipe identifiers. Then map every importer and CLI flag before proposing the plan.
+
+Input: `add intake telemetry that records routing decisions`
+Output: Observability/state area → **load [`switchyard-lib-core`](../switchyard-lib-core/SKILL.md)** for the "don't fork the stats stack" rule and the existing intake processor wiring, then map `processors/intake_*`, `processors/stats_*`, and the factory that owns the existing routing-decision payload.
 
 ## Decompose the Exploration
 
@@ -81,6 +114,15 @@ Classify the task as one or more of:
 - observability/state: stats, live stats, intake, metadata, resource cache, cost estimator
 - public/package: `switchyard/__init__.py`, `pyproject.toml`, optional extras, entry points
 - tests/docs/skills: `tests/`, `.agents/skills/`, docs, CI-only validation
+
+**Then load the matching workstream skill — before reading source.** Skipping this step is the single most common way agents reinvent existing infrastructure.
+
+| If the area is… | Load this skill next |
+|---|---|
+| chain-core, wire-types/translation, backend/routing, factory/recipe, observability/state | [`switchyard-lib-core`](../switchyard-lib-core/SKILL.md) — golden pattern + anti-patterns (no new stats collectors, no factory reinvention, preserve chain shape) |
+| ingress (CLI launchers, server, endpoints) | [`switchyard-coding-agent-launchers`](../switchyard-coding-agent-launchers/SKILL.md) — launchers consume `SwitchyardRecipes`, never assemble the chain inline |
+| any planned edit followed by validation | [`switchyard-testing-ci`](../switchyard-testing-ci/SKILL.md) — picks the smallest local validation set that is CI-equivalent |
+| public/package, tests/docs/skills | Use the lib-core skill if the public API touches `lib/`; otherwise testing-ci's skill/docs gate |
 
 ### 2. Runtime Path Packet
 
@@ -195,5 +237,8 @@ Validation: <focused tests + broad gate>
 Risk: <optional deps/live calls/public API/streaming/stats>
 ```
 
-After editing, report exactly what ran and whether live provider calls were involved. For full CI
-selection and failure triage, use the repository's `switchyard-testing-ci` skill if available.
+After editing, report exactly what ran and whether live provider calls were involved.
+
+## Related Skills
+
+- [`switchyard-testing-ci`](../switchyard-testing-ci/SKILL.md) — after the impact map is in hand, use that skill to pick the smallest local validation set that is genuinely CI-equivalent for the files you touched.

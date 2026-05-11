@@ -1,0 +1,151 @@
+---
+name: switchyard-lib-core
+description: Use when adding, modifying, refactoring, renaming, restructuring, deprecating, or reviewing anything under `switchyard/lib/` — new factories, request/response processors, backends, translators, recipes, stats collection, intake, telemetry, observability, routing decisions, or CLI wiring that builds a chain. Triggers on phrases like "add a factory", "new processor", "new backend", "wire stats", "add a recipe", "add a preset", "track per-tier …", "intake telemetry", "rename random_routing", "refactor the recipe", "replace the factory", or any edit to `switchyard/lib/recipes.py`, `factories/`, `processors/`, `backends/`, `translators/`, or `registry.py`. Random routing is the golden design standard — load this skill BEFORE renaming or restructuring anything in `lib/factories/random_routing/` or `recipes.py`.
+---
+
+# Switchyard Lib Core
+
+## Overview
+
+Random routing is the golden design standard for `switchyard/lib/`: every new
+component lands as a typed `MiddlewareFactory` subclass that emits a
+`MiddlewareBundle`, the factory is composed through `SwitchyardRecipes`, and
+the chain shape stays
+`RequestProcessor* → LLMBackend → ResponseProcessor* → ResponseTranslator`.
+Reuse the chain executor and the existing stats stack; do not re-implement them.
+
+Pair this skill with [`switchyard-codebase-exploration`](../switchyard-codebase-exploration/SKILL.md)
+**before** editing to build an impact map, and with
+[`switchyard-testing-ci`](../switchyard-testing-ci/SKILL.md) **after** to pick
+the right validation set. If the change is driven by a launcher need, also
+read [`switchyard-coding-agent-launchers`](../switchyard-coding-agent-launchers/SKILL.md).
+
+## Quick Reference
+
+| I want to add or change… | Start here |
+|---|---|
+| A new factory | Subclass `BaseMiddlewareFactory[YourConfig]` in `switchyard/lib/factories/<name>/factory.py`; copy the shape of `RandomRoutingFactory` at `switchyard/lib/factories/random_routing/factory.py:115`. Call `register(YourFactory())` at module bottom (see `factory.py:221`). |
+| A new request processor | Subclass `RequestProcessor` from `switchyard/lib/roles.py:50`; live under `switchyard/lib/processors/<snake_case>.py`. Wire it into a factory's `build_request_pipeline` — see `factory.py:175`. |
+| A new response processor | Subclass `ResponseProcessor` from `switchyard/lib/roles.py:116`; mirror the wiring at `factory.py:183`. |
+| A new backend | Subclass `LLMBackend` from `switchyard/lib/roles.py:82`; place under `switchyard/lib/backends/`. Declare `supported_request_types` so the translation engine knows how to normalize. Wire via `build_backend` like `factory.py:189`. |
+| A new recipe | Add a `@staticmethod` to `SwitchyardRecipes` in `switchyard/lib/recipes.py`; build a config, call `MiddlewareBundle.from_factory(...)`, return `_bundle_to_switchyard(bundle)`. The random-routing recipe at `recipes.py:271` is the template. |
+| Stats / telemetry | Reuse `StatsRequestProcessor` (`switchyard/lib/processors/stats_request_processor.py:22`), `StatsResponseProcessor` (`stats_response_processor_accumulator.py:45`), `StatsLLMBackend` (`switchyard/lib/backends/stats_llm_backend.py:30`), and the shared `StatsAccumulator` (`switchyard/lib/stats_accumulator.py:93`). Do not write a parallel collector. |
+| CLI launcher integration | Have the launcher call a recipe (`SwitchyardRecipes.random_routing_recipe(...)` or `backend_tier_recipe(...)`) and hand the result to `build_switchyard_app`. See `switchyard/cli/launchers/claude_code_launcher.py:153` for the canonical wiring. |
+| A new preset for an existing factory | Add a `@staticmethod` to `RandomRoutingPresets` (`switchyard/lib/factories/random_routing/random_routing_presets.py:189`) and append the id to `RECIPES` (line 215). Presets fix the model pair + tuning; only connectivity and the coin bias are tunable. |
+
+## Golden Pattern: Random Routing
+
+Random routing is the reference implementation because it exercises every
+moving part of the lib: typed config, all four `build_*` hooks, stats sharing,
+preset dispatch, and recipe composition. Walk it in this order when designing
+something new:
+
+1. **Typed config (pydantic, frozen).**
+   `RandomRoutingConfig` at `switchyard/lib/factories/random_routing/factory.py:55`
+   uses `ConfigDict(frozen=True)` and `field_validator`s so misuse fails at
+   construction rather than during the first request. Bundle every knob your
+   factory needs into one model — strong/weak tiers, `strong_probability`,
+   `enable_stats`, `rng_seed`, `preset`. Hosts (NMP IGW, CLI, tests) all hand
+   you the same shape.
+
+2. **Factory inherits `BaseMiddlewareFactory[ConfigT]`.**
+   `RandomRoutingFactory` at `factory.py:115` declares `name` and
+   `config_class` as `ClassVar`s, implements `validate()` to coerce
+   dict/BaseModel into the typed config (`factory.py:143`), and overrides
+   only the part-builders that produce real values. Pure-middleware factories
+   inherit the `return None` defaults for `build_backend` /
+   `build_translator` from `BaseMiddlewareFactory`
+   (`switchyard/lib/registry.py:90`).
+
+3. **`build_request_pipeline` — stamp time, run pre-routing hooks, route.**
+   `factory.py:175` prepends `StatsRequestProcessor()` (only when
+   `enable_stats` is true), then user-supplied `pre_routing_request_processors`,
+   then the router itself (`RandomRoutingRequestProcessor`). The order matters:
+   stats must see the request before any router mutates `body["model"]`.
+
+4. **`build_response_pipeline` — record after the call.**
+   `factory.py:183` appends `StatsResponseProcessor(self._stats_accumulator(config))`.
+   The accumulator is shared with `StatsLLMBackend` via the per-config cache
+   at `factory.py:156`, so token counts, backend latency, and routing
+   overhead land in one bucket.
+
+5. **`build_backend` — return the routing backend, wrap with stats.**
+   `factory.py:189` constructs `RandomRoutingLLMBackend(config)` (a
+   `MiddlewareFactory`-internal detail), then conditionally wraps it in
+   `StatsLLMBackend` so backend-call counters and `routing_overhead_ms` are
+   recorded. The wrap is the only correct way to add backend-call metrics —
+   `StatsLLMBackend` (`switchyard/lib/backends/stats_llm_backend.py:30`) is
+   transparent to the chain (it forwards `supported_request_types`).
+
+6. **`build_translator` — `DefaultResponseTranslator` unless you need bespoke.**
+   `factory.py:206` returns `DefaultResponseTranslator()`. Do the same; a
+   bespoke translator is rare and warrants ABC review.
+
+7. **Register at import.**
+   `factory.py:221` calls `register(RandomRoutingFactory())`. Importing the
+   module is the only side-effect needed to make the factory discoverable
+   via `lookup("random_routing")`.
+
+8. **Compose through `SwitchyardRecipes.random_routing_recipe`.**
+   `switchyard/lib/recipes.py:271` builds a `MiddlewareBundle.from_factory(...)`
+   and unwraps it via `_bundle_to_switchyard` (`recipes.py:44`). The recipe
+   is the single source of truth for "how do I get a runnable Switchyard for
+   this config" — CLI launchers, tests, and embedded Python users all call
+   the same method.
+
+9. **Expose named profiles through `RandomRoutingPresets`.**
+   `random_routing_presets.py:189` ships strict factories
+   (`opus_nemotron_super`, `opus_kimi`, …) that fix the model pair and the
+   per-tier `LLMBackendTuning`. Callers vary only connectivity and the coin
+   bias; everything else is part of the preset's identity.
+   `RandomRoutingPresets.get(recipe_id)` (line 226) gives CLI tooling a
+   typed dispatch.
+
+## Anti-Patterns
+
+The following patterns keep showing up in MRs and have a single correct
+alternative each. Pick the alternative — the existing code already solves
+the problem.
+
+| Anti-pattern | What to do instead |
+|---|---|
+| Writing a new "MyStatsCollector" / "MyMetricsRecorder" alongside the existing stats stack. | Reuse `StatsRequestProcessor` (`switchyard/lib/processors/stats_request_processor.py:22`) + `StatsResponseProcessor` (`switchyard/lib/processors/stats_response_processor_accumulator.py:45`) + `StatsLLMBackend` (`switchyard/lib/backends/stats_llm_backend.py:30`) sharing one `StatsAccumulator` (`switchyard/lib/stats_accumulator.py:93`). They already cover prompt/completion/cached/reasoning tokens, backend latency, total latency, routing overhead, cost estimation, and per-tier rollups for routing factories. A second collector double-counts and drifts; the live-collector variant (`stats_response_processor_live_collector.py:48`) exists for the live-stats endpoint case only — reuse it, do not fork it. |
+| A CLI launcher assembling the chain piecewise (constructing processors + backend + translator + `Switchyard(...)` directly). | Call a `SwitchyardRecipes` method and hand the result to `build_switchyard_app`. `switchyard/cli/launchers/claude_code_launcher.py:153` shows the canonical wiring (`SwitchyardRecipes.backend_tier_recipe(...)`). When the launcher needs new shape, add a recipe in `recipes.py` first. Why: keeping the launcher a one-call site is how CLI, embedded Python, and the NMP IGW shim get the same chain — divergence here ships as a per-host bug. |
+| A new factory implementing the `MiddlewareFactory` protocol from scratch — re-declaring `build_backend` / `build_translator` returning `None`, hand-rolling `validate`, skipping `BaseMiddlewareFactory`. | Subclass `BaseMiddlewareFactory[YourConfig]` from `switchyard/lib/registry.py:90` and override only the part-builders you actually contribute. Pure-middleware factories ship just the two pipeline builders; full-chain factories override all four like `RandomRoutingFactory` (`switchyard/lib/factories/random_routing/factory.py:115`). Why: the `return None` defaults are how IGW hosts opt out of backend/translator without each factory restating the boilerplate — hand-rolled factories drift away from that contract. |
+| A new role-shaped class invented outside the four ABCs — e.g. a `PreProcessor` that runs "between" `RequestProcessor` and `LLMBackend`, or a wrapper that mutates the response post-translation. | Stay inside the chain shape declared in `switchyard/lib/roles.py:6`. Pre-LLM work belongs in a `RequestProcessor`; post-LLM work in a `ResponseProcessor`; backend swap-outs go through `LLMBackend.supported_request_types` and the translation engine; final wire-format conversion is the `ResponseTranslator`'s job. Adding a fifth role-type fragments the executor (`switchyard/lib/switchyard.py`) and breaks every host that walks the chain. |
+| Bespoke chain wiring — constructing `RequestPipeline` / `ResponsePipeline` ad-hoc, or calling `Switchyard(...)` directly in product code, instead of going through `MiddlewareBundle` and a recipe. | Build with `MiddlewareBundle.from_factory(factory, config)` (`switchyard/lib/middleware_bundle.py:67`) and surface as a recipe in `SwitchyardRecipes`. The bundle's named slots (`request_pipeline`, `response_pipeline`, optional `backend`/`translator`) are what hosts like NMP IGW key off; bespoke wiring bypasses that contract and silently breaks the host-owns-backend path. Tests that need a raw `Switchyard` for unit checks are the only valid exception. |
+
+## When Something Genuinely Doesn't Fit
+
+If you have studied random routing and `MiddlewareFactory` carefully and the
+change still does not fit, the rule from `AGENTS.md`'s "Ask first" list
+applies: **ask before touching the chain shape, role ABCs, public API
+exports, HTTP endpoints, or new dependencies.** Bring the smallest concrete
+delta you can describe (a one-line ABC addition is easier to discuss than a
+new role hierarchy).
+
+Before asking, exhaust the existing extension points:
+
+- **Need new request-side behavior** — write a `RequestProcessor` and add it
+  to a factory's `build_request_pipeline` (or thread it through
+  `pre_routing_request_processors` like `RandomRoutingFactory` does at
+  `factory.py:179`).
+- **Need new response-side behavior** — write a `ResponseProcessor` and
+  append it in `build_response_pipeline`.
+- **Need new routing logic** — write an `LLMBackend` and let the factory
+  build it. The translation engine already handles OpenAI ↔ Anthropic ↔
+  Responses normalization, so declare `supported_request_types` and let it
+  do its job.
+- **Need new shared state** — put it in `ProxyContext.metadata`
+  (`switchyard/lib/proxy_context.py`) using a module-level `CTX_*` constant.
+  Do not invent a parallel context object.
+
+The chain shape (`RequestProcessor* → LLMBackend → ResponseProcessor* → ResponseTranslator`)
+is load-bearing: every host (`switchyard/lib/switchyard.py`, the FastAPI app
+factory, the NMP IGW shim) assumes it. Extending the shape is a project, not
+a patch — make the case in the MR description and wait for review.
+
+## Related Skills
+
+- [`switchyard-codebase-exploration`](../switchyard-codebase-exploration/SKILL.md) — run **before** any change here to map importers, factories, and tests, so the edit lands in the right files and exports.
+- [`switchyard-testing-ci`](../switchyard-testing-ci/SKILL.md) — run **after** to pick the smallest local validation set that mirrors CI for the surface you touched.
