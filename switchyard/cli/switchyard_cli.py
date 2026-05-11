@@ -877,7 +877,7 @@ def _cmd_verify_codex(args: argparse.Namespace) -> None:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="switchyard",
-        description="NemoSwitchyard — chain-based LLM proxy server CLI",
+        description="Switchyard — chain-based LLM proxy server CLI",
     )
     subparsers = parser.add_subparsers(dest="command", help="Server mode")
 
@@ -1633,7 +1633,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> None:
-    """NemoSwitchyard server CLI."""
+    """Switchyard server CLI."""
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",

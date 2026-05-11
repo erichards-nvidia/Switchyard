@@ -5,13 +5,13 @@
 
 Implements two UXes on top of a single chain-agnostic runner:
 
-* ``nemo-switchyard launch claude --model <name>`` — single-model
+* ``switchyard launch claude --model <name>`` — single-model
   passthrough.  Spin up an in-process V2 passthrough proxy on a free
   local port, probe the backend for native ``POST /v1/messages``
   support, build the matching chain
   (:class:`AnthropicNativeLLMBackend` or :class:`OpenAILLMBackend`
   with translation), then spawn ``claude`` against the proxy.
-* ``nemo-switchyard launch claude --preset <id>`` — weighted-coin
+* ``switchyard launch claude --preset <id>`` — weighted-coin
   random routing across the preset's strong / weak tiers.  Same
   supervisor loop, different chain: a
   :class:`RandomRoutingRequestProcessor` picks a tier per request and

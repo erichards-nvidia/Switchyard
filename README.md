@@ -6,6 +6,8 @@
 
 Typed, composable LLM routing and format translation for Python. Route traffic between multiple LLM providers, translate between OpenAI and Anthropic APIs, collect usage statistics, and build complex request/response pipelines — all with strong typing and minimal boilerplate.
 
+**Why Switchyard?** Point coding agents like **Claude Code** and **Codex** at any open-source model — Switchyard transparently translates between OpenAI Chat, Anthropic Messages, and OpenAI Responses formats, so each agent keeps speaking its native API while requests are served by vLLM, NVIDIA NIM, Ollama, or any OpenAI-compatible endpoint. The same proxy can also **route across multiple models** — random splits for A/B benchmarking, RouteLLM for cost-optimized strong/weak routing, or a custom router you wire in.
+
 ## Features
 
 - **Protocol Translation** — convert between OpenAI Chat, Anthropic Messages, and OpenAI Responses formats
