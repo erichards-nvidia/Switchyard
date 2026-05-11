@@ -65,7 +65,6 @@ ipython_config.py
 .env
 .venv
 .venv-vllm
-.agents
 env/
 venv/
 ENV/
