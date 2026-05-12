@@ -81,9 +81,6 @@ venv.bak/
 
 # MkDocs build artifacts
 site/
-.venv-mkdocs/
-docs/.venv-docs/
-docs/.venv-mkdocs/
 
 # mypy
 .mypy_cache/
