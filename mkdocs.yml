@@ -1,6 +1,3 @@
-# SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
-# SPDX-License-Identifier: Apache-2.0
-
 site_name: Switchyard
 site_description: Typed, composable LLM routing and format translation for Python
 repo_url: https://github.com/NVIDIA-dev/switchyard
@@ -21,11 +18,8 @@ nav:
 
 exclude_docs: |
   README.md
-  Makefile
-  requirements-mkdocs.txt
   python_package_publication.md
 
-# ─── Theme ───────────────────────────────────────────────────────────────────
 theme:
   name: material
   palette:
@@ -54,12 +48,10 @@ theme:
     - content.code.copy
     - toc.follow
 
-# ─── Plugins ─────────────────────────────────────────────────────────────────
 plugins:
   - search:
       lang: en
 
-# ─── Markdown Extensions ─────────────────────────────────────────────────────
 markdown_extensions:
   - admonition
   - pymdownx.details
@@ -88,6 +80,5 @@ markdown_extensions:
   - pymdownx.tasklist:
       custom_checkbox: true
 
-# ─── Extra ───────────────────────────────────────────────────────────────────
 extra_css:
   - stylesheets/nvidia.css
