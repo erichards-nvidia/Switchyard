@@ -128,9 +128,9 @@ switchyard routellm \
 ### Use as a Python Library
 
 ```python
-from switchyard import SwitchyardRecipes
-from switchyard import OpenAIChatRequest, SwitchyardRecipes
 import asyncio
+
+from switchyard import OpenAIChatRequest, SwitchyardRecipes
 
 switchyard = SwitchyardRecipes.passthrough_recipe(
     api_key="sk-...",

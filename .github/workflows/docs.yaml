@@ -22,6 +22,11 @@ on:
 permissions:
   contents: read
 
+# Serialize gh-pages writes so concurrent PR/main runs don't race on the branch.
+concurrency:
+  group: docs-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     name: Build docs
@@ -72,7 +77,11 @@ jobs:
   preview:
     name: Deploy PR preview
     needs: build
-    if: github.event_name == 'pull_request'
+    # Skip preview for fork PRs — GITHUB_TOKEN has no write access to gh-pages
+    # there, so the job would always fail.
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       contents: write
