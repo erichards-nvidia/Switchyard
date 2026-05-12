@@ -27,22 +27,18 @@ If you are touching the docs CI workflow itself, also re-read the [CI hygiene](#
 
 The MkDocs config and the workflow live at the repo root; `docs/Makefile` cd's there for you.
 
-## File Map
+## Where Things Live
 
-| Path | Purpose |
-|---|---|
-| `mkdocs.yml` | Site config — `nav`, `exclude_docs`, theme, plugins. Single source of truth for what publishes. |
-| `docs/index.md` | Landing page. Cross-links to the rest of the published nav. |
-| `docs/GETTING_STARTED.md` | Install + first request walkthrough. Examples must be runnable against the current public API. |
-| `docs/ARCHITECTURE.md` | Four-role chain explainer. Cite the real ABCs in `switchyard/lib/roles.py` and the executor in `switchyard/lib/switchyard.py`. |
-| `docs/claude_code_routing.md` | Cost-aware routing recipe for Claude Code. |
-| `docs/README.md` | Build instructions for contributors. Excluded from the published site. |
-| `docs/Makefile` | `env / html / publish / live / clean`. Excluded from the published site. |
-| `docs/requirements-mkdocs.txt` | Pinned floor versions for `mkdocs`, `mkdocs-material`, `watchdog`. Used by `make env` and by the CI cache key. |
-| `docs/stylesheets/nvidia.css` | NVIDIA brand color overrides — `#76B900` primary/accent. |
-| `.github/workflows/docs.yaml` | Build on every PR/main push to `docs/**`; deploy to GitHub Pages on `main`; preview branch on PRs from same-repo branches. |
+Before editing, discover the current state — don't memorize it:
 
-Anything else under `docs/` (e.g. `python_package_publication.md`) is internal — keep it out of `nav:` and add it to `exclude_docs` so strict builds don't flag it as an orphan.
+- **Published page set** → `nav:` block in `mkdocs.yml`. The order there is the order on the site.
+- **Hidden-from-publish files** → `exclude_docs:` block in `mkdocs.yml`. Anything under `docs/` that isn't in `nav:` and isn't excluded will trigger a strict-build warning.
+- **Internal design notes** → also under `docs/`, but excluded. They live next to published pages so cross-linking from internal notes to public pages stays trivial.
+- **Build/preview entry points** → `docs/Makefile` targets and `docs/requirements-mkdocs.txt`.
+- **Site styling** → `docs/stylesheets/` (extra CSS) and the `theme:` block in `mkdocs.yml`.
+- **CI** → `.github/workflows/docs.yaml`. Triggered on `docs/**`, `mkdocs.yml`, `README.md`, and the workflow file itself.
+
+Run `ls docs/` and `grep -A20 "^nav:" mkdocs.yml` to see the current set in one shot.
 
 ## Adding a Page
 
@@ -87,10 +83,10 @@ If the workflow ever needs a new job (e.g. link checking, spell check), keep it 
 
 These have come up before — don't reintroduce them:
 
-- **Publishing internal design notes** — `STRONG_TYPES.md`, `V2_REFACTOR.md`, `random_routing_v2_design.md`, etc. should never land in `nav:`. They drift faster than the public surface and confuse users who land on them from search.
+- **Publishing internal design notes.** Anything under `docs/` that isn't a user-facing walkthrough or reference belongs in `exclude_docs`, not in `nav:`. Internal notes drift faster than the public surface and confuse users who land on them from search.
 - **Relative parent links (`../README.md`)** in published pages. They worked on GitHub's blob view but break in the rendered site. Use absolute GitHub URLs for repo-root files; use docs-relative links for published pages only.
 - **Disabling `strict: true`** to make a CI failure go away. The warning is the bug. The two legitimate fixes are: fix the broken reference, or add the file to `exclude_docs`.
-- **Importing internal symbols in `docs/GETTING_STARTED.md`.** Examples must import from `switchyard` (the public API). `from switchyard.lib.chat_request.openai_chat import OpenAIChatRequest` is a private path; `from switchyard import OpenAIChatRequest` is the documented one.
+- **Importing internal symbols in published examples.** Code in published pages must import from `switchyard` (the public API), not from `switchyard.lib.*` or any other internal path. Anything outside `switchyard/__init__.__all__` can move without a deprecation.
 - **Adding a non-docs file pattern to the workflow's `paths:` filter.** That re-runs docs CI on unrelated PRs and bloats run time. If a new doc input lives outside `docs/`, add it to `paths:` explicitly.
 - **Switching the preview job to `pull_request_target`** to make fork previews work. That trades a missing preview for a real supply-chain risk. The current `if:` gate is the right answer.
 - **Using floating tags (`@v4`) for third-party actions.** Always pin to the full SHA with a `# v4` comment; that's the only way Dependabot can keep us current without losing the audit trail.
