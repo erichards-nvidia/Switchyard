@@ -113,7 +113,6 @@ Optional extras:
 pip install "switchyard[server]"   # FastAPI / Uvicorn HTTP endpoints
 pip install "switchyard[cli]"      # Interactive CLI launchers (Claude / Codex)
 pip install "switchyard[gpu]"      # RouteLLM cost-optimized routing (drags torch + transformers)
-pip install "switchyard[intake]"   # Intake sink for nemo-platform
 pip install "switchyard[all]"      # Everything above
 ```
 

@@ -68,19 +68,6 @@ pip install switchyard[gpu]
 
 **Use case:** Using `RouteLLMFactory` for strong/weak model routing based on request complexity.
 
-### `[intake]` — Intake Sink for nemo-platform
-
-Add the NeMo Platform SDK auth/config and POST client used by `switchyard launch ... --enable-intake`:
-
-```bash
-pip install switchyard[intake]
-```
-
-**Adds:**
-- nemo-platform
-
-**Use case:** Forwarding request/response traces to a NeMo Platform intake endpoint.
-
 ## Combined Extras
 
 ### Full Installation
@@ -91,7 +78,7 @@ All optional dependencies for complete feature set:
 pip install switchyard[all]
 ```
 
-Equivalent to: `switchyard[server,cli,gpu,intake]`
+Equivalent to: `switchyard[server,cli,gpu]`
 
 ### Common Combinations
 
@@ -132,7 +119,6 @@ pip install switchyard[all]
 | `[server]` | ~50 MB | HTTP proxy (FastAPI + Uvicorn) |
 | `[cli]` | ~5 MB | Terminal UI (prompt-toolkit) |
 | `[gpu]` | ~800 MB | Intelligent routing (routellm + torch + transformers) |
-| `[intake]` | ~10 MB | NeMo Platform intake sink |
 
 ## Embedding in Your Own Application
 

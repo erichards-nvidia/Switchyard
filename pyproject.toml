@@ -38,12 +38,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Intake sink dependencies — NeMo Platform SDK auth/config and generic POST
-# client used by `switchyard launch ... --enable-intake`.
-intake = [
-    "nemo-platform>=2.0.1",
-]
-
 # Server dependencies — FastAPI + Uvicorn for e2e users who want to run
 # switchyard as a proxy. Not needed for library-only usage.
 server = [
@@ -75,7 +69,7 @@ gpu = [
 
 # Everything — all optional dependencies for full-featured deployment.
 all = [
-    "switchyard[server,cli,gpu,intake]",
+    "switchyard[server,cli,gpu]",
 ]
 
 # Dev tooling lives in a PEP 735 dependency group rather than an optional
@@ -104,14 +98,6 @@ dev = [
 
 [tool.uv]
 managed = true
-
-[tool.uv.sources]
-nemo-platform = { index = "nv-shared-pypi" }
-
-[[tool.uv.index]]
-name = "nv-shared-pypi"
-url = "https://urm.nvidia.com/artifactory/api/pypi/nv-shared-pypi-local/simple"
-explicit = true
 
 [project.scripts]
 switchyard = "switchyard.cli.switchyard_cli:main"

@@ -85,6 +85,5 @@ The default install is intentionally slim (no `torch`, no `routellm`). Heavier f
 pip install "switchyard[server]"   # FastAPI / Uvicorn endpoints
 pip install "switchyard[cli]"      # Interactive CLI / launchers
 pip install "switchyard[gpu]"      # RouteLLM support (drags torch + transformers)
-pip install "switchyard[intake]"   # Intake sink for nemo-platform
 pip install "switchyard[all]"      # Everything above
 ```

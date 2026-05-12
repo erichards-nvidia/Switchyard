@@ -32,7 +32,6 @@ To pull in optional user-facing features as well:
 ```bash
 uv sync --extra cli      # add prompt-toolkit
 uv sync --extra gpu      # add routellm + torch + transformers
-uv sync --extra intake   # add nemo-platform
 uv sync --all-extras     # everything (dev group is still included by default)
 ```
 
