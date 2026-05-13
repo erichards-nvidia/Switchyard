@@ -37,7 +37,7 @@ pip install 'switchyard[server,cli]'
 ```bash
 git clone https://github.com/NVIDIA-dev/switchyard.git
 cd switchyard
-pip install .
+uv pip install .
 ```
 
 ## Quick Start

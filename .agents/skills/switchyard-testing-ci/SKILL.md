@@ -61,8 +61,8 @@ The hard GitHub Actions gates live in `.github/workflows/ci.yml`:
 - `uv run ruff check .`
 - SPDX header check for every Python file found by CI, including `.agents/skills/**/scripts/*.py`
 - `uv run pytest tests/ -v` on Python 3.10, 3.11, and 3.12
-- slim-install smoke: default install imports, heavy-package absence, `pip install .[cli,server]`,
-  and CLI help checks including `switchyard launch claude --help | grep -- --preset`
+- slim-install smoke: isolated `uv run --with` default install/import checks, heavy-package
+  absence, and CLI help checks with `switchyard[cli,server] @ file://...`
 - `uv run mypy switchyard` is a signal job (`continue-on-error`) but should still be run for typed
   package code, public APIs, factories, backends, request/response models, and translation changes.
 
@@ -129,11 +129,13 @@ Run after touching `pyproject.toml`, lockfiles, top-level imports, optional extr
 default install:
 
 ```bash
-rm -rf /tmp/switchyard-slim-smoke
-python -m venv /tmp/switchyard-slim-smoke
-/tmp/switchyard-slim-smoke/bin/python -m pip install --upgrade "pip>=25"
-/tmp/switchyard-slim-smoke/bin/python -m pip install .
-/tmp/switchyard-slim-smoke/bin/python - <<'PY'
+SWITCHYARD_ROOT="$(git rev-parse --show-toplevel)"
+SWITCHYARD_DEFAULT_PACKAGE="switchyard @ file://${SWITCHYARD_ROOT}"
+SWITCHYARD_EXTRAS_PACKAGE="switchyard[cli,server] @ file://${SWITCHYARD_ROOT}"
+cd /tmp
+uv run --isolated --no-project --python 3.12 \
+  --with "${SWITCHYARD_DEFAULT_PACKAGE}" \
+  python - <<'PY'
 import importlib.util
 import switchyard
 print('import OK, version:', switchyard.__version__)
@@ -148,11 +150,19 @@ if extras:
     raise SystemExit(f'FAIL: heavy packages pulled into slim install: {extras}')
 print('OK: heavy packages absent')
 PY
-/tmp/switchyard-slim-smoke/bin/python -m pip install -q ".[cli,server]"
-/tmp/switchyard-slim-smoke/bin/switchyard launch claude --help >/dev/null
-/tmp/switchyard-slim-smoke/bin/switchyard launch claude --help 2>&1 \
+uv run --isolated --no-project \
+  --python 3.12 \
+  --with "${SWITCHYARD_EXTRAS_PACKAGE}" \
+  switchyard launch claude --help >/dev/null
+uv run --isolated --no-project \
+  --python 3.12 \
+  --with "${SWITCHYARD_EXTRAS_PACKAGE}" \
+  switchyard launch claude --help 2>&1 \
   | grep -q -- '--preset' || { echo 'FAIL: --preset flag missing from help'; exit 1; }
-/tmp/switchyard-slim-smoke/bin/switchyard passthrough --help >/dev/null
+uv run --isolated --no-project \
+  --python 3.12 \
+  --with "${SWITCHYARD_EXTRAS_PACKAGE}" \
+  switchyard passthrough --help >/dev/null
 ```
 
 ### Skill/docs-only gate
