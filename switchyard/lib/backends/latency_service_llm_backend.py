@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING
 from openai import AsyncStream
 
 from switchyard.lib.backends.health_poller import (
+    EndpointHealth,
     EndpointHealthStatus,
     HealthPoller,
 )
@@ -70,7 +71,10 @@ class LatencyServiceLLMBackend(LLMBackend):
     1. Convert the request to OpenAI Chat format via
        :class:`ChatRequestTranslationEngine`.
     2. Pick an endpoint from the health cache — ``HEALTHY`` preferred,
-       then ``UNKNOWN``, then ``DEGRADED``.  Random within a tier.
+       then ``UNKNOWN``, then ``DEGRADED``.  Within the chosen tier,
+       selection is weighted by inverse ``last_latency_ms`` when every
+       candidate has a known sample; otherwise it falls back to uniform
+       random.
     3. Override the body's ``model`` with the selected endpoint ID.
     4. Call ``OpenAILLMClient.acompletion``.  On error, retry with a
        different endpoint (dedup prevents re-selecting the same one
@@ -85,7 +89,7 @@ class LatencyServiceLLMBackend(LLMBackend):
 
         self._config = config
         self._clients: dict[str, OpenAILLMClient] = {}
-        self._health_cache: dict[str, EndpointHealthStatus] = {}
+        self._health_cache: dict[str, EndpointHealth] = {}
         self._cache_lock = threading.Lock()
 
         for ep_cfg in config.endpoints:
@@ -103,7 +107,9 @@ class LatencyServiceLLMBackend(LLMBackend):
                 base_url=ep_cfg.base_url,
                 timeout=ep_cfg.timeout,
             )
-            self._health_cache[model_id] = EndpointHealthStatus.UNKNOWN
+            self._health_cache[model_id] = EndpointHealth(
+                status=EndpointHealthStatus.UNKNOWN,
+            )
             log.info(
                 "LatencyServiceLLMBackend endpoint: model=%s base_url=%s",
                 model_id, ep_cfg.base_url,
@@ -127,13 +133,24 @@ class LatencyServiceLLMBackend(LLMBackend):
     # -- Endpoint selection (reads from cache, never blocks on network) -----
 
     def _select_endpoint(self) -> str:
-        """Pick a model ID.  Priority: HEALTHY > UNKNOWN > DEGRADED.  Random within tier."""
+        """Pick a model ID.
+
+        Tier priority is HEALTHY > UNKNOWN > DEGRADED.  Within the chosen
+        tier, selection is **inverse-latency weighted** when every candidate
+        has a known ``last_latency_ms`` — endpoints that the Latency Service
+        most recently saw as faster receive proportionally more traffic.
+        If any candidate's latency is unknown, the picker falls back to
+        uniform random for that tier; this keeps behaviour predictable while
+        the poller is warming up or when the upstream reports nulls.
+        """
         with self._cache_lock:
-            by_health: dict[EndpointHealthStatus, list[str]] = {
-                h: [] for h in EndpointHealthStatus
-            }
-            for mid, health in self._health_cache.items():
-                by_health[health].append(mid)
+            snapshot = dict(self._health_cache)
+
+        by_health: dict[EndpointHealthStatus, list[str]] = {
+            h: [] for h in EndpointHealthStatus
+        }
+        for mid, hp in snapshot.items():
+            by_health[hp.status].append(mid)
 
         for tier in (
             EndpointHealthStatus.HEALTHY,
@@ -141,9 +158,29 @@ class LatencyServiceLLMBackend(LLMBackend):
             EndpointHealthStatus.DEGRADED,
         ):
             if by_health[tier]:
-                return random.choice(by_health[tier])
+                return self._pick_by_latency(by_health[tier], snapshot)
 
         return random.choice(list(self._clients.keys()))
+
+    @staticmethod
+    def _pick_by_latency(
+        candidates: list[str],
+        snapshot: dict[str, EndpointHealth],
+    ) -> str:
+        """Inverse-latency weighted random pick across ``candidates``.
+
+        Returns a uniform random pick when only one candidate exists, when
+        any candidate's ``last_latency_ms`` is unknown, or when any sample
+        is non-positive (treated as bogus — the Latency Service should
+        never report 0 or negative, but be defensive).
+        """
+        if len(candidates) == 1:
+            return candidates[0]
+        latencies = [snapshot[c].last_latency_ms for c in candidates]
+        if any(lat is None or lat <= 0 for lat in latencies):
+            return random.choice(candidates)
+        weights = [1.0 / lat for lat in latencies]  # type: ignore[operator]
+        return random.choices(candidates, weights=weights, k=1)[0]
 
     # -- Request processing (hot path — no Latency Service call) ------------
 

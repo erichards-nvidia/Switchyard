@@ -14,6 +14,12 @@ cache shared with :class:`LatencyServiceLLMBackend`.  The backend's
 request hot path only ever *reads* the cache (under a lock), so health
 polling adds zero per-request latency.
 
+Each cache entry is an :class:`EndpointHealth` snapshot carrying both
+the discrete ``status`` and the most recent ``last_latency_ms`` sample
+reported by the Latency Service.  The status drives tier selection
+(HEALTHY > UNKNOWN > DEGRADED); the latency drives inverse-latency
+weighted selection *within* a tier.
+
 Design properties:
 
 - **Daemon thread, not asyncio task.** Simple lifecycle: starts when the
@@ -31,6 +37,7 @@ from __future__ import annotations
 import enum
 import logging
 import threading
+from typing import NamedTuple
 
 import httpx
 
@@ -50,6 +57,20 @@ class EndpointHealthStatus(enum.Enum):
     UNKNOWN = "unknown"
 
 
+class EndpointHealth(NamedTuple):
+    """Snapshot of one endpoint's health, written by :class:`HealthPoller`.
+
+    ``status`` drives tier-based routing (HEALTHY > UNKNOWN > DEGRADED);
+    ``last_latency_ms`` — when present — drives inverse-latency weighted
+    selection within whichever tier is chosen.  ``last_latency_ms`` is
+    ``None`` before the first successful poll and whenever the Latency
+    Service reports it as null.
+    """
+
+    status: EndpointHealthStatus
+    last_latency_ms: float | None = None
+
+
 class HealthPoller(threading.Thread):
     """Background daemon thread that refreshes the backend's health cache.
 
@@ -64,7 +85,7 @@ class HealthPoller(threading.Thread):
         self,
         latency_service_url: str,
         model_ids: list[str],
-        health_cache: dict[str, EndpointHealthStatus],
+        health_cache: dict[str, EndpointHealth],
         cache_lock: threading.Lock,
         poll_interval_s: float,
         poll_timeout_s: float,
@@ -91,8 +112,9 @@ class HealthPoller(threading.Thread):
                 with self._cache_lock:
                     for mid, info in data["endpoint_health"].items():
                         if mid in self._health_cache:
-                            self._health_cache[mid] = EndpointHealthStatus(
-                                info["status"]
+                            self._health_cache[mid] = EndpointHealth(
+                                status=EndpointHealthStatus(info["status"]),
+                                last_latency_ms=info.get("last_latency_ms"),
                             )
                 self._poll_count += 1
             except Exception:
@@ -102,7 +124,9 @@ class HealthPoller(threading.Thread):
                 )
                 with self._cache_lock:
                     for mid in self._health_cache:
-                        self._health_cache[mid] = EndpointHealthStatus.UNKNOWN
+                        self._health_cache[mid] = EndpointHealth(
+                            status=EndpointHealthStatus.UNKNOWN,
+                        )
             self._stop_event.wait(timeout=self._poll_interval_s)
 
     @property

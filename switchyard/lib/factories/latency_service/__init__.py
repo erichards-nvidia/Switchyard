@@ -13,6 +13,7 @@ See ``docs/latency_service_routing_design.md`` for the full design rationale.
 """
 
 from switchyard.lib.backends import (
+    EndpointHealth,
     EndpointHealthStatus,
     HealthPoller,
     LatencyServiceLLMBackend,
@@ -26,6 +27,7 @@ from switchyard.lib.factories.latency_service.factory import (
 )
 
 __all__ = [
+    "EndpointHealth",
     "EndpointHealthStatus",
     "HealthPoller",
     "LatencyServiceBackendConfig",

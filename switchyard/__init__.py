@@ -12,6 +12,7 @@ format translation, and extensible middleware.
 from typing import TYPE_CHECKING, Any
 
 from switchyard.lib.backends import (
+    EndpointHealth,
     EndpointHealthStatus,
     HealthPoller,
     LatencyServiceLLMBackend,
@@ -182,6 +183,7 @@ __all__ = [
     "registered_names",
     "unregister",
     # Latency Service usage case
+    "EndpointHealth",
     "EndpointHealthStatus",
     "HealthPoller",
     "LatencyServiceBackendConfig",

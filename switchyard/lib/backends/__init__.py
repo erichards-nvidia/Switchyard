@@ -16,6 +16,7 @@ from switchyard.lib.backends.backend_format_resolver import (
     BackendFormatResolver,
 )
 from switchyard.lib.backends.health_poller import (
+    EndpointHealth,
     EndpointHealthStatus,
     HealthPoller,
 )
@@ -39,6 +40,7 @@ __all__ = [
     "AnthropicNativeLLMBackend",
     "BackendFormatResolution",
     "BackendFormatResolver",
+    "EndpointHealth",
     "EndpointHealthStatus",
     "HealthPoller",
     "LatencyServiceLLMBackend",

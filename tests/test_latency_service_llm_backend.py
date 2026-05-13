@@ -3,6 +3,7 @@
 
 """Unit tests for :class:`LatencyServiceLLMBackend` (usage case)."""
 
+import random
 import threading
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -24,6 +25,7 @@ from switchyard.lib.chat_response import (
     StreamingChatResponse,
 )
 from switchyard.lib.factories.latency_service import (
+    EndpointHealth,
     EndpointHealthStatus,
     HealthPoller,
     LatencyServiceBackendConfig,
@@ -72,12 +74,18 @@ def _make_backend(config: LatencyServiceBackendConfig) -> LatencyServiceLLMBacke
 
 def _set_health(
     backend: LatencyServiceLLMBackend,
-    health_map: dict[str, EndpointHealthStatus],
+    health_map: dict[str, EndpointHealthStatus | EndpointHealth],
 ) -> None:
-    """Write directly to the backend's health cache for deterministic tests."""
+    """Write directly to the backend's health cache for deterministic tests.
+
+    Accepts either a bare ``EndpointHealthStatus`` (auto-wrapped with no
+    latency sample) or a full ``EndpointHealth`` snapshot.
+    """
     with backend._cache_lock:
-        for model_id, status in health_map.items():
-            backend._health_cache[model_id] = status
+        for model_id, value in health_map.items():
+            if isinstance(value, EndpointHealthStatus):
+                value = EndpointHealth(status=value)
+            backend._health_cache[model_id] = value
 
 
 def _make_completion(
@@ -114,7 +122,7 @@ def _openai_request(**overrides) -> OpenAIChatRequest:
 
 def _make_poller(
     model_ids: list[str],
-    health_cache: dict[str, EndpointHealthStatus],
+    health_cache: dict[str, EndpointHealth],
     poll_interval_s: float = 100.0,
 ) -> HealthPoller:
     cache_lock = threading.Lock()
@@ -240,8 +248,66 @@ class TestEndpointSelection:
 
     def test_initial_state_is_unknown(self):
         backend = _make_backend(_config("model-A", "model-B"))
-        assert backend._health_cache["model-A"] == EndpointHealthStatus.UNKNOWN
-        assert backend._health_cache["model-B"] == EndpointHealthStatus.UNKNOWN
+        assert backend._health_cache["model-A"].status == EndpointHealthStatus.UNKNOWN
+        assert backend._health_cache["model-B"].status == EndpointHealthStatus.UNKNOWN
+        assert backend._health_cache["model-A"].last_latency_ms is None
+
+
+# ---------------------------------------------------------------------------
+# Inverse-latency weighted selection within a tier
+# ---------------------------------------------------------------------------
+
+
+class TestLatencyWeightedSelection:
+    def test_picks_skew_toward_lower_latency(self):
+        """Two HEALTHY endpoints; the faster one should attract most traffic."""
+        backend = _make_backend(_config("fast", "slow"))
+        _set_health(backend, {
+            "fast": EndpointHealth(EndpointHealthStatus.HEALTHY, 50.0),
+            "slow": EndpointHealth(EndpointHealthStatus.HEALTHY, 500.0),
+        })
+        random.seed(0)
+        picks = [backend._select_endpoint() for _ in range(2000)]
+        fast = picks.count("fast")
+        slow = picks.count("slow")
+        # weights are 1/50 vs 1/500 → expected 10:1; bound loosely to avoid flake.
+        assert fast > slow * 5, f"fast={fast} slow={slow}"
+
+    def test_unknown_latency_falls_back_to_uniform(self):
+        """If any candidate's last_latency_ms is None, the tier picks uniformly."""
+        backend = _make_backend(_config("model-A", "model-B"))
+        _set_health(backend, {
+            "model-A": EndpointHealth(EndpointHealthStatus.HEALTHY, 100.0),
+            "model-B": EndpointHealth(EndpointHealthStatus.HEALTHY, None),
+        })
+        random.seed(0)
+        picks = [backend._select_endpoint() for _ in range(2000)]
+        a = picks.count("model-A")
+        b = picks.count("model-B")
+        # Uniform within ±15% of 50/50 over 2000 draws is comfortably non-flaky.
+        assert 850 < a < 1150, f"model-A picked {a}/2000"
+        assert 850 < b < 1150, f"model-B picked {b}/2000"
+
+    def test_zero_latency_falls_back_to_uniform(self):
+        """Non-positive samples are treated as bogus and trigger uniform fallback."""
+        backend = _make_backend(_config("model-A", "model-B"))
+        _set_health(backend, {
+            "model-A": EndpointHealth(EndpointHealthStatus.HEALTHY, 0.0),
+            "model-B": EndpointHealth(EndpointHealthStatus.HEALTHY, 100.0),
+        })
+        # Must not raise (no 1/0); just exercise selection a few times.
+        picks = {backend._select_endpoint() for _ in range(50)}
+        assert picks <= {"model-A", "model-B"}
+
+    def test_weighting_only_within_winning_tier(self):
+        """A faster DEGRADED endpoint must not beat a slower HEALTHY one."""
+        backend = _make_backend(_config("slow-healthy", "fast-degraded"))
+        _set_health(backend, {
+            "slow-healthy": EndpointHealth(EndpointHealthStatus.HEALTHY, 500.0),
+            "fast-degraded": EndpointHealth(EndpointHealthStatus.DEGRADED, 10.0),
+        })
+        picks = {backend._select_endpoint() for _ in range(50)}
+        assert picks == {"slow-healthy"}
 
 
 # ---------------------------------------------------------------------------
@@ -368,9 +434,9 @@ class TestReadinessAndShutdown:
 
 class TestHealthPoller:
     def test_poll_updates_cache(self):
-        health_cache: dict[str, EndpointHealthStatus] = {
-            "model-A": EndpointHealthStatus.UNKNOWN,
-            "model-B": EndpointHealthStatus.UNKNOWN,
+        health_cache: dict[str, EndpointHealth] = {
+            "model-A": EndpointHealth(EndpointHealthStatus.UNKNOWN),
+            "model-B": EndpointHealth(EndpointHealthStatus.UNKNOWN),
         }
         poller = _make_poller(["model-A", "model-B"], health_cache)
 
@@ -383,28 +449,50 @@ class TestHealthPoller:
         _mock_health_response(poller, _health_response(200, json=response_data))
         _run_one_poll(poller)
 
-        assert health_cache["model-A"] == EndpointHealthStatus.HEALTHY
-        assert health_cache["model-B"] == EndpointHealthStatus.DEGRADED
+        assert health_cache["model-A"].status == EndpointHealthStatus.HEALTHY
+        assert health_cache["model-A"].last_latency_ms == 100.0
+        assert health_cache["model-B"].status == EndpointHealthStatus.DEGRADED
+        assert health_cache["model-B"].last_latency_ms == 1500.0
         assert poller.has_polled
+
+    def test_poll_captures_null_latency(self):
+        """``last_latency_ms`` is nullable in the spec; absence becomes None."""
+        health_cache: dict[str, EndpointHealth] = {
+            "model-A": EndpointHealth(EndpointHealthStatus.UNKNOWN),
+        }
+        poller = _make_poller(["model-A"], health_cache)
+
+        response_data = {
+            "endpoint_health": {
+                "model-A": {"status": "healthy", "last_latency_ms": None},
+            }
+        }
+        _mock_health_response(poller, _health_response(200, json=response_data))
+        _run_one_poll(poller)
+
+        assert health_cache["model-A"].status == EndpointHealthStatus.HEALTHY
+        assert health_cache["model-A"].last_latency_ms is None
 
     def test_poll_failure_resets_to_unknown(self):
         """If the Latency Service is unreachable, all endpoints reset to UNKNOWN
         so the backend falls back to random routing rather than stale data."""
-        health_cache: dict[str, EndpointHealthStatus] = {
-            "model-A": EndpointHealthStatus.HEALTHY,
-            "model-B": EndpointHealthStatus.DEGRADED,
+        health_cache: dict[str, EndpointHealth] = {
+            "model-A": EndpointHealth(EndpointHealthStatus.HEALTHY, 100.0),
+            "model-B": EndpointHealth(EndpointHealthStatus.DEGRADED, 800.0),
         }
         poller = _make_poller(["model-A", "model-B"], health_cache)
         _mock_health_response(poller, _health_response(500))
         _run_one_poll(poller)
 
-        assert health_cache["model-A"] == EndpointHealthStatus.UNKNOWN
-        assert health_cache["model-B"] == EndpointHealthStatus.UNKNOWN
+        assert health_cache["model-A"].status == EndpointHealthStatus.UNKNOWN
+        assert health_cache["model-A"].last_latency_ms is None
+        assert health_cache["model-B"].status == EndpointHealthStatus.UNKNOWN
+        assert health_cache["model-B"].last_latency_ms is None
         assert not poller.has_polled
 
     def test_poll_ignores_unknown_model_ids(self):
-        health_cache: dict[str, EndpointHealthStatus] = {
-            "model-A": EndpointHealthStatus.UNKNOWN,
+        health_cache: dict[str, EndpointHealth] = {
+            "model-A": EndpointHealth(EndpointHealthStatus.UNKNOWN),
         }
         poller = _make_poller(["model-A"], health_cache)
 
@@ -417,12 +505,12 @@ class TestHealthPoller:
         _mock_health_response(poller, _health_response(200, json=response_data))
         _run_one_poll(poller)
 
-        assert health_cache["model-A"] == EndpointHealthStatus.HEALTHY
+        assert health_cache["model-A"].status == EndpointHealthStatus.HEALTHY
         assert "model-UNKNOWN" not in health_cache
 
     def test_stop_event_terminates_poller(self):
-        health_cache: dict[str, EndpointHealthStatus] = {
-            "model-A": EndpointHealthStatus.UNKNOWN,
+        health_cache: dict[str, EndpointHealth] = {
+            "model-A": EndpointHealth(EndpointHealthStatus.UNKNOWN),
         }
         poller = _make_poller(["model-A"], health_cache, poll_interval_s=0.05)
         _mock_health_response(

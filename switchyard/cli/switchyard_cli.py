@@ -7,12 +7,15 @@
 Exposed as the ``switchyard`` console script.
 
 Subcommands:
-    passthrough     Direct proxy to a single OpenAI-compatible backend.
-    random-routing  Weighted-coin strong/weak routing for benchmarks
-                    (TerminalBench, PinchBench, SWE-bench).
-    launch claude   One-command UX — start a passthrough or random-routing
-                    proxy and spawn Claude Code against it in the same
-                    terminal.
+    passthrough      Direct proxy to a single OpenAI-compatible backend.
+    random-routing   Weighted-coin strong/weak routing for benchmarks
+                     (TerminalBench, PinchBench, SWE-bench).
+    latency-service  Health-aware multi-endpoint routing via the central
+                     Latency Service; tier filter then inverse-latency
+                     weighted selection within the winning tier.
+    launch claude    One-command UX — start a passthrough or random-routing
+                     proxy and spawn Claude Code against it in the same
+                     terminal.
     launch codex    One-command UX — start a proxy and spawn OpenAI Codex
                     CLI against it in the same terminal.
     verify proxy    Run the proxy-only e2e checklist (no harness binary).
@@ -31,6 +34,12 @@ Examples::
         --strong-probability 0.5 --port 4000
     switchyard random-routing \\
         --preset opus_nemotron_super --strong-probability 0.5 --port 4000
+    switchyard latency-service \\
+        --latency-url https://ih-latency-api-dev.nvidia.com \\
+        --endpoint openai/openai/gpt-5.5 \\
+        --endpoint azure/openai/gpt-5.5 \\
+        --base-url https://inference-api.nvidia.com/v1 \\
+        --port 4000
     switchyard launch claude --model nvidia/moonshotai/kimi-k2.5
     switchyard launch claude --preset opus_kimi --strong-probability 0.5
     switchyard launch codex --model nvidia/moonshotai/kimi-k2.5
@@ -300,6 +309,154 @@ def _cmd_passthrough(args: argparse.Namespace) -> None:
     logger.info(
         "Switchyard passthrough: inbound=%s, base_url=%s",
         inbound, base_url or "<default>",
+    )
+
+    import uvicorn
+
+    from switchyard.server.switchyard_app import build_switchyard_app
+
+    app = build_switchyard_app(switchyard)
+    port = args.port if isinstance(args.port, int) else resolve_port()
+    uvicorn.run(app, host=args.host, port=port, reload=args.reload)
+
+
+# ---------------------------------------------------------------------------
+# Subcommand: latency-service
+# ---------------------------------------------------------------------------
+
+
+_LATENCY_ENDPOINT_OVERRIDE_KEYS = ("base_url", "api_key", "timeout")
+
+
+def _parse_endpoint_spec(spec: str) -> dict[str, str]:
+    """Parse a ``--endpoint MODEL[,key=value,...]`` argument into a dict.
+
+    The leading comma-separated token is the model id; subsequent
+    ``key=value`` tokens override the shared base_url / api_key / timeout
+    on a per-endpoint basis.  Raises :class:`SystemExit` with a
+    flag-quoted message on malformed input.
+    """
+    parts = spec.split(",")
+    head = parts[0].strip()
+    if not head:
+        raise SystemExit(
+            "--endpoint: model id is required "
+            "(form: MODEL[,base_url=URL,api_key=KEY,timeout=N])"
+        )
+    parsed: dict[str, str] = {"model": head}
+    for part in parts[1:]:
+        part = part.strip()
+        if not part:
+            continue
+        if "=" not in part:
+            raise SystemExit(
+                f"--endpoint: invalid override '{part}' "
+                f"(expected key=value among "
+                f"{', '.join(_LATENCY_ENDPOINT_OVERRIDE_KEYS)})"
+            )
+        key, value = part.split("=", 1)
+        key, value = key.strip(), value.strip()
+        if key not in _LATENCY_ENDPOINT_OVERRIDE_KEYS:
+            raise SystemExit(
+                f"--endpoint: unknown key '{key}' "
+                f"(allowed: {', '.join(_LATENCY_ENDPOINT_OVERRIDE_KEYS)})"
+            )
+        parsed[key] = value
+    return parsed
+
+
+def _cmd_latency_service(args: argparse.Namespace) -> None:
+    """Health-aware multi-endpoint routing via the Latency Service.
+
+    Mirrors :func:`_cmd_passthrough` in shape: resolve CLI flags with
+    env-var fallback, build a recipe, hand the resulting ``Switchyard``
+    to ``build_switchyard_app``, and serve.
+
+    Resolution precedence per knob:
+        * ``--latency-url``    → ``LATENCY_SERVICE_URL``
+        * ``--endpoint``       → ``LATENCY_ENDPOINTS`` (comma-separated
+          model ids — uses shared ``--api-key`` / ``--base-url``)
+        * ``--api-key``        → ``NVIDIA_API_KEY`` → ``OPENAI_API_KEY``
+        * ``--base-url``       → ``NVIDIA_BASE_URL`` → ``OPENAI_BASE_URL``
+
+    Missing required values raise :class:`SystemExit` with a message
+    naming both the flag and the env var so the user can pick whichever
+    surface fits their deployment.
+    """
+    from switchyard.lib.config import LatencyServiceEndpoint
+
+    latency_url = args.latency_url or os.environ.get("LATENCY_SERVICE_URL")
+    if not latency_url:
+        raise SystemExit(
+            "Latency Service URL is required: pass --latency-url "
+            "or set LATENCY_SERVICE_URL"
+        )
+
+    shared_api_key = (
+        args.api_key
+        or os.environ.get("NVIDIA_API_KEY")
+        or os.environ.get("OPENAI_API_KEY")
+    )
+    shared_base_url = (
+        args.base_url
+        or os.environ.get("NVIDIA_BASE_URL")
+        or os.environ.get("OPENAI_BASE_URL")
+    )
+
+    raw_specs: list[str] = list(args.endpoint or [])
+    if not raw_specs:
+        env_specs = os.environ.get("LATENCY_ENDPOINTS", "").strip()
+        if env_specs:
+            raw_specs = [s.strip() for s in env_specs.split(",") if s.strip()]
+    if not raw_specs:
+        raise SystemExit(
+            "At least one --endpoint is required "
+            "(or set LATENCY_ENDPOINTS=model1,model2 for shared "
+            "base_url / api_key)"
+        )
+
+    endpoints: list[LatencyServiceEndpoint] = []
+    for spec in raw_specs:
+        parsed = _parse_endpoint_spec(spec)
+        endpoint_base_url = parsed.get("base_url") or shared_base_url
+        endpoint_api_key = parsed.get("api_key") or shared_api_key
+        timeout: float | None = None
+        if "timeout" in parsed:
+            try:
+                timeout = float(parsed["timeout"])
+            except ValueError as exc:
+                raise SystemExit(
+                    f"--endpoint {parsed['model']}: invalid timeout "
+                    f"'{parsed['timeout']}' (expected float seconds)"
+                ) from exc
+        if not endpoint_base_url:
+            raise SystemExit(
+                f"--endpoint {parsed['model']}: base_url is required "
+                "(set base_url=... on the endpoint, pass --base-url, "
+                "or set NVIDIA_BASE_URL / OPENAI_BASE_URL)"
+            )
+        endpoints.append(LatencyServiceEndpoint(
+            model=parsed["model"],
+            base_url=endpoint_base_url,
+            api_key=endpoint_api_key,
+            timeout=timeout,
+        ))
+
+    switchyard = SwitchyardRecipes.latency_service_recipe(
+        latency_service_url=latency_url,
+        endpoints=endpoints,
+        poll_interval_s=args.poll_interval_s,
+        poll_timeout_s=args.poll_timeout_s,
+        max_retries=args.max_retries,
+    )
+
+    logger.info(
+        "Switchyard latency-service: url=%s endpoints=%s "
+        "poll_interval=%.1fs max_retries=%d",
+        latency_url,
+        [e.model for e in endpoints],
+        args.poll_interval_s,
+        args.max_retries,
     )
 
     import uvicorn
@@ -1071,6 +1228,71 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     _add_intake_args(rr)
     rr.set_defaults(func=_cmd_random_routing)
+
+    # -- latency-service --
+    ls = subparsers.add_parser(
+        "latency-service",
+        help="Health-aware multi-endpoint routing via the Latency Service",
+        description=(
+            "Route across many backend endpoints that serve the same "
+            "logical model, choosing per request by the central Latency "
+            "Service's health verdicts.  Tier priority is HEALTHY > "
+            "UNKNOWN > DEGRADED; within the winning tier selection is "
+            "inverse-latency weighted by ``last_latency_ms``.  Serves "
+            "OpenAI Chat Completions, OpenAI Responses, and Anthropic "
+            "Messages inbound formats simultaneously."
+        ),
+    )
+    add_transport_args(ls)
+    ls.add_argument(
+        "--latency-url", type=str, default=None,
+        help=(
+            "Latency Service base URL "
+            "(e.g. https://ih-latency-api-dev.nvidia.com).  "
+            "Falls back to LATENCY_SERVICE_URL."
+        ),
+    )
+    ls.add_argument(
+        "--endpoint", action="append", default=None,
+        metavar="MODEL[,base_url=URL,api_key=KEY,timeout=N]",
+        help=(
+            "Backend endpoint to route across, repeatable.  Leading "
+            "token is the model id (must match the Latency Service's "
+            "endpoint_id); optional per-endpoint overrides are "
+            "base_url, api_key, and timeout.  Falls back to "
+            "LATENCY_ENDPOINTS=model1,model2 (each uses the shared "
+            "--api-key / --base-url)."
+        ),
+    )
+    ls.add_argument(
+        "--api-key", type=str, default=None,
+        help=(
+            "Shared API key for all endpoints (per-endpoint api_key "
+            "overrides win).  Falls back to NVIDIA_API_KEY, then "
+            "OPENAI_API_KEY."
+        ),
+    )
+    ls.add_argument(
+        "--base-url", type=str, default=None,
+        help=(
+            "Shared upstream base URL for all endpoints (per-endpoint "
+            "base_url overrides win).  Falls back to NVIDIA_BASE_URL, "
+            "then OPENAI_BASE_URL."
+        ),
+    )
+    ls.add_argument(
+        "--poll-interval-s", type=float, default=10.0,
+        help="Health poll interval in seconds (default: 10.0)",
+    )
+    ls.add_argument(
+        "--poll-timeout-s", type=float, default=5.0,
+        help="Timeout for each Latency Service health call (default: 5.0)",
+    )
+    ls.add_argument(
+        "--max-retries", type=int, default=2,
+        help="Max retries on a different endpoint per request (default: 2)",
+    )
+    ls.set_defaults(func=_cmd_latency_service)
 
     # -- configure --
     cfg = subparsers.add_parser(
