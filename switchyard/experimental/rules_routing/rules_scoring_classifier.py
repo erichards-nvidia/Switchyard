@@ -41,8 +41,8 @@ from switchyard.lib.roles import RequestProcessor
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from switchyard.lib.chat_request.base import ChatRequest
     from switchyard.lib.proxy_context import ProxyContext
+    from switchyard_rust.core import ChatRequest
 
 log = logging.getLogger(__name__)
 

@@ -8,8 +8,6 @@ from openai.types.chat import ChatCompletion
 from openai.types.chat.chat_completion import Choice
 from openai.types.chat.chat_completion_message import ChatCompletionMessage
 
-from switchyard.lib.chat_request import ChatRequestType, OpenAIChatRequest
-from switchyard.lib.chat_response import CompletionChatResponse
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.request_pipeline import RequestPipeline
 from switchyard.lib.response_pipeline import ResponsePipeline
@@ -17,7 +15,13 @@ from switchyard.lib.roles import (
     LLMBackend,
     RequestProcessor,
     ResponseProcessor,
-    ResponseTranslator,
+)
+from switchyard_rust.core import (
+    ChatRequest,
+    ChatRequestType,
+    ChatResponse,
+    ChatResponseType,
+    response_type_matches,
 )
 
 # ---------------------------------------------------------------------------
@@ -29,8 +33,8 @@ def make_ctx() -> ProxyContext:
     return ProxyContext()
 
 
-def make_request() -> OpenAIChatRequest:
-    return OpenAIChatRequest({"model": "gpt-4o", "messages": []})
+def make_request() -> ChatRequest:
+    return ChatRequest.openai_chat({"model": "gpt-4o", "messages": []})
 
 
 # ---------------------------------------------------------------------------
@@ -50,10 +54,6 @@ class TestABCsCannotBeInstantiated:
     def test_response_processor(self):
         with pytest.raises(TypeError):
             ResponseProcessor()  # type: ignore[abstract]
-
-    def test_response_translator(self):
-        with pytest.raises(TypeError):
-            ResponseTranslator()  # type: ignore[abstract]
 
 
 # ---------------------------------------------------------------------------
@@ -86,7 +86,7 @@ class EchoBackend(LLMBackend):
         from openai.types.chat.chat_completion_message import ChatCompletionMessage
         from openai.types.completion_usage import CompletionUsage
 
-        return CompletionChatResponse(
+        return ChatResponse.openai_completion(
             ChatCompletion(
                 id="chatcmpl-test",
                 object="chat.completion",
@@ -115,11 +115,6 @@ class TaggedResponseProcessor(ResponseProcessor):
 
     async def process(self, ctx, response):
         ctx.metadata.setdefault("response_order", []).append(self._tag)
-        return response
-
-
-class PassthroughTranslator(ResponseTranslator):
-    async def translate(self, ctx, request, response):
         return response
 
 
@@ -192,8 +187,8 @@ class TestLLMBackend:
     async def test_call(self):
         backend = EchoBackend()
         resp = await backend.call(make_ctx(), make_request())
-        assert isinstance(resp, CompletionChatResponse)
-        assert resp.body.choices[0].message.content == "echo"
+        assert response_type_matches(resp, ChatResponseType.OPENAI_COMPLETION)
+        assert resp.body["choices"][0]["message"]["content"] == "echo"
 
 
 # ---------------------------------------------------------------------------
@@ -207,7 +202,7 @@ class TestResponseProcessor:
         from openai.types.chat.chat_completion import Choice
         from openai.types.chat.chat_completion_message import ChatCompletionMessage
 
-        resp = CompletionChatResponse(
+        resp = ChatResponse.openai_completion(
             ChatCompletion(
                 id="test", object="chat.completion", created=0, model="m",
                 choices=[Choice(index=0, message=ChatCompletionMessage(role="assistant", content="x"), finish_reason="stop")],
@@ -229,7 +224,7 @@ class TestResponsePipeline:
 
     async def test_empty_pipeline_is_identity(self):
         pipeline = ResponsePipeline()
-        resp = CompletionChatResponse(
+        resp = ChatResponse.openai_completion(
             ChatCompletion(
                 id="test", object="chat.completion", created=0, model="m",
                 choices=[Choice(index=0, message=ChatCompletionMessage(role="assistant", content="x"), finish_reason="stop")],
@@ -243,7 +238,7 @@ class TestResponsePipeline:
             TaggedResponseProcessor("first"),
         ]).then(TaggedResponseProcessor("second"))
         ctx = make_ctx()
-        resp = CompletionChatResponse(
+        resp = ChatResponse.openai_completion(
             ChatCompletion(
                 id="test", object="chat.completion", created=0, model="m",
                 choices=[Choice(index=0, message=ChatCompletionMessage(role="assistant", content="x"), finish_reason="stop")],
@@ -274,25 +269,3 @@ class TestResponsePipeline:
         pipeline = ResponsePipeline([ResponsePipeline([first]), second])
 
         assert list(pipeline.iter_processors()) == [first, second]
-
-
-# ---------------------------------------------------------------------------
-# ResponseTranslator
-# ---------------------------------------------------------------------------
-
-
-class TestResponseTranslator:
-    async def test_translate(self):
-        from openai.types.chat import ChatCompletion
-        from openai.types.chat.chat_completion import Choice
-        from openai.types.chat.chat_completion_message import ChatCompletionMessage
-
-        resp = CompletionChatResponse(
-            ChatCompletion(
-                id="test", object="chat.completion", created=0, model="m",
-                choices=[Choice(index=0, message=ChatCompletionMessage(role="assistant", content="x"), finish_reason="stop")],
-            )
-        )
-        translator = PassthroughTranslator()
-        result = await translator.translate(make_ctx(), make_request(), resp)
-        assert result is resp

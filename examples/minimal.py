@@ -25,8 +25,7 @@ from pathlib import Path
 # Add package to path for development (not needed when installed via pip)
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from switchyard import SwitchyardRecipes
-from switchyard.lib.chat_request.openai_chat import OpenAIChatRequest
+from switchyard import ChatRequest, SwitchyardRecipes
 
 
 async def main():
@@ -50,7 +49,7 @@ async def main():
     print("=" * 60)
 
     # Create a chat request
-    request = OpenAIChatRequest({  # type: ignore[arg-type]
+    request = ChatRequest.openai_chat({
         "model": "gpt-4o-mini",
         "messages": [
             {"role": "system", "content": "You are a helpful assistant."},

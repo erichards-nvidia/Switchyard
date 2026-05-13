@@ -8,9 +8,9 @@ import pytest
 from switchyard.lib.backends import (
     backend_format_resolver as resolver_mod,
 )
-from switchyard.lib.backends.backend_tier import (
+from switchyard.lib.backends.llm_target import (
     BackendFormat,
-    BackendTier,
+    LlmTarget,
 )
 
 
@@ -35,10 +35,10 @@ def test_explicit_format_does_not_probe(monkeypatch: pytest.MonkeyPatch) -> None
     )
 
     resolution = resolver_mod.BackendFormatResolver.resolve(
-        BackendTier(model="m", backend_format=BackendFormat.ANTHROPIC),
+        LlmTarget(model="m", format=BackendFormat.ANTHROPIC),
     )
 
-    assert resolution.backend_format is BackendFormat.ANTHROPIC
+    assert resolution.format is BackendFormat.ANTHROPIC
     assert resolution.reason == "backend format is explicitly configured"
 
 
@@ -53,15 +53,15 @@ def test_auto_format_uses_anthropic_when_messages_probe_succeeds(
     )
 
     resolution = resolver_mod.BackendFormatResolver.resolve(
-        BackendTier(
+        LlmTarget(
             model="anthropic/claude-test",
-            backend_format=BackendFormat.AUTO,
+            format=BackendFormat.AUTO,
             base_url="https://provider.test/v1",
             api_key="sk-test",
         ),
     )
 
-    assert resolution.backend_format is BackendFormat.ANTHROPIC
+    assert resolution.format is BackendFormat.ANTHROPIC
     assert probe.calls == [{
         "base_url": "https://provider.test/v1",
         "api_key": "sk-test",
@@ -81,15 +81,15 @@ def test_auto_format_uses_openai_for_non_anthropic_model_without_probe(
     )
 
     resolution = resolver_mod.BackendFormatResolver.resolve(
-        BackendTier(
+        LlmTarget(
             model="openai/gpt-5.2",
-            backend_format=BackendFormat.AUTO,
+            format=BackendFormat.AUTO,
             base_url="https://provider.test/v1",
             api_key="sk-test",
         ),
     )
 
-    assert resolution.backend_format is BackendFormat.OPENAI
+    assert resolution.format is BackendFormat.OPENAI
     assert "OpenAI Chat Completions" in resolution.reason
 
 
@@ -104,15 +104,15 @@ def test_auto_format_uses_openai_when_messages_probe_fails(
     )
 
     resolution = resolver_mod.BackendFormatResolver.resolve(
-        BackendTier(
+        LlmTarget(
             model="anthropic/claude-test",
-            backend_format=BackendFormat.AUTO,
+            format=BackendFormat.AUTO,
             base_url="https://provider.test/v1",
             api_key="sk-test",
         ),
     )
 
-    assert resolution.backend_format is BackendFormat.OPENAI
+    assert resolution.format is BackendFormat.OPENAI
     assert probe.calls == [{
         "base_url": "https://provider.test/v1",
         "api_key": "sk-test",
@@ -122,9 +122,9 @@ def test_auto_format_uses_openai_when_messages_probe_fails(
 def test_auto_format_requires_base_url() -> None:
     with pytest.raises(ValueError, match="requires base_url"):
         resolver_mod.BackendFormatResolver.resolve(
-            BackendTier(
+            LlmTarget(
                 model="m",
-                backend_format=BackendFormat.AUTO,
+                format=BackendFormat.AUTO,
                 api_key="sk-test",
             ),
         )
@@ -133,9 +133,9 @@ def test_auto_format_requires_base_url() -> None:
 def test_auto_format_requires_api_key() -> None:
     with pytest.raises(ValueError, match="requires api_key"):
         resolver_mod.BackendFormatResolver.resolve(
-            BackendTier(
+            LlmTarget(
                 model="m",
-                backend_format=BackendFormat.AUTO,
+                format=BackendFormat.AUTO,
                 base_url="https://provider.test/v1",
             ),
         )

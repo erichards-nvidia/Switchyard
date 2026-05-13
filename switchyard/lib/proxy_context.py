@@ -1,10 +1,9 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""ProxyContext for sharing metadata between chain components."""
+"""ProxyContext constants and Rust-owned context binding."""
 
-from dataclasses import dataclass, field
-from typing import Any
+from switchyard_rust.core import ProxyContext
 
 # ---------------------------------------------------------------------------
 # Metadata key constants
@@ -35,23 +34,12 @@ CTX_ORIGINAL_MODEL = "_original_model"
 CTX_TARGET_FORMAT = "_target_format"
 
 
-@dataclass
-class ProxyContext:
-    """
-    Shared metadata context passed through the chain.
-
-    This is a generic metadata container that chain components
-    (processors, backends, translators) can use to share data across
-    a single request-response cycle.
-
-    Prefer the module-level ``CTX_*`` constants over bare string keys
-    to avoid silent typos and make cross-component contracts discoverable.
-
-    Example:
-        from switchyard.lib.proxy_context import CTX_ORIGINAL_REQUEST, ProxyContext
-        ctx = ProxyContext()
-        ctx.metadata[CTX_ORIGINAL_REQUEST] = incoming_request.copy()
-        ctx.metadata["custom_data"] = {"key": "value"}
-    """
-
-    metadata: dict[str, Any] = field(default_factory=dict)
+__all__ = [
+    "CTX_ORIGINAL_FORMAT",
+    "CTX_ORIGINAL_MODEL",
+    "CTX_ORIGINAL_REQUEST",
+    "CTX_PROXY_ACTUAL_MODEL",
+    "CTX_ROUTING",
+    "CTX_TARGET_FORMAT",
+    "ProxyContext",
+]

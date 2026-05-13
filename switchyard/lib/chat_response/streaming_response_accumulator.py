@@ -61,18 +61,10 @@ from openai.types.responses.response_usage import (
 )
 from pydantic import TypeAdapter, ValidationError
 
-from switchyard.lib.chat_response.anthropic import (
-    AnthropicChatResponse,
-    AnthropicStreamingChatResponse,
-)
-from switchyard.lib.chat_response.base import ChatResponse
-from switchyard.lib.chat_response.openai_chat import (
-    CompletionChatResponse,
-    StreamingChatResponse,
-)
-from switchyard.lib.chat_response.openai_responses import (
-    ResponsesApiChatResponse,
-    ResponsesApiStreamingChatResponse,
+from switchyard_rust.core import (
+    ChatResponse,
+    ChatResponseType,
+    response_type_matches,
 )
 
 _ANTHROPIC_EVENT_ADAPTER: TypeAdapter[RawMessageStreamEvent] = TypeAdapter(RawMessageStreamEvent)
@@ -177,11 +169,11 @@ def attach_final_response_callback(
     async def _on_complete() -> None:
         await callback(accumulator.as_response())
 
-    if isinstance(response, StreamingChatResponse):
+    if response_type_matches(response, ChatResponseType.OPENAI_STREAM):
         response.stream.tap(_tap).on_complete(_on_complete)
-    elif isinstance(response, AnthropicStreamingChatResponse):
+    elif response_type_matches(response, ChatResponseType.ANTHROPIC_STREAM):
         response.stream.tap(_tap).on_complete(_on_complete)
-    elif isinstance(response, ResponsesApiStreamingChatResponse):
+    elif response_type_matches(response, ChatResponseType.OPENAI_RESPONSES_STREAM):
         response.stream.tap(_tap).on_complete(_on_complete)
     else:
         return False
@@ -194,11 +186,11 @@ def create_streaming_response_accumulator(
     served_model: str,
 ) -> StreamingResponseAccumulator | None:
     """Create the native accumulator for a streaming response."""
-    if isinstance(response, StreamingChatResponse):
+    if response_type_matches(response, ChatResponseType.OPENAI_STREAM):
         return _OpenAIChatStreamAccumulator(served_model=served_model)
-    if isinstance(response, AnthropicStreamingChatResponse):
+    if response_type_matches(response, ChatResponseType.ANTHROPIC_STREAM):
         return _AnthropicStreamAccumulator(served_model=served_model)
-    if isinstance(response, ResponsesApiStreamingChatResponse):
+    if response_type_matches(response, ChatResponseType.OPENAI_RESPONSES_STREAM):
         return _ResponsesStreamAccumulator(served_model=served_model)
     return None
 
@@ -245,7 +237,7 @@ class _OpenAIChatStreamAccumulator:
         if choice.finish_reason is not None:
             self._finish_reason = choice.finish_reason
 
-    def as_response(self) -> CompletionChatResponse:
+    def as_response(self) -> ChatResponse:
         message = ChatCompletionMessage(
             role="assistant",
             content=self._content or None,
@@ -279,7 +271,7 @@ class _OpenAIChatStreamAccumulator:
                 self._reasoning_content
             )
             response = ChatCompletion.model_validate(response_dict)
-        return CompletionChatResponse(response)
+        return ChatResponse.openai_completion(response)
 
     def _merge_tool_call(self, tool_call: object) -> None:
         index = getattr(tool_call, "index", None)
@@ -445,7 +437,7 @@ class _AnthropicStreamAccumulator:
                     self._stop_reason = stop_reason
             self._merge_usage(event.get("usage"))
 
-    def as_response(self) -> AnthropicChatResponse:
+    def as_response(self) -> ChatResponse:
         content: list[ContentBlock] = []
         has_tools = False
         for _, block in sorted(self._content_blocks.items()):
@@ -473,7 +465,7 @@ class _AnthropicStreamAccumulator:
                 cache_read_input_tokens=self._usage.get("cache_read_input_tokens", 0),
             ),
         )
-        return AnthropicChatResponse(response)
+        return ChatResponse.anthropic_completion(response)
 
     def _merge_usage(self, usage: object) -> None:
         if usage is None:
@@ -531,11 +523,11 @@ class _ResponsesStreamAccumulator:
         if isinstance(response, OpenAIResponse):
             self._capture_response_metadata(response)
 
-    def as_response(self) -> ResponsesApiChatResponse:
+    def as_response(self) -> ChatResponse:
         if isinstance(self._final_response, OpenAIResponse):
-            return ResponsesApiChatResponse(self._final_response)
+            return ChatResponse.openai_responses_completion(self._final_response)
         if isinstance(self._final_response, Mapping):
-            return ResponsesApiChatResponse(
+            return ChatResponse.openai_responses_completion(
                 OpenAIResponse.model_validate(dict(self._final_response)),
             )
 
@@ -551,7 +543,7 @@ class _ResponsesStreamAccumulator:
             "tools": [],
             "usage": self._usage.model_dump(mode="json") if self._usage else None,
         })
-        return ResponsesApiChatResponse(response)
+        return ChatResponse.openai_responses_completion(response)
 
     def _consume_mapping_event(self, event: Mapping[str, object]) -> None:
         event_type = event.get("type")

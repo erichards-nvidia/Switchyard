@@ -1,0 +1,171 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+//! Response-side intake processor.
+
+use std::sync::Arc;
+
+use async_stream::try_stream;
+use async_trait::async_trait;
+use futures_util::StreamExt;
+use switchyard_core::{BoxResponseStream, ChatResponse, ProxyContext, ResponseProcessor, Result};
+
+use crate::intake::{
+    now_millis, HttpIntakeSink, IntakePayloadBuilder, IntakePayloadContext, IntakeRequestState,
+    IntakeSink, IntakeSinkConfig, IntakeStreamCapture, IntakeStreamFormat,
+};
+
+#[derive(Clone)]
+pub struct IntakeResponseProcessor {
+    builder: IntakePayloadBuilder,
+    sink: Arc<dyn IntakeSink>,
+}
+
+impl IntakeResponseProcessor {
+    pub fn new(config: IntakeSinkConfig, sink: Arc<dyn IntakeSink>) -> Self {
+        Self {
+            builder: IntakePayloadBuilder::new(config),
+            sink,
+        }
+    }
+
+    pub fn with_http_sink(config: IntakeSinkConfig) -> Result<Self> {
+        let sink = Arc::new(HttpIntakeSink::new(config.clone())?);
+        Ok(Self::new(config, sink))
+    }
+
+    pub fn builder(&self) -> &IntakePayloadBuilder {
+        &self.builder
+    }
+}
+
+#[async_trait]
+impl ResponseProcessor for IntakeResponseProcessor {
+    async fn process(
+        &self,
+        ctx: &mut ProxyContext,
+        response: ChatResponse,
+    ) -> Result<ChatResponse> {
+        if ctx
+            .get::<IntakeRequestState>()
+            .map(IntakeRequestState::skipped)
+            == Some(true)
+        {
+            return Ok(response);
+        }
+
+        match response {
+            ChatResponse::OpenAiCompletion(_)
+            | ChatResponse::OpenAiResponsesCompletion(_)
+            | ChatResponse::AnthropicCompletion(_) => {
+                let payload = self.buffered_payload(ctx, &response);
+                enqueue_payload(Arc::clone(&self.sink), payload).await;
+                Ok(response)
+            }
+            ChatResponse::OpenAiStream(stream) => Ok(ChatResponse::OpenAiStream(wrap_stream(
+                stream,
+                self.builder.clone(),
+                Arc::clone(&self.sink),
+                IntakePayloadContext::from_proxy_context(ctx, None),
+                IntakeStreamFormat::OpenAiChat,
+            ))),
+            ChatResponse::OpenAiResponsesStream(stream) => {
+                Ok(ChatResponse::OpenAiResponsesStream(wrap_stream(
+                    stream,
+                    self.builder.clone(),
+                    Arc::clone(&self.sink),
+                    IntakePayloadContext::from_proxy_context(ctx, None),
+                    IntakeStreamFormat::OpenAiResponses,
+                )))
+            }
+            ChatResponse::AnthropicStream(stream) => {
+                Ok(ChatResponse::AnthropicStream(wrap_stream(
+                    stream,
+                    self.builder.clone(),
+                    Arc::clone(&self.sink),
+                    IntakePayloadContext::from_proxy_context(ctx, None),
+                    IntakeStreamFormat::Anthropic,
+                )))
+            }
+        }
+    }
+
+    async fn shutdown(&self) -> Result<()> {
+        self.sink.shutdown().await
+    }
+}
+
+impl IntakeResponseProcessor {
+    fn buffered_payload(
+        &self,
+        ctx: &ProxyContext,
+        response: &ChatResponse,
+    ) -> Result<serde_json::Value> {
+        let payload_ctx = IntakePayloadContext::from_proxy_context(ctx, Some(now_millis()));
+        self.builder
+            .request_from_state(&payload_ctx)
+            .and_then(|request| self.builder.build(&payload_ctx, request, response, false))
+    }
+}
+
+fn wrap_stream(
+    mut stream: BoxResponseStream,
+    builder: IntakePayloadBuilder,
+    sink: Arc<dyn IntakeSink>,
+    mut payload_ctx: IntakePayloadContext,
+    format: IntakeStreamFormat,
+) -> BoxResponseStream {
+    Box::pin(try_stream! {
+        let mut capture = IntakeStreamCapture::new(format, payload_ctx.served_model.as_deref());
+        while let Some(event) = stream.next().await {
+            let event = event?;
+            capture.observe(&event);
+            yield event;
+        }
+
+        payload_ctx.ended_at_ms = Some(now_millis());
+        let payload = capture
+            .finish()
+            .and_then(|openai_response| {
+                builder
+                    .request_from_state(&payload_ctx)
+                    .and_then(|request| {
+                        builder.build_from_openai_response_body(
+                            &payload_ctx,
+                            request,
+                            openai_response,
+                            true,
+                        )
+                    })
+            });
+        enqueue_payload(sink, payload).await;
+    })
+}
+
+async fn enqueue_payload(sink: Arc<dyn IntakeSink>, payload: Result<serde_json::Value>) {
+    match payload {
+        Ok(payload) => {
+            if let Err(error) = sink.enqueue(payload).await {
+                tracing::warn!(
+                    error = %error,
+                    "failed to enqueue intake payload"
+                );
+            }
+        }
+        Err(error) => {
+            tracing::warn!(
+                error = %error,
+                "failed to build intake payload"
+            );
+        }
+    }
+}
+
+impl std::fmt::Debug for IntakeResponseProcessor {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("IntakeResponseProcessor")
+            .field("config", self.builder.config())
+            .finish_non_exhaustive()
+    }
+}

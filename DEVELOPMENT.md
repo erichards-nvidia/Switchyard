@@ -45,20 +45,21 @@ switchyard/
 ├── switchyard/                    # The package itself
 │   ├── __init__.py                # Public API exports (single source of truth)
 │   ├── lib/                       # Core library
-│   │   ├── roles.py               # RequestProcessor, LLMBackend, ResponseProcessor, ResponseTranslator ABCs
+│   │   ├── roles.py               # RequestProcessor, LLMBackend, ResponseProcessor ABCs
 │   │   ├── switchyard.py          # Switchyard chain executor
 │   │   ├── recipes.py             # SwitchyardRecipes (passthrough, random_routing, routellm, …)
 │   │   ├── proxy_context.py       # ProxyContext — per-request state
 │   │   ├── chat_request/          # Typed request hierarchy
 │   │   ├── chat_response/         # Typed response hierarchy
-│   │   ├── translation/           # Format conversion engines
 │   │   ├── backends/              # LLMBackend implementations
 │   │   ├── processors/            # RequestProcessor / ResponseProcessor implementations
-│   │   ├── translators/           # ResponseTranslator implementations
 │   │   ├── factories/             # MiddlewareFactory implementations + configs
 │   │   └── endpoints/             # FastAPI endpoint wrappers (require [server])
 │   ├── cli/                       # CLI entry point + launchers (requires [cli])
 │   └── server/                    # FastAPI app factory + verify helpers (requires [server])
+├── crates/
+│   ├── switchyard-translation/     # Rust request/response/stream translation engine
+│   └── switchyard-py/              # Thin PyO3 bindings plus Python convenience wrapper
 ├── tests/                         # Pytest unit tests (no API keys required)
 ├── examples/                      # Minimal usage examples
 ├── docs/                          # Architecture, getting started, publication

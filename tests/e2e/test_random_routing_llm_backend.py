@@ -1,12 +1,11 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Integration tests for :class:`RandomRoutingLLMBackend`.
+"""Integration tests for :class:`random-routing recipe`.
 
 These tests make real LLM calls through the random-routing backend to
 validate end-to-end dispatch, per-tier model selection, and
-tuning-layer effects (``max_output_tokens`` injection,
-``reasoning_effort`` → native Anthropic adaptive+effort mapping).
+native OpenAI-compatible / Anthropic backend dispatch.
 
 Two model families are exercised on NVIDIA Inference Hub:
 
@@ -19,9 +18,9 @@ Two model families are exercised on NVIDIA Inference Hub:
   same OpenAI-compat endpoint.
 
 The router itself runs in-process — no subprocess fixture — because
-:class:`RandomRoutingLLMBackend` is the deliverable we're validating,
-and in-process calls let us inspect ``ctx.metadata`` tier attribution
-directly.
+:class:`random-routing recipe` is the deliverable we're validating,
+and in-process calls let us inspect Rust-owned selected target/model
+attribution directly.
 
 Prerequisites:
     - ``NVIDIA_API_KEY`` environment variable.
@@ -49,22 +48,10 @@ from typing import Any
 
 import pytest
 
-from switchyard.lib.backends import (
-    LLMBackendTuning,
-    ReasoningEffort,
-)
-from switchyard.lib.chat_request import OpenAIChatRequest
-from switchyard.lib.chat_request.base import ChatRequest
-from switchyard.lib.chat_response import (
-    AnthropicChatResponse,
-    CompletionChatResponse,
-    StreamingChatResponse,
-)
-from switchyard.lib.chat_response.base import ChatResponse
 from switchyard.lib.cost_estimator import estimate_cost
 from switchyard.lib.factories.random_routing import (
     BackendFormat,
-    BackendTier,
+    LlmTarget,
     RandomRoutingConfig,
 )
 from switchyard.lib.factories.random_routing.factory import (
@@ -73,6 +60,12 @@ from switchyard.lib.factories.random_routing.factory import (
 from switchyard.lib.middleware_bundle import MiddlewareBundle
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.stats_accumulator import StatsAccumulator
+from switchyard_rust.core import (
+    ChatRequest,
+    ChatResponse,
+    ChatResponseType,
+    response_type_matches,
+)
 
 from ._helpers import (
     CHAT_COMPLETIONS_WEATHER_TOOL,
@@ -105,9 +98,8 @@ WEAK_MODEL = "nvidia/nvidia/nemotron-3-super-v3"
 NVIDIA_BASE_URL = _nvidia["base_url"]
 
 # Shared request shape — matches the user's production curl examples.
-# ``max_tokens`` is generous so reasoning-capable models (Claude Opus
-# with adaptive thinking, Nemotron) have budget to emit user-visible
-# content after their internal reasoning phase.
+# ``max_tokens`` is generous so reasoning-capable models have budget to
+# emit user-visible content after any internal reasoning phase.
 _HELLO_MESSAGES: list[dict] = [
     {"role": "system", "content": "You are a helpful assistant."},
     {"role": "user", "content": "Hello! Can you help me?"},
@@ -118,8 +110,8 @@ def _chat_request(
     stream: bool = False,
     model: str = "placeholder-rewritten-by-router",
     **body_overrides: Any,
-) -> OpenAIChatRequest:
-    """Build an ``OpenAIChatRequest`` shaped like the user's curl examples.
+) -> ChatRequest:
+    """Build an OpenAI-chat-shaped request like the user's curl examples.
 
     ``model`` is a placeholder — the router rewrites it to the picked
     tier's ``model`` before delegating to the inner backend.
@@ -131,7 +123,7 @@ def _chat_request(
         "stream": stream,
     }
     body.update(body_overrides)
-    return OpenAIChatRequest(body)  # type: ignore[arg-type]
+    return ChatRequest.openai_chat(body)  # type: ignore[arg-type]
 
 
 def _build_bundle(
@@ -139,18 +131,15 @@ def _build_bundle(
 ) -> tuple[MiddlewareBundle, StatsAccumulator]:
     """Build a MiddlewareBundle from the config + extract its accumulator.
 
-    Replaces direct ``RandomRoutingLLMBackend(config, rng=...)``
+    Replaces direct ``random-routing recipe(config, rng=...)``
     construction. Returns the bundle (so tests can run the full
     request/response pipeline to record token counts) and the shared
     accumulator (for snapshot()).
     """
-    bundle = MiddlewareBundle.from_factory(RandomRoutingFactory(), config)
-    accumulator: StatsAccumulator | None = None
-    for proc in bundle.response_pipeline.processors:
-        if hasattr(proc, "_accumulator"):
-            accumulator = proc._accumulator
-            break
-    assert accumulator is not None, "StatsResponseProcessor missing from pipeline"
+    accumulator = StatsAccumulator()
+    bundle = MiddlewareBundle.from_factory(
+        RandomRoutingFactory(stats_accumulator=accumulator), config,
+    )
     return bundle, accumulator
 
 
@@ -160,8 +149,8 @@ async def _call_through_chain(
     """Run a request through the bundle's full chain.
 
     Mirrors what ``Switchyard.call()`` does internally, but returns the
-    ``ProxyContext`` so tests can assert on metadata
-    (``_random_routing_tier``, ``_proxy_actual_model``).
+    ``ProxyContext`` so tests can assert on the Rust-owned selected
+    target/model fields.
     """
     if ctx is None:
         ctx = ProxyContext()
@@ -172,11 +161,59 @@ async def _call_through_chain(
     return ctx, response
 
 
+def _selected_pair(ctx: ProxyContext) -> tuple[str, str]:
+    tier = ctx.selected_target
+    model = ctx.selected_model
+    assert tier in {"strong", "weak"}
+    assert model in {STRONG_MODEL, WEAK_MODEL}
+    return tier, model
+
+
+def _assert_selected(ctx: ProxyContext, tier: str, model: str) -> None:
+    assert _selected_pair(ctx) == (tier, model)
+
+
+def _first_stream_delta(chunk: Any) -> Any | None:
+    choices = (
+        chunk.get("choices")
+        if isinstance(chunk, dict)
+        else getattr(chunk, "choices", None)
+    )
+    if not choices:
+        return None
+    choice = choices[0]
+    return choice.get("delta") if isinstance(choice, dict) else getattr(choice, "delta", None)
+
+
+def _delta_content(delta: Any) -> str | None:
+    if delta is None:
+        return None
+    content = (
+        delta.get("content")
+        if isinstance(delta, dict)
+        else getattr(delta, "content", None)
+    )
+    return content if isinstance(content, str) else None
+
+
+def _delta_tool_calls(delta: Any) -> list[Any]:
+    if delta is None:
+        return []
+    tool_calls = (
+        delta.get("tool_calls")
+        if isinstance(delta, dict)
+        else getattr(delta, "tool_calls", None)
+    )
+    return list(tool_calls or [])
+
+
+def _field(value: Any, name: str) -> Any:
+    return value.get(name) if isinstance(value, dict) else getattr(value, name, None)
+
+
 def _openai_compat_config(
     *,
     strong_probability: float,
-    strong_tuning: LLMBackendTuning | None = None,
-    weak_tuning: LLMBackendTuning | None = None,
 ) -> RandomRoutingConfig:
     """Both tiers on the OpenAI-compat ``/v1/chat/completions`` endpoint.
 
@@ -184,21 +221,19 @@ def _openai_compat_config(
     off the same base URL via the Chat Completions wire.
     """
     return RandomRoutingConfig(
-        strong=BackendTier(
+        strong=LlmTarget(
             model=STRONG_MODEL,
-            backend_format=BackendFormat.OPENAI,
+            format=BackendFormat.OPENAI,
             api_key=_nvidia["api_key"],
             base_url=NVIDIA_BASE_URL,
             timeout=HTTP_TIMEOUT_S,
-            tuning=strong_tuning or LLMBackendTuning(),
         ),
-        weak=BackendTier(
+        weak=LlmTarget(
             model=WEAK_MODEL,
-            backend_format=BackendFormat.OPENAI,
+            format=BackendFormat.OPENAI,
             api_key=_nvidia["api_key"],
             base_url=NVIDIA_BASE_URL,
             timeout=HTTP_TIMEOUT_S,
-            tuning=weak_tuning or LLMBackendTuning(),
         ),
         strong_probability=strong_probability,
     )
@@ -231,18 +266,16 @@ class TestRandomRoutingE2ESameFormat:
 
         ctx, response = await _call_through_chain(bundle, _chat_request())
 
-        assert isinstance(response, CompletionChatResponse)
-        assert ctx.metadata["_random_routing_tier"] == "strong"
-        assert ctx.metadata["_proxy_actual_model"] == STRONG_MODEL
+        assert response_type_matches(response, ChatResponseType.OPENAI_COMPLETION)
+        _assert_selected(ctx, "strong", STRONG_MODEL)
 
-        choice = response.body.choices[0]
-        content = choice.message.content or ""
-        reasoning = (
-            getattr(choice.message, "model_extra", None) or {}
-        ).get("reasoning_content") or ""
+        choice = response.body["choices"][0]
+        message = choice["message"]
+        content = message.get("content") or ""
+        reasoning = message.get("reasoning_content") or ""
         assert content or reasoning, (
             f"Expected non-empty content or reasoning from Claude Opus; "
-            f"finish_reason={choice.finish_reason!r}, usage={response.body.usage}"
+            f"finish_reason={choice.get('finish_reason')!r}, usage={response.body.get('usage')}"
         )
 
         # --- Stats spot-check: the single call registered on the strong tier.
@@ -281,18 +314,16 @@ class TestRandomRoutingE2ESameFormat:
 
         ctx, response = await _call_through_chain(bundle, _chat_request())
 
-        assert isinstance(response, CompletionChatResponse)
-        assert ctx.metadata["_random_routing_tier"] == "weak"
-        assert ctx.metadata["_proxy_actual_model"] == WEAK_MODEL
+        assert response_type_matches(response, ChatResponseType.OPENAI_COMPLETION)
+        _assert_selected(ctx, "weak", WEAK_MODEL)
 
-        choice = response.body.choices[0]
-        content = choice.message.content or ""
-        reasoning = (
-            getattr(choice.message, "model_extra", None) or {}
-        ).get("reasoning_content") or ""
+        choice = response.body["choices"][0]
+        message = choice["message"]
+        content = message.get("content") or ""
+        reasoning = message.get("reasoning_content") or ""
         assert content or reasoning, (
             f"Expected non-empty content or reasoning from Nemotron; "
-            f"finish_reason={choice.finish_reason!r}, usage={response.body.usage}"
+            f"finish_reason={choice.get('finish_reason')!r}, usage={response.body.get('usage')}"
         )
 
         logger.info(
@@ -317,9 +348,10 @@ class TestRandomRoutingE2ESameFormat:
         models_seen: Counter[str] = Counter()
         for _ in range(6):
             ctx, response = await _call_through_chain(bundle, _chat_request())
-            assert isinstance(response, CompletionChatResponse)
-            tiers_seen[ctx.metadata["_random_routing_tier"]] += 1
-            models_seen[ctx.metadata["_proxy_actual_model"]] += 1
+            assert response_type_matches(response, ChatResponseType.OPENAI_COMPLETION)
+            tier, model = _selected_pair(ctx)
+            tiers_seen[tier] += 1
+            models_seen[model] += 1
 
         assert set(tiers_seen.keys()) == {"strong", "weak"}, (
             f"Expected both tiers to be picked across 6 calls, got {tiers_seen!r}"
@@ -366,10 +398,10 @@ class TestRandomRoutingE2ESameFormat:
         )
         ctx, response = await _call_through_chain(bundle, request)
 
-        assert isinstance(response, CompletionChatResponse)
-        assert ctx.metadata["_random_routing_tier"] == "strong"
+        assert response_type_matches(response, ChatResponseType.OPENAI_COMPLETION)
+        _assert_selected(ctx, "strong", STRONG_MODEL)
 
-        content = (response.body.choices[0].message.content or "").lower()
+        content = (response.body["choices"][0]["message"].get("content") or "").lower()
         if content:
             assert "pineapple" in content, (
                 f"System prompt keyword not in Claude Opus reply — "
@@ -391,15 +423,16 @@ class TestRandomRoutingE2ESameFormat:
 
         ctx, response = await _call_through_chain(bundle, _chat_request(stream=True))
 
-        assert isinstance(response, StreamingChatResponse)
-        assert ctx.metadata["_random_routing_tier"] == "strong"
+        assert response_type_matches(response, ChatResponseType.OPENAI_STREAM)
+        _assert_selected(ctx, "strong", STRONG_MODEL)
 
         chunk_count = 0
         content_parts: list[str] = []
         async for chunk in response.stream:
             chunk_count += 1
-            if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
-                content_parts.append(chunk.choices[0].delta.content)
+            content = _delta_content(_first_stream_delta(chunk))
+            if content:
+                content_parts.append(content)
 
         assert chunk_count >= 2, "Expected at least one content chunk + stop chunk"
         full = "".join(content_parts)
@@ -419,15 +452,16 @@ class TestRandomRoutingE2ESameFormat:
 
         ctx, response = await _call_through_chain(bundle, _chat_request(stream=True))
 
-        assert isinstance(response, StreamingChatResponse)
-        assert ctx.metadata["_random_routing_tier"] == "weak"
+        assert response_type_matches(response, ChatResponseType.OPENAI_STREAM)
+        _assert_selected(ctx, "weak", WEAK_MODEL)
 
         chunk_count = 0
         content_parts: list[str] = []
         async for chunk in response.stream:
             chunk_count += 1
-            if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
-                content_parts.append(chunk.choices[0].delta.content)
+            content = _delta_content(_first_stream_delta(chunk))
+            if content:
+                content_parts.append(content)
 
         assert chunk_count >= 2, "Expected at least one content chunk + stop chunk"
         full = "".join(content_parts)
@@ -452,43 +486,31 @@ class TestRandomRoutingE2EHeterogeneousTiers:
     OpenAI-compat ``/v1/chat/completions``.
 
     Exercises the *reason* :class:`BackendFormat` was added — a single
-    ``RandomRoutingLLMBackend`` with two tiers that speak different
-    wire formats, plus the native adaptive+effort tuning on the
-    Anthropic side and a DISABLED reasoning policy on the OpenAI
-    side.
+    ``random-routing recipe`` with two tiers that speak different
+    wire formats.
 
     On inference-api.nvidia.com, ``aws/anthropic/bedrock-claude-opus-4-7``
     is exposed on both the OpenAI-compat Chat Completions endpoint
     *and* the Anthropic-native Messages endpoint.  The heterogeneous
-    path routes Claude Opus traffic through ``/v1/messages`` — the
-    native wire — which unlocks the adaptive thinking + ``effort``
-    parameter.
+    path routes Claude Opus traffic through ``/v1/messages``.
     """
 
-    async def test_anthropic_native_strong_with_high_effort(self):
-        """Claude Opus 4.7 via native ``/v1/messages`` + ``effort=high``."""
+    async def test_anthropic_native_strong_path(self):
+        """Claude Opus 4.7 via native ``/v1/messages``."""
         config = RandomRoutingConfig(
-            strong=BackendTier(
+            strong=LlmTarget(
                 model=STRONG_MODEL,
-                backend_format=BackendFormat.ANTHROPIC,
+                format=BackendFormat.ANTHROPIC,
                 api_key=_nvidia["api_key"],
                 base_url=NVIDIA_BASE_URL,
                 timeout=HTTP_TIMEOUT_S,
-                tuning=LLMBackendTuning(
-                    max_output_tokens=4096,
-                    reasoning_effort=ReasoningEffort.HIGH,
-                ),
             ),
-            weak=BackendTier(
+            weak=LlmTarget(
                 model=WEAK_MODEL,
-                backend_format=BackendFormat.OPENAI,
+                format=BackendFormat.OPENAI,
                 api_key=_nvidia["api_key"],
                 base_url=NVIDIA_BASE_URL,
                 timeout=HTTP_TIMEOUT_S,
-                tuning=LLMBackendTuning(
-                    max_output_tokens=2048,
-                    reasoning_effort=ReasoningEffort.DISABLED,
-                ),
             ),
             strong_probability=1.0,
         )
@@ -497,24 +519,23 @@ class TestRandomRoutingE2EHeterogeneousTiers:
         # Inbound is OpenAI-chat shaped (like the user's curl), but
         # the router picks the Anthropic-native strong tier — the
         # request is translated to Anthropic by the inner backend's
-        # ChatRequestTranslationEngine.
+        # TranslationEngine.
         ctx, response = await _call_through_chain(bundle, _chat_request())
 
-        assert ctx.metadata["_random_routing_tier"] == "strong"
-        assert ctx.metadata["_proxy_actual_model"] == STRONG_MODEL
+        _assert_selected(ctx, "strong", STRONG_MODEL)
 
-        # Anthropic native path returns an ``AnthropicChatResponse``;
-        # the outer chain's ``DefaultResponseTranslator`` would convert
+        # Anthropic native path returns an Anthropic completion response;
+        # the outer chain's ``TranslationEngine`` would convert
         # that for the caller, but ``_call_through_chain`` stops at the
         # response pipeline, so we assert directly on the native type.
-        assert isinstance(response, AnthropicChatResponse), (
-            f"Expected AnthropicChatResponse from native /v1/messages "
+        assert response_type_matches(response, ChatResponseType.ANTHROPIC_COMPLETION), (
+            f"Expected Anthropic completion response from native /v1/messages "
             f"path, got {type(response).__name__}"
         )
-        content_blocks = response.body.content
+        content_blocks = response.body["content"]
         text_parts = [
-            block.text for block in content_blocks
-            if getattr(block, "type", None) == "text"
+            block["text"] for block in content_blocks
+            if block.get("type") == "text"
         ]
         full = "".join(text_parts)
         assert full, (
@@ -526,56 +547,38 @@ class TestRandomRoutingE2EHeterogeneousTiers:
             "  [RandomRouting][het][strong-anthropic] text[:80]=%r", full[:80],
         )
 
-    async def test_openai_weak_with_reasoning_disabled(self):
-        """Weak tier (Nemotron) honors ``reasoning_effort=DISABLED`` tuning.
-
-        We can't easily inspect the outgoing wire body from here, but
-        we can verify that the call succeeds end-to-end — meaning the
-        tuning's strip of ``reasoning_effort`` didn't break the
-        request, and Nemotron's response is well-formed.
-        """
+    async def test_openai_weak_path(self):
+        """Weak tier (Nemotron) succeeds end-to-end over OpenAI-compatible wire."""
         config = RandomRoutingConfig(
-            strong=BackendTier(
+            strong=LlmTarget(
                 model=STRONG_MODEL,
-                backend_format=BackendFormat.OPENAI,
+                format=BackendFormat.OPENAI,
                 api_key=_nvidia["api_key"],
                 base_url=NVIDIA_BASE_URL,
                 timeout=HTTP_TIMEOUT_S,
             ),
-            weak=BackendTier(
+            weak=LlmTarget(
                 model=WEAK_MODEL,
-                backend_format=BackendFormat.OPENAI,
+                format=BackendFormat.OPENAI,
                 api_key=_nvidia["api_key"],
                 base_url=NVIDIA_BASE_URL,
                 timeout=HTTP_TIMEOUT_S,
-                tuning=LLMBackendTuning(
-                    max_output_tokens=2048,
-                    reasoning_effort=ReasoningEffort.DISABLED,
-                ),
             ),
             strong_probability=0.0,
         )
         bundle, _ = _build_bundle(config)
 
-        # Client pretends to send ``reasoning_effort`` — the tuning
-        # should strip it before forwarding to Nemotron.
-        ctx, response = await _call_through_chain(
-            bundle,
-            _chat_request(reasoning_effort="high"),
-        )
+        ctx, response = await _call_through_chain(bundle, _chat_request())
 
-        assert isinstance(response, CompletionChatResponse)
-        assert ctx.metadata["_random_routing_tier"] == "weak"
-        assert ctx.metadata["_proxy_actual_model"] == WEAK_MODEL
+        assert response_type_matches(response, ChatResponseType.OPENAI_COMPLETION)
+        _assert_selected(ctx, "weak", WEAK_MODEL)
 
-        choice = response.body.choices[0]
-        content = choice.message.content or ""
-        reasoning = (
-            getattr(choice.message, "model_extra", None) or {}
-        ).get("reasoning_content") or ""
+        choice = response.body["choices"][0]
+        message = choice["message"]
+        content = message.get("content") or ""
+        reasoning = message.get("reasoning_content") or ""
         assert content or reasoning, (
-            f"Nemotron returned no content with reasoning_effort "
-            f"stripped; finish_reason={choice.finish_reason!r}"
+            f"Nemotron returned no content; finish_reason={choice.get('finish_reason')!r}"
         )
 
         logger.info(
@@ -599,7 +602,7 @@ _WEATHER_PROMPT = (
 
 
 async def _collect_streaming_tool_calls(
-    response: StreamingChatResponse,
+    response: ChatResponse,
 ) -> tuple[int, str, list[dict]]:
     """Reassemble OpenAI streaming tool-call fragments into non-streaming shape.
 
@@ -617,17 +620,17 @@ async def _collect_streaming_tool_calls(
 
     async for chunk in response.stream:
         chunk_count += 1
-        if not chunk.choices:
-            continue
-        delta = chunk.choices[0].delta
+        delta = _first_stream_delta(chunk)
         if delta is None:
             continue
 
-        if delta.content:
-            content_parts.append(delta.content)
+        content = _delta_content(delta)
+        if content:
+            content_parts.append(content)
 
-        for tc_delta in delta.tool_calls or []:
-            idx = tc_delta.index if tc_delta.index is not None else 0
+        for tc_delta in _delta_tool_calls(delta):
+            idx = _field(tc_delta, "index")
+            idx = idx if isinstance(idx, int) else 0
             entry = by_index.setdefault(
                 idx,
                 {
@@ -636,13 +639,17 @@ async def _collect_streaming_tool_calls(
                     "function": {"name": "", "arguments": ""},
                 },
             )
-            if tc_delta.id:
-                entry["id"] = tc_delta.id
-            if tc_delta.function:
-                if tc_delta.function.name:
-                    entry["function"]["name"] += tc_delta.function.name
-                if tc_delta.function.arguments:
-                    entry["function"]["arguments"] += tc_delta.function.arguments
+            tc_id = _field(tc_delta, "id")
+            if isinstance(tc_id, str) and tc_id:
+                entry["id"] = tc_id
+            function = _field(tc_delta, "function")
+            if function:
+                name = _field(function, "name")
+                arguments = _field(function, "arguments")
+                if isinstance(name, str) and name:
+                    entry["function"]["name"] += name
+                if isinstance(arguments, str) and arguments:
+                    entry["function"]["arguments"] += arguments
 
     tool_calls = [by_index[i] for i in sorted(by_index)]
     return chunk_count, "".join(content_parts), tool_calls
@@ -676,24 +683,23 @@ class TestRandomRoutingE2EToolCalls:
         )
         ctx, response = await _call_through_chain(bundle, request)
 
-        assert isinstance(response, CompletionChatResponse)
-        assert ctx.metadata["_random_routing_tier"] == "strong"
-        assert ctx.metadata["_proxy_actual_model"] == STRONG_MODEL
+        assert response_type_matches(response, ChatResponseType.OPENAI_COMPLETION)
+        _assert_selected(ctx, "strong", STRONG_MODEL)
 
-        message = response.body.choices[0].message
-        assert message.role == "assistant"
-        tool_calls = message.tool_calls or []
+        message = response.body["choices"][0]["message"]
+        assert message["role"] == "assistant"
+        tool_calls = message.get("tool_calls") or []
         assert tool_calls, (
             f"Expected at least one tool_call from Claude Opus; got "
-            f"message={message.model_dump()}"
+            f"message={message}"
         )
 
         first = tool_calls[0]
-        assert first.type == "function"
-        assert first.function.name == "get_weather", (
-            f"unexpected function name: {first.function.name!r}"
+        assert first["type"] == "function"
+        assert first["function"]["name"] == "get_weather", (
+            f"unexpected function name: {first['function']['name']!r}"
         )
-        raw_args = first.function.arguments or "{}"
+        raw_args = first["function"].get("arguments") or "{}"
         args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
         assert "city" in args, (
             f"Expected 'city' in tool arguments, got {args!r}"
@@ -701,7 +707,7 @@ class TestRandomRoutingE2EToolCalls:
 
         logger.info(
             "  [RandomRouting][tools][strong-openai] fn=%r args=%r",
-            first.function.name, args,
+            first["function"]["name"], args,
         )
 
     async def test_tool_call_strong_tier_streaming(self):
@@ -717,8 +723,8 @@ class TestRandomRoutingE2EToolCalls:
         )
         ctx, response = await _call_through_chain(bundle, request)
 
-        assert isinstance(response, StreamingChatResponse)
-        assert ctx.metadata["_random_routing_tier"] == "strong"
+        assert response_type_matches(response, ChatResponseType.OPENAI_STREAM)
+        _assert_selected(ctx, "strong", STRONG_MODEL)
 
         chunk_count, content, tool_calls = await _collect_streaming_tool_calls(
             response,
@@ -751,23 +757,23 @@ class TestRandomRoutingE2EToolCalls:
 
         The request carries OpenAI-format ``tools`` + ``tool_choice``;
         the router picks the Anthropic-native tier, so the inner
-        backend calls :class:`ChatRequestTranslationEngine` which maps
+        backend calls :class:`TranslationEngine` which maps
         the OpenAI tool schema → Anthropic ``input_schema`` format
         before POSTing to ``/v1/messages``.  The response comes back
-        as :class:`AnthropicChatResponse` with a ``tool_use`` content
+        as an Anthropic completion response with a ``tool_use`` content
         block that we parse natively.
         """
         config = RandomRoutingConfig(
-            strong=BackendTier(
+            strong=LlmTarget(
                 model=STRONG_MODEL,
-                backend_format=BackendFormat.ANTHROPIC,
+                format=BackendFormat.ANTHROPIC,
                 api_key=_nvidia["api_key"],
                 base_url=NVIDIA_BASE_URL,
                 timeout=HTTP_TIMEOUT_S,
             ),
-            weak=BackendTier(
+            weak=LlmTarget(
                 model=WEAK_MODEL,
-                backend_format=BackendFormat.OPENAI,
+                format=BackendFormat.OPENAI,
                 api_key=_nvidia["api_key"],
                 base_url=NVIDIA_BASE_URL,
                 timeout=HTTP_TIMEOUT_S,
@@ -783,38 +789,37 @@ class TestRandomRoutingE2EToolCalls:
         )
         ctx, response = await _call_through_chain(bundle, request)
 
-        assert ctx.metadata["_random_routing_tier"] == "strong"
-        assert ctx.metadata["_proxy_actual_model"] == STRONG_MODEL
-        assert isinstance(response, AnthropicChatResponse), (
-            f"Expected AnthropicChatResponse from native /v1/messages "
+        _assert_selected(ctx, "strong", STRONG_MODEL)
+        assert response_type_matches(response, ChatResponseType.ANTHROPIC_COMPLETION), (
+            f"Expected Anthropic completion response from native /v1/messages "
             f"path, got {type(response).__name__}"
         )
 
         # Anthropic uses ``tool_use`` content blocks (not OpenAI's
         # ``tool_calls`` attribute).  Extract them from the content list.
         tool_use_blocks = [
-            block for block in response.body.content
-            if getattr(block, "type", None) == "tool_use"
+            block for block in response.body["content"]
+            if block.get("type") == "tool_use"
         ]
         assert tool_use_blocks, (
             f"Expected at least one ``tool_use`` block from Claude Opus "
-            f"native; got content={response.body.content!r}"
+            f"native; got content={response.body['content']!r}"
         )
 
         first = tool_use_blocks[0]
-        assert first.name == "get_weather", (
-            f"unexpected tool_use name: {first.name!r}"
+        assert first["name"] == "get_weather", (
+            f"unexpected tool_use name: {first['name']!r}"
         )
         # Anthropic returns ``input`` as a parsed dict (not a JSON
         # string like OpenAI's ``arguments``).
-        assert "city" in first.input, (
-            f"Expected 'city' in tool_use input, got {first.input!r}"
+        assert "city" in first["input"], (
+            f"Expected 'city' in tool_use input, got {first['input']!r}"
         )
 
         logger.info(
             "  [RandomRouting][tools][strong-anthropic-native] "
             "name=%r input=%r",
-            first.name, first.input,
+            first["name"], first["input"],
         )
 
     async def test_tool_call_random_routing_hits_both_tiers(self):
@@ -843,6 +848,7 @@ class TestRandomRoutingE2EToolCalls:
           both tiers across 6 draws at ``p=0.5``.
         """
         config = _openai_compat_config(strong_probability=0.5)
+        config = config.model_copy(update={"rng_seed": 42})
         bundle, _ = _build_bundle(config)
 
         results: list[dict] = []
@@ -866,25 +872,24 @@ class TestRandomRoutingE2EToolCalls:
                 # ``tool_choice`` deliberately omitted — see docstring.
             )
             ctx, response = await _call_through_chain(bundle, request)
+            tier, model = _selected_pair(ctx)
 
-            assert isinstance(response, CompletionChatResponse), (
-                f"Tier {ctx.metadata['_random_routing_tier']!r} returned "
+            assert response_type_matches(response, ChatResponseType.OPENAI_COMPLETION), (
+                f"Tier {tier!r} returned "
                 f"unexpected response type {type(response).__name__}"
             )
 
-            message = response.body.choices[0].message
-            tool_calls = message.tool_calls or []
-            content = message.content or ""
-            reasoning = (
-                getattr(message, "model_extra", None) or {}
-            ).get("reasoning_content") or ""
+            message = response.body["choices"][0]["message"]
+            tool_calls = message.get("tool_calls") or []
+            content = message.get("content") or ""
+            reasoning = message.get("reasoning_content") or ""
 
             results.append({
-                "tier": ctx.metadata["_random_routing_tier"],
-                "model": ctx.metadata["_proxy_actual_model"],
+                "tier": tier,
+                "model": model,
                 "tool_call_count": len(tool_calls),
                 "has_text": bool(content or reasoning),
-                "tool_call_name": tool_calls[0].function.name if tool_calls else None,
+                "tool_call_name": tool_calls[0]["function"]["name"] if tool_calls else None,
             })
 
         # --- Router contract: both tiers must have been dispatched to. ---
@@ -984,17 +989,16 @@ class TestRandomRoutingE2EStats:
         from the offline unit tests.
         """
         config = RandomRoutingConfig(
-            strong=BackendTier(
+            strong=LlmTarget(
                 model=STRONG_MODEL,
-                backend_format=BackendFormat.ANTHROPIC,
+                format=BackendFormat.ANTHROPIC,
                 api_key=_nvidia["api_key"],
                 base_url=NVIDIA_BASE_URL,
                 timeout=HTTP_TIMEOUT_S,
-                tuning=LLMBackendTuning(max_output_tokens=2048),
             ),
-            weak=BackendTier(
+            weak=LlmTarget(
                 model=WEAK_MODEL,
-                backend_format=BackendFormat.OPENAI,
+                format=BackendFormat.OPENAI,
                 api_key=_nvidia["api_key"],
                 base_url=NVIDIA_BASE_URL,
                 timeout=HTTP_TIMEOUT_S,
@@ -1005,7 +1009,7 @@ class TestRandomRoutingE2EStats:
 
         ctx, response = await _call_through_chain(bundle, _chat_request())
 
-        assert isinstance(response, AnthropicChatResponse), (
+        assert response_type_matches(response, ChatResponseType.ANTHROPIC_COMPLETION), (
             f"Expected Anthropic-native response; got {type(response).__name__}"
         )
 
@@ -1073,7 +1077,7 @@ class TestRandomRoutingE2EStats:
         ctx, response = await _call_through_chain(
             bundle, _chat_request(stream=True),
         )
-        assert isinstance(response, StreamingChatResponse)
+        assert response_type_matches(response, ChatResponseType.OPENAI_STREAM)
         async for _ in response.stream:
             pass
 
@@ -1089,7 +1093,7 @@ class TestRandomRoutingE2EStats:
             bundle,
             _chat_request(stream=True, stream_options={"include_usage": True}),
         )
-        assert isinstance(response2, StreamingChatResponse)
+        assert response_type_matches(response2, ChatResponseType.OPENAI_STREAM)
         async for _ in response2.stream:
             pass
 
@@ -1123,7 +1127,7 @@ class TestRandomRoutingE2EStats:
         bundle, accumulator = _build_bundle(config)
 
         ctx, response = await _call_through_chain(bundle, _chat_request())
-        assert isinstance(response, CompletionChatResponse)
+        assert response_type_matches(response, ChatResponseType.OPENAI_COMPLETION)
 
         populated = await accumulator.snapshot()
         assert populated["total_requests"] == 1

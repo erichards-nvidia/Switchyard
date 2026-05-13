@@ -19,13 +19,13 @@ Chain shape::
       ↓
     backend (caller-supplied)
       ↓
-    DefaultResponseTranslator
+    TranslationEngine
 
 The selector pushes its decision through ``request.body["model"]`` so
-any model-aware backend (passthrough, multi-tier, OSS-router) ends up
+any model-aware backend (passthrough, multi-target) ends up
 dispatching to the chosen model. Exactly one of ``backend`` or
-``backend_tier`` must be supplied; passing a :class:`BackendTier` is
-the production path (``MultiLLMBackend.build_backend``), passing a
+``llm_target`` must be supplied; passing a :class:`LlmTarget` is
+the production path, passing a
 pre-built ``LLMBackend`` is the test / advanced path.
 
 Override predicates (model-pin, tenant-tier, structured-output upgrade,
@@ -35,7 +35,7 @@ wiring all land in SWITCH-379 — out of scope for the POC.
 
 Example::
 
-    from switchyard.lib.backends.backend_tier import BackendTier
+    from switchyard.lib.backends.llm_target import LlmTarget
     from switchyard.experimental.rules_routing import (
         ModelPricing, RoutingConfig, Tier, TierConfig,
         rules_routing_recipe,
@@ -59,7 +59,9 @@ Example::
     )
     switchyard = rules_routing_recipe(
         config,
-        backend_tier=BackendTier(
+        llm_target=LlmTarget(
+            id="default",
+            model="nvidia/moonshotai/kimi-k2.5",
             api_key=nvidia_api_key,
             base_url="https://integrate.api.nvidia.com/v1",
         ),
@@ -83,12 +85,10 @@ from switchyard.experimental.rules_routing.rules_tier_selector import (
 )
 from switchyard.lib.roles import RequestProcessor, ResponseProcessor
 from switchyard.lib.switchyard import Switchyard
-from switchyard.lib.translators.default_response_translator import (
-    DefaultResponseTranslator,
-)
+from switchyard_rust.translation import TranslationEngine
 
 if TYPE_CHECKING:
-    from switchyard.lib.backends.backend_tier import BackendTier
+    from switchyard.lib.backends.llm_target import LlmTarget
     from switchyard.lib.roles import LLMBackend
 
 
@@ -96,7 +96,7 @@ def rules_routing_recipe(
     config: RoutingConfig,
     *,
     backend: LLMBackend | None = None,
-    backend_tier: BackendTier | None = None,
+    llm_target: LlmTarget | None = None,
     extra_request_processors: Sequence[RequestProcessor] = (),
     extra_response_processors: Sequence[ResponseProcessor] = (),
 ) -> Switchyard:
@@ -104,10 +104,10 @@ def rules_routing_recipe(
 
     See the module docstring for the chain shape and example usage.
     """
-    if (backend is None) == (backend_tier is None):
+    if (backend is None) == (llm_target is None):
         raise ValueError(
             "rules_routing_recipe() requires exactly one of "
-            "``backend`` or ``backend_tier``",
+            "``backend`` or ``llm_target``",
         )
 
     resolved_backend: LLMBackend
@@ -116,10 +116,10 @@ def rules_routing_recipe(
     else:
         # Local import: avoids pulling provider SDKs into module load
         # for users who only need the typed config (e.g. tests).
-        from switchyard.lib.backends.multi_llm_backend import MultiLLMBackend
+        from switchyard.lib.backends.multi_llm_backend import build_native_backend
 
-        assert backend_tier is not None  # narrowed by the XOR above
-        resolved_backend = MultiLLMBackend.build_backend(backend_tier)
+        assert llm_target is not None  # narrowed by the XOR above
+        resolved_backend = build_native_backend(llm_target)
 
     request_processors: list[RequestProcessor] = [
         DimensionCollector(config.scoring),
@@ -132,5 +132,5 @@ def rules_routing_recipe(
         request_processors=request_processors,
         backend=resolved_backend,
         response_processors=list(extra_response_processors) or None,
-        translator=DefaultResponseTranslator(),
+        translator=TranslationEngine(),
     )

@@ -39,5 +39,5 @@ def test_intake_sink_config_importable() -> None:
     from switchyard import IntakeSinkConfig  # noqa: F401
 
 
-def test_random_routing_llm_backend_importable() -> None:
-    from switchyard import RandomRoutingLLMBackend  # noqa: F401
+def test_random_routing_config_importable() -> None:
+    from switchyard import RandomRoutingConfig  # noqa: F401

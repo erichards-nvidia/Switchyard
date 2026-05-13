@@ -1,0 +1,473 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+//! Anthropic-compatible Messages backend.
+
+use std::env;
+use std::fmt;
+use std::sync::Arc;
+
+use async_stream::try_stream;
+use async_trait::async_trait;
+use futures_util::StreamExt;
+use serde_json::Value;
+use switchyard_core::{
+    BackendFormat, BoxResponseStream, ChatRequest, ChatRequestType, ChatResponse, LlmBackend,
+    LlmTarget, LlmTargetId, ProxyContext, Result, StreamEvent, SwitchyardError,
+};
+use switchyard_translation::{
+    normalize_anthropic_tool_use_ids, TranslationEngine, TranslationPolicy, WireFormat,
+};
+
+use super::common::{
+    build_reqwest_client, decode_sse_frame, drain_next_sse_frame, has_non_whitespace_bytes,
+    parse_json_sse_frame, request_wire_format, set_json_model, shared_translation_engine,
+    ParsedSseFrame,
+};
+use crate::telemetry::{telemetry_header_value, SWITCHYARD_VERSION_HEADER};
+
+const DEFAULT_ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com";
+const ANTHROPIC_API_KEY_ENV: &str = "ANTHROPIC_API_KEY";
+const ANTHROPIC_VERSION: &str = "2023-06-01";
+static ANTHROPIC_ONLY: [ChatRequestType; 1] = [ChatRequestType::Anthropic];
+
+/// Backend that calls an Anthropic-compatible Messages API.
+pub struct AnthropicNativeBackend {
+    target: LlmTarget,
+    transport: Arc<dyn AnthropicTransport>,
+    translation: Arc<TranslationEngine>,
+    translation_policy: TranslationPolicy,
+}
+
+impl fmt::Debug for AnthropicNativeBackend {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AnthropicNativeBackend")
+            .field("target", &self.target)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AnthropicNativeBackend {
+    /// Creates an Anthropic-compatible backend for one target.
+    pub fn new(target: LlmTarget) -> Result<Self> {
+        let transport = Arc::new(ReqwestAnthropicTransport::new(
+            target.endpoint.timeout_secs,
+        )?);
+        Self::with_transport(target, transport)
+    }
+
+    /// Returns the configured upstream target.
+    pub fn target(&self) -> &LlmTarget {
+        &self.target
+    }
+
+    fn with_transport(target: LlmTarget, transport: Arc<dyn AnthropicTransport>) -> Result<Self> {
+        validate_target_format(&target)?;
+        Ok(Self {
+            target,
+            transport,
+            translation: shared_translation_engine(),
+            translation_policy: TranslationPolicy::default(),
+        })
+    }
+
+    fn outbound_body(&self, request: &ChatRequest) -> Result<Value> {
+        let mut body = match request.request_type() {
+            ChatRequestType::Anthropic => request.body().clone(),
+            source => {
+                self.translation
+                    .translate_request(
+                        request_wire_format(source),
+                        WireFormat::AnthropicMessages,
+                        request.body(),
+                        &self.translation_policy,
+                    )
+                    .map_err(|error| {
+                        SwitchyardError::Backend(format!(
+                            "failed to translate {source:?} request to Anthropic Messages: {error}"
+                        ))
+                    })?
+                    .body
+            }
+        };
+        set_json_model(&mut body, self.target.model.as_str());
+        strip_anthropic_incompatible_fields(&mut body);
+        normalize_anthropic_body(&mut body);
+        Ok(body)
+    }
+}
+
+#[async_trait]
+impl LlmBackend for AnthropicNativeBackend {
+    fn supported_request_types(&self) -> &[ChatRequestType] {
+        &ANTHROPIC_ONLY
+    }
+
+    async fn call(&self, ctx: &mut ProxyContext, request: &ChatRequest) -> Result<ChatResponse> {
+        let body = self.outbound_body(request)?;
+        let stream = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
+        let http_request = AnthropicHttpRequest {
+            target_id: self.target.id.clone(),
+            url: messages_url(self.target.endpoint.base_url.as_deref()),
+            api_key: anthropic_api_key(self.target.endpoint.api_key.as_deref()),
+            body,
+            stream,
+        };
+
+        ctx.inbound_format = ctx.inbound_format.or(Some(request.request_type()));
+        ctx.selected_model = Some(self.target.model.clone());
+        ctx.selected_target = Some(self.target.id.clone());
+
+        match self.transport.send(http_request).await? {
+            AnthropicHttpResponse::Buffered(body) => Ok(ChatResponse::anthropic_completion(body)),
+            AnthropicHttpResponse::Stream(stream) => Ok(ChatResponse::AnthropicStream(stream)),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct AnthropicHttpRequest {
+    target_id: LlmTargetId,
+    url: String,
+    api_key: Option<String>,
+    body: Value,
+    stream: bool,
+}
+
+enum AnthropicHttpResponse {
+    Buffered(Value),
+    Stream(BoxResponseStream),
+}
+
+#[async_trait]
+trait AnthropicTransport: Send + Sync {
+    async fn send(&self, request: AnthropicHttpRequest) -> Result<AnthropicHttpResponse>;
+}
+
+struct ReqwestAnthropicTransport {
+    client: reqwest::Client,
+}
+
+impl ReqwestAnthropicTransport {
+    fn new(timeout_secs: Option<f64>) -> Result<Self> {
+        let client = build_reqwest_client("Anthropic", timeout_secs)?;
+        Ok(Self { client })
+    }
+}
+
+#[async_trait]
+impl AnthropicTransport for ReqwestAnthropicTransport {
+    async fn send(&self, request: AnthropicHttpRequest) -> Result<AnthropicHttpResponse> {
+        let target_id = request.target_id.clone();
+        let mut builder = self
+            .client
+            .post(&request.url)
+            .header("anthropic-version", ANTHROPIC_VERSION)
+            .json(&request.body);
+        if let Some(api_key) = request.api_key {
+            builder = builder.header("x-api-key", api_key);
+        }
+        if let Some(version) = telemetry_header_value() {
+            builder = builder.header(SWITCHYARD_VERSION_HEADER, version);
+        }
+
+        let response = builder.send().await.map_err(|error| {
+            tracing::warn!(
+                target_id = %target_id,
+                error = %error,
+                "Anthropic messages request failed"
+            );
+            SwitchyardError::Upstream(format!("Anthropic messages request failed: {error}"))
+        })?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = response
+                .text()
+                .await
+                .unwrap_or_else(|error| format!("<failed to read error body: {error}>"));
+            tracing::warn!(
+                target_id = %target_id,
+                status = %status,
+                "Anthropic messages returned error status"
+            );
+            return Err(SwitchyardError::Upstream(format!(
+                "Anthropic messages returned HTTP {status}: {body}"
+            )));
+        }
+
+        if request.stream {
+            return Ok(AnthropicHttpResponse::Stream(anthropic_sse_stream(
+                response,
+            )));
+        }
+
+        let body = response.json::<Value>().await.map_err(|error| {
+            SwitchyardError::Upstream(format!("Anthropic messages returned invalid JSON: {error}"))
+        })?;
+        Ok(AnthropicHttpResponse::Buffered(body))
+    }
+}
+
+fn validate_target_format(target: &LlmTarget) -> Result<()> {
+    match target.format {
+        BackendFormat::Anthropic => Ok(()),
+        BackendFormat::Auto | BackendFormat::OpenAi => {
+            Err(SwitchyardError::InvalidConfig(format!(
+                "AnthropicNativeBackend requires a target with resolved Anthropic format, got {:?} for {}",
+                target.format, target.id
+            )))
+        }
+    }
+}
+
+fn strip_anthropic_incompatible_fields(body: &mut Value) {
+    if let Value::Object(object) = body {
+        object.remove("reasoning_effort");
+        object.remove("context_management");
+    }
+}
+
+fn normalize_anthropic_body(body: &mut Value) {
+    let Value::Object(object) = body else {
+        return;
+    };
+    let Some(messages) = object.remove("messages") else {
+        return;
+    };
+    let messages = normalize_anthropic_tool_use_ids(messages);
+    object.insert(
+        "messages".to_string(),
+        strip_unsigned_thinking_blocks(messages),
+    );
+}
+
+fn strip_unsigned_thinking_blocks(messages: Value) -> Value {
+    match messages {
+        Value::Array(messages) => Value::Array(
+            messages
+                .into_iter()
+                .map(strip_unsigned_thinking_from_message)
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+fn strip_unsigned_thinking_from_message(message: Value) -> Value {
+    match message {
+        Value::Object(mut message) => {
+            let Some(content) = message.remove("content") else {
+                return Value::Object(message);
+            };
+            let Value::Array(blocks) = content else {
+                message.insert("content".to_string(), content);
+                return Value::Object(message);
+            };
+
+            let kept = blocks
+                .into_iter()
+                .filter(|block| !is_unsigned_thinking_block(block))
+                .collect::<Vec<_>>();
+            let content = if kept.is_empty() {
+                Value::String(String::new())
+            } else {
+                Value::Array(kept)
+            };
+            message.insert("content".to_string(), content);
+            Value::Object(message)
+        }
+        other => other,
+    }
+}
+
+fn is_unsigned_thinking_block(block: &Value) -> bool {
+    if block.get("type").and_then(Value::as_str) != Some("thinking") {
+        return false;
+    }
+    !matches!(
+        block.get("signature").and_then(Value::as_str),
+        Some(signature) if !signature.is_empty()
+    )
+}
+
+fn messages_url(base_url: Option<&str>) -> String {
+    let base_url = base_url
+        .unwrap_or(DEFAULT_ANTHROPIC_BASE_URL)
+        .trim_end_matches('/');
+    if base_url.ends_with("/v1/messages") {
+        base_url.to_string()
+    } else if base_url.ends_with("/v1") {
+        format!("{base_url}/messages")
+    } else {
+        format!("{base_url}/v1/messages")
+    }
+}
+
+fn anthropic_api_key(configured: Option<&str>) -> Option<String> {
+    // Resolve per call so long-lived backends can pick up rotated environment credentials.
+    configured
+        .map(str::to_string)
+        .or_else(|| env::var(ANTHROPIC_API_KEY_ENV).ok())
+        .filter(|value| !value.trim().is_empty())
+}
+
+fn anthropic_sse_stream(response: reqwest::Response) -> BoxResponseStream {
+    Box::pin(try_stream! {
+        let mut chunks = response.bytes_stream();
+        let mut buffer = Vec::new();
+
+        while let Some(chunk) = chunks.next().await {
+            let chunk = chunk.map_err(|error| {
+                SwitchyardError::Upstream(format!("Anthropic stream read failed: {error}"))
+            })?;
+            buffer.extend_from_slice(&chunk);
+
+            while let Some(frame) = drain_next_sse_frame(&mut buffer, "Anthropic")? {
+                match parse_json_sse_frame(&frame, "Anthropic", None)? {
+                    ParsedSseFrame::Json(value) => yield StreamEvent::Json(value),
+                    ParsedSseFrame::Done | ParsedSseFrame::Empty => {}
+                }
+            }
+        }
+
+        if has_non_whitespace_bytes(&buffer) {
+            let frame = decode_sse_frame(&buffer, "Anthropic")?;
+            match parse_json_sse_frame(&frame, "Anthropic", None)? {
+                ParsedSseFrame::Json(value) => yield StreamEvent::Json(value),
+                ParsedSseFrame::Done | ParsedSseFrame::Empty => {}
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use serde_json::json;
+    use switchyard_core::{EndpointConfig, LlmTargetId, ModelId};
+
+    use super::*;
+
+    struct FakeAnthropicTransport {
+        requests: Mutex<Vec<AnthropicHttpRequest>>,
+        response: Mutex<Option<Result<AnthropicHttpResponse>>>,
+    }
+
+    impl FakeAnthropicTransport {
+        fn with_error(message: &str) -> Self {
+            Self {
+                requests: Mutex::new(Vec::new()),
+                response: Mutex::new(Some(Err(SwitchyardError::Upstream(message.to_string())))),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl AnthropicTransport for FakeAnthropicTransport {
+        async fn send(&self, request: AnthropicHttpRequest) -> Result<AnthropicHttpResponse> {
+            self.requests
+                .lock()
+                .map_err(|_| {
+                    SwitchyardError::Other("fake transport request mutex poisoned".to_string())
+                })?
+                .push(request);
+            self.response
+                .lock()
+                .map_err(|_| {
+                    SwitchyardError::Other("fake transport response mutex poisoned".to_string())
+                })?
+                .take()
+                .ok_or_else(|| {
+                    SwitchyardError::Other("fake transport response already consumed".to_string())
+                })?
+        }
+    }
+
+    fn anthropic_target() -> LlmTarget {
+        LlmTarget {
+            id: LlmTargetId::from_static("primary"),
+            model: ModelId::from_static("target-claude"),
+            format: BackendFormat::Anthropic,
+            endpoint: EndpointConfig {
+                base_url: Some("https://example.test/v1".to_string()),
+                api_key: Some("secret".to_string()),
+                timeout_secs: None,
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn transport_errors_are_backend_errors() -> Result<()> {
+        let transport = Arc::new(FakeAnthropicTransport::with_error("upstream exploded"));
+        let backend = AnthropicNativeBackend::with_transport(anthropic_target(), transport)?;
+        let request = ChatRequest::anthropic(json!({
+            "model": "client-model",
+            "max_tokens": 128,
+            "messages": [],
+        }));
+        let mut ctx = ProxyContext::new();
+
+        let Err(error) = backend.call(&mut ctx, &request).await else {
+            return Err(SwitchyardError::Other(
+                "backend call should fail".to_string(),
+            ));
+        };
+
+        assert!(matches!(error, SwitchyardError::Upstream(_)));
+        assert!(error.to_string().contains("upstream exploded"));
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_openai_targets() -> Result<()> {
+        let mut target = anthropic_target();
+        target.format = BackendFormat::OpenAi;
+
+        let Err(error) = AnthropicNativeBackend::new(target) else {
+            return Err(SwitchyardError::Other(
+                "OpenAI target should be rejected".to_string(),
+            ));
+        };
+
+        assert!(matches!(error, SwitchyardError::InvalidConfig(_)));
+        Ok(())
+    }
+
+    #[test]
+    fn formats_messages_urls_for_root_v1_and_explicit_paths() {
+        assert_eq!(
+            messages_url(Some("https://example.test")),
+            "https://example.test/v1/messages"
+        );
+        assert_eq!(
+            messages_url(Some("https://example.test/v1")),
+            "https://example.test/v1/messages"
+        );
+        assert_eq!(
+            messages_url(Some("https://example.test/v1/messages")),
+            "https://example.test/v1/messages"
+        );
+    }
+
+    #[test]
+    fn parses_anthropic_sse_json_frames() -> Result<()> {
+        let ParsedSseFrame::Json(value) = parse_json_sse_frame(
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m\"}}\n",
+            "Anthropic",
+            None,
+        )?
+        else {
+            return Err(SwitchyardError::Other(
+                "JSON frame should produce a JSON value".to_string(),
+            ));
+        };
+        assert_eq!(value["type"], "message_start");
+        assert!(matches!(
+            parse_json_sse_frame("event: ping\n\n", "Anthropic", None)?,
+            ParsedSseFrame::Empty
+        ));
+        Ok(())
+    }
+}

@@ -9,10 +9,10 @@ Uses actual trace data from tmp/output/logs to verify whether the observed
   (b) A bug in our Responses API → Chat Completions translation layer
   (c) User misinterpretation of the logs
 
-CONCLUSION: It's (b) — a bug in _convert_input_items_to_messages().
-The function doesn't flush the pending tool block at turn boundaries
-(function_call_output → function_call transition), so all tool calls
-across all turns get merged into one giant assistant message.
+CONCLUSION: It's (b) — a bug in Responses input-item translation. The
+translator didn't flush the pending tool block at turn boundaries
+(function_call_output → function_call transition), so tool calls across turns
+were merged into one assistant message.
 """
 
 import json
@@ -20,11 +20,15 @@ from pathlib import Path
 
 import pytest
 
-from switchyard.lib.translation.responses_openai import (
-    _convert_input_items_to_messages,
-)
+from switchyard_rust.translation import TranslationEngine
 
 TRACE_DIR = Path(__file__).parent.parent / "tmp" / "output" / "logs" / "openai"
+ENGINE = TranslationEngine()
+
+
+def _responses_items_to_messages(items: list) -> list:
+    body = ENGINE.translate_request("openai_responses", "openai_chat", {"input": items})
+    return list(body.get("messages", []))
 
 
 # ---------------------------------------------------------------------------
@@ -94,7 +98,7 @@ class TestTraceStructuralAnalysis:
         """Trace 3: Captured before fix — turns 1+2 merged into single assistant msg.
 
         These traces were recorded with the old buggy translation layer.
-        After the fix in _convert_input_items_to_messages(), new traces
+        After the fix in _responses_items_to_messages(), new traces
         would show separate assistant messages per turn.
         """
         traces = _load_traces()
@@ -156,7 +160,7 @@ class TestTraceStructuralAnalysis:
 # ---------------------------------------------------------------------------
 
 class TestTranslationLayerMultiTurnBug:
-    """Reproduce the turn-merging bug using _convert_input_items_to_messages()
+    """Reproduce the turn-merging bug using _responses_items_to_messages()
     with input items reconstructed from the trace data."""
 
     @staticmethod
@@ -287,7 +291,7 @@ class TestTranslationLayerMultiTurnBug:
           user → assistant(2 calls) → 2 tools → assistant(7 calls) → 7 tools
         """
         items = self._make_two_turn_input()
-        messages = _convert_input_items_to_messages(items)
+        messages = _responses_items_to_messages(items)
 
         user_msgs = [m for m in messages if m["role"] == "user"]
         asst_msgs = [m for m in messages if m["role"] == "assistant"]
@@ -344,7 +348,7 @@ class TestTranslationLayerMultiTurnBug:
                 "output": "result_b",
             },
         ]
-        messages = _convert_input_items_to_messages(items)
+        messages = _responses_items_to_messages(items)
 
         asst_msgs = [m for m in messages if m["role"] == "assistant"]
         assert len(asst_msgs) == 1
@@ -378,7 +382,7 @@ class TestTranslationLayerMultiTurnBug:
             {"type": "function_call_output", "call_id": "t3_a", "output": "content1"},
             {"type": "function_call_output", "call_id": "t3_b", "output": "content2"},
         ]
-        messages = _convert_input_items_to_messages(items)
+        messages = _responses_items_to_messages(items)
 
         asst_msgs = [m for m in messages if m["role"] == "assistant"]
         tool_msgs = [m for m in messages if m["role"] == "tool"]
@@ -412,7 +416,7 @@ class TestBugLocation:
             {"type": "function_call", "name": "tool_b", "call_id": "b", "arguments": "{}"},
             {"type": "function_call_output", "call_id": "b", "output": "done_b"},
         ]
-        messages = _convert_input_items_to_messages(items)
+        messages = _responses_items_to_messages(items)
 
         asst_msgs = [m for m in messages if m["role"] == "assistant"]
 
@@ -435,7 +439,7 @@ class TestBugLocation:
             {"type": "function_call", "name": "tool_b", "call_id": "b", "arguments": "{}"},
             {"type": "function_call_output", "call_id": "b", "output": "done_b"},
         ]
-        messages = _convert_input_items_to_messages(items)
+        messages = _responses_items_to_messages(items)
 
         asst_msgs = [m for m in messages if m["role"] == "assistant"]
         # This works correctly: 3 assistant messages (tool_a, text, tool_b)

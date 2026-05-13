@@ -16,15 +16,15 @@ from pathlib import Path
 
 import pytest
 
-from switchyard.lib.backends.backend_tier import BackendFormat, BackendTier
-from switchyard.lib.backends.oss_router_llm_backend import CTX_OSS_ROUTER_TIER
-from switchyard.lib.chat_request.openai_chat import OpenAIChatRequest
+from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
 from switchyard.lib.factories.oss_router import OSSRouterConfig, OSSRouterTier
 from switchyard.lib.processors.plugin_routing_request_processor import (
+    CTX_OSS_ROUTER_TIER,
     PluginRoutingRequestProcessor,
 )
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.recipes import SwitchyardRecipes
+from switchyard_rust.core import ChatRequest
 
 ECHO_ROUTER = (
     Path(__file__).resolve().parent.parent
@@ -36,15 +36,15 @@ def _config(tier_label: str) -> OSSRouterConfig:
     return OSSRouterConfig(
         plugin_command=[sys.executable, "-u", str(ECHO_ROUTER), "--tier", tier_label],
         tiers=(
-            OSSRouterTier(label="strong", tier=BackendTier(
+            OSSRouterTier(label="strong", tier=LlmTarget(
                 model="strong/model",
-                backend_format=BackendFormat.OPENAI,
+                format=BackendFormat.OPENAI,
                 api_key="k",
                 base_url="https://example/v1",
             )),
-            OSSRouterTier(label="weak", tier=BackendTier(
+            OSSRouterTier(label="weak", tier=LlmTarget(
                 model="weak/model",
-                backend_format=BackendFormat.OPENAI,
+                format=BackendFormat.OPENAI,
                 api_key="k",
                 base_url="https://example/v1",
             )),
@@ -66,7 +66,7 @@ async def test_echo_router_routes_through_recipe() -> None:
     await proc.startup()
     try:
         ctx = ProxyContext()
-        request = OpenAIChatRequest(body={
+        request = ChatRequest.openai_chat(body={
             "model": "ignored-by-processor",
             "messages": [{"role": "user", "content": "hello"}],
         })

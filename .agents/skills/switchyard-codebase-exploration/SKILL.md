@@ -5,12 +5,13 @@ description: Use when modifying, debugging, reviewing, refactoring, renaming, re
 
 # Switchyard Codebase Exploration
 
-> TODO: add Rust pieces later. The Rust crates under `crates/` (switchyard-core,
-> switchyard-translation, switchyard-components, switchyard-py) live on the
-> `feat/rust-core` feature branch. Once they land on `main`, extend
-> `codebase_map.py` to scan `crates/**/src/`, classify Rust traits/impls, and
-> include `crates/*/tests/` in the test-relation index. Until then this skill
-> only covers Python sources under `switchyard/`, `tests/`, and `examples/`.
+> Rust crates under `crates/` are active on the Rust core branch. The current
+> `codebase_map.py` helper still scans Python sources only, so Rust migration
+> work must manually inspect `crates/switchyard-core`, `crates/switchyard-components`,
+> `crates/switchyard-translation`, `crates/switchyard-py`, and `crates/*/tests`.
+> Direct PyO3 bindings for concrete components live under
+> `crates/switchyard-py/src/component_bindings/` with Python lazy exports in
+> `switchyard_rust/components.py`.
 
 ## Overview
 
@@ -39,7 +40,7 @@ factory wiring, exports, tests, and optional dependency boundaries move often.
 Before making a code change, be able to name:
 
 - the client ingress path: CLI, FastAPI endpoint, Python API, or factory host
-- the chain slot touched: `RequestProcessor`, `LLMBackend`, `ResponseProcessor`, `ResponseTranslator`, or wiring only
+- the chain slot touched: `RequestProcessor`, `LLMBackend`, `ResponseProcessor`, `TranslationEngine`, or wiring only
 - the wire formats involved: OpenAI Chat, Anthropic Messages, OpenAI Responses, streaming/non-streaming
 - the factory/recipe/export path that exposes the behavior
 - the focused tests and the broad validation gate to run
@@ -146,7 +147,7 @@ When touching any chain component, reread:
 - `switchyard/lib/response_pipeline.py`
 - `switchyard/lib/proxy_context.py`
 
-Keep the shape fixed: `RequestProcessor* → LLMBackend → ResponseProcessor* → ResponseTranslator`.
+Keep the shape fixed: `RequestProcessor* → LLMBackend → ResponseProcessor* → TranslationEngine`.
 All role methods are async. Use `ctx.metadata` for cross-component state.
 
 ### 4. Wiring Packet
@@ -196,7 +197,7 @@ Use these rings as starting points, not replacements for dynamic search.
   endpoint-specific tests.
 - Translation: `lib/translation/request_engine.py`, `response_engine.py`, provider conversion
   modules, `lib/translators/default_response_translator.py`, translation chaos tests.
-- Routing/backends: `backend_tier.py`, `backend_format_resolver.py`, concrete backend,
+- Routing/backends: `llm_target.py`, `backend_format_resolver.py`, concrete backend,
   `multi_llm_backend.py`, stats wrapper, processor/factory for that router, routing tests.
 - Factories/recipes: factory config model, part-builders, `MiddlewareBundle`, registry tests,
   recipe tests, public exports.
@@ -208,7 +209,7 @@ Use these rings as starting points, not replacements for dynamic search.
 ## Common Traps
 
 - `switchyard` is the package and CLI name; do not reintroduce `nemo_switchyard` imports or docs.
-- Do not change role ABCs, chain shape, public API exports, HTTP endpoints, or dependencies without
+- Do not change Rust-owned role classes, chain shape, public API exports, HTTP endpoints, or dependencies without
   explicit user intent.
 - Keep optional heavy/server/CLI/intake dependencies out of top-level imports and default install
   paths. Lazy imports in factories and `switchyard/__init__.__getattr__` are deliberate.
@@ -218,7 +219,7 @@ Use these rings as starting points, not replacements for dynamic search.
 - Random routing uses `strong_probability` (`rng.random() < strong_probability`); do not revive the
   old inverted threshold semantics.
 - Stats paths often require a shared `StatsAccumulator` across request/response processors and
-  `StatsLLMBackend`.
+  `StatsLlmBackend`.
 - Pytest has `addopts = "-x"`; use `--no-x` when triaging all failures.
 - Generated docs artifacts and local virtualenvs are not CI inputs; remove them or keep them out of
   local validation.

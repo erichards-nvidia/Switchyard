@@ -20,10 +20,8 @@ from switchyard.experimental.deterministic_routing.plan_executor import (
     PlanningTriggerMode,
     parse_execution_plan,
 )
-from switchyard.lib.chat_request.anthropic import AnthropicChatRequest
-from switchyard.lib.chat_request.openai_chat import OpenAIChatRequest
-from switchyard.lib.chat_request.openai_responses import ResponsesChatRequest
 from switchyard.lib.proxy_context import ProxyContext
+from switchyard_rust.core import ChatRequest
 
 
 class _FakePlannerClient:
@@ -73,8 +71,8 @@ def _plan_json(**overrides: Any) -> str:
     return json.dumps(payload)
 
 
-def _openai_request() -> OpenAIChatRequest:
-    return OpenAIChatRequest(cast(Any, {
+def _openai_request() -> ChatRequest:
+    return ChatRequest.openai_chat(cast(Any, {
         "model": "client-model",
         "messages": [{"role": "user", "content": "refactor auth middleware"}],
     }))
@@ -159,7 +157,7 @@ async def test_planning_processor_injects_anthropic_system_prompt() -> None:
         PlanningConfig(model="planner-model"),
         client=fake,
     )
-    req = AnthropicChatRequest(cast(Any, {
+    req = ChatRequest.anthropic(cast(Any, {
         "model": "claude-test",
         "max_tokens": 128,
         "system": "Existing system.",
@@ -178,7 +176,7 @@ async def test_planning_processor_injects_responses_input_string() -> None:
         PlanningConfig(model="planner-model"),
         client=fake,
     )
-    req = ResponsesChatRequest(cast(Any, {
+    req = ChatRequest.openai_responses(cast(Any, {
         "model": "gpt-test",
         "input": "refactor auth middleware",
     }))

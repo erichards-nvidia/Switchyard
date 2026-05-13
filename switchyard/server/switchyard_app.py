@@ -45,22 +45,22 @@ def build_switchyard_app(switchyard: Switchyard | MiddlewareRegistry) -> FastAPI
     - ``GET  /health``              (liveness — always 200 when the process is up)
 
     All three LLM routes go through the same chain — translation
-    between wire formats is handled by ``ChatRequestTranslationEngine``
-    inside the backend and ``ChatResponseTranslationEngine`` inside the
+    between wire formats is handled by ``TranslationEngine``
+    inside the backend and ``TranslationEngine`` inside the
     translator.
 
     Example::
 
-        from switchyard.lib.llm_client import OpenAILLMClient
-        from switchyard.lib.backends import OpenAILLMBackend
-        from switchyard.lib.translators import DefaultResponseTranslator
+        from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
+        from switchyard.lib.backends import OpenAiNativeBackend
+        from switchyard_rust.translation import TranslationEngine
         from switchyard.lib.switchyard import Switchyard
         from switchyard import build_switchyard_app
         import uvicorn
 
         switchyard = Switchyard(
-            backend=OpenAILLMBackend(OpenAILLMClient(api_key="...")),
-            translator=DefaultResponseTranslator(),
+            backend=OpenAiNativeBackend(LlmTarget(model="gpt-4o", format=BackendFormat.OPENAI)),
+            translator=TranslationEngine(),
         )
         uvicorn.run(build_switchyard_app(switchyard), port=4000)
     """

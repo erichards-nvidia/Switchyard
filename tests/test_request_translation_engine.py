@@ -1,18 +1,15 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for ChatRequestTranslationEngine."""
+"""Tests for the unified TranslationEngine request wrapper."""
 
 import copy
+import json
 
-import pytest
+from switchyard_rust.core import ChatRequest, ChatRequestType, request_type_matches
+from switchyard_rust.translation import TranslationEngine
 
-from switchyard.lib.chat_request.anthropic import AnthropicChatRequest
-from switchyard.lib.chat_request.openai_chat import OpenAIChatRequest
-from switchyard.lib.chat_request.openai_responses import ResponsesChatRequest
-from switchyard.lib.translation.request_engine import ChatRequestTranslationEngine
-
-E = ChatRequestTranslationEngine
+E = TranslationEngine()
 
 
 # =========================================================================
@@ -22,24 +19,24 @@ E = ChatRequestTranslationEngine
 
 class TestToOpenAIChat:
     def test_openai_passthrough(self):
-        """OpenAIChatRequest passes through unchanged (same object)."""
+        """OpenAI chat requests pass through unchanged (same object)."""
         body = {"model": "gpt-4o", "messages": [{"role": "user", "content": "Hi"}]}
-        req = OpenAIChatRequest(body)
-        result = E.to_openai_chat(req)
+        req = ChatRequest.openai_chat(body)
+        result = E.request_to(ChatRequestType.OPENAI_CHAT, req)
         assert result is req
 
     def test_anthropic_to_openai_basic(self):
-        """AnthropicChatRequest is converted to OpenAIChatRequest."""
+        """Anthropic requests are converted to OpenAI chat requests."""
         body = {
             "model": "claude-sonnet-4-20250514",
             "messages": [{"role": "user", "content": "Hello"}],
             "max_tokens": 1024,
             "system": "Be helpful.",
         }
-        req = AnthropicChatRequest(body)
-        result = E.to_openai_chat(req)
+        req = ChatRequest.anthropic(body)
+        result = E.request_to(ChatRequestType.OPENAI_CHAT, req)
 
-        assert isinstance(result, OpenAIChatRequest)
+        assert request_type_matches(result, ChatRequestType.OPENAI_CHAT)
         msgs = result.body["messages"]
         # System prompt becomes first message
         assert msgs[0]["role"] == "system"
@@ -66,37 +63,37 @@ class TestToOpenAIChat:
                 }
             ],
         }
-        req = AnthropicChatRequest(body)
-        result = E.to_openai_chat(req)
+        req = ChatRequest.anthropic(body)
+        result = E.request_to(ChatRequestType.OPENAI_CHAT, req)
 
-        assert isinstance(result, OpenAIChatRequest)
+        assert request_type_matches(result, ChatRequestType.OPENAI_CHAT)
         tools = result.body.get("tools", [])
         assert len(tools) == 1
         assert tools[0]["function"]["name"] == "get_weather"
 
     def test_anthropic_to_openai_does_not_mutate_original(self):
-        """The original AnthropicChatRequest body is not modified."""
+        """The original Anthropic request body is not modified."""
         body = {
             "model": "claude-sonnet-4-20250514",
             "messages": [{"role": "user", "content": "Hi"}],
             "max_tokens": 1024,
         }
         original = copy.deepcopy(body)
-        req = AnthropicChatRequest(body)
-        E.to_openai_chat(req)
+        req = ChatRequest.anthropic(body)
+        E.request_to(ChatRequestType.OPENAI_CHAT, req)
         assert req.body == original
 
     def test_responses_to_openai_basic(self):
-        """ResponsesChatRequest is converted to OpenAIChatRequest."""
+        """Responses requests are converted to OpenAI chat requests."""
         body = {
             "model": "gpt-4o",
             "input": "Hello world",
             "instructions": "Be brief.",
         }
-        req = ResponsesChatRequest(body)
-        result = E.to_openai_chat(req)
+        req = ChatRequest.openai_responses(body)
+        result = E.request_to(ChatRequestType.OPENAI_CHAT, req)
 
-        assert isinstance(result, OpenAIChatRequest)
+        assert request_type_matches(result, ChatRequestType.OPENAI_CHAT)
         msgs = result.body["messages"]
         assert msgs[0]["role"] == "system"
         assert msgs[0]["content"] == "Be brief."
@@ -119,19 +116,19 @@ class TestToOpenAIChat:
                 }
             ],
         }
-        req = ResponsesChatRequest(body)
-        result = E.to_openai_chat(req)
+        req = ChatRequest.openai_responses(body)
+        result = E.request_to(ChatRequestType.OPENAI_CHAT, req)
 
         tools = result.body.get("tools", [])
         assert len(tools) == 1
         assert tools[0]["function"]["name"] == "get_weather"
 
     def test_responses_to_openai_does_not_mutate_original(self):
-        """The original ResponsesChatRequest body is not modified."""
+        """The original Responses request body is not modified."""
         body = {"model": "gpt-4o", "input": "Hi"}
         original = copy.deepcopy(body)
-        req = ResponsesChatRequest(body)
-        E.to_openai_chat(req)
+        req = ChatRequest.openai_responses(body)
+        E.request_to(ChatRequestType.OPENAI_CHAT, req)
         assert req.body == original
 
     def test_anthropic_only_top_level_fields_dropped(self):
@@ -157,8 +154,8 @@ class TestToOpenAIChat:
             "context_management": {"strategy": "auto"},
             "made_up_beta_field": "future-proofing",
         }
-        req = AnthropicChatRequest(body)
-        result = E.to_openai_chat(req)
+        req = ChatRequest.anthropic(body)
+        result = E.request_to(ChatRequestType.OPENAI_CHAT, req)
         for field in (
             "thinking", "cache_control", "container", "inference_geo",
             "output_config", "context_management", "made_up_beta_field",
@@ -168,6 +165,44 @@ class TestToOpenAIChat:
                 "OpenAI SDK would reject with TypeError"
             )
 
+    def test_anthropic_thinking_content_blocks_do_not_leak_to_openai(self):
+        """Anthropic thinking blocks are preserved internally, not sent as Chat content."""
+        body = {
+            "model": "claude-opus-4-20250514",
+            "messages": [
+                {"role": "user", "content": "Use the tool."},
+                {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "thinking",
+                            "thinking": "I should call the tool.",
+                            "signature": "sig-abc",
+                        },
+                        {"type": "redacted_thinking", "data": "encrypted"},
+                        {
+                            "type": "tool_use",
+                            "id": "toolu_1",
+                            "name": "lookup",
+                            "input": {"query": "status"},
+                        },
+                    ],
+                },
+            ],
+            "tools": [{"name": "lookup", "input_schema": {"type": "object"}}],
+            "max_tokens": 2048,
+        }
+        req = ChatRequest.anthropic(body)
+        result = E.request_to(ChatRequestType.OPENAI_CHAT, req)
+
+        assistant = result.body["messages"][1]
+        assert assistant["role"] == "assistant"
+        assert assistant["content"] is None
+        assert "reasoning_content" not in assistant
+        assert assistant["tool_calls"][0]["function"]["name"] == "lookup"
+        assert "thinking" not in str(result.body)
+        assert "redacted_thinking" not in str(result.body)
+
 
 # =========================================================================
 # to_anthropic
@@ -176,18 +211,18 @@ class TestToOpenAIChat:
 
 class TestToAnthropic:
     def test_anthropic_passthrough(self):
-        """AnthropicChatRequest passes through unchanged."""
+        """Anthropic requests pass through unchanged."""
         body = {
             "model": "claude-sonnet-4-20250514",
             "messages": [{"role": "user", "content": "Hi"}],
             "max_tokens": 1024,
         }
-        req = AnthropicChatRequest(body)
-        result = E.to_anthropic(req)
+        req = ChatRequest.anthropic(body)
+        result = E.request_to(ChatRequestType.ANTHROPIC, req)
         assert result is req
 
     def test_openai_to_anthropic(self):
-        """OpenAIChatRequest is converted to AnthropicChatRequest."""
+        """OpenAI chat requests are converted to Anthropic requests."""
         body = {
             "model": "gpt-4o",
             "messages": [
@@ -196,10 +231,10 @@ class TestToAnthropic:
             ],
             "max_tokens": 1024,
         }
-        req = OpenAIChatRequest(body)
-        result = E.to_anthropic(req)
+        req = ChatRequest.openai_chat(body)
+        result = E.request_to(ChatRequestType.ANTHROPIC, req)
 
-        assert isinstance(result, AnthropicChatRequest)
+        assert request_type_matches(result, ChatRequestType.ANTHROPIC)
         assert result.body["system"] == "Be helpful."
         assert result.body["model"] == "gpt-4o"
 
@@ -213,8 +248,8 @@ class TestToAnthropic:
                 {"role": "user", "content": "Hello"},
             ],
         }
-        req = OpenAIChatRequest(body)
-        result = E.to_anthropic(req)
+        req = ChatRequest.openai_chat(body)
+        result = E.request_to(ChatRequestType.ANTHROPIC, req)
 
         assert result.body["system"] == "System rules.\n\nDeveloper rules."
         assert [m["role"] for m in result.body["messages"]] == ["user"]
@@ -225,8 +260,8 @@ class TestToAnthropic:
             "messages": [{"role": "user", "content": "Hello"}],
             "max_completion_tokens": 512,
         }
-        req = OpenAIChatRequest(body)
-        result = E.to_anthropic(req)
+        req = ChatRequest.openai_chat(body)
+        result = E.request_to(ChatRequestType.ANTHROPIC, req)
         assert result.body["max_tokens"] == 512
 
     def test_openai_to_anthropic_maps_reasoning_effort(self):
@@ -235,8 +270,8 @@ class TestToAnthropic:
             "messages": [{"role": "user", "content": "Hello"}],
             "reasoning_effort": "high",
         }
-        req = OpenAIChatRequest(body)
-        result = E.to_anthropic(req)
+        req = ChatRequest.openai_chat(body)
+        result = E.request_to(ChatRequestType.ANTHROPIC, req)
         assert result.body["thinking"] == {"type": "adaptive"}
         assert result.body["output_config"] == {"effort": "high"}
 
@@ -258,8 +293,8 @@ class TestToAnthropic:
                 }
             ],
         }
-        req = OpenAIChatRequest(body)
-        result = E.to_anthropic(req)
+        req = ChatRequest.openai_chat(body)
+        result = E.request_to(ChatRequestType.ANTHROPIC, req)
         content = result.body["messages"][0]["content"]
         assert content == [
             {"type": "text", "text": "Describe"},
@@ -297,8 +332,8 @@ class TestToAnthropic:
                 {"role": "tool", "tool_call_id": "call_2", "content": "two"},
             ],
         }
-        req = OpenAIChatRequest(body)
-        result = E.to_anthropic(req)
+        req = ChatRequest.openai_chat(body)
+        result = E.request_to(ChatRequestType.ANTHROPIC, req)
 
         tool_result_msg = result.body["messages"][2]
         assert tool_result_msg["role"] == "user"
@@ -325,8 +360,8 @@ class TestToAnthropic:
             ],
             "max_tokens": 1024,
         }
-        req = AnthropicChatRequest(body)
-        result = E.to_openai_chat(req)
+        req = ChatRequest.anthropic(body)
+        result = E.request_to(ChatRequestType.OPENAI_CHAT, req)
         assert result.body["messages"] == [
             {"role": "tool", "tool_call_id": "toolu_1", "content": "72F"},
             {"role": "user", "content": "Now summarize it."},
@@ -361,21 +396,48 @@ class TestToAnthropic:
             ],
             "max_tokens": 1024,
         }
-        req = OpenAIChatRequest(body)
+        req = ChatRequest.openai_chat(body)
 
-        result = E.to_anthropic(req)
+        result = E.request_to(ChatRequestType.ANTHROPIC, req)
 
         messages = result.body["messages"]
         sanitized_id = "call_bad_id_with_space"
         assert messages[1]["content"][0]["id"] == sanitized_id
         assert messages[2]["content"][0]["tool_use_id"] == sanitized_id
 
-    def test_responses_to_anthropic_not_implemented(self):
-        """Responses → Anthropic is not implemented in Phase 1."""
+    def test_openai_unknown_content_does_not_leak_to_anthropic(self):
+        """Unknown OpenAI content is kept as text instead of raw Anthropic blocks."""
+        unknown_part = {"type": "future_openai_part", "payload": {"keep": True}}
+        body = {
+            "model": "gpt-4o",
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "hi"},
+                        unknown_part,
+                    ],
+                }
+            ],
+        }
+        req = ChatRequest.openai_chat(body)
+
+        result = E.request_to(ChatRequestType.ANTHROPIC, req)
+
+        content = result.body["messages"][0]["content"]
+        assert content[1]["type"] == "text"
+        assert json.loads(content[1]["text"]) == unknown_part
+        assert "future_openai_part" not in [
+            block.get("type") for block in content if isinstance(block, dict)
+        ]
+
+    def test_responses_to_anthropic(self):
+        """Responses requests can be converted to Anthropic requests."""
         body = {"model": "gpt-4o", "input": "Hi"}
-        req = ResponsesChatRequest(body)
-        with pytest.raises(NotImplementedError):
-            E.to_anthropic(req)
+        req = ChatRequest.openai_responses(body)
+        result = E.request_to(ChatRequestType.ANTHROPIC, req)
+        assert request_type_matches(result, ChatRequestType.ANTHROPIC)
+        assert result.body["messages"] == [{"role": "user", "content": "Hi"}]
 
 
 # =========================================================================
@@ -385,26 +447,28 @@ class TestToAnthropic:
 
 class TestToResponses:
     def test_responses_passthrough(self):
-        """ResponsesChatRequest passes through unchanged."""
+        """Responses requests pass through unchanged."""
         body = {"model": "gpt-4o", "input": "Hi"}
-        req = ResponsesChatRequest(body)
-        result = E.to_responses(req)
+        req = ChatRequest.openai_responses(body)
+        result = E.request_to(ChatRequestType.OPENAI_RESPONSES, req)
         assert result is req
 
-    def test_openai_to_responses_not_implemented(self):
-        """OpenAI → Responses is not implemented in Phase 1."""
+    def test_openai_to_responses(self):
+        """OpenAI chat requests can be converted to Responses requests."""
         body = {"model": "gpt-4o", "messages": [{"role": "user", "content": "Hi"}]}
-        req = OpenAIChatRequest(body)
-        with pytest.raises(NotImplementedError):
-            E.to_responses(req)
+        req = ChatRequest.openai_chat(body)
+        result = E.request_to(ChatRequestType.OPENAI_RESPONSES, req)
+        assert request_type_matches(result, ChatRequestType.OPENAI_RESPONSES)
+        assert result.body["input"] == "Hi"
 
-    def test_anthropic_to_responses_not_implemented(self):
-        """Anthropic → Responses is not implemented in Phase 1."""
+    def test_anthropic_to_responses(self):
+        """Anthropic requests can be converted to Responses requests."""
         body = {
             "model": "claude-sonnet-4-20250514",
             "messages": [{"role": "user", "content": "Hi"}],
             "max_tokens": 1024,
         }
-        req = AnthropicChatRequest(body)
-        with pytest.raises(NotImplementedError):
-            E.to_responses(req)
+        req = ChatRequest.anthropic(body)
+        result = E.request_to(ChatRequestType.OPENAI_RESPONSES, req)
+        assert request_type_matches(result, ChatRequestType.OPENAI_RESPONSES)
+        assert result.body["input"] == "Hi"

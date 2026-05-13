@@ -11,9 +11,6 @@ from functools import cache
 from importlib.metadata import PackageNotFoundError, version
 from typing import cast
 
-from switchyard.lib.chat_request.base import ChatRequest
-from switchyard.lib.chat_response.base import ChatResponse
-from switchyard.lib.chat_response.openai_chat import CompletionChatResponse
 from switchyard.lib.cost_estimator import MODEL_PRICING, estimate_model_cost
 from switchyard.lib.factories.intake_sink.intake_sink_config import (
     IntakeSinkConfig,
@@ -26,8 +23,15 @@ from switchyard.lib.request_metadata import (
     CTX_REQUEST_METADATA,
     RequestMetadata,
 )
-from switchyard.lib.translation.request_engine import ChatRequestTranslationEngine
-from switchyard.lib.translation.response_engine import ChatResponseTranslationEngine
+from switchyard_rust.core import (
+    ChatRequest,
+    ChatRequestType,
+    ChatResponse,
+    ChatResponseType,
+    request_type_matches,
+    response_type_matches,
+)
+from switchyard_rust.translation import TranslationEngine
 
 JsonObject = dict[str, object]
 
@@ -56,6 +60,7 @@ class IntakePayloadBuilder:
 
     def __init__(self, config: IntakeSinkConfig) -> None:
         self._config = config
+        self._translation = TranslationEngine()
 
     def build(
         self,
@@ -66,7 +71,15 @@ class IntakePayloadBuilder:
         stream: bool,
     ) -> JsonObject:
         """Build a single intake payload."""
-        openai_request = ChatRequestTranslationEngine.to_openai_chat(request_snapshot)
+        openai_request = self._translation.request_to(
+            ChatRequestType.OPENAI_CHAT,
+            request_snapshot,
+        )
+        if not request_type_matches(openai_request, ChatRequestType.OPENAI_CHAT):
+            raise NotImplementedError(
+                f"Intake payloads require an OpenAI Chat-shaped request, got "
+                f"{type(request_snapshot).__name__}",
+            )
         openai_response = self._build_openai_response_dict(response)
         started_at_ms = _coerce_int(ctx.metadata.get(INTAKE_STARTED_AT_MS_KEY))
         ended_at_ms = _coerce_int(ctx.metadata.get(INTAKE_ENDED_AT_MS_KEY))
@@ -117,9 +130,9 @@ class IntakePayloadBuilder:
         return request
 
     def _build_openai_response_dict(self, response: ChatResponse) -> JsonObject:
-        translated = ChatResponseTranslationEngine.to_openai_chat(response)
-        if isinstance(translated, CompletionChatResponse):
-            return cast(JsonObject, translated.body.model_dump(mode="json", exclude_none=True))
+        translated = self._translation.response_to(ChatRequestType.OPENAI_CHAT, response)
+        if response_type_matches(translated, ChatResponseType.OPENAI_COMPLETION):
+            return cast(JsonObject, dict(translated.body))
         raise NotImplementedError(
             f"Intake payloads require an OpenAI Chat-shaped response, got "
             f"{type(response).__name__}",

@@ -10,25 +10,29 @@ from typing import Any
 import pytest
 from openai.types.chat import ChatCompletionChunk
 
-from switchyard.lib.chat_request.base import ChatRequestType
-from switchyard.lib.chat_request.openai_chat import OpenAIChatRequest
-from switchyard.lib.chat_response.anthropic import (
-    AnthropicResponseStream,
-    AnthropicStreamingChatResponse,
-)
-from switchyard.lib.chat_response.openai_chat import ResponseStream, StreamingChatResponse
-from switchyard.lib.chat_response.openai_responses import (
-    ResponsesApiStream,
-    ResponsesApiStreamingChatResponse,
-)
+from switchyard.lib.chat_response.anthropic import AnthropicResponseStream
+from switchyard.lib.chat_response.openai_chat import ResponseStream
+from switchyard.lib.chat_response.openai_responses import ResponsesApiStream
+from switchyard.lib.factories.translate.factory import TranslateConfig
 from switchyard.lib.processors.format_translate import (
     FormatTranslateResponseProcessor,
+    ModelFormatLookupProcessor,
     StampOriginalFormatProcessor,
 )
 from switchyard.lib.proxy_context import (
     CTX_ORIGINAL_FORMAT,
     CTX_ORIGINAL_REQUEST,
+    CTX_PROXY_ACTUAL_MODEL,
+    CTX_TARGET_FORMAT,
     ProxyContext,
+)
+from switchyard_rust.core import (
+    ChatRequest,
+    ChatRequestType,
+    ChatResponse,
+    ChatResponseType,
+    request_type_value,
+    response_type_matches,
 )
 
 
@@ -236,15 +240,47 @@ def _frame_data(frame: str) -> dict[str, Any]:
     return json.loads(data_line.removeprefix("data: "))
 
 
+async def test_model_format_lookup_prefers_rust_selected_model() -> None:
+    processor = ModelFormatLookupProcessor(
+        TranslateConfig(models=[
+            {"model": "rust-selected", "backend_format": "anthropic"},
+            {"model": "legacy-selected", "backend_format": "openai"},
+        ])
+    )
+    ctx = ProxyContext(metadata={CTX_PROXY_ACTUAL_MODEL: "legacy-selected"})
+    ctx.selected_model = "rust-selected"
+
+    await processor.process(
+        ctx,
+        ChatRequest.openai_chat({"model": "client-model", "messages": []}),
+    )
+
+    assert ctx.metadata[CTX_TARGET_FORMAT] == ChatRequestType.ANTHROPIC
+
+
+async def test_model_format_lookup_falls_back_to_legacy_metadata() -> None:
+    processor = ModelFormatLookupProcessor(
+        TranslateConfig(models=[{"model": "legacy-selected", "backend_format": "openai"}])
+    )
+    ctx = ProxyContext(metadata={CTX_PROXY_ACTUAL_MODEL: "legacy-selected"})
+
+    await processor.process(
+        ctx,
+        ChatRequest.anthropic({"model": "client-model", "messages": []}),
+    )
+
+    assert ctx.metadata[CTX_TARGET_FORMAT] == ChatRequestType.OPENAI_CHAT
+
+
 @pytest.mark.asyncio
 async def test_stamp_original_format_preserves_original_body_snapshot() -> None:
     body = {"model": "gpt-client", "messages": [{"role": "user", "content": "hi"}]}
     ctx = ProxyContext()
 
-    await StampOriginalFormatProcessor().process(ctx, OpenAIChatRequest(body))
+    await StampOriginalFormatProcessor().process(ctx, ChatRequest.openai_chat(body))
     body["messages"][0]["content"] = "mutated"
 
-    assert ctx.metadata[CTX_ORIGINAL_FORMAT] is ChatRequestType.OPENAI_CHAT
+    assert request_type_value(ctx.metadata[CTX_ORIGINAL_FORMAT]) == "openai_chat"
     assert ctx.metadata[CTX_ORIGINAL_REQUEST] == {
         "model": "gpt-client",
         "messages": [{"role": "user", "content": "hi"}],
@@ -259,7 +295,7 @@ async def test_streaming_openai_response_translates_back_to_anthropic() -> None:
             CTX_ORIGINAL_REQUEST: {"model": "claude-client"},
         }
     )
-    response = StreamingChatResponse(
+    response = ChatResponse.openai_stream(
         ResponseStream(
             _aiter(
                 [
@@ -272,7 +308,7 @@ async def test_streaming_openai_response_translates_back_to_anthropic() -> None:
 
     result = await FormatTranslateResponseProcessor().process(ctx, response)
 
-    assert isinstance(result, AnthropicStreamingChatResponse)
+    assert response_type_matches(result, ChatResponseType.ANTHROPIC_STREAM)
     events = await _collect(result.stream)
     text = "".join(
         event["delta"]["text"]
@@ -292,13 +328,13 @@ async def test_streaming_openai_length_finish_translates_to_anthropic_max_tokens
             CTX_ORIGINAL_REQUEST: {"model": "claude-client"},
         }
     )
-    response = StreamingChatResponse(
+    response = ChatResponse.openai_stream(
         ResponseStream(_aiter([_chat_chunk(content="truncated", finish_reason="length")]))
     )
 
     result = await FormatTranslateResponseProcessor().process(ctx, response)
 
-    assert isinstance(result, AnthropicStreamingChatResponse)
+    assert response_type_matches(result, ChatResponseType.ANTHROPIC_STREAM)
     events = await _collect(result.stream)
     message_delta = next(event for event in events if event["type"] == "message_delta")
     assert message_delta["delta"]["stop_reason"] == "max_tokens"
@@ -312,7 +348,7 @@ async def test_streaming_openai_response_translates_back_to_responses() -> None:
             CTX_ORIGINAL_REQUEST: {"model": "responses-client", "input": "hi"},
         }
     )
-    response = StreamingChatResponse(
+    response = ChatResponse.openai_stream(
         ResponseStream(
             _aiter(
                 [
@@ -325,7 +361,7 @@ async def test_streaming_openai_response_translates_back_to_responses() -> None:
 
     result = await FormatTranslateResponseProcessor().process(ctx, response)
 
-    assert isinstance(result, ResponsesApiStreamingChatResponse)
+    assert response_type_matches(result, ChatResponseType.OPENAI_RESPONSES_STREAM)
     frames = await _collect(result.stream)
     payloads = [_frame_data(frame) for frame in frames]
     assert payloads[0]["response"]["model"] == "responses-client"
@@ -348,7 +384,7 @@ async def test_streaming_openai_to_responses_keeps_unique_output_indexes() -> No
             CTX_ORIGINAL_REQUEST: {"model": "responses-client", "input": "search"},
         }
     )
-    response = StreamingChatResponse(
+    response = ChatResponse.openai_stream(
         ResponseStream(
             _aiter(
                 [
@@ -362,7 +398,7 @@ async def test_streaming_openai_to_responses_keeps_unique_output_indexes() -> No
 
     result = await FormatTranslateResponseProcessor().process(ctx, response)
 
-    assert isinstance(result, ResponsesApiStreamingChatResponse)
+    assert response_type_matches(result, ChatResponseType.OPENAI_RESPONSES_STREAM)
     payloads = [_frame_data(frame) for frame in await _collect(result.stream)]
     added = [
         (payload["output_index"], payload["item"]["type"])
@@ -394,13 +430,13 @@ async def test_streaming_anthropic_response_translates_back_to_responses() -> No
             CTX_ORIGINAL_REQUEST: {"model": "responses-client", "input": "hi"},
         }
     )
-    response = AnthropicStreamingChatResponse(
+    response = ChatResponse.anthropic_stream(
         AnthropicResponseStream(_aiter(_anthropic_events())),
     )
 
     result = await FormatTranslateResponseProcessor().process(ctx, response)
 
-    assert isinstance(result, ResponsesApiStreamingChatResponse)
+    assert response_type_matches(result, ChatResponseType.OPENAI_RESPONSES_STREAM)
     payloads = [_frame_data(frame) for frame in await _collect(result.stream)]
     assert (
         "".join(
@@ -421,13 +457,13 @@ async def test_streaming_anthropic_response_translates_back_to_openai() -> None:
             CTX_ORIGINAL_REQUEST: {"model": "gpt-client"},
         }
     )
-    response = AnthropicStreamingChatResponse(
+    response = ChatResponse.anthropic_stream(
         AnthropicResponseStream(_aiter(_anthropic_events())),
     )
 
     result = await FormatTranslateResponseProcessor().process(ctx, response)
 
-    assert isinstance(result, StreamingChatResponse)
+    assert response_type_matches(result, ChatResponseType.OPENAI_STREAM)
     chunks = [chunk.model_dump(exclude_none=True) for chunk in await _collect(result.stream)]
     assert chunks[0]["choices"][0]["delta"] == {"role": "assistant"}
     assert chunks[1]["model"] == "claude-upstream"
@@ -452,11 +488,11 @@ async def test_streaming_anthropic_cache_usage_translates_back_to_openai() -> No
         "cache_read_input_tokens": 2,
         "output_tokens": 0,
     }
-    response = AnthropicStreamingChatResponse(AnthropicResponseStream(_aiter(events)))
+    response = ChatResponse.anthropic_stream(AnthropicResponseStream(_aiter(events)))
 
     result = await FormatTranslateResponseProcessor().process(ctx, response)
 
-    assert isinstance(result, StreamingChatResponse)
+    assert response_type_matches(result, ChatResponseType.OPENAI_STREAM)
     chunks = [chunk.model_dump(exclude_none=True) for chunk in await _collect(result.stream)]
     usage = chunks[-1]["usage"]
     assert usage["prompt_tokens"] == 9
@@ -474,13 +510,13 @@ async def test_streaming_responses_response_translates_back_to_openai() -> None:
             CTX_ORIGINAL_REQUEST: {"model": "gpt-client"},
         }
     )
-    response = ResponsesApiStreamingChatResponse(
+    response = ChatResponse.openai_responses_stream(
         ResponsesApiStream(_aiter(_responses_events())),
     )
 
     result = await FormatTranslateResponseProcessor().process(ctx, response)
 
-    assert isinstance(result, StreamingChatResponse)
+    assert response_type_matches(result, ChatResponseType.OPENAI_STREAM)
     chunks = [chunk.model_dump(exclude_none=True) for chunk in await _collect(result.stream)]
     assert chunks[0]["choices"][0]["delta"] == {"role": "assistant"}
     assert chunks[1]["choices"][0]["delta"]["content"] == "hello"
@@ -497,13 +533,13 @@ async def test_streaming_responses_response_translates_back_to_anthropic() -> No
             CTX_ORIGINAL_REQUEST: {"model": "claude-client"},
         }
     )
-    response = ResponsesApiStreamingChatResponse(
+    response = ChatResponse.openai_responses_stream(
         ResponsesApiStream(_aiter(_responses_events())),
     )
 
     result = await FormatTranslateResponseProcessor().process(ctx, response)
 
-    assert isinstance(result, AnthropicStreamingChatResponse)
+    assert response_type_matches(result, ChatResponseType.ANTHROPIC_STREAM)
     events = await _collect(result.stream)
     text = "".join(
         event["delta"]["text"]
@@ -522,13 +558,13 @@ async def test_streaming_anthropic_tool_use_translates_back_to_openai_tool_call(
             CTX_ORIGINAL_REQUEST: {"model": "gpt-client"},
         }
     )
-    response = AnthropicStreamingChatResponse(
+    response = ChatResponse.anthropic_stream(
         AnthropicResponseStream(_aiter(_anthropic_tool_events())),
     )
 
     result = await FormatTranslateResponseProcessor().process(ctx, response)
 
-    assert isinstance(result, StreamingChatResponse)
+    assert response_type_matches(result, ChatResponseType.OPENAI_STREAM)
     chunks = [chunk.model_dump(exclude_none=True) for chunk in await _collect(result.stream)]
     first_tool_delta = chunks[1]["choices"][0]["delta"]["tool_calls"][0]
     args_delta = chunks[2]["choices"][0]["delta"]["tool_calls"][0]

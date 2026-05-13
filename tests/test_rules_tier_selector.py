@@ -28,8 +28,8 @@ from switchyard.experimental.rules_routing.rules_tier_selector import (
     RulesTierSelector,
     select_tier,
 )
-from switchyard.lib.chat_request.openai_chat import OpenAIChatRequest
 from switchyard.lib.proxy_context import CTX_PROXY_ACTUAL_MODEL, ProxyContext
+from switchyard_rust.core import ChatRequest
 
 
 def _config(**overrides: object) -> RoutingConfig:
@@ -71,8 +71,8 @@ def _scoring(
     )
 
 
-def _request(model: str = "gpt-4o", max_tokens: int = 256) -> OpenAIChatRequest:
-    return OpenAIChatRequest(
+def _request(model: str = "gpt-4o", max_tokens: int = 256) -> ChatRequest:
+    return ChatRequest.openai_chat(
         cast(
             "dict",
             {
@@ -305,7 +305,7 @@ async def test_selector_uses_request_max_tokens_for_cost() -> None:
 
 
 async def test_selector_default_max_output_when_request_lacks_field() -> None:
-    request = OpenAIChatRequest(
+    request = ChatRequest.openai_chat(
         cast(
             "dict",
             {

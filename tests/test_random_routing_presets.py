@@ -7,7 +7,7 @@ Covers three concerns:
 
 - **Contract**: each shipping preset returns a valid
   :class:`RandomRoutingConfig` with the documented model pair and
-  tuning; defaults cover connectivity / bias tunables; strict
+  backend format; defaults cover connectivity / bias tunables; strict
   keyword-only API rejects unknown kwargs.
 - **Dispatch**: :meth:`RandomRoutingPresets.get` resolves valid ids,
   rejects unknown ids with a helpful message, and stays in sync with
@@ -20,10 +20,6 @@ from __future__ import annotations
 
 import pytest
 
-from switchyard.lib.backends.llm_backend_tuning import (
-    LLMBackendTuning,
-    ReasoningEffort,
-)
 from switchyard.lib.factories.random_routing import (
     BackendFormat,
     RandomRoutingConfig,
@@ -126,33 +122,14 @@ class TestOpusNemotronSuperContract:
         config = RandomRoutingPresets.opus_nemotron_super()
         assert config.strong.model == _MODEL_OPUS_4_6_BEDROCK
         assert config.weak.model == _MODEL_NEMOTRON_SUPER_V3
-        assert config.strong.backend_format is BackendFormat.OPENAI
-        assert config.weak.backend_format is BackendFormat.OPENAI
+        assert config.strong.format is BackendFormat.OPENAI
+        assert config.weak.format is BackendFormat.OPENAI
         assert config.strong_probability == 0.5
         # Defaults: no creds injected, base_url points at Inference Hub.
         assert config.strong.api_key is None
         assert config.strong.base_url == _INFERENCE_HUB
         assert config.weak.api_key is None
         assert config.weak.base_url == _INFERENCE_HUB
-
-    def test_default_tuning_high_reasoning(self):
-        """Strong = 128k output budget; Nemotron weak tier gets 8192.
-
-        Nemotron Super v3 enforces ``prompt + max_tokens ≤ 131072`` —
-        the 128k fallback that works for Opus / MiniMax / Kimi leaves
-        only 3,072 prompt budget on Nemotron, which terminus-2 blows
-        past within a few turns.  Weak-tier tuning is
-        :func:`_tuning_nemotron` (8,192 output budget).
-        """
-        config = RandomRoutingPresets.opus_nemotron_super()
-        assert config.strong.tuning == LLMBackendTuning(
-            max_output_tokens=128_000,
-            reasoning_effort=ReasoningEffort.HIGH,
-        )
-        assert config.weak.tuning == LLMBackendTuning(
-            max_output_tokens=8_192,
-            reasoning_effort=ReasoningEffort.HIGH,
-        )
 
     def test_credential_overrides_reach_both_tiers(self):
         config = RandomRoutingPresets.opus_nemotron_super(
@@ -185,23 +162,11 @@ class TestGpt5NemotronSuperContract:
         config = RandomRoutingPresets.gpt5_nemotron_super()
         assert config.strong.model == _MODEL_GPT_5_2
         assert config.weak.model == _MODEL_NEMOTRON_SUPER_V3
-        assert config.strong.backend_format is BackendFormat.OPENAI
-        assert config.weak.backend_format is BackendFormat.OPENAI
+        assert config.strong.format is BackendFormat.OPENAI
+        assert config.weak.format is BackendFormat.OPENAI
         assert config.strong_probability == 0.5
         assert config.strong.base_url == _INFERENCE_HUB
         assert config.weak.base_url == _INFERENCE_HUB
-
-    def test_default_tuning_high_reasoning(self):
-        """Same asymmetry as ``opus_nemotron_super``: 128k strong, 8k Nemotron weak."""
-        config = RandomRoutingPresets.gpt5_nemotron_super()
-        assert config.strong.tuning == LLMBackendTuning(
-            max_output_tokens=128_000,
-            reasoning_effort=ReasoningEffort.HIGH,
-        )
-        assert config.weak.tuning == LLMBackendTuning(
-            max_output_tokens=8_192,
-            reasoning_effort=ReasoningEffort.HIGH,
-        )
 
     def test_credential_overrides_reach_both_tiers(self):
         config = RandomRoutingPresets.gpt5_nemotron_super(
@@ -233,19 +198,9 @@ class TestOpusKimiContract:
         config = RandomRoutingPresets.opus_kimi()
         assert config.strong.model == _MODEL_OPUS_4_6_AZURE
         assert config.weak.model == _MODEL_KIMI_K2_6
-        assert config.strong.backend_format is BackendFormat.OPENAI
-        assert config.weak.backend_format is BackendFormat.OPENAI
+        assert config.strong.format is BackendFormat.OPENAI
+        assert config.weak.format is BackendFormat.OPENAI
         assert config.strong_probability == 0.5
-
-    def test_default_tuning_high_reasoning_128k_budget(self):
-        """Kimi K2.6 supports reasoning natively — weak tier gets HIGH too."""
-        config = RandomRoutingPresets.opus_kimi()
-        expected = LLMBackendTuning(
-            max_output_tokens=128_000,
-            reasoning_effort=ReasoningEffort.HIGH,
-        )
-        assert config.strong.tuning == expected
-        assert config.weak.tuning == expected
 
     def test_credential_overrides_reach_both_tiers(self):
         config = RandomRoutingPresets.opus_kimi(
@@ -268,19 +223,9 @@ class TestOpusMinimaxContract:
         config = RandomRoutingPresets.opus_minimax()
         assert config.strong.model == _MODEL_OPUS_4_6_BEDROCK
         assert config.weak.model == _MODEL_MINIMAX_M2_7
-        assert config.strong.backend_format is BackendFormat.OPENAI
-        assert config.weak.backend_format is BackendFormat.OPENAI
+        assert config.strong.format is BackendFormat.OPENAI
+        assert config.weak.format is BackendFormat.OPENAI
         assert config.strong_probability == 0.5
-
-    def test_default_tuning_high_reasoning_128k_budget(self):
-        """MiniMax M2.7 supports reasoning natively — weak tier gets HIGH too."""
-        config = RandomRoutingPresets.opus_minimax()
-        expected = LLMBackendTuning(
-            max_output_tokens=128_000,
-            reasoning_effort=ReasoningEffort.HIGH,
-        )
-        assert config.strong.tuning == expected
-        assert config.weak.tuning == expected
 
     def test_credential_overrides_reach_both_tiers(self):
         config = RandomRoutingPresets.opus_minimax(
@@ -305,28 +250,16 @@ class TestOpus47NemotronSuperContract:
         assert config.weak.model == _MODEL_NEMOTRON_SUPER_V3
         # Strong tier runs on the Anthropic-native path — Opus 4.7 on
         # Bedrock requires ``thinking.type=adaptive`` + ``output_config.effort``,
-        # which only :class:`AnthropicNativeLLMBackend` emits.  The
+        # which only Rust :class:`AnthropicNativeBackend` emits.  The
         # OpenAI path's LiteLLM translation of ``reasoning_effort`` emits
         # ``thinking.type=enabled`` which Opus 4.7 rejects.
-        assert config.strong.backend_format is BackendFormat.ANTHROPIC
-        assert config.weak.backend_format is BackendFormat.OPENAI
+        assert config.strong.format is BackendFormat.ANTHROPIC
+        assert config.weak.format is BackendFormat.OPENAI
         assert config.strong_probability == 0.5
         assert config.strong.api_key is None
         assert config.strong.base_url == _INFERENCE_HUB
         assert config.weak.api_key is None
         assert config.weak.base_url == _INFERENCE_HUB
-
-    def test_default_tuning_high_reasoning(self):
-        """Same asymmetry as ``opus_nemotron_super``: 128k strong, 8k Nemotron weak."""
-        config = RandomRoutingPresets.opus_47_nemotron_super()
-        assert config.strong.tuning == LLMBackendTuning(
-            max_output_tokens=128_000,
-            reasoning_effort=ReasoningEffort.HIGH,
-        )
-        assert config.weak.tuning == LLMBackendTuning(
-            max_output_tokens=8_192,
-            reasoning_effort=ReasoningEffort.HIGH,
-        )
 
     def test_credential_overrides_reach_both_tiers(self):
         config = RandomRoutingPresets.opus_47_nemotron_super(
@@ -362,18 +295,9 @@ class TestOpus47KimiContract:
         assert config.weak.model == _MODEL_KIMI_K2_6
         # See TestOpus47NemotronSuperContract.test_default_config for
         # why the strong tier runs on the Anthropic-native path.
-        assert config.strong.backend_format is BackendFormat.ANTHROPIC
-        assert config.weak.backend_format is BackendFormat.OPENAI
+        assert config.strong.format is BackendFormat.ANTHROPIC
+        assert config.weak.format is BackendFormat.OPENAI
         assert config.strong_probability == 0.5
-
-    def test_default_tuning_high_reasoning_128k_budget(self):
-        config = RandomRoutingPresets.opus_47_kimi()
-        expected = LLMBackendTuning(
-            max_output_tokens=128_000,
-            reasoning_effort=ReasoningEffort.HIGH,
-        )
-        assert config.strong.tuning == expected
-        assert config.weak.tuning == expected
 
     def test_credential_overrides_reach_both_tiers(self):
         config = RandomRoutingPresets.opus_47_kimi(
@@ -398,18 +322,9 @@ class TestOpus47MinimaxContract:
         assert config.weak.model == _MODEL_MINIMAX_M2_7
         # See TestOpus47NemotronSuperContract.test_default_config for
         # why the strong tier runs on the Anthropic-native path.
-        assert config.strong.backend_format is BackendFormat.ANTHROPIC
-        assert config.weak.backend_format is BackendFormat.OPENAI
+        assert config.strong.format is BackendFormat.ANTHROPIC
+        assert config.weak.format is BackendFormat.OPENAI
         assert config.strong_probability == 0.5
-
-    def test_default_tuning_high_reasoning_128k_budget(self):
-        config = RandomRoutingPresets.opus_47_minimax()
-        expected = LLMBackendTuning(
-            max_output_tokens=128_000,
-            reasoning_effort=ReasoningEffort.HIGH,
-        )
-        assert config.strong.tuning == expected
-        assert config.weak.tuning == expected
 
     def test_credential_overrides_reach_both_tiers(self):
         config = RandomRoutingPresets.opus_47_minimax(
@@ -421,14 +336,14 @@ class TestOpus47MinimaxContract:
 
 
 # ---------------------------------------------------------------------------
-# Strictness — presets reject model/tuning overrides
+# Strictness — presets reject model/format overrides
 # ---------------------------------------------------------------------------
 
 
 class TestStrictness:
     """Presets expose only (api_key, base_url, strong_probability).
 
-    Attempts to override the fixed model pair or tuning must fail at
+    Attempts to override the fixed model pair or backend format must fail at
     the Python level — Python's TypeError on unexpected kwargs is the
     enforcement mechanism, so these tests pin the surface area.
     """
@@ -441,10 +356,6 @@ class TestStrictness:
             "weak_model",
             "strong_backend_format",
             "weak_backend_format",
-            "strong_tuning",
-            "weak_tuning",
-            "strong_max_output_tokens",
-            "weak_reasoning_effort",
         ],
     )
     def test_preset_rejects_unknown_kwarg(self, recipe_id, forbidden_kwarg):

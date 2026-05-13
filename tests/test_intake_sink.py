@@ -5,9 +5,13 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
 from unittest.mock import AsyncMock, Mock
 
+import httpx
 import pytest
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from openai.types.chat.chat_completion import Choice
@@ -16,16 +20,6 @@ from openai.types.chat.chat_completion_chunk import ChoiceDelta
 from openai.types.chat.chat_completion_message import ChatCompletionMessage
 from openai.types.completion_usage import CompletionUsage
 
-from switchyard.lib.chat_request import OpenAIChatRequest, ResponsesChatRequest
-from switchyard.lib.chat_response import (
-    AnthropicResponseStream,
-    AnthropicStreamingChatResponse,
-    CompletionChatResponse,
-    ResponsesApiStream,
-    ResponsesApiStreamingChatResponse,
-    StreamingChatResponse,
-)
-from switchyard.lib.chat_response.openai_chat import ResponseStream
 from switchyard.lib.factories.intake_sink import IntakeSinkConfig
 from switchyard.lib.processors import (
     IntakeClient,
@@ -36,8 +30,6 @@ from switchyard.lib.processors import (
 from switchyard.lib.processors.intake_payload_builder import (
     INTAKE_ENDED_AT_MS_KEY,
     INTAKE_INBOUND_FORMAT_KEY,
-    INTAKE_REQUEST_SNAPSHOT_KEY,
-    INTAKE_SKIP_KEY,
     INTAKE_STARTED_AT_MS_KEY,
 )
 from switchyard.lib.proxy_context import ProxyContext
@@ -45,7 +37,16 @@ from switchyard.lib.request_metadata import (
     CTX_REQUEST_METADATA,
     IntakeRequestMetadata,
     RequestMetadata,
+    attach_request_metadata,
 )
+from switchyard.lib.roles import LLMBackend
+from switchyard.lib.switchyard import Switchyard
+from switchyard.server.switchyard_app import build_switchyard_app
+from switchyard_rust.core import (
+    ChatRequest,
+    ChatResponse,
+)
+from switchyard_rust.translation import TranslationEngine
 
 
 def _completion(
@@ -163,6 +164,69 @@ class _FakeIntakeClient:
             self.background_errors.append(exc)
 
 
+class _IntakeHttpStub:
+    def __init__(self) -> None:
+        self._server: ThreadingHTTPServer | None = None
+        self._thread: threading.Thread | None = None
+        self._lock = threading.Lock()
+        self._requests: list[dict[str, Any]] = []
+
+    def __enter__(self) -> _IntakeHttpStub:
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("content-length", "0"))
+                raw = self.rfile.read(length)
+                with owner._lock:
+                    owner._requests.append({
+                        "path": self.path,
+                        "authorization": self.headers.get("authorization"),
+                        "body": json.loads(raw.decode("utf-8")),
+                    })
+                response = b"{}"
+                self.send_response(200)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(response)))
+                self.send_header("connection", "close")
+                self.end_headers()
+                self.wfile.write(response)
+
+            def log_message(self, _format: str, *args: object) -> None:
+                return None
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+
+    @property
+    def base_url(self) -> str:
+        if self._server is None:
+            raise RuntimeError("stub server is not running")
+        host, port = self._server.server_address
+        return f"http://{host}:{port}"
+
+    @property
+    def requests(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return list(self._requests)
+
+
+class _StaticCompletionBackend(LLMBackend):
+    async def call(self, _ctx: ProxyContext, _request: ChatRequest) -> ChatResponse:
+        return ChatResponse.openai_completion(_completion(content="endpoint-ok"))
+
+
 def _stub_sdk_client(monkeypatch) -> AsyncMock:
     """Replace ``_build_sdk_client`` so IntakeClient tests don't need the SDK installed."""
     fake = AsyncMock()
@@ -199,7 +263,7 @@ class TestIntakePayloadBuilder:
                 workspace="default",
             )
         )
-        request = ResponsesChatRequest({
+        request = ChatRequest.openai_responses({
             "model": "openai/openai/gpt-5.2",
             "input": "say hi",
         })
@@ -210,14 +274,14 @@ class TestIntakePayloadBuilder:
                     task="developer-session",
                 ),
             ),
-            INTAKE_INBOUND_FORMAT_KEY: request.request_type.value,
+            INTAKE_INBOUND_FORMAT_KEY: request.request_type,
             "_proxy_actual_model": "openai/openai/gpt-5.2",
         })
 
         payload = builder.build(
             ctx=ctx,
             request_snapshot=request,
-            response=CompletionChatResponse(_completion()),
+            response=ChatResponse.openai_completion(_completion()),
             stream=False,
         )
 
@@ -235,19 +299,19 @@ class TestIntakePayloadBuilder:
                 workspace="default",
             )
         )
-        request = OpenAIChatRequest({
+        request = ChatRequest.openai_chat({
             "model": "openai/openai/gpt-5.2",
             "messages": [{"role": "user", "content": "hi"}],
         })
         ctx = ProxyContext(metadata={
-            INTAKE_INBOUND_FORMAT_KEY: request.request_type.value,
+            INTAKE_INBOUND_FORMAT_KEY: request.request_type,
             "_proxy_actual_model": "openai/openai/gpt-5.2",
         })
 
         payload = builder.build(
             ctx=ctx,
             request_snapshot=request,
-            response=CompletionChatResponse(
+            response=ChatResponse.openai_completion(
                 _completion(response_id="chatcmpl-switchyard-stream"),
             ),
             stream=True,
@@ -262,18 +326,18 @@ class TestIntakePayloadBuilder:
                 workspace="default",
             )
         )
-        request = OpenAIChatRequest({
+        request = ChatRequest.openai_chat({
             "model": "openai/openai/gpt-5.2",
             "messages": [{"role": "user", "content": "hi"}],
         })
         ctx = ProxyContext(metadata={
-            INTAKE_INBOUND_FORMAT_KEY: request.request_type.value,
+            INTAKE_INBOUND_FORMAT_KEY: request.request_type,
         })
 
         payload = builder.build(
             ctx=ctx,
             request_snapshot=request,
-            response=CompletionChatResponse(_completion()),
+            response=ChatResponse.openai_completion(_completion()),
             stream=False,
         )
 
@@ -288,12 +352,12 @@ class TestIntakePayloadBuilder:
                 workspace="default",
             )
         )
-        request = OpenAIChatRequest({
+        request = ChatRequest.openai_chat({
             "model": "gpt-4o",
             "messages": [{"role": "user", "content": "hi"}],
         })
         ctx = ProxyContext(metadata={
-            INTAKE_INBOUND_FORMAT_KEY: request.request_type.value,
+            INTAKE_INBOUND_FORMAT_KEY: request.request_type,
             "_proxy_actual_model": "gpt-4o",
             INTAKE_STARTED_AT_MS_KEY: 1_700_000_000_000,
             INTAKE_ENDED_AT_MS_KEY: 1_700_000_001_840,
@@ -302,7 +366,7 @@ class TestIntakePayloadBuilder:
         payload = builder.build(
             ctx=ctx,
             request_snapshot=request,
-            response=CompletionChatResponse(_completion()),
+            response=ChatResponse.openai_completion(_completion()),
             stream=False,
         )
 
@@ -321,7 +385,7 @@ class TestIntakePayloadBuilder:
         assert "ended_at_ms" not in request_switchyard
         assert "duration_ms" not in request_switchyard
         assert request_switchyard["stream"] is False
-        assert request_switchyard["inbound_format"] == request.request_type.value
+        assert request_switchyard["inbound_format"] == request.request_type
 
         # Response no longer carries a switchyard cost block — cost moved to top-level usage.
         assert "switchyard" not in payload["data"]["response"]
@@ -334,19 +398,19 @@ class TestIntakePayloadBuilder:
                 workspace="default",
             )
         )
-        request = OpenAIChatRequest({
+        request = ChatRequest.openai_chat({
             "model": "made-up-model",
             "messages": [{"role": "user", "content": "hi"}],
         })
         ctx = ProxyContext(metadata={
-            INTAKE_INBOUND_FORMAT_KEY: request.request_type.value,
+            INTAKE_INBOUND_FORMAT_KEY: request.request_type,
             "_proxy_actual_model": "made-up-model",
         })
 
         payload = builder.build(
             ctx=ctx,
             request_snapshot=request,
-            response=CompletionChatResponse(_completion(model="made-up-model")),
+            response=ChatResponse.openai_completion(_completion(model="made-up-model")),
             stream=False,
         )
 
@@ -363,19 +427,19 @@ class TestIntakePayloadBuilder:
                 workspace="default",
             )
         )
-        request = OpenAIChatRequest({
+        request = ChatRequest.openai_chat({
             "model": "openai/openai/gpt-5.2",
             "messages": [{"role": "user", "content": "hi"}],
         })
         ctx = ProxyContext(metadata={
-            INTAKE_INBOUND_FORMAT_KEY: request.request_type.value,
+            INTAKE_INBOUND_FORMAT_KEY: request.request_type,
             "_proxy_actual_model": "openai/openai/gpt-5.2",
         })
 
         payload = builder.build(
             ctx=ctx,
             request_snapshot=request,
-            response=CompletionChatResponse(_completion(include_usage=False)),
+            response=ChatResponse.openai_completion(_completion(include_usage=False)),
             stream=False,
         )
 
@@ -389,295 +453,207 @@ class TestIntakePayloadBuilder:
 
 
 class TestIntakeRequestProcessor:
-    async def test_default_policy_skips_without_client_opt_in(self):
+    async def test_returns_request_unchanged_without_client_opt_in(self):
         processor = IntakeRequestProcessor()
         ctx = ProxyContext(metadata={
             CTX_REQUEST_METADATA: RequestMetadata(
                 session_id="session-123",
             ),
         })
-        request = OpenAIChatRequest({
+        request = ChatRequest.openai_chat({
             "model": "gpt-4o",
             "messages": [{"role": "user", "content": "hi"}],
         })
 
-        await processor.process(ctx, request)
+        returned = await processor.process(ctx, request)
 
-        assert ctx.metadata["_intake_session_id"] == "session-123"
-        assert INTAKE_REQUEST_SNAPSHOT_KEY not in ctx.metadata
-        assert ctx.metadata[INTAKE_SKIP_KEY] is True
+        assert returned.body == request.body
 
-    async def test_store_true_opts_in_when_header_absent(self):
+    async def test_store_true_request_still_round_trips_through_rust_processor(self):
         processor = IntakeRequestProcessor()
         ctx = ProxyContext(metadata={
             CTX_REQUEST_METADATA: RequestMetadata(),
         })
-        request = OpenAIChatRequest({
+        request = ChatRequest.openai_chat({
             "model": "gpt-4o",
             "messages": [{"role": "user", "content": "hi"}],
             "store": True,
         })
 
-        await processor.process(ctx, request)
+        returned = await processor.process(ctx, request)
 
-        assert ctx.metadata[INTAKE_SKIP_KEY] is False
-        snapshot = ctx.metadata[INTAKE_REQUEST_SNAPSHOT_KEY]
-        assert isinstance(snapshot, OpenAIChatRequest)
-        assert snapshot is not request
-        assert snapshot.body == request.body
+        assert returned.body == request.body
+        assert returned.body["store"] is True
 
-    async def test_header_overrides_store_toggle(self):
+    async def test_header_false_request_still_round_trips_through_rust_processor(self):
         processor = IntakeRequestProcessor()
         ctx = ProxyContext(metadata={
             CTX_REQUEST_METADATA: RequestMetadata(
                 intake=IntakeRequestMetadata(enabled=False),
             ),
         })
-        request = OpenAIChatRequest({
+        request = ChatRequest.openai_chat({
             "model": "gpt-4o",
             "messages": [{"role": "user", "content": "hi"}],
             "store": True,
         })
 
-        await processor.process(ctx, request)
+        returned = await processor.process(ctx, request)
 
-        assert ctx.metadata[INTAKE_SKIP_KEY] is True
+        assert returned.body == request.body
 
-    async def test_header_true_opts_in(self):
-        processor = IntakeRequestProcessor()
+    async def test_constructor_metadata_opt_out_overrides_store_true_in_rust_context(self):
+        request_processor = IntakeRequestProcessor()
+        request = ChatRequest.openai_chat({
+            "model": "gpt-4o",
+            "messages": [{"role": "user", "content": "hi"}],
+            "store": True,
+        })
         ctx = ProxyContext(metadata={
             CTX_REQUEST_METADATA: RequestMetadata(
-                intake=IntakeRequestMetadata(enabled=True),
+                intake=IntakeRequestMetadata(enabled=False),
             ),
         })
-        request = OpenAIChatRequest({
+
+        with _IntakeHttpStub() as server:
+            response_processor = IntakeResponseProcessor(
+                IntakeSinkConfig(
+                    intake_base_url=server.base_url,
+                    workspace="default",
+                    max_retries=0,
+                )
+            )
+            await request_processor.process(ctx, request)
+            await response_processor.process(ctx, ChatResponse.openai_completion(_completion()))
+            await response_processor.shutdown()
+
+        assert server.requests == []
+
+    async def test_header_opt_in_attached_to_rust_context_posts_payload(self):
+        request_processor = IntakeRequestProcessor()
+        request = ChatRequest.openai_chat({
             "model": "gpt-4o",
             "messages": [{"role": "user", "content": "hi"}],
         })
-
-        await processor.process(ctx, request)
-
-        assert ctx.metadata[INTAKE_SKIP_KEY] is False
-
-    async def test_store_false_skips_when_header_absent(self):
-        processor = IntakeRequestProcessor()
         ctx = ProxyContext()
-        request = OpenAIChatRequest({
+        attach_request_metadata(
+            ctx,
+            RequestMetadata.from_headers({
+                "proxy_x_session_id": "session-123",
+                "x-switchyard-intake-enabled": "true",
+                "x-switchyard-intake-app": "codex",
+                "x-switchyard-intake-task": "developer-session",
+            }),
+        )
+
+        with _IntakeHttpStub() as server:
+            response_processor = IntakeResponseProcessor(
+                IntakeSinkConfig(
+                    intake_base_url=server.base_url,
+                    workspace="default",
+                    max_retries=0,
+                )
+            )
+            await request_processor.process(ctx, request)
+            await response_processor.process(ctx, ChatResponse.openai_completion(_completion()))
+            await response_processor.shutdown()
+
+        assert len(server.requests) == 1
+        payload = server.requests[0]["body"]
+        assert payload["context"]["app"] == "default/codex"
+        assert payload["context"]["task"] == "developer-session"
+        assert payload["context"]["session_id"] == "session-123"
+
+    async def test_header_opt_out_overrides_store_true_in_rust_context(self):
+        request_processor = IntakeRequestProcessor()
+        request = ChatRequest.openai_chat({
             "model": "gpt-4o",
             "messages": [{"role": "user", "content": "hi"}],
-            "store": False,
+            "store": True,
         })
+        ctx = ProxyContext()
+        attach_request_metadata(
+            ctx,
+            RequestMetadata.from_headers({
+                "x-switchyard-intake-enabled": "false",
+            }),
+        )
 
-        await processor.process(ctx, request)
+        with _IntakeHttpStub() as server:
+            response_processor = IntakeResponseProcessor(
+                IntakeSinkConfig(
+                    intake_base_url=server.base_url,
+                    workspace="default",
+                    max_retries=0,
+                )
+            )
+            await request_processor.process(ctx, request)
+            await response_processor.process(ctx, ChatResponse.openai_completion(_completion()))
+            await response_processor.shutdown()
 
-        assert ctx.metadata[INTAKE_SKIP_KEY] is True
+        assert server.requests == []
+
+    async def test_http_endpoint_attaches_headers_to_rust_context(self):
+        request_processor = IntakeRequestProcessor()
+
+        with _IntakeHttpStub() as server:
+            response_processor = IntakeResponseProcessor(
+                IntakeSinkConfig(
+                    intake_base_url=server.base_url,
+                    workspace="default",
+                    max_retries=0,
+                )
+            )
+            switchyard = Switchyard(
+                request_processors=[request_processor],
+                backend=_StaticCompletionBackend(),
+                response_processors=[response_processor],
+                translator=TranslationEngine(),
+            )
+            app = build_switchyard_app(switchyard)
+
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+                base_url="http://test",
+            ) as client:
+                response = await client.post(
+                    "/v1/chat/completions",
+                    headers={
+                        "x-switchyard-intake-enabled": "true",
+                        "x-switchyard-intake-app": "codex",
+                    },
+                    json={
+                        "model": "gpt-4o",
+                        "messages": [{"role": "user", "content": "hi"}],
+                    },
+                )
+            await response_processor.shutdown()
+
+        assert response.status_code == 200, response.text
+        assert len(server.requests) == 1
+        payload = server.requests[0]["body"]
+        assert payload["context"]["app"] == "default/codex"
+        assert payload["data"]["request"]["messages"][0]["content"] == "hi"
 
 
 class TestIntakeResponseProcessor:
-    async def test_skip_metadata_leaves_response_untouched(self):
-        client = _FakeIntakeClient()
-        processor = IntakeResponseProcessor(client.effective_config, client)
-        response = CompletionChatResponse(_completion(content="world"))
-        ctx = ProxyContext(metadata={INTAKE_SKIP_KEY: True})
+    def test_requires_http_sink_base_url(self) -> None:
+        with pytest.raises(RuntimeError, match="intake_base_url"):
+            IntakeResponseProcessor(IntakeSinkConfig())
 
-        returned = await processor.process(ctx, response)
-
-        assert returned is response
-        client.enqueue_background.assert_not_called()
-
-    async def test_non_streaming_response_enqueues_payload(self):
-        client = _FakeIntakeClient()
-        processor = IntakeResponseProcessor(client.effective_config, client)
-        request = OpenAIChatRequest({
-            "model": "openai/openai/gpt-5.2",
-            "messages": [{"role": "user", "content": "hi"}],
-        })
-        ctx = ProxyContext(metadata={
-            CTX_REQUEST_METADATA: RequestMetadata(
-                intake=IntakeRequestMetadata(
-                    app="codex",
-                    task="developer-session",
-                ),
-            ),
-            INTAKE_REQUEST_SNAPSHOT_KEY: request,
-            INTAKE_INBOUND_FORMAT_KEY: request.request_type.value,
-            "_proxy_actual_model": "openai/openai/gpt-5.2",
-        })
-
-        response = CompletionChatResponse(_completion(content="world"))
-        returned = await processor.process(ctx, response)
-
-        assert returned is response
-        client.enqueue_background.assert_called_once()
-        payload = client.background_payloads[0]
-        assert payload["data"]["response"]["choices"][0]["message"]["content"] == "world"
-        assert payload["context"]["app"] == "default/codex"
-        assert payload["context"]["task"] == "developer-session"
-
-    async def test_processor_failures_do_not_break_response(self):
-        client = _FakeIntakeClient()
-        processor = IntakeResponseProcessor(client.effective_config, client)
-        response = CompletionChatResponse(_completion(content="world"))
+    async def test_missing_request_state_leaves_response_untouched(self):
+        processor = IntakeResponseProcessor(
+            IntakeSinkConfig(
+                intake_base_url="http://127.0.0.1:9",
+                workspace="default",
+            )
+        )
+        response = ChatResponse.openai_completion(_completion(content="world"))
         ctx = ProxyContext()
 
         returned = await processor.process(ctx, response)
 
-        assert returned is response
-        client.enqueue_background.assert_called_once()
-        assert client.background_payloads == []
-        assert len(client.background_errors) == 1
-
-    async def test_streaming_response_enqueues_after_stream_end(self):
-        client = _FakeIntakeClient()
-        processor = IntakeResponseProcessor(client.effective_config, client)
-        request = OpenAIChatRequest({
-            "model": "openai/openai/gpt-5.2",
-            "messages": [{"role": "user", "content": "hi"}],
-        })
-        ctx = ProxyContext(metadata={
-            CTX_REQUEST_METADATA: RequestMetadata(),
-            INTAKE_REQUEST_SNAPSHOT_KEY: request,
-            INTAKE_INBOUND_FORMAT_KEY: request.request_type.value,
-            "_proxy_actual_model": "openai/openai/gpt-5.2",
-        })
-
-        async def source() -> AsyncIterator[ChatCompletionChunk]:
-            yield _chunk(content="hel")
-            yield _chunk(
-                content="lo",
-                finish_reason="stop",
-                usage=CompletionUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15),
-            )
-
-        response = StreamingChatResponse(ResponseStream(source()))
-        returned = await processor.process(ctx, response)
-
-        seen = []
-        async for chunk in returned.stream:
-            seen.append(chunk)
-
-        assert len(seen) == 2
-        client.enqueue_background.assert_called_once()
-        payload = client.background_payloads[0]
-        assert payload["data"]["response"]["choices"][0]["message"]["content"] == "hello"
-        assert payload["data"]["response"]["usage"]["total_tokens"] == 15
-
-    async def test_streaming_response_enqueues_after_stream_end_without_usage(self):
-        client = _FakeIntakeClient()
-        processor = IntakeResponseProcessor(client.effective_config, client)
-        request = OpenAIChatRequest({
-            "model": "openai/openai/gpt-5.2",
-            "messages": [{"role": "user", "content": "hi"}],
-        })
-        ctx = ProxyContext(metadata={
-            INTAKE_REQUEST_SNAPSHOT_KEY: request,
-            INTAKE_INBOUND_FORMAT_KEY: request.request_type.value,
-            "_proxy_actual_model": "openai/openai/gpt-5.2",
-        })
-
-        async def source() -> AsyncIterator[ChatCompletionChunk]:
-            yield _chunk(content="hel")
-            yield _chunk(content="lo", finish_reason="stop")
-
-        response = StreamingChatResponse(ResponseStream(source()))
-        returned = await processor.process(ctx, response)
-
-        async for _ in returned.stream:
-            pass
-
-        client.enqueue_background.assert_called_once()
-        payload = client.background_payloads[0]
-        assert payload["data"]["response"]["choices"][0]["message"]["content"] == "hello"
-        assert "usage" not in payload["data"]["response"]
-
-    async def test_anthropic_streaming_response_enqueues_after_stream_end(self):
-        client = _FakeIntakeClient()
-        processor = IntakeResponseProcessor(client.effective_config, client)
-        request = OpenAIChatRequest({
-            "model": "claude-opus-4-6",
-            "messages": [{"role": "user", "content": "hi"}],
-        })
-        ctx = ProxyContext(metadata={
-            INTAKE_REQUEST_SNAPSHOT_KEY: request,
-            INTAKE_INBOUND_FORMAT_KEY: request.request_type.value,
-            "_proxy_actual_model": "claude-opus-4-6",
-        })
-
-        async def source():
-            yield {
-                "type": "message_start",
-                "message": {
-                    "id": "msg_123",
-                    "model": "claude-opus-4-6",
-                    "usage": {"input_tokens": 7},
-                },
-            }
-            yield {
-                "type": "content_block_start",
-                "index": 0,
-                "content_block": {"type": "text", "text": ""},
-            }
-            yield {
-                "type": "content_block_delta",
-                "index": 0,
-                "delta": {"type": "text_delta", "text": "hello"},
-            }
-            yield {
-                "type": "message_delta",
-                "delta": {"stop_reason": "end_turn"},
-                "usage": {"output_tokens": 3},
-            }
-            yield {"type": "message_stop"}
-
-        response = AnthropicStreamingChatResponse(AnthropicResponseStream(source()))
-        returned = await processor.process(ctx, response)
-
-        async for _ in returned.stream:
-            pass
-
-        client.enqueue_background.assert_called_once()
-        payload = client.background_payloads[0]
-        openai_response = payload["data"]["response"]
-        assert openai_response["choices"][0]["message"]["content"] == "hello"
-        assert openai_response["usage"]["prompt_tokens"] == 7
-        assert openai_response["usage"]["completion_tokens"] == 3
-
-    async def test_responses_streaming_response_enqueues_after_stream_end(self):
-        client = _FakeIntakeClient()
-        processor = IntakeResponseProcessor(client.effective_config, client)
-        request = ResponsesChatRequest({
-            "model": "gpt-4o",
-            "input": "hi",
-        })
-        ctx = ProxyContext(metadata={
-            INTAKE_REQUEST_SNAPSHOT_KEY: request,
-            INTAKE_INBOUND_FORMAT_KEY: request.request_type.value,
-            "_proxy_actual_model": "gpt-4o",
-        })
-
-        async def source():
-            yield {
-                "type": "response.created",
-                "response": _responses_response_dict(text="", input_tokens=0, output_tokens=0),
-            }
-            yield {"type": "response.output_text.delta", "delta": "hello"}
-            yield {
-                "type": "response.completed",
-                "response": _responses_response_dict(input_tokens=11, output_tokens=4),
-            }
-
-        response = ResponsesApiStreamingChatResponse(ResponsesApiStream(source()))
-        returned = await processor.process(ctx, response)
-
-        async for _ in returned.stream:
-            pass
-
-        client.enqueue_background.assert_called_once()
-        payload = client.background_payloads[0]
-        openai_response = payload["data"]["response"]
-        assert openai_response["choices"][0]["message"]["content"] == "hello"
-        assert openai_response["usage"]["prompt_tokens"] == 11
-        assert openai_response["usage"]["completion_tokens"] == 4
+        assert returned.body == response.body
 
 
 class TestIntakeClient:

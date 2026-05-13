@@ -1,0 +1,23 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+//! PyO3 bindings for concrete `switchyard-components` implementations.
+
+use pyo3::prelude::*;
+
+mod backends;
+mod config;
+pub(crate) mod intake;
+mod request_processors;
+mod response_processors;
+mod stats;
+
+pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    config::register(module)?;
+    intake::register(module)?;
+    stats::register(module)?;
+    request_processors::register(module)?;
+    response_processors::register(module)?;
+    backends::register(module)?;
+    Ok(())
+}

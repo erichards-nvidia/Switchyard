@@ -20,17 +20,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from switchyard.lib.chat_request.anthropic import AnthropicChatRequest
-from switchyard.lib.chat_request.base import ChatRequest, ChatRequestType
-from switchyard.lib.chat_request.openai_chat import OpenAIChatRequest
-from switchyard.lib.chat_request.openai_responses import ResponsesChatRequest
-from switchyard.lib.chat_response.openai_chat import (
-    CompletionChatResponse,
-    ResponseStream,
-    StreamingChatResponse,
-)
-from switchyard.lib.translation.request_engine import ChatRequestTranslationEngine
-from switchyard.lib.translation.response_engine import ChatResponseTranslationEngine
+from switchyard.lib.chat_response.openai_chat import ResponseStream
+from switchyard_rust.core import ChatRequest, ChatRequestType, ChatResponse, request_type_matches
+from switchyard_rust.translation import TranslationEngine
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -38,16 +30,16 @@ from switchyard.lib.translation.response_engine import ChatResponseTranslationEn
 
 @pytest.fixture
 def req_engine():
-    return ChatRequestTranslationEngine()
+    return TranslationEngine()
 
 
 @pytest.fixture
 def resp_engine():
-    return ChatResponseTranslationEngine()
+    return TranslationEngine()
 
 
-class _AlienChatRequest(ChatRequest):
-    """A ChatRequest subclass unknown to either engine.
+class _AlienChatRequest:
+    """A request-shaped object unknown to either engine.
 
     Used to verify that NotImplementedError is raised with a useful message
     instead of silently passing through or crashing.
@@ -57,8 +49,8 @@ class _AlienChatRequest(ChatRequest):
         self._body = body or {}
 
     @property
-    def request_type(self) -> ChatRequestType:
-        return ChatRequestType.OPENAI_CHAT  # arbitrary
+    def request_type(self) -> str:
+        return "alien"
 
     @property
     def body(self) -> dict[str, Any]:
@@ -131,7 +123,7 @@ def _mock_completion(
                 },
             })
 
-    completion.model_dump = lambda: _make_completion_dict(
+    completion.model_dump = lambda **kwargs: _make_completion_dict(
         content=content,
         tool_calls=tc_dicts,
         finish_reason=finish_reason,
@@ -163,6 +155,7 @@ class MockDelta:
     content: str | None = None
     tool_calls: Any = None
     reasoning: str | None = None
+    reasoning_content: str | None = None
 
 
 @dataclass
@@ -208,7 +201,7 @@ async def _async_chunks(*chunks: Any):
 
 
 class TestRequestEngineEdgeCases:
-    """Edge cases that exercise the ChatRequestTranslationEngine."""
+    """Edge cases that exercise the TranslationEngine."""
 
     # -- Empty / minimal bodies ------------------------------------------
 
@@ -217,16 +210,16 @@ class TestRequestEngineEdgeCases:
         a valid OpenAI request with no messages (except possibly system).
         """
         body = {"model": "claude-sonnet-4-20250514", "messages": [], "max_tokens": 100}
-        req = AnthropicChatRequest(body)
-        result = req_engine.to_openai_chat(req)
-        assert isinstance(result, OpenAIChatRequest)
+        req = ChatRequest.anthropic(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
+        assert request_type_matches(result, ChatRequestType.OPENAI_CHAT)
         assert result.body["messages"] == []
 
     def test_anthropic_empty_model_string(self, req_engine):
         """model="" is falsy -- verify it does NOT get forwarded."""
         body = {"model": "", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 100}
-        req = AnthropicChatRequest(body)
-        result = req_engine.to_openai_chat(req)
+        req = ChatRequest.anthropic(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
         assert "model" not in result.body
 
     def test_anthropic_content_none(self, req_engine):
@@ -236,8 +229,8 @@ class TestRequestEngineEdgeCases:
             "messages": [{"role": "user", "content": None}],
             "max_tokens": 100,
         }
-        req = AnthropicChatRequest(body)
-        result = req_engine.to_openai_chat(req)
+        req = ChatRequest.anthropic(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
         msgs = result.body["messages"]
         assert len(msgs) == 1
         assert msgs[0]["content"] == ""
@@ -249,8 +242,8 @@ class TestRequestEngineEdgeCases:
             "messages": [{"role": "user", "content": 42}],
             "max_tokens": 100,
         }
-        req = AnthropicChatRequest(body)
-        result = req_engine.to_openai_chat(req)
+        req = ChatRequest.anthropic(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
         msgs = result.body["messages"]
         assert msgs[0]["content"] == "42"
 
@@ -263,8 +256,8 @@ class TestRequestEngineEdgeCases:
             "messages": [{"role": "user", "content": True}],
             "max_tokens": 100,
         }
-        req = AnthropicChatRequest(body)
-        result = req_engine.to_openai_chat(req)
+        req = ChatRequest.anthropic(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
         msgs = result.body["messages"]
         # bool is truthy, not a list, not a str => str(True) = "True"
         assert msgs[0]["content"] == "True"
@@ -273,7 +266,8 @@ class TestRequestEngineEdgeCases:
 
     def test_anthropic_structured_system_blocks(self, req_engine):
         """Anthropic system as a list of {type:text} blocks should be
-        concatenated into a single system message.
+        concatenated into a single system message while preserving block
+        boundaries.
         """
         body = {
             "model": "claude-sonnet-4-20250514",
@@ -284,11 +278,11 @@ class TestRequestEngineEdgeCases:
                 {"type": "text", "text": "Be concise."},
             ],
         }
-        req = AnthropicChatRequest(body)
-        result = req_engine.to_openai_chat(req)
+        req = ChatRequest.anthropic(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
         system_msgs = [m for m in result.body["messages"] if m["role"] == "system"]
         assert len(system_msgs) == 1
-        assert system_msgs[0]["content"] == "You are helpful. Be concise."
+        assert system_msgs[0]["content"] == "You are helpful.\n\nBe concise."
 
     def test_anthropic_empty_system_string(self, req_engine):
         """system="" is falsy -- should NOT produce a system message."""
@@ -298,8 +292,8 @@ class TestRequestEngineEdgeCases:
             "max_tokens": 100,
             "system": "",
         }
-        req = AnthropicChatRequest(body)
-        result = req_engine.to_openai_chat(req)
+        req = ChatRequest.anthropic(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
         system_msgs = [m for m in result.body["messages"] if m["role"] == "system"]
         assert len(system_msgs) == 0
 
@@ -313,8 +307,8 @@ class TestRequestEngineEdgeCases:
             "max_tokens": 100,
             "system": "   ",
         }
-        req = AnthropicChatRequest(body)
-        result = req_engine.to_openai_chat(req)
+        req = ChatRequest.anthropic(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
         system_msgs = [m for m in result.body["messages"] if m["role"] == "system"]
         assert len(system_msgs) == 1
         assert system_msgs[0]["content"] == "   "
@@ -330,8 +324,8 @@ class TestRequestEngineEdgeCases:
                 {"type": "image", "source": {"data": "base64..."}},
             ],
         }
-        req = AnthropicChatRequest(body)
-        result = req_engine.to_openai_chat(req)
+        req = ChatRequest.anthropic(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
         system_msgs = [m for m in result.body["messages"] if m["role"] == "system"]
         assert len(system_msgs) == 1
         assert system_msgs[0]["content"] == "Be helpful."
@@ -360,8 +354,8 @@ class TestRequestEngineEdgeCases:
             ],
             "max_tokens": 1024,
         }
-        req = AnthropicChatRequest(body)
-        result = req_engine.to_openai_chat(req)
+        req = ChatRequest.anthropic(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
         msgs = result.body["messages"]
         assert len(msgs) == 1
         assert msgs[0]["role"] == "assistant"
@@ -398,8 +392,8 @@ class TestRequestEngineEdgeCases:
             ],
             "max_tokens": 1024,
         }
-        req = AnthropicChatRequest(body)
-        result = req_engine.to_openai_chat(req)
+        req = ChatRequest.anthropic(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
         tool_msgs = [m for m in result.body["messages"] if m["role"] == "tool"]
         assert len(tool_msgs) == 1
         # Text is preserved
@@ -421,8 +415,8 @@ class TestRequestEngineEdgeCases:
             ],
             "max_tokens": 1024,
         }
-        req = AnthropicChatRequest(body)
-        result = req_engine.to_openai_chat(req)
+        req = ChatRequest.anthropic(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
         msgs = result.body["messages"]
         assert len(msgs) == 1
         assert msgs[0]["content"] == "real block"
@@ -434,8 +428,8 @@ class TestRequestEngineEdgeCases:
             "messages": [{"role": "user", "content": []}],
             "max_tokens": 100,
         }
-        req = AnthropicChatRequest(body)
-        result = req_engine.to_openai_chat(req)
+        req = ChatRequest.anthropic(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
         msgs = result.body["messages"]
         assert len(msgs) == 1
         assert msgs[0]["content"] == ""
@@ -457,8 +451,8 @@ class TestRequestEngineEdgeCases:
             "max_tokens": 1024,
             "system": "You are a test assistant.",
         }
-        req = AnthropicChatRequest(body)
-        result = req_engine.to_openai_chat(req)
+        req = ChatRequest.anthropic(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
         # 1 system + 20 conversation messages
         assert len(result.body["messages"]) == 21
         assert result.body["messages"][0]["role"] == "system"
@@ -502,8 +496,8 @@ class TestRequestEngineEdgeCases:
             "messages": messages,
             "max_tokens": 1024,
         }
-        req = AnthropicChatRequest(body)
-        result = req_engine.to_openai_chat(req)
+        req = ChatRequest.anthropic(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
         roles = [m["role"] for m in result.body["messages"]]
         assert roles == ["user", "assistant", "tool", "assistant"]
         assert result.body["messages"][1].get("tool_calls") is not None
@@ -520,21 +514,21 @@ class TestRequestEngineEdgeCases:
                 {"name": "noop", "description": "Does nothing", "input_schema": {}},
             ],
         }
-        req = AnthropicChatRequest(body)
-        result = req_engine.to_openai_chat(req)
+        req = ChatRequest.anthropic(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
         assert result.body["tools"][0]["function"]["parameters"] == {}
 
     def test_anthropic_tool_with_no_name(self, req_engine):
-        """A tool definition missing the 'name' key should produce name=""."""
+        """A tool definition missing the 'name' key should be dropped."""
         body = {
             "model": "claude-sonnet-4-20250514",
             "messages": [{"role": "user", "content": "hi"}],
             "max_tokens": 100,
             "tools": [{"description": "mystery tool", "input_schema": {}}],
         }
-        req = AnthropicChatRequest(body)
-        result = req_engine.to_openai_chat(req)
-        assert result.body["tools"][0]["function"]["name"] == ""
+        req = ChatRequest.anthropic(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
+        assert "tools" not in result.body
 
     def test_anthropic_tool_with_unicode_name(self, req_engine):
         """Tool names with unicode should pass through without mangling."""
@@ -550,8 +544,8 @@ class TestRequestEngineEdgeCases:
                 },
             ],
         }
-        req = AnthropicChatRequest(body)
-        result = req_engine.to_openai_chat(req)
+        req = ChatRequest.anthropic(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
         assert result.body["tools"][0]["function"]["name"] == "recherche_meteo"
 
     def test_anthropic_tool_with_deeply_nested_schema(self, req_engine):
@@ -580,8 +574,8 @@ class TestRequestEngineEdgeCases:
                 {"name": "deep_tool", "description": "d", "input_schema": deep_schema},
             ],
         }
-        req = AnthropicChatRequest(body)
-        result = req_engine.to_openai_chat(req)
+        req = ChatRequest.anthropic(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
         params = result.body["tools"][0]["function"]["parameters"]
         assert params["properties"]["config"]["properties"]["nested"]["properties"]["deep"]["type"] == "string"
 
@@ -606,8 +600,8 @@ class TestRequestEngineEdgeCases:
             ],
             "max_tokens": 1024,
         }
-        req = AnthropicChatRequest(body)
-        result = req_engine.to_openai_chat(req)
+        req = ChatRequest.anthropic(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
         args = result.body["messages"][0]["tool_calls"][0]["function"]["arguments"]
         # Should be the string itself, NOT json.dumps(string)
         assert args == '{"cmd": "ls -la"}'
@@ -631,8 +625,8 @@ class TestRequestEngineEdgeCases:
             "metadata": {"user_id": "u123"},          # exists on OpenAI → survives
             "thinking": {"type": "enabled", "budget_tokens": 5000},  # Anthropic-only → dropped
         }
-        req = AnthropicChatRequest(body)
-        result = req_engine.to_openai_chat(req)
+        req = ChatRequest.anthropic(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
         assert result.body["metadata"] == {"user_id": "u123"}
         assert "thinking" not in result.body
 
@@ -644,8 +638,8 @@ class TestRequestEngineEdgeCases:
             "max_tokens": 100,
             "stream": True,
         }
-        req = AnthropicChatRequest(body)
-        result = req_engine.to_openai_chat(req)
+        req = ChatRequest.anthropic(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
         assert result.body["stream"] is True
 
     def test_anthropic_stop_sequences_to_stop(self, req_engine):
@@ -656,20 +650,15 @@ class TestRequestEngineEdgeCases:
             "max_tokens": 100,
             "stop_sequences": ["\n\nHuman:", "END"],
         }
-        req = AnthropicChatRequest(body)
-        result = req_engine.to_openai_chat(req)
+        req = ChatRequest.anthropic(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
         assert result.body["stop"] == ["\n\nHuman:", "END"]
 
     # -- Mutation safety -------------------------------------------------
 
-    def test_anthropic_shallow_copy_shares_nested_objects(self, req_engine):
-        """The engine does dict(request.body) -- a SHALLOW copy.  This means
-        nested mutable objects (lists, dicts inside dicts) are shared between
-        the original and the translated body.
-
-        This test documents the limitation.  If a downstream consumer mutates
-        the translated body's nested structures, it will also mutate the
-        original request.  This is a known trade-off for performance.
+    def test_anthropic_passthrough_metadata_does_not_share_nested_objects(self, req_engine):
+        """Native translation serializes passthrough metadata instead of
+        exposing source object identity in the translated request.
         """
         inner_tags = ["tag1", "tag2"]
         body = {
@@ -678,24 +667,20 @@ class TestRequestEngineEdgeCases:
             "max_tokens": 100,
             "metadata": {"tags": inner_tags},
         }
-        req = AnthropicChatRequest(body)
-        result = req_engine.to_openai_chat(req)
+        req = ChatRequest.anthropic(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
 
-        # The messages list itself is a new list (built by the conversion),
-        # but extra_kwargs like metadata are passed through by reference.
         result_meta = result.body.get("metadata")
         if result_meta is not None:
-            assert result_meta["tags"] is inner_tags, (
-                "Shallow copy means nested objects are shared. "
-                "If this fails, deep copy was added (good, update this test)."
-            )
+            assert result_meta["tags"] == inner_tags
+            assert result_meta["tags"] is not inner_tags
 
     def test_responses_shallow_copy_does_not_mutate_body(self, req_engine):
         """Verify the Responses path also shallow-copies."""
         body = {"model": "gpt-4o", "input": "hello", "instructions": "Be nice."}
         original = copy.deepcopy(body)
-        req = ResponsesChatRequest(body)
-        req_engine.to_openai_chat(req)
+        req = ChatRequest.openai_responses(body)
+        req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
         assert req.body == original
 
     # -- Responses API input variants ------------------------------------
@@ -703,8 +688,8 @@ class TestRequestEngineEdgeCases:
     def test_responses_empty_input_string(self, req_engine):
         """input="" should produce a user message with empty content."""
         body = {"model": "gpt-4o", "input": ""}
-        req = ResponsesChatRequest(body)
-        result = req_engine.to_openai_chat(req)
+        req = ChatRequest.openai_responses(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
         user_msgs = [m for m in result.body["messages"] if m["role"] == "user"]
         assert len(user_msgs) == 1
         assert user_msgs[0]["content"] == ""
@@ -712,14 +697,12 @@ class TestRequestEngineEdgeCases:
     def test_responses_empty_input_list(self, req_engine):
         """input=[] should produce an empty messages list."""
         body = {"model": "gpt-4o", "input": []}
-        req = ResponsesChatRequest(body)
-        result = req_engine.to_openai_chat(req)
+        req = ChatRequest.openai_responses(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
         assert result.body["messages"] == []
 
-    def test_responses_unknown_input_item_type_silently_skipped(self, req_engine):
-        """Unknown item types in the input array should be silently skipped
-        rather than crashing or being included as-is.
-        """
+    def test_responses_unknown_input_item_type_is_preserved(self, req_engine):
+        """Unknown input items should survive as valid Chat text content."""
         body = {
             "model": "gpt-4o",
             "input": [
@@ -728,13 +711,17 @@ class TestRequestEngineEdgeCases:
                 {"type": "message", "role": "assistant", "content": "hello"},
             ],
         }
-        req = ResponsesChatRequest(body)
-        result = req_engine.to_openai_chat(req)
+        req = ChatRequest.openai_responses(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
         msgs = result.body["messages"]
-        # Only the two "message" items survive
-        assert len(msgs) == 2
+        assert len(msgs) == 3
         assert msgs[0]["content"] == "hi"
-        assert msgs[1]["content"] == "hello"
+        assert msgs[1]["content"][0]["type"] == "text"
+        assert json.loads(msgs[1]["content"][0]["text"]) == {
+            "type": "audio_clip",
+            "data": "base64...",
+        }
+        assert msgs[2]["content"] == "hello"
 
     def test_responses_orphan_function_call_output(self, req_engine):
         """A function_call_output without a preceding function_call should
@@ -750,8 +737,8 @@ class TestRequestEngineEdgeCases:
                 },
             ],
         }
-        req = ResponsesChatRequest(body)
-        result = req_engine.to_openai_chat(req)
+        req = ChatRequest.openai_responses(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
         assert result.body["messages"] == [
             {"role": "user", "content": "Tool result call_orphan: result"}
         ]
@@ -759,8 +746,8 @@ class TestRequestEngineEdgeCases:
     def test_responses_max_output_tokens_to_max_completion_tokens(self, req_engine):
         """max_output_tokens should map to Chat's current max token cap."""
         body = {"model": "gpt-4o", "input": "hi", "max_output_tokens": 4096}
-        req = ResponsesChatRequest(body)
-        result = req_engine.to_openai_chat(req)
+        req = ChatRequest.openai_responses(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
         assert result.body["max_completion_tokens"] == 4096
         assert "max_tokens" not in result.body
         assert "max_output_tokens" not in result.body
@@ -785,8 +772,8 @@ class TestRequestEngineEdgeCases:
                 }
             ],
         }
-        req = ResponsesChatRequest(body)
-        result = req_engine.to_openai_chat(req)
+        req = ChatRequest.openai_responses(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
         tools = result.body["tools"]
         assert len(tools) == 1
         assert tools[0]["function"]["name"] == "codex_tool"
@@ -802,8 +789,8 @@ class TestRequestEngineEdgeCases:
                 {"type": "function", "name": "real_tool", "parameters": {}},
             ],
         }
-        req = ResponsesChatRequest(body)
-        result = req_engine.to_openai_chat(req)
+        req = ChatRequest.openai_responses(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
         tools = result.body["tools"]
         assert len(tools) == 1
         assert tools[0]["function"]["name"] == "real_tool"
@@ -830,8 +817,8 @@ class TestRequestEngineEdgeCases:
                 {"type": "message", "role": "assistant", "content": "I found X!"},
             ],
         }
-        req = ResponsesChatRequest(body)
-        result = req_engine.to_openai_chat(req)
+        req = ChatRequest.openai_responses(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
         msgs = result.body["messages"]
         roles = [m["role"] for m in msgs]
         assert roles == ["user", "assistant", "tool", "assistant"]
@@ -869,8 +856,8 @@ class TestRequestEngineEdgeCases:
                 },
             ],
         }
-        req = ResponsesChatRequest(body)
-        result = req_engine.to_openai_chat(req)
+        req = ChatRequest.openai_responses(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
         msgs = result.body["messages"]
         # user, assistant(2 tool_calls), tool(a), tool(b)
         assert msgs[0]["role"] == "user"
@@ -878,6 +865,92 @@ class TestRequestEngineEdgeCases:
         assert len(msgs[1]["tool_calls"]) == 2
         assert msgs[2]["role"] == "tool"
         assert msgs[3]["role"] == "tool"
+
+    def test_responses_intervening_message_deferred_until_after_tool_output(self, req_engine):
+        """Messages between a function_call and matching output must not
+        separate Chat tool_calls from their tool result.
+        """
+        body = {
+            "model": "gpt-4o",
+            "input": [
+                {"type": "message", "role": "user", "content": "Search for X"},
+                {
+                    "type": "function_call",
+                    "name": "search",
+                    "call_id": "call_1",
+                    "arguments": "{}",
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": "I will summarize after the tool.",
+                },
+                {
+                    "type": "function_call_output",
+                    "call_id": "call_1",
+                    "output": "Found X",
+                },
+            ],
+        }
+        req = ChatRequest.openai_responses(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
+        msgs = result.body["messages"]
+        assert [m["role"] for m in msgs] == ["user", "assistant", "tool", "assistant"]
+        assert msgs[1]["tool_calls"][0]["id"] == "call_1"
+        assert msgs[2]["tool_call_id"] == "call_1"
+        assert msgs[3]["content"] == "I will summarize after the tool."
+
+    def test_responses_chat_compatible_fields_survive_native_translation(self, req_engine):
+        body = {
+            "model": "gpt-4o",
+            "input": "hi",
+            "metadata": {"trace": "abc"},
+            "parallel_tool_calls": False,
+            "prompt_cache_key": "session-1",
+            "prompt_cache_retention": "24h",
+            "safety_identifier": "safe-1",
+            "service_tier": "flex",
+            "store": False,
+            "stream_options": {"include_usage": True},
+            "top_logprobs": 2,
+            "user": "u-123",
+        }
+        req = ChatRequest.openai_responses(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
+        assert result.body["metadata"] == {"trace": "abc"}
+        assert result.body["parallel_tool_calls"] is False
+        assert result.body["prompt_cache_key"] == "session-1"
+        assert result.body["prompt_cache_retention"] == "24h"
+        assert result.body["safety_identifier"] == "safe-1"
+        assert result.body["service_tier"] == "flex"
+        assert result.body["store"] is False
+        assert result.body["stream_options"] == {"include_usage": True}
+        assert result.body["top_logprobs"] == 2
+        assert result.body["user"] == "u-123"
+
+    def test_responses_json_schema_text_format_maps_to_chat_response_format(self, req_engine):
+        body = {
+            "model": "gpt-4o",
+            "input": "Return JSON",
+            "text": {
+                "format": {
+                    "type": "json_schema",
+                    "name": "answer",
+                    "schema": {"type": "object"},
+                    "strict": True,
+                }
+            },
+        }
+        req = ChatRequest.openai_responses(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
+        assert result.body["response_format"] == {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "answer",
+                "schema": {"type": "object"},
+                "strict": True,
+            },
+        }
 
     # -- NotImplementedError paths ---------------------------------------
 
@@ -887,19 +960,19 @@ class TestRequestEngineEdgeCases:
         """
         req = _AlienChatRequest({"model": "x"})
         with pytest.raises(NotImplementedError, match="_AlienChatRequest"):
-            req_engine.to_openai_chat(req)
+            req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
 
     def test_unknown_request_type_to_anthropic(self, req_engine):
         """An unknown subclass going to_anthropic should mention the class name."""
         req = _AlienChatRequest()
         with pytest.raises(NotImplementedError, match="_AlienChatRequest"):
-            req_engine.to_anthropic(req)
+            req_engine.request_to(ChatRequestType.ANTHROPIC, req)
 
     def test_unknown_request_type_to_responses(self, req_engine):
         """An unknown subclass going to_responses should raise."""
         req = _AlienChatRequest()
         with pytest.raises(NotImplementedError, match="_AlienChatRequest"):
-            req_engine.to_responses(req)
+            req_engine.request_to(ChatRequestType.OPENAI_RESPONSES, req)
 
     # -- OpenAI -> Anthropic edge cases ----------------------------------
 
@@ -916,8 +989,8 @@ class TestRequestEngineEdgeCases:
             "model": "gpt-4o",
             "messages": [{"role": "user", "content": "hi"}],
         }
-        req = OpenAIChatRequest(body)
-        result = req_engine.to_anthropic(req)
+        req = ChatRequest.openai_chat(body)
+        result = req_engine.request_to(ChatRequestType.ANTHROPIC, req)
         assert result.body["max_tokens"] == 128_000
 
     def test_openai_to_anthropic_system_extraction(self, req_engine):
@@ -930,8 +1003,8 @@ class TestRequestEngineEdgeCases:
             ],
             "max_tokens": 100,
         }
-        req = OpenAIChatRequest(body)
-        result = req_engine.to_anthropic(req)
+        req = ChatRequest.openai_chat(body)
+        result = req_engine.request_to(ChatRequestType.ANTHROPIC, req)
         assert result.body["system"] == "Be helpful."
         # System should NOT appear in messages
         for m in result.body["messages"]:
@@ -966,8 +1039,8 @@ class TestRequestEngineEdgeCases:
             ],
             "max_tokens": 100,
         }
-        req = OpenAIChatRequest(body)
-        result = req_engine.to_anthropic(req)
+        req = ChatRequest.openai_chat(body)
+        result = req_engine.request_to(ChatRequestType.ANTHROPIC, req)
         msgs = result.body["messages"]
         # assistant with tool_use blocks
         asst = msgs[1]
@@ -986,8 +1059,8 @@ class TestRequestEngineEdgeCases:
             "max_tokens": 100,
             "stop": "END",
         }
-        req = OpenAIChatRequest(body)
-        result = req_engine.to_anthropic(req)
+        req = ChatRequest.openai_chat(body)
+        result = req_engine.request_to(ChatRequestType.ANTHROPIC, req)
         assert result.body["stop_sequences"] == ["END"]
 
     def test_openai_to_anthropic_multimodal_content(self, req_engine):
@@ -1007,8 +1080,8 @@ class TestRequestEngineEdgeCases:
             ],
             "max_tokens": 100,
         }
-        req = OpenAIChatRequest(body)
-        result = req_engine.to_anthropic(req)
+        req = ChatRequest.openai_chat(body)
+        result = req_engine.request_to(ChatRequestType.ANTHROPIC, req)
         msg = result.body["messages"][0]
         assert isinstance(msg["content"], list)
         text_blocks = [b for b in msg["content"] if b.get("type") == "text"]
@@ -1021,7 +1094,7 @@ class TestRequestEngineEdgeCases:
 
 
 class TestResponseEngineEdgeCases:
-    """Edge cases for ChatResponseTranslationEngine.translate()."""
+    """Edge cases for TranslationEngine.translate()."""
 
     # -- Empty / degenerate responses ------------------------------------
 
@@ -1036,13 +1109,13 @@ class TestResponseEngineEdgeCases:
             "choices": [],
             "usage": {"prompt_tokens": 0, "completion_tokens": 0},
         }
-        resp = CompletionChatResponse(completion)
-        req = AnthropicChatRequest({
+        resp = ChatResponse.openai_completion(completion)
+        req = ChatRequest.anthropic({
             "model": "claude-sonnet-4-20250514",
             "messages": [{"role": "user", "content": "hi"}],
             "max_tokens": 1024,
         })
-        result = resp_engine.translate(req, resp)
+        result = resp_engine.response_for_request(req, resp)
         assert result["type"] == "message"
         assert result["content"][0]["type"] == "text"
         assert result["content"][0]["text"] == ""
@@ -1058,9 +1131,9 @@ class TestResponseEngineEdgeCases:
             "choices": [],
             "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
         }
-        resp = CompletionChatResponse(completion)
-        req = ResponsesChatRequest({"model": "gpt-4o", "input": "hi"})
-        result = resp_engine.translate(req, resp)
+        resp = ChatResponse.openai_completion(completion)
+        req = ChatRequest.openai_responses({"model": "gpt-4o", "input": "hi"})
+        result = resp_engine.response_for_request(req, resp)
         assert result["status"] == "completed"
         assert result["output"] == []
 
@@ -1084,26 +1157,26 @@ class TestResponseEngineEdgeCases:
             ],
             "usage": {"prompt_tokens": 10, "completion_tokens": 5},
         }
-        resp = CompletionChatResponse(completion)
-        req = AnthropicChatRequest({
+        resp = ChatResponse.openai_completion(completion)
+        req = ChatRequest.anthropic({
             "model": "claude-sonnet-4-20250514",
             "messages": [{"role": "user", "content": "hi"}],
             "max_tokens": 1024,
         })
-        result = resp_engine.translate(req, resp)
+        result = resp_engine.response_for_request(req, resp)
         text = [b for b in result["content"] if b["type"] == "text"]
         assert text[0]["text"] == "first"
 
     def test_anthropic_null_content_no_tool_calls(self, resp_engine):
         """content=None and no tool_calls should produce an empty text block."""
         completion = _mock_completion(content=None, tool_calls_mock=None)
-        resp = CompletionChatResponse(completion)
-        req = AnthropicChatRequest({
+        resp = ChatResponse.openai_completion(completion)
+        req = ChatRequest.anthropic({
             "model": "claude-sonnet-4-20250514",
             "messages": [{"role": "user", "content": "hi"}],
             "max_tokens": 1024,
         })
-        result = resp_engine.translate(req, resp)
+        result = resp_engine.response_for_request(req, resp)
         assert result["type"] == "message"
         # Should have at least one content block
         assert len(result["content"]) >= 1
@@ -1118,13 +1191,13 @@ class TestResponseEngineEdgeCases:
             tool_calls_mock=[tc],
             finish_reason="tool_calls",
         )
-        resp = CompletionChatResponse(completion)
-        req = AnthropicChatRequest({
+        resp = ChatResponse.openai_completion(completion)
+        req = ChatRequest.anthropic({
             "model": "claude-sonnet-4-20250514",
             "messages": [{"role": "user", "content": "search"}],
             "max_tokens": 1024,
         })
-        result = resp_engine.translate(req, resp)
+        result = resp_engine.response_for_request(req, resp)
         text_blocks = [b for b in result["content"] if b["type"] == "text"]
         tool_blocks = [b for b in result["content"] if b["type"] == "tool_use"]
         assert len(text_blocks) == 1
@@ -1144,14 +1217,14 @@ class TestResponseEngineEdgeCases:
             tool_calls_mock=[tc],
             finish_reason="tool_calls",
         )
-        resp = CompletionChatResponse(completion)
-        req = AnthropicChatRequest({
+        resp = ChatResponse.openai_completion(completion)
+        req = ChatRequest.anthropic({
             "model": "claude-sonnet-4-20250514",
             "messages": [{"role": "user", "content": "search"}],
             "max_tokens": 1024,
         })
 
-        result = resp_engine.translate(req, resp)
+        result = resp_engine.response_for_request(req, resp)
 
         tool_blocks = [b for b in result["content"] if b["type"] == "tool_use"]
         assert len(tool_blocks) == 1
@@ -1173,12 +1246,12 @@ class TestResponseEngineEdgeCases:
             ],
             "usage": {"prompt_tokens": 5, "completion_tokens": 1},
         }
-        resp = CompletionChatResponse(completion)
-        req = AnthropicChatRequest({
+        resp = ChatResponse.openai_completion(completion)
+        req = ChatRequest.anthropic({
             "messages": [{"role": "user", "content": "hi"}],
             "max_tokens": 100,
         })
-        result = resp_engine.translate(req, resp)
+        result = resp_engine.response_for_request(req, resp)
         # model=None from request => falls through to response model
         assert result["model"] == "llama-3.1-70b"
 
@@ -1203,13 +1276,13 @@ class TestResponseEngineEdgeCases:
                 ],
                 "usage": {"prompt_tokens": 1, "completion_tokens": 1},
             }
-            resp = CompletionChatResponse(completion)
-            req = AnthropicChatRequest({
+            resp = ChatResponse.openai_completion(completion)
+            req = ChatRequest.anthropic({
                 "model": "claude-sonnet-4-20250514",
                 "messages": [{"role": "user", "content": "hi"}],
                 "max_tokens": 100,
             })
-            result = resp_engine.translate(req, resp)
+            result = resp_engine.response_for_request(req, resp)
             assert result["stop_reason"] == expected_reason, (
                 f"finish_reason={oai_reason!r} should map to {expected_reason!r}"
             )
@@ -1242,9 +1315,9 @@ class TestResponseEngineEdgeCases:
             ],
             "usage": {"prompt_tokens": 10, "completion_tokens": 15, "total_tokens": 25},
         }
-        resp = CompletionChatResponse(completion)
-        req = ResponsesChatRequest({"model": "gpt-4o", "input": "search"})
-        result = resp_engine.translate(req, resp)
+        resp = ChatResponse.openai_completion(completion)
+        req = ChatRequest.openai_responses({"model": "gpt-4o", "input": "search"})
+        result = resp_engine.response_for_request(req, resp)
         msg_items = [o for o in result["output"] if o["type"] == "message"]
         fc_items = [o for o in result["output"] if o["type"] == "function_call"]
         assert len(msg_items) == 1
@@ -1255,33 +1328,28 @@ class TestResponseEngineEdgeCases:
         (not be silently swallowed).
         """
         class BadCompletion:
-            def model_dump(self):
+            def model_dump(self, **kwargs):
+                del kwargs
                 raise RuntimeError("serialization failed")
 
-        resp = CompletionChatResponse(BadCompletion())
-        req = AnthropicChatRequest({
-            "model": "claude-sonnet-4-20250514",
-            "messages": [{"role": "user", "content": "hi"}],
-            "max_tokens": 100,
-        })
         with pytest.raises(RuntimeError, match="serialization failed"):
-            resp_engine.translate(req, resp)
+            ChatResponse.openai_completion(BadCompletion())
 
     def test_unknown_request_type_for_response(self, resp_engine):
         """An unknown ChatRequest subclass should raise NotImplementedError."""
         completion = _mock_completion()
-        resp = CompletionChatResponse(completion)
+        resp = ChatResponse.openai_completion(completion)
         req = _AlienChatRequest()
         with pytest.raises(NotImplementedError, match="_AlienChatRequest"):
-            resp_engine.translate(req, resp)
+            resp_engine.response_for_request(req, resp)
 
     def test_unknown_request_type_for_stream(self, resp_engine):
         """An unknown ChatRequest subclass in translate_stream should raise."""
         stream = ResponseStream(_async_chunks())
-        resp = StreamingChatResponse(stream)
+        resp = ChatResponse.openai_stream(stream)
         req = _AlienChatRequest()
         with pytest.raises(NotImplementedError, match="_AlienChatRequest"):
-            resp_engine.translate_stream(req, resp)
+            resp_engine.stream_for_request(req, resp)
 
     def test_anthropic_tool_call_with_invalid_json_arguments(self, resp_engine):
         """Tool call arguments that are not valid JSON should be wrapped
@@ -1297,13 +1365,13 @@ class TestResponseEngineEdgeCases:
             tool_calls_mock=[tc],
             finish_reason="tool_calls",
         )
-        resp = CompletionChatResponse(completion)
-        req = AnthropicChatRequest({
+        resp = ChatResponse.openai_completion(completion)
+        req = ChatRequest.anthropic({
             "model": "claude-sonnet-4-20250514",
             "messages": [{"role": "user", "content": "hi"}],
             "max_tokens": 100,
         })
-        result = resp_engine.translate(req, resp)
+        result = resp_engine.response_for_request(req, resp)
         tool_blocks = [b for b in result["content"] if b["type"] == "tool_use"]
         assert len(tool_blocks) == 1
         assert tool_blocks[0]["input"] == {"raw": "this is not json{{{"}
@@ -1324,13 +1392,13 @@ class TestResponseEngineEdgeCases:
             ],
             "usage": {"prompt_tokens": 42, "completion_tokens": 7},
         }
-        resp = CompletionChatResponse(completion)
-        req = AnthropicChatRequest({
+        resp = ChatResponse.openai_completion(completion)
+        req = ChatRequest.anthropic({
             "model": "claude-sonnet-4-20250514",
             "messages": [{"role": "user", "content": "hi"}],
             "max_tokens": 100,
         })
-        result = resp_engine.translate(req, resp)
+        result = resp_engine.response_for_request(req, resp)
         assert result["usage"]["input_tokens"] == 42
         assert result["usage"]["output_tokens"] == 7
 
@@ -1355,13 +1423,13 @@ class TestStreamingEdgeCases:
             MockChunk(choices=[MockChoice(delta=MockDelta(), finish_reason="stop")]),
         ]
         stream = ResponseStream(_async_chunks(*chunks))
-        resp = StreamingChatResponse(stream)
-        req = AnthropicChatRequest({
+        resp = ChatResponse.openai_stream(stream)
+        req = ChatRequest.anthropic({
             "model": "claude-sonnet-4-20250514",
             "messages": [{"role": "user", "content": "hi"}],
             "max_tokens": 100,
         })
-        result = resp_engine.translate_stream(req, resp)
+        result = resp_engine.stream_for_request(req, resp)
         events = [e async for e in result]
         types = [e["type"] for e in events]
         assert "message_start" in types
@@ -1369,6 +1437,56 @@ class TestStreamingEdgeCases:
         # The text "Hi" should be in a content_block_delta
         deltas = [e for e in events if e["type"] == "content_block_delta"]
         assert any(d["delta"]["text"] == "Hi" for d in deltas)
+
+    async def test_openai_reasoning_stream_deltas_do_not_become_anthropic_text(
+        self,
+        resp_engine,
+    ):
+        """OpenAI-compatible reasoning deltas are not visible assistant text."""
+        chunks = [
+            MockChunk(choices=[MockChoice(delta=MockDelta(
+                reasoning="private reasoning",
+                reasoning_content="private reasoning content",
+            ))]),
+            MockChunk(choices=[MockChoice(delta=MockDelta(content="Visible"))]),
+            MockChunk(choices=[MockChoice(delta=MockDelta(), finish_reason="stop")]),
+        ]
+        stream = ResponseStream(_async_chunks(*chunks))
+        resp = ChatResponse.openai_stream(stream)
+        req = ChatRequest.anthropic({
+            "model": "claude-sonnet-4-20250514",
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 100,
+        })
+        result = resp_engine.stream_for_request(req, resp)
+        events = [e async for e in result]
+        serialized = json.dumps(events)
+
+        assert "Visible" in serialized
+        assert "private reasoning" in serialized
+        assert "private reasoning content" in serialized
+        assert any(
+            event.get("type") == "content_block_delta"
+            and event.get("delta", {}).get("type") == "thinking_delta"
+            for event in events
+        )
+        assert not any(
+            event.get("type") == "content_block_delta"
+            and event.get("delta", {}).get("type") == "text_delta"
+            and "private reasoning" in event.get("delta", {}).get("text", "")
+            for event in events
+        )
+
+        from anthropic.types import (  # noqa: PLC0415
+            RawContentBlockDeltaEvent,
+            RawContentBlockStartEvent,
+        )
+
+        for event in events:
+            if event.get("type") == "content_block_start":
+                RawContentBlockStartEvent.model_validate(event)
+            if event.get("type") == "content_block_delta":
+                RawContentBlockDeltaEvent.model_validate(event)
 
     async def test_anthropic_stream_only_usage_chunk(self, resp_engine):
         """A stream where the only chunk has no choices but has usage
@@ -1378,13 +1496,13 @@ class TestStreamingEdgeCases:
             MockChunk(choices=None, usage=MockUsage(prompt_tokens=5, completion_tokens=0)),
         ]
         stream = ResponseStream(_async_chunks(*chunks))
-        resp = StreamingChatResponse(stream)
-        req = AnthropicChatRequest({
+        resp = ChatResponse.openai_stream(stream)
+        req = ChatRequest.anthropic({
             "model": "claude-sonnet-4-20250514",
             "messages": [{"role": "user", "content": "hi"}],
             "max_tokens": 100,
         })
-        result = resp_engine.translate_stream(req, resp)
+        result = resp_engine.stream_for_request(req, resp)
         events = [e async for e in result]
         types = [e["type"] for e in events]
         assert types[0] == "message_start"
@@ -1399,13 +1517,13 @@ class TestStreamingEdgeCases:
         message_delta, message_stop.
         """
         stream = ResponseStream(_async_chunks())
-        resp = StreamingChatResponse(stream)
-        req = AnthropicChatRequest({
+        resp = ChatResponse.openai_stream(stream)
+        req = ChatRequest.anthropic({
             "model": "claude-sonnet-4-20250514",
             "messages": [{"role": "user", "content": "hi"}],
             "max_tokens": 100,
         })
-        result = resp_engine.translate_stream(req, resp)
+        result = resp_engine.stream_for_request(req, resp)
         events = [e async for e in result]
         types = [e["type"] for e in events]
         assert types[0] == "message_start"
@@ -1440,13 +1558,13 @@ class TestStreamingEdgeCases:
             )]),
         ]
         stream = ResponseStream(_async_chunks(*chunks))
-        resp = StreamingChatResponse(stream)
-        req = AnthropicChatRequest({
+        resp = ChatResponse.openai_stream(stream)
+        req = ChatRequest.anthropic({
             "model": "claude-sonnet-4-20250514",
             "messages": [{"role": "user", "content": "weather?"}],
             "max_tokens": 100,
         })
-        result = resp_engine.translate_stream(req, resp)
+        result = resp_engine.stream_for_request(req, resp)
         events = [e async for e in result]
 
         # Should have content_block_start for tool_use
@@ -1485,13 +1603,13 @@ class TestStreamingEdgeCases:
             )]),
         ]
         stream = ResponseStream(_async_chunks(*chunks))
-        resp = StreamingChatResponse(stream)
-        req = AnthropicChatRequest({
+        resp = ChatResponse.openai_stream(stream)
+        req = ChatRequest.anthropic({
             "model": "claude-sonnet-4-20250514",
             "messages": [{"role": "user", "content": "search"}],
             "max_tokens": 100,
         })
-        result = resp_engine.translate_stream(req, resp)
+        result = resp_engine.stream_for_request(req, resp)
         events = [e async for e in result]
         types = [e["type"] for e in events]
 
@@ -1519,9 +1637,9 @@ class TestStreamingEdgeCases:
             MockChunk(choices=[MockChoice(delta=MockDelta(), finish_reason="stop")]),
         ]
         stream = ResponseStream(_async_chunks(*chunks))
-        resp = StreamingChatResponse(stream)
-        req = ResponsesChatRequest({"model": "gpt-4o", "input": "hi"})
-        result = resp_engine.translate_stream(req, resp)
+        resp = ChatResponse.openai_stream(stream)
+        req = ChatRequest.openai_responses({"model": "gpt-4o", "input": "hi"})
+        result = resp_engine.stream_for_request(req, resp)
         events = [e async for e in result]
         all_text = "".join(events)
         assert "response.created" in all_text
@@ -1544,9 +1662,9 @@ class TestStreamingEdgeCases:
             ),
         ]
         stream = ResponseStream(_async_chunks(*chunks))
-        resp = StreamingChatResponse(stream)
-        req = ResponsesChatRequest({"model": "gpt-4o", "input": "hi"})
-        result = resp_engine.translate_stream(req, resp)
+        resp = ChatResponse.openai_stream(stream)
+        req = ChatRequest.openai_responses({"model": "gpt-4o", "input": "hi"})
+        result = resp_engine.stream_for_request(req, resp)
         events = [e async for e in result]
         # Find the response.completed event and parse it
         for event_str in events:
@@ -1576,9 +1694,9 @@ class TestStreamingEdgeCases:
             )]),
         ]
         stream = ResponseStream(_async_chunks(*chunks))
-        resp = StreamingChatResponse(stream)
-        req = ResponsesChatRequest({"model": "gpt-4o", "input": "search"})
-        result = resp_engine.translate_stream(req, resp)
+        resp = ChatResponse.openai_stream(stream)
+        req = ChatRequest.openai_responses({"model": "gpt-4o", "input": "search"})
+        result = resp_engine.stream_for_request(req, resp)
         events = [e async for e in result]
         all_text = "".join(events)
         assert "response.output_item.added" in all_text
@@ -1591,13 +1709,13 @@ class TestStreamingEdgeCases:
             MockChunk(choices=[MockChoice(delta=MockDelta(content="Hi"))]),
         ]
         stream = ResponseStream(_async_chunks(*chunks))
-        resp = StreamingChatResponse(stream)
-        req = AnthropicChatRequest({
+        resp = ChatResponse.openai_stream(stream)
+        req = ChatRequest.anthropic({
             "model": "claude-sonnet-4-20250514",
             "messages": [{"role": "user", "content": "hi"}],
             "max_tokens": 100,
         })
-        result = resp_engine.translate_stream(req, resp)
+        result = resp_engine.stream_for_request(req, resp)
         _ = [e async for e in result]
         # Second consume of the same stream
         with pytest.raises(RuntimeError, match="already been consumed"):
@@ -1644,13 +1762,13 @@ class TestStreamingEdgeCases:
             )]),
         ]
         stream = ResponseStream(_async_chunks(*chunks))
-        resp = StreamingChatResponse(stream)
-        req = AnthropicChatRequest({
+        resp = ChatResponse.openai_stream(stream)
+        req = ChatRequest.anthropic({
             "model": "claude-sonnet-4-20250514",
             "messages": [{"role": "user", "content": "parallel"}],
             "max_tokens": 100,
         })
-        result = resp_engine.translate_stream(req, resp)
+        result = resp_engine.stream_for_request(req, resp)
         events = [e async for e in result]
 
         # Two tool_use block starts
@@ -1687,9 +1805,9 @@ class TestCrossCutting:
             "max_tokens": 1024,
             "system": "Be helpful.",
         }
-        req = AnthropicChatRequest(body)
-        r1 = req_engine.to_openai_chat(req)
-        r2 = req_engine.to_openai_chat(req)
+        req = ChatRequest.anthropic(body)
+        r1 = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
+        r2 = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
         assert r1.body["messages"] == r2.body["messages"]
         assert r1.body.get("model") == r2.body.get("model")
         assert r1.body.get("max_tokens") == r2.body.get("max_tokens")
@@ -1699,14 +1817,14 @@ class TestCrossCutting:
         (modulo non-deterministic IDs).
         """
         completion = _mock_completion(content="Hello!")
-        resp = CompletionChatResponse(completion)
-        req = AnthropicChatRequest({
+        resp = ChatResponse.openai_completion(completion)
+        req = ChatRequest.anthropic({
             "model": "claude-sonnet-4-20250514",
             "messages": [{"role": "user", "content": "hi"}],
             "max_tokens": 100,
         })
-        r1 = resp_engine.translate(req, resp)
-        r2 = resp_engine.translate(req, resp)
+        r1 = resp_engine.response_for_request(req, resp)
+        r2 = resp_engine.response_for_request(req, resp)
         # IDs are randomly generated, so compare everything else
         assert r1["type"] == r2["type"]
         assert r1["role"] == r2["role"]
@@ -1730,17 +1848,17 @@ class TestCrossCutting:
             "max_tokens": 1024,
             "temperature": 0.7,
         }
-        openai_req = OpenAIChatRequest(original_body)
+        openai_req = ChatRequest.openai_chat(original_body)
 
         # OpenAI -> Anthropic
-        anthropic_req = req_engine.to_anthropic(openai_req)
-        assert isinstance(anthropic_req, AnthropicChatRequest)
+        anthropic_req = req_engine.request_to(ChatRequestType.ANTHROPIC, openai_req)
+        assert request_type_matches(anthropic_req, ChatRequestType.ANTHROPIC)
         assert anthropic_req.body["model"] == "gpt-4o"
         assert anthropic_req.body["system"] == "Be helpful."
 
         # Anthropic -> OpenAI
-        round_tripped = req_engine.to_openai_chat(anthropic_req)
-        assert isinstance(round_tripped, OpenAIChatRequest)
+        round_tripped = req_engine.request_to(ChatRequestType.OPENAI_CHAT, anthropic_req)
+        assert request_type_matches(round_tripped, ChatRequestType.OPENAI_CHAT)
 
         # Core semantics preserved
         assert round_tripped.body["model"] == "gpt-4o"
@@ -1777,9 +1895,9 @@ class TestCrossCutting:
                 },
             ],
         }
-        openai_req = OpenAIChatRequest(original_body)
-        anthropic_req = req_engine.to_anthropic(openai_req)
-        round_tripped = req_engine.to_openai_chat(anthropic_req)
+        openai_req = ChatRequest.openai_chat(original_body)
+        anthropic_req = req_engine.request_to(ChatRequestType.ANTHROPIC, openai_req)
+        round_tripped = req_engine.request_to(ChatRequestType.OPENAI_CHAT, anthropic_req)
 
         rt_tools = round_tripped.body.get("tools", [])
         assert len(rt_tools) == 1
@@ -1793,15 +1911,15 @@ class TestCrossCutting:
         """The engine is documented as stateless.  Verify that calling it
         from multiple concurrent coroutines doesn't corrupt state.
         """
-        async def translate_one(i: int) -> OpenAIChatRequest:
+        async def translate_one(i: int) -> ChatRequest:
             body = {
                 "model": "claude-sonnet-4-20250514",
                 "messages": [{"role": "user", "content": f"msg-{i}"}],
                 "max_tokens": 100,
                 "system": f"system-{i}",
             }
-            req = AnthropicChatRequest(body)
-            return req_engine.to_openai_chat(req)
+            req = ChatRequest.anthropic(body)
+            return req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
 
         results = await asyncio.gather(*(translate_one(i) for i in range(50)))
         # Each result should have its own unique content
@@ -1827,13 +1945,13 @@ class TestCrossCutting:
                 ],
                 "usage": {"prompt_tokens": i, "completion_tokens": i * 2},
             }
-            resp = CompletionChatResponse(completion)
-            req = AnthropicChatRequest({
+            resp = ChatResponse.openai_completion(completion)
+            req = ChatRequest.anthropic({
                 "model": f"model-{i}",
                 "messages": [{"role": "user", "content": "hi"}],
                 "max_tokens": 100,
             })
-            return resp_engine.translate(req, resp)
+            return resp_engine.response_for_request(req, resp)
 
         results = await asyncio.gather(*(translate_one(i) for i in range(50)))
         for i, r in enumerate(results):
@@ -1846,8 +1964,8 @@ class TestCrossCutting:
         """Creating multiple engine instances and using them interleaved
         should not cause any interference.
         """
-        e1 = ChatRequestTranslationEngine()
-        e2 = ChatRequestTranslationEngine()
+        e1 = TranslationEngine()
+        e2 = TranslationEngine()
         body1 = {
             "model": "claude-sonnet-4-20250514",
             "messages": [{"role": "user", "content": "from e1"}],
@@ -1858,8 +1976,8 @@ class TestCrossCutting:
             "messages": [{"role": "user", "content": "from e2"}],
             "max_tokens": 200,
         }
-        r1 = e1.to_openai_chat(AnthropicChatRequest(body1))
-        r2 = e2.to_openai_chat(AnthropicChatRequest(body2))
+        r1 = e1.request_to(ChatRequestType.OPENAI_CHAT, ChatRequest.anthropic(body1))
+        r2 = e2.request_to(ChatRequestType.OPENAI_CHAT, ChatRequest.anthropic(body2))
         assert r1.body["model"] == "claude-sonnet-4-20250514"
         assert r2.body["model"] == "gpt-4o-mini"
 
@@ -1876,8 +1994,8 @@ class TestCrossCutting:
             "max_tokens": 100,
             "system": "multilingual assistant",
         }
-        req = AnthropicChatRequest(body)
-        result = req_engine.to_openai_chat(req)
+        req = ChatRequest.anthropic(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
         msgs = result.body["messages"]
         assert msgs[1]["content"] == "Hello world"
         assert msgs[2]["content"] == "Hola mundo"
@@ -1892,8 +2010,8 @@ class TestCrossCutting:
             "messages": [{"role": "user", "content": long_text}],
             "max_tokens": 100,
         }
-        req = AnthropicChatRequest(body)
-        result = req_engine.to_openai_chat(req)
+        req = ChatRequest.anthropic(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
         assert len(result.body["messages"][0]["content"]) == 100_000
 
     def test_responses_to_openai_passthrough_params(self, req_engine):
@@ -1907,8 +2025,8 @@ class TestCrossCutting:
             "top_p": 0.9,
             "stream": True,
         }
-        req = ResponsesChatRequest(body)
-        result = req_engine.to_openai_chat(req)
+        req = ChatRequest.openai_responses(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
         assert result.body["temperature"] == 0.5
         assert result.body["top_p"] == 0.9
         assert result.body["stream"] is True
@@ -1924,8 +2042,8 @@ class TestCrossCutting:
                 "tools": [{"name": "t", "description": "d", "input_schema": {}}],
                 "tool_choice": ant_choice,
             }
-            req = AnthropicChatRequest(body)
-            result = req_engine.to_openai_chat(req)
+            req = ChatRequest.anthropic(body)
+            result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
             assert result.body["tool_choice"] == expected, (
                 f"tool_choice={ant_choice!r} should map to {expected!r}"
             )
@@ -1941,8 +2059,8 @@ class TestCrossCutting:
             "tools": [{"name": "search", "description": "d", "input_schema": {}}],
             "tool_choice": {"type": "tool", "name": "search"},
         }
-        req = AnthropicChatRequest(body)
-        result = req_engine.to_openai_chat(req)
+        req = ChatRequest.anthropic(body)
+        result = req_engine.request_to(ChatRequestType.OPENAI_CHAT, req)
         tc = result.body["tool_choice"]
         assert tc["type"] == "function"
         assert tc["function"]["name"] == "search"

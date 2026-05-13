@@ -8,10 +8,10 @@ LiveStatsCollector (vs StatsAccumulator). It is format-agnostic (handles
 Anthropic Messages, OpenAI Chat Completions, and OpenAI Responses API)
 and routing-policy-agnostic (works with any LLMBackend).
 
-Model attribution uses ``ctx.metadata["_proxy_actual_model"]`` which
-every backend writes before returning its response. Tier labelling
-uses ``ctx.metadata["_random_routing_tier"]`` (written by
-RandomRoutingLLMBackend) and defaults to ``""`` for single-backend chains.
+Model attribution uses Rust-owned ``ProxyContext.selected_model`` first,
+falling back to the legacy ``ctx.metadata["_proxy_actual_model"]`` key.
+Tier labelling uses ``ctx.metadata["_random_routing_tier"]`` when present,
+or Rust-owned ``ProxyContext.selected_target`` for strong/weak routing.
 
 The processor exposes ``get_routing_stats()`` / ``reset_routing_stats()``
 and ``get_endpoint()`` so the chain's app factory can mount a live stats
@@ -20,26 +20,19 @@ endpoint at ``GET /v1/routing/stats`` with no extra wiring.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 from anthropic.types import RawMessageStreamEvent
 
-from switchyard.lib.chat_response.anthropic import (
-    AnthropicChatResponse,
-    AnthropicStreamingChatResponse,
-)
-from switchyard.lib.chat_response.base import ChatResponse
-from switchyard.lib.chat_response.openai_chat import (
-    CompletionChatResponse,
-    StreamingChatResponse,
-)
-from switchyard.lib.chat_response.openai_responses import (
-    ResponsesApiChatResponse,
-    ResponsesApiStreamingChatResponse,
-)
 from switchyard.lib.live_stats_collector import LiveStatsCollector
-from switchyard.lib.proxy_context import ProxyContext
+from switchyard.lib.proxy_context import CTX_PROXY_ACTUAL_MODEL, ProxyContext
 from switchyard.lib.roles import ResponseProcessor
+from switchyard_rust.core import (
+    ChatResponse,
+    ChatResponseType,
+    response_type_matches,
+)
 
 if TYPE_CHECKING:
     from switchyard.lib.endpoints.base import Endpoint
@@ -54,14 +47,7 @@ class StatsResponseProcessor(ResponseProcessor):
     usage-carrying events update the collector as they flow through —
     no buffering, zero impact on streaming latency.
 
-    Supported response types
-    ------------------------
-    * :class:`AnthropicChatResponse` — non-streaming Anthropic
-    * :class:`AnthropicStreamingChatResponse` — streaming Anthropic SSE
-    * :class:`CompletionChatResponse` — non-streaming OpenAI Chat
-    * :class:`StreamingChatResponse` — streaming OpenAI Chat
-    * :class:`ResponsesApiChatResponse` — non-streaming OpenAI Responses
-    * :class:`ResponsesApiStreamingChatResponse` — streaming OpenAI Responses
+    Supported response shapes are identified by Rust-owned ``ChatResponseType``.
     """
 
     def __init__(
@@ -74,20 +60,20 @@ class StatsResponseProcessor(ResponseProcessor):
         self._expose_endpoint = expose_endpoint
 
     async def process(self, ctx: ProxyContext, response: ChatResponse) -> ChatResponse:
-        model: str = ctx.metadata.get("_proxy_actual_model", "unknown")
-        tier: str = ctx.metadata.get("_random_routing_tier", "")
+        model: str = ctx.selected_model or ctx.metadata.get(CTX_PROXY_ACTUAL_MODEL, "unknown")
+        tier = _stats_tier(ctx)
 
-        if isinstance(response, AnthropicChatResponse):
+        if response_type_matches(response, ChatResponseType.ANTHROPIC_COMPLETION):
             _record_anthropic(response, model, tier, self._collector)
-        elif isinstance(response, AnthropicStreamingChatResponse):
+        elif response_type_matches(response, ChatResponseType.ANTHROPIC_STREAM):
             _attach_anthropic_tap(response, model, tier, self._collector)
-        elif isinstance(response, CompletionChatResponse):
+        elif response_type_matches(response, ChatResponseType.OPENAI_COMPLETION):
             _record_openai_chat(response, model, tier, self._collector)
-        elif isinstance(response, StreamingChatResponse):
+        elif response_type_matches(response, ChatResponseType.OPENAI_STREAM):
             _attach_openai_chat_tap(response, model, tier, self._collector)
-        elif isinstance(response, ResponsesApiChatResponse):
+        elif response_type_matches(response, ChatResponseType.OPENAI_RESPONSES_COMPLETION):
             _record_openai_responses(response, model, tier, self._collector)
-        elif isinstance(response, ResponsesApiStreamingChatResponse):
+        elif response_type_matches(response, ChatResponseType.OPENAI_RESPONSES_STREAM):
             _attach_openai_responses_tap(response, model, tier, self._collector)
         return response
 
@@ -114,24 +100,32 @@ class StatsResponseProcessor(ResponseProcessor):
         return StatsEndpoint(self._collector)
 
 
+def _stats_tier(ctx: ProxyContext) -> str:
+    tier: str = ctx.metadata.get("_random_routing_tier", "")
+    if tier:
+        return tier
+    selected_target = ctx.selected_target
+    return selected_target if selected_target in {"strong", "weak"} else ""
+
+
 # ---------------------------------------------------------------------------
 # Non-streaming extractors
 # ---------------------------------------------------------------------------
 
 
 def _record_anthropic(
-    response: AnthropicChatResponse,
+    response: ChatResponse,
     model: str,
     tier: str,
     collector: LiveStatsCollector,
 ) -> None:
-    u = response.body.usage
+    u = _field(response.body, "usage")
     if not u:
         return
-    input_tok = getattr(u, "input_tokens", 0) or 0
-    cache_create = getattr(u, "cache_creation_input_tokens", 0) or 0
-    cache_read = getattr(u, "cache_read_input_tokens", 0) or 0
-    completion = getattr(u, "output_tokens", 0) or 0
+    input_tok = _int_field(u, "input_tokens")
+    cache_create = _int_field(u, "cache_creation_input_tokens")
+    cache_read = _int_field(u, "cache_read_input_tokens")
+    completion = _int_field(u, "output_tokens")
     collector.record(
         model, tier,
         prompt_tokens=input_tok + cache_create + cache_read,
@@ -142,22 +136,22 @@ def _record_anthropic(
 
 
 def _record_openai_chat(
-    response: CompletionChatResponse,
+    response: ChatResponse,
     model: str,
     tier: str,
     collector: LiveStatsCollector,
 ) -> None:
-    u = getattr(response.body, "usage", None)
+    u = _field(response.body, "usage")
     if u is None:
         return
-    prompt = getattr(u, "prompt_tokens", 0) or 0
-    completion = getattr(u, "completion_tokens", 0) or 0
+    prompt = _int_field(u, "prompt_tokens")
+    completion = _int_field(u, "completion_tokens")
     reasoning = 0
     cached = 0
-    if (details := getattr(u, "completion_tokens_details", None)) is not None:
-        reasoning = getattr(details, "reasoning_tokens", 0) or 0
-    if (prompt_details := getattr(u, "prompt_tokens_details", None)) is not None:
-        cached = getattr(prompt_details, "cached_tokens", 0) or 0
+    if (details := _field(u, "completion_tokens_details")) is not None:
+        reasoning = _int_field(details, "reasoning_tokens")
+    if (prompt_details := _field(u, "prompt_tokens_details")) is not None:
+        cached = _int_field(prompt_details, "cached_tokens")
     collector.record(
         model, tier,
         prompt_tokens=prompt,
@@ -168,22 +162,22 @@ def _record_openai_chat(
 
 
 def _record_openai_responses(
-    response: ResponsesApiChatResponse,
+    response: ChatResponse,
     model: str,
     tier: str,
     collector: LiveStatsCollector,
 ) -> None:
-    u = getattr(response.body, "usage", None)
+    u = _field(response.body, "usage")
     if u is None:
         return
-    prompt = getattr(u, "input_tokens", 0) or 0
-    completion = getattr(u, "output_tokens", 0) or 0
+    prompt = _int_field(u, "input_tokens")
+    completion = _int_field(u, "output_tokens")
     reasoning = 0
     cached = 0
-    if (out_details := getattr(u, "output_tokens_details", None)) is not None:
-        reasoning = getattr(out_details, "reasoning_tokens", 0) or 0
-    if (in_details := getattr(u, "input_tokens_details", None)) is not None:
-        cached = getattr(in_details, "cached_tokens", 0) or 0
+    if (out_details := _field(u, "output_tokens_details")) is not None:
+        reasoning = _int_field(out_details, "reasoning_tokens")
+    if (in_details := _field(u, "input_tokens_details")) is not None:
+        cached = _int_field(in_details, "cached_tokens")
     collector.record(
         model, tier,
         prompt_tokens=prompt,
@@ -199,7 +193,7 @@ def _record_openai_responses(
 
 
 def _attach_anthropic_tap(
-    response: AnthropicStreamingChatResponse,
+    response: ChatResponse,
     model: str,
     tier: str,
     collector: LiveStatsCollector,
@@ -215,7 +209,7 @@ def _attach_anthropic_tap(
 
     def _merge(usage: object) -> None:
         for key in acc:
-            value = getattr(usage, key, None)
+            value = _field(usage, key)
             if isinstance(value, int):
                 acc[key] = value
 
@@ -227,11 +221,11 @@ def _attach_anthropic_tap(
         if event_type == "message_start":
             msg = getattr(event, "message", None)
             if msg is not None:
-                usage = getattr(msg, "usage", None)
+                usage = _field(msg, "usage")
                 if usage is not None:
                     _merge(usage)
         elif event_type == "message_delta":
-            usage = getattr(event, "usage", None)
+            usage = _field(event, "usage")
             if usage is not None:
                 _merge(usage)
         elif event_type == "message_stop":
@@ -252,7 +246,7 @@ def _attach_anthropic_tap(
 
 
 def _attach_openai_chat_tap(
-    response: StreamingChatResponse,
+    response: ChatResponse,
     model: str,
     tier: str,
     collector: LiveStatsCollector,
@@ -264,17 +258,17 @@ def _attach_openai_chat_tap(
         nonlocal seen
         if seen:
             return
-        u = getattr(chunk, "usage", None)
+        u = _field(chunk, "usage")
         if u is None:
             return
-        prompt = getattr(u, "prompt_tokens", 0) or 0
-        completion = getattr(u, "completion_tokens", 0) or 0
+        prompt = _int_field(u, "prompt_tokens")
+        completion = _int_field(u, "completion_tokens")
         reasoning = 0
         cached = 0
-        if (details := getattr(u, "completion_tokens_details", None)) is not None:
-            reasoning = getattr(details, "reasoning_tokens", 0) or 0
-        if (prompt_details := getattr(u, "prompt_tokens_details", None)) is not None:
-            cached = getattr(prompt_details, "cached_tokens", 0) or 0
+        if (details := _field(u, "completion_tokens_details")) is not None:
+            reasoning = _int_field(details, "reasoning_tokens")
+        if (prompt_details := _field(u, "prompt_tokens_details")) is not None:
+            cached = _int_field(prompt_details, "cached_tokens")
         collector.record(
             model, tier,
             prompt_tokens=prompt,
@@ -288,7 +282,7 @@ def _attach_openai_chat_tap(
 
 
 def _attach_openai_responses_tap(
-    response: ResponsesApiStreamingChatResponse,
+    response: ChatResponse,
     model: str,
     tier: str,
     collector: LiveStatsCollector,
@@ -300,20 +294,20 @@ def _attach_openai_responses_tap(
         nonlocal seen
         if seen:
             return
-        inner = getattr(event, "response", None)
+        inner = _field(event, "response")
         if inner is None:
             return
-        u = getattr(inner, "usage", None)
+        u = _field(inner, "usage")
         if u is None:
             return
-        prompt = getattr(u, "input_tokens", 0) or 0
-        completion = getattr(u, "output_tokens", 0) or 0
+        prompt = _int_field(u, "input_tokens")
+        completion = _int_field(u, "output_tokens")
         reasoning = 0
         cached = 0
-        if (out_details := getattr(u, "output_tokens_details", None)) is not None:
-            reasoning = getattr(out_details, "reasoning_tokens", 0) or 0
-        if (in_details := getattr(u, "input_tokens_details", None)) is not None:
-            cached = getattr(in_details, "cached_tokens", 0) or 0
+        if (out_details := _field(u, "output_tokens_details")) is not None:
+            reasoning = _int_field(out_details, "reasoning_tokens")
+        if (in_details := _field(u, "input_tokens_details")) is not None:
+            cached = _int_field(in_details, "cached_tokens")
         collector.record(
             model, tier,
             prompt_tokens=prompt,
@@ -324,3 +318,14 @@ def _attach_openai_responses_tap(
         seen = True
 
     response.stream.tap(_tap)
+
+
+def _field(value: object, name: str) -> object | None:
+    if isinstance(value, Mapping):
+        return value.get(name)
+    return getattr(value, name, None)
+
+
+def _int_field(value: object, name: str) -> int:
+    field = _field(value, name)
+    return field if isinstance(field, int) else 0

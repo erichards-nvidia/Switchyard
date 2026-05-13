@@ -3,16 +3,15 @@
 
 """HTTP endpoint serving a ``Switchyard`` as ``POST /v1/responses`` (OpenAI Responses API).
 
-Paper-thin by design: wrap the raw JSON body in ``ResponsesChatRequest``,
-run the chain, serialize the result.  All Responses ↔ Chat Completions
-format conversion lives inside the chain (``ChatRequestTranslationEngine``
-and ``ChatResponseTranslationEngine``), so the endpoint itself contains
-zero translation logic.
+Paper-thin by design: wrap the raw JSON body in a Rust-backed Responses request,
+run the chain, serialize the result. All Responses ↔ Chat Completions
+format conversion lives inside the chain's ``TranslationEngine``, so the
+endpoint itself contains zero translation logic.
 
 Streaming contract:
 
 - When the request body carries ``"stream": true``, the chain's
-  translator surfaces an async iterator of pre-formatted Responses API
+  translation engine surfaces an async iterator of pre-formatted Responses API
   SSE frames; :func:`iter_preframed_sse` forwards them verbatim through
   a ``StreamingResponse`` with mid-stream error quarantine.
 - Non-streaming requests return the Responses ``Response`` body as JSON.
@@ -27,15 +26,15 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from openai.types.responses.response_create_params import ResponseCreateParamsBase
 
-from switchyard.lib.chat_request.openai_responses import ResponsesChatRequest
 from switchyard.lib.endpoints.base import Endpoint as NemoSwitchyardEndpoint
 from switchyard.lib.endpoints.sse_helpers import iter_preframed_sse
 from switchyard.lib.middleware_registry import MiddlewareRegistry
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.request_metadata import (
-    CTX_REQUEST_METADATA,
     RequestMetadata,
+    attach_request_metadata,
 )
+from switchyard_rust.core import ChatRequest
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -80,9 +79,9 @@ class ResponsesEndpoint(NemoSwitchyardEndpoint):
                     )
             else:
                 switchyard = obj
-            chat_request = ResponsesChatRequest(body)
+            chat_request = ChatRequest.openai_responses(body)
             ctx = ProxyContext()
-            ctx.metadata[CTX_REQUEST_METADATA] = RequestMetadata.from_headers(request.headers)
+            attach_request_metadata(ctx, RequestMetadata.from_headers(request.headers))
             try:
                 result = await switchyard.call(chat_request, ctx=ctx)
             except Exception:

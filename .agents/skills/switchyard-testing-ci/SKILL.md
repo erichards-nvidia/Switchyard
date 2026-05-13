@@ -14,11 +14,11 @@ rather than from memory.
 
 If your change also touches code you have not yet read, run [`switchyard-codebase-exploration`](../switchyard-codebase-exploration/SKILL.md) first so the validation set covers the real impact, not just the diff surface.
 
-> TODO: add Rust pieces later. The Rust crates under `crates/` (switchyard-core,
-> switchyard-translation, switchyard-components, switchyard-py) live on the
-> `feat/rust-core` feature branch. Once they land on `main`, extend the failure
-> map and command sets with `cargo fmt --check`, `cargo clippy`, `cargo test`,
-> and PyO3 build gates. Until then this skill only covers Python validation.
+Rust crates under `crates/` (`switchyard-core`, `switchyard-translation`,
+`switchyard-components`, `switchyard-py`) are active on the Rust core branch.
+For Rust-touching diffs, include `cargo fmt --check`, `cargo clippy --workspace
+--all-targets -- -D warnings`, and the smallest trustworthy `cargo test` scope;
+use `cargo test --workspace` before calling a broad Rust MR ready.
 
 ## Quick Reference
 
@@ -27,6 +27,8 @@ If your change also touches code you have not yet read, run [`switchyard-codebas
 | Pick gates from the current diff | `python .agents/skills/switchyard-testing-ci/scripts/select_validation.py --changed` |
 | Pre-PR hermetic gate (default) | `uv run ruff check . && uv run mypy switchyard && uv run pytest tests/ -v -m "not integration"` |
 | Mirror CI pytest with no live creds | `env -u NVIDIA_API_KEY -u OPENAI_API_KEY -u ANTHROPIC_API_KEY uv run pytest tests/ -v` |
+| Rust component crate change | `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test -p switchyard-components` |
+| Broad Rust crate change | `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace` |
 | Slim-install regression guard | see [Slim-install smoke gate](#slim-install-smoke-gate) |
 | Live e2e (only on explicit user request) | `NVIDIA_API_KEY=… uv run pytest tests/e2e/ -v -m integration --no-x --maxfail=10` |
 | Skill/docs change only | YAML frontmatter check + `git diff --check` (see [Skill/docs-only gate](#skilldocs-only-gate)) |

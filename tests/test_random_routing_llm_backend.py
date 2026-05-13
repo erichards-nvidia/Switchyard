@@ -1,687 +1,277 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Unit tests for :class:`RandomRoutingLLMBackend` (usage case)."""
+"""Unit tests for the Rust-owned random-routing backend path."""
 
 from __future__ import annotations
 
-from typing import Any, cast
-from unittest.mock import ANY, patch
-
 import pytest
 
-from switchyard.lib.backends.llm_backend_tuning import (
-    LLMBackendTuning,
-    ReasoningEffort,
+from switchyard.lib.backends.backend_format_resolver import (
+    BackendFormatResolution,
+    BackendFormatResolver,
 )
-from switchyard.lib.backends.multi_llm_backend import MultiLLMBackend
-from switchyard.lib.backends.openai_llm_backend import OpenAILLMBackend
-from switchyard.lib.chat_request import (
-    ChatRequestType,
-    OpenAIChatRequest,
+from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
+from switchyard.lib.backends.multi_llm_backend import (
+    build_multi_llm_backend,
+    build_native_backend,
+    build_target_backend,
+    resolve_llm_target,
 )
-from switchyard.lib.chat_request.base import ChatRequest
-from switchyard.lib.chat_response.base import (
-    ChatResponse,
-    ChatResponseType,
-)
-from switchyard.lib.factories.random_routing import (
-    BackendFormat,
-    BackendTier,
-    RandomRoutingConfig,
-    RandomRoutingLLMBackend,
+from switchyard.lib.factories.random_routing import RandomRoutingConfig
+from switchyard.lib.factories.random_routing.factory import RandomRoutingFactory
+from switchyard.lib.processors.random_routing_request_processor import (
+    RandomRoutingRequestProcessor,
 )
 from switchyard.lib.proxy_context import ProxyContext
-from switchyard.lib.roles import LLMBackend
-
-# ---------------------------------------------------------------------------
-# Test helpers
-# ---------------------------------------------------------------------------
-
-
-class _StubResponse(ChatResponse):
-    """Minimal concrete ChatResponse for backend return values."""
-
-    def __init__(self, label: str) -> None:
-        self.label = label
-
-    @property
-    def response_type(self) -> ChatResponseType:
-        return ChatResponseType.COMPLETION
+from switchyard_rust.components import (
+    AnthropicNativeBackend,
+    MultiLlmBackend,
+    OpenAiNativeBackend,
+)
+from switchyard_rust.core import ChatRequest
 
 
-def _make_request(**body_overrides: Any) -> OpenAIChatRequest:
-    body: dict[str, Any] = {
-        "model": "client-sent-model",
-        "messages": [{"role": "user", "content": "hi"}],
-    }
-    body.update(body_overrides)
-    return OpenAIChatRequest(body)  # type: ignore[arg-type]
-
-
-def _make_router(
+def _target(
+    target_id: str,
+    model: str,
     *,
-    strong_model: str = "strong-m",
-    weak_model: str = "weak-m",
-    strong_probability: float = 0.5,
-    seed: int | None = 42,
-    strong_format: BackendFormat = BackendFormat.OPENAI,
-    weak_format: BackendFormat = BackendFormat.OPENAI,
-    strong_backend: LLMBackend | None = None,
-    weak_backend: LLMBackend | None = None,
-) -> RandomRoutingLLMBackend:
-    """Build a router with tier-builder hooks patched so tests don't
-    construct real OpenAI/Anthropic clients.
-
-    Note: The seed parameter is kept for backward compatibility but is no
-    longer used by the backend (routing decision is made by processor).
-    Tests that need deterministic routing should set ctx.metadata directly.
-    """
-    config = RandomRoutingConfig(
-        strong=BackendTier(
-            model=strong_model,
-            backend_format=strong_format,
-            api_key="test-strong-key",
-            base_url="https://example.invalid/v1",
-        ),
-        weak=BackendTier(
-            model=weak_model,
-            backend_format=weak_format,
-            api_key="test-weak-key",
-            base_url="https://example.invalid/v1",
-        ),
-        strong_probability=strong_probability,
+    format: object = BackendFormat.OPENAI,
+    api_key: str | None = "sk-test",
+    base_url: str | None = "https://example.invalid/v1",
+) -> LlmTarget:
+    return LlmTarget(
+        id=target_id,
+        model=model,
+        format=format,
+        api_key=api_key,
+        base_url=base_url,
     )
 
-    # Pre-build stub inner backends; the build helper returns them in
-    # order of call.
-    stub_strong = strong_backend if strong_backend is not None else _RecordingBackend(tag="strong")
-    stub_weak = weak_backend if weak_backend is not None else _RecordingBackend(tag="weak")
 
-    with patch.object(
-        RandomRoutingLLMBackend, "_build_backend",
-        side_effect=[stub_strong, stub_weak],
-    ):
-        return RandomRoutingLLMBackend(config)
+def _request(model: str = "client-model") -> ChatRequest:
+    return ChatRequest.openai_chat({
+        "model": model,
+        "messages": [{"role": "user", "content": "hi"}],
+    })
 
 
-class _RecordingBackend(LLMBackend):
-    """Async backend that records every call and returns a tagged response."""
+class TestNativeBackendConstruction:
+    def test_explicit_openai_target_builds_openai_native_backend(self) -> None:
+        target = _target("strong", "gpt-test", format=BackendFormat.OPENAI)
 
-    def __init__(self, tag: str) -> None:
-        self.tag = tag
-        self.calls: list[dict[str, Any]] = []
+        backend = build_native_backend(target)
 
-    @property
-    def supported_request_types(self) -> list[ChatRequestType]:
-        return [ChatRequestType.OPENAI_CHAT]
-
-    async def call(
-        self, ctx: ProxyContext, request: Any,
-    ) -> ChatResponse:
-        self.calls.append({
-            "body_snapshot": dict(request.body),
-            "request": request,
-            "ctx": ctx,
-        })
-        return _StubResponse(self.tag)
-
-
-# ---------------------------------------------------------------------------
-# supported_request_types
-# ---------------------------------------------------------------------------
-
-
-class TestSupportedRequestTypes:
-    def test_returns_all_chat_request_types(self):
-        router = _make_router()
-        assert set(router.supported_request_types) == set(ChatRequestType)
-
-
-# ---------------------------------------------------------------------------
-# Inner backend construction (real ``_build_backend`` path, clients mocked)
-# ---------------------------------------------------------------------------
-
-
-class TestBuildBackend:
-    def test_build_tiers_lives_on_multi_backend_base(self):
-        class _ReusableBuilderBackend(MultiLLMBackend):
-            @classmethod
-            def _build_backend(cls, tier: BackendTier) -> LLMBackend:
-                return _RecordingBackend(tag=tier.model)
-
-            def _pick_tier(
-                self, ctx: ProxyContext, request: ChatRequest,  # noqa: ARG002
-            ) -> str:
-                return "primary"
-
-        tier = BackendTier(
-            model="shared-builder-model",
-            backend_format=BackendFormat.OPENAI,
-        )
-
-        single_backend = _ReusableBuilderBackend.build_backend(tier)
-        built = _ReusableBuilderBackend.build_tiers({"primary": tier})
-
-        backend, model = built["primary"]
-        assert isinstance(single_backend, _RecordingBackend)
-        assert single_backend.tag == "shared-builder-model"
-        assert isinstance(backend, _RecordingBackend)
-        assert backend.tag == "shared-builder-model"
-        assert model == "shared-builder-model"
-
-    def test_openai_format_builds_openai_backend(self):
-        tier = BackendTier(
-            model="gpt-5.2",
-            backend_format=BackendFormat.OPENAI,
-            api_key="sk-openai",
-            base_url="https://openai.test/v1",
-            timeout=15.0,
-        )
-        with patch(
-            "switchyard.lib.llm_client.OpenAILLMClient"
-        ) as mock_client_cls:
-            mock_client_cls.return_value = "mock-openai-client"
-            backend = RandomRoutingLLMBackend._build_backend(tier)
-
-        assert isinstance(backend, OpenAILLMBackend)
-        mock_client_cls.assert_called_once_with(
-            api_key="sk-openai",
-            base_url="https://openai.test/v1",
-            timeout=15.0,
-        )
-
-    def test_anthropic_format_builds_anthropic_backend(self):
-        tier = BackendTier(
-            model="claude-opus-4-6",
-            backend_format=BackendFormat.ANTHROPIC,
-            api_key="sk-ant",
-            base_url="https://api.anthropic.com/v1",  # note trailing /v1
-            timeout=30.0,
-        )
-        # Mock both the SDK client constructor and the backend
-        # constructor at their source modules — ``_build_backend`` uses
-        # local ``from X import Y``, so patches need to intercept the
-        # name in X's namespace.  Asserting just ``_build_backend``'s
-        # wiring, not ``AnthropicNativeLLMBackend.__init__``'s SDK
-        # introspection.
-        with patch("anthropic.AsyncAnthropic") as mock_async_anth, patch(
-            "switchyard.lib.backends.anthropic_native_llm_backend"
-            ".AnthropicNativeLLMBackend"
-        ) as mock_backend_cls:
-            mock_async_anth.return_value = "mock-anthropic-client"
-            mock_backend_cls.return_value = "mock-backend-instance"
-            result = RandomRoutingLLMBackend._build_backend(tier)
-
-        # ``/v1`` must be stripped for Anthropic — the SDK appends it itself.
-        mock_async_anth.assert_called_once_with(
-            api_key="sk-ant",
-            base_url="https://api.anthropic.com",
-            timeout=30.0,
-            default_headers=ANY,
-        )
-        # Tier's (default-empty) tuning propagates to the backend ctor.
-        mock_backend_cls.assert_called_once_with(
-            "mock-anthropic-client", tuning=tier.tuning,
-        )
-        assert result == "mock-backend-instance"
-
-    def test_anthropic_without_base_url_omits_base_url_kwarg(self):
-        tier = BackendTier(
-            model="claude-opus-4-6",
-            backend_format=BackendFormat.ANTHROPIC,
-            api_key="sk-ant",
-            # no base_url → SDK default
-        )
-        with patch("anthropic.AsyncAnthropic") as mock_async_anth, patch(
-            "switchyard.lib.backends.anthropic_native_llm_backend"
-            ".AnthropicNativeLLMBackend"
-        ):
-            RandomRoutingLLMBackend._build_backend(tier)
-
-        # Only ``api_key`` should have been passed — ``base_url`` /
-        # ``timeout`` must NOT appear as kwargs.
-        mock_async_anth.assert_called_once_with(api_key="sk-ant", default_headers=ANY)
-
-    def test_anthropic_without_timeout_omits_timeout_kwarg(self):
-        tier = BackendTier(
-            model="claude-opus-4-6",
-            backend_format=BackendFormat.ANTHROPIC,
-            api_key="sk-ant",
-            base_url="https://api.anthropic.com",
-        )
-        with patch("anthropic.AsyncAnthropic") as mock_async_anth, patch(
-            "switchyard.lib.backends.anthropic_native_llm_backend"
-            ".AnthropicNativeLLMBackend"
-        ):
-            RandomRoutingLLMBackend._build_backend(tier)
-
-        mock_async_anth.assert_called_once_with(
-            api_key="sk-ant",
-            base_url="https://api.anthropic.com",
-            default_headers=ANY,
-        )
-
-    def test_auto_format_uses_openai_when_messages_probe_fails(self):
-        tier = BackendTier(
-            model="anthropic/claude-chat-only",
-            backend_format=BackendFormat.AUTO,
-            api_key="sk-test",
-            base_url="https://provider.test/v1",
-        )
-        with patch(
-            "switchyard.lib.llm_client.OpenAILLMClient"
-        ) as mock_client_cls, patch(
-            "switchyard.lib.backends.backend_format_resolver."
-            "probe_anthropic_messages_support_sync",
-            return_value=False,
-        ) as mock_probe:
-            mock_client_cls.return_value = "mock-openai-client"
-            backend = RandomRoutingLLMBackend._build_backend(tier)
-
-        assert isinstance(backend, OpenAILLMBackend)
-        mock_probe.assert_called_once_with(
-            base_url="https://provider.test/v1",
-            api_key="sk-test",
-        )
-
-    def test_auto_format_uses_openai_for_non_anthropic_model_without_probe(self):
-        tier = BackendTier(
-            model="openai/gpt-5.2",
-            backend_format=BackendFormat.AUTO,
-            api_key="sk-test",
-            base_url="https://provider.test/v1",
-        )
-        with patch(
-            "switchyard.lib.llm_client.OpenAILLMClient"
-        ) as mock_client_cls, patch(
-            "switchyard.lib.backends.backend_format_resolver."
-            "probe_anthropic_messages_support_sync",
-            side_effect=AssertionError("should not probe non-Anthropic model"),
-        ):
-            mock_client_cls.return_value = "mock-openai-client"
-            backend = RandomRoutingLLMBackend._build_backend(tier)
-
-        assert isinstance(backend, OpenAILLMBackend)
-        mock_client_cls.assert_called_once_with(
-            api_key="sk-test",
-            base_url="https://provider.test/v1",
-            timeout=None,
-        )
-
-    def test_auto_format_uses_anthropic_when_messages_probe_succeeds(self):
-        tier = BackendTier(
-            model="anthropic/claude-maybe-native",
-            backend_format=BackendFormat.AUTO,
-            api_key="sk-test",
-            base_url="https://provider.test/v1",
-        )
-        with patch(
-            "switchyard.lib.llm_client.OpenAILLMClient"
-        ) as mock_client_cls, patch(
-            "switchyard.lib.backends.backend_format_resolver."
-            "probe_anthropic_messages_support_sync",
-            return_value=True,
-        ) as mock_probe, patch("anthropic.AsyncAnthropic") as mock_async_anth, patch(
-            "switchyard.lib.backends.anthropic_native_llm_backend."
-            "AnthropicNativeLLMBackend",
-        ) as mock_native_backend_cls:
-            mock_client_cls.return_value = "mock-openai-client"
-            mock_async_anth.return_value = "mock-anthropic-client"
-            mock_native_backend_cls.return_value = "mock-native-backend"
-            backend = RandomRoutingLLMBackend._build_backend(tier)
-
-        assert backend == "mock-native-backend"
-        mock_client_cls.assert_not_called()
-        mock_probe.assert_called_once_with(
-            base_url="https://provider.test/v1",
-            api_key="sk-test",
-        )
-
-    def test_auto_format_can_use_native_only_for_anthropic_only_tuning(self):
-        tier = BackendTier(
-            model="anthropic/claude-maybe-native",
-            backend_format=BackendFormat.AUTO,
-            api_key="sk-test",
-            base_url="https://provider.test/v1",
-            tuning=LLMBackendTuning(reasoning_effort=ReasoningEffort.XHIGH),
-        )
-        with patch(
-            "switchyard.lib.backends.backend_format_resolver."
-            "probe_anthropic_messages_support_sync",
-            return_value=True,
-        ), patch("anthropic.AsyncAnthropic") as mock_async_anth, patch(
-            "switchyard.lib.backends.anthropic_native_llm_backend."
-            "AnthropicNativeLLMBackend",
-        ) as mock_native_backend_cls:
-            mock_async_anth.return_value = "mock-anthropic-client"
-            mock_native_backend_cls.return_value = "mock-native-backend"
-            backend = RandomRoutingLLMBackend._build_backend(tier)
-
-        assert backend == "mock-native-backend"
-
-    @pytest.mark.parametrize(
-        ("tier", "match"),
-        [
-            (
-                BackendTier(
-                    model="maybe-native",
-                    backend_format=BackendFormat.AUTO,
-                    api_key="sk-test",
-                ),
-                "requires base_url",
-            ),
-            (
-                BackendTier(
-                    model="maybe-native",
-                    backend_format=BackendFormat.AUTO,
-                    base_url="https://provider.test/v1",
-                ),
-                "requires api_key",
-            ),
-        ],
-    )
-    def test_auto_format_requires_probe_inputs(
-        self, tier: BackendTier, match: str,
-    ) -> None:
-        with pytest.raises(ValueError, match=match):
-            RandomRoutingLLMBackend._build_backend(tier)
-
-
-# ---------------------------------------------------------------------------
-# Tier tuning propagation
-# ---------------------------------------------------------------------------
-
-
-class TestTuningPropagation:
-    """The tier's ``LLMBackendTuning`` must flow through ``_build_backend``
-    into the inner backend's constructor.  Random routing itself doesn't
-    apply the tuning — each inner backend does — but we assert the
-    wiring here so the contract stays verifiable."""
-
-    def test_openai_receives_tier_tuning(self):
-        from switchyard.lib.backends.llm_backend_tuning import (
-            LLMBackendTuning,
-            ReasoningEffort,
-        )
-
-        tuning = LLMBackendTuning(
-            max_output_tokens=16000,
-            reasoning_effort=ReasoningEffort.HIGH,
-        )
-        tier = BackendTier(
-            model="gpt-5.2",
-            backend_format=BackendFormat.OPENAI,
-            api_key="sk-openai",
-            base_url="https://openai.test/v1",
-            tuning=tuning,
-        )
-        with patch(
-            "switchyard.lib.llm_client.OpenAILLMClient"
-        ) as mock_client_cls, patch(
-            "switchyard.lib.backends.openai_llm_backend.OpenAILLMBackend"
-        ) as mock_backend_cls:
-            mock_client_cls.return_value = "mock-openai-client"
-            RandomRoutingLLMBackend._build_backend(tier)
-
-        mock_backend_cls.assert_called_once_with(
-            "mock-openai-client", tuning=tuning,
-        )
-
-    def test_anthropic_receives_tier_tuning(self):
-        from switchyard.lib.backends.llm_backend_tuning import (
-            LLMBackendTuning,
-            ReasoningEffort,
-        )
-
-        tuning = LLMBackendTuning(
-            max_output_tokens=32000,
-            reasoning_effort=ReasoningEffort.MEDIUM,
-        )
-        tier = BackendTier(
-            model="claude-opus-4-6",
-            backend_format=BackendFormat.ANTHROPIC,
-            api_key="sk-ant",
-            base_url="https://api.anthropic.com/v1",
-            tuning=tuning,
-        )
-        with patch("anthropic.AsyncAnthropic") as mock_async_anth, patch(
-            "switchyard.lib.backends.anthropic_native_llm_backend"
-            ".AnthropicNativeLLMBackend"
-        ) as mock_backend_cls:
-            mock_async_anth.return_value = "mock-anthropic-client"
-            RandomRoutingLLMBackend._build_backend(tier)
-
-        mock_backend_cls.assert_called_once_with(
-            "mock-anthropic-client", tuning=tuning,
-        )
-
-
-# ---------------------------------------------------------------------------
-# Distribution sanity (deterministic, stubbed inner backends)
-# ---------------------------------------------------------------------------
-
-
-# Probabilistic routing is now tested via RandomRoutingRequestProcessor tests.
-# These tests are no longer needed as the backend reads tier from context.
-
-# ---------------------------------------------------------------------------
-# Model rewrite + metadata
-# ---------------------------------------------------------------------------
-
-
-class TestModelRewrite:
-    async def test_strong_tier_rewrites_model(self):
-        strong = _RecordingBackend(tag="strong")
-        router = _make_router(
-            strong_probability=1.0, seed=7,
-            strong_model="sonnet-4-5", weak_model="haiku-3-5",
-            strong_backend=strong,
-        )
-        request = _make_request(model="client-sent")
-        await router.call(ProxyContext(), request)
-
-        assert request.body["model"] == "sonnet-4-5"
-        assert strong.calls[0]["body_snapshot"]["model"] == "sonnet-4-5"
-
-    async def test_weak_tier_rewrites_model(self):
-        weak = _RecordingBackend(tag="weak")
-        router = _make_router(
-            strong_model="sonnet-4-5", weak_model="haiku-3-5",
-            weak_backend=weak,
-        )
-        ctx = ProxyContext()
-        ctx.metadata["_random_routing_tier"] = "weak"
-        request = _make_request(model="client-sent")
-        await router.call(ctx, request)
-
-        assert request.body["model"] == "haiku-3-5"
-        assert weak.calls[0]["body_snapshot"]["model"] == "haiku-3-5"
-
-    async def test_other_body_fields_untouched(self):
-        weak = _RecordingBackend(tag="weak")
-        router = _make_router(weak_backend=weak)
-        ctx = ProxyContext()
-        ctx.metadata["_random_routing_tier"] = "weak"
-        request = _make_request(
-            messages=[{"role": "user", "content": "keep me"}],
-            temperature=0.3,
-            max_tokens=1234,
-        )
-        await router.call(ctx, request)
-
-        snapshot = weak.calls[0]["body_snapshot"]
-        assert snapshot["messages"] == [
-            {"role": "user", "content": "keep me"},
+        assert isinstance(backend, OpenAiNativeBackend)
+        assert backend.target == target
+        assert [item.value for item in backend.supported_request_types] == [
+            "openai_chat"
         ]
-        assert snapshot["temperature"] == 0.3
-        assert snapshot["max_tokens"] == 1234
 
+    def test_explicit_anthropic_target_builds_anthropic_native_backend(self) -> None:
+        target = _target("strong", "claude-test", format=BackendFormat.ANTHROPIC)
 
-class TestMetadata:
-    async def test_strong_positional_label_read_from_ctx(self):
-        router = _make_router()
-        ctx = ProxyContext()
-        ctx.metadata["_random_routing_tier"] = "strong"
-        await router.call(ctx, _make_request())
-        # Backend should have stamped the actual model
-        assert ctx.metadata["_proxy_actual_model"] == "strong-m"
+        backend = build_native_backend(target)
 
-    async def test_weak_positional_label_read_from_ctx(self):
-        router = _make_router()
-        ctx = ProxyContext()
-        ctx.metadata["_random_routing_tier"] = "weak"
-        await router.call(ctx, _make_request())
-        # Backend should have stamped the actual model
-        assert ctx.metadata["_proxy_actual_model"] == "weak-m"
+        assert isinstance(backend, AnthropicNativeBackend)
+        assert backend.target == target
+        assert [item.value for item in backend.supported_request_types] == [
+            "anthropic"
+        ]
 
+    def test_auto_target_is_resolved_before_native_backend_build(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        target = _target("strong", "anthropic/claude-test", format=BackendFormat.AUTO)
+        seen: list[LlmTarget] = []
 
-# ---------------------------------------------------------------------------
-# Delegation integrity
-# ---------------------------------------------------------------------------
+        def fake_resolve(value: LlmTarget) -> BackendFormatResolution:
+            seen.append(value)
+            return BackendFormatResolution(
+                format=BackendFormat.ANTHROPIC,
+                reason="test resolution",
+            )
 
+        monkeypatch.setattr(BackendFormatResolver, "resolve", fake_resolve)
 
-class TestDelegation:
-    async def test_inner_backend_response_flows_back(self):
-        router = _make_router(strong_probability=1.0, seed=7)
-        result = await router.call(ProxyContext(), _make_request())
-        assert isinstance(result, _StubResponse)
-        assert result.label == "strong"
+        resolved = resolve_llm_target(target)
+        backend = build_native_backend(target)
 
-    async def test_exactly_one_backend_sees_each_request(self):
-        strong = _RecordingBackend(tag="strong")
-        weak = _RecordingBackend(tag="weak")
-        router = _make_router(
-            strong_probability=0.5, seed=42,
-            strong_backend=strong, weak_backend=weak,
+        assert seen == [target, target]
+        assert resolved.format == BackendFormat.ANTHROPIC
+        assert resolved.model == target.model
+        assert isinstance(backend, AnthropicNativeBackend)
+        assert backend.target.format == BackendFormat.ANTHROPIC
+
+    @pytest.mark.parametrize("missing", ["base_url", "api_key"])
+    def test_auto_resolution_requires_probe_inputs(self, missing: str) -> None:
+        target = _target(
+            "strong",
+            "anthropic/claude-test",
+            format=BackendFormat.AUTO,
+            base_url=None if missing == "base_url" else "https://example.invalid/v1",
+            api_key=None if missing == "api_key" else "sk-test",
         )
-        for _ in range(50):
-            await router.call(ProxyContext(), _make_request())
-        assert len(strong.calls) + len(weak.calls) == 50
+
+        with pytest.raises(ValueError, match=f"requires {missing}"):
+            build_native_backend(target)
 
 
-    """``get_routing_stats()`` surfaces the immutable launch config.
+class TestMultiLlmBackendConstruction:
+    def test_build_target_backend_keeps_target_metadata(self) -> None:
+        target = _target("weak", "weak-model")
 
-    Regression guard for the TB2 postmortem that motivated the
-    feature: a run that silently used the wrong ``backend_format``
-    on an Anthropic-only model had no visible signal in saved
-    ``stats.json``.  ``_server_config.{strong,weak}.backend_format``
-    now makes that mismatch dispositive at review time.
-    """
+        target_backend = build_target_backend(target)
 
-    def test_server_config_block_present_with_expected_fields(self):
-        """Heterogeneous config, non-None preset + tuning — full shape."""
-        strong_tier = BackendTier(
-            model="aws/anthropic/bedrock-claude-opus-4-7",
-            backend_format=BackendFormat.ANTHROPIC,
-            api_key="strong-k",
-            base_url="https://inference-api.nvidia.com/v1",
-            tuning=LLMBackendTuning(
-                max_output_tokens=128_000,
-                reasoning_effort=ReasoningEffort.HIGH,
+        assert target_backend.target == target
+
+    def test_multi_backend_advertises_all_inbound_request_types(self) -> None:
+        backend = build_multi_llm_backend({
+            "strong": _target("strong", "strong-model"),
+            "weak": _target("weak", "weak-model"),
+        })
+
+        assert isinstance(backend, MultiLlmBackend)
+        assert backend.target_ids() == ["strong", "weak"]
+        assert [item.value for item in backend.supported_request_types] == [
+            "openai_chat",
+            "openai_responses",
+            "anthropic",
+        ]
+
+    def test_mapping_keys_fill_default_target_ids(self) -> None:
+        backend = build_multi_llm_backend({
+            "strong": LlmTarget(
+                model="strong-model",
+                api_key="sk-test",
+                base_url="https://example.invalid/v1",
             ),
-        )
-        weak_tier = BackendTier(
-            model="nvidia/minimaxai/minimax-m2.7",
-            backend_format=BackendFormat.OPENAI,
-            api_key="weak-k",
-            base_url="https://inference-api.nvidia.com/v1",
-            tuning=LLMBackendTuning(
-                max_output_tokens=64_000,
-                reasoning_effort=ReasoningEffort.MEDIUM,
+            "weak": LlmTarget(
+                model="weak-model",
+                api_key="sk-test",
+                base_url="https://example.invalid/v1",
             ),
-        )
+        })
+
+        assert backend.target_ids() == ["strong", "weak"]
+
+    def test_duplicate_target_ids_are_rejected(self) -> None:
+        with pytest.raises(RuntimeError, match="duplicate LLM target id"):
+            build_multi_llm_backend([
+                _target("duplicate", "strong-model"),
+                _target("duplicate", "weak-model"),
+            ])
+
+    async def test_invalid_context_target_errors_before_network(self) -> None:
+        backend = build_multi_llm_backend([
+            _target("strong", "strong-model"),
+            _target("weak", "weak-model"),
+        ])
+        ctx = ProxyContext()
+        ctx.selected_target = "missing"
+
+        with pytest.raises(RuntimeError, match="selected target missing is not configured"):
+            await backend.call(ctx, _request())
+
+    async def test_missing_selection_errors_before_network(self) -> None:
+        backend = build_multi_llm_backend([
+            _target("strong", "strong-model"),
+            _target("weak", "weak-model"),
+        ])
+
+        with pytest.raises(RuntimeError, match="multiple targets but no selected_target"):
+            await backend.call(ProxyContext(), _request("client-only-model"))
+
+
+class TestRandomRoutingProcessorContract:
+    async def test_processor_rewrites_model_and_stamps_context(self) -> None:
         config = RandomRoutingConfig(
-            strong=strong_tier, weak=weak_tier,
+            strong=_target("strong", "strong-model"),
+            weak=_target("weak", "weak-model"),
+            strong_probability=1.0,
+            rng_seed=7,
+        )
+        processor = RandomRoutingRequestProcessor(config.processor_config)
+        ctx = ProxyContext()
+
+        decision = processor.select("client-model")
+        out = await processor.process(ctx, _request())
+
+        assert decision["tier"] == "strong"
+        assert decision["selected_target"] == "strong"
+        assert decision["selected_model"] == "strong-model"
+        assert decision["original_model"] == "client-model"
+        assert out.model == "strong-model"
+        assert ctx.selected_target == "strong"
+        assert ctx.selected_model == "strong-model"
+
+    async def test_processor_preserves_non_model_request_fields(self) -> None:
+        config = RandomRoutingConfig(
+            strong=_target("strong", "strong-model"),
+            weak=_target("weak", "weak-model"),
+            strong_probability=0.0,
+            rng_seed=7,
+        )
+        processor = RandomRoutingRequestProcessor(config.processor_config)
+        ctx = ProxyContext()
+        request = ChatRequest.openai_chat({
+            "model": "client-model",
+            "messages": [{"role": "user", "content": "keep me"}],
+            "temperature": 0.2,
+            "max_tokens": 123,
+        })
+
+        out = await processor.process(ctx, request)
+
+        assert out.model == "weak-model"
+        assert out.body["messages"] == [{"role": "user", "content": "keep me"}]
+        assert out.body["temperature"] == 0.2
+        assert out.body["max_tokens"] == 123
+        assert ctx.selected_target == "weak"
+        assert ctx.selected_model == "weak-model"
+
+    def test_factory_builds_processor_config_without_backend_fluff(self) -> None:
+        config = RandomRoutingConfig(
+            strong=_target("strong", "strong-model"),
+            weak=_target("weak", "weak-model"),
             strong_probability=0.75,
+            rng_seed=99,
             preset="opus_47_minimax",
         )
-        with patch.object(
-            RandomRoutingLLMBackend, "_build_backend",
-            side_effect=[_RecordingBackend(tag="s"), _RecordingBackend(tag="w")],
-        ):
-            router = RandomRoutingLLMBackend(config)
 
-        snapshot = router.get_routing_stats()
-        cfg = cast("dict[str, Any]", snapshot["_server_config"])
-        assert cfg["preset"] == "opus_47_minimax"
-        assert cfg["strong_probability"] == 0.75
-        assert cfg["enable_stats"] is True
-        # Version may be None in editable installs without metadata;
-        # the key must exist either way so consumers can rely on the
-        # shape without guarding each access.
-        assert "switchyard_version" in cfg
+        processor_config = config.processor_config
 
-        assert cfg["strong"] == {
-            "model": "aws/anthropic/bedrock-claude-opus-4-7",
-            "backend_format": "anthropic",
-            "reasoning_effort": "high",
-            "max_output_tokens": 128_000,
-            "base_url": "https://inference-api.nvidia.com/v1",
-            "has_api_key": True,
-        }
-        assert cfg["weak"] == {
-            "model": "nvidia/minimaxai/minimax-m2.7",
-            "backend_format": "openai",
-            "reasoning_effort": "medium",
-            "max_output_tokens": 64_000,
-            "base_url": "https://inference-api.nvidia.com/v1",
-            "has_api_key": True,
-        }
+        assert processor_config.strong == config.strong
+        assert processor_config.weak == config.weak
+        assert processor_config.strong_probability == 0.75
+        assert processor_config.rng_seed == 99
+        assert not hasattr(processor_config, "enable_stats")
+        assert not hasattr(processor_config, "preset")
 
-    def test_preset_none_and_passthrough_tuning(self):
-        """Raw-flag launch: ``preset`` is None; tuning fields are None."""
-        router = _make_router()  # no preset, default LLMBackendTuning
-        snapshot = router.get_routing_stats()
-        cfg = cast("dict[str, Any]", snapshot["_server_config"])
-        assert cfg["preset"] is None
-        # Default LLMBackendTuning → both effort and budget are None.
-        assert cfg["strong"]["reasoning_effort"] is None
-        assert cfg["strong"]["max_output_tokens"] is None
-        assert cfg["weak"]["reasoning_effort"] is None
-
-    def test_api_key_absent_flagged_as_false(self):
-        """No explicit key → ``has_api_key: False`` (never leaks the key itself)."""
-        config = RandomRoutingConfig(
-            strong=BackendTier(
-                model="s", backend_format=BackendFormat.OPENAI,
-                api_key=None, base_url=None,
-            ),
-            weak=BackendTier(
-                model="w", backend_format=BackendFormat.OPENAI,
-                api_key=None, base_url=None,
-            ),
+    async def test_factory_stats_backend_and_response_processor_share_accumulator(self) -> None:
+        from switchyard.lib.processors.stats_response_processor_accumulator import (
+            StatsResponseProcessor,
         )
-        with patch.object(
-            RandomRoutingLLMBackend, "_build_backend",
-            side_effect=[_RecordingBackend(tag="s"), _RecordingBackend(tag="w")],
-        ):
-            router = RandomRoutingLLMBackend(config)
-        cfg = cast("dict[str, Any]", router.get_routing_stats()["_server_config"])
-        assert cfg["strong"]["has_api_key"] is False
-        assert cfg["weak"]["has_api_key"] is False
-        # Belt-and-braces: neither tier emits a raw ``api_key`` field
-        # (the boolean ``has_api_key`` is the only acceptable surface).
-        # Done with explicit key membership rather than substring match
-        # since ``has_api_key`` contains ``api_key`` as a substring.
-        assert "api_key" not in cfg["strong"]
-        assert "api_key" not in cfg["weak"]
+        from switchyard.lib.stats_accumulator import StatsAccumulator
+        from switchyard_rust.components import StatsLlmBackend
 
-    def test_counters_and_config_coexist_in_one_snapshot(self):
-        """Config block is returned by get_routing_stats (counters via StatsAccumulator)."""
-        router = _make_router()
-        snapshot = router.get_routing_stats()
-        # Stats are now accumulated via StatsAccumulator/StatsLLMBackend (available
-        # via /v1/stats endpoint with tier-aware grouping). RandomRoutingLLMBackend
-        # now returns only the config metadata.
-        assert "_server_config" in snapshot
-        assert snapshot["_server_config"]["preset"] is None
-        assert snapshot["_server_config"]["strong_probability"] == 0.5
+        stats = StatsAccumulator()
+        config = RandomRoutingConfig(
+            strong=_target("strong", "strong-model"),
+            weak=_target("weak", "weak-model"),
+            strong_probability=0.5,
+            enable_stats=True,
+        )
+        factory = RandomRoutingFactory(stats_accumulator=stats)
+        backend = factory.build_backend(config)
+        response_pipeline = factory.build_response_pipeline(config)
+        response_processor = response_pipeline.processors[0]
 
+        assert isinstance(backend, StatsLlmBackend)
+        assert isinstance(response_processor, StatsResponseProcessor)
 
-# NOTE: ``stream_options.include_usage=True`` injection now lives in
-# :class:`OpenAILLMBackend` itself (``_ensure_stream_usage``), covering
-# every consumer of the backend — passthrough, latency-service, codex,
-# claude-code launches, and random routing.  See
-# ``tests/test_switchyard.py::TestOpenAILLMBackend`` for the
-# canonical regression tests.
+        await backend.accumulator.record_success("strong-model", tier="strong")
+        snapshot = response_processor.accumulator.snapshot_sync()
+        assert snapshot["total_requests"] == 1
+        assert snapshot["tiers"]["strong"]["calls"] == 1

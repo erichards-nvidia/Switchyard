@@ -13,8 +13,6 @@ from __future__ import annotations
 
 import pytest
 
-from switchyard.lib.backends.oss_router_llm_backend import CTX_OSS_ROUTER_TIER
-from switchyard.lib.chat_request.openai_chat import OpenAIChatRequest
 from switchyard.lib.plugin import (
     PluginCrashError,
     PluginRoutingError,
@@ -25,9 +23,16 @@ from switchyard.lib.plugin import (
     RouteResult,
 )
 from switchyard.lib.processors.plugin_routing_request_processor import (
+    CTX_OSS_ROUTER_TIER,
     PluginRoutingRequestProcessor,
 )
+from switchyard.lib.processors.stats_request_processor import StatsRequestProcessor
+from switchyard.lib.processors.stats_response_processor_accumulator import (
+    StatsResponseProcessor,
+)
 from switchyard.lib.proxy_context import ProxyContext
+from switchyard_rust.components import StatsAccumulator
+from switchyard_rust.core import ChatRequest, ChatResponse
 
 
 class _FakePluginClient:
@@ -63,8 +68,8 @@ def _processor(
     return proc
 
 
-def _request() -> OpenAIChatRequest:
-    return OpenAIChatRequest(body={
+def _request() -> ChatRequest:
+    return ChatRequest.openai_chat(body={
         "model": "ignored-by-processor",
         "messages": [{"role": "user", "content": "hello"}],
     })
@@ -100,6 +105,34 @@ async def test_decision_rewrites_model_and_stamps_metadata() -> None:
     # Verify the request summary the plugin received was sane.
     assert fake.calls[0].available_tiers == ("strong", "weak")
     assert fake.calls[0].summary.message_count == 1
+
+
+async def test_decision_route_label_feeds_rust_stats_rollup() -> None:
+    proc = _processor()
+    fake = _FakePluginClient([RouteDecision(tier="weak", metadata={"score": 0.4})])
+    _bind_fake(proc, fake)
+    stats = StatsAccumulator()
+    ctx = _ctx()
+    request = await StatsRequestProcessor().process(ctx, _request())
+
+    result = await proc.process(ctx, request)
+    assert result.body["model"] == "openai/gpt-5-mini"
+    selected_model = ctx.selected_model
+    assert selected_model == "openai/gpt-5-mini"
+    await stats.record_success(selected_model)
+    await StatsResponseProcessor(stats).process(
+        ctx,
+        ChatResponse.openai_completion({
+            "model": "openai/gpt-5-mini",
+            "usage": {"prompt_tokens": 5, "completion_tokens": 8},
+        }),
+    )
+
+    snapshot = stats.snapshot_sync()
+    assert snapshot["models"]["openai/gpt-5-mini"]["tier"] == "weak"
+    assert snapshot["tiers"]["weak"]["model"] == "openai/gpt-5-mini"
+    assert snapshot["tiers"]["weak"]["calls"] == 1
+    assert snapshot["tiers"]["weak"]["total_tokens"] == 13
 
 
 # ---------------------------------------------------------------------------
@@ -219,7 +252,7 @@ async def test_request_summary_extracts_tools_from_body() -> None:
     fake = _FakePluginClient([RouteDecision(tier="strong", metadata={})])
     _bind_fake(proc, fake)
 
-    request = OpenAIChatRequest(body={
+    request = ChatRequest.openai_chat(body={
         "model": "ignored",
         "messages": [{"role": "user", "content": "hi"}],
         "tools": [
@@ -266,25 +299,23 @@ def test_factory_register_attached_to_global_registry() -> None:
 
 
 def test_oss_router_recipe_builds_full_chain() -> None:
-    from switchyard.lib.backends.backend_tier import BackendFormat, BackendTier
+    from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
     from switchyard.lib.factories.oss_router import OSSRouterConfig, OSSRouterTier
     from switchyard.lib.recipes import SwitchyardRecipes
-    from switchyard.lib.translators.default_response_translator import (
-        DefaultResponseTranslator,
-    )
+    from switchyard_rust.translation import TranslationEngine
 
     config = OSSRouterConfig(
         plugin_command=["python", "-u", "/dev/null"],  # never spawned by build_*
         tiers=(
-            OSSRouterTier(label="strong", tier=BackendTier(
+            OSSRouterTier(label="strong", tier=LlmTarget(
                 model="openai/test-strong",
-                backend_format=BackendFormat.OPENAI,
+                format=BackendFormat.OPENAI,
                 api_key="k",
                 base_url="https://example/v1",
             )),
-            OSSRouterTier(label="weak", tier=BackendTier(
+            OSSRouterTier(label="weak", tier=LlmTarget(
                 model="openai/test-weak",
-                backend_format=BackendFormat.OPENAI,
+                format=BackendFormat.OPENAI,
                 api_key="k",
                 base_url="https://example/v1",
             )),
@@ -297,26 +328,26 @@ def test_oss_router_recipe_builds_full_chain() -> None:
     # spawned yet (startup() hasn't been awaited).
     components = switchyard.iter_components()
     assert any(isinstance(c, PluginRoutingRequestProcessor) for c in components)
-    assert any(isinstance(c, DefaultResponseTranslator) for c in components)
+    assert any(isinstance(c, TranslationEngine) for c in components)
 
 
 def test_oss_router_config_rejects_duplicate_tier_labels() -> None:
-    from switchyard.lib.backends.backend_tier import BackendFormat, BackendTier
+    from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
     from switchyard.lib.factories.oss_router import OSSRouterConfig, OSSRouterTier
 
-    tier = OSSRouterTier(label="strong", tier=BackendTier(
-        model="m", backend_format=BackendFormat.OPENAI, api_key="k", base_url="u",
+    tier = OSSRouterTier(label="strong", tier=LlmTarget(
+        model="m", format=BackendFormat.OPENAI, api_key="k", base_url="u",
     ))
     with pytest.raises(ValueError, match="unique"):
         OSSRouterConfig(plugin_command=["true"], tiers=(tier, tier))
 
 
 def test_oss_router_config_rejects_unknown_fallback_tier() -> None:
-    from switchyard.lib.backends.backend_tier import BackendFormat, BackendTier
+    from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
     from switchyard.lib.factories.oss_router import OSSRouterConfig, OSSRouterTier
 
-    tier = OSSRouterTier(label="strong", tier=BackendTier(
-        model="m", backend_format=BackendFormat.OPENAI, api_key="k", base_url="u",
+    tier = OSSRouterTier(label="strong", tier=LlmTarget(
+        model="m", format=BackendFormat.OPENAI, api_key="k", base_url="u",
     ))
     with pytest.raises(ValueError, match="fallback"):
         OSSRouterConfig(plugin_command=["true"], tiers=(tier,), fallback_tier="weak")

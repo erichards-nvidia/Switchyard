@@ -7,12 +7,11 @@ from __future__ import annotations
 
 import pytest
 
-from switchyard.lib.chat_request.base import ChatRequest
-from switchyard.lib.chat_response.base import ChatResponse
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.request_pipeline import RequestPipeline
 from switchyard.lib.response_pipeline import ResponsePipeline
 from switchyard.lib.roles import RequestProcessor, ResponseProcessor
+from switchyard_rust.core import ChatRequest, ChatResponse
 
 
 class _StubRequestProcessor(RequestProcessor):

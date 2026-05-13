@@ -1,0 +1,328 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+use std::thread;
+
+use switchyard_components::{ModelStatsSnapshot, StatsAccumulator, StatsSnapshot, TokenUsage};
+use switchyard_core::{Result, SwitchyardError};
+
+#[test]
+fn accumulator_snapshot_starts_zero_and_reset_clears_all_state() -> Result<()> {
+    let accumulator = StatsAccumulator::new();
+    let initial = accumulator.snapshot()?;
+    assert_eq!(initial.total_requests, 0);
+    assert_eq!(initial.total_tokens.total, 0);
+    assert!(initial.models.is_empty());
+
+    accumulator.record_success("model-a", Some(12.5), Some("strong"))?;
+    accumulator.record_usage(
+        "model-a",
+        TokenUsage {
+            prompt_tokens: 5,
+            completion_tokens: 7,
+            cached_tokens: 2,
+            cache_creation_tokens: 1,
+            reasoning_tokens: 3,
+        },
+        Some(20.0),
+        Some(7.5),
+        Some("strong"),
+    )?;
+    assert_eq!(accumulator.snapshot()?.total_requests, 1);
+
+    accumulator.reset()?;
+    let reset = accumulator.snapshot()?;
+    assert_eq!(reset.total_requests, 0);
+    assert_eq!(reset.total_tokens.total, 0);
+    assert!(reset.models.is_empty());
+    Ok(())
+}
+
+#[test]
+fn accumulator_matches_python_two_tier_snapshot_contract() -> Result<()> {
+    let accumulator = StatsAccumulator::new();
+    accumulator.record_success("strong/model", Some(12.0), Some("strong"))?;
+    accumulator.record_usage(
+        "strong/model",
+        TokenUsage {
+            prompt_tokens: 100,
+            completion_tokens: 25,
+            cached_tokens: 10,
+            cache_creation_tokens: 5,
+            reasoning_tokens: 3,
+        },
+        Some(20.0),
+        Some(8.0),
+        Some("strong"),
+    )?;
+    accumulator.record_success("weak/model", None, Some("weak"))?;
+    accumulator.record_usage(
+        "weak/model",
+        TokenUsage {
+            prompt_tokens: 40,
+            completion_tokens: 5,
+            ..TokenUsage::default()
+        },
+        None,
+        None,
+        Some("weak"),
+    )?;
+
+    let snapshot = accumulator.snapshot()?;
+
+    assert_eq!(snapshot.total_requests, 2);
+    assert_eq!(snapshot.total_tokens.prompt, 140);
+    assert_eq!(snapshot.total_tokens.completion, 30);
+    assert_eq!(snapshot.total_tokens.cached, 10);
+    assert_eq!(snapshot.total_tokens.cache_creation, 5);
+    assert_eq!(snapshot.total_tokens.reasoning, 3);
+    assert_eq!(snapshot.total_tokens.total, 170);
+
+    let strong = model_stats(&snapshot, "strong/model")?;
+    assert_eq!(strong.tier.as_deref(), Some("strong"));
+    assert_eq!(strong.request_pct, 50.0);
+    assert_eq!(strong.token_pct, 73.53);
+    assert_eq!(strong.avg_prompt_tokens, 100.0);
+    assert_eq!(strong.avg_completion_tokens, 25.0);
+    assert_eq!(strong.cache_hit_rate, 0.1);
+
+    let strong_tier = snapshot
+        .tiers
+        .get("strong")
+        .ok_or_else(|| SwitchyardError::Other("strong tier should exist".to_string()))?;
+    assert_eq!(strong_tier.model, "strong/model");
+    assert_eq!(strong_tier.prompt_tokens, 100);
+    assert_eq!(strong_tier.completion_tokens, 25);
+
+    let weak_tier = snapshot
+        .tiers
+        .get("weak")
+        .ok_or_else(|| SwitchyardError::Other("weak tier should exist".to_string()))?;
+    assert_eq!(weak_tier.model, "weak/model");
+    assert_eq!(weak_tier.prompt_tokens, 40);
+    assert_eq!(weak_tier.completion_tokens, 5);
+    Ok(())
+}
+
+#[test]
+fn accumulator_is_thread_safe_under_concurrent_recording() -> Result<()> {
+    let accumulator = StatsAccumulator::new();
+    let n_threads = 16_u64;
+    let calls_per_thread = 250_u64;
+    let mut handles = Vec::new();
+
+    for _ in 0..n_threads {
+        let accumulator = accumulator.clone();
+        handles.push(thread::spawn(move || -> Result<()> {
+            for _ in 0..calls_per_thread {
+                accumulator.record_success("threaded/model", None, Some("strong"))?;
+                accumulator.record_usage(
+                    "threaded/model",
+                    TokenUsage {
+                        prompt_tokens: 1,
+                        completion_tokens: 1,
+                        ..TokenUsage::default()
+                    },
+                    None,
+                    None,
+                    Some("strong"),
+                )?;
+            }
+            Ok(())
+        }));
+    }
+
+    for handle in handles {
+        match handle.join() {
+            Ok(result) => result?,
+            Err(_) => {
+                return Err(SwitchyardError::Other(
+                    "stats worker thread panicked".to_string(),
+                ));
+            }
+        }
+    }
+
+    let expected = n_threads * calls_per_thread;
+    let snapshot = accumulator.snapshot()?;
+    let model = model_stats(&snapshot, "threaded/model")?;
+    assert_eq!(snapshot.total_requests, expected);
+    assert_eq!(model.calls, expected);
+    assert_eq!(model.prompt_tokens, expected);
+    assert_eq!(model.completion_tokens, expected);
+    Ok(())
+}
+
+#[test]
+fn latency_reservoir_uses_replacement_path_after_saturation() -> Result<()> {
+    let accumulator = StatsAccumulator::new();
+    for latency_ms in 0..10_050 {
+        accumulator.record_success("reservoir/model", Some(latency_ms as f64), Some("strong"))?;
+    }
+
+    let snapshot = accumulator.snapshot()?;
+    let model = model_stats(&snapshot, "reservoir/model")?;
+
+    assert_eq!(model.model_call_latency.count, 10_050);
+    assert_eq!(model.model_call_latency.min_ms, 0.0);
+    assert_eq!(model.model_call_latency.max_ms, 10_049.0);
+    assert_eq!(model.model_call_latency.p50_ms, 5_050.0);
+    assert_eq!(model.model_call_latency.p99_ms, 9_950.0);
+    Ok(())
+}
+
+#[test]
+fn cost_estimate_matches_python_known_model_and_unknown_model_behavior() -> Result<()> {
+    let accumulator = StatsAccumulator::new();
+    accumulator.record_usage(
+        "claude-sonnet-4-6",
+        TokenUsage {
+            prompt_tokens: 1_000_000,
+            ..TokenUsage::default()
+        },
+        None,
+        None,
+        None,
+    )?;
+    accumulator.record_usage(
+        "claude-sonnet-4-6-20251022",
+        TokenUsage {
+            prompt_tokens: 1_000_000,
+            ..TokenUsage::default()
+        },
+        None,
+        None,
+        None,
+    )?;
+    accumulator.record_usage(
+        "unknown/model",
+        TokenUsage {
+            prompt_tokens: 100,
+            completion_tokens: 50,
+            ..TokenUsage::default()
+        },
+        None,
+        None,
+        None,
+    )?;
+
+    let snapshot = accumulator.snapshot()?;
+    let sonnet = snapshot
+        .cost_estimate
+        .models
+        .get("claude-sonnet-4-6")
+        .ok_or_else(|| SwitchyardError::Other("sonnet cost should exist".to_string()))?;
+    let dated_sonnet = snapshot
+        .cost_estimate
+        .models
+        .get("claude-sonnet-4-6-20251022")
+        .ok_or_else(|| SwitchyardError::Other("dated sonnet cost should exist".to_string()))?;
+    let unknown = snapshot
+        .cost_estimate
+        .models
+        .get("unknown/model")
+        .ok_or_else(|| SwitchyardError::Other("unknown cost should exist".to_string()))?;
+
+    assert_eq!(sonnet.total_cost, 3.0);
+    assert_eq!(dated_sonnet.total_cost, 0.0);
+    assert_eq!(unknown.total_cost, 0.0);
+    assert_eq!(snapshot.cost_estimate.total_cost, 3.0);
+    Ok(())
+}
+
+#[test]
+fn tier_rollup_aggregates_shared_tier_under_first_model() -> Result<()> {
+    let accumulator = StatsAccumulator::new();
+    accumulator.record_success("strong/first", None, Some("strong"))?;
+    accumulator.record_usage(
+        "strong/first",
+        TokenUsage {
+            prompt_tokens: 2,
+            completion_tokens: 3,
+            ..TokenUsage::default()
+        },
+        None,
+        None,
+        Some("strong"),
+    )?;
+    accumulator.record_success("strong/second", None, Some("strong"))?;
+    accumulator.record_usage(
+        "strong/second",
+        TokenUsage {
+            prompt_tokens: 5,
+            completion_tokens: 7,
+            ..TokenUsage::default()
+        },
+        None,
+        None,
+        Some("strong"),
+    )?;
+
+    let snapshot = accumulator.snapshot()?;
+    let tier = snapshot
+        .tiers
+        .get("strong")
+        .ok_or_else(|| SwitchyardError::Other("strong tier should exist".to_string()))?;
+
+    assert_eq!(tier.model, "strong/first");
+    assert_eq!(tier.calls, 2);
+    assert_eq!(tier.prompt_tokens, 7);
+    assert_eq!(tier.completion_tokens, 10);
+    assert_eq!(tier.total_tokens, 17);
+    Ok(())
+}
+
+#[test]
+fn generic_tier_labels_are_included_in_tier_rollups() -> Result<()> {
+    let accumulator = StatsAccumulator::new();
+    accumulator.record_success("plugin-a", None, Some("plugin"))?;
+    accumulator.record_usage(
+        "plugin-a",
+        TokenUsage {
+            prompt_tokens: 2,
+            completion_tokens: 3,
+            ..TokenUsage::default()
+        },
+        None,
+        None,
+        Some("plugin"),
+    )?;
+    accumulator.record_success("plugin-b", None, Some("plugin"))?;
+    accumulator.record_usage(
+        "plugin-b",
+        TokenUsage {
+            prompt_tokens: 5,
+            completion_tokens: 7,
+            ..TokenUsage::default()
+        },
+        None,
+        None,
+        Some("plugin"),
+    )?;
+
+    let snapshot = accumulator.snapshot()?;
+    let plugin_a = model_stats(&snapshot, "plugin-a")?;
+    let plugin_b = model_stats(&snapshot, "plugin-b")?;
+
+    assert_eq!(plugin_a.tier.as_deref(), Some("plugin"));
+    assert_eq!(plugin_b.tier.as_deref(), Some("plugin"));
+    let plugin_tier = snapshot
+        .tiers
+        .get("plugin")
+        .ok_or_else(|| SwitchyardError::Other("plugin tier should exist".to_string()))?;
+    assert_eq!(plugin_tier.model, "plugin-a");
+    assert_eq!(plugin_tier.calls, 2);
+    assert_eq!(plugin_tier.prompt_tokens, 7);
+    assert_eq!(plugin_tier.completion_tokens, 10);
+    assert_eq!(plugin_tier.total_tokens, 17);
+    assert_eq!(snapshot.total_tokens.prompt, 7);
+    assert_eq!(snapshot.total_tokens.completion, 10);
+    Ok(())
+}
+
+fn model_stats<'a>(snapshot: &'a StatsSnapshot, model: &str) -> Result<&'a ModelStatsSnapshot> {
+    snapshot
+        .models
+        .get(model)
+        .ok_or_else(|| SwitchyardError::Other(format!("model stats missing for {model}")))
+}

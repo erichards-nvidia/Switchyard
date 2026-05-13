@@ -7,9 +7,9 @@ Exercises the cross-format production path end-to-end::
 
     openai SDK (responses.create) → HTTP (127.0.0.1)
         → switchyard passthrough
-            → ChatRequestTranslationEngine.to_openai_chat (Responses → Chat)
+            → TranslationEngine.request_to (Responses → Chat)
             → real backend (Chat Completions)
-            → ChatResponseTranslationEngine.to_responses (Chat → Responses)
+            → TranslationEngine.response_to (Chat → Responses)
         → Responses-shaped response
 
 Unlike the sibling Chat Completions suite (which tests same-format
@@ -20,7 +20,7 @@ translated back to a Responses-shaped response.
 
 Covers both non-streaming (``responses.create``) and streaming
 (``responses.create(stream=True)``) paths — the latter validates that
-``ChatResponseTranslationEngine.translate_stream`` drives the
+``TranslationEngine.stream_for_request`` drives the
 OpenAI-chunk → Responses-SSE conversion end-to-end through
 ``iter_preframed_sse`` and the ``/v1/responses`` endpoint.
 
@@ -212,7 +212,7 @@ class TestResponsesPassthroughE2E:
 
         Responses API models the system prompt as a top-level
         ``instructions`` string, distinct from the message list.  The
-        ``ChatRequestTranslationEngine.to_openai_chat`` must lift
+        ``TranslationEngine.request_to`` must lift
         ``instructions`` into a ``role=system`` message before calling
         the backend.  If that translation drops the field, the model
         has no way to honor the planted ``pineapple`` keyword, and
@@ -268,7 +268,7 @@ class TestResponsesPassthroughE2E:
         context and can't recall the name.
         """
         # Each input item is explicitly tagged ``type="message"``:
-        # ``ChatRequestTranslationEngine._convert_input_items_to_messages``
+        # ``TranslationEngine._convert_input_items_to_messages``
         # dispatches on ``item["type"]`` and silently drops items that
         # don't carry one, which would leave ``messages=[]`` and 400
         # the backend with "list index out of range".
@@ -385,8 +385,8 @@ class TestResponsesPassthroughE2E:
     #
     # Wire path:
     #   OpenAI SDK responses.create(stream=True) → /v1/responses
-    #     → chain → OpenAILLMBackend returns StreamingChatResponse
-    #     → translate_stream dispatches on ResponsesChatRequest
+    #     → chain → OpenAiPassthroughBackend returns an OpenAI stream response
+    #     → translate_stream dispatches on the Responses request format
     #     → stream_chat_to_responses_sse yields pre-framed SSE strings
     #     → iter_preframed_sse forwards them → client SDK parses them
     # ------------------------------------------------------------------

@@ -3,16 +3,16 @@
 
 """HTTP endpoint serving a ``Switchyard`` as ``POST /v1/messages`` (Anthropic Messages API).
 
-Paper-thin by design: wrap the raw JSON body in ``AnthropicChatRequest``,
+Paper-thin by design: wrap the raw JSON body in a Rust-backed Anthropic request,
 run the chain, serialize the result.  All Anthropic ↔ OpenAI format
-conversion lives inside the chain (``ChatRequestTranslationEngine`` and
-``ChatResponseTranslationEngine``), so the endpoint itself contains zero
+conversion lives inside the chain (``TranslationEngine`` and
+``TranslationEngine``), so the endpoint itself contains zero
 translation logic.
 
 Streaming contract:
 
 - When the request body carries ``"stream": true``, the chain's
-  translator surfaces an async iterator of Anthropic event dicts; the
+  translation engine surfaces an async iterator of Anthropic event dicts; the
   endpoint frames them into Anthropic-style named-event SSE
   (``event: message_start\\ndata: {...}\\n\\n``, …) via
   :func:`iter_anthropic_sse`.
@@ -28,15 +28,15 @@ from anthropic.types.message_create_params import MessageCreateParamsBase
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from switchyard.lib.chat_request.anthropic import AnthropicChatRequest
 from switchyard.lib.endpoints.base import Endpoint as NemoSwitchyardEndpoint
 from switchyard.lib.endpoints.sse_helpers import iter_anthropic_sse
 from switchyard.lib.middleware_registry import MiddlewareRegistry
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.request_metadata import (
-    CTX_REQUEST_METADATA,
     RequestMetadata,
+    attach_request_metadata,
 )
+from switchyard_rust.core import ChatRequest
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -77,10 +77,10 @@ class AnthropicMessagesEndpoint(NemoSwitchyardEndpoint):
                 model, stream, list(body.keys()),
             )
             ctx = ProxyContext()
-            ctx.metadata[CTX_REQUEST_METADATA] = RequestMetadata.from_headers(request.headers)
+            attach_request_metadata(ctx, RequestMetadata.from_headers(request.headers))
 
             try:
-                chat_request = AnthropicChatRequest(body)
+                chat_request = ChatRequest.anthropic(body)
                 result = await switchyard.call(chat_request, ctx=ctx)
             except Exception:
                 log.exception("POST /v1/messages chain raised model=%s", model)

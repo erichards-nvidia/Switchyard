@@ -63,17 +63,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from switchyard.cli.command_utils import (
-    REASONING_EFFORT_CHOICES as _REASONING_EFFORT_CHOICES,
-)
-from switchyard.cli.command_utils import (
     ROUTING_MODE_CHOICES as _ROUTING_MODE_CHOICES,
 )
 from switchyard.cli.command_utils import (
     parse_probability,
     strip_forwarded_args,
-)
-from switchyard.cli.command_utils import (
-    parse_reasoning_effort as _parse_reasoning_effort,
 )
 from switchyard.cli.command_utils import (
     quiet_dependency_loggers as _quiet_dependency_loggers,
@@ -94,16 +88,13 @@ from switchyard.cli.launch_command import (
 from switchyard.cli.model_catalog.model_discovery import fetch_model_ids
 from switchyard.cli.models import ModelListRequest, render_models
 from switchyard.cli.status import StatusRequest, render_status
-from switchyard.lib.backends.llm_backend_tuning import (
-    LLMBackendTuning,
-)
 from switchyard.lib.factories.intake_sink import (
     IntakeSinkConfig,
     IntakeSinkFactory,
 )
 from switchyard.lib.factories.random_routing import (
     BackendFormat,
-    BackendTier,
+    LlmTarget,
     RandomRoutingConfig,
     RandomRoutingPresets,
 )
@@ -503,11 +494,9 @@ def _build_random_routing_tier(
     tier_api_base: str | None,
     shared_api_key: str | None,
     shared_api_base: str | None,
-    max_output_tokens: int | None,
-    reasoning_effort: str,
     timeout: float | None,
-) -> BackendTier:
-    """Assemble one :class:`BackendTier` from CLI flags.
+) -> LlmTarget:
+    """Assemble one :class:`LlmTarget` from CLI flags.
 
     Per-tier ``--{strong,weak}-api-{key,base}`` win; empty tier overrides
     fall through to the shared ``--api-key`` / ``--base-url`` resolved
@@ -516,23 +505,17 @@ def _build_random_routing_tier(
     """
     effective_key = tier_api_key or shared_api_key
     effective_base = tier_api_base or shared_api_base
-    tuning = LLMBackendTuning(
-        max_output_tokens=max_output_tokens,
-        reasoning_effort=_parse_reasoning_effort(reasoning_effort),
-    )
     logger.info(
-        "Switchyard random-routing %s tier: model=%s format=%s base_url=%s "
-        "max_output_tokens=%s reasoning_effort=%s",
+        "Switchyard random-routing %s tier: model=%s format=%s base_url=%s",
         label, model, backend_format, effective_base or "<default>",
-        max_output_tokens, reasoning_effort,
     )
-    return BackendTier(
+    return LlmTarget(
+        id=label,
         model=model,
-        backend_format=BackendFormat(backend_format),
+        format=BackendFormat(backend_format),
         api_key=effective_key,
         base_url=effective_base,
-        timeout=timeout,
-        tuning=tuning,
+        timeout_secs=timeout,
     )
 
 
@@ -544,16 +527,16 @@ def _build_preset_config(
     """Build a :class:`RandomRoutingConfig` from ``--preset`` + shared creds.
 
     Presets are strict — only :attr:`RandomRoutingPresets.RECIPES` ids
-    are accepted, model/format/tuning are fixed per preset, and
+    are accepted, model/format are fixed per preset, and
     callers only tune ``api_key`` / ``base_url`` / ``strong_probability``.
     Other tier-level flags (``--strong-model``, ``--weak-backend-format``,
-    per-tier tuning, per-tier creds) are rejected with a clear error
-    so silent overrides can't desync the preset's identity.
+    per-tier creds) are rejected with a clear error so silent overrides
+    can't desync the preset's identity.
     """
     # Every one of these flags is per-tier-specific.  None of them
-    # apply when a preset is the source of truth for the model pair,
-    # backend format, and tuning — accepting them would silently let
-    # callers contradict the preset's invariants.  Map ``arg_name ->
+    # apply when a preset is the source of truth for the model pair and
+    # backend formats — accepting them would silently let callers contradict
+    # the preset's invariants.  Map ``arg_name ->
     # pretty_flag`` so the error message quotes the exact flag.
     conflicting = {
         "strong_model": "--strong-model",
@@ -566,8 +549,8 @@ def _build_preset_config(
     violated = [flag for arg, flag in conflicting.items() if getattr(args, arg)]
     if violated:
         raise SystemExit(
-            f"--preset {args.preset!r} locks the model pair + per-tier "
-            f"tuning; cannot combine with: {', '.join(violated)}. "
+            f"--preset {args.preset!r} locks the model pair; cannot "
+            f"combine with: {', '.join(violated)}. "
             f"Drop --preset to configure tiers manually, or drop the "
             f"conflicting flags to keep the preset's defaults."
         )
@@ -607,7 +590,8 @@ def _cmd_random_routing(args: argparse.Namespace) -> None:
     """Weighted-coin routing between two tiers via ``Switchyard``.
 
     Counterpart to the legacy ``routellm --router-type
-    random`` flow.  Uses :class:`RandomRoutingLLMBackend` — no RouteLLM
+    random`` flow.  Uses :class:`RandomRoutingRequestProcessor`
+    plus :class:`MultiLlmBackend` — no RouteLLM
     Controller, no HuggingFace download, no LiteLLM client pool.
 
     Two configuration paths:
@@ -615,7 +599,7 @@ def _cmd_random_routing(args: argparse.Namespace) -> None:
     * ``--preset <id>`` — pick a shipping model pair from
       :class:`RandomRoutingPresets` (``opus_nemotron_super``,
       ``gpt5_nemotron_super``, ``opus_kimi``, …).  Model identities
-      and per-tier tuning are fixed by the preset; callers only tune
+      and backend formats are fixed by the preset; callers only tune
       ``--api-key`` / ``--base-url`` / ``--strong-probability``.
     * ``--strong-model`` + ``--weak-model`` — manual tier assembly with
       full control over every per-tier knob.
@@ -666,8 +650,6 @@ def _cmd_random_routing(args: argparse.Namespace) -> None:
             tier_api_base=args.strong_api_base,
             shared_api_key=shared_api_key,
             shared_api_base=shared_api_base,
-            max_output_tokens=args.strong_max_output_tokens,
-            reasoning_effort=args.strong_reasoning_effort,
             timeout=args.timeout,
         )
         weak_tier = _build_random_routing_tier(
@@ -678,8 +660,6 @@ def _cmd_random_routing(args: argparse.Namespace) -> None:
             tier_api_base=args.weak_api_base,
             shared_api_key=shared_api_key,
             shared_api_base=shared_api_base,
-            max_output_tokens=args.weak_max_output_tokens,
-            reasoning_effort=args.weak_reasoning_effort,
             timeout=args.timeout,
         )
         # ``RandomRoutingConfig.__post_init__`` raises ``ValueError`` on
@@ -715,7 +695,7 @@ def _cmd_random_routing(args: argparse.Namespace) -> None:
 
     # ``random-routing`` is wire-format-agnostic — each picked tier's
     # inner backend owns its own translation via
-    # :class:`ChatRequestTranslationEngine`, so mounting every inbound
+    # :class:`TranslationEngine`, so mounting every inbound
     # endpoint adds zero per-request cost and makes the server useful
     # for OpenAI Chat, OpenAI Responses, and Anthropic Messages
     # clients simultaneously.  Most practical deployments (Claude Code
@@ -1113,7 +1093,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "Serves OpenAI Chat Completions, OpenAI Responses, and "
             "Anthropic Messages inbound formats simultaneously.  Two "
             "configuration paths: ``--preset`` for a shipping model pair "
-            "with opinionated tuning, or ``--strong-model`` + "
+            "with fixed backend formats, or ``--strong-model`` + "
             "``--weak-model`` for full manual control."
         ),
     )
@@ -1122,7 +1102,7 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=RandomRoutingPresets.RECIPES,
         help=(
             "Named model-pair preset from RandomRoutingPresets.  Fixes "
-            "strong/weak model, backend format, and per-tier tuning; "
+            "strong/weak model and backend format; "
             "only --api-key / --base-url / --strong-probability are "
             "tunable on top.  Mutually exclusive with --strong-model / "
             "--weak-model and per-tier overrides."
@@ -1173,7 +1153,7 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=_backend_format_choices,
         help=(
             "Wire format for the strong tier: 'openai' -> "
-            "OpenAILLMBackend, 'anthropic' -> AnthropicNativeLLMBackend "
+            "OpenAiNativeBackend, 'anthropic' -> AnthropicNativeBackend "
             "(default: openai)"
         ),
     )
@@ -1184,28 +1164,6 @@ def _build_parser() -> argparse.ArgumentParser:
     rr.add_argument(
         "--strong-api-base", type=str, default=None,
         help="Per-tier base-URL override for the strong tier (defaults to --base-url)",
-    )
-    rr.add_argument(
-        "--strong-max-output-tokens", type=int, default=128000,
-        help=(
-            "max_tokens fallback injected when the client body has neither "
-            "max_tokens nor max_completion_tokens (default: 128000)"
-        ),
-    )
-    rr.add_argument(
-        "--strong-reasoning-effort", type=str, default="high",
-        choices=_REASONING_EFFORT_CHOICES,
-        help=(
-            "Reasoning-effort level for the strong tier: 'none' = "
-            "passthrough (don't touch the body), other values map to "
-            "ReasoningEffort.{DISABLED,LOW,MEDIUM,HIGH,XHIGH,MAX}. "
-            "XHIGH/MAX are Anthropic-only.  Default 'high' because the "
-            "proxy's primary workload is coding; the strong tier pays "
-            "for extra thinking tokens, but the quality bump on "
-            "multi-step debugging / refactors easily offsets it.  Drop "
-            "to 'medium' for latency-sensitive runs, 'xhigh'/'max' when "
-            "the strong tier is Claude Opus 4.6+ (default: high)"
-        ),
     )
 
     # Weak tier.  Required unless ``--preset`` is set — see the matching
@@ -1229,24 +1187,6 @@ def _build_parser() -> argparse.ArgumentParser:
     rr.add_argument(
         "--weak-api-base", type=str, default=None,
         help="Per-tier base-URL override for the weak tier (defaults to --base-url)",
-    )
-    rr.add_argument(
-        "--weak-max-output-tokens", type=int, default=128000,
-        help="max_tokens fallback for the weak tier (default: 128000)",
-    )
-    rr.add_argument(
-        "--weak-reasoning-effort", type=str, default="high",
-        choices=_REASONING_EFFORT_CHOICES,
-        help=(
-            "Reasoning-effort level for the weak tier.  Default 'high' "
-            "so the weak tier still gets quality reasoning on coding "
-            "tasks. Set to 'none' when the model rejects Switchyard's "
-            "reasoning tuning and should receive the client's body "
-            "unchanged. Set to 'disabled' when the weak tier is a "
-            "cost-minimized non-reasoning model and you want to strip "
-            "any ``reasoning_effort`` the client sent "
-            "(default: high)"
-        ),
     )
 
     # Routing knob + stats toggle.
@@ -1406,11 +1346,6 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Codex model API-key override. Omit to use the default API key.",
     )
     cfg.add_argument(
-        "--claude-reasoning-effort", type=str, default=None,
-        choices=_REASONING_EFFORT_CHOICES,
-        help="Claude Code reasoning effort to save (default: high)",
-    )
-    cfg.add_argument(
         "--claude-routing", type=str, default=None,
         choices=_ROUTING_MODE_CHOICES,
         help="Claude routing mode to save: single or random",
@@ -1492,7 +1427,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "  --preset X  random routing via a named strong/weak preset "
             "(e.g. opus_kimi) — each request rolls a weighted coin "
             "(--strong-probability) between the preset's strong and weak "
-            "tiers.  Model identity and per-tier tuning come from the "
+            "tiers.  Model identity and backend formats come from the "
             "preset; callers only vary --api-key / --base-url / "
             "--strong-probability."
         ),
@@ -1556,14 +1491,6 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "API key (falls back to NVIDIA_API_KEY, OPENAI_API_KEY, "
             "user config, secrets.json)"
-        ),
-    )
-    lc.add_argument(
-        "--reasoning-effort", type=str, default=None,
-        choices=_REASONING_EFFORT_CHOICES,
-        help=(
-            "Passthrough mode: reasoning effort to apply. Falls back to "
-            "the configured Claude setting."
         ),
     )
     lc.add_argument(

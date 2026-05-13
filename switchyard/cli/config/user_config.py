@@ -61,8 +61,6 @@ class LaunchRouteConfig:
     model: str | None = None
     weak_model: str | None = None
     strong_probability: float = 0.5
-    reasoning_effort: str | None = None
-    weak_reasoning_effort: str | None = None
     endpoints: dict[str, LaunchTierEndpointConfig] | None = None
 
     def endpoint(self, tier: str) -> LaunchTierEndpointConfig:
@@ -76,7 +74,6 @@ class LaunchConfig:
     """Per-launcher defaults."""
 
     model: str | None = None
-    reasoning_effort: str | None = None
     route: LaunchRouteConfig | None = None
 
     def effective_route(self) -> LaunchRouteConfig:
@@ -88,16 +85,11 @@ class LaunchConfig:
                 model=self.route.model or self.model,
                 weak_model=self.route.weak_model,
                 strong_probability=self.route.strong_probability,
-                reasoning_effort=(
-                    self.route.reasoning_effort or self.reasoning_effort
-                ),
-                weak_reasoning_effort=self.route.weak_reasoning_effort,
                 endpoints=self.route.endpoints,
             )
         return LaunchRouteConfig(
             type="single",
             model=self.model,
-            reasoning_effort=self.reasoning_effort,
         )
 
 
@@ -227,8 +219,6 @@ def _parse_launch_route(raw_route: object) -> LaunchRouteConfig | None:
         model=_str_value(route_data, "model"),
         weak_model=_str_value(route_data, "weak_model"),
         strong_probability=_float_value(route_data, "strong_probability", 0.5),
-        reasoning_effort=_str_value(route_data, "reasoning_effort"),
-        weak_reasoning_effort=_str_value(route_data, "weak_reasoning_effort"),
         endpoints=_parse_launch_endpoints(route_data),
     )
 
@@ -280,10 +270,6 @@ def _route_to_json(route: LaunchRouteConfig) -> dict[str, object]:
         body["weak_model"] = route.weak_model
     if route.type == "random":
         body["strong_probability"] = route.strong_probability
-    if route.reasoning_effort:
-        body["reasoning_effort"] = route.reasoning_effort
-    if route.weak_reasoning_effort:
-        body["weak_reasoning_effort"] = route.weak_reasoning_effort
     endpoints: dict[str, object] = {}
     for tier, endpoint in (route.endpoints or {}).items():
         endpoint_body = _endpoint_to_json(endpoint)
@@ -299,8 +285,6 @@ def _launch_config_to_json(target_config: LaunchConfig) -> dict[str, object]:
     route = target_config.effective_route()
     if route.model:
         body["model"] = route.model
-    if route.reasoning_effort:
-        body["reasoning_effort"] = route.reasoning_effort
     body["route"] = _route_to_json(route)
     return body
 
@@ -326,7 +310,6 @@ def load_user_config(config_dir: Path | None = None) -> UserConfig:
         target_data = cast(dict[str, object], raw_launch)
         launch[target] = LaunchConfig(
             model=_str_value(target_data, "model"),
-            reasoning_effort=_str_value(target_data, "reasoning_effort"),
             route=_parse_launch_route(target_data.get("route")),
         )
 

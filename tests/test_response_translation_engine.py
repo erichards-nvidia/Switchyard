@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for ChatResponseTranslationEngine and stream_openai_to_anthropic."""
+"""Tests for the unified TranslationEngine response wrapper."""
 
 from __future__ import annotations
 
@@ -16,23 +16,16 @@ from openai.types.chat.chat_completion_message import ChatCompletionMessage
 from openai.types.completion_usage import CompletionUsage
 from openai.types.responses import Response as OpenAIResponse
 
-from switchyard.lib.chat_response.anthropic import (
-    AnthropicChatResponse,
-    AnthropicStreamingChatResponse,
+from switchyard.lib.chat_response.openai_chat import ResponseStream
+from switchyard_rust.core import (
+    ChatRequestType,
+    ChatResponse,
+    ChatResponseType,
+    response_type_matches,
 )
-from switchyard.lib.chat_response.openai_chat import (
-    CompletionChatResponse,
-    ResponseStream,
-    StreamingChatResponse,
-)
-from switchyard.lib.chat_response.openai_responses import (
-    ResponsesApiChatResponse,
-    ResponsesApiStreamingChatResponse,
-)
-from switchyard.lib.translation.anthropic_openai import stream_openai_to_anthropic
-from switchyard.lib.translation.response_engine import ChatResponseTranslationEngine
+from switchyard_rust.translation import TranslationEngine
 
-E = ChatResponseTranslationEngine
+E = TranslationEngine()
 
 
 def _make_completion(content: str = "Hello!", model: str = "gpt-4o") -> ChatCompletion:
@@ -99,40 +92,38 @@ def _make_responses_api_response(
 
 class TestToOpenAIChat:
     def test_completion_passthrough(self):
-        """CompletionChatResponse passes through unchanged (same object)."""
-        resp = CompletionChatResponse(_make_completion())
-        result = E.to_openai_chat(resp)
+        """OpenAI completion responses pass through unchanged."""
+        resp = ChatResponse.openai_completion(_make_completion())
+        result = E.response_to(ChatRequestType.OPENAI_CHAT, resp)
         assert result is resp
 
     def test_streaming_passthrough(self):
-        """StreamingChatResponse passes through unchanged (same object)."""
+        """OpenAI streaming responses pass through unchanged."""
         stream = MagicMock(spec=ResponseStream)
-        resp = StreamingChatResponse(stream)
-        result = E.to_openai_chat(resp)
+        resp = ChatResponse.openai_stream(stream)
+        result = E.response_to(ChatRequestType.OPENAI_CHAT, resp)
         assert result is resp
 
     def test_anthropic_to_openai(self):
-        """AnthropicChatResponse is converted to CompletionChatResponse."""
-        resp = AnthropicChatResponse(_make_anthropic_message(content="Hello world"))
-        result = E.to_openai_chat(resp)
+        """Anthropic responses are converted to OpenAI completion responses."""
+        resp = ChatResponse.anthropic_completion(_make_anthropic_message(content="Hello world"))
+        result = E.response_to(ChatRequestType.OPENAI_CHAT, resp)
 
-        assert isinstance(result, CompletionChatResponse)
-        assert isinstance(result.body, ChatCompletion)
-        assert result.body.choices[0].message.content == "Hello world"
-        assert result.body.choices[0].finish_reason == "stop"
+        assert response_type_matches(result, ChatResponseType.OPENAI_COMPLETION)
+        assert result.body["choices"][0]["message"]["content"] == "Hello world"
+        assert result.body["choices"][0]["finish_reason"] == "stop"
 
     def test_responses_api_to_openai(self):
-        """ResponsesApiChatResponse is converted to CompletionChatResponse."""
-        resp = ResponsesApiChatResponse(
+        """Responses API responses are converted to OpenAI completion responses."""
+        resp = ChatResponse.openai_responses_completion(
             _make_responses_api_response(content="Hello from Responses"),
         )
-        result = E.to_openai_chat(resp)
+        result = E.response_to(ChatRequestType.OPENAI_CHAT, resp)
 
-        assert isinstance(result, CompletionChatResponse)
-        assert isinstance(result.body, ChatCompletion)
-        assert result.body.model == "gpt-4o"
-        assert result.body.choices[0].message.content == "Hello from Responses"
-        assert result.body.choices[0].finish_reason == "stop"
+        assert response_type_matches(result, ChatResponseType.OPENAI_COMPLETION)
+        assert result.body["model"] == "gpt-4o"
+        assert result.body["choices"][0]["message"]["content"] == "Hello from Responses"
+        assert result.body["choices"][0]["finish_reason"] == "stop"
 
 
 # =========================================================================
@@ -142,38 +133,39 @@ class TestToOpenAIChat:
 
 class TestToAnthropic:
     def test_anthropic_passthrough(self):
-        """AnthropicChatResponse passes through unchanged."""
-        resp = AnthropicChatResponse(_make_anthropic_message())
-        result = E.to_anthropic(resp)
+        """Anthropic completion responses pass through unchanged."""
+        resp = ChatResponse.anthropic_completion(_make_anthropic_message())
+        result = E.response_to(ChatRequestType.ANTHROPIC, resp)
         assert result is resp
 
     def test_anthropic_streaming_passthrough(self):
-        """AnthropicStreamingChatResponse passes through unchanged."""
+        """Anthropic streaming responses pass through unchanged."""
         from switchyard.lib.chat_response.anthropic import AnthropicResponseStream
 
         stream = MagicMock(spec=AnthropicResponseStream)
-        resp = AnthropicStreamingChatResponse(stream)
-        result = E.to_anthropic(resp)
+        resp = ChatResponse.anthropic_stream(stream)
+        result = E.response_to(ChatRequestType.ANTHROPIC, resp)
         assert result is resp
 
     def test_openai_to_anthropic(self):
-        """CompletionChatResponse is converted to AnthropicChatResponse."""
-        resp = CompletionChatResponse(_make_completion(content="Hello world"))
-        result = E.to_anthropic(resp)
+        """OpenAI completion responses are converted to Anthropic responses."""
+        resp = ChatResponse.openai_completion(_make_completion(content="Hello world"))
+        result = E.response_to(ChatRequestType.ANTHROPIC, resp)
 
-        assert isinstance(result, AnthropicChatResponse)
+        assert response_type_matches(result, ChatResponseType.ANTHROPIC_COMPLETION)
         body = result.body
-        assert body.role == "assistant"
-        assert body.stop_reason == "end_turn"
-        assert len(body.content) == 1
-        assert body.content[0].text == "Hello world"
+        assert body["role"] == "assistant"
+        assert body["stop_reason"] == "end_turn"
+        assert len(body["content"]) == 1
+        assert body["content"][0]["text"] == "Hello world"
 
-    def test_responses_api_not_implemented(self):
-        """ResponsesApiChatResponse → Anthropic is not implemented."""
-        resp = MagicMock(spec=ResponsesApiChatResponse)
-        type(resp).response_type = property(lambda self: None)
-        with pytest.raises(NotImplementedError):
-            E.to_anthropic(resp)
+    def test_responses_api_to_anthropic(self):
+        """Responses API responses are converted to Anthropic responses."""
+        resp = ChatResponse.openai_responses_completion(_make_responses_api_response(content="Hello world"))
+        result = E.response_to(ChatRequestType.ANTHROPIC, resp)
+
+        assert response_type_matches(result, ChatResponseType.ANTHROPIC_COMPLETION)
+        assert result.body["content"][0]["text"] == "Hello world"
 
 
 # =========================================================================
@@ -183,37 +175,54 @@ class TestToAnthropic:
 
 class TestToResponses:
     def test_responses_passthrough(self):
-        """ResponsesApiChatResponse passes through unchanged."""
-        resp = MagicMock(spec=ResponsesApiChatResponse)
-        type(resp).response_type = property(lambda self: None)
-        result = E.to_responses(resp, original_body={"model": "gpt-4o"})
+        """Responses API completion responses pass through unchanged."""
+        resp = ChatResponse.openai_responses_completion(_make_responses_api_response())
+        result = E.response_to(
+            ChatRequestType.OPENAI_RESPONSES,
+            resp,
+            original_body={"model": "gpt-4o"},
+        )
         assert result is resp
 
     def test_responses_streaming_passthrough(self):
-        """ResponsesApiStreamingChatResponse passes through unchanged."""
-        resp = MagicMock(spec=ResponsesApiStreamingChatResponse)
-        type(resp).response_type = property(lambda self: None)
-        result = E.to_responses(resp, original_body={"model": "gpt-4o"})
+        """Responses API streaming responses pass through unchanged."""
+        from switchyard.lib.chat_response.openai_responses import ResponsesApiStream
+
+        resp = ChatResponse.openai_responses_stream(ResponsesApiStream(_async_iter([])))
+        result = E.response_to(
+            ChatRequestType.OPENAI_RESPONSES,
+            resp,
+            original_body={"model": "gpt-4o"},
+        )
         assert result is resp
 
     def test_openai_to_responses(self):
-        """CompletionChatResponse is converted to ResponsesApiChatResponse."""
-        resp = CompletionChatResponse(_make_completion(content="Hello!"))
-        result = E.to_responses(resp, original_body={"model": "gpt-4o", "input": "Hi"})
+        """OpenAI completion responses are converted to Responses API responses."""
+        resp = ChatResponse.openai_completion(_make_completion(content="Hello!"))
+        result = E.response_to(
+            ChatRequestType.OPENAI_RESPONSES,
+            resp,
+            original_body={"model": "gpt-4o", "input": "Hi"},
+        )
 
-        assert isinstance(result, ResponsesApiChatResponse)
+        assert response_type_matches(result, ChatResponseType.OPENAI_RESPONSES_COMPLETION)
         body = result.body
-        assert isinstance(body, OpenAIResponse)
-        assert body.object == "response"
-        assert body.status == "completed"
-        assert len(body.output) == 1
-        assert body.output[0].type == "message"
+        assert body["object"] == "response"
+        assert body["status"] == "completed"
+        assert len(body["output"]) == 1
+        assert body["output"][0]["type"] == "message"
 
-    def test_anthropic_not_implemented(self):
-        """AnthropicChatResponse → Responses is not implemented."""
-        resp = AnthropicChatResponse(_make_anthropic_message())
-        with pytest.raises(NotImplementedError):
-            E.to_responses(resp, original_body={"model": "gpt-4o"})
+    def test_anthropic_to_responses(self):
+        """Anthropic responses are converted to Responses API responses."""
+        resp = ChatResponse.anthropic_completion(_make_anthropic_message())
+        result = E.response_to(
+            ChatRequestType.OPENAI_RESPONSES,
+            resp,
+            original_body={"model": "gpt-4o"},
+        )
+
+        assert response_type_matches(result, ChatResponseType.OPENAI_RESPONSES_COMPLETION)
+        assert result.body["output"][0]["content"][0]["text"] == "Hi there"
 
 
 # =========================================================================
@@ -223,11 +232,17 @@ class TestToResponses:
 
 def _chunk(
     content: str | None = None,
+    reasoning_content: str | None = None,
     finish_reason: str | None = None,
     usage: SimpleNamespace | None = None,
 ) -> SimpleNamespace:
     """Build a minimal OpenAI-shaped streaming chunk."""
-    delta = SimpleNamespace(content=content, reasoning=None, tool_calls=None)
+    delta = SimpleNamespace(
+        content=content,
+        reasoning=None,
+        reasoning_content=reasoning_content,
+        tool_calls=None,
+    )
     choice = SimpleNamespace(delta=delta, finish_reason=finish_reason)
     chunk = SimpleNamespace(choices=[choice])
     if usage is not None:
@@ -242,7 +257,12 @@ async def _async_iter(items: list) -> AsyncIterator:
 
 async def _collect_events(chunks: list) -> list[dict]:
     events: list[dict] = []
-    async for ev in stream_openai_to_anthropic(_async_iter(chunks), model="test-model"):
+    async for ev in E.translate_stream(
+        ChatRequestType.OPENAI_CHAT,
+        ChatRequestType.ANTHROPIC,
+        _async_iter(chunks),
+        model="test-model",
+    ):
         events.append(ev)
     return events
 
@@ -304,3 +324,30 @@ class TestStreamOpenAIToAnthropicUsage:
         assert "input_tokens" not in msg_delta["usage"]
         assert "cache_read_input_tokens" not in msg_delta["usage"]
 
+    @pytest.mark.asyncio
+    async def test_reasoning_stream_events_validate_against_anthropic_sdk(self):
+        from anthropic.types import (  # noqa: PLC0415
+            RawContentBlockDeltaEvent,
+            RawContentBlockStartEvent,
+        )
+
+        events = await _collect_events([
+            _chunk(reasoning_content="private"),
+            _chunk(content="visible"),
+            _chunk(finish_reason="stop"),
+        ])
+
+        thinking_start = next(
+            event for event in events
+            if event["type"] == "content_block_start"
+            and event["content_block"]["type"] == "thinking"
+        )
+        signature_delta = next(
+            event for event in events
+            if event["type"] == "content_block_delta"
+            and event["delta"]["type"] == "signature_delta"
+        )
+        assert thinking_start["content_block"]["signature"] == ""
+        assert signature_delta["delta"]["signature"] == ""
+        RawContentBlockStartEvent.model_validate(thinking_start)
+        RawContentBlockDeltaEvent.model_validate(signature_delta)

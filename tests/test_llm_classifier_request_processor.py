@@ -21,8 +21,8 @@ from switchyard.experimental.deterministic_routing.llm_classifier import (
     TaskType,
     parse_route_signals,
 )
-from switchyard.lib.chat_request.openai_chat import OpenAIChatRequest
 from switchyard.lib.proxy_context import ProxyContext
+from switchyard_rust.core import ChatRequest
 
 
 class _FakeClassifierClient:
@@ -47,13 +47,13 @@ class _FakeClassifierClient:
         return self.response
 
 
-def _request(**body_overrides: Any) -> OpenAIChatRequest:
+def _request(**body_overrides: Any) -> ChatRequest:
     body: dict[str, Any] = {
         "model": "client-model",
         "messages": [{"role": "user", "content": "debug this traceback"}],
     }
     body.update(body_overrides)
-    return OpenAIChatRequest(cast(Any, body))
+    return ChatRequest.openai_chat(cast(Any, body))
 
 
 def _signals_json(**overrides: Any) -> str:

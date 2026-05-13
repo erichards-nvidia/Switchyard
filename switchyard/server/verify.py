@@ -875,7 +875,6 @@ def verify_proxy(
             api_key=api_key,
             base_url=base_url,
             timeout=timeout,
-            reasoning_effort=None,
             stats=StatsAccumulator(),
         )
         server, thread, resolved_port = _start_proxy(switchyard, port)
@@ -944,7 +943,6 @@ def verify_claude(
             api_key=api_key,
             base_url=base_url,
             timeout=timeout,
-            reasoning_effort=None,
             stats=StatsAccumulator(),
         )
         server, thread, resolved_port = _start_proxy(switchyard, port)

@@ -229,13 +229,12 @@ def test_passthrough_factory_with_stats_enabled_emits_two_processors() -> None:
     response_types = [type(p) for p in bundle.response_pipeline.processors]
     assert request_types == [StatsRequestProcessor]
     assert response_types == [StatsResponseProcessor]
-    # ``enable_stats`` wraps the backend with ``StatsLLMBackend`` so
-    # backend-side counters and ``routing_overhead_ms`` are recorded.
+    # Passthrough is Rust-native, so stats uses the Rust backend wrapper.
     from switchyard.lib.backends.stats_llm_backend import (
-        StatsLLMBackend,
+        StatsLlmBackend,
     )
 
-    assert isinstance(bundle.backend, StatsLLMBackend)
+    assert isinstance(bundle.backend, StatsLlmBackend)
     assert bundle.translator is not None
 
 
@@ -275,6 +274,29 @@ def test_passthrough_factory_igw_path_skips_backend_construction(
     )
 
 
+def test_passthrough_factory_validate_does_not_mutate_input_mapping() -> None:
+    factory = PassthroughFactory()
+    raw = {
+        "tier": {
+            "api_key": "sk-test",
+            "base_url": "https://example.test/v1",
+            "timeout_secs": 2.0,
+        },
+        "enable_stats": True,
+    }
+
+    factory.validate(raw)
+
+    assert raw == {
+        "tier": {
+            "api_key": "sk-test",
+            "base_url": "https://example.test/v1",
+            "timeout_secs": 2.0,
+        },
+        "enable_stats": True,
+    }
+
+
 def test_middleware_bundle_to_switchyard_requires_backend_and_translator() -> None:
     bundle = MiddlewareBundle(
         request_pipeline=RequestPipeline([]),
@@ -287,20 +309,20 @@ def test_middleware_bundle_to_switchyard_requires_backend_and_translator() -> No
 def test_middleware_bundle_to_switchyard_returns_full_chain() -> None:
     """A fully populated bundle converts to a runnable Switchyard."""
     from switchyard.lib.backends.openai_llm_backend import (
-        OpenAILLMBackend,
+        OpenAiPassthroughBackend,
     )
-    from switchyard.lib.llm_client import OpenAILLMClient
     from switchyard.lib.switchyard import Switchyard
-    from switchyard.lib.translators import DefaultResponseTranslator
+    from switchyard_rust.translation import TranslationEngine
 
-    backend = OpenAILLMBackend(
-        OpenAILLMClient(api_key="test", base_url="https://example.invalid/v1"),
+    backend = OpenAiPassthroughBackend(
+        api_key="test",
+        base_url="https://example.invalid/v1",
     )
     bundle = MiddlewareBundle(
         request_pipeline=RequestPipeline([]),
         response_pipeline=ResponsePipeline([]),
         backend=backend,
-        translator=DefaultResponseTranslator(),
+        translator=TranslationEngine(),
     )
     sy = bundle.to_switchyard()
     assert isinstance(sy, Switchyard)
@@ -344,8 +366,8 @@ def test_passthrough_recipe_delegates_to_factory_part_builders() -> None:
     for name, calls in seen.items():
         assert len(calls) == 1, f"build_{name}_* was called {len(calls)} times, expected 1"
         cfg = calls[0]
-        assert cfg.tier.api_key == "test"
-        assert cfg.tier.base_url == "https://example.invalid/v1"
+        assert cfg.api_key == "test"
+        assert cfg.base_url == "https://example.invalid/v1"
         assert cfg.enable_stats is True
 
 
@@ -363,7 +385,7 @@ def test_passthrough_recipe_still_returns_switchyard() -> None:
     # Same shape as before the refactor.
     assert "StatsRequestProcessor" in component_types
     assert "StatsResponseProcessor" in component_types
-    assert "DefaultResponseTranslator" in component_types
+    assert "TranslationEngine" in component_types
 
 
 # ---------------------------------------------------------------------------

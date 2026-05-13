@@ -5,9 +5,9 @@ description: Run a TerminalBench 2.0 experiment against a SwitchyardV2 random-ro
 
 # Run TerminalBench Experiment
 
-Run a TerminalBench 2.0 benchmark end-to-end: start a `nemo-switchyard random-routing` server, execute the Harbor benchmark, display results, and clean up.
+Run a TerminalBench 2.0 benchmark end-to-end: start a `switchyard random-routing` server, execute the Harbor benchmark, display results, and clean up.
 
-This skill targets the V2 `RandomRoutingLLMBackend` — a weighted-coin router across two tiers (strong + weak), with no RouteLLM / HuggingFace / LiteLLM dependency. The tuning knob is `--strong-probability` (polarity: higher = more strong traffic).
+This skill targets the V2 random-routing recipe — a weighted-coin request processor plus Rust `MultiLlmBackend` dispatch across two targets (strong + weak), with no RouteLLM / HuggingFace / LiteLLM dependency. The tuning knob is `--strong-probability` (polarity: higher = more strong traffic).
 
 ## Parameters
 
@@ -20,11 +20,6 @@ Extract these from the user's request. Use defaults if not specified:
 | `strong_backend_format` | `openai` | Wire format: `openai` (Chat Completions) or `anthropic` (`/v1/messages`) |
 | `weak_backend_format` | `openai` | Wire format for weak tier |
 | `strong_probability` | `0.5` | Probability of routing to strong, in [0.0, 1.0]. `1.0` = all strong, `0.0` = all weak, `0.5` = balanced. |
-| `strong_reasoning_effort` | `high` | `none` (passthrough), `disabled`, `low`, `medium`, `high`, `xhigh` (Anthropic Opus 4.7 only), `max` (Anthropic 4.6+).  Default `high` because the benchmark is a coding workload — extra thinking is usually worth the cost. |
-| `weak_reasoning_effort` | `high` | Same choices as strong.  **Most open-source weak-tier servers we ship presets for (MiniMax, Kimi, Nemotron) silently ignore or only partially honor this field** — see "[`weak_reasoning_effort` is mostly a no-op on the open-source tiers](#weak_reasoning_effort-is-mostly-a-no-op-on-the-open-source-tiers)" below.  In practice the weak tier thinks regardless of what's set here; the field's main purpose is preventing client-side `--ak reasoning_effort=high` from leaking through.  Default `high` is harmless. |
-| `reasoning_effort` | `high` | Client-side reasoning effort forwarded to Harbor (`--ak reasoning_effort=...`).  Default `high` to match the server-side strong/weak defaults. |
-| `strong_max_output_tokens` | `128000` | `max_tokens` fallback for the strong tier (injected only when client omits both `max_tokens` and `max_completion_tokens`) |
-| `weak_max_output_tokens` | `128000` | Same for the weak tier |
 | `port` | `4000` | Server port |
 | `smoke` | `false` | If true, run smoke test only (hello-world, single task) |
 | `n_concurrent` | `4` | Harbor concurrent trials (`-n`) |
@@ -46,15 +41,12 @@ A full day of empirical sweeps narrowed down the right knob settings for benchma
 ### The recipe that works
 
 ```bash
-# Server: opus_47_minimax preset's strong tier, but reasoning_effort
-# overridden to DISABLED (preset locks tuning so use raw flags here)
-nemo-switchyard random-routing \
+# Server: Opus 4.7 over Anthropic-native wire format.
+switchyard random-routing \
     --strong-model "aws/anthropic/bedrock-claude-opus-4-7" \
     --strong-backend-format anthropic \
-    --strong-reasoning-effort disabled \
     --weak-model "nvidia/minimaxai/minimax-m2.7" \
     --weak-backend-format openai \
-    --weak-reasoning-effort disabled \
     --strong-probability 1.0 \
     --port 4000
 
@@ -62,7 +54,6 @@ nemo-switchyard random-routing \
 ./benchmark/run_terminal_bench_harbor.sh \
     --port 4000 \
     --strong-probability 1.0 \
-    --reasoning-effort disabled \
     --agent terminus-2 \
     --model openai/gpt-5.2 \
     --max-retries 2 \
@@ -77,18 +68,15 @@ This setup scored **0.708** (vs Anthropic's published **0.694** for the same age
 | Knob | Recommended value | Why |
 |---|---|---|
 | **`agent`** | `terminus-2` for matching Anthropic's published number; `claude-code` for the highest absolute score we've measured (0.584 at `thinking=high`) | Anthropic uses terminus-2 for their headline TB2.0 figures.  Claude-code beats it as an agent in absolute terms but isn't directly comparable to published numbers. |
-| **`strong_reasoning_effort` (Opus tier)** | **`disabled`** | This is the surprise.  Opus on TB2.0 with terminus-2 is *better* with thinking off than on (0.663 disabled vs 0.528 high — **+13.5pp**).  Matches Anthropic's published choice ("We used the Terminus-2 harness with thinking disabled").  Adaptive thinking is supposed to help, but on terminus-2's JSON-schema prompt format and tight per-task timeouts, the extra per-turn latency from thinking causes more `AgentTimeoutError`s than the better reasoning recovers.  For `claude-code` agent the calculus differs — it has its own thinking-aware harness; `high` works fine there. |
 | **`harbor_model`** | **`openai/gpt-5.2`** for any preset whose strong tier is Opus | The `anthropic/<opus-model>` prefix is broken on the NVIDIA hub (see [Known limitation](#known-limitation-harbor_modelanthropicopus-model-is-broken-on-the-nvidia-hub) below).  `openai/gpt-5.2` is bookkeeping-only — switchyard rewrites the upstream model regardless of what label Harbor sees. |
 | **`max_retries`** | **`2`** | Recovers ~10% of TB2.0 trials that hit transient infra flakes (npm install / curl / docker compose).  Observed effect: 9 prior infra failures → 0 after enabling.  Cheap (only re-runs failed trials).  Pass `0` for clean pass@1 only when explicitly comparing variance (e.g. paired with `n_attempts=5`). |
 | **`agent_timeout_multiplier`** | **`2.0`** for chasing every recoverable timeout; `1.5` if you care about wall time; `1.0` for strict methodology comparison | Anthropic's published numbers used 1.0× ("1× guaranteed").  Empirically (single-trial each, terminus-2 + thinking=disabled + retries=2): **1.0× scored an estimated 0.55-0.62 (not directly measured here), 1.5× scored 0.663, 2.0× scored 0.708** (+4.5pp over 1.5×, +32 min wall).  2.0× recovered 2 of the 7 remaining timeouts and ~2 silent fails; the marginal cost was 7 min wall per percentage point of score — the most efficient trade we measured.  Higher than 2.0× untested; likely diminishing returns.</nbsp> |
-| **Strong tier `BackendFormat`** | **`ANTHROPIC` for Opus 4.7**, `OPENAI` for Opus 4.6 | Opus 4.7 on Bedrock rejects the legacy `thinking.type=enabled` shape that hub LiteLLM emits on the Chat-Completions path.  We work around by writing `thinking={type: adaptive}` ourselves via `AnthropicNativeLLMBackend`.  4.6 accepts both shapes.  All `opus_47_*` presets already force this; if you're constructing a `RandomRoutingConfig` by hand for a 4.7 model, do the same. |
+| **Strong tier `BackendFormat`** | **`ANTHROPIC` for Opus 4.7**, `OPENAI` for Opus 4.6 | Opus 4.7 on Bedrock rejects the legacy `thinking.type=enabled` shape that hub LiteLLM emits on the Chat-Completions path.  We work around by using Rust `AnthropicNativeBackend`.  4.6 accepts both shapes.  All `opus_47_*` presets already force this; if you're constructing a `RandomRoutingConfig` by hand for a 4.7 model, do the same. |
 | **`n_concurrent`** | `4` (default works) | Higher = more rate-limit thrash on Bedrock; lower = wall time penalty.  We didn't measure a meaningful score change at `-n 2`. |
 
 ### Avoid these combinations
 
-- **Opus + `thinking=high` + `terminus-2`** — 13pp worse than `disabled`.  Counter-intuitive but reproducibly true.
 - **Opus + `harbor_model=anthropic/<opus>` + `terminus-2`** — every request 400s with a `temperature` constraint error.  Tested against three deployments (Bedrock 4.7, Bedrock 4.6, Azure 4.6), all fail identically.  See [Known limitation](#known-limitation-harbor_modelanthropicopus-model-is-broken-on-the-nvidia-hub).
-- **Opus 4.7 + `BackendFormat.OPENAI` + `reasoning_effort != disabled`** — original bug; hub LiteLLM emits the wrong thinking shape.  Fixed in the `opus_47_*` presets by forcing `BackendFormat.ANTHROPIC`.
 - **`max_retries=0` on a long sweep** — you'll lose ~10% of trials to npm/docker flakes that are not the model's fault.  Only use 0 if you're *explicitly* doing a variance / pass@1 comparison.
 
 ### Score progression on this gauntlet
@@ -101,32 +89,6 @@ This setup scored **0.708** (vs Anthropic's published **0.694** for the same age
 | — | Anthropic published (terminus-2 + thinking=disabled, k=5 averaged) | 0.694 | — |
 
 The 13.5pp jump from run 1 → run 3 came from three changes: thinking-disabled (biggest), retries=2 (recovers 9 infra flakes), timeout×1.5 (recovers ~6 borderline timeouts).  Disentangling exactly how much each contributed would need a 2³ ablation grid, but cheap to do post-hoc if needed.
-
-### `weak_reasoning_effort` is mostly a no-op on the open-source tiers
-
-`reasoning_effort` is a *standard-but-optional* OpenAI Chat Completions field; each upstream OpenAI-compatible server decides whether to honor it.  We probed the three weak-tier models we ship presets for, hitting the NVIDIA hub directly (single trial each, frog-in-well prompt, `max_tokens=4000`, comparing `reasoning_content` length and `completion_tokens`):
-
-| Provider | `effort` value matters? | Behaviour at `disabled` |
-|---|---|---|
-| **MiniMax M2.7** | **No** — `reasoning_content` is populated identically (~5,000–8,000 chars) regardless of value; non-monotonic with effort level (`low` happened to produce *more* than `high` in our probe). The field is silently ignored. | Still ~5,500 chars of reasoning. |
-| **Nemotron Super v3** | **Partially** — directionally honored, ~64% reduction in `reasoning_content` going from `high` (1,438 chars) to `disabled` (519 chars). | **Still ~519 chars of reasoning** — not zero.  It's a damp, not a switch. |
-| **Kimi K2.6** | **No / inverse** — non-monotonic with no clean direction (`disabled` produced ~2× the reasoning of `high` on a single trial; could be stochastic, but no honouring is visible). | Still ~4,400 chars of reasoning. |
-
-**Practical implication for random-routing sweeps**: when you set `--weak-reasoning-effort disabled` on a preset whose weak tier is one of these three models, **the model still thinks**.  Our `OpenAILLMBackend._apply_tuning` strips `reasoning_effort` from the body when DISABLED — that prevents the agent's `--ak reasoning_effort=high` from leaking through, but it doesn't *forbid* thinking on the upstream side.
-
-Consequences:
-
-* For `--strong-probability=1.0` sweeps (strong-only): doesn't matter — weak tier never runs.
-* For `p < 1.0` sweeps: weak-tier traffic produces extra tokens / latency / cost vs the nominal "thinking disabled" expectation.  The "thinking disabled" comparison is not symmetric across heterogeneous tiers in the current implementation.
-* Observed in the 2026-04-23 sweep before this finding: at `p=0.5`, MiniMax accounted for ~1,400 weak-tier calls but contributed 0 tokens to stats *because every weak call was 500ing on a separate `session_id` bug*.  Once that was fixed (commit 41f83a7), weak calls would have contributed real tokens including thinking — we just haven't run the sweep since to confirm.
-
-The real disable switches per provider (each requires a different field via `extra_body`, none reachable through the standard `reasoning_effort` parameter):
-
-* **MiniMax**: undocumented to us — `reasoning_effort` channel is dead; would need an `extra_body.*` field or system-prompt directive.
-* **Nemotron**: trained on `/think` and `/no_think` system-prompt prefixes; for a true off-switch, prepend `/no_think` to the system message rather than relying on `reasoning_effort`.
-* **Kimi**: unverified; likely `extra_body.enable_thinking=false` (Moonshot's own API supports that).
-
-Wiring per-provider disable hints into `OpenAILLMBackend._apply_tuning` is a TODO, not implemented as of this writing.  Until then, treat `weak_reasoning_effort` as best-effort on the open-source tiers and assume thinking happens regardless.
 
 ## Workflow
 
@@ -145,11 +107,6 @@ Experiment Configuration:
   Strong backend format:    anthropic       # opus_47_* presets force this
   Weak backend format:      openai
   Strong probability:       0.5
-  Strong reasoning effort:  high
-  Weak reasoning effort:    high
-  Strong max output tokens: 128000
-  Weak max output tokens:   128000
-  Client reasoning effort:  high
   Port:                     4000
   Agent:                    terminus-2
   Harbor model:             openai/gpt-5.2   # see Known limitation below
@@ -175,7 +132,7 @@ What's happening:
 1. With the `anthropic/` prefix, Harbor's LiteLLM-anthropic-provider
    builds a Messages request with `temperature=1.0` baked in.
 2. Switchyard receives this on `/v1/messages` and applies its
-   adaptive-thinking tuning correctly (verified at the
+   adaptive-thinking request shape correctly (verified at the
    `ANTHROPIC_LOG=debug` trace level).
 3. Hub-side LiteLLM (1.83.7) translates Messages → upstream Anthropic
    call but **does not preserve our thinking config** in a form the
@@ -207,16 +164,12 @@ lsof -ti:${port} | xargs kill -9 2>/dev/null || true
 
 # Start the server (run_in_background=true).  Credentials resolve from
 # NVIDIA_API_KEY / OPENAI_API_KEY / secrets.json automatically.
-nemo-switchyard random-routing \
+switchyard random-routing \
     --strong-model "${strong_model}" \
     --weak-model "${weak_model}" \
     --strong-backend-format ${strong_backend_format} \
     --weak-backend-format ${weak_backend_format} \
     --strong-probability ${strong_probability} \
-    --strong-reasoning-effort ${strong_reasoning_effort} \
-    --weak-reasoning-effort ${weak_reasoning_effort} \
-    --strong-max-output-tokens ${strong_max_output_tokens} \
-    --weak-max-output-tokens ${weak_max_output_tokens} \
     --port ${port}
 ```
 
@@ -248,7 +201,6 @@ Execute the Harbor benchmark script, threading through the Harbor-level knobs:
 ./benchmark/run_terminal_bench_harbor.sh \
     --port ${port} \
     --strong-probability ${strong_probability} \
-    --reasoning-effort ${reasoning_effort} \
     --agent ${agent} \
     --dataset ${dataset} \
     --model ${harbor_model} \
@@ -274,11 +226,11 @@ After the benchmark completes:
 1. Show the Harbor exit code.
 2. Show routing statistics from the script output. The V2 stats shape is:
    - `total_requests`, `total_tokens` (with `prompt` / `completion` / `reasoning` / `cached` / `cache_creation` sub-fields)
-   - `tiers.strong` and `tiers.weak`: `{model, calls, request_pct, total_tokens, token_pct}`
+   - `tiers.<label>` (usually `strong` and `weak`): `{model, calls, request_pct, total_tokens, token_pct}`
    - `models.<name>`: `{tier, calls, prompt_tokens, completion_tokens, reasoning_tokens, cached_tokens, cache_creation_tokens, token_pct}`
-3. The script also prints the cost breakdown from `nemo_switchyard.core.cost_estimator.format_cost_report` (one entry per model, with base / cache-write / cache-read splits).
+3. The script also prints the cost breakdown from `switchyard.lib.cost_estimator.format_cost_report` (one entry per model, with base / cache-write / cache-read splits).
 4. Per-run artifacts are written to `reports/tb_runs/${TIMESTAMP}/` — a **tracked** directory:
-   - `stats.json` — the stats payload above plus `_meta` (git branch/commit/dirty, strong_probability, dataset/agent/model, harbor exit code, hostname, user, `client_reasoning_effort`), `_server_config` (per-tier model + backend_format + reasoning_effort + max_output_tokens + base_url, preset name, switchyard_version), and `cost_estimate`
+   - `stats.json` — the stats payload above plus `_meta` (git branch/commit/dirty, strong_probability, dataset/agent/model, harbor exit code, hostname, user), `_server_config` (per-tier model + backend_format + base_url, preset name, switchyard_version), and `cost_estimate`
    - `harbor_result.json` — copied from `jobs/<harbor_ts>/result.json`; per-task pass/fail and overall score
    Show `reports/tb_runs/${TIMESTAMP}/` to the user and note that it is ready to commit.
 
@@ -310,7 +262,7 @@ Trigger this flow when the user asks for any of:
 - "sweep the traffic split" / "compare routing ratios" / "cost-accuracy curve"
 - Repeated runs of the same probability for variance (e.g. `strong_probabilities=0.5,0.5,0.5`)
 
-The pattern is **sequential teardown + re-launch** between points: `--strong-probability` is baked in at server startup (`nemo-switchyard random-routing` has no runtime endpoint to change the coin bias), so each new point needs a fresh server. Restarting also resets `GET /v1/routing/stats` and guarantees no in-flight requests leak across points.
+The pattern is **sequential teardown + re-launch** between points: `--strong-probability` is baked in at server startup (`switchyard random-routing` has no runtime endpoint to change the coin bias), so each new point needs a fresh server. Restarting also resets `GET /v1/routing/stats` and guarantees no in-flight requests leak across points.
 
 The sweep runs **serially** — one TB run at `-n 4` already saturates a single Docker host, so stacking sweeps in parallel thrashes the machine.
 
@@ -325,7 +277,6 @@ Sweep Configuration:
   Per-run config:
     Strong model:          aws/anthropic/bedrock-claude-opus-4-7
     Weak model:            nvidia/nvidia/nemotron-3-super-v3
-    Strong/weak reasoning: high / high
     Dataset / Agent:       terminal-bench@2.0 / terminus-2
     Concurrency:           4
     Max retries:           2
@@ -360,16 +311,12 @@ for p in $(echo "${strong_probabilities}" | tr ',' ' '); do
 
     # (b) Launch a fresh router with this point's probability.
     #     Background it so the shell can poll /health below.
-    nemo-switchyard random-routing \
+    switchyard random-routing \
         --strong-model "${strong_model}" \
         --weak-model "${weak_model}" \
         --strong-backend-format "${strong_backend_format}" \
         --weak-backend-format "${weak_backend_format}" \
         --strong-probability "$p" \
-        --strong-reasoning-effort "${strong_reasoning_effort}" \
-        --weak-reasoning-effort "${weak_reasoning_effort}" \
-        --strong-max-output-tokens "${strong_max_output_tokens}" \
-        --weak-max-output-tokens "${weak_max_output_tokens}" \
         --port "${port}" \
         > "/tmp/tb-sweep-router-p${p}.log" 2>&1 &
     ROUTER_PID=$!
@@ -395,7 +342,6 @@ for p in $(echo "${strong_probabilities}" | tr ',' ' '); do
     ./benchmark/run_terminal_bench_harbor.sh \
         --port "${port}" \
         --strong-probability "$p" \
-        --reasoning-effort "${reasoning_effort}" \
         --agent "${agent}" \
         --dataset "${dataset}" \
         --model "${harbor_model}" \
@@ -482,7 +428,6 @@ If only a single model name shows up on both ends of the probability list (e.g. 
 Same loop shape works for any server-startup knob that needs a restart:
 
 - **Model pair:** loop over a list of `(strong_model, weak_model)` tuples (or `--preset` names) instead of over `strong_probabilities`; hold everything else constant.
-- **Reasoning effort:** loop over `strong_reasoning_effort` / `weak_reasoning_effort` values at a fixed `strong_probability`.
 - **Repetitions for variance:** just repeat the same probability in the list (`0.5,0.5,0.5,0.5,0.5`). Each run still gets a clean server.
 
 Keep the teardown + re-launch shape either way — every knob currently lives on the server-startup CLI, not a runtime endpoint.
@@ -492,7 +437,6 @@ Keep the teardown + re-launch shape either way — every knob currently lives on
 - The router server must be started BEFORE running the benchmark script.
 - The benchmark script checks server health at startup and will fail if the server isn't ready.
 - `--strong-probability` is the tuning knob: higher = more strong traffic. It is set at **server startup** and cannot be changed at runtime — sweeping over it requires tearing down and re-launching the server between points (see [Multi-run workflow](#multi-run-workflow-probability-sweep)).
-- The `reasoning_effort` parameter passed to the harbor script is what the *client* (Harbor) sends to the proxy. The `strong_reasoning_effort` / `weak_reasoning_effort` flags on the server control whether the proxy rewrites that field before forwarding to the upstream model.
 - Stats and Harbor `result.json` are auto-saved to `reports/tb_runs/YYYY-MM-DD_HH-MM-SS/` (tracked directory) with cost estimates already computed in `stats.json.cost_estimate`. The harness prints a `git add/commit/push` hint at the end of every run — share runs by committing that directory. Sweeps land one timestamped subdir per point; prefer a single multi-subdir commit over one commit per point.
 - If you disabled stats at server start (`--disable-stats`), the script will warn that it couldn't fetch stats and skip the summary — but the Harbor run itself still succeeds.
 - Heterogeneous tiers work out of the box: set `--strong-backend-format anthropic` to drive the strong tier over `/v1/messages` while the weak tier uses OpenAI Chat Completions on the same server.

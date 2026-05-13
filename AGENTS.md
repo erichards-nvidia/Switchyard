@@ -35,17 +35,21 @@ The skill files are part of the codebase. Treat them like tests or docs — drif
 Everything flows through a fixed-shape chain enforced at construction time:
 
 ```
-[RequestProcessor*] → LLMBackend → [ResponseProcessor*] → ResponseTranslator
+[RequestProcessor*] → LLMBackend → [ResponseProcessor*] → TranslationEngine
 ```
 
-The chain executor is `Switchyard` (`switchyard/lib/switchyard.py`). All methods are async-only.
+The chain executor is `Switchyard` (`switchyard/lib/switchyard.py`). Core role classes are
+Rust-owned PyO3 bindings re-exported from `switchyard/lib/roles.py`; concrete Python subclasses
+remain as migration compatibility until their implementations move to Rust.
+Direct Rust bindings for migrated concrete processors/backends are exposed from
+`switchyard_rust.components` and implemented under `crates/switchyard-py/src/component_bindings/`.
 
-| Role | ABC | Method | Purpose |
+| Role | Binding | Method | Purpose |
 |------|-----|--------|---------|
 | `RequestProcessor` | `switchyard.lib.roles` | `async process(ctx, request) -> ChatRequest` | Pre-process (routing, buffering, auth) |
 | `LLMBackend` | `switchyard.lib.roles` | `async call(ctx, request) -> ChatResponse` | Make the LLM call. Exactly one per chain. |
 | `ResponseProcessor` | `switchyard.lib.roles` | `async process(ctx, response) -> ChatResponse` | Post-process (logging, stats) |
-| `ResponseTranslator` | `switchyard.lib.roles` | `async translate(ctx, request, response) -> Any` | Convert to client's wire format |
+| `TranslationEngine` | `switchyard_rust.translation` | `async translate(ctx, request, response) -> Any` | Convert to client's wire format |
 
 ## Project Structure
 
@@ -53,7 +57,7 @@ The chain executor is `Switchyard` (`switchyard/lib/switchyard.py`). All methods
 switchyard/
 ├── __init__.py                     # Public API — all exports live here
 ├── lib/                            # Core library
-│   ├── roles.py                    # RequestProcessor, LLMBackend, ResponseProcessor, ResponseTranslator ABCs
+│   ├── roles.py                    # Rust-owned RequestProcessor, LLMBackend, ResponseProcessor re-exports
 │   ├── switchyard.py               # Switchyard — chain executor
 │   ├── proxy_context.py            # ProxyContext — per-request state carrier
 │   ├── recipes.py                  # SwitchyardRecipes — pre-built chains
@@ -67,35 +71,21 @@ switchyard/
 │   ├── live_stats_collector.py     # Live request stats
 │   ├── stats_accumulator.py        # Stats accumulation helpers
 │   ├── request_metadata.py         # RequestMetadata
-│   ├── chat_request/               # Typed request hierarchy
-│   │   ├── base.py                 # ChatRequest, ChatRequestType
-│   │   ├── openai_chat.py          # OpenAIChatRequest
-│   │   ├── openai_responses.py     # ResponsesChatRequest
-│   │   └── anthropic.py            # AnthropicChatRequest
-│   ├── chat_response/              # Typed response hierarchy
-│   │   ├── base.py                 # ChatResponse, ChatResponseType
-│   │   ├── openai_chat.py          # CompletionChatResponse, StreamingChatResponse, ResponseStream
-│   │   ├── openai_responses.py     # ResponsesApiChatResponse, ResponsesApiStreamingChatResponse
-│   │   └── anthropic.py            # AnthropicChatResponse, AnthropicStreamingChatResponse
-│   ├── translation/                # Format conversion engines
-│   │   ├── request_engine.py       # ChatRequestTranslationEngine
-│   │   ├── response_engine.py      # ChatResponseTranslationEngine
-│   │   ├── anthropic_openai.py     # Anthropic ↔ OpenAI Chat
-│   │   └── responses_openai.py     # Responses API ↔ Chat Completions
-│   ├── translators/
-│   │   └── default_response_translator.py  # DefaultResponseTranslator
+│   ├── chat_response/              # Rust-backed response re-exports + stream adapters
+│   │   ├── base.py                 # ChatResponse, ChatResponseType compatibility re-export
+│   │   ├── openai_chat.py          # ResponseStream
+│   │   ├── openai_responses.py     # ResponsesApiStream
+│   │   └── anthropic.py            # AnthropicResponseStream
 │   ├── backends/                   # LLMBackend implementations
-│   │   ├── openai_llm_backend.py           # OpenAILLMBackend
-│   │   ├── anthropic_native_llm_backend.py # AnthropicNativeLLMBackend
+│   │   ├── openai_llm_backend.py           # OpenAiPassthroughBackend
+│   │   ├── openai_native_backend.py        # OpenAiNativeBackend
+│   │   ├── anthropic_native_llm_backend.py # AnthropicNativeBackend
 │   │   ├── latency_service_llm_backend.py  # LatencyServiceLLMBackend
-│   │   ├── random_routing_llm_backend.py   # RandomRoutingLLMBackend
-│   │   ├── routellm_llm_backend.py         # RouteLLMLLMBackend
-│   │   ├── multi_llm_backend.py            # MultiLLMBackend
-│   │   ├── stats_llm_backend.py            # StatsLLMBackend
-│   │   ├── backend_tier.py                 # BackendTier, BackendFormat
+│   │   ├── llm_target.py                   # LlmTarget, BackendFormat
+│   │   ├── multi_llm_backend.py            # MultiLlmBackend helpers
+│   │   ├── stats_llm_backend.py            # StatsLlmBackend
 │   │   ├── backend_format_resolver.py      # BackendFormatResolver
-│   │   ├── health_poller.py                # HealthPoller, EndpointHealthStatus
-│   │   └── llm_backend_tuning.py           # LLMBackendTuning, ReasoningEffort
+│   │   └── health_poller.py                # HealthPoller, EndpointHealthStatus
 │   ├── processors/                 # RequestProcessor / ResponseProcessor implementations
 │   │   ├── format_translate.py
 │   │   ├── routellm_request_processor.py
@@ -117,7 +107,7 @@ switchyard/
 │   ├── factories/                  # MiddlewareFactory implementations
 │   │   ├── passthrough/            # PassthroughFactory, PassthroughConfig
 │   │   ├── routellm/               # RouteLLMFactory, RouteLLMConfig
-│   │   ├── random_routing/         # RandomRoutingConfig, RandomRoutingPresets, BackendTier
+│   │   ├── random_routing/         # RandomRoutingConfig, RandomRoutingPresets, LlmTarget
 │   │   ├── latency_service/        # LatencyServiceBackendConfig, LatencyServiceEndpoint
 │   │   └── intake_sink/            # IntakeSinkFactory, IntakeSinkConfig
 │   └── config/
@@ -218,9 +208,9 @@ uv run mypy switchyard
 
 ### Adding a new component
 
-1. Pick the right role: `RequestProcessor` (pre-call), `ResponseProcessor` (post-call), `LLMBackend` (rare), `ResponseTranslator` (rarer).
+1. Pick the right role: `RequestProcessor` (pre-call), `ResponseProcessor` (post-call), `LLMBackend` (rare), or Rust translation codec work.
 2. Create a file with the explicit name (`snake_case` of the class name), one class per file.
-3. Subclass the ABC from `switchyard.lib.roles`.
+3. Subclass the Rust-owned role from `switchyard.lib.roles`.
 4. Wire into a recipe in `switchyard/lib/recipes.py`.
 5. Add tests under `tests/`.
 6. Export from the relevant `__init__.py` and from `switchyard/__init__.py`'s `__all__`.
@@ -229,7 +219,7 @@ uv run mypy switchyard
 
 ```python
 from switchyard.lib.proxy_context import ProxyContext
-from switchyard.lib.chat_request.base import ChatRequest
+from switchyard import ChatRequest
 from switchyard.lib.roles import RequestProcessor
 
 
@@ -270,6 +260,8 @@ uvicorn.run(build_switchyard_app(switchyard), port=4000)
 - **Type hints**: throughout. `py.typed` marker present; mypy runs strict.
 - **Async**: async-only. If you need sync, use `asyncio.run()`.
 - **Testing**: `respx` for HTTP mocking, `pytest-mock` for general mocking. `asyncio_mode = "auto"` — no `@pytest.mark.asyncio` needed.
+- **Rust**: do not use `.expect()` in Rust source or tests. Propagate errors with `?`,
+  return typed errors, or match explicitly in tests so failures stay intentional and visible.
 
 ## Boundaries
 
@@ -282,7 +274,7 @@ uvicorn.run(build_switchyard_app(switchyard), port=4000)
 
 ### Ask first
 - Modifying `pyproject.toml` dependencies.
-- Changes to the chain shape or role ABCs in `switchyard/lib/roles.py`.
+- Changes to the chain shape or Rust-owned role classes in `switchyard/lib/roles.py`.
 - Adding new HTTP endpoints.
 - Removing or renaming any public API currently in `switchyard/__init__.__all__`.
 

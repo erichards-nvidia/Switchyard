@@ -19,10 +19,8 @@ from switchyard.experimental.rules_routing.dimension_collector import (
     CTX_INPUT_TOKEN_ESTIMATE,
     DimensionCollector,
 )
-from switchyard.lib.chat_request.anthropic import AnthropicChatRequest
-from switchyard.lib.chat_request.openai_chat import OpenAIChatRequest
-from switchyard.lib.chat_request.openai_responses import ResponsesChatRequest
 from switchyard.lib.proxy_context import ProxyContext
+from switchyard_rust.core import ChatRequest
 
 
 def _config_with_keywords() -> ScoringConfig:
@@ -35,8 +33,8 @@ def _config_with_keywords() -> ScoringConfig:
     )
 
 
-def _openai_chat(user: str) -> OpenAIChatRequest:
-    return OpenAIChatRequest(
+def _openai_chat(user: str) -> ChatRequest:
+    return ChatRequest.openai_chat(
         cast(
             "dict",
             {
@@ -47,8 +45,8 @@ def _openai_chat(user: str) -> OpenAIChatRequest:
     )
 
 
-def _anthropic_chat(user: str) -> AnthropicChatRequest:
-    return AnthropicChatRequest(
+def _anthropic_chat(user: str) -> ChatRequest:
+    return ChatRequest.anthropic(
         cast(
             "dict",
             {
@@ -60,8 +58,8 @@ def _anthropic_chat(user: str) -> AnthropicChatRequest:
     )
 
 
-def _responses_chat(user: str) -> ResponsesChatRequest:
-    return ResponsesChatRequest(cast("dict", {"model": "gpt-4o", "input": user}))
+def _responses_chat(user: str) -> ChatRequest:
+    return ChatRequest.openai_responses(cast("dict", {"model": "gpt-4o", "input": user}))
 
 
 # -- happy path: dimensions populated -----------------------------
@@ -182,7 +180,7 @@ async def test_collector_handles_responses_string_input() -> None:
 
 
 async def test_collector_handles_responses_list_input() -> None:
-    request = ResponsesChatRequest(
+    request = ChatRequest.openai_responses(
         cast(
             "dict",
             {
@@ -199,7 +197,7 @@ async def test_collector_handles_responses_list_input() -> None:
 
 async def test_collector_handles_structured_content_blocks() -> None:
     # OpenAI Chat allows ``content`` to be a list of text/image blocks.
-    request = OpenAIChatRequest(
+    request = ChatRequest.openai_chat(
         cast(
             "dict",
             {
@@ -226,7 +224,7 @@ async def test_collector_handles_structured_content_blocks() -> None:
 
 async def test_collector_handles_missing_messages() -> None:
     # Empty messages list → all scorers see the empty string → all zero.
-    request = OpenAIChatRequest(
+    request = ChatRequest.openai_chat(
         cast("dict", {"model": "gpt-4o", "messages": []}),
     )
     ctx = ProxyContext()
@@ -242,7 +240,7 @@ async def test_collector_handles_missing_messages() -> None:
 
 
 async def test_collector_handles_non_user_only_messages() -> None:
-    request = OpenAIChatRequest(
+    request = ChatRequest.openai_chat(
         cast(
             "dict",
             {
@@ -263,7 +261,7 @@ async def test_collector_handles_non_user_only_messages() -> None:
 async def test_collector_takes_last_user_turn() -> None:
     # If multiple user turns exist, ClawRouter uses the latest. Verify
     # our port preserves that semantic — the second user message wins.
-    request = OpenAIChatRequest(
+    request = ChatRequest.openai_chat(
         cast(
             "dict",
             {

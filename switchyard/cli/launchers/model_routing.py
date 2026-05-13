@@ -24,8 +24,7 @@ from collections.abc import Sequence
 from typing import TypeAlias
 
 from switchyard.cli.command_utils import discover_models
-from switchyard.lib.backends.backend_tier import BackendFormat, BackendTier
-from switchyard.lib.backends.llm_backend_tuning import LLMBackendTuning
+from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
 from switchyard.lib.factories.random_routing import (
     RandomRoutingConfig,
 )
@@ -76,7 +75,7 @@ def build_random_routing_switchyard(
 
 
 def build_tier_passthrough_switchyard(
-    tier: BackendTier,
+    tier: LlmTarget,
     stats: StatsAccumulator,
     *,
     enable_stats: bool = True,
@@ -84,7 +83,7 @@ def build_tier_passthrough_switchyard(
     extra_response_processors: Sequence[ResponseProcessor] = (),
 ) -> Switchyard:
     """Build a single-tier chain for an explicitly selected model."""
-    return SwitchyardRecipes.backend_tier_recipe(
+    return SwitchyardRecipes.llm_target_recipe(
         tier,
         enable_stats=enable_stats,
         stats_accumulator=stats,
@@ -94,7 +93,7 @@ def build_tier_passthrough_switchyard(
 
 
 def build_passthrough_registry(
-    tiers: Sequence[BackendTier],
+    tiers: Sequence[LlmTarget],
     stats: StatsAccumulator,
     *,
     enable_stats: bool = True,
@@ -110,9 +109,8 @@ def build_passthrough_registry(
     2. If discovery is enabled and the tier has both a ``base_url`` and
        ``api_key``, fetches the tier's ``GET /v1/models`` catalog and
        registers each remaining model as a passthrough that reuses the tier's
-       connectivity. Discovered models use :class:`BackendFormat.AUTO` and a
-       fresh :class:`LLMBackendTuning` so per-tier reasoning knobs do not leak
-       onto unrelated discovered models.
+       connectivity. Discovered models use :class:`BackendFormat.AUTO` so each
+       direct route resolves its backend format independently.
 
     Catalog fetches are deduped by ``(base_url, api_key)`` so two tiers that
     share an endpoint hit it once. Entries already in the registry (including
@@ -123,7 +121,7 @@ def build_passthrough_registry(
     catalog_cache: dict[tuple[str, str], list[str]] = {}
 
     def _register_passthrough(
-        tier: BackendTier,
+        tier: LlmTarget,
         *,
         source: str,
         description: str,
@@ -155,26 +153,30 @@ def build_passthrough_registry(
 
     # Pass 2: hydrate from each tier's GET /v1/models catalog.
     for tier in tiers:
-        if discovery_disabled or not tier.base_url or not tier.api_key:
+        if (
+            discovery_disabled
+            or not tier.endpoint.base_url
+            or not tier.endpoint.api_key
+        ):
             continue
 
-        cache_key = (tier.base_url, tier.api_key)
+        cache_key = (tier.endpoint.base_url, tier.endpoint.api_key)
         if cache_key not in catalog_cache:
             catalog_cache[cache_key] = discover_models(
-                tier.base_url, tier.api_key, disabled=False,
+                tier.endpoint.base_url, tier.endpoint.api_key, disabled=False,
             )
 
         for model_id in catalog_cache[cache_key]:
             if not model_id or model_id in registry.registered_models():
                 continue
             _register_passthrough(
-                BackendTier(
+                LlmTarget(
+                    id=f"discovered-{model_id}",
                     model=model_id,
-                    backend_format=BackendFormat.AUTO,
-                    api_key=tier.api_key,
-                    base_url=tier.base_url,
-                    timeout=tier.timeout,
-                    tuning=LLMBackendTuning(),
+                    format=BackendFormat.AUTO,
+                    api_key=tier.endpoint.api_key,
+                    base_url=tier.endpoint.base_url,
+                    timeout_secs=tier.endpoint.timeout_secs,
                 ),
                 source="discovered",
                 description=(

@@ -14,7 +14,7 @@ custom :class:`LLMBackend` that owns:
 - endpoint-selection + retry logic on the request hot path
 
 Request-format translation (Anthropic / Responses API → OpenAI Chat) is
-delegated to :class:`ChatRequestTranslationEngine`, so the backend
+delegated to :class:`TranslationEngine`, so the backend
 transparently accepts any inbound format.
 
 See ``docs/latency_service_routing_design.md`` for the full design rationale.
@@ -35,7 +35,8 @@ from switchyard.lib.config import (
 from switchyard.lib.registry import BaseMiddlewareFactory, register
 from switchyard.lib.request_pipeline import RequestPipeline
 from switchyard.lib.response_pipeline import ResponsePipeline
-from switchyard.lib.roles import LLMBackend, ResponseTranslator
+from switchyard.lib.roles import LLMBackend
+from switchyard_rust.translation import TranslationEngine
 
 
 class LatencyServiceFactory(BaseMiddlewareFactory[LatencyServiceBackendConfig]):
@@ -83,11 +84,9 @@ class LatencyServiceFactory(BaseMiddlewareFactory[LatencyServiceBackendConfig]):
 
     def build_translator(
         self, config: LatencyServiceBackendConfig
-    ) -> ResponseTranslator:
-        """Use the default response translator."""
-        from switchyard.lib.translators import DefaultResponseTranslator
-
-        return DefaultResponseTranslator()
+    ) -> TranslationEngine:
+        """Use the translation engine."""
+        return TranslationEngine()
 
 
 register(LatencyServiceFactory())

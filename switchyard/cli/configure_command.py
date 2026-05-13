@@ -12,7 +12,6 @@ from dataclasses import dataclass
 from typing import cast
 
 from switchyard.cli.command_utils import (
-    REASONING_EFFORT_CHOICES,
     build_launch_config_wizard,
     discover_models,
     is_interactive_terminal,
@@ -47,7 +46,6 @@ from switchyard.cli.model_catalog.model_discovery import (
 )
 from switchyard.cli.output import format_config_snapshot
 from switchyard.cli.tui.launch_config_wizard import LaunchConfigWizard
-from switchyard.lib.backends.llm_backend_tuning import ReasoningEffort
 
 logger = logging.getLogger(__name__)
 
@@ -298,11 +296,6 @@ def cmd_configure(args: argparse.Namespace) -> None:
 
     existing_claude_route = existing_claude.effective_route()
     claude_model = existing_claude_route.model
-    claude_reasoning_effort = (
-        existing_claude_route.reasoning_effort
-        or existing_claude.reasoning_effort
-        or ReasoningEffort.HIGH.value
-    )
     claude_routing: LaunchRouteType = existing_claude_route.type
     claude_weak_model = existing_claude_route.weak_model
     claude_strong_probability = existing_claude_route.strong_probability
@@ -340,21 +333,6 @@ def cmd_configure(args: argparse.Namespace) -> None:
             )
         else:
             claude_model = claude_default
-
-        reasoning_default = (
-            args.claude_reasoning_effort
-            or existing_claude.reasoning_effort
-            or ReasoningEffort.HIGH.value
-        )
-        if args.claude_reasoning_effort:
-            claude_reasoning_effort = args.claude_reasoning_effort
-        elif interactive and wizard:
-            claude_reasoning_effort = wizard.select_reasoning_effort(
-                default=reasoning_default,
-                choices=REASONING_EFFORT_CHOICES,
-            )
-        else:
-            claude_reasoning_effort = reasoning_default
 
         routing_default = (
             _route_type(args.claude_routing)
@@ -548,13 +526,11 @@ def cmd_configure(args: argparse.Namespace) -> None:
             raise AssertionError("Claude endpoint selection was not resolved")
         launch["claude"] = LaunchConfig(
             model=claude_model,
-            reasoning_effort=claude_reasoning_effort,
             route=LaunchRouteConfig(
                 type=claude_routing,
                 model=claude_model,
                 weak_model=claude_weak_model,
                 strong_probability=claude_strong_probability,
-                reasoning_effort=claude_reasoning_effort,
                 endpoints=_route_endpoints(
                     primary=claude_primary_endpoint,
                     weak=claude_weak_endpoint,

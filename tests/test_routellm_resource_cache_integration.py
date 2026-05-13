@@ -19,17 +19,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from switchyard.lib.backends.backend_tier import BackendTier
-from switchyard.lib.backends.routellm_llm_backend import (
-    CTX_ROUTELLM_TIER,
-)
-from switchyard.lib.chat_request.openai_chat import OpenAIChatRequest
+from switchyard.lib.backends.llm_target import LlmTarget
 from switchyard.lib.factories.routellm.factory import RouteLLMConfig
 from switchyard.lib.processors import routellm_request_processor
 from switchyard.lib.processors.routellm_request_processor import (
+    CTX_ROUTELLM_TIER,
     RouteLLMRequestProcessor,
 )
 from switchyard.lib.proxy_context import ProxyContext
+from switchyard_rust.core import ChatRequest
 
 
 class TinyCPUClassifier:
@@ -68,16 +66,16 @@ class _SharedFakeProcessor(RouteLLMRequestProcessor):
 
 def _config(classifier_model: str = "tiny-cpu", router_type: str = "fake") -> RouteLLMConfig:
     return RouteLLMConfig(
-        strong=BackendTier(model="strong-model"),
-        weak=BackendTier(model="weak-model"),
+        strong=LlmTarget(model="strong-model"),
+        weak=LlmTarget(model="weak-model"),
         threshold=0.5,
         router_type=router_type,
         classifier_model=classifier_model,
     )
 
 
-def _request(text: str) -> OpenAIChatRequest:
-    return OpenAIChatRequest({
+def _request(text: str) -> ChatRequest:
+    return ChatRequest.openai_chat({
         "model": "x",
         "messages": [{"role": "user", "content": text}],
     })

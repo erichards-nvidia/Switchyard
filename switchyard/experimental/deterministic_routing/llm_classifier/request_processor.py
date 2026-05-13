@@ -23,10 +23,10 @@ from switchyard.experimental.deterministic_routing.llm_classifier.signals import
     RouteTier,
     TaskType,
 )
-from switchyard.lib.chat_request.base import ChatRequest
 from switchyard.lib.llm_client import OpenAILLMClient
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.roles import RequestProcessor
+from switchyard_rust.core import ChatRequest
 
 log = logging.getLogger(__name__)
 
@@ -98,6 +98,7 @@ class LLMClassifierClient(Protocol):
         request_summary: str,
     ) -> str:
         """Return a JSON string that validates as :class:`RouteSignals`."""
+        ...
 
 
 class OpenAIChatLLMClassifierClient:

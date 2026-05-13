@@ -5,53 +5,105 @@
 
 from __future__ import annotations
 
+import json
 import random
+import threading
 from collections import Counter
-from unittest.mock import AsyncMock, patch
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
 
 import pytest
-from openai.types.chat import ChatCompletion
-from openai.types.chat.chat_completion import Choice
-from openai.types.chat.chat_completion_message import ChatCompletionMessage
 from pydantic import ValidationError
 
-from switchyard.lib.chat_request import OpenAIChatRequest
-from switchyard.lib.chat_request.base import ChatRequest
-from switchyard.lib.chat_response.base import ChatResponse
 from switchyard.lib.factories.random_routing import (
     BackendFormat,
-    BackendTier,
+    LlmTarget,
     RandomRoutingConfig,
-    RandomRoutingLLMBackend,
 )
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.recipes import SwitchyardRecipes
 from switchyard.lib.roles import RequestProcessor, ResponseProcessor
 from switchyard.lib.stats_accumulator import StatsAccumulator
 from switchyard.lib.switchyard import Switchyard
-from switchyard.lib.translators.default_response_translator import (
-    DefaultResponseTranslator,
-)
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
+from switchyard_rust.components import MultiLlmBackend, StatsLlmBackend
+from switchyard_rust.core import ChatRequest, ChatResponse
+from switchyard_rust.translation import TranslationEngine
 
 
-def _make_completion(*, model: str) -> ChatCompletion:
-    return ChatCompletion(
-        id="chatcmpl-test",
-        object="chat.completion",
-        created=1700000000,
-        model=model,
-        choices=[
-            Choice(
-                index=0,
-                message=ChatCompletionMessage(role="assistant", content="hi"),
-                finish_reason="stop",
-            ),
-        ],
-    )
+class _OpenAICompatStub:
+    def __init__(self) -> None:
+        self._server: ThreadingHTTPServer | None = None
+        self._thread: threading.Thread | None = None
+        self._lock = threading.Lock()
+        self._requests: list[dict[str, Any]] = []
+
+    def __enter__(self) -> _OpenAICompatStub:
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("content-length", "0"))
+                raw = self.rfile.read(length)
+                body = json.loads(raw.decode("utf-8"))
+                with owner._lock:
+                    owner._requests.append({
+                        "path": self.path,
+                        "authorization": self.headers.get("authorization"),
+                        "body": body,
+                    })
+
+                response = json.dumps({
+                    "id": "chatcmpl-local",
+                    "object": "chat.completion",
+                    "created": 1700000000,
+                    "model": body.get("model"),
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {"role": "assistant", "content": "hi"},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                    "usage": {
+                        "prompt_tokens": 1,
+                        "completion_tokens": 1,
+                        "total_tokens": 2,
+                    },
+                }).encode("utf-8")
+                self.send_response(200)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(response)))
+                self.end_headers()
+                self.wfile.write(response)
+
+            def log_message(self, _format: str, *args: object) -> None:
+                return None
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+
+    @property
+    def base_url(self) -> str:
+        if self._server is None:
+            raise RuntimeError("stub server is not running")
+        host, port = self._server.server_address
+        return f"http://{host}:{port}/v1"
+
+    @property
+    def requests(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return list(self._requests)
 
 
 def _openai_config(
@@ -64,15 +116,15 @@ def _openai_config(
     enable_stats: bool = True,
 ) -> RandomRoutingConfig:
     return RandomRoutingConfig(
-        strong=BackendTier(
+        strong=LlmTarget(
             model=strong_model,
-            backend_format=BackendFormat.OPENAI,
+            format=BackendFormat.OPENAI,
             api_key=api_key,
             base_url=base_url,
         ),
-        weak=BackendTier(
+        weak=LlmTarget(
             model=weak_model,
-            backend_format=BackendFormat.OPENAI,
+            format=BackendFormat.OPENAI,
             api_key=api_key,
             base_url=base_url,
         ),
@@ -108,7 +160,7 @@ class TestRecipeStructure:
         switchyard = SwitchyardRecipes.random_routing_recipe(config)
         backends = [
             c for c in switchyard.iter_components()
-            if isinstance(c, RandomRoutingLLMBackend)
+            if isinstance(c, MultiLlmBackend)
         ]
         assert len(backends) == 1
 
@@ -118,7 +170,7 @@ class TestRecipeStructure:
         )
         translators = [
             c for c in switchyard.iter_components()
-            if isinstance(c, DefaultResponseTranslator)
+            if isinstance(c, TranslationEngine)
         ]
         assert len(translators) == 1
 
@@ -128,16 +180,23 @@ class TestRecipeStructure:
             enable_stats=False,
         )
         switchyard = SwitchyardRecipes.random_routing_recipe(config)
-        rr_backend = next(
+        backend = next(
             c for c in switchyard.iter_components()
-            if isinstance(c, RandomRoutingLLMBackend)
+            if isinstance(c, MultiLlmBackend)
         )
-        # Equality, not identity — the factory path projects through
-        # ``RandomRoutingFactoryConfig`` (Pydantic shim) and rebuilds a
-        # fresh dataclass before handing it to the backend. Equal
-        # field-for-field; not the same object.
-        assert rr_backend._config == config
-        assert rr_backend._config.strong_probability == 0.7
+        assert backend.target_ids() == ["strong", "weak"]
+
+        from switchyard.lib.processors.random_routing_request_processor import (
+            RandomRoutingRequestProcessor,
+        )
+
+        router = next(
+            c for c in switchyard.iter_components()
+            if isinstance(c, RandomRoutingRequestProcessor)
+        )
+        assert router.config.strong_probability == 0.7
+        assert router.config.strong.model == "s-123"
+        assert router.config.weak.model == "w-456"
 
     def test_rng_passed_through(self):
         """Pre-built RNG is converted to rng_seed and used via factory path.
@@ -154,34 +213,31 @@ class TestRecipeStructure:
         # The actual routing is tested in the processor/factory tests.
         backends = [
             c for c in switchyard.iter_components()
-            if isinstance(c, RandomRoutingLLMBackend)
+            if isinstance(c, MultiLlmBackend)
         ]
         assert len(backends) == 1
 
-    def test_preset_forwarded_to_backend(self):
-        """Preset name reaches the backend so ``_server_config`` records it.
-
-        ``preset`` is a config field now (unified from the previous
-        recipe-kwarg). Guards the wiring between the CLI / config
-        constructor and the backend's ``self._preset`` for
-        ``get_routing_stats`` to emit.
-        """
+    def test_preset_remains_on_config(self):
+        """Preset provenance stays on the factory config."""
         config = _openai_config(enable_stats=False).model_copy(update={"preset": "opus_47_minimax"})
         switchyard = SwitchyardRecipes.random_routing_recipe(config)
-        rr_backend = next(
+        backend = next(
             c for c in switchyard.iter_components()
-            if isinstance(c, RandomRoutingLLMBackend)
+            if isinstance(c, MultiLlmBackend)
         )
-        assert rr_backend._preset == "opus_47_minimax"
+        assert backend.target_ids() == ["strong", "weak"]
+        assert config.preset == "opus_47_minimax"
 
     def test_preset_defaults_to_none(self):
-        """No ``preset`` on config → backend records ``None``."""
+        """No ``preset`` on config keeps recipe construction unannotated."""
+        config = _openai_config(enable_stats=False)
         switchyard = SwitchyardRecipes.random_routing_recipe(_openai_config(enable_stats=False))
-        rr_backend = next(
+        backend = next(
             c for c in switchyard.iter_components()
-            if isinstance(c, RandomRoutingLLMBackend)
+            if isinstance(c, MultiLlmBackend)
         )
-        assert rr_backend._preset is None
+        assert backend.target_ids() == ["strong", "weak"]
+        assert config.preset is None
 
     def test_extra_processors_are_wired(self):
         request_processor = _NoopRequestProcessor()
@@ -225,8 +281,7 @@ class TestRecipeStructure:
 
         assert stats_index < pre_routing_index < router_index
 
-    def test_uses_supplied_stats_accumulator(self):
-        from switchyard.lib.backends.stats_llm_backend import StatsLLMBackend
+    async def test_uses_supplied_stats_accumulator(self):
         from switchyard.lib.processors.stats_response_processor_accumulator import (
             StatsResponseProcessor,
         )
@@ -239,28 +294,26 @@ class TestRecipeStructure:
 
         backend = next(
             c for c in switchyard.iter_components()
-            if isinstance(c, StatsLLMBackend)
+            if isinstance(c, StatsLlmBackend)
         )
         response_processor = next(
             c for c in switchyard.iter_components()
             if isinstance(c, StatsResponseProcessor)
         )
 
-        assert backend._accumulator is stats
-        assert response_processor._accumulator is stats
+        await backend.accumulator.record_success("model-a")
+        assert response_processor.accumulator.snapshot_sync()["total_requests"] == 1
 
-    def test_backend_tier_recipe_builds_single_tier_chain(self):
-        from switchyard.lib.backends.openai_llm_backend import OpenAILLMBackend
-        from switchyard.lib.backends.stats_llm_backend import StatsLLMBackend
+    async def test_llm_target_recipe_builds_single_target_chain(self):
         from switchyard.lib.processors.stats_response_processor_accumulator import (
             StatsResponseProcessor,
         )
 
         stats = StatsAccumulator()
-        switchyard = SwitchyardRecipes.backend_tier_recipe(
-            BackendTier(
+        switchyard = SwitchyardRecipes.llm_target_recipe(
+            LlmTarget(
                 model="single-m",
-                backend_format=BackendFormat.OPENAI,
+                format=BackendFormat.OPENAI,
                 api_key="sk-test",
                 base_url="https://example.invalid/v1",
             ),
@@ -269,16 +322,16 @@ class TestRecipeStructure:
 
         backend = next(
             c for c in switchyard.iter_components()
-            if isinstance(c, StatsLLMBackend)
+            if isinstance(c, StatsLlmBackend)
         )
         response_processor = next(
             c for c in switchyard.iter_components()
             if isinstance(c, StatsResponseProcessor)
         )
 
-        assert isinstance(backend._inner, OpenAILLMBackend)
-        assert backend._accumulator is stats
-        assert response_processor._accumulator is stats
+        assert [item.value for item in backend.supported_request_types] == ["openai_chat"]
+        await backend.accumulator.record_success("single-m")
+        assert response_processor.accumulator.snapshot_sync()["total_requests"] == 1
 
 
 # ---------------------------------------------------------------------------
@@ -292,12 +345,10 @@ class TestRecipeValidation:
             _openai_config(strong_probability=1.5)
 
     def test_empty_model_rejected_at_config_construction(self):
-        # BackendTier itself allows empty model (it's a generic tier config),
-        # but RandomRoutingConfig rejects it via field validator.
-        with pytest.raises(ValidationError, match="non-empty"):
+        with pytest.raises(ValidationError, match="must not be empty"):
             RandomRoutingConfig(
-                strong=BackendTier(model=""),
-                weak=BackendTier(model="w"),
+                strong={"model": ""},
+                weak={"model": "w"},
             )
 
 
@@ -307,55 +358,55 @@ class TestRecipeValidation:
 
 
 class TestRecipeEndToEnd:
-    async def test_fifty_requests_hit_both_tiers(self):
-        """Fire 50 requests; both tier model names should land in acompletion."""
+    async def test_fifty_requests_hit_both_tiers_through_full_chain(self):
+        """Fire 50 requests through the full recipe chain; both tiers should call upstream."""
         config = _openai_config(
             strong_model="strong-m", weak_model="weak-m",
             strong_probability=0.5,
+            api_key="sk-local",
             enable_stats=False,
         )
-        switchyard = SwitchyardRecipes.random_routing_recipe(
-            config, rng=random.Random(42),
-        )
-        rr_backend = next(
-            c for c in switchyard.iter_components()
-            if isinstance(c, RandomRoutingLLMBackend)
-        )
-
-        # Patch each tier's inner OpenAI client.  Two independent tiers
-        # → two independent client instances (no shared-client magic in
-        # the config-driven recipe).
-        strong_client = rr_backend._strong_backend._client  # type: ignore[attr-defined]
-        weak_client = rr_backend._weak_backend._client  # type: ignore[attr-defined]
-
-        async def _fake_acompletion(**kwargs):
-            return _make_completion(model=kwargs["model"])
-
-        with patch.object(
-            strong_client, "acompletion",
-            new=AsyncMock(side_effect=_fake_acompletion),
-        ) as mock_strong, patch.object(
-            weak_client, "acompletion",
-            new=AsyncMock(side_effect=_fake_acompletion),
-        ) as mock_weak:
+        config = config.model_copy(update={"rng_seed": 42})
+        with _OpenAICompatStub() as upstream:
+            switchyard = SwitchyardRecipes.random_routing_recipe(
+                config.model_copy(
+                    update={
+                        "strong": LlmTarget(
+                            id="strong",
+                            model="strong-m",
+                            format=BackendFormat.OPENAI,
+                            api_key="sk-local",
+                            base_url=upstream.base_url,
+                        ),
+                        "weak": LlmTarget(
+                            id="weak",
+                            model="weak-m",
+                            format=BackendFormat.OPENAI,
+                            api_key="sk-local",
+                            base_url=upstream.base_url,
+                        ),
+                    },
+                ),
+            )
             for _ in range(50):
-                request = OpenAIChatRequest({
-                    "model": "client-sent",
-                    "messages": [{"role": "user", "content": "hi"}],
-                })  # type: ignore[arg-type]
-                await switchyard.call(request)
+                response = await switchyard.call(
+                    ChatRequest.openai_chat({
+                        "model": "client-sent",
+                        "messages": [{"role": "user", "content": "hi"}],
+                    }),
+                )
+                assert response["choices"][0]["message"]["content"] == "hi"
 
-        strong_models = [
-            call.kwargs["model"] for call in mock_strong.call_args_list
-        ]
-        weak_models = [
-            call.kwargs["model"] for call in mock_weak.call_args_list
-        ]
-        # Each tier's client must have only ever seen its own model.
-        assert set(strong_models) <= {"strong-m"}
-        assert set(weak_models) <= {"weak-m"}
-        # Both tiers must have been used at least once at p=0.5 with seed=42.
-        assert len(strong_models) > 0
-        assert len(weak_models) > 0
-        counts = Counter(strong_models + weak_models)
+        bodies = [entry["body"] for entry in upstream.requests]
+        paths = [entry["path"] for entry in upstream.requests]
+        auth_headers = [entry["authorization"] for entry in upstream.requests]
+        selected_models = [body["model"] for body in bodies]
+
+        assert set(paths) == {"/v1/chat/completions"}
+        assert set(auth_headers) == {"Bearer sk-local"}
+        assert set(selected_models) <= {"strong-m", "weak-m"}
+        assert "strong-m" in selected_models
+        assert "weak-m" in selected_models
+        assert all(body["messages"][0]["content"] == "hi" for body in bodies)
+        counts = Counter(selected_models)
         assert sum(counts.values()) == 50

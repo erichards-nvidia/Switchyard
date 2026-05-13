@@ -15,7 +15,7 @@ from typing import Any, ClassVar
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from switchyard.lib.backends.backend_tier import BackendTier
+from switchyard.lib.backends.llm_target import LlmTarget, coerce_llm_target
 from switchyard.lib.middleware_bundle import MiddlewareBundle
 from switchyard.lib.processors.plugin_routing_request_processor import (
     PluginRoutingRequestProcessor,
@@ -31,19 +31,16 @@ from switchyard.lib.roles import (
     LLMBackend,
     RequestProcessor,
     ResponseProcessor,
-    ResponseTranslator,
 )
 from switchyard.lib.stats_accumulator import StatsAccumulator
-from switchyard.lib.translators.default_response_translator import (
-    DefaultResponseTranslator,
-)
+from switchyard_rust.translation import TranslationEngine
 
 
 class OSSRouterTier(BaseModel):
     """One tier the plugin may pick.
 
     The plugin only sees ``label`` (sent in the handshake's
-    ``available_tiers``); the ``BackendTier`` is private to the proxy and
+    ``available_tiers``); the ``LlmTarget`` is private to the proxy and
     carries the credentials, base URL, and wire format. Keeping this
     split is what lets the plugin run as untrusted code without leaking
     backend secrets.
@@ -52,7 +49,16 @@ class OSSRouterTier(BaseModel):
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
     label: str = Field(min_length=1)
-    tier: BackendTier
+    tier: LlmTarget
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_tier(cls, raw: Any) -> Any:
+        if not isinstance(raw, dict) or "tier" not in raw:
+            return raw
+        result = dict(raw)
+        result["tier"] = coerce_llm_target(result["tier"], default_id=str(result.get("label", "")))
+        return result
 
 
 class OSSRouterConfig(BaseModel):
@@ -134,9 +140,9 @@ class OSSRouterFactory(BaseMiddlewareFactory[OSSRouterConfig]):
 
         | Slot              | OSSRouterFactory                        |
         | request_pipeline  | [Stats?, PluginRoutingRequestProcessor] |
-        | backend           | OSSRouterLLMBackend (+ stats wrapper)   |
+        | backend           | MultiLlmBackend (+ stats wrapper)       |
         | response_pipeline | [Stats?]                                |
-        | translator        | DefaultResponseTranslator               |
+        | translator        | TranslationEngine                       |
     """
 
     name: ClassVar[str] = "oss_router"
@@ -183,6 +189,7 @@ class OSSRouterFactory(BaseMiddlewareFactory[OSSRouterConfig]):
         processors.append(PluginRoutingRequestProcessor(
             plugin_command=config.plugin_command,
             tier_models={t.label: t.tier.model for t in config.tiers},
+            tier_target_ids={t.label: t.tier.id for t in config.tiers},
             fallback_tier=config.fallback_tier,
             request_timeout_s=config.request_timeout_s,
             handshake_timeout_s=config.handshake_timeout_s,
@@ -198,26 +205,20 @@ class OSSRouterFactory(BaseMiddlewareFactory[OSSRouterConfig]):
         return ResponsePipeline(processors)
 
     def build_backend(self, config: OSSRouterConfig) -> LLMBackend:
-        # Local import: pulls in the multi-tier backend (and transitively
-        # the OpenAI / Anthropic SDKs). Deferred so callers that only need
-        # the request pipeline (e.g. an IGW host) don't pay the cost.
-        from switchyard.lib.backends.oss_router_llm_backend import (
-            OSSRouterLLMBackend,
-        )
+        from switchyard.lib.backends.multi_llm_backend import build_multi_llm_backend
 
-        tiers = {t.label: t.tier for t in config.tiers}
-        inner: LLMBackend = OSSRouterLLMBackend(tiers=tiers)
+        inner: LLMBackend = build_multi_llm_backend([t.tier for t in config.tiers])
         if config.enable_stats:
-            from switchyard.lib.backends.stats_llm_backend import StatsLLMBackend
+            from switchyard.lib.backends.stats_llm_backend import StatsLlmBackend
 
-            return StatsLLMBackend(inner, self._stats_accumulator(config))
+            return StatsLlmBackend(inner, self._stats_accumulator(config))
         return inner
 
     def build_translator(
         self,
         config: OSSRouterConfig,  # noqa: ARG002
-    ) -> ResponseTranslator:
-        return DefaultResponseTranslator()
+    ) -> TranslationEngine:
+        return TranslationEngine()
 
 
 def _bundle_from_config(config: OSSRouterConfig) -> MiddlewareBundle:

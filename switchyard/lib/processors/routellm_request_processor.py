@@ -5,7 +5,7 @@
 
 Picks ``"strong"`` or ``"weak"`` based on a classifier score against a
 threshold and stamps the result into ``ctx.metadata[CTX_ROUTELLM_TIER]``
-for the downstream :class:`RouteLLMLLMBackend` to dispatch on. Mirrors
+and ``ctx.selected_target`` for downstream ``MultiLlmBackend`` dispatch. Mirrors
 :class:`RandomRoutingRequestProcessor`'s shape; the only difference
 is the picking logic (classifier score vs. weighted coin).
 
@@ -26,23 +26,21 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any, Protocol
 
-from switchyard.lib.backends.routellm_llm_backend import (
-    CTX_ROUTELLM_TIER,
-)
-from switchyard.lib.chat_request.anthropic import AnthropicChatRequest
-from switchyard.lib.chat_request.openai_chat import OpenAIChatRequest
-from switchyard.lib.chat_request.openai_responses import (
-    ResponsesChatRequest,
-)
 from switchyard.lib.resource_cache import ResourceCache
 from switchyard.lib.roles import RequestProcessor
+from switchyard_rust.components import set_stats_route_label
+from switchyard_rust.core import ChatRequestType, request_type_matches
 
 if TYPE_CHECKING:
-    from switchyard.lib.chat_request.base import ChatRequest
     from switchyard.lib.factories.routellm.factory import RouteLLMConfig
     from switchyard.lib.proxy_context import ProxyContext
+    from switchyard_rust.core import ChatRequest
 
 log = logging.getLogger(__name__)
+
+# Compatibility metadata key; Rust ``MultiLlmBackend`` dispatches from
+# ``ProxyContext.selected_target``.
+CTX_ROUTELLM_TIER = "_routellm_tier"
 
 # Process-wide cache so multiple processors with the same classifier
 # share one loaded copy. Refcounted; an entry evicts on the last release.
@@ -105,23 +103,30 @@ class RouteLLMRequestProcessor(RequestProcessor):
                 "RouteLLMRequestProcessor.process called before startup — "
                 "defaulting to 'strong' tier",
             )
-            ctx.metadata[CTX_ROUTELLM_TIER] = "strong"
+            self._stamp(ctx, "strong")
             return request
 
         prompt = _extract_user_prompt(request)
         if prompt is None:
             log.info("RouteLLM: no user prompt extracted, defaulting to strong")
-            ctx.metadata[CTX_ROUTELLM_TIER] = "strong"
+            self._stamp(ctx, "strong")
             return request
 
         score = float(self._classifier.calculate_strong_win_rate(prompt))
         tier = "strong" if score >= self._config.threshold else "weak"
-        ctx.metadata[CTX_ROUTELLM_TIER] = tier
+        self._stamp(ctx, tier)
         log.info(
             "RouteLLM: score=%.4f threshold=%.4f -> %s",
             score, self._config.threshold, tier,
         )
         return request
+
+    def _stamp(self, ctx: ProxyContext, tier: str) -> None:
+        target = self._config.strong if tier == "strong" else self._config.weak
+        ctx.metadata[CTX_ROUTELLM_TIER] = tier
+        set_stats_route_label(ctx, tier)
+        ctx.selected_target = target.id
+        ctx.selected_model = target.model
 
     # ------------------------------------------------------------------
     # Classifier load / unload — overridable for non-routellm classifiers.
@@ -130,7 +135,7 @@ class RouteLLMRequestProcessor(RequestProcessor):
     async def _load_classifier(self) -> _ClassifierProtocol:
         # Local import keeps the routellm[serve] dependency optional —
         # only paid for when this processor's startup actually runs.
-        from routellm.controller import Controller
+        from routellm.controller import Controller  # pyright: ignore[reportMissingImports]
 
         kwargs: dict[str, Any] = {
             "routers": [self._config.router_type],
@@ -158,11 +163,11 @@ class RouteLLMRequestProcessor(RequestProcessor):
 
 
 def _extract_user_prompt(request: ChatRequest) -> str | None:
-    """Extract the latest user-turn text from a typed ``ChatRequest``.
+    """Extract the latest user-turn text from a Rust-backed ``ChatRequest``.
 
-    Dispatches on the concrete request subclass — no blind body probing.
-    Returns ``None`` when no user text is found; the processor falls
-    back to the strong tier in that case (defensive default).
+    Dispatches on the request format tag. Returns ``None`` when no user
+    text is found; the processor falls back to the strong tier in that
+    case (defensive default).
 
     The inner message-list iteration still uses ``.get`` because the
     elements are heterogeneous TypedDicts (user, assistant, tool, ...);
@@ -170,10 +175,15 @@ def _extract_user_prompt(request: ChatRequest) -> str | None:
     shapes we care about, so we filter on role first and probe the
     ``content`` value defensively.
     """
-    if isinstance(request, (OpenAIChatRequest, AnthropicChatRequest)):
-        return _last_user_text_from_messages(request.body.get("messages", []))  # type: ignore[arg-type]
-    if isinstance(request, ResponsesChatRequest):
-        raw_input = request.body.get("input")
+    body = request.body
+    if not isinstance(body, dict):
+        return None
+    if request_type_matches(request, ChatRequestType.OPENAI_CHAT) or request_type_matches(
+        request, ChatRequestType.ANTHROPIC,
+    ):
+        return _last_user_text_from_messages(body.get("messages", []))
+    if request_type_matches(request, ChatRequestType.OPENAI_RESPONSES):
+        raw_input = body.get("input")
         if isinstance(raw_input, str):
             return raw_input or None
         if isinstance(raw_input, list):

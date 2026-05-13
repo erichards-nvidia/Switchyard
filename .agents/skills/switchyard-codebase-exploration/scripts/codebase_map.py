@@ -57,7 +57,7 @@ ROLE_BASES = {
     "RequestProcessor",
     "LLMBackend",
     "ResponseProcessor",
-    "ResponseTranslator",
+    "TranslationEngine",
     "BaseMiddlewareFactory",
     "MiddlewareFactory",
     "Endpoint",

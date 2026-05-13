@@ -9,15 +9,29 @@ import asyncio
 import importlib.util
 import logging
 from collections.abc import Callable
-from typing import TYPE_CHECKING
+from typing import Protocol, cast
 from urllib.parse import quote
 
 from switchyard.lib.factories.intake_sink.intake_sink_config import (
     IntakeSinkConfig,
 )
 
-if TYPE_CHECKING:
-    from nemo_platform import AsyncNeMoPlatform
+
+class AsyncNeMoPlatform(Protocol):
+    """Static shape of the optional NeMo Platform SDK client used by intake."""
+
+    workspace: str | None
+
+    async def post(
+        self,
+        path: str,
+        *,
+        cast_to: type[object],
+        body: object,
+    ) -> object: ...
+
+    async def close(self) -> None: ...
+
 
 log = logging.getLogger(__name__)
 JsonObject = dict[str, object]
@@ -48,9 +62,16 @@ class IntakeClient:
     def __init__(self, config: IntakeSinkConfig) -> None:
         self._client: AsyncNeMoPlatform = _build_sdk_client(config)
         # Payloads need a concrete workspace even when the SDK resolves it.
-        self._config = config.model_copy(update={
-            "workspace": config.workspace or _sdk_workspace(self._client) or "default",
-        })
+        self._config = IntakeSinkConfig(
+            intake_base_url=config.intake_base_url,
+            workspace=config.workspace or _sdk_workspace(self._client) or "default",
+            user_id=config.user_id,
+            api_key=config.api_key,
+            max_queue_size=config.max_queue_size,
+            request_timeout_s=config.request_timeout_s,
+            max_retries=config.max_retries,
+            on_queue_full=config.on_queue_full,
+        )
         self._queue: asyncio.Queue[JsonObject | None] = asyncio.Queue(
             maxsize=self._config.max_queue_size,
         )
@@ -83,7 +104,7 @@ class IntakeClient:
             log.warning("IntakeClient is closed; dropping payload")
             return
         self._ensure_worker()
-        if self._config.on_queue_full == "block":
+        if self._config.on_queue_full.value == "block":
             await self._queue.put(payload)
             return
         try:
@@ -176,7 +197,9 @@ def _build_sdk_client(config: IntakeSinkConfig) -> AsyncNeMoPlatform:
     if importlib.util.find_spec("nemo_platform") is None:
         raise RuntimeError(_SDK_INSTALL_HINT)
 
-    from nemo_platform import AsyncNeMoPlatform
+    from nemo_platform import (  # pyright: ignore[reportMissingImports]
+        AsyncNeMoPlatform as NeMoPlatformClient,
+    )
 
     client_kwargs: dict[str, object] = {
         "timeout": config.request_timeout_s,
@@ -190,7 +213,7 @@ def _build_sdk_client(config: IntakeSinkConfig) -> AsyncNeMoPlatform:
         client_kwargs["access_token"] = config.api_key
 
     try:
-        return AsyncNeMoPlatform(**client_kwargs)
+        return cast(AsyncNeMoPlatform, NeMoPlatformClient(**client_kwargs))
     except Exception as exc:
         raise RuntimeError(
             f"Failed to construct AsyncNeMoPlatform for intake: {exc}. "

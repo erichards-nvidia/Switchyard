@@ -5,8 +5,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import dataclass
+from typing import Any
+
+from switchyard_rust.components import IntakeRequestMetadata, RequestMetadata
 
 CTX_REQUEST_METADATA = "_request_metadata"
 
@@ -18,51 +19,19 @@ INTAKE_APP_HEADER = "x-switchyard-intake-app"
 INTAKE_TASK_HEADER = "x-switchyard-intake-task"
 
 
-@dataclass(frozen=True)
-class IntakeRequestMetadata:
-    """Intake-specific request metadata extracted from allowlisted headers."""
-
-    enabled: bool | None = None
-    app: str | None = None
-    task: str | None = None
+def attach_request_metadata(ctx: Any, metadata: RequestMetadata) -> None:
+    """Attach request metadata to both Python and Rust-owned context storage."""
+    ctx.metadata[CTX_REQUEST_METADATA] = metadata
+    metadata.apply_to_context(ctx)
 
 
-@dataclass(frozen=True)
-class RequestMetadata:
-    """Explicit metadata extracted by filters and processors.
-
-    This is intentionally not a generic header passthrough. Add fields
-    only for headers with an existing Switchyard meaning or a concrete
-    processor consumer.
-    """
-
-    session_id: str | None = None
-    intake: IntakeRequestMetadata = IntakeRequestMetadata()
-
-    @classmethod
-    def from_headers(cls, headers: Mapping[str, str]) -> RequestMetadata:
-        normalized = {name.lower(): value for name, value in headers.items()}
-        return cls(
-            session_id=_header_value(normalized, PROXY_SESSION_ID_HEADER),
-            intake=IntakeRequestMetadata(
-                enabled=_parse_bool(_header_value(normalized, INTAKE_ENABLED_HEADER)),
-                app=_header_value(normalized, INTAKE_APP_HEADER),
-                task=_header_value(normalized, INTAKE_TASK_HEADER),
-            ),
-        )
-
-
-def _header_value(headers: Mapping[str, str], name: str) -> str | None:
-    value = headers.get(name)
-    return value if isinstance(value, str) and value else None
-
-
-def _parse_bool(raw: str | None) -> bool | None:
-    if raw is None:
-        return None
-    normalized = raw.strip().lower()
-    if normalized == "true":
-        return True
-    if normalized == "false":
-        return False
-    return None
+__all__ = [
+    "CTX_REQUEST_METADATA",
+    "INTAKE_APP_HEADER",
+    "INTAKE_ENABLED_HEADER",
+    "INTAKE_TASK_HEADER",
+    "PROXY_SESSION_ID_HEADER",
+    "IntakeRequestMetadata",
+    "RequestMetadata",
+    "attach_request_metadata",
+]

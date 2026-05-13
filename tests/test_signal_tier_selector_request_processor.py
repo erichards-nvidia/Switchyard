@@ -26,17 +26,13 @@ from switchyard.experimental.deterministic_routing.llm_classifier import (
     SignalTierSelectorRequestProcessor,
     TierSelectionDecision,
 )
-from switchyard.lib.chat_request.base import ChatRequestType
-from switchyard.lib.chat_request.openai_chat import OpenAIChatRequest
-from switchyard.lib.chat_response.base import ChatResponse, ChatResponseType
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.roles import LLMBackend
+from switchyard_rust.core import ChatRequest, ChatRequestType, ChatResponse
 
 
-class _StubResponse(ChatResponse):
-    @property
-    def response_type(self) -> ChatResponseType:
-        return ChatResponseType.COMPLETION
+def _stub_response() -> ChatResponse:
+    return ChatResponse.openai_completion({"id": "test", "choices": []})
 
 
 class _RecordingBackend(LLMBackend):
@@ -45,15 +41,19 @@ class _RecordingBackend(LLMBackend):
 
     @property
     def supported_request_types(self) -> list[ChatRequestType]:
-        return list(ChatRequestType)
+        return [
+            ChatRequestType.OPENAI_CHAT,
+            ChatRequestType.OPENAI_RESPONSES,
+            ChatRequestType.ANTHROPIC,
+        ]
 
     async def call(self, ctx: ProxyContext, request: Any) -> ChatResponse:
         self.models.append(request.body["model"])
-        return _StubResponse()
+        return _stub_response()
 
 
-def _request() -> OpenAIChatRequest:
-    return OpenAIChatRequest(cast(Any, {
+def _request() -> ChatRequest:
+    return ChatRequest.openai_chat(cast(Any, {
         "model": "client-model",
         "messages": [{"role": "user", "content": "hello"}],
     }))
@@ -80,7 +80,7 @@ def _signals(
     )
 
 
-async def test_signal_tier_selector_maps_signals_to_backend_tier() -> None:
+async def test_signal_tier_selector_maps_signals_to_llm_target() -> None:
     processor = SignalTierSelectorRequestProcessor(
         SignalTierSelectorConfig(
             tier_mapping={

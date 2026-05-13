@@ -8,13 +8,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from switchyard.cli.config.user_config import LaunchRouteConfig
-from switchyard.lib.backends.llm_backend_tuning import (
-    LLMBackendTuning,
-    ReasoningEffort,
-)
 from switchyard.lib.factories.random_routing import (
     BackendFormat,
-    BackendTier,
+    LlmTarget,
     RandomRoutingConfig,
 )
 
@@ -25,12 +21,6 @@ class LaunchTierConnectivity:
 
     api_key: str | None
     base_url: str
-
-
-def _parse_reasoning_effort(value: str | None) -> ReasoningEffort | None:
-    if not value or value == "none":
-        return None
-    return ReasoningEffort(value)
 
 
 def require_route_model(route: LaunchRouteConfig, *, target: str) -> str:
@@ -61,30 +51,22 @@ def build_random_routing_config(
             "reconfigure this launcher."
         )
 
-    strong_tuning = LLMBackendTuning(
-        reasoning_effort=_parse_reasoning_effort(route.reasoning_effort),
-    )
-    # Weak models are more likely to reject explicit reasoning controls, so
-    # default the weak tier to passthrough unless the config says otherwise.
-    weak_tuning = LLMBackendTuning(
-        reasoning_effort=_parse_reasoning_effort(route.weak_reasoning_effort),
-    )
     return RandomRoutingConfig(
-        strong=BackendTier(
+        strong=LlmTarget(
+            id="strong",
             model=route.model,
-            backend_format=BackendFormat.AUTO,
+            format=BackendFormat.AUTO,
             api_key=primary.api_key,
             base_url=primary.base_url,
-            timeout=timeout,
-            tuning=strong_tuning,
+            timeout_secs=timeout,
         ),
-        weak=BackendTier(
+        weak=LlmTarget(
+            id="weak",
             model=route.weak_model,
-            backend_format=BackendFormat.AUTO,
+            format=BackendFormat.AUTO,
             api_key=weak.api_key,
             base_url=weak.base_url,
-            timeout=timeout,
-            tuning=weak_tuning,
+            timeout_secs=timeout,
         ),
         strong_probability=route.strong_probability,
     )

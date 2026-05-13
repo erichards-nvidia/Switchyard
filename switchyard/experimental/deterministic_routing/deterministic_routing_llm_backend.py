@@ -14,13 +14,13 @@ import logging
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
-from switchyard.lib.backends.backend_tier import BackendTier
-from switchyard.lib.backends.multi_llm_backend import MultiLLMBackend
+from switchyard.lib.backends.llm_target import LlmTarget
 from switchyard.lib.roles import LLMBackend
+from switchyard_rust.core import ChatRequestType
 
 if TYPE_CHECKING:
-    from switchyard.lib.chat_request.base import ChatRequest
     from switchyard.lib.proxy_context import ProxyContext
+    from switchyard_rust.core import ChatRequest, ChatResponse
 
 log = logging.getLogger(__name__)
 
@@ -29,14 +29,14 @@ log = logging.getLogger(__name__)
 CTX_DETERMINISTIC_ROUTING_TIER = "_deterministic_routing_tier"
 
 
-class DeterministicRoutingLLMBackend(MultiLLMBackend):
+class DeterministicRoutingLLMBackend(LLMBackend):
     """Dispatch to the tier picked by the upstream router processor.
 
     Args:
         tiers: Mapping of tier label to ``(LLMBackend, model_name)``.
             Pass pre-built backends here when you want full control. For the
             common case, use :meth:`from_tiers` so the standard OpenAI /
-            Anthropic backends get built from :class:`BackendTier` config.
+            Anthropic backends get built from :class:`LlmTarget` config.
         default_tier: Tier label to dispatch to when the request processor
             did not run or stamped an unrecognised label. Must be a key of
             ``tiers``.
@@ -56,7 +56,8 @@ class DeterministicRoutingLLMBackend(MultiLLMBackend):
             raise ValueError(
                 f"default_tier {default_tier!r} not in tiers {sorted(tiers)}",
             )
-        super().__init__(tiers=tiers)
+        self._backends = {label: backend for label, (backend, _) in tiers.items()}
+        self._models = {label: model for label, (_, model) in tiers.items()}
         self._default_tier = default_tier
 
         log.info(
@@ -69,18 +70,46 @@ class DeterministicRoutingLLMBackend(MultiLLMBackend):
     def from_tiers(
         cls,
         *,
-        tiers: Mapping[str, BackendTier],
+        tiers: Mapping[str, LlmTarget],
         default_tier: str,
     ) -> DeterministicRoutingLLMBackend:
-        """Build a backend from a mapping of ``label -> BackendTier``."""
+        """Build a backend from a mapping of ``label -> LlmTarget``."""
         if not tiers:
             raise ValueError("from_tiers requires at least one tier")
         if default_tier not in tiers:
             raise ValueError(
                 f"default_tier {default_tier!r} not in tiers {sorted(tiers)}",
             )
-        built = cls.build_tiers(tiers)
+
+        built = {
+            label: (_build_backend(target), target.model)
+            for label, target in tiers.items()
+        }
         return cls(tiers=built, default_tier=default_tier)
+
+    @property
+    def supported_request_types(self) -> list[ChatRequestType]:
+        return [
+            ChatRequestType.OPENAI_CHAT,
+            ChatRequestType.OPENAI_RESPONSES,
+            ChatRequestType.ANTHROPIC,
+        ]
+
+    async def startup(self) -> None:
+        for backend in self._backends.values():
+            await backend.startup()
+
+    async def shutdown(self) -> None:
+        for backend in reversed(list(self._backends.values())):
+            await backend.shutdown()
+
+    async def call(self, ctx: ProxyContext, request: ChatRequest) -> ChatResponse:
+        tier = self._pick_tier(ctx, request)
+        model = self._models[tier]
+        request.set_model(model)
+        ctx.selected_target = tier
+        ctx.selected_model = model
+        return await self._backends[tier].call(ctx, request)
 
     def _pick_tier(self, ctx: ProxyContext, request: ChatRequest) -> str:  # noqa: ARG002
         """Read the tier label stamped upstream; fall back defensively."""
@@ -101,3 +130,18 @@ __all__ = [
     "CTX_DETERMINISTIC_ROUTING_TIER",
     "DeterministicRoutingLLMBackend",
 ]
+
+
+def _build_backend(target: LlmTarget) -> LLMBackend:
+    """Build a backend for the experimental deterministic router.
+
+    This experimental path now uses the same Rust-owned native backend builder
+    as production factories so routing behavior cannot drift.
+    """
+    from switchyard.lib.backends.multi_llm_backend import (
+        build_native_backend,
+        resolve_llm_target,
+    )
+
+    target = resolve_llm_target(target)
+    return build_native_backend(target)

@@ -9,7 +9,6 @@ from switchyard.lib.processors.model_rewrite_request_processor import (
     ModelRewriteRequestProcessor,
 )
 from switchyard.lib.processors.stats_request_processor import (
-    STATS_STARTED_AT_KEY,
     StatsRequestProcessor,
 )
 from switchyard.lib.processors.stats_response_processor_accumulator import (
@@ -31,7 +30,6 @@ __all__ = [
     "IntakeRequestProcessor",
     "IntakeResponseProcessor",
     "ModelRewriteRequestProcessor",
-    "STATS_STARTED_AT_KEY",
     "StatsRequestProcessor",
     "StatsResponseProcessor",
     "StatsResponseProcessorLiveCollector",

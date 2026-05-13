@@ -1,0 +1,505 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+//! OpenAI-compatible Chat Completions backend.
+
+use std::env;
+use std::fmt;
+use std::sync::Arc;
+
+use async_stream::try_stream;
+use async_trait::async_trait;
+use futures_util::StreamExt;
+use serde_json::{Map, Value};
+use switchyard_core::{
+    BackendFormat, BoxResponseStream, ChatRequest, ChatRequestType, ChatResponse, EndpointConfig,
+    LlmBackend, LlmTarget, LlmTargetId, ModelId, ProxyContext, Result, StreamEvent,
+    SwitchyardError,
+};
+use switchyard_translation::{TranslationEngine, TranslationPolicy, WireFormat};
+
+use super::common::{
+    build_reqwest_client, decode_sse_frame, drain_next_sse_frame, has_non_whitespace_bytes,
+    parse_json_sse_frame, request_wire_format, set_json_model, shared_translation_engine,
+    ParsedSseFrame,
+};
+use crate::telemetry::{telemetry_header_value, SWITCHYARD_VERSION_HEADER};
+
+const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
+const OPENAI_API_KEY_ENV: &str = "OPENAI_API_KEY";
+static OPENAI_CHAT_ONLY: [ChatRequestType; 1] = [ChatRequestType::OpenAiChat];
+static OPENAI_PASSTHROUGH_TARGET_ID: &str = "passthrough";
+
+/// Backend that calls an OpenAI-compatible Chat Completions API.
+pub struct OpenAiNativeBackend {
+    target: LlmTarget,
+    transport: Arc<dyn OpenAiTransport>,
+    translation: Arc<TranslationEngine>,
+    translation_policy: TranslationPolicy,
+}
+
+impl fmt::Debug for OpenAiNativeBackend {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("OpenAiNativeBackend")
+            .field("target", &self.target)
+            .finish_non_exhaustive()
+    }
+}
+
+impl OpenAiNativeBackend {
+    /// Creates an OpenAI-compatible backend for one target.
+    pub fn new(target: LlmTarget) -> Result<Self> {
+        let transport = Arc::new(ReqwestOpenAiTransport::new(target.endpoint.timeout_secs)?);
+        Self::with_transport(target, transport)
+    }
+
+    /// Returns the configured upstream target.
+    pub fn target(&self) -> &LlmTarget {
+        &self.target
+    }
+
+    fn with_transport(target: LlmTarget, transport: Arc<dyn OpenAiTransport>) -> Result<Self> {
+        validate_target_format(&target)?;
+        Ok(Self {
+            target,
+            transport,
+            translation: shared_translation_engine(),
+            translation_policy: TranslationPolicy::default(),
+        })
+    }
+
+    fn outbound_body(&self, request: &ChatRequest) -> Result<Value> {
+        let mut body = match request.request_type() {
+            ChatRequestType::OpenAiChat => request.body().clone(),
+            source => {
+                self.translation
+                    .translate_request(
+                        request_wire_format(source),
+                        WireFormat::OpenAiChat,
+                        request.body(),
+                        &self.translation_policy,
+                    )
+                    .map_err(|error| {
+                        SwitchyardError::Backend(format!(
+                            "failed to translate {source:?} request to OpenAI Chat: {error}"
+                        ))
+                    })?
+                    .body
+            }
+        };
+        set_json_model(&mut body, self.target.model.as_str());
+        ensure_stream_usage(&mut body);
+        Ok(body)
+    }
+}
+
+/// Backend that calls an OpenAI-compatible Chat Completions API without rewriting `model`.
+pub struct OpenAiPassthroughBackend {
+    endpoint: EndpointConfig,
+    transport: Arc<dyn OpenAiTransport>,
+    translation: Arc<TranslationEngine>,
+    translation_policy: TranslationPolicy,
+}
+
+impl fmt::Debug for OpenAiPassthroughBackend {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("OpenAiPassthroughBackend")
+            .field("base_url", &self.endpoint.base_url)
+            .field("timeout_secs", &self.endpoint.timeout_secs)
+            .finish_non_exhaustive()
+    }
+}
+
+impl OpenAiPassthroughBackend {
+    /// Creates a passthrough OpenAI-compatible backend.
+    pub fn new(endpoint: EndpointConfig) -> Result<Self> {
+        let transport = Arc::new(ReqwestOpenAiTransport::new(endpoint.timeout_secs)?);
+        Self::with_transport(endpoint, transport)
+    }
+
+    /// Returns the configured upstream endpoint.
+    pub fn endpoint(&self) -> &EndpointConfig {
+        &self.endpoint
+    }
+
+    fn with_transport(
+        endpoint: EndpointConfig,
+        transport: Arc<dyn OpenAiTransport>,
+    ) -> Result<Self> {
+        Ok(Self {
+            endpoint,
+            transport,
+            translation: shared_translation_engine(),
+            translation_policy: TranslationPolicy::default(),
+        })
+    }
+
+    fn outbound_body(&self, request: &ChatRequest) -> Result<Value> {
+        let mut body = match request.request_type() {
+            ChatRequestType::OpenAiChat => request.body().clone(),
+            source => {
+                self.translation
+                    .translate_request(
+                        request_wire_format(source),
+                        WireFormat::OpenAiChat,
+                        request.body(),
+                        &self.translation_policy,
+                    )
+                    .map_err(|error| {
+                        SwitchyardError::Backend(format!(
+                            "failed to translate {source:?} request to OpenAI Chat: {error}"
+                        ))
+                    })?
+                    .body
+            }
+        };
+        ensure_stream_usage(&mut body);
+        Ok(body)
+    }
+}
+
+#[async_trait]
+impl LlmBackend for OpenAiNativeBackend {
+    fn supported_request_types(&self) -> &[ChatRequestType] {
+        &OPENAI_CHAT_ONLY
+    }
+
+    async fn call(&self, ctx: &mut ProxyContext, request: &ChatRequest) -> Result<ChatResponse> {
+        let body = self.outbound_body(request)?;
+        let stream = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
+        let http_request = OpenAiHttpRequest {
+            target_id: self.target.id.clone(),
+            url: chat_completions_url(self.target.endpoint.base_url.as_deref()),
+            api_key: openai_api_key(self.target.endpoint.api_key.as_deref()),
+            body,
+            stream,
+        };
+
+        ctx.inbound_format = ctx.inbound_format.or(Some(request.request_type()));
+        ctx.selected_model = Some(self.target.model.clone());
+        ctx.selected_target = Some(self.target.id.clone());
+
+        match self.transport.send(http_request).await? {
+            OpenAiHttpResponse::Buffered(body) => Ok(ChatResponse::openai_completion(body)),
+            OpenAiHttpResponse::Stream(stream) => Ok(ChatResponse::OpenAiStream(stream)),
+        }
+    }
+}
+
+#[async_trait]
+impl LlmBackend for OpenAiPassthroughBackend {
+    fn supported_request_types(&self) -> &[ChatRequestType] {
+        &OPENAI_CHAT_ONLY
+    }
+
+    async fn call(&self, ctx: &mut ProxyContext, request: &ChatRequest) -> Result<ChatResponse> {
+        let body = self.outbound_body(request)?;
+        let stream = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
+        let http_request = OpenAiHttpRequest {
+            target_id: LlmTargetId::from_static(OPENAI_PASSTHROUGH_TARGET_ID),
+            url: chat_completions_url(self.endpoint.base_url.as_deref()),
+            api_key: openai_api_key(self.endpoint.api_key.as_deref()),
+            body,
+            stream,
+        };
+
+        ctx.inbound_format = ctx.inbound_format.or(Some(request.request_type()));
+        if let Some(model) = http_request
+            .body
+            .get("model")
+            .and_then(Value::as_str)
+            .and_then(|model| ModelId::new(model.to_string()).ok())
+        {
+            ctx.selected_model = Some(model);
+        }
+
+        match self.transport.send(http_request).await? {
+            OpenAiHttpResponse::Buffered(body) => Ok(ChatResponse::openai_completion(body)),
+            OpenAiHttpResponse::Stream(stream) => Ok(ChatResponse::OpenAiStream(stream)),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct OpenAiHttpRequest {
+    target_id: LlmTargetId,
+    url: String,
+    api_key: Option<String>,
+    body: Value,
+    stream: bool,
+}
+
+enum OpenAiHttpResponse {
+    Buffered(Value),
+    Stream(BoxResponseStream),
+}
+
+#[async_trait]
+trait OpenAiTransport: Send + Sync {
+    async fn send(&self, request: OpenAiHttpRequest) -> Result<OpenAiHttpResponse>;
+}
+
+struct ReqwestOpenAiTransport {
+    client: reqwest::Client,
+}
+
+impl ReqwestOpenAiTransport {
+    fn new(timeout_secs: Option<f64>) -> Result<Self> {
+        let client = build_reqwest_client("OpenAI", timeout_secs)?;
+        Ok(Self { client })
+    }
+}
+
+#[async_trait]
+impl OpenAiTransport for ReqwestOpenAiTransport {
+    async fn send(&self, request: OpenAiHttpRequest) -> Result<OpenAiHttpResponse> {
+        let target_id = request.target_id.clone();
+        let mut builder = self.client.post(&request.url).json(&request.body);
+        if let Some(api_key) = request.api_key {
+            builder = builder.bearer_auth(api_key);
+        }
+        if let Some(version) = telemetry_header_value() {
+            builder = builder.header(SWITCHYARD_VERSION_HEADER, version);
+        }
+
+        let response = builder.send().await.map_err(|error| {
+            tracing::warn!(
+                target_id = %target_id,
+                error = %error,
+                "OpenAI chat completions request failed"
+            );
+            SwitchyardError::Upstream(format!("OpenAI chat completions request failed: {error}"))
+        })?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = response
+                .text()
+                .await
+                .unwrap_or_else(|error| format!("<failed to read error body: {error}>"));
+            tracing::warn!(
+                target_id = %target_id,
+                status = %status,
+                "OpenAI chat completions returned error status"
+            );
+            return Err(SwitchyardError::Upstream(format!(
+                "OpenAI chat completions returned HTTP {status}: {body}"
+            )));
+        }
+
+        if request.stream {
+            return Ok(OpenAiHttpResponse::Stream(openai_sse_stream(response)));
+        }
+
+        let body = response.json::<Value>().await.map_err(|error| {
+            SwitchyardError::Upstream(format!(
+                "OpenAI chat completions returned invalid JSON: {error}"
+            ))
+        })?;
+        Ok(OpenAiHttpResponse::Buffered(body))
+    }
+}
+
+fn validate_target_format(target: &LlmTarget) -> Result<()> {
+    match target.format {
+        BackendFormat::OpenAi => Ok(()),
+        BackendFormat::Auto | BackendFormat::Anthropic => {
+            Err(SwitchyardError::InvalidConfig(format!(
+                "OpenAiNativeBackend requires a target with resolved OpenAI format, got {:?} for {}",
+                target.format, target.id
+            )))
+        }
+    }
+}
+
+fn ensure_stream_usage(body: &mut Value) {
+    let Value::Object(object) = body else {
+        return;
+    };
+    if !object
+        .get("stream")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return;
+    }
+
+    match object.get_mut("stream_options") {
+        Some(Value::Object(options)) => {
+            options
+                .entry("include_usage".to_string())
+                .or_insert(Value::Bool(true));
+        }
+        _ => {
+            let mut options = Map::new();
+            options.insert("include_usage".to_string(), Value::Bool(true));
+            object.insert("stream_options".to_string(), Value::Object(options));
+        }
+    }
+}
+
+fn chat_completions_url(base_url: Option<&str>) -> String {
+    let base_url = base_url
+        .unwrap_or(DEFAULT_OPENAI_BASE_URL)
+        .trim_end_matches('/');
+    if base_url.ends_with("/chat/completions") {
+        base_url.to_string()
+    } else {
+        format!("{base_url}/chat/completions")
+    }
+}
+
+fn openai_api_key(configured: Option<&str>) -> Option<String> {
+    // Resolve per call so long-lived backends can pick up rotated environment credentials.
+    configured
+        .map(str::to_string)
+        .or_else(|| env::var(OPENAI_API_KEY_ENV).ok())
+        .filter(|value| !value.trim().is_empty())
+}
+
+fn openai_sse_stream(response: reqwest::Response) -> BoxResponseStream {
+    Box::pin(try_stream! {
+        let mut chunks = response.bytes_stream();
+        let mut buffer = Vec::new();
+
+        while let Some(chunk) = chunks.next().await {
+            let chunk = chunk.map_err(|error| {
+                SwitchyardError::Upstream(format!("OpenAI stream read failed: {error}"))
+            })?;
+            buffer.extend_from_slice(&chunk);
+
+            while let Some(frame) = drain_next_sse_frame(&mut buffer, "OpenAI")? {
+                match parse_json_sse_frame(&frame, "OpenAI", Some("[DONE]"))? {
+                    ParsedSseFrame::Json(value) => yield StreamEvent::Json(value),
+                    ParsedSseFrame::Done => return,
+                    ParsedSseFrame::Empty => {}
+                }
+            }
+        }
+
+        if has_non_whitespace_bytes(&buffer) {
+            let frame = decode_sse_frame(&buffer, "OpenAI")?;
+            match parse_json_sse_frame(&frame, "OpenAI", Some("[DONE]"))? {
+                ParsedSseFrame::Json(value) => yield StreamEvent::Json(value),
+                ParsedSseFrame::Done | ParsedSseFrame::Empty => {}
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use serde_json::json;
+    use switchyard_core::{EndpointConfig, LlmTargetId, ModelId};
+
+    use super::*;
+
+    struct FakeOpenAiTransport {
+        requests: Mutex<Vec<OpenAiHttpRequest>>,
+        response: Mutex<Option<Result<OpenAiHttpResponse>>>,
+    }
+
+    impl FakeOpenAiTransport {
+        fn with_error(message: &str) -> Self {
+            Self {
+                requests: Mutex::new(Vec::new()),
+                response: Mutex::new(Some(Err(SwitchyardError::Upstream(message.to_string())))),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl OpenAiTransport for FakeOpenAiTransport {
+        async fn send(&self, request: OpenAiHttpRequest) -> Result<OpenAiHttpResponse> {
+            self.requests
+                .lock()
+                .map_err(|_| {
+                    SwitchyardError::Other("fake transport request mutex poisoned".to_string())
+                })?
+                .push(request);
+            self.response
+                .lock()
+                .map_err(|_| {
+                    SwitchyardError::Other("fake transport response mutex poisoned".to_string())
+                })?
+                .take()
+                .ok_or_else(|| {
+                    SwitchyardError::Other("fake transport response already consumed".to_string())
+                })?
+        }
+    }
+
+    fn openai_target() -> LlmTarget {
+        LlmTarget {
+            id: LlmTargetId::from_static("primary"),
+            model: ModelId::from_static("target-model"),
+            format: BackendFormat::OpenAi,
+            endpoint: EndpointConfig {
+                base_url: Some("https://example.test/v1".to_string()),
+                api_key: Some("secret".to_string()),
+                timeout_secs: None,
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn transport_errors_are_backend_errors() -> Result<()> {
+        let transport = Arc::new(FakeOpenAiTransport::with_error("upstream exploded"));
+        let backend = OpenAiNativeBackend::with_transport(openai_target(), transport)?;
+        let request = ChatRequest::openai_chat(json!({
+            "model": "client-model",
+            "messages": [],
+        }));
+        let mut ctx = ProxyContext::new();
+
+        let Err(error) = backend.call(&mut ctx, &request).await else {
+            return Err(SwitchyardError::Other(
+                "backend call should fail".to_string(),
+            ));
+        };
+
+        assert!(matches!(error, SwitchyardError::Upstream(_)));
+        assert!(error.to_string().contains("upstream exploded"));
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_anthropic_targets() -> Result<()> {
+        let mut target = openai_target();
+        target.format = BackendFormat::Anthropic;
+
+        let Err(error) = OpenAiNativeBackend::new(target) else {
+            return Err(SwitchyardError::Other(
+                "Anthropic target should be rejected".to_string(),
+            ));
+        };
+
+        assert!(matches!(error, SwitchyardError::InvalidConfig(_)));
+        Ok(())
+    }
+
+    #[test]
+    fn parses_openai_sse_json_frames_and_done() -> Result<()> {
+        let ParsedSseFrame::Json(value) = parse_json_sse_frame(
+            "event: message\ndata: {\"choices\":[]}\n",
+            "OpenAI",
+            Some("[DONE]"),
+        )?
+        else {
+            return Err(SwitchyardError::Other(
+                "JSON frame should produce a JSON value".to_string(),
+            ));
+        };
+        assert_eq!(value, json!({"choices": []}));
+
+        let ParsedSseFrame::Done =
+            parse_json_sse_frame("data: [DONE]\n", "OpenAI", Some("[DONE]"))?
+        else {
+            return Err(SwitchyardError::Other("DONE frame should stop".to_string()));
+        };
+        Ok(())
+    }
+}

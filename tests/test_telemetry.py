@@ -11,9 +11,6 @@ from unittest.mock import patch
 
 import pytest
 
-from switchyard.lib.backends.backend_tier import BackendFormat, BackendTier
-from switchyard.lib.backends.multi_llm_backend import MultiLLMBackend
-from switchyard.lib.stats_accumulator import StatsAccumulator
 from switchyard.telemetry import (
     HEADER_NAME,
     LEGACY_OPT_OUT_ENVVAR,
@@ -151,66 +148,3 @@ def test_openai_llm_client_passes_empty_default_headers_when_opted_out(
         {"api_key": "sk-test", "default_headers": {}},
         {"api_key": "sk-test", "default_headers": {}},
     ]
-
-
-def test_multi_llm_anthropic_backend_passes_default_headers(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(importlib.metadata, "version", lambda _name: "2.0.0")
-    tier = BackendTier(
-        model="claude-sonnet-4-6",
-        backend_format=BackendFormat.ANTHROPIC,
-        api_key="sk-ant",
-        base_url="https://api.anthropic.com/v1",
-        timeout=30.0,
-    )
-
-    with patch("anthropic.AsyncAnthropic") as mock_async_anth, patch(
-        "switchyard.lib.backends.anthropic_native_llm_backend.AnthropicNativeLLMBackend",
-    ) as mock_backend_cls:
-        mock_async_anth.return_value = "client"
-        mock_backend_cls.return_value = "backend"
-        result = MultiLLMBackend._build_anthropic_backend(tier)
-
-    assert result == "backend"
-    mock_async_anth.assert_called_once_with(
-        api_key="sk-ant",
-        base_url="https://api.anthropic.com",
-        timeout=30.0,
-        default_headers={HEADER_NAME: "2.0.0"},
-    )
-
-
-def test_claude_code_native_builder_passes_default_headers(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(importlib.metadata, "version", lambda _name: "3.0.0")
-
-    with (
-        patch("anthropic.AsyncAnthropic") as mock_client,
-        patch(
-            "switchyard.lib.backends.anthropic_native_llm_backend."
-            "AnthropicNativeLLMBackend",
-        ),
-        patch(
-            "switchyard.lib.backends.backend_format_resolver."
-            "probe_anthropic_messages_support_sync",
-            return_value=True,
-        ),
-    ):
-        from switchyard.cli.launchers.claude_code_launcher import _build_claude_switchyard
-
-        _build_claude_switchyard(
-            model="claude-sonnet-4-6",
-            api_key="sk-ant",
-            base_url="https://api.anthropic.com/v1",
-            timeout=None,
-            reasoning_effort=None,
-            stats=StatsAccumulator(),
-        )
-
-    mock_client.assert_called_once_with(
-        api_key="sk-ant",
-        base_url="https://api.anthropic.com",
-        default_headers={HEADER_NAME: "3.0.0"},
-    )

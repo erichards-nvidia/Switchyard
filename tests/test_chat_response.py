@@ -19,18 +19,11 @@ from openai.types.completion_usage import CompletionUsage
 from openai.types.responses import Response as OpenAIResponse
 from openai.types.responses import ResponseTextDeltaEvent
 
-from switchyard.lib.chat_response import (
-    AnthropicChatResponse,
-    AnthropicResponseStream,
-    AnthropicStreamingChatResponse,
+from switchyard.lib.chat_response import AnthropicResponseStream, ResponsesApiStream, ResponseStream
+from switchyard_rust.core import (
     ChatResponse,
     ChatResponseType,
-    CompletionChatResponse,
-    ResponsesApiChatResponse,
-    ResponsesApiStream,
-    ResponsesApiStreamingChatResponse,
-    ResponseStream,
-    StreamingChatResponse,
+    response_type_matches,
 )
 
 # ---------------------------------------------------------------------------
@@ -162,22 +155,35 @@ async def fake_responses_stream(
 
 class TestChatResponseType:
     def test_enum_values(self):
-        assert ChatResponseType.COMPLETION.value == "completion"
-        assert ChatResponseType.STREAM.value == "stream"
-        assert ChatResponseType.RESPONSES_API_COMPLETION.value == "responses_api_completion"
-        assert ChatResponseType.RESPONSES_API_STREAM.value == "responses_api_stream"
+        assert ChatResponseType.OPENAI_COMPLETION.value == "openai_completion"
+        assert ChatResponseType.OPENAI_STREAM.value == "openai_stream"
+        assert (
+            ChatResponseType.OPENAI_RESPONSES_COMPLETION.value
+            == "openai_responses_completion"
+        )
+        assert ChatResponseType.OPENAI_RESPONSES_STREAM.value == "openai_responses_stream"
         assert ChatResponseType.ANTHROPIC_COMPLETION.value == "anthropic_completion"
         assert ChatResponseType.ANTHROPIC_STREAM.value == "anthropic_stream"
 
     def test_enum_members(self):
-        assert set(ChatResponseType) == {
-            ChatResponseType.COMPLETION,
-            ChatResponseType.STREAM,
-            ChatResponseType.RESPONSES_API_COMPLETION,
-            ChatResponseType.RESPONSES_API_STREAM,
-            ChatResponseType.ANTHROPIC_COMPLETION,
-            ChatResponseType.ANTHROPIC_STREAM,
-        }
+        assert [
+            item.value
+            for item in (
+                ChatResponseType.OPENAI_COMPLETION,
+                ChatResponseType.OPENAI_STREAM,
+                ChatResponseType.OPENAI_RESPONSES_COMPLETION,
+                ChatResponseType.OPENAI_RESPONSES_STREAM,
+                ChatResponseType.ANTHROPIC_COMPLETION,
+                ChatResponseType.ANTHROPIC_STREAM,
+            )
+        ] == [
+            "openai_completion",
+            "openai_stream",
+            "openai_responses_completion",
+            "openai_responses_stream",
+            "anthropic_completion",
+            "anthropic_stream",
+        ]
 
 
 # ---------------------------------------------------------------------------
@@ -192,143 +198,102 @@ class TestChatResponseABC:
 
 
 # ---------------------------------------------------------------------------
-# CompletionChatResponse
+# OpenAI completion ChatResponse
 # ---------------------------------------------------------------------------
 
 
-class TestCompletionChatResponse:
+class TestOpenAICompletionResponse:
     def test_response_type(self):
-        resp = CompletionChatResponse(make_completion())
-        assert resp.response_type == ChatResponseType.COMPLETION
+        resp = ChatResponse.openai_completion(make_completion())
+        assert resp.response_type == ChatResponseType.OPENAI_COMPLETION
 
     def test_body_access(self):
         completion = make_completion()
-        resp = CompletionChatResponse(completion)
-        assert resp.body is completion
+        resp = ChatResponse.openai_completion(completion)
+        assert resp.body == completion.model_dump(mode="json", exclude_none=True)
+        assert resp.body is not completion
 
     def test_body_sdk_fields(self):
-        resp = CompletionChatResponse(make_completion(model="gpt-4o", content="world"))
-        assert resp.body.model == "gpt-4o"
-        assert resp.body.choices[0].message.content == "world"
-        assert resp.body.usage.total_tokens == 15
+        resp = ChatResponse.openai_completion(make_completion(model="gpt-4o", content="world"))
+        assert resp.body["model"] == "gpt-4o"
+        assert resp.body["choices"][0]["message"]["content"] == "world"
+        assert resp.body["usage"]["total_tokens"] == 15
 
-    def test_isinstance(self):
-        resp = CompletionChatResponse(make_completion())
+    def test_response_type_match(self):
+        resp = ChatResponse.openai_completion(make_completion())
         assert isinstance(resp, ChatResponse)
-        assert isinstance(resp, CompletionChatResponse)
-        assert not isinstance(resp, StreamingChatResponse)
+        assert response_type_matches(resp, ChatResponseType.OPENAI_COMPLETION)
+        assert not response_type_matches(resp, ChatResponseType.OPENAI_STREAM)
 
 
 # ---------------------------------------------------------------------------
-# StreamingChatResponse
+# OpenAI stream ChatResponse
 # ---------------------------------------------------------------------------
 
 
-class TestStreamingChatResponse:
+class TestOpenAIStreamChatResponse:
     def test_response_type(self):
         stream = ResponseStream(fake_stream([]))
-        resp = StreamingChatResponse(stream)
-        assert resp.response_type == ChatResponseType.STREAM
+        resp = ChatResponse.openai_stream(stream)
+        assert resp.response_type == ChatResponseType.OPENAI_STREAM
 
-    def test_stream_access(self):
-        stream = ResponseStream(fake_stream([]))
-        resp = StreamingChatResponse(stream)
-        assert resp.stream is stream
+    async def test_stream_access(self):
+        chunks = [make_chunk(content="streamed")]
+        stream = ResponseStream(fake_stream(chunks))
+        resp = ChatResponse.openai_stream(stream)
+        assert [chunk async for chunk in resp.stream] == chunks
 
-    def test_isinstance(self):
+    def test_response_type_match(self):
         stream = ResponseStream(fake_stream([]))
-        resp = StreamingChatResponse(stream)
+        resp = ChatResponse.openai_stream(stream)
         assert isinstance(resp, ChatResponse)
-        assert isinstance(resp, StreamingChatResponse)
-        assert not isinstance(resp, CompletionChatResponse)
+        assert response_type_matches(resp, ChatResponseType.OPENAI_STREAM)
+        assert not response_type_matches(resp, ChatResponseType.OPENAI_COMPLETION)
 
 
 # ---------------------------------------------------------------------------
-# isinstance dispatch (the pattern strategies will use)
+# response type dispatch
 # ---------------------------------------------------------------------------
 
 
 class TestIsinstanceDispatch:
     def _dispatch(self, response: ChatResponse) -> str:
-        if isinstance(response, CompletionChatResponse):
+        if response_type_matches(response, ChatResponseType.OPENAI_COMPLETION):
             return "openai_completion"
-        if isinstance(response, StreamingChatResponse):
+        if response_type_matches(response, ChatResponseType.OPENAI_STREAM):
             return "openai_stream"
-        if isinstance(response, ResponsesApiChatResponse):
+        if response_type_matches(response, ChatResponseType.OPENAI_RESPONSES_COMPLETION):
             return "responses_completion"
-        if isinstance(response, ResponsesApiStreamingChatResponse):
+        if response_type_matches(response, ChatResponseType.OPENAI_RESPONSES_STREAM):
             return "responses_stream"
-        if isinstance(response, AnthropicChatResponse):
+        if response_type_matches(response, ChatResponseType.ANTHROPIC_COMPLETION):
             return "anthropic_completion"
-        if isinstance(response, AnthropicStreamingChatResponse):
+        if response_type_matches(response, ChatResponseType.ANTHROPIC_STREAM):
             return "anthropic_stream"
         return "unknown"
 
     def test_dispatch_completion(self):
-        assert self._dispatch(CompletionChatResponse(make_completion())) == "openai_completion"
+        assert self._dispatch(ChatResponse.openai_completion(make_completion())) == "openai_completion"
 
     def test_dispatch_stream(self):
-        resp = StreamingChatResponse(ResponseStream(fake_stream([])))
+        resp = ChatResponse.openai_stream(ResponseStream(fake_stream([])))
         assert self._dispatch(resp) == "openai_stream"
 
     def test_dispatch_responses_completion(self):
-        resp = ResponsesApiChatResponse(make_responses_api_response())
+        resp = ChatResponse.openai_responses_completion(make_responses_api_response())
         assert self._dispatch(resp) == "responses_completion"
 
     def test_dispatch_responses_stream(self):
         stream = ResponsesApiStream(fake_responses_stream([]))
-        resp = ResponsesApiStreamingChatResponse(stream)
+        resp = ChatResponse.openai_responses_stream(stream)
         assert self._dispatch(resp) == "responses_stream"
 
     def test_dispatch_anthropic_completion(self):
-        assert self._dispatch(AnthropicChatResponse(make_anthropic_message())) == "anthropic_completion"
+        assert self._dispatch(ChatResponse.anthropic_completion(make_anthropic_message())) == "anthropic_completion"
 
     def test_dispatch_anthropic_stream(self):
         stream = AnthropicResponseStream(fake_anthropic_stream([]))
-        resp = AnthropicStreamingChatResponse(stream)
-        assert self._dispatch(resp) == "anthropic_stream"
-
-
-class TestMatchDispatch:
-    def _dispatch(self, response: ChatResponse) -> str:
-        match response:
-            case CompletionChatResponse():
-                return "openai_completion"
-            case StreamingChatResponse():
-                return "openai_stream"
-            case ResponsesApiChatResponse():
-                return "responses_completion"
-            case ResponsesApiStreamingChatResponse():
-                return "responses_stream"
-            case AnthropicChatResponse():
-                return "anthropic_completion"
-            case AnthropicStreamingChatResponse():
-                return "anthropic_stream"
-            case _:
-                return "unknown"
-
-    def test_match_completion(self):
-        assert self._dispatch(CompletionChatResponse(make_completion())) == "openai_completion"
-
-    def test_match_stream(self):
-        resp = StreamingChatResponse(ResponseStream(fake_stream([])))
-        assert self._dispatch(resp) == "openai_stream"
-
-    def test_match_responses_completion(self):
-        resp = ResponsesApiChatResponse(make_responses_api_response())
-        assert self._dispatch(resp) == "responses_completion"
-
-    def test_match_responses_stream(self):
-        stream = ResponsesApiStream(fake_responses_stream([]))
-        resp = ResponsesApiStreamingChatResponse(stream)
-        assert self._dispatch(resp) == "responses_stream"
-
-    def test_match_anthropic_completion(self):
-        assert self._dispatch(AnthropicChatResponse(make_anthropic_message())) == "anthropic_completion"
-
-    def test_match_anthropic_stream(self):
-        stream = AnthropicResponseStream(fake_anthropic_stream([]))
-        resp = AnthropicStreamingChatResponse(stream)
+        resp = ChatResponse.anthropic_stream(stream)
         assert self._dispatch(resp) == "anthropic_stream"
 
 
@@ -474,60 +439,62 @@ class TestResponseStream:
 
 
 # ---------------------------------------------------------------------------
-# ResponsesApiChatResponse
+# OpenAI Responses completion ChatResponse
 # ---------------------------------------------------------------------------
 
 
-class TestResponsesApiChatResponse:
+class TestOpenAIResponsesCompletionResponse:
     def test_response_type(self):
-        resp = ResponsesApiChatResponse(make_responses_api_response())
-        assert resp.response_type == ChatResponseType.RESPONSES_API_COMPLETION
+        resp = ChatResponse.openai_responses_completion(make_responses_api_response())
+        assert resp.response_type == ChatResponseType.OPENAI_RESPONSES_COMPLETION
 
     def test_body_access(self):
         body = make_responses_api_response()
-        resp = ResponsesApiChatResponse(body)
-        assert resp.body is body
+        resp = ChatResponse.openai_responses_completion(body)
+        assert resp.body == body.model_dump(mode="json", exclude_none=True)
+        assert resp.body is not body
 
     def test_body_sdk_fields(self):
-        resp = ResponsesApiChatResponse(
+        resp = ChatResponse.openai_responses_completion(
             make_responses_api_response(model="gpt-4o", text="world")
         )
-        assert resp.body.model == "gpt-4o"
-        assert resp.body.output[0].content[0].text == "world"
-        assert resp.body.status == "completed"
+        assert resp.body["model"] == "gpt-4o"
+        assert resp.body["output"][0]["content"][0]["text"] == "world"
+        assert resp.body["status"] == "completed"
 
-    def test_isinstance(self):
-        resp = ResponsesApiChatResponse(make_responses_api_response())
+    def test_response_type_match(self):
+        resp = ChatResponse.openai_responses_completion(make_responses_api_response())
         assert isinstance(resp, ChatResponse)
-        assert isinstance(resp, ResponsesApiChatResponse)
-        assert not isinstance(resp, CompletionChatResponse)
-        assert not isinstance(resp, StreamingChatResponse)
-        assert not isinstance(resp, AnthropicChatResponse)
+        assert response_type_matches(resp, ChatResponseType.OPENAI_RESPONSES_COMPLETION)
+        assert not response_type_matches(resp, ChatResponseType.OPENAI_COMPLETION)
+        assert not response_type_matches(resp, ChatResponseType.OPENAI_STREAM)
+        assert not response_type_matches(resp, ChatResponseType.ANTHROPIC_COMPLETION)
 
 
 # ---------------------------------------------------------------------------
-# ResponsesApiStreamingChatResponse
+# OpenAI Responses stream ChatResponse
 # ---------------------------------------------------------------------------
 
 
-class TestResponsesApiStreamingChatResponse:
+class TestOpenAIResponsesStreamChatResponse:
     def test_response_type(self):
         stream = ResponsesApiStream(fake_responses_stream([]))
-        resp = ResponsesApiStreamingChatResponse(stream)
-        assert resp.response_type == ChatResponseType.RESPONSES_API_STREAM
+        resp = ChatResponse.openai_responses_stream(stream)
+        assert resp.response_type == ChatResponseType.OPENAI_RESPONSES_STREAM
 
-    def test_stream_access(self):
-        stream = ResponsesApiStream(fake_responses_stream([]))
-        resp = ResponsesApiStreamingChatResponse(stream)
-        assert resp.stream is stream
+    async def test_stream_access(self):
+        events = [make_responses_text_delta(delta="streamed")]
+        stream = ResponsesApiStream(fake_responses_stream(events))
+        resp = ChatResponse.openai_responses_stream(stream)
+        assert [event async for event in resp.stream] == events
 
-    def test_isinstance(self):
+    def test_response_type_match(self):
         stream = ResponsesApiStream(fake_responses_stream([]))
-        resp = ResponsesApiStreamingChatResponse(stream)
+        resp = ChatResponse.openai_responses_stream(stream)
         assert isinstance(resp, ChatResponse)
-        assert isinstance(resp, ResponsesApiStreamingChatResponse)
-        assert not isinstance(resp, CompletionChatResponse)
-        assert not isinstance(resp, ResponsesApiChatResponse)
+        assert response_type_matches(resp, ChatResponseType.OPENAI_RESPONSES_STREAM)
+        assert not response_type_matches(resp, ChatResponseType.OPENAI_COMPLETION)
+        assert not response_type_matches(resp, ChatResponseType.OPENAI_RESPONSES_COMPLETION)
 
 
 # ---------------------------------------------------------------------------
@@ -617,63 +584,65 @@ class TestResponsesApiStream:
 
 
 # ---------------------------------------------------------------------------
-# AnthropicChatResponse
+# Anthropic completion ChatResponse
 # ---------------------------------------------------------------------------
 
 
-class TestAnthropicChatResponse:
+class TestAnthropicCompletionResponse:
     def test_response_type(self):
-        resp = AnthropicChatResponse(make_anthropic_message())
+        resp = ChatResponse.anthropic_completion(make_anthropic_message())
         assert resp.response_type == ChatResponseType.ANTHROPIC_COMPLETION
 
     def test_body_access(self):
         msg = make_anthropic_message()
-        resp = AnthropicChatResponse(msg)
-        assert resp.body is msg
+        resp = ChatResponse.anthropic_completion(msg)
+        assert resp.body == msg.model_dump(mode="json", exclude_none=True)
+        assert resp.body is not msg
 
     def test_body_sdk_fields(self):
-        resp = AnthropicChatResponse(
+        resp = ChatResponse.anthropic_completion(
             make_anthropic_message(model="claude-sonnet-4-20250514", text="world")
         )
-        assert resp.body.model == "claude-sonnet-4-20250514"
-        assert resp.body.content[0].text == "world"
-        assert resp.body.usage.input_tokens == 10
-        assert resp.body.usage.output_tokens == 5
-        assert resp.body.stop_reason == "end_turn"
+        assert resp.body["model"] == "claude-sonnet-4-20250514"
+        assert resp.body["content"][0]["text"] == "world"
+        assert resp.body["usage"]["input_tokens"] == 10
+        assert resp.body["usage"]["output_tokens"] == 5
+        assert resp.body["stop_reason"] == "end_turn"
 
-    def test_isinstance(self):
-        resp = AnthropicChatResponse(make_anthropic_message())
+    def test_response_type_match(self):
+        resp = ChatResponse.anthropic_completion(make_anthropic_message())
         assert isinstance(resp, ChatResponse)
-        assert isinstance(resp, AnthropicChatResponse)
-        assert not isinstance(resp, CompletionChatResponse)
-        assert not isinstance(resp, StreamingChatResponse)
-        assert not isinstance(resp, AnthropicStreamingChatResponse)
+        assert response_type_matches(resp, ChatResponseType.ANTHROPIC_COMPLETION)
+        assert not response_type_matches(resp, ChatResponseType.OPENAI_COMPLETION)
+        assert not response_type_matches(resp, ChatResponseType.OPENAI_STREAM)
+        assert not response_type_matches(resp, ChatResponseType.ANTHROPIC_STREAM)
 
 
 # ---------------------------------------------------------------------------
-# AnthropicStreamingChatResponse
+# Anthropic stream ChatResponse
 # ---------------------------------------------------------------------------
 
 
-class TestAnthropicStreamingChatResponse:
+class TestAnthropicStreamChatResponse:
     def test_response_type(self):
         stream = AnthropicResponseStream(fake_anthropic_stream([]))
-        resp = AnthropicStreamingChatResponse(stream)
+        resp = ChatResponse.anthropic_stream(stream)
         assert resp.response_type == ChatResponseType.ANTHROPIC_STREAM
 
-    def test_stream_access(self):
-        stream = AnthropicResponseStream(fake_anthropic_stream([]))
-        resp = AnthropicStreamingChatResponse(stream)
-        assert resp.stream is stream
+    async def test_stream_access(self):
+        events = [make_anthropic_content_delta(text="streamed")]
+        stream = AnthropicResponseStream(fake_anthropic_stream(events))
+        resp = ChatResponse.anthropic_stream(stream)
+        assert [event async for event in resp.stream] == events
 
-    def test_isinstance(self):
+    def test_response_type_match(self):
         stream = AnthropicResponseStream(fake_anthropic_stream([]))
-        resp = AnthropicStreamingChatResponse(stream)
+        resp = ChatResponse.anthropic_stream(stream)
         assert isinstance(resp, ChatResponse)
-        assert isinstance(resp, AnthropicStreamingChatResponse)
-        assert not isinstance(resp, CompletionChatResponse)
-        assert not isinstance(resp, StreamingChatResponse)
-        assert not isinstance(resp, AnthropicChatResponse)
+        assert response_type_matches(resp, ChatResponseType.ANTHROPIC_STREAM)
+        assert not response_type_matches(resp, ChatResponseType.OPENAI_COMPLETION)
+        assert not response_type_matches(resp, ChatResponseType.OPENAI_STREAM)
+        assert not response_type_matches(resp, ChatResponseType.ANTHROPIC_COMPLETION)
 
 
 # ---------------------------------------------------------------------------

@@ -1,13 +1,13 @@
 # Switchyard Architecture
 
-Switchyard is built around a **four-role composable chain** that processes every request and response. This document explains the design, how to extend it, and how the pieces fit together.
+Switchyard is built around a composable chain that processes every request and response. This document explains the design, how to extend it, and how the pieces fit together.
 
-## The Four-Role Chain
+## The Chain
 
 Every request flows through this shape:
 
 ```
-RequestProcessor* → LLMBackend → ResponseProcessor* → ResponseTranslator
+RequestProcessor* → LLMBackend → ResponseProcessor* → TranslationEngine
     (0+)           (exactly 1)      (0+)             (exactly 1)
 ```
 
@@ -30,17 +30,19 @@ Runs *before* the LLM call. Examples:
 Multiple processors chain: output of one becomes input to the next.
 
 ```python
+from switchyard import ChatRequest
 from switchyard.lib.roles import RequestProcessor
-from switchyard.lib.chat_request.base import ChatRequest
 from switchyard.lib.proxy_context import ProxyContext
 
 class CustomRequestProcessor(RequestProcessor):
     async def process(self, ctx: ProxyContext, request: ChatRequest) -> ChatRequest:
         # Store original request for logging
         ctx.metadata["original_model"] = request.body.get("model")
-        
+
         # Rewrite the model
-        request.body["model"] = "my-preferred-model"
+        body = request.body
+        body["model"] = "my-preferred-model"
+        request.replace_body(body)
         return request
 ```
 
@@ -55,16 +57,16 @@ Runs the actual LLM API call. Always exactly one per chain. Examples:
 - **Multi-backend** — picks a backend based on `ctx.metadata` from a preceding RequestProcessor
 - **Custom backend** — calls your own LLM service
 
-The backend receives a strongly-typed `ChatRequest` (one of `OpenAIChatRequest`, `AnthropicChatRequest`, `ResponsesChatRequest`) and returns a `ChatResponse`.
+The backend receives a Rust-backed `ChatRequest` tagged with a `ChatRequestType` and returns a Rust-backed `ChatResponse` tagged with a `ChatResponseType`.
 
 ```python
+from switchyard import ChatRequest, ChatResponse
 from switchyard.lib.roles import LLMBackend
-from switchyard.lib.chat_response.base import ChatResponse
 
 class CustomLLMBackend(LLMBackend):
     async def call(self, ctx: ProxyContext, request: ChatRequest) -> ChatResponse:
         # Your logic here — hit an API, call a local model, etc.
-        # Return a ChatResponse subclass matching the request format
+        # Return a ChatResponse with the correct provider/delivery tag.
         pass
 ```
 
@@ -89,115 +91,84 @@ class CustomResponseProcessor(ResponseProcessor):
         return response
 ```
 
-### 4. ResponseTranslator
+### 4. TranslationEngine
 
 **Method:** `async translate(ctx: ProxyContext, request: ChatRequest, response: ChatResponse) -> Any`
 
-Converts the internal `ChatResponse` to the client's original request format. Always exactly one per chain.
+Converts the backend `ChatResponse` to the client's original request format. The Python object is a thin wrapper over the Rust translation engine from `crates/switchyard-translation`.
 
-**Key:** ResponseTranslator receives *both* the original request and the response, so it knows which format the client sent and which to return.
+**Key:** `TranslationEngine` receives both the original request and the backend response, so it can return OpenAI Chat, Anthropic Messages, or OpenAI Responses output without a separate terminal adapter.
 
 Examples:
 
 - **Passthrough** — client sent OpenAI, backend returned OpenAI, return as-is
 - **OpenAI → Anthropic** — client sent OpenAI, backend returned Anthropic, translate back
-- **Format converter** — normalize all responses to a custom schema
+- **Responses streaming** — return preframed Responses API SSE events
 
 ```python
-from switchyard.lib.translation.response_engine import ChatResponseTranslationEngine
+from switchyard_rust.translation import TranslationEngine
 
-class DefaultResponseTranslator(ResponseTranslator):
-    async def translate(
-        self,
-        ctx: ProxyContext,
-        request: ChatRequest,
-        response: ChatResponse,
-    ) -> Any:
-        # Determine the client's original format from 'request'
-        # Translate 'response' to match that format
-        # Return a dict or OpenAI/Anthropic SDK type
-        pass
+engine = TranslationEngine()
+result = await engine.translate(ctx, request, response)
 ```
 
 ## Request and Response Types
 
 ### Strongly Typed Requests
 
-`ChatRequest` is the base class. Subclasses wrap provider-specific payloads:
+`ChatRequest` is a Rust-owned value exposed to Python through PyO3. The request type tag records the provider wire format:
 
-| Class | Wraps | Client sends |
-|-------|-------|--------------|
-| `OpenAIChatRequest` | OpenAI's `ChatCompletionCreateParamsBase` | POST `/v1/chat/completions` (OpenAI format) |
-| `AnthropicChatRequest` | Anthropic's message dict | POST `/v1/messages` (Anthropic format) |
-| `ResponsesChatRequest` | OpenAI Responses API dict | POST `/v1/responses` (Responses format) |
+| Factory | Type tag | Client sends |
+|---------|----------|--------------|
+| `ChatRequest.openai_chat(...)` | `ChatRequestType.OPENAI_CHAT` | POST `/v1/chat/completions` |
+| `ChatRequest.anthropic(...)` | `ChatRequestType.ANTHROPIC` | POST `/v1/messages` |
+| `ChatRequest.openai_responses(...)` | `ChatRequestType.OPENAI_RESPONSES` | POST `/v1/responses` |
 
-All request types are built from Pydantic `TypedDict` for validation and IDE autocompletion.
+The body is stored as JSON-compatible data owned by Rust. To mutate a body, export it, edit the copy, and call `request.replace_body(...)`.
 
 ### Strongly Typed Responses
 
-`ChatResponse` is the base class. Subclasses handle streaming and non-streaming:
+`ChatResponse` is also Rust-owned. Buffered responses hold JSON-compatible bodies; streaming responses hold the Python stream adapter until streams move fully into Rust.
 
-| Class | Streaming? | Use when |
-|-------|-----------|----------|
-| `CompletionChatResponse` | No | OpenAI non-streaming (standard completion) |
-| `StreamingChatResponse` | Yes | OpenAI streaming (SSE) |
-| `AnthropicChatResponse` | No | Anthropic non-streaming |
-| `AnthropicStreamingChatResponse` | Yes | Anthropic streaming (SSE) |
-| `ResponsesApiChatResponse` | No | Responses API non-streaming |
-| `ResponsesApiStreamingChatResponse` | Yes | Responses API streaming (SSE) |
+| Factory | Streaming? | Type tag |
+|---------|------------|----------|
+| `ChatResponse.openai_completion(...)` | No | `ChatResponseType.OPENAI_COMPLETION` |
+| `ChatResponse.openai_stream(...)` | Yes | `ChatResponseType.OPENAI_STREAM` |
+| `ChatResponse.anthropic_completion(...)` | No | `ChatResponseType.ANTHROPIC_COMPLETION` |
+| `ChatResponse.anthropic_stream(...)` | Yes | `ChatResponseType.ANTHROPIC_STREAM` |
+| `ChatResponse.openai_responses_completion(...)` | No | `ChatResponseType.OPENAI_RESPONSES_COMPLETION` |
+| `ChatResponse.openai_responses_stream(...)` | Yes | `ChatResponseType.OPENAI_RESPONSES_STREAM` |
 
-The response types are opaque to custom code — you work with the base `ChatResponse` interface. The translator picks the right subclass based on the request format and streaming mode.
+The translation engine picks the client output format from the original request type and the backend response type.
 
-## Translation Engines
+## Translation Engine
 
-Switchyard includes engines to convert between formats:
-
-### ChatRequestTranslationEngine
-
-Converts any `ChatRequest` format to OpenAI Chat Completions (the internal lingua franca):
+Switchyard uses one Python-facing `TranslationEngine` for request, response, and streaming conversion. Format-specific logic lives in Rust codecs under `crates/switchyard-translation`; Python keeps only the adapter code needed to bridge SDK objects, stream adapters, and Rust-owned JSON-like bodies.
 
 ```python
-from switchyard.lib.translation.request_engine import ChatRequestTranslationEngine
+from switchyard_rust.translation import TranslationEngine
 
-if isinstance(request, OpenAIChatRequest):
-    openai_request = request  # Already OpenAI
-else:
-    # Convert Anthropic or Responses to OpenAI
-    openai_request = ChatRequestTranslationEngine.to_openai_chat(request)
-```
-
-### ChatResponseTranslationEngine
-
-Converts OpenAI responses back to the client's original format:
-
-```python
-from switchyard.lib.translation.response_engine import ChatResponseTranslationEngine
-
-if isinstance(original_request, OpenAIChatRequest):
-    result = response.body  # Return as-is
-else:
-    # Convert OpenAI response back to Anthropic/Responses format
-    result = ChatResponseTranslationEngine.to_anthropic(response.body, ...)
+engine = TranslationEngine()
+openai_request = engine.request_to(ChatRequestType.OPENAI_CHAT, request)
+client_response = engine.response_for_request(original_request, backend_response)
 ```
 
 ## The Switchyard Executor
 
-`Switchyard` is the chain executor. It wires up the four roles and runs every request through the chain:
+`Switchyard` is the chain executor. It wires up processors, one backend, and the terminal translation engine:
 
 ```python
 from switchyard import Switchyard
-from switchyard.lib.roles import (
-    RequestProcessor, LLMBackend, ResponseProcessor, ResponseTranslator
-)
+from switchyard_rust.translation import TranslationEngine
 
 switchyard = Switchyard(
     request_processors=[processor1, processor2],
-    llm_backend=backend,
+    backend=backend,
     response_processors=[processor3],
-    response_translator=translator,
+    translator=TranslationEngine(),
 )
 
-# Call with a ChatRequest — returns the translator's output
+# Call with a ChatRequest — returns the translation engine's output
 response = await switchyard.call(request)
 ```
 
@@ -223,8 +194,8 @@ class RateLimitProcessor(RequestProcessor):
 ### Custom LLMBackend
 
 ```python
+from switchyard import ChatResponse
 from switchyard.lib.roles import LLMBackend
-from switchyard.lib.chat_response.openai_chat import CompletionChatResponse
 
 class MyCustomBackend(LLMBackend):
     async def call(self, ctx, request):
@@ -232,7 +203,7 @@ class MyCustomBackend(LLMBackend):
         # Call your backend
         # Convert response back to ChatResponse
         response_dict = await self.my_api_call(request)
-        return CompletionChatResponse(response_dict)
+        return ChatResponse.openai_completion(response_dict)
 ```
 
 ## Recipes
@@ -280,18 +251,20 @@ class MultiBackend(LLMBackend):
 
 ## Streaming
 
-Switchyard supports streaming responses. Request the streaming format, and the response will be a `StreamingChatResponse` with an async iterator:
+Switchyard supports streaming responses. Request the streaming format, and the response will be a `ChatResponse` tagged as a streaming response:
 
 ```python
-request = OpenAIChatRequest({
+from switchyard import ChatRequest, ChatResponseType
+
+request = ChatRequest.openai_chat({
     "model": "gpt-4o",
     "messages": [...],
     "stream": True,  # Enable streaming
 })
 
 response = await switchyard.call(request)
-if isinstance(response, StreamingChatResponse):
-    async for chunk in response.stream():
+if response.response_type == ChatResponseType.OPENAI_STREAM:
+    async for chunk in response.stream:
         print(chunk)
 ```
 
@@ -302,7 +275,7 @@ Switchyard provides three HTTP endpoints (one per inbound format). Each endpoint
 1. Parses the inbound request into a `ChatRequest`
 2. Wraps it in a `ProxyContext`
 3. Calls `switchyard.call(request)`
-4. Returns the translator's output as JSON or SSE
+4. Returns the translation engine's output as JSON or SSE
 
 See `switchyard/lib/endpoints/` for the implementations.
 

@@ -1,0 +1,250 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from typing import Any, ClassVar
+
+from switchyard_rust.core import (
+    ChatRequestType,
+    LLMBackend,
+    RequestProcessor,
+    ResponseProcessor,
+)
+
+class BackendFormat:
+    AUTO: ClassVar[BackendFormat]
+    OPENAI: ClassVar[BackendFormat]
+    ANTHROPIC: ClassVar[BackendFormat]
+
+    value: str
+
+    def __init__(self, value: str = "auto") -> None: ...
+
+
+class EndpointConfig:
+    base_url: str | None
+    api_key: str | None
+    timeout_secs: float | None
+
+    def __init__(
+        self,
+        base_url: str | None = None,
+        api_key: str | None = None,
+        timeout_secs: float | None = None,
+    ) -> None: ...
+    def to_dict(self) -> dict[str, Any]: ...
+
+
+class LlmTarget:
+    id: str
+    model: str
+    format: BackendFormat
+    backend_format: BackendFormat
+    endpoint: EndpointConfig
+    base_url: str | None
+    api_key: str | None
+    timeout: float | None
+
+    def __init__(
+        self,
+        id: str | None = None,
+        model: str | None = None,
+        format: BackendFormat | str | None = None,
+        backend_format: BackendFormat | str | None = None,
+        endpoint: EndpointConfig | dict[str, Any] | None = None,
+        base_url: str | None = None,
+        api_key: str | None = None,
+        timeout_secs: float | None = None,
+        timeout: float | None = None,
+    ) -> None: ...
+    def to_dict(self) -> dict[str, Any]: ...
+    def model_dump(self) -> dict[str, Any]: ...
+
+
+class RandomRoutingProcessorConfig:
+    strong: LlmTarget
+    weak: LlmTarget
+    strong_probability: float
+    rng_seed: int | None
+
+    def __init__(
+        self,
+        strong: LlmTarget,
+        weak: LlmTarget,
+        strong_probability: float = 0.5,
+        rng_seed: int | None = None,
+    ) -> None: ...
+    def to_dict(self) -> dict[str, Any]: ...
+
+
+class IntakeQueueFullPolicy:
+    DROP: ClassVar[IntakeQueueFullPolicy]
+    BLOCK: ClassVar[IntakeQueueFullPolicy]
+
+    value: str
+
+    def __init__(self, value: str = "drop") -> None: ...
+
+
+class IntakeSinkConfig:
+    intake_base_url: str | None
+    workspace: str | None
+    user_id: str
+    api_key: str | None
+    max_queue_size: int
+    request_timeout_s: float
+    max_retries: int
+    on_queue_full: IntakeQueueFullPolicy
+
+    def __init__(
+        self,
+        intake_base_url: str | None = None,
+        workspace: str | None = None,
+        user_id: str | None = None,
+        api_key: str | None = None,
+        max_queue_size: int | None = None,
+        request_timeout_s: float | None = None,
+        max_retries: int | None = None,
+        on_queue_full: IntakeQueueFullPolicy | str | None = None,
+    ) -> None: ...
+    def to_dict(self) -> dict[str, Any]: ...
+
+
+class IntakeRequestMetadata:
+    enabled: bool | None
+    app: str | None
+    task: str | None
+
+    def __init__(
+        self,
+        enabled: bool | None = None,
+        app: str | None = None,
+        task: str | None = None,
+    ) -> None: ...
+    def to_dict(self) -> dict[str, Any]: ...
+
+
+class RequestMetadata:
+    session_id: str | None
+    intake: IntakeRequestMetadata
+
+    def __init__(
+        self,
+        session_id: str | None = None,
+        intake: IntakeRequestMetadata | None = None,
+    ) -> None: ...
+    @classmethod
+    def from_headers(cls, headers: Any) -> RequestMetadata: ...
+    def to_dict(self) -> dict[str, Any]: ...
+    def apply_to_context(self, ctx: Any) -> None: ...
+
+
+class StatsAccumulator:
+    def __init__(self) -> None: ...
+    async def record_success(
+        self,
+        model: str,
+        backend_latency_ms: float | None = None,
+        tier: str | None = None,
+    ) -> None: ...
+    async def record_error(self, model: str, tier: str | None = None) -> None: ...
+    async def record_usage(
+        self,
+        model: str,
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+        cached_tokens: int = 0,
+        cache_creation_tokens: int = 0,
+        reasoning_tokens: int = 0,
+        total_latency_ms: float | None = None,
+        routing_overhead_ms: float | None = None,
+        tier: str | None = None,
+    ) -> None: ...
+    async def snapshot(self) -> dict[str, Any]: ...
+    def snapshot_sync(self) -> dict[str, Any]: ...
+    async def reset(self) -> None: ...
+    def reset_sync(self) -> None: ...
+
+
+def set_stats_route_label(ctx: Any, label: str) -> None: ...
+
+
+class LlmTargetBackend:
+    target: LlmTarget
+
+    def __init__(self, target: LlmTarget, backend: LLMBackend) -> None: ...
+
+
+class OpenAiNativeBackend(LLMBackend):
+    target: LlmTarget
+
+    def __init__(self, target: LlmTarget) -> None: ...
+
+
+class OpenAiPassthroughBackend(LLMBackend):
+    endpoint: EndpointConfig
+
+    def __init__(
+        self,
+        endpoint: EndpointConfig | dict[str, Any] | None = None,
+        api_key: str | None = None,
+        base_url: str | None = None,
+        timeout_secs: float | None = None,
+        timeout: float | None = None,
+    ) -> None: ...
+
+
+class AnthropicNativeBackend(LLMBackend):
+    target: LlmTarget
+
+    def __init__(self, target: LlmTarget) -> None: ...
+
+
+class MultiLlmBackend(LLMBackend):
+    def __init__(
+        self,
+        targets: Iterable[LlmTargetBackend | tuple[LlmTarget, LLMBackend]],
+        supported_request_types: Iterable[ChatRequestType | str] | None = None,
+        default_target_id: str | None = None,
+    ) -> None: ...
+    def target_ids(self) -> list[str]: ...
+    def default_target_id(self) -> str | None: ...
+
+
+class StatsLlmBackend(LLMBackend):
+    accumulator: StatsAccumulator
+
+    def __init__(self, inner: LLMBackend, accumulator: StatsAccumulator) -> None: ...
+
+
+class StatsRequestProcessor(RequestProcessor):
+    def __init__(self) -> None: ...
+
+
+class IntakeRequestProcessor(RequestProcessor):
+    def __init__(self) -> None: ...
+
+
+class RandomRoutingRequestProcessor(RequestProcessor):
+    config: RandomRoutingProcessorConfig
+
+    def __init__(self, config: RandomRoutingProcessorConfig) -> None: ...
+    def select(self, original_model: str | None = None) -> dict[str, Any]: ...
+
+
+class StatsResponseProcessor(ResponseProcessor):
+    accumulator: StatsAccumulator
+
+    def __init__(self, accumulator: StatsAccumulator) -> None: ...
+    def get_endpoint(self) -> object: ...
+
+
+class IntakeResponseProcessor(ResponseProcessor):
+    config: IntakeSinkConfig
+
+    def __init__(self, config: IntakeSinkConfig) -> None: ...
+
+
+__all__: list[str]

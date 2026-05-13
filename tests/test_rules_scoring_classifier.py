@@ -22,8 +22,8 @@ from switchyard.experimental.rules_routing.rules_scoring_classifier import (
     RulesScoringClassifier,
     classify_dimensions,
 )
-from switchyard.lib.chat_request.openai_chat import OpenAIChatRequest
 from switchyard.lib.proxy_context import ProxyContext
+from switchyard_rust.core import ChatRequest
 
 
 def _config(**overrides: object) -> ScoringConfig:
@@ -31,8 +31,8 @@ def _config(**overrides: object) -> ScoringConfig:
     return ScoringConfig(**overrides)  # type: ignore[arg-type]
 
 
-def _stub_request() -> OpenAIChatRequest:
-    return OpenAIChatRequest(
+def _stub_request() -> ChatRequest:
+    return ChatRequest.openai_chat(
         cast(
             "dict",
             {"model": "x", "messages": [{"role": "user", "content": "hi"}]},

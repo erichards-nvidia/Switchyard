@@ -9,7 +9,7 @@ spawns the OpenAI Codex CLI instead of Claude Code:
 * ``switchyard launch codex --model <name>`` — single-model
   passthrough.  Spin up an in-process V2 passthrough proxy on a free
   local port, wire up an OpenAI Chat backend through the generic
-  ``BackendTier`` recipe, then spawn ``codex`` against the proxy.
+  ``LlmTarget`` recipe, then spawn ``codex`` against the proxy.
 
 Codex is OpenAI-Responses-API-only (the inbound request hits
 ``POST /v1/responses`` on the proxy), and its built-in ``openai``
@@ -65,7 +65,7 @@ from switchyard.cli.launchers.model_routing import (
     random_routing_virtual_model_id,
 )
 from switchyard.cli.launchers.proxy_health_monitor import ProxyHealthMonitor
-from switchyard.lib.backends.backend_tier import BackendFormat, BackendTier
+from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
 from switchyard.lib.factories.random_routing import (
     RandomRoutingConfig,
 )
@@ -139,21 +139,22 @@ def _build_switchyard(
 ) -> Switchyard:
     """OpenAI translation chain with live stats.
 
-    Codex always speaks ``POST /v1/responses``; ``OpenAILLMBackend``
+    Codex always speaks ``POST /v1/responses``; ``OpenAiNativeBackend``
     translates that to Chat Completions on the way to the upstream via
-    :class:`ChatRequestTranslationEngine`, and
-    :class:`DefaultResponseTranslator` dispatches on the original
+    :class:`TranslationEngine`, and
+    :class:`TranslationEngine` dispatches on the original
     request type so Responses-API inbound stays Responses-API outbound.
     No backend probe is needed — unlike ``launch_claude``, codex doesn't
     have a "native passthrough" path to fall through to.
     """
-    return SwitchyardRecipes.backend_tier_recipe(
-        BackendTier(
+    return SwitchyardRecipes.llm_target_recipe(
+        LlmTarget(
+            id="default",
             model=model,
-            backend_format=BackendFormat.OPENAI,
+            format=BackendFormat.OPENAI,
             api_key=api_key,
             base_url=base_url,
-            timeout=timeout,
+            timeout_secs=timeout,
         ),
         stats_accumulator=stats,
         extra_request_processors=extra_request_processors,
@@ -451,7 +452,7 @@ def _supervise_codex(
     that satisfies codex's "no env_key set, refusing to start"
     precondition.  The proxy ignores the inbound ``Authorization``
     header; the real upstream credential is injected by
-    :class:`OpenAILLMBackend` at call time.
+    :class:`OpenAiNativeBackend` at call time.
     """
     try:
         result = subprocess.run(

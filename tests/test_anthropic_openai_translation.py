@@ -1,11 +1,28 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for switchyard/lib/translation/anthropic_openai.py."""
+"""Tests for Anthropic Messages to OpenAI Chat request translation."""
 
 from __future__ import annotations
 
-from switchyard.lib.translation.anthropic_openai import convert_anthropic_request_to_openai
+from collections.abc import Iterable, Mapping
+from typing import Any
+
+from switchyard_rust.translation import TranslationEngine
+
+ENGINE = TranslationEngine()
+
+
+def _translate_anthropic_request_to_openai(
+    *,
+    messages: Iterable[Mapping[str, Any]],
+    **kwargs: Any,
+) -> dict[str, Any]:
+    return ENGINE.translate_request(
+        "anthropic_messages",
+        "openai_chat",
+        {"messages": list(messages), **kwargs},
+    )
 
 
 def _system_messages(result: dict) -> list[dict]:
@@ -13,7 +30,7 @@ def _system_messages(result: dict) -> list[dict]:
 
 
 def test_system_as_string():
-    result = convert_anthropic_request_to_openai(
+    result = _translate_anthropic_request_to_openai(
         messages=[{"role": "user", "content": "Hello"}],
         system="You are helpful.",
         model="claude-3-5-sonnet-20241022",
@@ -25,7 +42,7 @@ def test_system_as_string():
 
 
 def test_system_as_list_of_blocks():
-    result = convert_anthropic_request_to_openai(
+    result = _translate_anthropic_request_to_openai(
         messages=[{"role": "user", "content": "Hello"}],
         system=[{"type": "text", "text": "You are helpful."}],
         model="claude-3-5-sonnet-20241022",
@@ -42,7 +59,7 @@ def test_system_as_tuple_of_blocks_not_silently_dropped():
     Before the fix this test fails — the system prompt is silently dropped.
     """
     system = ({"type": "text", "text": "You are helpful."},)
-    result = convert_anthropic_request_to_openai(
+    result = _translate_anthropic_request_to_openai(
         messages=[{"role": "user", "content": "Hello"}],
         system=system,
         model="claude-3-5-sonnet-20241022",
@@ -61,7 +78,7 @@ def test_system_as_generator_of_blocks_not_silently_dropped():
     def block_gen():
         yield {"type": "text", "text": "You are a generator."}
 
-    result = convert_anthropic_request_to_openai(
+    result = _translate_anthropic_request_to_openai(
         messages=[{"role": "user", "content": "Hello"}],
         system=block_gen(),
         model="claude-3-5-sonnet-20241022",
@@ -75,7 +92,7 @@ def test_system_as_generator_of_blocks_not_silently_dropped():
 
 
 def test_system_none_produces_no_system_message():
-    result = convert_anthropic_request_to_openai(
+    result = _translate_anthropic_request_to_openai(
         messages=[{"role": "user", "content": "Hello"}],
         system=None,
         model="claude-3-5-sonnet-20241022",

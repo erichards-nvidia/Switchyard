@@ -10,13 +10,13 @@ Mirrors :mod:`tests.test_llm_classifier_e2e` (which mocks all HTTPS via
        -> LLMClassifierRequestProcessor    -> real classifier LLM call
        -> SignalTierSelectorRequestProcessor
        -> DeterministicRoutingLLMBackend
-           -> per-tier OpenAILLMBackend     -> real tier LLM call
-       -> CompletionChatResponse
+           -> per-tier OpenAiPassthroughBackend     -> real tier LLM call
+       -> ChatResponse
 
 Sibling pattern to :mod:`tests.e2e.test_random_routing_llm_backend`:
 in-process — drive the processors + backend manually rather than via
 ``Switchyard.call()`` so we get back the typed
-:class:`CompletionChatResponse` (the translator would unwrap it to the
+:class:`ChatResponse` (the translator would unwrap it to the
 SDK shape).  No subprocess and no HTTP transport — overkill for
 verifying the experimental chain against a live LLM.
 
@@ -55,16 +55,11 @@ from switchyard.experimental.deterministic_routing import (
     SignalTierSelectorRequestProcessor,
     TierSelectionDecision,
 )
-from switchyard.lib.backends.backend_tier import BackendFormat, BackendTier
-from switchyard.lib.chat_request import OpenAIChatRequest
-from switchyard.lib.chat_request.base import ChatRequest
-from switchyard.lib.chat_response import CompletionChatResponse
+from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
 from switchyard.lib.chat_response.base import ChatResponse
-from switchyard.lib.proxy_context import (
-    CTX_PROXY_ACTUAL_MODEL,
-    ProxyContext,
-)
+from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.roles import RequestProcessor
+from switchyard_rust.core import ChatRequest
 
 from .conftest import get_nvidia_config
 
@@ -126,9 +121,9 @@ def _build_chain(
     )
     backend = DeterministicRoutingLLMBackend.from_tiers(
         tiers={
-            label: BackendTier(
+            label: LlmTarget(
                 model=TIER_MODEL,
-                backend_format=BackendFormat.OPENAI,
+                format=BackendFormat.OPENAI,
                 api_key=_nvidia["api_key"],
                 base_url=NVIDIA_BASE_URL,
                 timeout=HTTP_TIMEOUT_S,
@@ -147,8 +142,8 @@ async def _call_through_chain(
 ) -> tuple[ProxyContext, ChatResponse]:
     """Run a request through the processors and the backend in-process.
 
-    Skips the response translator on purpose: returning the typed
-    :class:`CompletionChatResponse` makes assertions cleaner than
+    Skips terminal translation on purpose: returning the typed
+    :class:`ChatResponse` makes assertions cleaner than
     re-parsing the SDK-shape ``openai.types.chat.ChatCompletion``.
     """
     ctx = ProxyContext()
@@ -158,14 +153,14 @@ async def _call_through_chain(
     return ctx, response
 
 
-def _chat_request(*, user_message: str, **body_overrides: Any) -> OpenAIChatRequest:
+def _chat_request(*, user_message: str, **body_overrides: Any) -> ChatRequest:
     body: dict = {
         "model": "placeholder-rewritten-by-router",
         "messages": [{"role": "user", "content": user_message}],
         "max_tokens": 2048,
     }
     body.update(body_overrides)
-    return OpenAIChatRequest(body)  # type: ignore[arg-type]
+    return ChatRequest.openai_chat(body)
 
 
 def _assert_chain_metadata(ctx: ProxyContext) -> None:
@@ -190,16 +185,20 @@ def _assert_chain_metadata(ctx: ProxyContext) -> None:
     assert tier in set(TIER_LABELS), f"unexpected tier picked: {tier!r}"
     assert decision.tier == tier
 
-    actual_model = ctx.metadata.get(CTX_PROXY_ACTUAL_MODEL)
+    actual_model = ctx.selected_model
     assert actual_model == TIER_MODEL, f"unexpected actual model: {actual_model!r}"
 
 
-def _assistant_text(response: CompletionChatResponse) -> tuple[str, str]:
-    choice = response.body.choices[0]
-    content = choice.message.content or ""
-    extra = getattr(choice.message, "model_extra", None) or {}
-    reasoning = str(extra.get("reasoning_content") or extra.get("reasoning") or "")
+def _assistant_text(response: ChatResponse) -> tuple[str, str]:
+    choice = response.body["choices"][0]
+    message = choice.get("message", {})
+    content = message.get("content") or ""
+    reasoning = str(message.get("reasoning_content") or message.get("reasoning") or "")
     return content, reasoning
+
+
+def _finish_reason(response: ChatResponse) -> object:
+    return response.body["choices"][0].get("finish_reason")
 
 
 # ---------------------------------------------------------------------------
@@ -223,18 +222,18 @@ class TestLLMClassifierLiveE2E:
 
         ctx, response = await _call_through_chain(processors, backend, request)
 
-        assert isinstance(response, CompletionChatResponse), type(response)
+        assert isinstance(response, ChatResponse), type(response)
         _assert_chain_metadata(ctx)
 
         content, reasoning = _assistant_text(response)
         assert content or reasoning, (
             f"expected non-empty assistant text from live backend; "
-            f"finish_reason={response.body.choices[0].finish_reason!r}"
+            f"finish_reason={_finish_reason(response)!r}"
         )
 
         signals = ctx.metadata[CTX_DETERMINISTIC_ROUTE_SIGNALS]
         tier = ctx.metadata[CTX_DETERMINISTIC_ROUTING_TIER]
-        actual_model = ctx.metadata[CTX_PROXY_ACTUAL_MODEL]
+        actual_model = ctx.selected_model
         logger.info(
             "  [classifier-e2e][simple] tier=%s model=%s "
             "task=%s recommended=%s confidence=%.2f abstain=%s "
@@ -267,13 +266,13 @@ class TestLLMClassifierLiveE2E:
 
         ctx, response = await _call_through_chain(processors, backend, request)
 
-        assert isinstance(response, CompletionChatResponse), type(response)
+        assert isinstance(response, ChatResponse), type(response)
         _assert_chain_metadata(ctx)
 
         content, reasoning = _assistant_text(response)
         assert content or reasoning, (
             f"expected non-empty assistant text from live backend; "
-            f"finish_reason={response.body.choices[0].finish_reason!r}"
+            f"finish_reason={_finish_reason(response)!r}"
         )
 
         signals = ctx.metadata[CTX_DETERMINISTIC_ROUTE_SIGNALS]
@@ -308,7 +307,7 @@ class TestLLMClassifierLiveE2E:
 
         ctx, response = await _call_through_chain(processors, backend, request)
 
-        assert isinstance(response, CompletionChatResponse), type(response)
+        assert isinstance(response, ChatResponse), type(response)
 
         signals = ctx.metadata[CTX_DETERMINISTIC_ROUTE_SIGNALS]
         assert isinstance(signals, RouteSignals)
@@ -328,7 +327,7 @@ class TestLLMClassifierLiveE2E:
         assert content or reasoning, (
             f"expected non-empty assistant text from live default-tier "
             f"backend after classifier failure; "
-            f"finish_reason={response.body.choices[0].finish_reason!r}"
+            f"finish_reason={_finish_reason(response)!r}"
         )
 
         logger.info(

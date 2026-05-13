@@ -11,13 +11,9 @@ EchoBackend``) and asserts the selected tier + model for each.
 
 from __future__ import annotations
 
-from typing import cast
+from typing import Any, cast
 
 import pytest
-from openai.types.chat import ChatCompletion
-from openai.types.chat.chat_completion import Choice
-from openai.types.chat.chat_completion_message import ChatCompletionMessage
-from openai.types.completion_usage import CompletionUsage
 
 from switchyard.experimental.rules_routing import (
     ModelPricing,
@@ -30,12 +26,9 @@ from switchyard.experimental.rules_routing import (
 from switchyard.experimental.rules_routing.rules_tier_selector import (
     CTX_ROUTING_DECISION,
 )
-from switchyard.lib.chat_request.base import ChatRequestType
-from switchyard.lib.chat_request.openai_chat import OpenAIChatRequest
-from switchyard.lib.chat_response.base import ChatResponse
-from switchyard.lib.chat_response.openai_chat import CompletionChatResponse
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.roles import LLMBackend
+from switchyard_rust.core import ChatRequest, ChatRequestType, ChatResponse
 
 
 class _RecordingEchoBackend(LLMBackend):
@@ -55,33 +48,25 @@ class _RecordingEchoBackend(LLMBackend):
     async def call(
         self,
         ctx: ProxyContext,  # noqa: ARG002
-        request: OpenAIChatRequest,
+        request: ChatRequest,
     ) -> ChatResponse:
         model = request.body.get("model", "?")
         self.requested_models.append(model)
-        return CompletionChatResponse(
-            ChatCompletion(
-                id="chatcmpl-test",
-                object="chat.completion",
-                created=1_700_000_000,
-                model=model,
-                choices=[
-                    Choice(
-                        index=0,
-                        message=ChatCompletionMessage(
-                            role="assistant",
-                            content="echo",
-                        ),
-                        finish_reason="stop",
-                    ),
-                ],
-                usage=CompletionUsage(
-                    prompt_tokens=1,
-                    completion_tokens=1,
-                    total_tokens=2,
-                ),
-            ),
-        )
+        body: dict[str, Any] = {
+            "id": "chatcmpl-test",
+            "object": "chat.completion",
+            "created": 1_700_000_000,
+            "model": model,
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "echo"},
+                    "finish_reason": "stop",
+                },
+            ],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }
+        return ChatResponse.openai_completion(body)
 
 
 def _config() -> RoutingConfig:
@@ -113,8 +98,8 @@ def _config() -> RoutingConfig:
     )
 
 
-def _request(prompt: str, *, max_tokens: int = 256) -> OpenAIChatRequest:
-    return OpenAIChatRequest(
+def _request(prompt: str, *, max_tokens: int = 256) -> ChatRequest:
+    return ChatRequest.openai_chat(
         cast(
             "dict",
             {
@@ -135,13 +120,14 @@ def test_recipe_rejects_neither_backend_nor_tier() -> None:
 
 
 def test_recipe_rejects_both_backend_and_tier() -> None:
-    from switchyard.lib.backends.backend_tier import BackendTier
+    from switchyard.lib.backends.llm_target import LlmTarget
 
     with pytest.raises(ValueError, match="exactly one"):
         rules_routing_recipe(
             _config(),
             backend=_RecordingEchoBackend(),
-            backend_tier=BackendTier(
+            llm_target=LlmTarget(
+                model="m",
                 api_key="x",
                 base_url="https://example.com/v1",
             ),

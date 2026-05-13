@@ -139,14 +139,14 @@ The default unit test suite runs with no network access and no API keys. Live, e
 See [AGENTS.md](AGENTS.md) for the full architecture guide. Key points:
 
 - **Typed requests/responses** — use `ChatRequest` and `ChatResponse` subtypes
-- **Four-role chain** — `RequestProcessor` → `LLMBackend` → `ResponseProcessor` → `ResponseTranslator`
+- **Composable chain** — `RequestProcessor` → `LLMBackend` → `ResponseProcessor` → `TranslationEngine`
 - **Recipes** — pre-built chains in `switchyard/lib/recipes.py`
 
 When adding a new component:
 
-1. Decide the role: `RequestProcessor`, `LLMBackend`, `ResponseProcessor`, or `ResponseTranslator`.
+1. Decide the role: `RequestProcessor`, `LLMBackend`, `ResponseProcessor`, or translation engine work.
 2. Subclass the ABC from `switchyard/lib/roles.py`.
-3. Put the implementation in the matching subpackage (`switchyard/lib/processors/`, `switchyard/lib/backends/`, `switchyard/lib/translators/`).
+3. Put Python middleware in the matching subpackage (`switchyard/lib/processors/`, `switchyard/lib/backends/`) and provider translation logic in `crates/switchyard-translation`.
 4. Add tests in `tests/`.
 5. Export from the relevant `__init__.py` and from `switchyard/__init__.py`'s `__all__`.
 

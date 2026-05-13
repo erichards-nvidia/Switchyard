@@ -3,14 +3,10 @@
 
 """Concrete :class:`LLMBackend` implementations + colocated backend config.
 
-Each file defines one ``LLMBackend`` (or a backend-scoped config dataclass —
-``LLMBackendTuning``). Re-exports live here for ergonomic imports like
-``from switchyard.lib.backends import OpenAILLMBackend``.
+Each file defines one ``LLMBackend``. Re-exports live here for ergonomic imports like
+``from switchyard.lib.backends import OpenAiNativeBackend``.
 """
 
-from switchyard.lib.backends.anthropic_native_llm_backend import (
-    AnthropicNativeLLMBackend,
-)
 from switchyard.lib.backends.backend_format_resolver import (
     BackendFormatResolution,
     BackendFormatResolver,
@@ -23,33 +19,28 @@ from switchyard.lib.backends.health_poller import (
 from switchyard.lib.backends.latency_service_llm_backend import (
     LatencyServiceLLMBackend,
 )
-from switchyard.lib.backends.llm_backend_tuning import (
-    LLMBackendTuning,
-    ReasoningEffort,
-)
 from switchyard.lib.backends.noop_llm_backend import (
     NoOpLLMBackend,
 )
-from switchyard.lib.backends.openai_llm_backend import (
-    OpenAILLMBackend,
-)
 from switchyard.lib.backends.stats_llm_backend import (
-    STATS_BACKEND_LATENCY_MS_KEY,
-    StatsLLMBackend,
+    StatsLlmBackend,
+)
+from switchyard_rust.components import (
+    AnthropicNativeBackend,
+    OpenAiNativeBackend,
+    OpenAiPassthroughBackend,
 )
 
 __all__ = [
-    "STATS_BACKEND_LATENCY_MS_KEY",
-    "AnthropicNativeLLMBackend",
+    "AnthropicNativeBackend",
     "BackendFormatResolution",
     "BackendFormatResolver",
     "EndpointHealth",
     "EndpointHealthStatus",
     "HealthPoller",
     "LatencyServiceLLMBackend",
-    "LLMBackendTuning",
     "NoOpLLMBackend",
-    "OpenAILLMBackend",
-    "ReasoningEffort",
-    "StatsLLMBackend",
+    "OpenAiPassthroughBackend",
+    "OpenAiNativeBackend",
+    "StatsLlmBackend",
 ]

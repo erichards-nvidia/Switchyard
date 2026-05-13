@@ -24,9 +24,6 @@ from openai.types.chat.chat_completion import Choice
 from openai.types.chat.chat_completion_message import ChatCompletionMessage
 from openai.types.completion_usage import CompletionUsage
 
-from switchyard.lib.chat_request.base import ChatRequest, ChatRequestType
-from switchyard.lib.chat_response.base import ChatResponse
-from switchyard.lib.chat_response.openai_chat import CompletionChatResponse
 from switchyard.lib.endpoints.anthropic_messages_endpoint import (
     AnthropicMessagesEndpoint,
 )
@@ -39,19 +36,25 @@ from switchyard.lib.endpoints.responses_endpoint import (
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.roles import LLMBackend
 from switchyard.lib.switchyard import Switchyard
-from switchyard.lib.translators.default_response_translator import DefaultResponseTranslator
 from switchyard.server.switchyard_app import build_switchyard_app
+from switchyard_rust.core import ChatRequest, ChatRequestType, ChatResponse
+from switchyard_rust.translation import TranslationEngine
 
 _ENDPOINT_CLASSES = (
     OpenAIChatEndpoint,
     AnthropicMessagesEndpoint,
     ResponsesEndpoint,
 )
+_ALL_REQUEST_TYPES = [
+    ChatRequestType.OPENAI_CHAT,
+    ChatRequestType.OPENAI_RESPONSES,
+    ChatRequestType.ANTHROPIC,
+]
 
 
 class _StubBackend(LLMBackend):
     def supported_request_types(self) -> list[ChatRequestType]:
-        return list(ChatRequestType)
+        return list(_ALL_REQUEST_TYPES)
 
     async def call(self, ctx: ProxyContext, request: ChatRequest) -> ChatResponse:
         completion = ChatCompletion(
@@ -68,11 +71,11 @@ class _StubBackend(LLMBackend):
             ],
             usage=CompletionUsage(prompt_tokens=1, completion_tokens=1, total_tokens=2),
         )
-        return CompletionChatResponse(completion)
+        return ChatResponse.openai_completion(completion)
 
 
 def _build_app() -> tuple[FastAPI, Switchyard]:
-    switchyard = Switchyard(backend=_StubBackend(), translator=DefaultResponseTranslator())
+    switchyard = Switchyard(backend=_StubBackend(), translator=TranslationEngine())
     app = build_switchyard_app(switchyard)
     return app, switchyard
 

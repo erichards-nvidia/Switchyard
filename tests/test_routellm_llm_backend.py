@@ -1,114 +1,114 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Unit tests for ``RouteLLMLLMBackend`` — tier dispatch via metadata."""
+"""RouteLLM backend dispatch now runs through Rust ``MultiLlmBackend``."""
 
 from __future__ import annotations
 
-from switchyard.lib.backends.backend_tier import BackendTier
-from switchyard.lib.backends.routellm_llm_backend import (
+import pytest
+
+from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
+from switchyard.lib.factories.routellm.factory import RouteLLMConfig, RouteLLMFactory
+from switchyard.lib.processors.routellm_request_processor import (
     CTX_ROUTELLM_TIER,
-    RouteLLMLLMBackend,
+    RouteLLMRequestProcessor,
 )
-from switchyard.lib.chat_request.openai_chat import OpenAIChatRequest
-from switchyard.lib.factories.routellm.factory import RouteLLMConfig
 from switchyard.lib.proxy_context import ProxyContext
+from switchyard_rust.components import MultiLlmBackend, StatsLlmBackend
+from switchyard_rust.core import ChatRequest
 
 
-def _make_backend() -> RouteLLMLLMBackend:
-    # Inner backends instantiate provider clients which read api_key
-    # from env when unset; pass an explicit dummy key to keep tests
-    # independent of the surrounding shell.
-    cfg = RouteLLMConfig(
-        strong=BackendTier(model="strong-model", api_key="test-strong"),
-        weak=BackendTier(model="weak-model", api_key="test-weak"),
+class _FakeClassifier:
+    def __init__(self, score: float) -> None:
+        self.score = score
+
+    def calculate_strong_win_rate(self, prompt: str) -> float:
+        return self.score
+
+
+def _target(target_id: str, model: str) -> LlmTarget:
+    return LlmTarget(
+        id=target_id,
+        model=model,
+        format=BackendFormat.OPENAI,
+        api_key=f"sk-{target_id}",
+        base_url="https://example.invalid/v1",
     )
-    return RouteLLMLLMBackend(cfg)
 
 
-def _request() -> OpenAIChatRequest:
-    return OpenAIChatRequest({
-        "model": "x",
+def _config(*, enable_stats: bool = False) -> RouteLLMConfig:
+    return RouteLLMConfig(
+        strong=_target("strong", "strong-model"),
+        weak=_target("weak", "weak-model"),
+        threshold=0.5,
+        router_type="bert",
+        enable_stats=enable_stats,
+    )
+
+
+def _request(model: str = "client-model") -> ChatRequest:
+    return ChatRequest.openai_chat({
+        "model": model,
         "messages": [{"role": "user", "content": "hi"}],
     })
 
 
-class TestPickTier:
-    def test_reads_strong_from_metadata(self):
-        backend = _make_backend()
-        ctx = ProxyContext()
-        ctx.metadata[CTX_ROUTELLM_TIER] = "strong"
-        assert backend._pick_tier(ctx, _request()) == "strong"
+def test_factory_builds_multi_llm_backend_without_stats() -> None:
+    backend = RouteLLMFactory().build_backend(_config(enable_stats=False))
 
-    def test_reads_weak_from_metadata(self):
-        backend = _make_backend()
-        ctx = ProxyContext()
-        ctx.metadata[CTX_ROUTELLM_TIER] = "weak"
-        assert backend._pick_tier(ctx, _request()) == "weak"
-
-    def test_missing_metadata_defaults_to_strong(self):
-        # Defensive — if RouteLLMRequestProcessor didn't run for some
-        # reason we still serve traffic, biased toward quality.
-        backend = _make_backend()
-        ctx = ProxyContext()
-        assert backend._pick_tier(ctx, _request()) == "strong"
-
-    def test_invalid_metadata_defaults_to_strong(self):
-        backend = _make_backend()
-        ctx = ProxyContext()
-        ctx.metadata[CTX_ROUTELLM_TIER] = "totally-bogus"
-        assert backend._pick_tier(ctx, _request()) == "strong"
-
-    def test_distinct_inner_backends_per_tier(self):
-        # Each tier holds its own inner backend instance — strong and
-        # weak must not share a client (different api_keys, base_urls
-        # etc. would land at the same backend otherwise).
-        backend = _make_backend()
-        assert backend._backends["strong"] is not backend._backends["weak"]
-
-    def test_models_dict_matches_config(self):
-        backend = _make_backend()
-        assert backend._models == {
-            "strong": "strong-model",
-            "weak": "weak-model",
-        }
+    assert isinstance(backend, MultiLlmBackend)
+    assert backend.target_ids() == ["strong", "weak"]
+    assert [item.value for item in backend.supported_request_types] == [
+        "openai_chat",
+        "openai_responses",
+        "anthropic",
+    ]
 
 
-class TestBackendInit:
-    def test_records_config(self):
-        cfg = RouteLLMConfig(
-            strong=BackendTier(model="s", api_key="test-s"),
-            weak=BackendTier(model="w", api_key="test-w"),
-            threshold=0.7,
-            router_type="bert",
-        )
-        backend = RouteLLMLLMBackend(cfg)
-        assert backend._config is cfg
+def test_factory_wraps_multi_llm_backend_with_stats_when_enabled() -> None:
+    backend = RouteLLMFactory().build_backend(_config(enable_stats=True))
 
-    def test_handles_distinct_api_endpoints(self):
-        # Tiers carry their own api_key / base_url. The multi-tier
-        # backend builds independent inner backends from these.
-        from switchyard.lib.backends.backend_tier import (
-            BackendFormat,
-        )
-
-        cfg = RouteLLMConfig(
-            strong=BackendTier(
-                model="claude-opus",
-                api_key="anthropic-key",
-                base_url="https://a.b/v1",
-                backend_format=BackendFormat.ANTHROPIC,
-            ),
-            weak=BackendTier(
-                model="gpt-4o-mini",
-                api_key="openai-key",
-                base_url="https://c.d/v1",
-                backend_format=BackendFormat.OPENAI,
-            ),
-        )
-        backend = RouteLLMLLMBackend(cfg)
-        # Smoke: no exceptions building tiers; both inner backends exist.
-        assert "strong" in backend._backends
-        assert "weak" in backend._backends
+    assert isinstance(backend, StatsLlmBackend)
+    assert [item.value for item in backend.supported_request_types] == [
+        "openai_chat",
+        "openai_responses",
+        "anthropic",
+    ]
 
 
+async def test_request_processor_stamps_selected_target_for_multi_backend() -> None:
+    processor = RouteLLMRequestProcessor(_config(), classifier=_FakeClassifier(0.8))
+    ctx = ProxyContext()
+
+    await processor.process(ctx, _request())
+
+    assert ctx.metadata[CTX_ROUTELLM_TIER] == "strong"
+    assert ctx.selected_target == "strong"
+    assert ctx.selected_model == "strong-model"
+
+
+async def test_low_score_stamps_weak_target_for_multi_backend() -> None:
+    processor = RouteLLMRequestProcessor(_config(), classifier=_FakeClassifier(0.1))
+    ctx = ProxyContext()
+
+    await processor.process(ctx, _request())
+
+    assert ctx.metadata[CTX_ROUTELLM_TIER] == "weak"
+    assert ctx.selected_target == "weak"
+    assert ctx.selected_model == "weak-model"
+
+
+async def test_multi_backend_rejects_unknown_selected_target_before_network() -> None:
+    backend = RouteLLMFactory().build_backend(_config(enable_stats=False))
+    ctx = ProxyContext()
+    ctx.selected_target = "missing"
+
+    with pytest.raises(RuntimeError, match="selected target missing is not configured"):
+        await backend.call(ctx, _request())
+
+
+def test_factory_configures_strong_default_target_for_missing_route_selection() -> None:
+    backend = RouteLLMFactory().build_backend(_config(enable_stats=False))
+
+    assert isinstance(backend, MultiLlmBackend)
+    assert backend.default_target_id() == "strong"

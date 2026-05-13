@@ -4,7 +4,7 @@
 """Switchyard recipes — production-grade wiring compositions.
 
 Recipes compose core components (RequestProcessor, LLMBackend, ResponseProcessor,
-ResponseTranslator) into coherent end-to-end pipelines for common use cases:
+TranslationEngine) into coherent end-to-end pipelines for common use cases:
 - RouteLLM strong/weak routing with intelligent cost-optimization
 - Latency-aware health-polling across endpoints
 - Random routing for A/B testing
@@ -25,9 +25,8 @@ from switchyard.lib.factories.latency_service import (
 )
 from switchyard.lib.factories.random_routing import (
     BackendFormat,
-    BackendTier,
+    LlmTarget,
     RandomRoutingConfig,
-    RandomRoutingLLMBackend,
     RandomRoutingPresets,
 )
 
@@ -40,9 +39,8 @@ __all__ = [
     "LatencyServiceLLMBackend",
     # Random Routing
     "BackendFormat",
-    "BackendTier",
+    "LlmTarget",
     "RandomRoutingConfig",
-    "RandomRoutingLLMBackend",
     "RandomRoutingPresets",
     # Intake Sink
     "IntakeSinkConfig",

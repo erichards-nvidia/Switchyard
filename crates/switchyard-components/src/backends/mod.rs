@@ -1,0 +1,17 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+//! Built-in backend implementations.
+
+pub mod anthropic;
+mod common;
+pub mod multi;
+pub mod openai;
+pub mod stats;
+
+pub use anthropic::AnthropicNativeBackend;
+pub use multi::{
+    LlmTargetBackend, MultiLlmBackend, MultiLlmBackendSelection, MultiLlmSelectionReason,
+};
+pub use openai::{OpenAiNativeBackend, OpenAiPassthroughBackend};
+pub use stats::StatsLlmBackend;

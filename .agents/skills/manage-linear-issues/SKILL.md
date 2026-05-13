@@ -69,7 +69,7 @@ One paragraph: what is being built/changed/fixed and why this matters now. Name 
 ## Scope
 
 - Bullet the concrete work items.
-- Reference exact paths (`nemo_switchyard/foundation/...`) when the change is localized.
+- Reference exact paths (`switchyard/...` or `crates/...`) when the change is localized.
 - Call out what's explicitly **out of scope** if there's a risk of scope creep.
 
 ## Acceptance criteria

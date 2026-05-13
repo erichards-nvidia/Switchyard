@@ -10,7 +10,7 @@ The class is stateless — at request time it reads the switchyard from
 Streaming contract:
 
 - When the request body carries ``"stream": true``, the chain's
-  translator surfaces an async iterator of ``ChatCompletionChunk``; the
+  translation engine surfaces an async iterator of ``ChatCompletionChunk``; the
   endpoint wraps it in a ``StreamingResponse`` emitting OpenAI-style
   SSE frames (``data: {...}\\n\\n`` + ``data: [DONE]\\n\\n``).
 - Upstream failures (auth, rate-limit, connection) surface before the
@@ -28,15 +28,15 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from openai.types.chat.completion_create_params import CompletionCreateParamsBase
 
-from switchyard.lib.chat_request.openai_chat import OpenAIChatRequest
 from switchyard.lib.endpoints.base import Endpoint as NemoSwitchyardEndpoint
 from switchyard.lib.endpoints.sse_helpers import iter_chat_completion_sse
 from switchyard.lib.middleware_registry import MiddlewareRegistry
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.request_metadata import (
-    CTX_REQUEST_METADATA,
     RequestMetadata,
+    attach_request_metadata,
 )
+from switchyard_rust.core import ChatRequest
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -45,7 +45,7 @@ if TYPE_CHECKING:
 class OpenAIChatEndpoint(NemoSwitchyardEndpoint):
     """Composable endpoint that exposes ``POST /v1/chat/completions``.
 
-    Reads the raw JSON body, wraps it in ``OpenAIChatRequest`` (no
+    Reads the raw JSON body, wraps it in a Rust-backed OpenAI chat request (no
     validation or field-stripping, so provider-specific fields pass
     through transparently), runs the chain, and either JSON-serializes
     the result (non-streaming) or wraps the async chunk iterator in an
@@ -54,7 +54,7 @@ class OpenAIChatEndpoint(NemoSwitchyardEndpoint):
     Streaming support is limited to same-format passthrough today —
     i.e. OpenAI Chat Completions inbound against an OpenAI-native
     backend.  Cross-format streaming (Anthropic / Responses inbound)
-    raises ``NotImplementedError`` from ``ChatResponseTranslationEngine``
+    raises ``NotImplementedError`` from ``TranslationEngine``
     until streaming translation lands for those formats.
     """
 
@@ -82,9 +82,9 @@ class OpenAIChatEndpoint(NemoSwitchyardEndpoint):
                     )
             else:
                 switchyard = obj
-            chat_request = OpenAIChatRequest(body)
+            chat_request = ChatRequest.openai_chat(body)
             ctx = ProxyContext()
-            ctx.metadata[CTX_REQUEST_METADATA] = RequestMetadata.from_headers(request.headers)
+            attach_request_metadata(ctx, RequestMetadata.from_headers(request.headers))
             result = await switchyard.call(chat_request, ctx=ctx)
 
             if body.get("stream"):

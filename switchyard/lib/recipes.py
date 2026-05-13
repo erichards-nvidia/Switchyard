@@ -31,7 +31,7 @@ from switchyard.lib.roles import RequestProcessor, ResponseProcessor
 from switchyard.lib.switchyard import Switchyard
 
 if TYPE_CHECKING:
-    from switchyard.lib.backends.backend_tier import BackendTier
+    from switchyard.lib.backends.llm_target import LlmTarget
     from switchyard.lib.factories.latency_service import (
         LatencyServiceEndpoint,
     )
@@ -109,14 +109,14 @@ class SwitchyardRecipes:
     ) -> Switchyard:
         """Direct proxy to an OpenAI-compatible endpoint.
 
-        Chain: ``OpenAILLMBackend`` → ``DefaultResponseTranslator``
+        Chain: dynamic OpenAI passthrough backend → ``TranslationEngine``
 
         Serves OpenAI Chat Completions, OpenAI Responses, and Anthropic
         Messages inbound formats simultaneously — the backend translates
         non-OpenAI requests to Chat Completions via
-        :class:`ChatRequestTranslationEngine`, and the translator converts
+        :class:`TranslationEngine`, and the translator converts
         the response back to the client's original format via
-        :class:`ChatResponseTranslationEngine`.
+        :class:`TranslationEngine`.
 
         Thin wrapper around :class:`PassthroughFactory` — the factory is
         the single source of truth for what a passthrough chain contains.
@@ -127,30 +127,24 @@ class SwitchyardRecipes:
             api_key: API key for the backend LLM provider.
             base_url: Base URL for the backend LLM API (include ``/v1``).
             timeout: Request timeout in seconds, forwarded to the
-                underlying ``OpenAILLMClient``.
-            enable_stats: Wire stats processors + ``StatsLLMBackend``.
+                Rust-owned passthrough backend.
+            enable_stats: Wire stats processors + ``StatsLlmBackend``.
                 Defaults to ``True`` here (recipe path) where embedded
                 Python users typically want switchyard's stats endpoint;
                 the factory's :class:`PassthroughConfig` defaults to
                 ``False`` so config-driven hosts (NMP IGW) don't
                 double-count with their own observability.
         """
-        # Local import: avoids pulling the factory (and the OpenAI SDK
-        # via its ``OpenAILLMClient`` import inside ``build_backend``)
-        # into module load, and avoids a circular import since
-        # ``factories.passthrough`` imports from ``foundation.infra``.
-        from switchyard.lib.backends.backend_tier import BackendTier
+        # Local import avoids loading factory registration at module import time.
         from switchyard.lib.factories.passthrough.factory import (
             PassthroughConfig,
             PassthroughFactory,
         )
 
         config = PassthroughConfig(
-            tier=BackendTier(
-                api_key=api_key,
-                base_url=base_url,
-                timeout=timeout,
-            ),
+            api_key=api_key,
+            base_url=base_url,
+            timeout=timeout,
             enable_stats=enable_stats,
         )
         return _bundle_to_switchyard(
@@ -160,22 +154,22 @@ class SwitchyardRecipes:
         )
 
     @staticmethod
-    def backend_tier_recipe(
-        tier: BackendTier,
+    def llm_target_recipe(
+        target: LlmTarget,
         *,
         enable_stats: bool = True,
         stats_accumulator: StatsAccumulator | None = None,
         extra_request_processors: Sequence[RequestProcessor] = (),
         extra_response_processors: Sequence[ResponseProcessor] = (),
     ) -> Switchyard:
-        """Direct proxy to one generic backend tier.
+        """Direct proxy to one concrete LLM target.
 
         Unlike :meth:`passthrough_recipe`, this honors
-        :attr:`BackendTier.backend_format` and :attr:`BackendTier.tuning`, so it
+        :attr:`LlmTarget.format`, so it
         can build OpenAI-compatible, Anthropic-native, or auto-resolved tiers.
         """
-        from switchyard.lib.backends.multi_llm_backend import MultiLLMBackend
-        from switchyard.lib.backends.stats_llm_backend import StatsLLMBackend
+        from switchyard.lib.backends.multi_llm_backend import build_native_backend
+        from switchyard.lib.backends.stats_llm_backend import StatsLlmBackend
         from switchyard.lib.processors.stats_request_processor import (
             StatsRequestProcessor,
         )
@@ -183,9 +177,7 @@ class SwitchyardRecipes:
             StatsResponseProcessor,
         )
         from switchyard.lib.stats_accumulator import StatsAccumulator
-        from switchyard.lib.translators.default_response_translator import (
-            DefaultResponseTranslator,
-        )
+        from switchyard_rust.translation import TranslationEngine
 
         stats = stats_accumulator or StatsAccumulator()
         request_processors: list[RequestProcessor] = []
@@ -196,15 +188,15 @@ class SwitchyardRecipes:
         request_processors.extend(extra_request_processors)
         response_processors.extend(extra_response_processors)
 
-        backend = MultiLLMBackend.build_backend(tier)
+        backend = build_native_backend(target)
         if enable_stats:
-            backend = StatsLLMBackend(backend, stats)
+            backend = StatsLlmBackend(backend, stats)
 
         return Switchyard(
             request_processors=request_processors or None,
             backend=backend,
             response_processors=response_processors or None,
-            translator=DefaultResponseTranslator(),
+            translator=TranslationEngine(),
         )
 
     # ------------------------------------------------------------------
@@ -222,7 +214,7 @@ class SwitchyardRecipes:
     ) -> Switchyard:
         """Route across many endpoints by Latency Service health verdicts.
 
-        Chain: ``LatencyServiceLLMBackend`` → ``DefaultResponseTranslator``
+        Chain: ``LatencyServiceLLMBackend`` → ``TranslationEngine``
 
         The V2 counterpart to V1's ``latency_service_routing_recipe``.
         Designed for Inference Hub deployments where a central Latency
@@ -233,9 +225,9 @@ class SwitchyardRecipes:
         Like ``passthrough_recipe`` this serves OpenAI Chat Completions,
         OpenAI Responses, and Anthropic Messages inbound formats
         simultaneously — the backend translates non-OpenAI requests to
-        Chat Completions via :class:`ChatRequestTranslationEngine`, and
+        Chat Completions via :class:`TranslationEngine`, and
         the translator converts the response back via
-        :class:`ChatResponseTranslationEngine`.
+        :class:`TranslationEngine`.
 
         Args:
             latency_service_url: Base URL of the Latency Service
@@ -246,10 +238,8 @@ class SwitchyardRecipes:
             poll_timeout_s: Timeout for each health API call.
             max_retries: Max retries on a different endpoint per request.
         """
-        # Local import to avoid pulling the usage case (and its
-        # ``httpx.Client``) into ``SwitchyardRecipes`` at module load
-        # time.  Parallels ``passthrough_recipe``'s local ``OpenAILLMClient``
-        # import for the same reason.
+        # Local import to avoid pulling the usage case into ``SwitchyardRecipes``
+        # at module load time.
         from switchyard.lib.config import LatencyServiceBackendConfig
         from switchyard.lib.factories.latency_service import LatencyServiceFactory
 
@@ -281,20 +271,20 @@ class SwitchyardRecipes:
     ) -> Switchyard:
         """Weighted-coin routing across two configured tiers.
 
-        Chain: ``RandomRoutingLLMBackend → DefaultResponseTranslator``.
+        Chain: ``RandomRoutingRequestProcessor → MultiLlmBackend → TranslationEngine``.
 
         V2 equivalent of V1's ``claude_code_recipe`` random path, minus
         the RouteLLM / HuggingFace / LiteLLM stack.  The
         :class:`RandomRoutingConfig` bundles both tiers and the coin
-        bias; :class:`RandomRoutingLLMBackend` dispatches each tier to
-        the appropriate concrete backend (``OpenAILLMBackend`` for
-        :attr:`BackendFormat.OPENAI`, ``AnthropicNativeLLMBackend`` for
+        bias; :class:`MultiLlmBackend` dispatches each target to
+        the appropriate concrete backend (``OpenAiNativeBackend`` for
+        :attr:`BackendFormat.OPENAI`, ``AnthropicNativeBackend`` for
         :attr:`BackendFormat.ANTHROPIC`) internally.
 
         Like :meth:`passthrough_recipe` this serves OpenAI Chat
         Completions, OpenAI Responses, and Anthropic Messages inbound
         formats simultaneously — each tier's inner backend runs its own
-        :class:`ChatRequestTranslationEngine` normalisation, so the
+        :class:`TranslationEngine` normalisation, so the
         picked wire format is decoupled from the inbound client format.
 
         Migration note: V1 ``router_type="random"`` used an inverted
@@ -306,20 +296,22 @@ class SwitchyardRecipes:
         Example — tiers on the same OpenAI-compat backend::
 
             from switchyard import (
-                BackendFormat, BackendTier, RandomRoutingConfig,
+                BackendFormat, LlmTarget, RandomRoutingConfig,
                 SwitchyardRecipes,
             )
 
             config = RandomRoutingConfig(
-                strong=BackendTier(
+                strong=LlmTarget(
+                    id="strong",
                     model="openai/openai/openai/gpt-5.2",
-                    backend_format=BackendFormat.OPENAI,
+                    format=BackendFormat.OPENAI,
                     api_key=nvidia_api_key,
                     base_url="https://inference-api.nvidia.com/v1",
                 ),
-                weak=BackendTier(
+                weak=LlmTarget(
+                    id="weak",
                     model="openai/nvidia/nvidia/nemotron-3-super-v3",
-                    backend_format=BackendFormat.OPENAI,
+                    format=BackendFormat.OPENAI,
                     api_key=nvidia_api_key,
                     base_url="https://inference-api.nvidia.com/v1",
                 ),
@@ -331,15 +323,17 @@ class SwitchyardRecipes:
         OpenAI-compat weak)::
 
             config = RandomRoutingConfig(
-                strong=BackendTier(
+                strong=LlmTarget(
+                    id="strong",
                     model="claude-opus-4-6",
-                    backend_format=BackendFormat.ANTHROPIC,
+                    format=BackendFormat.ANTHROPIC,
                     api_key=anthropic_key,
                     base_url="https://api.anthropic.com",
                 ),
-                weak=BackendTier(
+                weak=LlmTarget(
+                    id="weak",
                     model="nvidia/moonshotai/kimi-k2.5",
-                    backend_format=BackendFormat.OPENAI,
+                    format=BackendFormat.OPENAI,
                     api_key=nvidia_key,
                     base_url="https://inference-api.nvidia.com/v1",
                 ),
@@ -350,8 +344,10 @@ class SwitchyardRecipes:
             config: The full routing configuration (both tiers + coin
                 bias).  Constructed via :class:`RandomRoutingConfig`.
             rng: Optional pre-seeded :class:`random.Random` for
-                deterministic tests or reproducible A/B runs.  ``None``
-                creates a fresh per-instance RNG.
+                deriving a Rust RNG seed. Deprecated; use
+                ``RandomRoutingConfig.rng_seed`` for deterministic tests
+                or reproducible A/B runs. The Python RNG sequence itself
+                is not preserved.
             preset: Optional name of the
                 :class:`RandomRoutingPresets` factory that produced
                 ``config``.  Surfaced back through
@@ -387,7 +383,7 @@ class SwitchyardRecipes:
                 DeprecationWarning,
                 stacklevel=2,
             )
-            # Get a seed from the pre-built RNG and use the factory path with rng_seed.
+            # Sample a Rust RNG seed from the pre-built RNG and use the factory path.
             # This ensures stats processors and factory-level wiring are used.
             seed = rng.randint(0, 2**32 - 1)
             config = config.model_copy(update={"rng_seed": seed})
@@ -416,8 +412,8 @@ class SwitchyardRecipes:
         """Routing chain steered by an external OSS-router plugin.
 
         Spawns the plugin subprocess at startup, calls it once per
-        request to pick a tier, and dispatches through the existing
-        :class:`OSSRouterLLMBackend`. The plugin is shut down with the
+        request to pick a target, and dispatches through Rust
+        :class:`MultiLlmBackend`. The plugin is shut down with the
         rest of the chain via the standard component-lifecycle hooks.
 
         Chain shape::
@@ -426,16 +422,16 @@ class SwitchyardRecipes:
              *pre_routing_request_processors,
              PluginRoutingRequestProcessor]
                 ↓
-            OSSRouterLLMBackend (+ stats wrapper if enabled)
+            MultiLlmBackend (+ stats wrapper if enabled)
                 ↓
             [StatsResponseProcessor?, *extra_response_processors]
                 ↓
-            DefaultResponseTranslator
+            TranslationEngine
 
         Example::
 
             from switchyard import (
-                BackendFormat, BackendTier,
+                BackendFormat, LlmTarget,
                 OSSRouterConfig, OSSRouterTier,
                 SwitchyardRecipes,
             )
@@ -443,15 +439,17 @@ class SwitchyardRecipes:
             config = OSSRouterConfig(
                 plugin_command=["python", "-u", "examples/oss-routers/echo_router/echo_router.py", "--tier", "weak"],
                 tiers=(
-                    OSSRouterTier(label="strong", tier=BackendTier(
+                    OSSRouterTier(label="strong", tier=LlmTarget(
+                        id="strong",
                         model="openai/openai/gpt-5.2",
-                        backend_format=BackendFormat.OPENAI,
+                        format=BackendFormat.OPENAI,
                         api_key=nvidia_api_key,
                         base_url="https://integrate.api.nvidia.com/v1",
                     )),
-                    OSSRouterTier(label="weak", tier=BackendTier(
+                    OSSRouterTier(label="weak", tier=LlmTarget(
+                        id="weak",
                         model="nvidia/moonshotai/kimi-k2.6",
-                        backend_format=BackendFormat.OPENAI,
+                        format=BackendFormat.OPENAI,
                         api_key=nvidia_api_key,
                         base_url="https://integrate.api.nvidia.com/v1",
                     )),
@@ -519,13 +517,11 @@ class SwitchyardRecipes:
             switchyard noop --port 4000
         """
         from switchyard.lib.backends.noop_llm_backend import NoOpLLMBackend
-        from switchyard.lib.translators.default_response_translator import (
-            DefaultResponseTranslator,
-        )
+        from switchyard_rust.translation import TranslationEngine
 
         return Switchyard(
             backend=NoOpLLMBackend(),
-            translator=DefaultResponseTranslator(),
+            translator=TranslationEngine(),
             request_processors=list(extra_request_processors) or None,
             response_processors=list(extra_response_processors) or None,
         )

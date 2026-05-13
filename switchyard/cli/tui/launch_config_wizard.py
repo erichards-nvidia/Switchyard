@@ -12,7 +12,6 @@ from switchyard.cli.tui.choice_selector import (
     ChoiceSelector,
 )
 from switchyard.cli.tui.model_selector import (
-    ModelCandidate,
     ModelSelector,
     build_model_candidates,
 )
@@ -83,29 +82,6 @@ class LaunchConfigWizard:
             prompt_label=f"{label} model",
             manual_entry_label="model id",
             cycle_label_plural="models",
-        ).select(self.session)
-
-    def select_reasoning_effort(
-        self,
-        *,
-        default: str,
-        choices: list[str],
-    ) -> str:
-        candidates = [
-            ModelCandidate(
-                model_id=choice,
-                group="default" if choice == default else "available",
-            )
-            for choice in choices
-        ]
-        return ModelSelector(
-            title="Claude reasoning effort",
-            candidates=candidates,
-            default=default,
-            allow_manual=False,
-            prompt_label="reasoning",
-            manual_entry_label="reasoning effort",
-            cycle_label_plural="reasoning levels",
         ).select(self.session)
 
     def select_routing_mode(self, *, default: str) -> str:

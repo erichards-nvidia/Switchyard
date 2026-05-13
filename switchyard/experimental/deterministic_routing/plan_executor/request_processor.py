@@ -18,10 +18,10 @@ from switchyard.experimental.deterministic_routing.plan_executor.plan import (
     ExecutionPlan,
     render_execution_plan,
 )
-from switchyard.lib.chat_request.base import ChatRequest, ChatRequestType
 from switchyard.lib.llm_client import OpenAILLMClient
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.roles import RequestProcessor
+from switchyard_rust.core import ChatRequest, ChatRequestType
 
 log = logging.getLogger(__name__)
 
@@ -94,6 +94,7 @@ class PlannerClient(Protocol):
         request_summary: str,
     ) -> str:
         """Return a JSON string that validates as :class:`ExecutionPlan`."""
+        ...
 
 
 class OpenAIChatPlannerClient:
@@ -210,17 +211,13 @@ def _inject_plan(request: ChatRequest, plan_text: str) -> None:
             messages = []
             body["messages"] = messages
         messages.insert(0, {"role": "system", "content": plan_text})
-        return
-
-    if request.request_type is ChatRequestType.ANTHROPIC:
+    elif request.request_type is ChatRequestType.ANTHROPIC:
         existing = body.get("system")
         if isinstance(existing, str) and existing:
             body["system"] = f"{existing}\n\n{plan_text}"
         else:
             body["system"] = plan_text
-        return
-
-    if request.request_type is ChatRequestType.OPENAI_RESPONSES:
+    elif request.request_type is ChatRequestType.OPENAI_RESPONSES:
         raw_input = body.get("input")
         if isinstance(raw_input, str):
             body["input"] = f"{plan_text}\n\nUser request:\n{raw_input}"
@@ -228,6 +225,9 @@ def _inject_plan(request: ChatRequest, plan_text: str) -> None:
             raw_input.insert(0, {"role": "system", "content": plan_text})
         else:
             body["input"] = plan_text
+    else:
+        return
+    request.replace_body(body)
 
 
 def _completion_content(result: Any) -> str:

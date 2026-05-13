@@ -37,12 +37,6 @@ def _format_route(route: Mapping[str, object]) -> list[str]:
     probability = route.get("strong_probability")
     if route_type == "random" and isinstance(probability, (int, float)):
         lines.append(f"strong probability: {float(probability):.2f}")
-    reasoning = _string(route.get("reasoning_effort"))
-    if reasoning:
-        lines.append(f"reasoning effort: {reasoning}")
-    weak_reasoning = _string(route.get("weak_reasoning_effort"))
-    if weak_reasoning:
-        lines.append(f"weak reasoning effort: {weak_reasoning}")
     endpoints = _mapping(route.get("endpoints"))
     primary_endpoint = _mapping(endpoints.get(PRIMARY_TIER))
     primary_base_url = _string(primary_endpoint.get("base_url"))
@@ -69,10 +63,6 @@ def format_route_config(route: LaunchRouteConfig) -> list[str]:
         body["weak_model"] = route.weak_model
     if route.type == "random":
         body["strong_probability"] = route.strong_probability
-    if route.reasoning_effort:
-        body["reasoning_effort"] = route.reasoning_effort
-    if route.weak_reasoning_effort:
-        body["weak_reasoning_effort"] = route.weak_reasoning_effort
     endpoints: dict[str, object] = {}
     for tier, endpoint in (route.endpoints or {}).items():
         endpoint_body: dict[str, object] = {}

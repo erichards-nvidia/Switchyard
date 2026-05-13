@@ -7,10 +7,9 @@ from switchyard.cli.routing.route_builder import (
     LaunchTierConnectivity,
     build_random_routing_config,
 )
-from switchyard.lib.backends.llm_backend_tuning import ReasoningEffort
 from switchyard.lib.factories.random_routing import (
     BackendFormat,
-    BackendTier,
+    LlmTarget,
     RandomRoutingConfig,
 )
 from switchyard.lib.stats_accumulator import StatsAccumulator
@@ -28,7 +27,6 @@ def test_random_launch_routes_use_auto_backend_format_for_both_tiers() -> None:
         type="random",
         model="strong-model",
         weak_model="weak-model",
-        reasoning_effort="low",
     )
 
     config = build_random_routing_config(
@@ -38,9 +36,8 @@ def test_random_launch_routes_use_auto_backend_format_for_both_tiers() -> None:
         timeout=None,
     )
 
-    assert config.strong.backend_format is BackendFormat.AUTO
-    assert config.strong.tuning.reasoning_effort is ReasoningEffort.LOW
-    assert config.weak.backend_format is BackendFormat.AUTO
+    assert config.strong.format is BackendFormat.AUTO
+    assert config.weak.format is BackendFormat.AUTO
 
 
 def test_passthrough_registry_dedupes_endpoints_and_registers_discovered_models(
@@ -60,15 +57,15 @@ def test_passthrough_registry_dedupes_endpoints_and_registers_discovered_models(
     )
 
     config = RandomRoutingConfig(
-        strong=BackendTier(
+        strong=LlmTarget(
             model="strong/model",
-            backend_format=BackendFormat.AUTO,
+            format=BackendFormat.AUTO,
             api_key="primary-key",
             base_url="https://primary.example/v1",
         ),
-        weak=BackendTier(
+        weak=LlmTarget(
             model="weak/model",
-            backend_format=BackendFormat.AUTO,
+            format=BackendFormat.AUTO,
             api_key="weak-key",
             base_url="https://weak.example/v1",
         ),
@@ -105,15 +102,15 @@ def test_passthrough_registry_skips_discovery_when_disabled(monkeypatch) -> None
     )
 
     config = RandomRoutingConfig(
-        strong=BackendTier(
+        strong=LlmTarget(
             model="strong/model",
-            backend_format=BackendFormat.AUTO,
+            format=BackendFormat.AUTO,
             api_key="primary-key",
             base_url="https://primary.example/v1",
         ),
-        weak=BackendTier(
+        weak=LlmTarget(
             model="weak/model",
-            backend_format=BackendFormat.AUTO,
+            format=BackendFormat.AUTO,
             api_key="weak-key",
             base_url="https://weak.example/v1",
         ),

@@ -15,15 +15,6 @@ from openai.types.chat import ChatCompletion
 from openai.types.chat.chat_completion import Choice
 from openai.types.chat.chat_completion_message import ChatCompletionMessage
 
-from switchyard.lib.chat_request import (
-    AnthropicChatRequest,
-    ChatRequestType,
-    OpenAIChatRequest,
-)
-from switchyard.lib.chat_response import (
-    CompletionChatResponse,
-    StreamingChatResponse,
-)
 from switchyard.lib.factories.latency_service import (
     EndpointHealth,
     EndpointHealthStatus,
@@ -33,6 +24,12 @@ from switchyard.lib.factories.latency_service import (
     LatencyServiceLLMBackend,
 )
 from switchyard.lib.proxy_context import ProxyContext
+from switchyard_rust.core import (
+    ChatRequest,
+    ChatRequestType,
+    ChatResponseType,
+    response_type_matches,
+)
 
 LATENCY_SERVICE_URL = "http://latency-service.test:8080"
 
@@ -106,13 +103,13 @@ def _make_completion(
     )
 
 
-def _openai_request(**overrides) -> OpenAIChatRequest:
+def _openai_request(**overrides) -> ChatRequest:
     body: dict = {
         "model": "incoming-model",
         "messages": [{"role": "user", "content": "hi"}],
     }
     body.update(overrides)
-    return OpenAIChatRequest(body)  # type: ignore[arg-type]
+    return ChatRequest.openai_chat(body)  # type: ignore[arg-type]
 
 
 # ---------------------------------------------------------------------------
@@ -331,7 +328,7 @@ class TestRetryDedup:
         ctx = ProxyContext()
         result = await backend.call(ctx, _openai_request())
 
-        assert isinstance(result, CompletionChatResponse)
+        assert response_type_matches(result, ChatResponseType.OPENAI_COMPLETION)
         assert success_mock.called
 
     async def test_all_retries_exhausted_raises(self):
@@ -361,8 +358,8 @@ class TestCall:
         ctx = ProxyContext()
         result = await backend.call(ctx, _openai_request())
 
-        assert isinstance(result, CompletionChatResponse)
-        assert result.body.choices[0].message.content == "world"
+        assert response_type_matches(result, ChatResponseType.OPENAI_COMPLETION)
+        assert result.body["choices"][0]["message"]["content"] == "world"
         assert ctx.metadata["_latency_service_model"] == "model-A"
         assert ctx.metadata["_proxy_actual_model"] == "model-A"
 
@@ -372,7 +369,7 @@ class TestCall:
         backend._clients["model-A"].acompletion = AsyncMock(return_value=stream_mock)
 
         result = await backend.call(ProxyContext(), _openai_request(stream=True))
-        assert isinstance(result, StreamingChatResponse)
+        assert response_type_matches(result, ChatResponseType.OPENAI_STREAM)
 
     async def test_model_id_overrides_incoming_model(self):
         """The selected endpoint model ID should replace the request body's model."""
@@ -387,20 +384,20 @@ class TestCall:
         assert call_kwargs["model"] == "model-A"
 
     async def test_accepts_anthropic_request_via_translation(self):
-        """Non-OpenAI inbound formats go through ChatRequestTranslationEngine."""
+        """Non-OpenAI inbound formats go through TranslationEngine."""
         backend = _make_backend(_config("model-A"))
         backend._clients["model-A"].acompletion = AsyncMock(
             return_value=_make_completion()
         )
 
-        anthropic_req = AnthropicChatRequest({
+        anthropic_req = ChatRequest.anthropic({
             "model": "claude-sonnet-4-20250514",
             "messages": [{"role": "user", "content": "Hi"}],
             "max_tokens": 1024,
         })
         result = await backend.call(ProxyContext(), anthropic_req)
 
-        assert isinstance(result, CompletionChatResponse)
+        assert response_type_matches(result, ChatResponseType.OPENAI_COMPLETION)
         call_kwargs = backend._clients["model-A"].acompletion.call_args.kwargs
         assert call_kwargs["model"] == "model-A"
         assert "messages" in call_kwargs

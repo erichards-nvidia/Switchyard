@@ -17,6 +17,7 @@ from switchyard.lib.live_stats_collector import (
 from switchyard.lib.processors.stats_response_processor_live_collector import (
     StatsResponseProcessor,
 )
+from switchyard_rust.core import ChatResponse
 
 # ---------------------------------------------------------------------------
 # LiveStatsCollector unit tests
@@ -159,23 +160,20 @@ def _make_ctx():
 
 
 def _make_anthropic_usage(input_tokens=10, output_tokens=5, cache_read=0, cache_creation=0):
-    u = MagicMock()
-    u.input_tokens = input_tokens
-    u.output_tokens = output_tokens
-    u.cache_read_input_tokens = cache_read
-    u.cache_creation_input_tokens = cache_creation
-    return u
+    return {
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "cache_read_input_tokens": cache_read,
+        "cache_creation_input_tokens": cache_creation,
+    }
 
 
 async def test_records_anthropic_completion():
-    from switchyard.lib.chat_response.anthropic import AnthropicChatResponse
-
     collector = LiveStatsCollector()
     proc = StatsResponseProcessor(collector)
 
-    body = MagicMock()
-    body.usage = _make_anthropic_usage(input_tokens=100, output_tokens=40, cache_read=30)
-    response = AnthropicChatResponse(body)
+    body = {"usage": _make_anthropic_usage(input_tokens=100, output_tokens=40, cache_read=30)}
+    response = ChatResponse.anthropic_completion(body)
 
     result = await proc.process(_make_ctx(), response)
     assert result is response
@@ -194,20 +192,17 @@ async def test_records_anthropic_completion():
 
 
 async def test_records_openai_completion():
-    from switchyard.lib.chat_response.openai_chat import CompletionChatResponse
-
     collector = LiveStatsCollector()
     proc = StatsResponseProcessor(collector)
 
-    usage = MagicMock()
-    usage.prompt_tokens = 80
-    usage.completion_tokens = 30
-    usage.prompt_tokens_details = MagicMock()
-    usage.prompt_tokens_details.cached_tokens = 15
+    usage = {
+        "prompt_tokens": 80,
+        "completion_tokens": 30,
+        "prompt_tokens_details": {"cached_tokens": 15},
+    }
 
-    body = MagicMock()
-    body.usage = usage
-    response = CompletionChatResponse(body)
+    body = {"usage": usage}
+    response = ChatResponse.openai_completion(body)
 
     await proc.process(_make_ctx(), response)
 
@@ -218,15 +213,35 @@ async def test_records_openai_completion():
     assert s.cache_read_tokens == 15
 
 
-async def test_handles_missing_openai_usage():
-    from switchyard.lib.chat_response.openai_chat import CompletionChatResponse
+async def test_records_rust_context_selected_model_and_target():
+    collector = LiveStatsCollector()
+    proc = StatsResponseProcessor(collector)
+    ctx = _make_ctx()
+    ctx.selected_model = "served-model"
+    ctx.selected_target = "weak"
 
+    await proc.process(
+        ctx,
+        ChatResponse.openai_completion({
+            "usage": {
+                "prompt_tokens": 9,
+                "completion_tokens": 4,
+            },
+        }),
+    )
+
+    rows = collector.tier_breakdown()
+    assert [(model, stats.tier, stats.prompt_tokens) for model, stats in rows] == [
+        ("served-model", "weak", 9),
+    ]
+
+
+async def test_handles_missing_openai_usage():
     collector = LiveStatsCollector()
     proc = StatsResponseProcessor(collector)
 
-    body = MagicMock()
-    body.usage = None
-    response = CompletionChatResponse(body)
+    body = {"usage": None}
+    response = ChatResponse.openai_completion(body)
 
     await proc.process(_make_ctx(), response)
     assert collector.snapshot().request_count == 0
@@ -238,10 +253,7 @@ async def test_handles_missing_openai_usage():
 
 
 async def test_attaches_anthropic_stream_tap():
-    from switchyard.lib.chat_response.anthropic import (
-        AnthropicResponseStream,
-        AnthropicStreamingChatResponse,
-    )
+    from switchyard.lib.chat_response.anthropic import AnthropicResponseStream
 
     collector = LiveStatsCollector()
     proc = StatsResponseProcessor(collector)
@@ -264,7 +276,7 @@ async def test_attaches_anthropic_stream_tap():
         yield stop
 
     stream = AnthropicResponseStream(_events())
-    response = AnthropicStreamingChatResponse(stream)
+    response = ChatResponse.anthropic_stream(stream)
 
     await proc.process(_make_ctx(), response)
 
@@ -287,10 +299,7 @@ async def test_anthropic_tap_delta_input_tokens_fallback():
     message_delta.usage.input_tokens (Optional[int]).  The tap must use
     the delta value as a fallback so the ``in`` counter is non-zero.
     """
-    from switchyard.lib.chat_response.anthropic import (
-        AnthropicResponseStream,
-        AnthropicStreamingChatResponse,
-    )
+    from switchyard.lib.chat_response.anthropic import AnthropicResponseStream
 
     collector = LiveStatsCollector()
     proc = StatsResponseProcessor(collector)
@@ -317,7 +326,7 @@ async def test_anthropic_tap_delta_input_tokens_fallback():
         yield stop
 
     stream = AnthropicResponseStream(_events())
-    response = AnthropicStreamingChatResponse(stream)
+    response = ChatResponse.anthropic_stream(stream)
     await proc.process(_make_ctx(), response)
     [_ async for _ in response.stream]
 
@@ -341,10 +350,7 @@ async def test_attaches_openai_responses_stream_tap():
         ResponseUsage,
     )
 
-    from switchyard.lib.chat_response.openai_responses import (
-        ResponsesApiStream,
-        ResponsesApiStreamingChatResponse,
-    )
+    from switchyard.lib.chat_response.openai_responses import ResponsesApiStream
 
     collector = LiveStatsCollector()
     proc = StatsResponseProcessor(collector)
@@ -364,7 +370,7 @@ async def test_attaches_openai_responses_stream_tap():
             type="response.completed", response=response_obj, sequence_number=1,
         )
 
-    response = ResponsesApiStreamingChatResponse(ResponsesApiStream(_events()))
+    response = ChatResponse.openai_responses_stream(ResponsesApiStream(_events()))
     await proc.process(_make_ctx(), response)
     [_ async for _ in response.stream]
 

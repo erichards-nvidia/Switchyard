@@ -10,10 +10,10 @@ call hits NVIDIA Inference Hub::
 
     inbound ChatRequest
        -> PlanningRequestProcessor          -> real planner LLM call
-       -> OpenAILLMBackend                  -> real downstream LLM call
+       -> OpenAiPassthroughBackend                  -> real downstream LLM call
                                                (request has planner system
                                                 prompt injected)
-       -> CompletionChatResponse
+       -> ChatResponse
 
 A second class also exercises the full classifier+planner chain::
 
@@ -22,15 +22,15 @@ A second class also exercises the full classifier+planner chain::
        -> SignalTierSelectorRequestProcessor
        -> PlanningRequestProcessor          -> real planner LLM call
        -> DeterministicRoutingLLMBackend
-           -> per-tier OpenAILLMBackend     -> real tier LLM call
+           -> per-tier OpenAiPassthroughBackend     -> real tier LLM call
                                                (request has planner system
                                                 prompt injected)
-       -> CompletionChatResponse
+       -> ChatResponse
 
 Sibling pattern to :mod:`tests.e2e.test_llm_classifier_e2e`:
 in-process — drive the processors + backend manually rather than via
 ``Switchyard.call()`` so we get back the typed
-:class:`CompletionChatResponse` and can inspect both the post-injection
+:class:`ChatResponse` and can inspect both the post-injection
 request body and the response.
 
 Because the planner LLM's output is non-deterministic, tests do not
@@ -74,18 +74,12 @@ from switchyard.experimental.deterministic_routing import (
     SignalTierSelectorRequestProcessor,
     TierSelectionDecision,
 )
-from switchyard.lib.backends import OpenAILLMBackend
-from switchyard.lib.backends.backend_tier import BackendFormat, BackendTier
-from switchyard.lib.chat_request import OpenAIChatRequest
-from switchyard.lib.chat_request.base import ChatRequest
-from switchyard.lib.chat_response import CompletionChatResponse
+from switchyard.lib.backends import OpenAiPassthroughBackend
+from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
 from switchyard.lib.chat_response.base import ChatResponse
-from switchyard.lib.llm_client import OpenAILLMClient
-from switchyard.lib.proxy_context import (
-    CTX_PROXY_ACTUAL_MODEL,
-    ProxyContext,
-)
+from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.roles import LLMBackend, RequestProcessor
+from switchyard_rust.core import ChatRequest
 
 from .conftest import get_nvidia_config
 
@@ -132,13 +126,13 @@ def _chat_request(
     user_message: str,
     model: str = "placeholder-rewritten-by-router",
     **body_overrides: Any,
-) -> OpenAIChatRequest:
-    """Build an :class:`OpenAIChatRequest` for the e2e chain.
+) -> ChatRequest:
+    """Build an OpenAI chat :class:`ChatRequest` for the e2e chain.
 
     The default ``model`` is a placeholder because the classifier+planner
     chain routes through :class:`DeterministicRoutingLLMBackend`, which
     rewrites the model per tier.  The planner-only chain uses a plain
-    :class:`OpenAILLMBackend` with no rewrite, so its caller must pass
+    :class:`OpenAiPassthroughBackend` with no rewrite, so its caller must pass
     ``model=BACKEND_MODEL`` explicitly.
     """
     body: dict[str, Any] = {
@@ -147,7 +141,7 @@ def _chat_request(
         "max_tokens": 1024,
     }
     body.update(body_overrides)
-    return OpenAIChatRequest(body)  # type: ignore[arg-type]
+    return ChatRequest.openai_chat(body)
 
 
 def _build_planner_only_chain(
@@ -171,12 +165,10 @@ def _build_planner_only_chain(
             fail_open=fail_open,
         ),
     )
-    backend = OpenAILLMBackend(
-        OpenAILLMClient(
-            api_key=_nvidia["api_key"],
-            base_url=NVIDIA_BASE_URL,
-            timeout=HTTP_TIMEOUT_S,
-        ),
+    backend = OpenAiPassthroughBackend(
+        api_key=_nvidia["api_key"],
+        base_url=NVIDIA_BASE_URL,
+        timeout=HTTP_TIMEOUT_S,
     )
     return [planner], backend
 
@@ -214,9 +206,9 @@ def _build_classifier_planner_chain() -> tuple[
     )
     backend = DeterministicRoutingLLMBackend.from_tiers(
         tiers={
-            label: BackendTier(
+            label: LlmTarget(
                 model=BACKEND_MODEL,
-                backend_format=BackendFormat.OPENAI,
+                format=BackendFormat.OPENAI,
                 api_key=_nvidia["api_key"],
                 base_url=NVIDIA_BASE_URL,
                 timeout=HTTP_TIMEOUT_S,
@@ -235,8 +227,8 @@ async def _call_through_chain(
 ) -> tuple[ProxyContext, ChatResponse]:
     """Run a request through processors + backend in-process.
 
-    Skips the response translator on purpose: returning the typed
-    :class:`CompletionChatResponse` keeps assertions clean.
+    Skips terminal translation on purpose: returning the typed
+    :class:`ChatResponse` keeps assertions clean.
     """
     ctx = ProxyContext()
     for proc in processors:
@@ -245,12 +237,16 @@ async def _call_through_chain(
     return ctx, response
 
 
-def _assistant_text(response: CompletionChatResponse) -> tuple[str, str]:
-    choice = response.body.choices[0]
-    content = choice.message.content or ""
-    extra = getattr(choice.message, "model_extra", None) or {}
-    reasoning = str(extra.get("reasoning_content") or extra.get("reasoning") or "")
+def _assistant_text(response: ChatResponse) -> tuple[str, str]:
+    choice = response.body["choices"][0]
+    message = choice.get("message", {})
+    content = message.get("content") or ""
+    reasoning = str(message.get("reasoning_content") or message.get("reasoning") or "")
     return content, reasoning
+
+
+def _finish_reason(response: ChatResponse) -> object:
+    return response.body["choices"][0].get("finish_reason")
 
 
 # ---------------------------------------------------------------------------
@@ -290,7 +286,7 @@ class TestPlanningRequestProcessorLiveE2E:
 
         ctx, response = await _call_through_chain(processors, backend, request)
 
-        assert isinstance(response, CompletionChatResponse), type(response)
+        assert isinstance(response, ChatResponse), type(response)
 
         plan = ctx.metadata.get(CTX_DETERMINISTIC_EXECUTION_PLAN)
         assert isinstance(plan, ExecutionPlan), (
@@ -321,7 +317,7 @@ class TestPlanningRequestProcessorLiveE2E:
         content, reasoning = _assistant_text(response)
         assert content or reasoning, (
             f"expected non-empty assistant text from live backend; "
-            f"finish_reason={response.body.choices[0].finish_reason!r}"
+            f"finish_reason={_finish_reason(response)!r}"
         )
 
         logger.info(
@@ -349,7 +345,7 @@ class TestPlanningRequestProcessorLiveE2E:
 
         ctx, response = await _call_through_chain(processors, backend, request)
 
-        assert isinstance(response, CompletionChatResponse), type(response)
+        assert isinstance(response, ChatResponse), type(response)
 
         assert CTX_DETERMINISTIC_EXECUTION_PLAN not in ctx.metadata
         assert CTX_DETERMINISTIC_EXECUTION_PLAN_TEXT not in ctx.metadata
@@ -363,7 +359,7 @@ class TestPlanningRequestProcessorLiveE2E:
         content, reasoning = _assistant_text(response)
         assert content or reasoning, (
             f"expected non-empty assistant text from live backend; "
-            f"finish_reason={response.body.choices[0].finish_reason!r}"
+            f"finish_reason={_finish_reason(response)!r}"
         )
 
         logger.info(
@@ -394,7 +390,7 @@ class TestPlanningRequestProcessorLiveE2E:
 
         ctx, response = await _call_through_chain(processors, backend, request)
 
-        assert isinstance(response, CompletionChatResponse), type(response)
+        assert isinstance(response, ChatResponse), type(response)
 
         assert CTX_DETERMINISTIC_EXECUTION_PLAN not in ctx.metadata
         assert CTX_DETERMINISTIC_EXECUTION_PLAN_TEXT not in ctx.metadata
@@ -408,7 +404,7 @@ class TestPlanningRequestProcessorLiveE2E:
         assert content or reasoning, (
             f"expected non-empty assistant text from live backend after "
             f"planner failure; finish_reason="
-            f"{response.body.choices[0].finish_reason!r}"
+            f"{_finish_reason(response)!r}"
         )
 
         logger.info(
@@ -452,7 +448,7 @@ class TestLLMClassifierPlannerLiveE2E:
 
         ctx, response = await _call_through_chain(processors, backend, request)
 
-        assert isinstance(response, CompletionChatResponse), type(response)
+        assert isinstance(response, ChatResponse), type(response)
 
         signals = ctx.metadata.get(CTX_DETERMINISTIC_ROUTE_SIGNALS)
         assert isinstance(signals, RouteSignals), (
@@ -483,7 +479,7 @@ class TestLLMClassifierPlannerLiveE2E:
         assert messages[1]["role"] == "user"
         assert "slow Postgres query" in messages[1]["content"]
 
-        actual_model = ctx.metadata.get(CTX_PROXY_ACTUAL_MODEL)
+        actual_model = ctx.selected_model
         assert actual_model == BACKEND_MODEL, (
             f"unexpected actual model: {actual_model!r}"
         )
@@ -491,7 +487,7 @@ class TestLLMClassifierPlannerLiveE2E:
         content, reasoning = _assistant_text(response)
         assert content or reasoning, (
             f"expected non-empty assistant text from live backend; "
-            f"finish_reason={response.body.choices[0].finish_reason!r}"
+            f"finish_reason={_finish_reason(response)!r}"
         )
 
         logger.info(

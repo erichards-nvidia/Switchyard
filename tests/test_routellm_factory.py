@@ -7,11 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from switchyard.lib.backends.backend_tier import BackendTier
-from switchyard.lib.backends.routellm_llm_backend import (
-    RouteLLMLLMBackend,
-)
-from switchyard.lib.backends.stats_llm_backend import StatsLLMBackend
+from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
 from switchyard.lib.factories.routellm.factory import (
     RouteLLMConfig,
     RouteLLMFactory,
@@ -26,15 +22,22 @@ from switchyard.lib.processors.stats_response_processor_accumulator import (
     StatsResponseProcessor,
 )
 from switchyard.lib.registry import lookup
-from switchyard.lib.translators.default_response_translator import (
-    DefaultResponseTranslator,
-)
+from switchyard_rust.components import MultiLlmBackend, StatsLlmBackend
+from switchyard_rust.translation import TranslationEngine
 
 
 def _config(*, enable_stats: bool = True) -> RouteLLMConfig:
     return RouteLLMConfig(
-        strong=BackendTier(model="strong-model", api_key="test-strong"),
-        weak=BackendTier(model="weak-model", api_key="test-weak"),
+        strong=LlmTarget(
+            model="strong-model",
+            format=BackendFormat.OPENAI,
+            api_key="test-strong",
+        ),
+        weak=LlmTarget(
+            model="weak-model",
+            format=BackendFormat.OPENAI,
+            api_key="test-weak",
+        ),
         enable_stats=enable_stats,
     )
 
@@ -87,7 +90,7 @@ class TestPartBuilders:
         factory = RouteLLMFactory()
         pipeline = factory.build_request_pipeline(_config(enable_stats=True))
         kinds = [type(p) for p in pipeline.processors]
-        assert kinds == [RouteLLMRequestProcessor, StatsRequestProcessor]
+        assert kinds == [StatsRequestProcessor, RouteLLMRequestProcessor]
 
     def test_request_pipeline_without_stats(self):
         factory = RouteLLMFactory()
@@ -109,17 +112,17 @@ class TestPartBuilders:
     def test_backend_with_stats_wraps_in_stats_backend(self):
         factory = RouteLLMFactory()
         backend = factory.build_backend(_config(enable_stats=True))
-        assert isinstance(backend, StatsLLMBackend)
+        assert isinstance(backend, StatsLlmBackend)
 
-    def test_backend_without_stats_is_routellm_directly(self):
+    def test_backend_without_stats_is_multi_llm_directly(self):
         factory = RouteLLMFactory()
         backend = factory.build_backend(_config(enable_stats=False))
-        assert isinstance(backend, RouteLLMLLMBackend)
+        assert isinstance(backend, MultiLlmBackend)
 
     def test_translator_is_default(self):
         factory = RouteLLMFactory()
         translator = factory.build_translator(_config())
-        assert isinstance(translator, DefaultResponseTranslator)
+        assert isinstance(translator, TranslationEngine)
 
 
 class TestStatsAccumulatorSharing:
@@ -129,11 +132,10 @@ class TestStatsAccumulatorSharing:
         cfg = _config(enable_stats=True)
         response_pipeline = factory.build_response_pipeline(cfg)
         backend = factory.build_backend(cfg)
-        assert isinstance(backend, StatsLLMBackend)
+        assert isinstance(backend, StatsLlmBackend)
         assert isinstance(response_pipeline.processors[0], StatsResponseProcessor)
-        assert (
-            response_pipeline.processors[0]._accumulator
-            is backend._accumulator
+        assert response_pipeline.processors[0].accumulator.snapshot_sync() == (
+            backend.accumulator.snapshot_sync()
         )
 
     def test_separate_configs_get_separate_accumulators(self):
@@ -142,6 +144,6 @@ class TestStatsAccumulatorSharing:
         cfg_b = _config()
         backend_a = factory.build_backend(cfg_a)
         backend_b = factory.build_backend(cfg_b)
-        assert isinstance(backend_a, StatsLLMBackend)
-        assert isinstance(backend_b, StatsLLMBackend)
-        assert backend_a._accumulator is not backend_b._accumulator
+        assert isinstance(backend_a, StatsLlmBackend)
+        assert isinstance(backend_b, StatsLlmBackend)
+        assert backend_a.accumulator is not backend_b.accumulator

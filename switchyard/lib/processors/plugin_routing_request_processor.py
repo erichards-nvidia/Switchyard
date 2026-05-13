@@ -7,8 +7,8 @@ The processor owns the :class:`PluginClient` lifecycle through the
 ``startup`` / ``shutdown`` hooks on :class:`RequestProcessor`. On each
 inbound request it builds a normalized
 :class:`RoutingRequestSummary`, asks the plugin for a tier label, and
-stamps the decision on ``ctx.metadata`` so the downstream
-:class:`OSSRouterLLMBackend` can dispatch.
+stamps the selected target/model on ``ProxyContext`` so the downstream
+``MultiLlmBackend`` can dispatch.
 
 When the plugin fails — timeout, crash, malformed response, or an
 explicit error envelope — the processor either falls back to the
@@ -24,7 +24,6 @@ import uuid
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
-from switchyard.lib.backends.oss_router_llm_backend import CTX_OSS_ROUTER_TIER
 from switchyard.lib.plugin import (
     PluginClient,
     PluginCrashError,
@@ -36,12 +35,17 @@ from switchyard.lib.plugin import (
     RoutingRequestSummary,
 )
 from switchyard.lib.roles import RequestProcessor
+from switchyard_rust.components import set_stats_route_label
 
 if TYPE_CHECKING:
-    from switchyard.lib.chat_request.base import ChatRequest
     from switchyard.lib.proxy_context import ProxyContext
+    from switchyard_rust.core import ChatRequest
 
 log = logging.getLogger(__name__)
+
+# Compatibility metadata key; Rust ``MultiLlmBackend`` dispatches from
+# ``ProxyContext.selected_target``.
+CTX_OSS_ROUTER_TIER = "_oss_router_tier"
 
 
 class PluginRoutingRequestProcessor(RequestProcessor):
@@ -71,6 +75,7 @@ class PluginRoutingRequestProcessor(RequestProcessor):
         *,
         plugin_command: str | Sequence[str],
         tier_models: Mapping[str, str],
+        tier_target_ids: Mapping[str, str] | None = None,
         fallback_tier: str | None = None,
         request_timeout_s: float = 5.0,
         handshake_timeout_s: float = 10.0,
@@ -87,6 +92,7 @@ class PluginRoutingRequestProcessor(RequestProcessor):
 
         self._plugin_command = plugin_command
         self._tier_models: dict[str, str] = dict(tier_models)
+        self._tier_target_ids: dict[str, str] = dict(tier_target_ids or tier_models)
         self._tier_labels: tuple[str, ...] = tuple(self._tier_models)
         self._fallback_tier = fallback_tier
         self._request_timeout_s = request_timeout_s
@@ -176,7 +182,7 @@ class PluginRoutingRequestProcessor(RequestProcessor):
                 ),
             )
         self._stamp(ctx, decision.tier, plugin_metadata=decision.metadata)
-        request.body["model"] = self._tier_models[decision.tier]  # type: ignore[attr-defined]
+        request.set_model(self._tier_models[decision.tier])
         return request
 
     def _handle_route_error(
@@ -208,7 +214,7 @@ class PluginRoutingRequestProcessor(RequestProcessor):
             chosen,
             plugin_metadata={"fallback_reason": outcome.message, "fallback_code": outcome.code},
         )
-        request.body["model"] = self._tier_models[chosen]  # type: ignore[attr-defined]
+        request.set_model(self._tier_models[chosen])
         return request
 
     def _handle_failure(
@@ -232,7 +238,7 @@ class PluginRoutingRequestProcessor(RequestProcessor):
             self._fallback_tier,
             plugin_metadata={"fallback_reason": str(exc), "fallback_exception": type(exc).__name__},
         )
-        request.body["model"] = self._tier_models[self._fallback_tier]  # type: ignore[attr-defined]
+        request.set_model(self._tier_models[self._fallback_tier])
         return request
 
     def _stamp(
@@ -244,6 +250,9 @@ class PluginRoutingRequestProcessor(RequestProcessor):
     ) -> None:
         ctx.metadata[CTX_OSS_ROUTER_TIER] = tier
         ctx.metadata["_oss_router_model"] = self._tier_models[tier]
+        set_stats_route_label(ctx, tier)
+        ctx.selected_target = self._tier_target_ids[tier]
+        ctx.selected_model = self._tier_models[tier]
         if plugin_metadata:
             ctx.metadata["_oss_router_plugin_metadata"] = dict(plugin_metadata)
 

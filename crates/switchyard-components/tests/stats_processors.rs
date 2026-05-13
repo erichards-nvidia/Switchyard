@@ -1,0 +1,677 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures_util::StreamExt;
+use serde_json::json;
+use switchyard_components::{
+    RandomRoutingDecision, RandomRoutingTier, StatsAccumulator, StatsBackendLatency,
+    StatsLlmBackend, StatsRequestProcessor, StatsRequestStart, StatsResponseProcessor,
+    StatsRouteLabel,
+};
+use switchyard_core::{
+    ChatRequest, ChatRequestType, ChatResponse, LlmBackend, LlmTargetId, ModelId, ProxyContext,
+    RequestProcessor, ResponseProcessor, Result, StreamEvent, SwitchyardError,
+};
+
+static SUPPORTED_OPENAI_CHAT: [ChatRequestType; 1] = [ChatRequestType::OpenAiChat];
+
+struct FakeBackend {
+    response: Mutex<Option<Result<ChatResponse>>>,
+    calls: Mutex<Vec<Option<String>>>,
+    selected_model: Option<ModelId>,
+    tier: Option<String>,
+    startup_count: AtomicUsize,
+    shutdown_count: AtomicUsize,
+}
+
+impl FakeBackend {
+    fn success(response: ChatResponse) -> Self {
+        Self {
+            response: Mutex::new(Some(Ok(response))),
+            calls: Mutex::new(Vec::new()),
+            selected_model: None,
+            tier: None,
+            startup_count: AtomicUsize::new(0),
+            shutdown_count: AtomicUsize::new(0),
+        }
+    }
+
+    fn error(error: SwitchyardError) -> Self {
+        Self {
+            response: Mutex::new(Some(Err(error))),
+            calls: Mutex::new(Vec::new()),
+            selected_model: None,
+            tier: None,
+            startup_count: AtomicUsize::new(0),
+            shutdown_count: AtomicUsize::new(0),
+        }
+    }
+
+    fn with_selected_model(mut self, model: ModelId) -> Self {
+        self.selected_model = Some(model);
+        self
+    }
+
+    fn with_tier(mut self, tier: impl Into<String>) -> Self {
+        self.tier = Some(tier.into());
+        self
+    }
+
+    fn calls(&self) -> Result<Vec<Option<String>>> {
+        Ok(self
+            .calls
+            .lock()
+            .map_err(|_| SwitchyardError::Other("fake calls mutex poisoned".to_string()))?
+            .clone())
+    }
+}
+
+#[async_trait]
+impl LlmBackend for FakeBackend {
+    fn supported_request_types(&self) -> &[ChatRequestType] {
+        &SUPPORTED_OPENAI_CHAT
+    }
+
+    async fn call(&self, ctx: &mut ProxyContext, request: &ChatRequest) -> Result<ChatResponse> {
+        self.calls
+            .lock()
+            .map_err(|_| SwitchyardError::Other("fake calls mutex poisoned".to_string()))?
+            .push(request.model().map(str::to_string));
+        if let Some(model) = &self.selected_model {
+            ctx.selected_model = Some(model.clone());
+        }
+        if let Some(tier) = &self.tier {
+            ctx.insert(StatsRouteLabel::new(tier.clone()));
+        }
+        self.response
+            .lock()
+            .map_err(|_| SwitchyardError::Other("fake response mutex poisoned".to_string()))?
+            .take()
+            .ok_or_else(|| SwitchyardError::Other("fake response already consumed".to_string()))?
+    }
+
+    async fn startup(&self) -> Result<()> {
+        self.startup_count.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    async fn shutdown(&self) -> Result<()> {
+        self.shutdown_count.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn request_processor_stamps_start_without_mutating_request() -> Result<()> {
+    let processor = StatsRequestProcessor;
+    let request = ChatRequest::openai_chat(json!({"model": "client", "messages": []}));
+    let mut ctx = ProxyContext::new();
+
+    let processed = processor.process(&mut ctx, request.clone()).await?;
+
+    assert_eq!(processed, request);
+    if ctx.get::<StatsRequestStart>().is_none() {
+        return Err(SwitchyardError::Other(
+            "stats request start should be stamped".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn full_stats_chain_shares_one_accumulator_across_all_components() -> Result<()> {
+    let accumulator = StatsAccumulator::new();
+    let request_processor = StatsRequestProcessor;
+    let backend = StatsLlmBackend::new(
+        Arc::new(
+            FakeBackend::success(ChatResponse::openai_completion(json!({
+                "usage": {"prompt_tokens": 12, "completion_tokens": 8}
+            })))
+            .with_selected_model(ModelId::new("served-chain-model")?)
+            .with_tier("strong"),
+        ),
+        accumulator.clone(),
+    );
+    let response_processor = StatsResponseProcessor::new(accumulator.clone());
+    let mut ctx = ProxyContext::new();
+
+    let request = request_processor
+        .process(
+            &mut ctx,
+            ChatRequest::openai_chat(json!({"model": "client-model", "messages": []})),
+        )
+        .await?;
+    let response = backend.call(&mut ctx, &request).await?;
+    response_processor.process(&mut ctx, response).await?;
+
+    let snapshot = accumulator.snapshot()?;
+    assert_eq!(snapshot.total_requests, 1);
+    assert_eq!(snapshot.total_tokens.prompt, 12);
+    assert_eq!(snapshot.total_tokens.completion, 8);
+    assert_eq!(snapshot.routing_overhead.count, 1);
+    let model = model_stats(&snapshot, "served-chain-model")?;
+    assert_eq!(model.calls, 1);
+    assert_eq!(model.model_call_latency.count, 1);
+    assert_eq!(model.total_latency.count, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn backend_wrapper_records_success_using_served_model_and_delegates_lifecycle() -> Result<()>
+{
+    let accumulator = StatsAccumulator::new();
+    let inner = Arc::new(
+        FakeBackend::success(ChatResponse::openai_completion(json!({"id": "ok"})))
+            .with_selected_model(ModelId::new("served-model")?)
+            .with_tier("strong"),
+    );
+    let backend = StatsLlmBackend::new(inner.clone(), accumulator.clone());
+    let request = ChatRequest::openai_chat(json!({"model": "client-model", "messages": []}));
+    let mut ctx = ProxyContext::new();
+
+    assert_eq!(
+        backend.supported_request_types(),
+        &[ChatRequestType::OpenAiChat]
+    );
+    backend.startup().await?;
+    let response = backend.call(&mut ctx, &request).await?;
+    backend.shutdown().await?;
+
+    assert!(matches!(response, ChatResponse::OpenAiCompletion(_)));
+    assert_eq!(inner.startup_count.load(Ordering::SeqCst), 1);
+    assert_eq!(inner.shutdown_count.load(Ordering::SeqCst), 1);
+    assert_eq!(inner.calls()?, vec![Some("client-model".to_string())]);
+    if ctx.get::<StatsBackendLatency>().is_none() {
+        return Err(SwitchyardError::Other(
+            "backend latency should be stamped".to_string(),
+        ));
+    }
+
+    let snapshot = accumulator.snapshot()?;
+    assert_eq!(snapshot.total_requests, 1);
+    let model = model_stats(&snapshot, "served-model")?;
+    assert_eq!(model.calls, 1);
+    assert_eq!(model.errors, 0);
+    assert_eq!(model.tier.as_deref(), Some("strong"));
+    assert_eq!(model.model_call_latency.count, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn backend_wrapper_falls_back_to_request_model_when_backend_does_not_stamp_model(
+) -> Result<()> {
+    let accumulator = StatsAccumulator::new();
+    let backend = StatsLlmBackend::new(
+        Arc::new(FakeBackend::success(ChatResponse::openai_completion(
+            json!({"id": "ok"}),
+        ))),
+        accumulator.clone(),
+    );
+    let request = ChatRequest::openai_chat(json!({"model": "client-fallback", "messages": []}));
+    let mut ctx = ProxyContext::new();
+
+    backend.call(&mut ctx, &request).await?;
+
+    let snapshot = accumulator.snapshot()?;
+    let model = model_stats(&snapshot, "client-fallback")?;
+    assert_eq!(model.calls, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn backend_wrapper_records_errors_and_preserves_original_error() -> Result<()> {
+    let accumulator = StatsAccumulator::new();
+    let inner = Arc::new(
+        FakeBackend::error(SwitchyardError::Upstream("boom".to_string()))
+            .with_selected_model(ModelId::new("served-error-model")?)
+            .with_tier("weak"),
+    );
+    let backend = StatsLlmBackend::new(inner, accumulator.clone());
+    let request = ChatRequest::openai_chat(json!({"model": "client-model", "messages": []}));
+    let mut ctx = ProxyContext::new();
+
+    let Err(error) = backend.call(&mut ctx, &request).await else {
+        return Err(SwitchyardError::Other(
+            "backend wrapper should return inner error".to_string(),
+        ));
+    };
+
+    assert!(matches!(error, SwitchyardError::Upstream(_)));
+    assert!(error.to_string().contains("boom"));
+    let snapshot = accumulator.snapshot()?;
+    assert_eq!(snapshot.total_requests, 1);
+    assert_eq!(snapshot.total_errors, 1);
+    let model = model_stats(&snapshot, "served-error-model")?;
+    assert_eq!(model.calls, 0);
+    assert_eq!(model.errors, 1);
+    assert_eq!(model.tier.as_deref(), Some("weak"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn response_processor_records_openai_usage_latency_and_clamps_negative_overhead() -> Result<()>
+{
+    let accumulator = StatsAccumulator::new();
+    let processor = StatsResponseProcessor::new(accumulator.clone());
+    let mut ctx = ProxyContext::new();
+    ctx.selected_model = Some(ModelId::new("openai-model")?);
+    ctx.insert(StatsRequestStart::now());
+    ctx.insert(StatsBackendLatency(Duration::from_secs(60)));
+
+    let response = ChatResponse::openai_completion(json!({
+        "usage": {
+            "prompt_tokens": 11,
+            "completion_tokens": 5,
+            "prompt_tokens_details": {
+                "cached_tokens": 3,
+                "cache_creation_tokens": 2
+            },
+            "completion_tokens_details": {
+                "reasoning_tokens": 4
+            }
+        }
+    }));
+    let processed = processor.process(&mut ctx, response).await?;
+
+    assert!(matches!(processed, ChatResponse::OpenAiCompletion(_)));
+    let snapshot = accumulator.snapshot()?;
+    assert_eq!(snapshot.total_requests, 0);
+    assert_eq!(snapshot.total_tokens.prompt, 11);
+    assert_eq!(snapshot.total_tokens.completion, 5);
+    assert_eq!(snapshot.total_tokens.cached, 3);
+    assert_eq!(snapshot.total_tokens.cache_creation, 2);
+    assert_eq!(snapshot.total_tokens.reasoning, 4);
+    assert_eq!(snapshot.routing_overhead.count, 1);
+    assert_eq!(snapshot.routing_overhead.max_ms, 0.0);
+    let model = model_stats(&snapshot, "openai-model")?;
+    assert_eq!(model.total_latency.count, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn response_processor_sums_anthropic_cache_buckets_into_prompt_tokens() -> Result<()> {
+    let accumulator = StatsAccumulator::new();
+    let processor = StatsResponseProcessor::new(accumulator.clone());
+    let mut ctx = ProxyContext::new();
+    ctx.selected_model = Some(ModelId::new("claude-model")?);
+
+    let response = ChatResponse::anthropic_completion(json!({
+        "usage": {
+            "input_tokens": 10,
+            "output_tokens": 6,
+            "cache_read_input_tokens": 3,
+            "cache_creation_input_tokens": 2,
+            "output_tokens_details": {"reasoning_tokens": 1}
+        }
+    }));
+    processor.process(&mut ctx, response).await?;
+
+    let snapshot = accumulator.snapshot()?;
+    let model = model_stats(&snapshot, "claude-model")?;
+    assert_eq!(model.prompt_tokens, 15);
+    assert_eq!(model.completion_tokens, 6);
+    assert_eq!(model.cached_tokens, 3);
+    assert_eq!(model.cache_creation_tokens, 2);
+    assert_eq!(model.reasoning_tokens, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn streaming_response_is_forwarded_and_records_nested_responses_usage() -> Result<()> {
+    let accumulator = StatsAccumulator::new();
+    let processor = StatsResponseProcessor::new(accumulator.clone());
+    let mut ctx = ProxyContext::new();
+    ctx.selected_model = Some(ModelId::new("responses-model")?);
+    ctx.insert(StatsRequestStart::now());
+
+    let events = vec![
+        StreamEvent::Json(json!({"type": "response.output_text.delta", "delta": "hi"})),
+        StreamEvent::Json(json!({
+            "type": "response.in_progress",
+            "response": {"usage": null}
+        })),
+        StreamEvent::Json(json!({
+            "type": "response.completed",
+            "response": {
+                "usage": {
+                    "input_tokens": 8,
+                    "output_tokens": 13,
+                    "input_tokens_details": {"cached_tokens": 5}
+                }
+            }
+        })),
+    ];
+    let stream_events = events.clone();
+    let stream = futures_util::stream::iter(stream_events.into_iter().map(Ok));
+    let response = ChatResponse::OpenAiResponsesStream(Box::pin(stream));
+
+    let processed = processor.process(&mut ctx, response).await?;
+    let drained = drain_responses_stream(processed).await?;
+
+    assert_eq!(drained, events);
+    let snapshot = accumulator.snapshot()?;
+    let model = model_stats(&snapshot, "responses-model")?;
+    assert_eq!(model.prompt_tokens, 8);
+    assert_eq!(model.completion_tokens, 13);
+    assert_eq!(model.cached_tokens, 5);
+    assert_eq!(model.total_latency.count, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn openai_chat_stream_records_first_usage_chunk_only_with_details() -> Result<()> {
+    let accumulator = StatsAccumulator::new();
+    let processor = StatsResponseProcessor::new(accumulator.clone());
+    let mut ctx = ProxyContext::new();
+    ctx.selected_model = Some(ModelId::new("chat-stream-model")?);
+
+    let events = vec![
+        StreamEvent::Json(json!({"usage": null})),
+        StreamEvent::Json(json!({"choices": [{"delta": {"content": "hi"}}]})),
+        StreamEvent::Json(json!({
+            "usage": {
+                "prompt_tokens": 20,
+                "completion_tokens": 7,
+                "prompt_tokens_details": {"cached_tokens": 4},
+                "completion_tokens_details": {"reasoning_tokens": 2}
+            }
+        })),
+        StreamEvent::Json(json!({
+            "usage": {"prompt_tokens": 200, "completion_tokens": 70}
+        })),
+    ];
+    let stream = futures_util::stream::iter(events.clone().into_iter().map(Ok));
+    let processed = processor
+        .process(&mut ctx, ChatResponse::OpenAiStream(Box::pin(stream)))
+        .await?;
+    let drained = drain_openai_stream(processed).await?;
+
+    assert_eq!(drained, events);
+    let snapshot = accumulator.snapshot()?;
+    let model = model_stats(&snapshot, "chat-stream-model")?;
+    assert_eq!(model.prompt_tokens, 20);
+    assert_eq!(model.completion_tokens, 7);
+    assert_eq!(model.cached_tokens, 4);
+    assert_eq!(model.reasoning_tokens, 2);
+    assert_eq!(model.total_latency.count, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn anthropic_stream_merges_start_and_delta_usage_and_commits_once_at_stop() -> Result<()> {
+    let accumulator = StatsAccumulator::new();
+    let processor = StatsResponseProcessor::new(accumulator.clone());
+    let mut ctx = ProxyContext::new();
+    ctx.selected_model = Some(ModelId::new("claude-stream-model")?);
+    ctx.insert(StatsRequestStart::now());
+
+    let events = vec![
+        StreamEvent::Json(json!({
+            "type": "message_start",
+            "message": {
+                "usage": {
+                    "input_tokens": 50,
+                    "cache_read_input_tokens": 10,
+                    "cache_creation_input_tokens": 5
+                }
+            }
+        })),
+        StreamEvent::Json(json!({
+            "type": "message_delta",
+            "usage": {"output_tokens": 20}
+        })),
+        StreamEvent::Json(json!({"type": "message_stop"})),
+        StreamEvent::Json(json!({"type": "message_stop"})),
+    ];
+    let stream = futures_util::stream::iter(events.clone().into_iter().map(Ok));
+    let processed = processor
+        .process(&mut ctx, ChatResponse::AnthropicStream(Box::pin(stream)))
+        .await?;
+    let drained = drain_anthropic_stream(processed).await?;
+
+    assert_eq!(drained, events);
+    let snapshot = accumulator.snapshot()?;
+    let model = model_stats(&snapshot, "claude-stream-model")?;
+    assert_eq!(model.prompt_tokens, 65);
+    assert_eq!(model.completion_tokens, 20);
+    assert_eq!(model.cached_tokens, 10);
+    assert_eq!(model.cache_creation_tokens, 5);
+    assert_eq!(model.total_latency.count, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn anthropic_stream_delta_input_tokens_override_zero_start_tokens() -> Result<()> {
+    let accumulator = StatsAccumulator::new();
+    let processor = StatsResponseProcessor::new(accumulator.clone());
+    let mut ctx = ProxyContext::new();
+    ctx.selected_model = Some(ModelId::new("claude-delta-input")?);
+
+    let events = vec![
+        StreamEvent::Json(json!({
+            "type": "message_start",
+            "message": {"usage": {"input_tokens": 0}}
+        })),
+        StreamEvent::Json(json!({
+            "type": "message_delta",
+            "usage": {"input_tokens": 75, "output_tokens": 30}
+        })),
+        StreamEvent::Json(json!({"type": "message_stop"})),
+    ];
+    let stream = futures_util::stream::iter(events.into_iter().map(Ok));
+    let processed = processor
+        .process(&mut ctx, ChatResponse::AnthropicStream(Box::pin(stream)))
+        .await?;
+    let _ = drain_anthropic_stream(processed).await?;
+
+    let snapshot = accumulator.snapshot()?;
+    let model = model_stats(&snapshot, "claude-delta-input")?;
+    assert_eq!(model.prompt_tokens, 75);
+    assert_eq!(model.completion_tokens, 30);
+    Ok(())
+}
+
+#[tokio::test]
+async fn stream_without_usage_passes_through_without_creating_stats_entry() -> Result<()> {
+    let accumulator = StatsAccumulator::new();
+    let processor = StatsResponseProcessor::new(accumulator.clone());
+    let mut ctx = ProxyContext::new();
+    ctx.selected_model = Some(ModelId::new("no-usage-stream")?);
+
+    let events = vec![
+        StreamEvent::Json(json!({"choices": [{"delta": {"content": "a"}}]})),
+        StreamEvent::Text("plain text ignored".to_string()),
+    ];
+    let stream = futures_util::stream::iter(events.clone().into_iter().map(Ok));
+    let processed = processor
+        .process(&mut ctx, ChatResponse::OpenAiStream(Box::pin(stream)))
+        .await?;
+
+    assert_eq!(drain_openai_stream(processed).await?, events);
+    assert!(accumulator.snapshot()?.models.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn buffered_response_without_usage_records_zero_token_model_entry() -> Result<()> {
+    let accumulator = StatsAccumulator::new();
+    let processor = StatsResponseProcessor::new(accumulator.clone());
+    let mut ctx = ProxyContext::new();
+    ctx.selected_model = Some(ModelId::new("missing-usage-model")?);
+
+    processor
+        .process(
+            &mut ctx,
+            ChatResponse::openai_completion(json!({"id": "no-usage"})),
+        )
+        .await?;
+
+    let snapshot = accumulator.snapshot()?;
+    let model = model_stats(&snapshot, "missing-usage-model")?;
+    assert_eq!(model.prompt_tokens, 0);
+    assert_eq!(model.completion_tokens, 0);
+    assert_eq!(snapshot.total_tokens.total, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn malformed_usage_values_are_ignored_without_wrapping_or_panicking() -> Result<()> {
+    let accumulator = StatsAccumulator::new();
+    let processor = StatsResponseProcessor::new(accumulator.clone());
+    let mut ctx = ProxyContext::new();
+    ctx.selected_model = Some(ModelId::new("malformed-usage-model")?);
+
+    processor
+        .process(
+            &mut ctx,
+            ChatResponse::openai_completion(json!({
+                "usage": {
+                    "prompt_tokens": -1,
+                    "completion_tokens": "bad",
+                    "input_tokens": 9,
+                    "output_tokens": true,
+                    "prompt_tokens_details": {"cached_tokens": null},
+                    "completion_tokens_details": {"reasoning_tokens": 3.5}
+                }
+            })),
+        )
+        .await?;
+
+    let snapshot = accumulator.snapshot()?;
+    let model = model_stats(&snapshot, "malformed-usage-model")?;
+    assert_eq!(model.prompt_tokens, 9);
+    assert_eq!(model.completion_tokens, 0);
+    assert_eq!(model.cached_tokens, 0);
+    assert_eq!(model.reasoning_tokens, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn response_processor_uses_random_routing_decision_for_tier_rollups() -> Result<()> {
+    let accumulator = StatsAccumulator::new();
+    let processor = StatsResponseProcessor::new(accumulator.clone());
+    let mut ctx = ProxyContext::new();
+    ctx.selected_model = Some(ModelId::new("weak-model")?);
+    ctx.insert(RandomRoutingDecision {
+        tier: RandomRoutingTier::Weak,
+        selected_target: LlmTargetId::from_static("weak"),
+        selected_model: ModelId::new("weak-model")?,
+        original_model: Some("client-model".to_string()),
+        strong_probability: 0.25,
+        draw: 0.75,
+    });
+
+    processor
+        .process(
+            &mut ctx,
+            ChatResponse::openai_completion(json!({
+                "usage": {"prompt_tokens": 4, "completion_tokens": 9}
+            })),
+        )
+        .await?;
+
+    let snapshot = accumulator.snapshot()?;
+    let tier = snapshot
+        .tiers
+        .get("weak")
+        .ok_or_else(|| SwitchyardError::Other("weak tier should be present".to_string()))?;
+    assert_eq!(tier.model, "weak-model");
+    assert_eq!(tier.prompt_tokens, 4);
+    assert_eq!(tier.completion_tokens, 9);
+    assert_eq!(tier.total_tokens, 13);
+    Ok(())
+}
+
+#[tokio::test]
+async fn explicit_stats_route_label_takes_precedence_over_random_routing_decision() -> Result<()> {
+    let accumulator = StatsAccumulator::new();
+    let processor = StatsResponseProcessor::new(accumulator.clone());
+    let mut ctx = ProxyContext::new();
+    ctx.selected_model = Some(ModelId::new("labeled-model")?);
+    ctx.insert(StatsRouteLabel::new("plugin"));
+    ctx.insert(RandomRoutingDecision {
+        tier: RandomRoutingTier::Weak,
+        selected_target: LlmTargetId::from_static("weak"),
+        selected_model: ModelId::new("labeled-model")?,
+        original_model: None,
+        strong_probability: 0.25,
+        draw: 0.75,
+    });
+
+    processor
+        .process(
+            &mut ctx,
+            ChatResponse::openai_completion(json!({
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1}
+            })),
+        )
+        .await?;
+
+    let snapshot = accumulator.snapshot()?;
+    let model = model_stats(&snapshot, "labeled-model")?;
+    assert_eq!(model.tier.as_deref(), Some("plugin"));
+    let plugin = snapshot
+        .tiers
+        .get("plugin")
+        .ok_or_else(|| SwitchyardError::Other("plugin tier should be present".to_string()))?;
+    assert_eq!(plugin.model, "labeled-model");
+    assert_eq!(plugin.calls, 0);
+    assert_eq!(plugin.prompt_tokens, 1);
+    assert_eq!(plugin.completion_tokens, 1);
+    assert!(!snapshot.tiers.contains_key("weak"));
+    Ok(())
+}
+
+async fn drain_responses_stream(response: ChatResponse) -> Result<Vec<StreamEvent>> {
+    let ChatResponse::OpenAiResponsesStream(mut stream) = response else {
+        return Err(SwitchyardError::Other(
+            "response should remain an OpenAI Responses stream".to_string(),
+        ));
+    };
+    let mut events = Vec::new();
+    while let Some(event) = stream.next().await {
+        events.push(event?);
+    }
+    Ok(events)
+}
+
+async fn drain_openai_stream(response: ChatResponse) -> Result<Vec<StreamEvent>> {
+    let ChatResponse::OpenAiStream(mut stream) = response else {
+        return Err(SwitchyardError::Other(
+            "response should remain an OpenAI stream".to_string(),
+        ));
+    };
+    let mut events = Vec::new();
+    while let Some(event) = stream.next().await {
+        events.push(event?);
+    }
+    Ok(events)
+}
+
+async fn drain_anthropic_stream(response: ChatResponse) -> Result<Vec<StreamEvent>> {
+    let ChatResponse::AnthropicStream(mut stream) = response else {
+        return Err(SwitchyardError::Other(
+            "response should remain an Anthropic stream".to_string(),
+        ));
+    };
+    let mut events = Vec::new();
+    while let Some(event) = stream.next().await {
+        events.push(event?);
+    }
+    Ok(events)
+}
+
+fn model_stats<'a>(
+    snapshot: &'a switchyard_components::StatsSnapshot,
+    model: &str,
+) -> Result<&'a switchyard_components::ModelStatsSnapshot> {
+    snapshot
+        .models
+        .get(model)
+        .ok_or_else(|| SwitchyardError::Other(format!("model stats missing for {model}")))
+}

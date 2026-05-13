@@ -40,16 +40,9 @@ from typing import Any
 
 import pytest
 
-from switchyard.lib.backends.backend_tier import (
+from switchyard.lib.backends.llm_target import (
     BackendFormat,
-    BackendTier,
-)
-from switchyard.lib.backends.routellm_llm_backend import (
-    CTX_ROUTELLM_TIER,
-)
-from switchyard.lib.chat_request.openai_chat import OpenAIChatRequest
-from switchyard.lib.chat_response.openai_chat import (
-    CompletionChatResponse,
+    LlmTarget,
 )
 from switchyard.lib.factories.routellm import (
     RouteLLMConfig,
@@ -57,9 +50,11 @@ from switchyard.lib.factories.routellm import (
 )
 from switchyard.lib.middleware_bundle import MiddlewareBundle
 from switchyard.lib.processors.routellm_request_processor import (
+    CTX_ROUTELLM_TIER,
     RouteLLMRequestProcessor,
 )
 from switchyard.lib.proxy_context import CTX_PROXY_ACTUAL_MODEL, ProxyContext
+from switchyard_rust.core import ChatRequest, ChatResponseType, response_type_matches
 
 from .conftest import get_nvidia_config
 
@@ -71,7 +66,7 @@ logger = logging.getLogger(__name__)
 # OPENAI_API_KEY to be set in the environment. Bind it to NVIDIA_API_KEY if
 # present, otherwise to a sentinel — the actual classifier scoring runs
 # locally and the Inference Hub calls in this test use the explicit api_key
-# on each BackendTier, not this env var.
+# on each LlmTarget, not this env var.
 os.environ.setdefault("OPENAI_API_KEY", os.environ.get("NVIDIA_API_KEY", "dummy-for-import"))
 
 # Skip the whole module when routellm isn't installed. ``importorskip``
@@ -129,17 +124,17 @@ def routellm_config(nvidia_config: dict[str, Any]) -> RouteLLMConfig:
         or "azure/openai/gpt-5.2-mini"
     )
     return RouteLLMConfig(
-        strong=BackendTier(
+        strong=LlmTarget(
             model=strong_model,
             api_key=nvidia_config["api_key"],
             base_url=nvidia_config["base_url"],
-            backend_format=BackendFormat.OPENAI,
+            format=BackendFormat.OPENAI,
         ),
-        weak=BackendTier(
+        weak=LlmTarget(
             model=weak_model,
             api_key=nvidia_config["api_key"],
             base_url=nvidia_config["base_url"],
-            backend_format=BackendFormat.OPENAI,
+            format=BackendFormat.OPENAI,
         ),
         threshold=0.5,
         router_type=ROUTER_TYPE,
@@ -229,7 +224,7 @@ class TestRoutingDecision:
         await proc.startup()
         try:
             ctx = ProxyContext()
-            req = OpenAIChatRequest({
+            req = ChatRequest.openai_chat({
                 "model": "placeholder",
                 "messages": [
                     {"role": "user", "content": "what is 2+2?"},
@@ -315,7 +310,7 @@ async def _shutdown_chain(bundle: MiddlewareBundle) -> None:
 
 async def _call_through_chain(
     bundle: MiddlewareBundle,
-    request: OpenAIChatRequest,
+    request: ChatRequest,
 ) -> tuple[ProxyContext, Any]:
     """Run a request through the bundle's full chain, returning ctx + response."""
     ctx = ProxyContext()
@@ -326,8 +321,8 @@ async def _call_through_chain(
     return ctx, response
 
 
-def _chat_request(prompt: str = "What is 2+2? Reply with just the number.") -> OpenAIChatRequest:
-    return OpenAIChatRequest({
+def _chat_request(prompt: str = "What is 2+2? Reply with just the number.") -> ChatRequest:
+    return ChatRequest.openai_chat({
         "model": "placeholder",  # routellm rewrites this to the picked tier's model
         "messages": [{"role": "user", "content": prompt}],
         "max_tokens": 32,
@@ -360,17 +355,17 @@ class TestEndToEndCompletion:
             os.environ.get("ROUTELLM_E2E_WEAK_MODEL") or "azure/openai/gpt-5.2-mini"
         )
         return RouteLLMConfig(
-            strong=BackendTier(
+            strong=LlmTarget(
                 model=strong_model,
                 api_key=nvidia_config["api_key"],
                 base_url=nvidia_config["base_url"],
-                backend_format=BackendFormat.OPENAI,
+                format=BackendFormat.OPENAI,
             ),
-            weak=BackendTier(
+            weak=LlmTarget(
                 model=weak_model,
                 api_key=nvidia_config["api_key"],
                 base_url=nvidia_config["base_url"],
-                backend_format=BackendFormat.OPENAI,
+                format=BackendFormat.OPENAI,
             ),
             threshold=threshold,
             router_type=ROUTER_TYPE,
@@ -391,13 +386,13 @@ class TestEndToEndCompletion:
 
         assert ctx.metadata[CTX_ROUTELLM_TIER] == "strong"
         assert ctx.metadata[CTX_PROXY_ACTUAL_MODEL] == cfg.strong.model
-        assert isinstance(response, CompletionChatResponse), type(response).__name__
+        assert response_type_matches(response, ChatResponseType.OPENAI_COMPLETION), type(response).__name__
 
-        choice = response.body.choices[0]
-        content = choice.message.content or ""
+        choice = response.body["choices"][0]
+        content = choice["message"].get("content") or ""
         assert content.strip(), (
-            f"Expected non-empty completion; finish_reason={choice.finish_reason!r} "
-            f"usage={response.body.usage}"
+            f"Expected non-empty completion; finish_reason={choice.get('finish_reason')!r} "
+            f"usage={response.body.get('usage')}"
         )
         logger.info(
             "[strong] model=%s content[:80]=%r",
@@ -417,13 +412,13 @@ class TestEndToEndCompletion:
 
         assert ctx.metadata[CTX_ROUTELLM_TIER] == "weak"
         assert ctx.metadata[CTX_PROXY_ACTUAL_MODEL] == cfg.weak.model
-        assert isinstance(response, CompletionChatResponse), type(response).__name__
+        assert response_type_matches(response, ChatResponseType.OPENAI_COMPLETION), type(response).__name__
 
-        choice = response.body.choices[0]
-        content = choice.message.content or ""
+        choice = response.body["choices"][0]
+        content = choice["message"].get("content") or ""
         assert content.strip(), (
-            f"Expected non-empty completion; finish_reason={choice.finish_reason!r} "
-            f"usage={response.body.usage}"
+            f"Expected non-empty completion; finish_reason={choice.get('finish_reason')!r} "
+            f"usage={response.body.get('usage')}"
         )
         logger.info(
             "[weak] model=%s content[:80]=%r",

@@ -13,7 +13,7 @@ Typed, composable LLM routing and format translation for Python. Route traffic b
 - **Protocol Translation** — convert between OpenAI Chat, Anthropic Messages, and OpenAI Responses formats
 - **Multi-Backend Routing** — random routing, RouteLLM cost-optimized routing, or custom routers
 - **Strong Types** — typed request/response containers for OpenAI, Anthropic, and Responses APIs
-- **Four-Role Chain** — composable RequestProcessor → LLMBackend → ResponseProcessor → ResponseTranslator architecture
+- **Composable Chain** — RequestProcessor → LLMBackend → ResponseProcessor → TranslationEngine architecture
 - **One-Command Launchers** — `switchyard launch claude` and `switchyard launch codex` spin up a local proxy and drop you into the target CLI
 - **Statistics & Telemetry** — collect per-request stats (latency, tokens, cost) and export to observability backends
 - **Health-Aware Routing** — multi-endpoint routing with automatic fallback on failed backends
@@ -57,8 +57,9 @@ curl http://localhost:4000/v1/chat/completions \
 ### 3. Use as a Python library
 
 ```python
-from switchyard import OpenAIChatRequest, SwitchyardRecipes
 import asyncio
+
+from switchyard import ChatRequest, SwitchyardRecipes
 
 switchyard = SwitchyardRecipes.passthrough_recipe(
     api_key="sk-...",
@@ -66,7 +67,7 @@ switchyard = SwitchyardRecipes.passthrough_recipe(
 )
 
 async def main():
-    request = OpenAIChatRequest({
+    request = ChatRequest.openai_chat({
         "model": "gpt-4o",
         "messages": [{"role": "user", "content": "What is 2+2?"}],
     })
@@ -81,7 +82,7 @@ asyncio.run(main())
 Switchyard routes requests through a **four-role chain**:
 
 ```
-RequestProcessor* → LLMBackend → ResponseProcessor* → ResponseTranslator
+RequestProcessor* → LLMBackend → ResponseProcessor* → TranslationEngine
 ```
 
 Each role has a single async method:
@@ -91,7 +92,7 @@ Each role has a single async method:
 | `RequestProcessor` | `async process(ctx, request)` | Pre-process request (auth, routing decisions, rate-limiting) |
 | `LLMBackend` | `async call(ctx, request)` | Make the actual LLM API call |
 | `ResponseProcessor` | `async process(ctx, response)` | Post-process response (logging, stats collection) |
-| `ResponseTranslator` | `async translate(ctx, request, response)` | Convert response to client's inbound format |
+| `TranslationEngine` | `async translate(ctx, request, response)` | Convert response to client's inbound format |
 
 Request and response types are **strongly typed** (`ChatRequest`, `ChatResponse` with OpenAI/Anthropic/Responses subtypes), so you get IDE autocompletion and type checking across the chain.
 

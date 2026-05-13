@@ -7,20 +7,20 @@ from __future__ import annotations
 
 from typing import Any
 
-from switchyard.lib.backends.backend_tier import BackendTier
-from switchyard.lib.backends.routellm_llm_backend import (
-    CTX_ROUTELLM_TIER,
-)
-from switchyard.lib.chat_request.openai_chat import OpenAIChatRequest
-from switchyard.lib.chat_request.openai_responses import (
-    ResponsesChatRequest,
-)
+from switchyard.lib.backends.llm_target import LlmTarget
 from switchyard.lib.factories.routellm.factory import RouteLLMConfig
 from switchyard.lib.processors.routellm_request_processor import (
+    CTX_ROUTELLM_TIER,
     RouteLLMRequestProcessor,
     _extract_user_prompt,
 )
+from switchyard.lib.processors.stats_request_processor import StatsRequestProcessor
+from switchyard.lib.processors.stats_response_processor_accumulator import (
+    StatsResponseProcessor,
+)
 from switchyard.lib.proxy_context import ProxyContext
+from switchyard_rust.components import StatsAccumulator
+from switchyard_rust.core import ChatRequest, ChatResponse
 
 
 class FakeClassifier:
@@ -37,14 +37,14 @@ class FakeClassifier:
 
 def _config(threshold: float = 0.5) -> RouteLLMConfig:
     return RouteLLMConfig(
-        strong=BackendTier(model="strong-model"),
-        weak=BackendTier(model="weak-model"),
+        strong=LlmTarget(model="strong-model"),
+        weak=LlmTarget(model="weak-model"),
         threshold=threshold,
     )
 
 
-def _openai_request(messages: list[dict[str, Any]]) -> OpenAIChatRequest:
-    return OpenAIChatRequest({"model": "x", "messages": messages})
+def _openai_request(messages: list[dict[str, Any]]) -> ChatRequest:
+    return ChatRequest.openai_chat({"model": "x", "messages": messages})
 
 
 class TestPromptExtraction:
@@ -78,11 +78,11 @@ class TestPromptExtraction:
         assert _extract_user_prompt(req) is None
 
     def test_responses_string_input(self):
-        req = ResponsesChatRequest({"model": "x", "input": "hello via responses"})
+        req = ChatRequest.openai_responses({"model": "x", "input": "hello via responses"})
         assert _extract_user_prompt(req) == "hello via responses"
 
     def test_responses_list_input(self):
-        req = ResponsesChatRequest({
+        req = ChatRequest.openai_responses({
             "model": "x",
             "input": [{"role": "user", "content": "responses-msg"}],
         })
@@ -147,6 +147,33 @@ class TestRouteLLMRequestProcessor:
         req = _openai_request([{"role": "user", "content": "anything"}])
         await proc.process(ctx, req)
         assert ctx.metadata[CTX_ROUTELLM_TIER] == "strong"
+
+    async def test_selected_tier_feeds_rust_stats_rollup(self):
+        proc = RouteLLMRequestProcessor(_config(threshold=0.5), classifier=FakeClassifier(0.2))
+        stats = StatsAccumulator()
+        ctx = ProxyContext()
+        req = await StatsRequestProcessor().process(
+            ctx,
+            _openai_request([{"role": "user", "content": "trivial question"}]),
+        )
+
+        await proc.process(ctx, req)
+        selected_model = ctx.selected_model
+        assert selected_model == "weak-model"
+        await stats.record_success(selected_model)
+        await StatsResponseProcessor(stats).process(
+            ctx,
+            ChatResponse.openai_completion({
+                "model": "weak-model",
+                "usage": {"prompt_tokens": 3, "completion_tokens": 4},
+            }),
+        )
+
+        snapshot = stats.snapshot_sync()
+        assert snapshot["models"]["weak-model"]["tier"] == "weak"
+        assert snapshot["tiers"]["weak"]["model"] == "weak-model"
+        assert snapshot["tiers"]["weak"]["calls"] == 1
+        assert snapshot["tiers"]["weak"]["total_tokens"] == 7
 
     async def test_injected_classifier_skips_resource_cache(self):
         # Sanity: shutdown() is a no-op when the classifier was injected.

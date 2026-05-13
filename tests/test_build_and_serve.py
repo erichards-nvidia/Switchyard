@@ -30,15 +30,19 @@ from openai.types.chat.chat_completion import Choice
 from openai.types.chat.chat_completion_message import ChatCompletionMessage
 from openai.types.completion_usage import CompletionUsage
 
-from switchyard.lib.chat_request.base import ChatRequest, ChatRequestType
-from switchyard.lib.chat_response.base import ChatResponse
-from switchyard.lib.chat_response.openai_chat import CompletionChatResponse
 from switchyard.lib.endpoints.base import Endpoint
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.roles import LLMBackend
 from switchyard.lib.switchyard import Switchyard
-from switchyard.lib.translators.default_response_translator import DefaultResponseTranslator
 from switchyard.server import server_util
+from switchyard_rust.core import ChatRequest, ChatRequestType, ChatResponse
+from switchyard_rust.translation import TranslationEngine
+
+_ALL_REQUEST_TYPES = [
+    ChatRequestType.OPENAI_CHAT,
+    ChatRequestType.OPENAI_RESPONSES,
+    ChatRequestType.ANTHROPIC,
+]
 
 # ---------------------------------------------------------------------------
 # Fakes
@@ -47,7 +51,7 @@ from switchyard.server import server_util
 
 class _StubBackend(LLMBackend):
     def supported_request_types(self) -> list[ChatRequestType]:
-        return list(ChatRequestType)
+        return list(_ALL_REQUEST_TYPES)
 
     async def call(self, ctx: ProxyContext, request: ChatRequest) -> ChatResponse:
         completion = ChatCompletion(
@@ -64,7 +68,7 @@ class _StubBackend(LLMBackend):
             ],
             usage=CompletionUsage(prompt_tokens=1, completion_tokens=1, total_tokens=2),
         )
-        return CompletionChatResponse(completion)
+        return ChatResponse.openai_completion(completion)
 
 
 class _SentinelEndpoint(Endpoint):
@@ -107,7 +111,7 @@ def _capture_uvicorn(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 
 def _switchyard() -> Switchyard:
-    return Switchyard(backend=_StubBackend(), translator=DefaultResponseTranslator())
+    return Switchyard(backend=_StubBackend(), translator=TranslationEngine())
 
 
 # ---------------------------------------------------------------------------

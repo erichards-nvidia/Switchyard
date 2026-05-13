@@ -1,16 +1,23 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for switchyard.foundation.translation.responses_openai."""
+"""Tests for OpenAI Responses <-> OpenAI Chat translation."""
 
 from unittest.mock import MagicMock
 
 import pytest
 
-from switchyard.lib.translation.responses_openai import (
-    convert_chat_response_to_responses,
-    convert_responses_request_to_chat_completions,
-)
+from switchyard_rust.translation import TranslationEngine
+
+ENGINE = TranslationEngine()
+
+
+def _responses_request_to_chat(body: object) -> dict:
+    return ENGINE.translate_request("openai_responses", "openai_chat", body)
+
+
+def _chat_response_to_responses(response: object) -> dict:
+    return ENGINE.translate_response("openai_chat", "openai_responses", response)
 
 # ---------------------------------------------------------------------------
 # Request conversion tests
@@ -25,7 +32,7 @@ class TestConvertResponsesRequestToChatCompletions:
             "model": "gpt-4",
             "input": "Hello, world!",
         }
-        result = convert_responses_request_to_chat_completions(body)
+        result = _responses_request_to_chat(body)
 
         assert result["model"] == "gpt-4"
         assert len(result["messages"]) == 1
@@ -37,7 +44,7 @@ class TestConvertResponsesRequestToChatCompletions:
             "input": "What is 2+2?",
             "instructions": "You are a math tutor.",
         }
-        result = convert_responses_request_to_chat_completions(body)
+        result = _responses_request_to_chat(body)
 
         assert len(result["messages"]) == 2
         assert result["messages"][0] == {"role": "system", "content": "You are a math tutor."}
@@ -49,7 +56,7 @@ class TestConvertResponsesRequestToChatCompletions:
             "input": "Hi",
             "max_output_tokens": 1024,
         }
-        result = convert_responses_request_to_chat_completions(body)
+        result = _responses_request_to_chat(body)
 
         assert result["max_completion_tokens"] == 1024
         assert "max_tokens" not in result
@@ -74,7 +81,7 @@ class TestConvertResponsesRequestToChatCompletions:
                 }
             ],
         }
-        result = convert_responses_request_to_chat_completions(body)
+        result = _responses_request_to_chat(body)
 
         assert len(result["tools"]) == 1
         tool = result["tools"][0]
@@ -99,7 +106,7 @@ class TestConvertResponsesRequestToChatCompletions:
                 }
             ],
         }
-        result = convert_responses_request_to_chat_completions(body)
+        result = _responses_request_to_chat(body)
 
         assert result["tools"] == [
             {
@@ -148,7 +155,7 @@ class TestConvertResponsesRequestToChatCompletions:
                 },
             ],
         }
-        result = convert_responses_request_to_chat_completions(body)
+        result = _responses_request_to_chat(body)
 
         assert len(result["tools"]) == 2
         tool0 = result["tools"][0]
@@ -180,7 +187,7 @@ class TestConvertResponsesRequestToChatCompletions:
                 },
             ],
         }
-        result = convert_responses_request_to_chat_completions(body)
+        result = _responses_request_to_chat(body)
 
         assert len(result["tools"]) == 1
         assert result["tools"][0]["function"]["name"] == "exec_command"
@@ -191,7 +198,7 @@ class TestConvertResponsesRequestToChatCompletions:
             "input": "Hi",
             "tool_choice": "required",
         }
-        result = convert_responses_request_to_chat_completions(body)
+        result = _responses_request_to_chat(body)
         assert result["tool_choice"] == "required"
 
     def test_function_tool_choice_maps_to_chat_shape(self):
@@ -201,7 +208,7 @@ class TestConvertResponsesRequestToChatCompletions:
             "tools": [{"type": "function", "name": "lookup", "parameters": {}}],
             "tool_choice": {"type": "function", "name": "lookup"},
         }
-        result = convert_responses_request_to_chat_completions(body)
+        result = _responses_request_to_chat(body)
         assert result["tool_choice"] == {
             "type": "function",
             "function": {"name": "lookup"},
@@ -214,7 +221,7 @@ class TestConvertResponsesRequestToChatCompletions:
             "tools": [{"type": "web_search_preview"}],
             "tool_choice": {"type": "web_search_preview"},
         }
-        result = convert_responses_request_to_chat_completions(body)
+        result = _responses_request_to_chat(body)
         assert "tools" not in result
         assert "tool_choice" not in result
 
@@ -233,7 +240,7 @@ class TestConvertResponsesRequestToChatCompletions:
             "service_tier": "flex",
             "user": "u-123",
         }
-        result = convert_responses_request_to_chat_completions(body)
+        result = _responses_request_to_chat(body)
 
         assert result["temperature"] == 0.7
         assert result["top_p"] == 0.9
@@ -260,7 +267,7 @@ class TestConvertResponsesRequestToChatCompletions:
                 }
             },
         }
-        result = convert_responses_request_to_chat_completions(body)
+        result = _responses_request_to_chat(body)
         assert result["reasoning_effort"] == "high"
         assert result["response_format"] == {
             "type": "json_schema",
@@ -285,7 +292,7 @@ class TestConvertResponsesRequestToChatCompletions:
             "input": "Continue",
             field: value,
         }
-        result = convert_responses_request_to_chat_completions(body)
+        result = _responses_request_to_chat(body)
 
         assert result["messages"] == [{"role": "user", "content": "Continue"}]
         assert result["model"] == "gpt-4"
@@ -304,7 +311,7 @@ class TestConvertResponsesRequestToChatCompletions:
                 {"type": "message", "role": "user", "content": "How are you?"},
             ],
         }
-        result = convert_responses_request_to_chat_completions(body)
+        result = _responses_request_to_chat(body)
 
         assert len(result["messages"]) == 3
         assert result["messages"][0] == {"role": "user", "content": "Hello"}
@@ -340,7 +347,7 @@ class TestConvertResponsesRequestToChatCompletions:
                 },
             ],
         }
-        result = convert_responses_request_to_chat_completions(body)
+        result = _responses_request_to_chat(body)
 
         msgs = result["messages"]
         assert msgs[0] == {"role": "user", "content": "Get weather in SF and NY"}
@@ -409,7 +416,7 @@ class TestConvertResponsesRequestToChatCompletions:
                 },
             ],
         }
-        result = convert_responses_request_to_chat_completions(body)
+        result = _responses_request_to_chat(body)
         msgs = result["messages"]
 
         # user message
@@ -476,7 +483,7 @@ class TestConvertResponsesRequestToChatCompletions:
                 },
             ],
         }
-        result = convert_responses_request_to_chat_completions(body)
+        result = _responses_request_to_chat(body)
         msgs = result["messages"]
 
         # user, assistant(tool_a), tool_a, assistant_text, assistant(tool_b), tool_b
@@ -528,7 +535,7 @@ class TestConvertResponsesRequestToChatCompletions:
                 },
             ],
         }
-        result = convert_responses_request_to_chat_completions(body)
+        result = _responses_request_to_chat(body)
 
         assert result["messages"] == [
             {"role": "user", "content": "Do task"},
@@ -571,7 +578,7 @@ class TestConvertResponsesRequestToChatCompletions:
                 },
             ],
         }
-        result = convert_responses_request_to_chat_completions(body)
+        result = _responses_request_to_chat(body)
         assert result["messages"][0]["content"] == "Hello \nworld"
 
     def test_multimodal_content_blocks_preserved_for_chat(self):
@@ -592,7 +599,7 @@ class TestConvertResponsesRequestToChatCompletions:
                 },
             ],
         }
-        result = convert_responses_request_to_chat_completions(body)
+        result = _responses_request_to_chat(body)
 
         assert result["messages"][0]["content"] == [
             {"type": "text", "text": "Describe this"},
@@ -616,7 +623,7 @@ class TestConvertResponsesRequestToChatCompletions:
                 },
             ],
         }
-        result = convert_responses_request_to_chat_completions(body)
+        result = _responses_request_to_chat(body)
 
         assert result["messages"] == [
             {"role": "user", "content": "Tool result call_orphan: result"}
@@ -641,7 +648,7 @@ class TestConvertResponsesRequestToChatCompletions:
                 },
             ],
         }
-        result = convert_responses_request_to_chat_completions(body)
+        result = _responses_request_to_chat(body)
 
         messages = result["messages"]
         assert messages[0]["tool_calls"][0]["function"]["arguments"] == "[[...]]"
@@ -673,7 +680,7 @@ class TestConvertChatResponseToResponses:
                 "total_tokens": 15,
             },
         }
-        result = convert_chat_response_to_responses(response, {"model": "gpt-4"})
+        result = _chat_response_to_responses(response)
 
         assert result["id"] == "chatcmpl-123"
         assert result["object"] == "response"
@@ -725,7 +732,7 @@ class TestConvertChatResponseToResponses:
                 "total_tokens": 50,
             },
         }
-        result = convert_chat_response_to_responses(response, {"model": "gpt-4"})
+        result = _chat_response_to_responses(response)
 
         assert result["status"] == "completed"
         # No text message, just function calls
@@ -754,7 +761,7 @@ class TestConvertChatResponseToResponses:
                 "total_tokens": 150,
             },
         }
-        result = convert_chat_response_to_responses(response, {"model": "gpt-4"})
+        result = _chat_response_to_responses(response)
 
         assert result["usage"]["input_tokens"] == 100
         assert result["usage"]["output_tokens"] == 50
@@ -775,7 +782,7 @@ class TestConvertChatResponseToResponses:
             "usage": {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8},
         }
 
-        result = convert_chat_response_to_responses(mock_response, {"model": "gpt-4"})
+        result = _chat_response_to_responses(mock_response)
         assert result["output"][0]["content"][0]["text"] == "From object"
 
     def test_mixed_text_and_tool_calls(self):
@@ -803,7 +810,7 @@ class TestConvertChatResponseToResponses:
             ],
             "usage": {"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30},
         }
-        result = convert_chat_response_to_responses(response, {"model": "gpt-4"})
+        result = _chat_response_to_responses(response)
 
         assert len(result["output"]) == 2
         assert result["output"][0]["type"] == "message"

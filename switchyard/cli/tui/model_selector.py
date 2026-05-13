@@ -144,12 +144,16 @@ class ModelSelector:
         return value
 
     def _select_with_prompt_toolkit(self, session: TuiSession) -> str:
-        from prompt_toolkit import prompt
-        from prompt_toolkit.application.current import get_app
-        from prompt_toolkit.completion import FuzzyWordCompleter
-        from prompt_toolkit.formatted_text import HTML
-        from prompt_toolkit.key_binding import KeyBindings
-        from prompt_toolkit.styles import Style
+        from prompt_toolkit import prompt  # pyright: ignore[reportMissingImports]
+        from prompt_toolkit.application.current import (  # pyright: ignore[reportMissingImports]
+            get_app,
+        )
+        from prompt_toolkit.completion import (  # pyright: ignore[reportMissingImports]
+            FuzzyWordCompleter,
+        )
+        from prompt_toolkit.formatted_text import HTML  # pyright: ignore[reportMissingImports]
+        from prompt_toolkit.key_binding import KeyBindings  # pyright: ignore[reportMissingImports]
+        from prompt_toolkit.styles import Style  # pyright: ignore[reportMissingImports]
 
         style = Style.from_dict({
             "prompt": "bold #76b900",

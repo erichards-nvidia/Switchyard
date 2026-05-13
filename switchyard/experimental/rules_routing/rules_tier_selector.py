@@ -43,8 +43,8 @@ from switchyard.lib.proxy_context import CTX_PROXY_ACTUAL_MODEL
 from switchyard.lib.roles import RequestProcessor
 
 if TYPE_CHECKING:
-    from switchyard.lib.chat_request.base import ChatRequest
     from switchyard.lib.proxy_context import ProxyContext
+    from switchyard_rust.core import ChatRequest
 
 log = logging.getLogger(__name__)
 
@@ -109,11 +109,9 @@ class RulesTierSelector(RequestProcessor):
         ctx.metadata[CTX_ROUTING_DECISION] = decision
         ctx.metadata[CTX_PROXY_ACTUAL_MODEL] = decision.model
 
-        # Rewrite the request's model field so the downstream backend
-        # dispatches to the chosen model. Every concrete ChatRequest
-        # exposes ``body`` via its provider TypedDict; the abstract
-        # base doesn't declare it.
-        request.body["model"] = decision.model  # type: ignore[attr-defined]
+        # Rewrite the Rust-backed request model so the downstream backend
+        # dispatches to the chosen model.
+        request.set_model(decision.model)
 
         log.debug(
             "RulesTierSelector: tier=%s model=%s cost=%.6f baseline=%.6f savings=%.1f%%",

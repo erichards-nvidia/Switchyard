@@ -11,21 +11,24 @@ the real production code paths wired together:
            LLMClassifierRequestProcessor    (real OpenAILLMClient -> openai SDK -> httpx)
            SignalTierSelectorRequestProcessor
        -> DeterministicRoutingLLMBackend
-           -> per-tier OpenAILLMBackend     (real openai SDK -> httpx)
-       -> DefaultResponseTranslator
+           -> per-tier Rust OpenAI backend           (real reqwest -> loopback HTTP)
+       -> TranslationEngine
        -> outbound HTTP response
 
-All HTTPS calls are intercepted by ``respx`` so the test stays offline
-while still exercising the real classifier client (response_format,
-system/user message shape), the real tier-mapping logic, and the real
-per-tier backend dispatch.  Each tier's backend points at a distinct
-upstream URL so we can prove which one was actually called.
+Classifier/planner HTTPS calls are intercepted by ``respx``. Backend tier
+calls go through local loopback HTTP servers because Rust reqwest bypasses
+``respx``. The test stays offline while still exercising the real classifier
+client, tier mapping, and per-tier backend dispatch.
 """
 
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import cast
 
 import httpx
 import pytest
@@ -40,12 +43,10 @@ from switchyard.experimental.deterministic_routing import (
     SignalTierSelectorConfig,
     SignalTierSelectorRequestProcessor,
 )
-from switchyard.lib.backends.backend_tier import BackendFormat, BackendTier
+from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
 from switchyard.lib.switchyard import Switchyard
-from switchyard.lib.translators.default_response_translator import (
-    DefaultResponseTranslator,
-)
 from switchyard.server.switchyard_app import build_switchyard_app
+from switchyard_rust.translation import TranslationEngine
 
 # Three distinct upstream URLs — one per role in the chain — so each
 # respx route is unambiguous.  If routing misfires and the wrong tier
@@ -55,12 +56,6 @@ _CLASSIFIER_URL = f"{_CLASSIFIER_BASE}/chat/completions"
 
 _PLANNER_BASE = "https://planner.test/v1"
 _PLANNER_URL = f"{_PLANNER_BASE}/chat/completions"
-
-_SIMPLE_BASE = "https://simple-backend.test/v1"
-_SIMPLE_URL = f"{_SIMPLE_BASE}/chat/completions"
-
-_COMPLEX_BASE = "https://complex-backend.test/v1"
-_COMPLEX_URL = f"{_COMPLEX_BASE}/chat/completions"
 
 _CLASSIFIER_MODEL = "router-classifier-llm"
 _PLANNER_MODEL = "router-planner-llm"
@@ -189,18 +184,104 @@ def _sse_body(chunks: list[dict[str, object]]) -> bytes:
     ).encode("utf-8")
 
 
+class _OpenAICompatStub:
+    def __init__(self) -> None:
+        self._server: ThreadingHTTPServer | None = None
+        self._thread: threading.Thread | None = None
+        self._lock = threading.Lock()
+        self._requests: list[dict[str, object]] = []
+        self._responses: list[tuple[int, bytes, str]] = []
+
+    def __enter__(self) -> _OpenAICompatStub:
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("content-length", "0"))
+                raw = self.rfile.read(length)
+                body = json.loads(raw.decode("utf-8"))
+                with owner._lock:
+                    owner._requests.append({"path": self.path, "body": body})
+                    if owner._responses:
+                        status, content, content_type = owner._responses.pop(0)
+                    else:
+                        status = 500
+                        content = b'{"error":{"message":"no stub response queued"}}'
+                        content_type = "application/json"
+
+                self.send_response(status)
+                self.send_header("content-type", content_type)
+                self.send_header("content-length", str(len(content)))
+                self.send_header("connection", "close")
+                self.end_headers()
+                self.wfile.write(content)
+
+            def log_message(self, _format: str, *args: object) -> None:
+                return None
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+
+    @property
+    def base_url(self) -> str:
+        if self._server is None:
+            raise RuntimeError("stub server is not running")
+        host, port = self._server.server_address
+        return f"http://{host}:{port}/v1"
+
+    @property
+    def requests(self) -> list[dict[str, object]]:
+        with self._lock:
+            return list(self._requests)
+
+    @property
+    def called(self) -> bool:
+        return bool(self.requests)
+
+    def respond_json(self, body: dict[str, object], *, status: int = 200) -> None:
+        content = json.dumps(body).encode("utf-8")
+        with self._lock:
+            self._responses.append((status, content, "application/json"))
+
+    def respond_sse(self, body: bytes) -> None:
+        with self._lock:
+            self._responses.append((200, body, "text/event-stream"))
+
+
+@dataclass(frozen=True)
+class _ClassifierHarness:
+    client: httpx.AsyncClient
+    simple: _OpenAICompatStub
+    complex: _OpenAICompatStub
+
+
+def _last_body(stub: _OpenAICompatStub) -> dict[str, object]:
+    return cast(dict[str, object], stub.requests[-1]["body"])
+
+
 # ---------------------------------------------------------------------------
 # Fixture — assembles the full classifier-driven chain by hand.
 # ---------------------------------------------------------------------------
 
 
-def _build_switchyard() -> Switchyard:
+def _build_switchyard(*, simple_base_url: str, complex_base_url: str) -> Switchyard:
     """Hand-assemble the experimental classifier routing chain.
 
     There's no recipe for this yet (the module is under
     ``switchyard.experimental``), so we wire it the same way a downstream
     integrator would: classifier -> tier selector -> deterministic
-    backend with one OpenAILLMBackend per tier.
+    backend with one Rust OpenAI backend per tier.
     """
     classifier = LLMClassifierRequestProcessor(
         LLMClassifierConfig(
@@ -214,17 +295,17 @@ def _build_switchyard() -> Switchyard:
     )
     backend = DeterministicRoutingLLMBackend.from_tiers(
         tiers={
-            "simple": BackendTier(
+            "simple": LlmTarget(
                 model=_SIMPLE_MODEL,
-                backend_format=BackendFormat.OPENAI,
+                format=BackendFormat.OPENAI,
                 api_key="simple-key",
-                base_url=_SIMPLE_BASE,
+                base_url=simple_base_url,
             ),
-            "complex": BackendTier(
+            "complex": LlmTarget(
                 model=_COMPLEX_MODEL,
-                backend_format=BackendFormat.OPENAI,
+                format=BackendFormat.OPENAI,
                 api_key="complex-key",
-                base_url=_COMPLEX_BASE,
+                base_url=complex_base_url,
             ),
         },
         default_tier="simple",
@@ -232,11 +313,13 @@ def _build_switchyard() -> Switchyard:
     return Switchyard(
         request_processors=[classifier, tier_selector],
         backend=backend,
-        translator=DefaultResponseTranslator(),
+        translator=TranslationEngine(),
     )
 
 
-def _build_switchyard_with_planner() -> Switchyard:
+def _build_switchyard_with_planner(
+    *, simple_base_url: str, complex_base_url: str,
+) -> Switchyard:
     """Classifier routing chain plus plan-enrichment processor."""
     classifier = LLMClassifierRequestProcessor(
         LLMClassifierConfig(
@@ -258,17 +341,17 @@ def _build_switchyard_with_planner() -> Switchyard:
     )
     backend = DeterministicRoutingLLMBackend.from_tiers(
         tiers={
-            "simple": BackendTier(
+            "simple": LlmTarget(
                 model=_SIMPLE_MODEL,
-                backend_format=BackendFormat.OPENAI,
+                format=BackendFormat.OPENAI,
                 api_key="simple-key",
-                base_url=_SIMPLE_BASE,
+                base_url=simple_base_url,
             ),
-            "complex": BackendTier(
+            "complex": LlmTarget(
                 model=_COMPLEX_MODEL,
-                backend_format=BackendFormat.OPENAI,
+                format=BackendFormat.OPENAI,
                 api_key="complex-key",
-                base_url=_COMPLEX_BASE,
+                base_url=complex_base_url,
             ),
         },
         default_tier="simple",
@@ -276,30 +359,42 @@ def _build_switchyard_with_planner() -> Switchyard:
     return Switchyard(
         request_processors=[classifier, tier_selector, planner],
         backend=backend,
-        translator=DefaultResponseTranslator(),
+        translator=TranslationEngine(),
     )
 
 
 @pytest.fixture
-async def classifier_client() -> AsyncIterator[httpx.AsyncClient]:
+async def classifier_harness() -> AsyncIterator[_ClassifierHarness]:
     """ASGI-transport client wired through the full classifier chain."""
-    app = build_switchyard_app(_build_switchyard())
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
-        base_url="http://test",
-    ) as client:
-        yield client
+    with _OpenAICompatStub() as simple, _OpenAICompatStub() as complex:
+        app = build_switchyard_app(
+            _build_switchyard(
+                simple_base_url=simple.base_url,
+                complex_base_url=complex.base_url,
+            )
+        )
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+            base_url="http://test",
+        ) as client:
+            yield _ClassifierHarness(client=client, simple=simple, complex=complex)
 
 
 @pytest.fixture
-async def classifier_planner_client() -> AsyncIterator[httpx.AsyncClient]:
+async def classifier_planner_harness() -> AsyncIterator[_ClassifierHarness]:
     """ASGI-transport client wired through classifier, selector, planner, backend."""
-    app = build_switchyard_app(_build_switchyard_with_planner())
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
-        base_url="http://test",
-    ) as client:
-        yield client
+    with _OpenAICompatStub() as simple, _OpenAICompatStub() as complex:
+        app = build_switchyard_app(
+            _build_switchyard_with_planner(
+                simple_base_url=simple.base_url,
+                complex_base_url=complex.base_url,
+            )
+        )
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+            base_url="http://test",
+        ) as client:
+            yield _ClassifierHarness(client=client, simple=simple, complex=complex)
 
 
 # ---------------------------------------------------------------------------
@@ -312,7 +407,7 @@ class TestLLMClassifierE2E:
 
     @respx.mock
     async def test_classifier_picks_complex_tier(
-        self, classifier_client: httpx.AsyncClient
+        self, classifier_harness: _ClassifierHarness,
     ) -> None:
         """High-confidence ``complex`` signals route to the complex backend."""
         classifier_route = respx.post(_CLASSIFIER_URL).mock(
@@ -320,18 +415,14 @@ class TestLLMClassifierE2E:
                 200, json=_classifier_payload(_signals_json()),
             )
         )
-        complex_route = respx.post(_COMPLEX_URL).mock(
-            return_value=httpx.Response(
-                200, json=_backend_payload(content="complex-reply", model=_COMPLEX_MODEL),
-            )
+        classifier_harness.complex.respond_json(
+            _backend_payload(content="complex-reply", model=_COMPLEX_MODEL)
         )
-        simple_route = respx.post(_SIMPLE_URL).mock(
-            return_value=httpx.Response(
-                200, json=_backend_payload(content="simple-reply", model=_SIMPLE_MODEL),
-            )
+        classifier_harness.simple.respond_json(
+            _backend_payload(content="simple-reply", model=_SIMPLE_MODEL)
         )
 
-        resp = await classifier_client.post(
+        resp = await classifier_harness.client.post(
             "/v1/chat/completions",
             json={
                 "model": "client-requested-model",
@@ -346,8 +437,8 @@ class TestLLMClassifierE2E:
         # The classifier ran, and the routing reached the complex tier
         # (not the simple one).
         assert classifier_route.called
-        assert complex_route.called
-        assert not simple_route.called
+        assert classifier_harness.complex.called
+        assert not classifier_harness.simple.called
 
         # The classifier saw the inbound request body in its user turn.
         classifier_req = json.loads(classifier_route.calls.last.request.content)
@@ -360,12 +451,12 @@ class TestLLMClassifierE2E:
 
         # The downstream backend got the tier-specific model name, not
         # the client's requested model.
-        backend_req = json.loads(complex_route.calls.last.request.content)
+        backend_req = _last_body(classifier_harness.complex)
         assert backend_req["model"] == _COMPLEX_MODEL
 
     @respx.mock
     async def test_classifier_picks_simple_tier(
-        self, classifier_client: httpx.AsyncClient
+        self, classifier_harness: _ClassifierHarness,
     ) -> None:
         """``recommended_tier: simple`` routes to the simple backend."""
         respx.post(_CLASSIFIER_URL).mock(
@@ -384,18 +475,14 @@ class TestLLMClassifierE2E:
                 ),
             )
         )
-        complex_route = respx.post(_COMPLEX_URL).mock(
-            return_value=httpx.Response(
-                200, json=_backend_payload(content="complex-reply", model=_COMPLEX_MODEL),
-            )
+        classifier_harness.complex.respond_json(
+            _backend_payload(content="complex-reply", model=_COMPLEX_MODEL)
         )
-        simple_route = respx.post(_SIMPLE_URL).mock(
-            return_value=httpx.Response(
-                200, json=_backend_payload(content="simple-reply", model=_SIMPLE_MODEL),
-            )
+        classifier_harness.simple.respond_json(
+            _backend_payload(content="simple-reply", model=_SIMPLE_MODEL)
         )
 
-        resp = await classifier_client.post(
+        resp = await classifier_harness.client.post(
             "/v1/chat/completions",
             json={
                 "model": "client-requested-model",
@@ -405,12 +492,12 @@ class TestLLMClassifierE2E:
 
         assert resp.status_code == 200, resp.text
         assert resp.json()["choices"][0]["message"]["content"] == "simple-reply"
-        assert simple_route.called
-        assert not complex_route.called
+        assert classifier_harness.simple.called
+        assert not classifier_harness.complex.called
 
     @respx.mock
     async def test_classifier_abstain_falls_back_to_default_tier(
-        self, classifier_client: httpx.AsyncClient
+        self, classifier_harness: _ClassifierHarness,
     ) -> None:
         """``abstain: true`` bypasses ``recommended_tier`` and uses the default."""
         respx.post(_CLASSIFIER_URL).mock(
@@ -428,18 +515,14 @@ class TestLLMClassifierE2E:
                 ),
             )
         )
-        complex_route = respx.post(_COMPLEX_URL).mock(
-            return_value=httpx.Response(
-                200, json=_backend_payload(content="complex-reply", model=_COMPLEX_MODEL),
-            )
+        classifier_harness.complex.respond_json(
+            _backend_payload(content="complex-reply", model=_COMPLEX_MODEL)
         )
-        simple_route = respx.post(_SIMPLE_URL).mock(
-            return_value=httpx.Response(
-                200, json=_backend_payload(content="simple-reply", model=_SIMPLE_MODEL),
-            )
+        classifier_harness.simple.respond_json(
+            _backend_payload(content="simple-reply", model=_SIMPLE_MODEL)
         )
 
-        resp = await classifier_client.post(
+        resp = await classifier_harness.client.post(
             "/v1/chat/completions",
             json={
                 "model": "client-requested-model",
@@ -449,12 +532,12 @@ class TestLLMClassifierE2E:
 
         assert resp.status_code == 200, resp.text
         assert resp.json()["choices"][0]["message"]["content"] == "simple-reply"
-        assert simple_route.called
-        assert not complex_route.called
+        assert classifier_harness.simple.called
+        assert not classifier_harness.complex.called
 
     @respx.mock
     async def test_classifier_failure_fails_open_to_default_tier(
-        self, classifier_client: httpx.AsyncClient
+        self, classifier_harness: _ClassifierHarness,
     ) -> None:
         """A classifier 500 stamps abstain signals and routes to the default tier.
 
@@ -466,18 +549,14 @@ class TestLLMClassifierE2E:
         classifier_route = respx.post(_CLASSIFIER_URL).mock(
             return_value=httpx.Response(500, json={"error": "boom"}),
         )
-        complex_route = respx.post(_COMPLEX_URL).mock(
-            return_value=httpx.Response(
-                200, json=_backend_payload(content="complex-reply", model=_COMPLEX_MODEL),
-            )
+        classifier_harness.complex.respond_json(
+            _backend_payload(content="complex-reply", model=_COMPLEX_MODEL)
         )
-        simple_route = respx.post(_SIMPLE_URL).mock(
-            return_value=httpx.Response(
-                200, json=_backend_payload(content="simple-reply", model=_SIMPLE_MODEL),
-            )
+        classifier_harness.simple.respond_json(
+            _backend_payload(content="simple-reply", model=_SIMPLE_MODEL)
         )
 
-        resp = await classifier_client.post(
+        resp = await classifier_harness.client.post(
             "/v1/chat/completions",
             json={
                 "model": "client-requested-model",
@@ -489,12 +568,12 @@ class TestLLMClassifierE2E:
         assert resp.json()["choices"][0]["message"]["content"] == "simple-reply"
         # Classifier was attempted (and failed) at least once.
         assert classifier_route.called
-        assert simple_route.called
-        assert not complex_route.called
+        assert classifier_harness.simple.called
+        assert not classifier_harness.complex.called
 
     @respx.mock
     async def test_classifier_picks_complex_tier_streaming(
-        self, classifier_client: httpx.AsyncClient
+        self, classifier_harness: _ClassifierHarness,
     ) -> None:
         """Streaming path: classifier -> complex tier -> SSE chunks back."""
         respx.post(_CLASSIFIER_URL).mock(
@@ -507,20 +586,12 @@ class TestLLMClassifierE2E:
             _stream_chunk(content="bar"),
             _stream_chunk(finish="stop"),
         ]
-        complex_route = respx.post(_COMPLEX_URL).mock(
-            return_value=httpx.Response(
-                200,
-                content=_sse_body(chunks),
-                headers={"content-type": "text/event-stream"},
-            )
-        )
-        simple_route = respx.post(_SIMPLE_URL).mock(
-            return_value=httpx.Response(
-                200, json=_backend_payload(content="should-not-fire", model=_SIMPLE_MODEL),
-            )
+        classifier_harness.complex.respond_sse(_sse_body(chunks))
+        classifier_harness.simple.respond_json(
+            _backend_payload(content="should-not-fire", model=_SIMPLE_MODEL)
         )
 
-        resp = await classifier_client.post(
+        resp = await classifier_harness.client.post(
             "/v1/chat/completions",
             json={
                 "model": "client-requested-model",
@@ -531,8 +602,8 @@ class TestLLMClassifierE2E:
 
         assert resp.status_code == 200, resp.text
         assert "text/event-stream" in resp.headers["content-type"]
-        assert complex_route.called
-        assert not simple_route.called
+        assert classifier_harness.complex.called
+        assert not classifier_harness.simple.called
 
         data_frames = [
             line[6:]
@@ -554,7 +625,7 @@ class TestLLMClassifierPlannerE2E:
 
     @respx.mock
     async def test_planner_injects_plan_before_backend_dispatch(
-        self, classifier_planner_client: httpx.AsyncClient
+        self, classifier_planner_harness: _ClassifierHarness,
     ) -> None:
         """Planner runs as an independent feature and injects plan into backend prompt."""
         classifier_route = respx.post(_CLASSIFIER_URL).mock(
@@ -578,18 +649,14 @@ class TestLLMClassifierPlannerE2E:
                 json=_planner_payload(_plan_json()),
             )
         )
-        complex_route = respx.post(_COMPLEX_URL).mock(
-            return_value=httpx.Response(
-                200, json=_backend_payload(content="planned-complex-reply", model=_COMPLEX_MODEL),
-            )
+        classifier_planner_harness.complex.respond_json(
+            _backend_payload(content="planned-complex-reply", model=_COMPLEX_MODEL)
         )
-        simple_route = respx.post(_SIMPLE_URL).mock(
-            return_value=httpx.Response(
-                200, json=_backend_payload(content="simple-reply", model=_SIMPLE_MODEL),
-            )
+        classifier_planner_harness.simple.respond_json(
+            _backend_payload(content="simple-reply", model=_SIMPLE_MODEL)
         )
 
-        resp = await classifier_planner_client.post(
+        resp = await classifier_planner_harness.client.post(
             "/v1/chat/completions",
             json={
                 "model": "client-requested-model",
@@ -608,8 +675,8 @@ class TestLLMClassifierPlannerE2E:
 
         assert classifier_route.called
         assert planner_route.called
-        assert complex_route.called
-        assert not simple_route.called
+        assert classifier_planner_harness.complex.called
+        assert not classifier_planner_harness.simple.called
 
         planner_req = json.loads(planner_route.calls.last.request.content)
         assert planner_req["model"] == _PLANNER_MODEL
@@ -618,7 +685,7 @@ class TestLLMClassifierPlannerE2E:
         assert "Please debug this traceback" in planner_req["messages"][1]["content"]
         assert '"signals"' not in planner_req["messages"][1]["content"]
 
-        backend_req = json.loads(complex_route.calls.last.request.content)
+        backend_req = _last_body(classifier_planner_harness.complex)
         assert backend_req["model"] == _COMPLEX_MODEL
         messages = backend_req["messages"]
         assert messages[0]["role"] == "system"

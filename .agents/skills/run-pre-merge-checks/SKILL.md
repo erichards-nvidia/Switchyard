@@ -1,13 +1,13 @@
 ---
 name: run-pre-merge-checks
-description: Run the V2 offline end-to-end production tests against the real NVIDIA Inference Hub backend, then produce a screenshot-ready summary that can be attached to an MR. Use this skill when asked to run pre-merge checks, run the V2 e2e tests, validate before merging, or generate an MR test summary.
+description: Run the live end-to-end production tests against the real NVIDIA Inference Hub backend, then produce a screenshot-ready summary that can be attached to an MR. Use this skill when asked to run pre-merge checks, run the e2e tests, validate before merging, or generate an MR test summary.
 ---
 
 # Run Pre-Merge Checks
 
-The pre-merge gate for `nemo-switchyard`. This skill runs `tests/offline_production_tests/v2/` — the offline end-to-end production tests that exercise the V2 stack against a real NVIDIA Inference Hub backend — and produces a clean, screenshot-friendly summary the user can paste into an MR description.
+The pre-merge gate for `switchyard`. This skill runs `tests/e2e/` — the live end-to-end production tests that exercise Switchyard against a real NVIDIA Inference Hub backend — and produces a clean, screenshot-friendly summary the user can paste into an MR description.
 
-Run this **before opening or updating an MR**, especially after touching anything under `nemo_switchyard/foundation/`. The test suite spawns real `nemo-switchyard` subprocesses, calls real upstream APIs, and validates the full V2 chain (request processors, LLM backends, response processors, response translators) for all three inbound formats (OpenAI Chat Completions, OpenAI Responses, Anthropic Messages).
+Run this **before opening or updating an MR**, especially after touching anything under `switchyard/` or `crates/`. The test suite spawns real `switchyard` subprocesses, calls real upstream APIs, and validates the full chain (request processors, LLM backends, response processors, and translation engine) for all three inbound formats (OpenAI Chat Completions, OpenAI Responses, Anthropic Messages).
 
 ## Parameters
 
@@ -15,10 +15,10 @@ Extract from the user's request. Use defaults if not specified:
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
-| `test_path` | `tests/offline_production_tests/v2/` | Pytest target. Override to a single file (`tests/offline_production_tests/v2/test_passthrough_e2e.py`) or single test (`...::TestPassthroughChatCompletions::test_basic_completion`) when iterating. |
+| `test_path` | `tests/e2e/` | Pytest target. Override to a single file (`tests/e2e/test_passthrough_e2e.py`) or single test (`...::TestPassthroughChatCompletions::test_basic_completion`) when iterating. |
 | `extra_args` | _(none)_ | Extra pytest flags to append (e.g. `-k passthrough`, `--lf`, `-s`). |
 | `also_lint` | `true` | Also run `uv run ruff check .` after the tests. CI runs this and lint failures block merge. |
-| `also_typecheck` | `false` | Also run `uv run mypy nemo_switchyard`. Slower; off by default — turn on when the diff includes type changes. |
+| `also_typecheck` | `false` | Also run `uv run mypy switchyard`. Slower; off by default — turn on when the diff includes type changes. |
 | `maxfail` | `5` | Stop the run after this many failures. We want to surface as many real regressions as possible in one pass, but bail out if everything's broken (e.g. credentials wrong, server can't bind). |
 
 ## Sandbox: must be off
@@ -34,16 +34,15 @@ The first time you call Bash without disabling the sandbox you will see errors l
 
 ## What this skill runs (and why)
 
-The V2 e2e suite has five test files. Each spawns its own (or shared) subprocess server and hits the real NVIDIA inference API:
+The e2e suite has multiple test files. Each spawns its own (or shared) subprocess server and hits the real NVIDIA inference API:
 
 | File | What it covers | Why it matters for merge |
 |------|---------------|--------------------------|
 | `test_passthrough_e2e.py` | OpenAI Chat Completions inbound → OpenAI backend → real API | Validates the most common production path. |
 | `test_passthrough_responses_e2e.py` | OpenAI Responses API inbound → translation → Chat Completions backend | Validates the Responses-to-Chat translation engine end-to-end. |
-| `test_passthrough_anthropic_e2e.py` | Anthropic Messages inbound → translation → Chat Completions backend | Validates the Anthropic-to-OpenAI translation engine end-to-end. |
-| `test_random_routing_llm_backend.py` | `RandomRoutingLLMBackend` weighted routing across two tiers | Validates the random-routing recipe used by TerminalBench / SWE-bench experiments. |
+| `test_random_routing_llm_backend.py` | Random-routing processor plus Rust `MultiLlmBackend` dispatch across OpenAI-compatible and Anthropic-native tiers | Validates the random-routing recipe used by TerminalBench / SWE-bench experiments. |
 | `test_latency_service_llm_backend.py` | `LatencyServiceLLMBackend` health-aware multi-endpoint routing | Validates the health-poller usage case. |
-| `test_verify_e2e.py` | The `nemo-switchyard verify` CLI | Validates the user-facing post-clone smoke test. Some sub-tests skip if `claude` / `codex` CLIs aren't installed; that is expected, not a failure. |
+| `test_verify_e2e.py` | The `switchyard verify` CLI | Validates the user-facing post-clone smoke test. Some sub-tests skip if `claude` / `codex` CLIs aren't installed; that is expected, not a failure. |
 
 These are **session-scoped subprocess fixtures** — running them costs real upstream tokens. Expect ~1–3 minutes wall time and a few cents of API spend per full run.
 
@@ -53,24 +52,24 @@ These need to be in place before the skill can do anything useful. Check all of 
 
 ### 1. Repo root + venv
 
-The skill must run from the `nemo-switchyard` repo root regardless of where the user has it cloned. Resolve it dynamically — never hardcode a path:
+The skill must run from the Switchyard repo root regardless of where the user has it cloned. Resolve it dynamically — never hardcode a path:
 
 ```bash
 REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)"
 if [ -z "$REPO_ROOT" ]; then
-  echo "NOT_IN_GIT_REPO — run this skill from inside a nemo-switchyard checkout"; exit 1
+  echo "NOT_IN_GIT_REPO — run this skill from inside a Switchyard checkout"; exit 1
 fi
 cd "$REPO_ROOT"
 
-# Sanity-check we're actually in nemo-switchyard, not some other repo
-if [ ! -d "nemo_switchyard/foundation" ] || [ ! -d "tests/offline_production_tests/v2" ]; then
-  echo "WRONG_REPO — $REPO_ROOT does not look like nemo-switchyard"; exit 1
+# Sanity-check we're actually in Switchyard, not some other repo
+if [ ! -d "switchyard" ] || [ ! -d "tests/e2e" ]; then
+  echo "WRONG_REPO — $REPO_ROOT does not look like Switchyard"; exit 1
 fi
 
 test -d .venv || { echo "MISSING_VENV — run ./setup.sh --dev first"; exit 1; }
 ```
 
-All subsequent commands in this skill assume pwd is `$REPO_ROOT`. Relative paths (`tests/...`, `secrets/...`, `nemo_switchyard/...`) are intentional — they make the skill portable across clones.
+All subsequent commands in this skill assume pwd is `$REPO_ROOT`. Relative paths (`tests/...`, `secrets/...`, `switchyard/...`) are intentional — they make the skill portable across clones.
 
 ### 2. Credentials — NVIDIA API key
 
@@ -94,7 +93,7 @@ fi
 
 If neither is present, stop and tell the user:
 
-> `NVIDIA_API_KEY` is required for the V2 e2e tests. Either `export NVIDIA_API_KEY=...` or copy `secrets/secrets.template.json` to `secrets/secrets.json` and fill in the `nvidia` section. Re-run after that.
+> `NVIDIA_API_KEY` is required for the e2e tests. Either `export NVIDIA_API_KEY=...` or copy `secrets/secrets.template.json` to `secrets/secrets.json` and fill in the `nvidia` section. Re-run after that.
 
 ### 3. Working tree status
 
@@ -112,7 +111,7 @@ git status --porcelain | wc -l   # number of dirty files
 
 Run the three checks from "Prerequisites" above in parallel via the Bash tool. Report any failure and stop. Print the branch/HEAD/dirty-file count — these go into the summary.
 
-### Step 2: Run the V2 e2e tests
+### Step 2: Run the e2e tests
 
 Use `uv run pytest` so the venv resolves automatically. Pipe the output through `tee` so you have both a live transcript and a file the skill can grep at the end.
 
@@ -174,7 +173,7 @@ Lint failures block CI and are an embarrassing-but-cheap gate to catch before pu
 If `also_typecheck` is true:
 
 ```bash
-uv run mypy nemo_switchyard 2>&1 | tee /tmp/pre-merge-checks/mypy-$(date +%Y%m%d-%H%M%S).log
+uv run mypy switchyard 2>&1 | tee /tmp/pre-merge-checks/mypy-$(date +%Y%m%d-%H%M%S).log
 echo "MYPY_EXIT=${PIPESTATUS[0]}"
 ```
 
@@ -206,7 +205,7 @@ Use this exact template (fill in the `{}` placeholders):
 
 **Status: {✅ PASS | ❌ FAIL | ⛔ FAIL — INCOMPLETE}**  ·  {date_iso}  ·  {wall_time}
 
-### V2 offline e2e production tests — `tests/offline_production_tests/v2/`
+### Live e2e production tests — `tests/e2e/`
 
 | Result | Count |
 |--------|------:|
@@ -231,7 +230,7 @@ Use this exact template (fill in the `{}` placeholders):
 
 {✅ clean | ❌ {N} errors — see log}
 
-### Type check — `uv run mypy nemo_switchyard`
+### Type check — `uv run mypy switchyard`
 
 {✅ clean | ❌ {N} errors — see log | ⏭ skipped}
 
@@ -267,7 +266,7 @@ When a test fails, surface the right next step instead of dumping the full trace
 | Failure pattern | Likely cause | What to tell the user |
 |-----------------|--------------|------------------------|
 | `pytest.skip("NVIDIA API key not found...")` on every test | Credentials not picked up despite Step 1 passing | Confirm `secrets/secrets.json` has a `nvidia` section with `api_key` *and* `base_url` *and* `model`. Env var alone is not enough — fixtures also need the model name. |
-| `V2 passthrough server failed to start within 60s` | Subprocess crashed before binding the port | Tail the captured stderr from the test output; usually a `ModuleNotFoundError` (stale install) or a port conflict. Suggest `uv sync --extra dev` then retry. |
+| `passthrough server failed to start within 60s` | Subprocess crashed before binding the port | Tail the captured stderr from the test output; usually a `ModuleNotFoundError` (stale install) or a port conflict. Suggest `uv sync --dev` then retry. |
 | `httpx.HTTPStatusError: 401` from any test | API key valid but rejected by NVIDIA hub | Either the key was revoked, or the `base_url` in `secrets/secrets.json` doesn't match the key's tenant. |
 | `assert response.choices[0].message.content` is empty | Upstream model returned empty body — flaky inference, not a code bug | Suggest re-running just that test (`pytest <node_id> -v`); if it reproduces twice, dig in. |
 | `test_verify_e2e.py::TestVerifyClaudeE2E` skipped | `claude` CLI not installed in this env | Expected. Not a failure. Mention this in the plain-text addendum so the user knows skips ≠ regressions. |
@@ -283,7 +282,7 @@ uv run pytest --lf -v
 
 If the user says "run with print output":
 ```bash
-uv run pytest tests/offline_production_tests/v2/ -v -s
+uv run pytest tests/e2e/ -v -s
 ```
 
 If the user asks why a particular test failed (after a failed run):
@@ -295,18 +294,18 @@ grep -A 60 "FAILED {test_node_id}" "$LOG"
 
 ### Always do
 
-- Treat `tests/offline_production_tests/v2/` as the canonical pre-merge gate. If the user wants something narrower, accept a `test_path` override but still default to the full suite.
+- Treat `tests/e2e/` as the canonical live pre-merge gate. If the user wants something narrower, accept a `test_path` override but still default to the full suite.
 - Block the run on missing credentials. Don't proceed to pytest if `NVIDIA_API_KEY` and `secrets/secrets.json` are both absent — pytest will skip *every* test, producing a misleading green summary.
 - Run `ruff check .` alongside the tests by default. CI runs it and the user will catch lint failures here before push.
 - Output the summary as a single self-contained Markdown block so the user can screenshot it without editing.
 
 ### Ask first
 
-- Running anything more expensive than this skill (e.g. the full benchmark suite, the V1 offline production tests under `tests/offline_production_tests/` without `/v2/`).
+- Running anything more expensive than this skill, such as the full benchmark suite or ad hoc live provider suites outside `tests/e2e/`.
 - Modifying `secrets/secrets.json`, even to fill in obvious defaults — it's gitignored for a reason.
 
 ### Never do
 
-- Run `pytest tests/offline_production_tests/` (without the `/v2/` suffix) by default — that pulls in V1 tests that may need different credentials and take much longer.
+- Run broader live or benchmark suites by default — those may need different credentials and take much longer.
 - Suppress test failures or downgrade the summary to "PASS" because the failures look "minor." If pytest's exit code is non-zero, the summary says FAIL.
 - Commit, push, or open a PR from inside this skill. The user explicitly invokes this *to inform their MR*; the MR ceremony is theirs.

@@ -20,7 +20,7 @@ OutputFn = Callable[[str], None]
 
 def _prompt_toolkit_available() -> bool:
     try:
-        import prompt_toolkit  # noqa: F401
+        import prompt_toolkit  # pyright: ignore[reportMissingImports]  # noqa: F401
     except ImportError:
         return False
     return True
@@ -88,8 +88,8 @@ class TuiSession:
         default: str | None,
         is_password: bool,
     ) -> str:
-        from prompt_toolkit import prompt
-        from prompt_toolkit.styles import Style
+        from prompt_toolkit import prompt  # pyright: ignore[reportMissingImports]
+        from prompt_toolkit.styles import Style  # pyright: ignore[reportMissingImports]
 
         prompt_style = Style.from_dict({
             "prompt": "bold #76b900",

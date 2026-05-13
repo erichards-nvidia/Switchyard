@@ -28,47 +28,47 @@ from openai.types.chat.chat_completion_message_function_tool_call import (
 )
 from openai.types.completion_usage import CompletionUsage
 
-from switchyard.lib.chat_request.base import ChatRequest, ChatRequestType
-from switchyard.lib.chat_response.base import ChatResponse
-from switchyard.lib.chat_response.openai_chat import (
-    CompletionChatResponse,
-    ResponseStream,
-    StreamingChatResponse,
-)
+from switchyard.lib.chat_response.openai_chat import ResponseStream
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.roles import LLMBackend
 from switchyard.lib.switchyard import Switchyard
-from switchyard.lib.translators.default_response_translator import DefaultResponseTranslator
 from switchyard.server.switchyard_app import build_switchyard_app
+from switchyard_rust.core import ChatRequest, ChatRequestType, ChatResponse
+from switchyard_rust.translation import TranslationEngine
 
 # ---------------------------------------------------------------------------
 # Mock LLM backends
 # ---------------------------------------------------------------------------
 
 _REPLY = "hello back"
+_ALL_REQUEST_TYPES = [
+    ChatRequestType.OPENAI_CHAT,
+    ChatRequestType.OPENAI_RESPONSES,
+    ChatRequestType.ANTHROPIC,
+]
 
 
 class _MockLLMBackend(LLMBackend):
-    """Returns a canned CompletionChatResponse for every call."""
+    """Returns a canned OpenAI completion response for every call."""
 
     def __init__(self, completion: ChatCompletion) -> None:
         self._completion = completion
 
     def supported_request_types(self) -> list[ChatRequestType]:
-        return list(ChatRequestType)
+        return list(_ALL_REQUEST_TYPES)
 
     async def call(self, ctx: ProxyContext, request: ChatRequest) -> ChatResponse:
-        return CompletionChatResponse(self._completion)
+        return ChatResponse.openai_completion(self._completion)
 
 
 class _StreamingMockLLMBackend(LLMBackend):
-    """Returns a fixed StreamingChatResponse for every call."""
+    """Returns a fixed OpenAI stream response for every call."""
 
     def __init__(self, chunks: list[ChatCompletionChunk]) -> None:
         self._chunks = list(chunks)
 
     def supported_request_types(self) -> list[ChatRequestType]:
-        return list(ChatRequestType)
+        return list(_ALL_REQUEST_TYPES)
 
     async def call(self, ctx: ProxyContext, request: ChatRequest) -> ChatResponse:
         chunks = self._chunks
@@ -77,7 +77,7 @@ class _StreamingMockLLMBackend(LLMBackend):
             for chunk in chunks:
                 yield chunk
 
-        return StreamingChatResponse(ResponseStream(_iter()))
+        return ChatResponse.openai_stream(ResponseStream(_iter()))
 
 
 class _RaisingMockLLMBackend(LLMBackend):
@@ -87,7 +87,7 @@ class _RaisingMockLLMBackend(LLMBackend):
         self._exc = exc
 
     def supported_request_types(self) -> list[ChatRequestType]:
-        return list(ChatRequestType)
+        return list(_ALL_REQUEST_TYPES)
 
     async def call(self, ctx: ProxyContext, request: ChatRequest) -> ChatResponse:
         raise self._exc
@@ -184,7 +184,7 @@ def _make_chunks(*, model: str = "mock-model", content: str = _REPLY) -> list[Ch
 def app() -> FastAPI:
     switchyard = Switchyard(
         backend=_MockLLMBackend(_make_completion()),
-        translator=DefaultResponseTranslator(),
+        translator=TranslationEngine(),
     )
     return build_switchyard_app(switchyard)
 
@@ -193,7 +193,7 @@ def app() -> FastAPI:
 def streaming_app() -> FastAPI:
     switchyard = Switchyard(
         backend=_StreamingMockLLMBackend(_make_chunks()),
-        translator=DefaultResponseTranslator(),
+        translator=TranslationEngine(),
     )
     return build_switchyard_app(switchyard)
 
@@ -221,7 +221,7 @@ def tool_call_app() -> FastAPI:
     """App backed by a mock that always returns a tool-calling completion."""
     switchyard = Switchyard(
         backend=_MockLLMBackend(_make_tool_call_completion()),
-        translator=DefaultResponseTranslator(),
+        translator=TranslationEngine(),
     )
     return build_switchyard_app(switchyard)
 
@@ -240,7 +240,7 @@ def raising_app() -> FastAPI:
     """App backed by a mock that always raises a generic backend error."""
     switchyard = Switchyard(
         backend=_RaisingMockLLMBackend(RuntimeError("backend boom")),
-        translator=DefaultResponseTranslator(),
+        translator=TranslationEngine(),
     )
     return build_switchyard_app(switchyard)
 

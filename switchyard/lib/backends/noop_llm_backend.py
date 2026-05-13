@@ -31,17 +31,11 @@ from openai.types.chat.chat_completion_chunk import Choice as ChunkChoice
 from openai.types.chat.chat_completion_chunk import ChoiceDelta
 from openai.types.chat.chat_completion_message import ChatCompletionMessage
 
-from switchyard.lib.chat_request.base import ChatRequest, ChatRequestType
-from switchyard.lib.chat_request.openai_chat import OpenAIChatRequest
-from switchyard.lib.chat_response.base import ChatResponse
-from switchyard.lib.chat_response.openai_chat import (
-    CompletionChatResponse,
-    ResponseStream,
-    StreamingChatResponse,
-)
+from switchyard.lib.chat_response.openai_chat import ResponseStream
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.roles import LLMBackend
-from switchyard.lib.translation.request_engine import ChatRequestTranslationEngine
+from switchyard_rust.core import ChatRequest, ChatRequestType, ChatResponse
+from switchyard_rust.translation import TranslationEngine
 
 _NOOP_CONTENT = "pong"
 _NOOP_MODEL = "noop"
@@ -110,17 +104,19 @@ class NoOpLLMBackend(LLMBackend):
         switchyard noop --port 4000
     """
 
+    def __init__(self) -> None:
+        self._translation = TranslationEngine()
+
     @property
     def supported_request_types(self) -> list[ChatRequestType]:
         return [ChatRequestType.OPENAI_CHAT]
 
     async def call(self, ctx: ProxyContext, request: ChatRequest) -> ChatResponse:
-        openai_request = ChatRequestTranslationEngine.to_any_of(
+        openai_request = self._translation.request_to_any_of(
             request,
             self.supported_request_types,
         )
-        assert isinstance(openai_request, OpenAIChatRequest)  # noqa: S101
-        body = openai_request.body
+        body: dict[str, object] = dict(openai_request.body)
         is_streaming = bool(body.get("stream", False))
 
         request_id = uuid.uuid4().hex[:16]
@@ -128,6 +124,8 @@ class NoOpLLMBackend(LLMBackend):
 
         if is_streaming:
             stream = ResponseStream(_noop_stream(request_id=request_id, created=created))
-            return StreamingChatResponse(stream)
+            return ChatResponse.openai_stream(stream)
 
-        return CompletionChatResponse(_make_completion(request_id=request_id, created=created))
+        return ChatResponse.openai_completion(
+            _make_completion(request_id=request_id, created=created)
+        )

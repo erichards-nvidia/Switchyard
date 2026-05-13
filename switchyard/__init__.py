@@ -12,39 +12,19 @@ format translation, and extensible middleware.
 from typing import TYPE_CHECKING, Any
 
 from switchyard.lib.backends import (
+    AnthropicNativeBackend,
     EndpointHealth,
     EndpointHealthStatus,
     HealthPoller,
     LatencyServiceLLMBackend,
-    LLMBackendTuning,
     NoOpLLMBackend,
-    OpenAILLMBackend,
-    ReasoningEffort,
-)
-from switchyard.lib.backends.routellm_llm_backend import (
-    CTX_ROUTELLM_TIER,
-    RouteLLMLLMBackend,
-)
-from switchyard.lib.chat_request import (
-    AnthropicChatRequest,
-    ChatRequest,
-    ChatRequestType,
-    OpenAIChatRequest,
-    ResponsesChatRequest,
+    OpenAiNativeBackend,
 )
 from switchyard.lib.chat_response import (
-    AnthropicChatResponse,
     AnthropicResponseStream,
-    AnthropicStreamingChatResponse,
     AnyResponseStream,
-    ChatResponse,
-    ChatResponseType,
-    CompletionChatResponse,
-    ResponsesApiChatResponse,
     ResponsesApiStream,
-    ResponsesApiStreamingChatResponse,
     ResponseStream,
-    StreamingChatResponse,
 )
 from switchyard.lib.config import (
     LatencyServiceBackendConfig,
@@ -68,9 +48,8 @@ from switchyard.lib.factories.passthrough import (
 )
 from switchyard.lib.factories.random_routing import (
     BackendFormat,
-    BackendTier,
+    LlmTarget,
     RandomRoutingConfig,
-    RandomRoutingLLMBackend,
     RandomRoutingPresets,
 )
 from switchyard.lib.factories.routellm import (
@@ -80,6 +59,7 @@ from switchyard.lib.factories.routellm import (
 from switchyard.lib.middleware_bundle import MiddlewareBundle
 from switchyard.lib.middleware_registry import MiddlewareRegistry
 from switchyard.lib.processors.routellm_request_processor import (
+    CTX_ROUTELLM_TIER,
     RouteLLMRequestProcessor,
 )
 from switchyard.lib.recipes import SwitchyardRecipes
@@ -97,14 +77,11 @@ from switchyard.lib.roles import (
     LLMBackend,
     RequestProcessor,
     ResponseProcessor,
-    ResponseTranslator,
 )
 from switchyard.lib.switchyard import Switchyard
-from switchyard.lib.translation import (
-    ChatRequestTranslationEngine,
-    ChatResponseTranslationEngine,
-)
-from switchyard.lib.translators import DefaultResponseTranslator
+from switchyard_rust.components import RandomRoutingProcessorConfig
+from switchyard_rust.core import ChatRequest, ChatRequestType, ChatResponse, ChatResponseType
+from switchyard_rust.translation import TranslationEngine
 
 if TYPE_CHECKING:
     from switchyard.lib.endpoints.anthropic_messages_endpoint import (
@@ -151,24 +128,18 @@ __all__ = [
     # ChatRequest types
     "ChatRequest",
     "ChatRequestType",
-    "OpenAIChatRequest",
-    "ResponsesChatRequest",
-    "AnthropicChatRequest",
     # Chain infrastructure
     "Switchyard",
     "SwitchyardRecipes",
     "RequestProcessor",
     "LLMBackend",
-    "LLMBackendTuning",
-    "ReasoningEffort",
     "RequestPipeline",
     "ResourceCache",
     "ResponseProcessor",
     "ResponsePipeline",
-    "ResponseTranslator",
+    "AnthropicNativeBackend",
     "NoOpLLMBackend",
-    "OpenAILLMBackend",
-    "DefaultResponseTranslator",
+    "OpenAiNativeBackend",
     "OpenAIChatEndpoint",
     "AnthropicMessagesEndpoint",
     "ResponsesEndpoint",
@@ -203,27 +174,19 @@ __all__ = [
     # Random Routing usage case
     "BackendFormat",
     "RandomRoutingConfig",
-    "RandomRoutingLLMBackend",
+    "RandomRoutingProcessorConfig",
     "RandomRoutingPresets",
-    "BackendTier",
+    "LlmTarget",
     # RouteLLM
     "CTX_ROUTELLM_TIER",
     "RouteLLMConfig",
     "RouteLLMFactory",
-    "RouteLLMLLMBackend",
     "RouteLLMRequestProcessor",
-    # Translation engines
-    "ChatRequestTranslationEngine",
-    "ChatResponseTranslationEngine",
+    # Translation engine
+    "TranslationEngine",
     # ChatResponse types
     "ChatResponse",
     "ChatResponseType",
-    "CompletionChatResponse",
-    "StreamingChatResponse",
-    "ResponsesApiChatResponse",
-    "ResponsesApiStreamingChatResponse",
-    "AnthropicChatResponse",
-    "AnthropicStreamingChatResponse",
     "ResponseStream",
     "ResponsesApiStream",
     "AnthropicResponseStream",

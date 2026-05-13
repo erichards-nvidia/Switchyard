@@ -9,13 +9,13 @@ Implements two UXes on top of a single chain-agnostic runner:
   passthrough.  Spin up an in-process V2 passthrough proxy on a free
   local port, probe the backend for native ``POST /v1/messages``
   support, build the matching chain
-  (:class:`AnthropicNativeLLMBackend` or :class:`OpenAILLMBackend`
+  (:class:`AnthropicNativeBackend` or :class:`OpenAiNativeBackend`
   with translation), then spawn ``claude`` against the proxy.
 * ``switchyard launch claude --preset <id>`` — weighted-coin
   random routing across the preset's strong / weak tiers.  Same
   supervisor loop, different chain: a
   :class:`RandomRoutingRequestProcessor` picks a tier per request and
-  the :class:`RandomRoutingLLMBackend` dispatches to that tier, while
+  the :class:`MultiLlmBackend` dispatches to that tier, while
   ``ANTHROPIC_MODEL`` is pinned to a Switchyard virtual model that
   represents the strong / weak pair.
 
@@ -25,9 +25,9 @@ talks to the proxy without going through its own auth setup wizard.
 When ``claude`` exits (or Ctrl-C), the proxy is torn down cleanly.
 
 Routing mode is auto-selected at startup by the generic
-:class:`BackendTier` recipe: Anthropic-looking models probe for native
+:class:`LlmTarget` recipe: Anthropic-looking models probe for native
 ``POST /v1/messages`` support, otherwise the chain falls back to
-:class:`OpenAILLMBackend` with the existing Anthropic ↔ OpenAI Chat
+:class:`OpenAiNativeBackend` with the existing Anthropic ↔ OpenAI Chat
 translation.
 """
 
@@ -70,13 +70,9 @@ from switchyard.cli.launchers.model_routing import (
     random_routing_virtual_model_id,
 )
 from switchyard.cli.launchers.proxy_health_monitor import ProxyHealthMonitor
-from switchyard.lib.backends.backend_tier import (
+from switchyard.lib.backends.llm_target import (
     BackendFormat,
-    BackendTier,
-)
-from switchyard.lib.backends.llm_backend_tuning import (
-    LLMBackendTuning,
-    ReasoningEffort,
+    LlmTarget,
 )
 from switchyard.lib.processors.model_rewrite_request_processor import (
     ModelRewriteRequestProcessor,
@@ -140,24 +136,19 @@ def _build_claude_switchyard(
     api_key: str,
     base_url: str,
     timeout: float | None,
-    reasoning_effort: ReasoningEffort | None,
     stats: StatsAccumulator,
     extra_request_processors: Sequence[RequestProcessor] = (),
     extra_response_processors: Sequence[ResponseProcessor] = (),
 ) -> Switchyard:
     """Build Claude's single-tier chain through the generic tier recipe."""
-    tuning = (
-        LLMBackendTuning(reasoning_effort=reasoning_effort)
-        if reasoning_effort is not None else LLMBackendTuning()
-    )
-    return SwitchyardRecipes.backend_tier_recipe(
-        BackendTier(
+    return SwitchyardRecipes.llm_target_recipe(
+        LlmTarget(
+            id="default",
             model=model,
-            backend_format=BackendFormat.AUTO,
+            format=BackendFormat.AUTO,
             api_key=api_key,
             base_url=base_url,
-            timeout=timeout,
-            tuning=tuning,
+            timeout_secs=timeout,
         ),
         stats_accumulator=stats,
         extra_request_processors=extra_request_processors,
@@ -200,7 +191,7 @@ def _claude_env(
       provider-setup wizard (Bedrock / Foundry / Vertex). The value
       itself is opaque to claude — it's forwarded as the ``x-api-key``
       header, which Switchyard ignores (the real upstream credential is
-      injected by ``OpenAILLMBackend`` at call time).
+      injected by ``OpenAiNativeBackend`` at call time).
     * ``ANTHROPIC_API_KEY=""`` — suppress the "Auth conflict: using
       ANTHROPIC_API_KEY instead of Anthropic Console key" warning that
       would otherwise appear on every startup.
@@ -442,7 +433,6 @@ def launch_claude(
     api_key: str,
     port: int | None,
     timeout: float | None,
-    reasoning_effort: ReasoningEffort | None = None,
     claude_args: list[str],
     intake: LaunchIntakeConfig | None = None,
 ) -> int:
@@ -463,7 +453,6 @@ def launch_claude(
         api_key=api_key,
         base_url=base_url,
         timeout=timeout,
-        reasoning_effort=reasoning_effort,
         stats=stats,
         extra_request_processors=intake_request,
         extra_response_processors=intake_response,

@@ -57,8 +57,8 @@ Swap `--model` for any model NVIDIA Inference Hub exposes, e.g. `aws/anthropic/b
 
 At startup, `launch claude` probes `{--base-url}/v1/messages` once to decide how to route traffic:
 
-- **Native mode** (backend accepts `/v1/messages` — e.g. `aws/anthropic/*`, `azure/anthropic/*` on Inference Hub): the chain uses `AnthropicNativeLLMBackend`. Anthropic-shaped requests from Claude Code go through with zero translation, full fidelity for Anthropic-native features (prompt caching, extended thinking, `context_management`, `container`, etc.).
-- **Translation mode** (OpenAI-only backends — e.g. `nvidia/moonshotai/kimi-k2.5`): the chain falls back to `OpenAILLMBackend`. Anthropic requests are translated to OpenAI Chat Completions; responses are translated back to Anthropic SSE.
+- **Native mode** (backend accepts `/v1/messages` — e.g. `aws/anthropic/*`, `azure/anthropic/*` on Inference Hub): the chain uses `AnthropicNativeBackend`. Anthropic-shaped requests from Claude Code go through with zero translation, full fidelity for Anthropic-native features (prompt caching, extended thinking, `context_management`, `container`, etc.).
+- **Translation mode** (OpenAI-only backends — e.g. `nvidia/moonshotai/kimi-k2.5`): the chain falls back to `OpenAiNativeBackend`. Anthropic requests are translated to OpenAI Chat Completions; responses are translated back to Anthropic SSE.
 
 ```
 Claude Code (Anthropic Messages API)
@@ -67,20 +67,20 @@ Claude Code (Anthropic Messages API)
 ┌──────────────────────────────────────────┐
 │  Switchyard passthrough (auto port)    │
 │                                          │
-│  AnthropicMessagesEndpoint   │  ← wraps body in AnthropicChatRequest
+│  AnthropicMessagesEndpoint   │  ← wraps body in ChatRequest.anthropic
 │         │                                │
 │         ▼                                │
 │  RequestProcessor: model rewrite         │  ← sets body["model"] = --model
 │         │                                │
 │         ▼                                │
 │  [native]                  [translation] │
-│  AnthropicNativeLLMBackend OpenAILLMBackend
+│  AnthropicNativeBackend    OpenAiNativeBackend
 │  direct /v1/messages call  translate to  │
 │                            /v1/chat/completions
 │         │                                │
 │         ▼                                │
-│  DefaultResponseTranslator               │  ← passthrough (native) or
-│                                          │    ChatResponseTranslationEngine (translation)
+│  TranslationEngine                       │  ← passthrough (native) or
+│                                          │    Rust codec translation
 └──────────────────────────────────────────┘
         │
         ▼  POST /v1/messages  or  POST /v1/chat/completions
@@ -90,7 +90,7 @@ Claude Code (Anthropic Messages API)
 The `launch claude` command:
 1. Starts a FastAPI server on a free local port (configurable via `--port`) with `POST /v1/messages` (Anthropic), `POST /v1/chat/completions` (OpenAI), and `POST /v1/responses` endpoints.
 2. Probes `{--base-url}/v1/messages` to pick the native or translation chain (see above). Probe failure (network error, 5xx, 401) falls back to translation with a warning.
-3. Wires a chain of `ModelRewriteRequestProcessor` → (`AnthropicNativeLLMBackend` or `OpenAILLMBackend`) → `DefaultResponseTranslator`, so every request — regardless of the model name Claude Code sends — is forwarded to `--base-url` with `--model` in the body.
+3. Wires a chain of `ModelRewriteRequestProcessor` → (`AnthropicNativeBackend` or `OpenAiNativeBackend`) → `TranslationEngine`, so every request — regardless of the model name Claude Code sends — is forwarded to `--base-url` with `--model` in the body.
 4. Spawns `claude` with these env vars injected:
    - `ANTHROPIC_BASE_URL=http://127.0.0.1:<port>` — routes traffic to our proxy.
    - `ANTHROPIC_AUTH_TOKEN=switchyard` — tells Claude Code auth is handled externally, skipping the Console / Bedrock / Vertex setup wizard.

@@ -49,13 +49,10 @@ from switchyard.experimental.rules_routing.scorers import (
     score_technical_terms,
     score_token_count,
 )
-from switchyard.lib.chat_request.anthropic import AnthropicChatRequest
-from switchyard.lib.chat_request.openai_chat import OpenAIChatRequest
-from switchyard.lib.chat_request.openai_responses import ResponsesChatRequest
 from switchyard.lib.roles import RequestProcessor
+from switchyard_rust.core import ChatRequest, ChatRequestType, request_type_matches
 
 if TYPE_CHECKING:
-    from switchyard.lib.chat_request.base import ChatRequest
     from switchyard.lib.proxy_context import ProxyContext
 
 log = logging.getLogger(__name__)
@@ -187,10 +184,15 @@ def _extract_user_prompt(request: ChatRequest) -> str | None:
     promoting it to a shared utility waits on the third caller per
     AGENTS.md (don't refactor before the third use).
     """
-    if isinstance(request, OpenAIChatRequest | AnthropicChatRequest):
-        return _last_user_text_from_messages(request.body.get("messages", []))  # type: ignore[arg-type]
-    if isinstance(request, ResponsesChatRequest):
-        raw_input = request.body.get("input")
+    body = request.body
+    if not isinstance(body, dict):
+        return None
+    if request_type_matches(request, ChatRequestType.OPENAI_CHAT) or request_type_matches(
+        request, ChatRequestType.ANTHROPIC,
+    ):
+        return _last_user_text_from_messages(body.get("messages", []))
+    if request_type_matches(request, ChatRequestType.OPENAI_RESPONSES):
+        raw_input = body.get("input")
         if isinstance(raw_input, str):
             return raw_input or None
         if isinstance(raw_input, list):

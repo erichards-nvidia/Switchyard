@@ -5,7 +5,7 @@
 
 A :class:`MiddlewareBundle` carries everything a factory contributes to a
 host's chain: the request pipeline, the response pipeline, and
-**optionally** an :class:`LLMBackend` and a :class:`ResponseTranslator`.
+**optionally** an :class:`LLMBackend` and a :class:`TranslationEngine`.
 Hosts that own their own backend (NMP IGW today) ignore the optional
 slots and slot the request/response pipelines around their own backend.
 Standalone callers (the Switchyard CLI, tests, internal recipes) can
@@ -32,13 +32,12 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from pydantic import BaseModel
-
     from switchyard.lib.registry import MiddlewareFactory
     from switchyard.lib.request_pipeline import RequestPipeline
     from switchyard.lib.response_pipeline import ResponsePipeline
-    from switchyard.lib.roles import LLMBackend, ResponseTranslator
+    from switchyard.lib.roles import LLMBackend
     from switchyard.lib.switchyard import Switchyard
+    from switchyard_rust.translation import TranslationEngine
 
 
 @dataclass(frozen=True)
@@ -54,7 +53,7 @@ class MiddlewareBundle:
             (e.g. NMP IGW) supplies its own backend; populated when the
             factory ships a full chain (e.g. a routing factory that
             picks among its own backends).
-        translator: Optional :class:`ResponseTranslator`. ``None`` when
+        translator: Optional :class:`TranslationEngine`. ``None`` when
             the host owns translation; populated when the factory ships
             a complete chain.
     """
@@ -62,13 +61,13 @@ class MiddlewareBundle:
     request_pipeline: RequestPipeline
     response_pipeline: ResponsePipeline
     backend: LLMBackend | None = None
-    translator: ResponseTranslator | None = None
+    translator: TranslationEngine | None = None
 
     @classmethod
     def from_factory(
         cls,
         factory: MiddlewareFactory[Any],
-        config: BaseModel,
+        config: Any,
     ) -> MiddlewareBundle:
         """Assemble a bundle by calling all four part-builders on ``factory``.
 

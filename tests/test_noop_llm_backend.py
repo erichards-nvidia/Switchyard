@@ -4,17 +4,11 @@
 """Unit tests for NoOpLLMBackend."""
 
 import pytest
-from openai.types.chat import ChatCompletion
 
 from switchyard.lib.backends.noop_llm_backend import NoOpLLMBackend
-from switchyard.lib.chat_request.anthropic import AnthropicChatRequest
-from switchyard.lib.chat_request.openai_chat import OpenAIChatRequest
-from switchyard.lib.chat_response.openai_chat import (
-    CompletionChatResponse,
-    StreamingChatResponse,
-)
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.recipes import SwitchyardRecipes
+from switchyard_rust.core import ChatRequest, ChatResponseType, response_type_matches
 
 
 @pytest.fixture()
@@ -27,14 +21,14 @@ def ctx() -> ProxyContext:
     return ProxyContext()
 
 
-def _openai_request(*, stream: bool = False) -> OpenAIChatRequest:
-    return OpenAIChatRequest(
+def _openai_request(*, stream: bool = False) -> ChatRequest:
+    return ChatRequest.openai_chat(
         {"model": "noop", "messages": [{"role": "user", "content": "ping"}], "stream": stream}
     )
 
 
-def _anthropic_request() -> AnthropicChatRequest:
-    return AnthropicChatRequest(
+def _anthropic_request() -> ChatRequest:
+    return ChatRequest.anthropic(
         {"model": "claude-3", "messages": [{"role": "user", "content": "ping"}], "max_tokens": 10}
     )
 
@@ -46,7 +40,7 @@ class TestNoOpLLMBackendNonStreaming:
         ctx: ProxyContext,
     ) -> None:
         resp = await backend.call(ctx, _openai_request(stream=False))
-        assert isinstance(resp, CompletionChatResponse)
+        assert response_type_matches(resp, ChatResponseType.OPENAI_COMPLETION)
 
     async def test_completion_has_pong_content(
         self,
@@ -54,8 +48,8 @@ class TestNoOpLLMBackendNonStreaming:
         ctx: ProxyContext,
     ) -> None:
         resp = await backend.call(ctx, _openai_request(stream=False))
-        assert isinstance(resp, CompletionChatResponse)
-        assert resp.body.choices[0].message.content == "pong"
+        assert response_type_matches(resp, ChatResponseType.OPENAI_COMPLETION)
+        assert resp.body["choices"][0]["message"]["content"] == "pong"
 
     async def test_completion_is_valid_chat_completion(
         self,
@@ -63,9 +57,9 @@ class TestNoOpLLMBackendNonStreaming:
         ctx: ProxyContext,
     ) -> None:
         resp = await backend.call(ctx, _openai_request(stream=False))
-        assert isinstance(resp, CompletionChatResponse)
-        assert isinstance(resp.body, ChatCompletion)
-        assert resp.body.choices[0].finish_reason == "stop"
+        assert response_type_matches(resp, ChatResponseType.OPENAI_COMPLETION)
+        assert resp.body["object"] == "chat.completion"
+        assert resp.body["choices"][0]["finish_reason"] == "stop"
 
     async def test_accepts_anthropic_request(
         self,
@@ -74,8 +68,8 @@ class TestNoOpLLMBackendNonStreaming:
     ) -> None:
         """Translates non-OpenAI request formats before generating the response."""
         resp = await backend.call(ctx, _anthropic_request())
-        assert isinstance(resp, CompletionChatResponse)
-        assert resp.body.choices[0].message.content == "pong"
+        assert response_type_matches(resp, ChatResponseType.OPENAI_COMPLETION)
+        assert resp.body["choices"][0]["message"]["content"] == "pong"
 
 
 class TestNoOpLLMBackendStreaming:
@@ -85,7 +79,7 @@ class TestNoOpLLMBackendStreaming:
         ctx: ProxyContext,
     ) -> None:
         resp = await backend.call(ctx, _openai_request(stream=True))
-        assert isinstance(resp, StreamingChatResponse)
+        assert response_type_matches(resp, ChatResponseType.OPENAI_STREAM)
 
     async def test_stream_yields_chunks(
         self,
@@ -93,7 +87,6 @@ class TestNoOpLLMBackendStreaming:
         ctx: ProxyContext,
     ) -> None:
         resp = await backend.call(ctx, _openai_request(stream=True))
-        assert isinstance(resp, StreamingChatResponse)
         chunks = [chunk async for chunk in resp.stream]
         assert len(chunks) >= 1
 
@@ -103,7 +96,6 @@ class TestNoOpLLMBackendStreaming:
         ctx: ProxyContext,
     ) -> None:
         resp = await backend.call(ctx, _openai_request(stream=True))
-        assert isinstance(resp, StreamingChatResponse)
         contents: list[str] = []
         async for chunk in resp.stream:
             for choice in chunk.choices:
@@ -124,8 +116,6 @@ class TestNoOpRecipe:
 
         sy = SwitchyardRecipes.noop_recipe()
         assert isinstance(sy, Switchyard)
-        # sy.call() runs the full chain including ResponseTranslator,
-        # which returns the translated SDK type (ChatCompletion for OpenAI inbound).
+        # sy.call() runs the full chain including the Rust-backed translation engine.
         resp = await sy.call(_openai_request(stream=False))
-        assert isinstance(resp, ChatCompletion)
-        assert resp.choices[0].message.content == "pong"
+        assert resp["choices"][0]["message"]["content"] == "pong"

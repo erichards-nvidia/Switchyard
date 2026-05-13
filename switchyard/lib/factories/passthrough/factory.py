@@ -26,10 +26,9 @@ from __future__ import annotations
 
 from typing import Any, ClassVar
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, model_validator
 
-from switchyard.lib.backends.backend_tier import BackendTier
-from switchyard.lib.backends.openai_llm_backend import OpenAILLMBackend
+from switchyard.lib.backends.llm_target import LlmTarget
 from switchyard.lib.processors.stats_request_processor import (
     StatsRequestProcessor,
 )
@@ -43,12 +42,10 @@ from switchyard.lib.roles import (
     LLMBackend,
     RequestProcessor,
     ResponseProcessor,
-    ResponseTranslator,
 )
 from switchyard.lib.stats_accumulator import StatsAccumulator
-from switchyard.lib.translators.default_response_translator import (
-    DefaultResponseTranslator,
-)
+from switchyard_rust.components import OpenAiPassthroughBackend
+from switchyard_rust.translation import TranslationEngine
 
 
 class PassthroughConfig(BaseModel):
@@ -60,20 +57,23 @@ class PassthroughConfig(BaseModel):
     or RandomRouting's job.
 
     Attributes:
-        tier: Backend tier configuration (model, api_key, base_url, timeout,
-            tuning). The ``backend_format`` must be OPENAI; Anthropic-native
-            upstreams would be a separate factory. **Inert** when the host
-            calls only the pipeline part-builders (NMP IGW path).
+        api_key/base_url/timeout: OpenAI-compatible endpoint settings.
+            Passthrough intentionally does not use ``LlmTarget`` because
+            the request's model should pass through unchanged.
         enable_stats: When ``True``, the factory wires a
             :class:`StatsRequestProcessor` + :class:`StatsResponseProcessor`
             pair sharing one :class:`StatsAccumulator`, **and** wraps the
-            backend in :class:`StatsLLMBackend` so backend-call counters
+            backend in :class:`StatsLlmBackend` so backend-call counters
             and ``routing_overhead_ms`` are recorded. Default ``False``
             so config-driven hosts (NMP IGW today) don't double-count
             with their own observability stack.
     """
 
-    tier: BackendTier = Field(default_factory=BackendTier)
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
+    api_key: str | None = None
+    base_url: str | None = None
+    timeout: float | None = None
     enable_stats: bool = False
 
     @model_validator(mode="before")
@@ -86,20 +86,17 @@ class PassthroughConfig(BaseModel):
         """
         if not isinstance(data, dict):
             return data
-        api_key = data.pop("api_key", None)
-        base_url = data.pop("base_url", None)
-        timeout = data.pop("timeout", None)
-        if api_key is not None or base_url is not None or timeout is not None:
-            tier_data = data.get("tier", {})
-            if isinstance(tier_data, BackendTier):
-                tier_data = tier_data.model_dump()
-            if api_key is not None:
-                tier_data["api_key"] = api_key
-            if base_url is not None:
-                tier_data["base_url"] = base_url
-            if timeout is not None:
-                tier_data["timeout"] = timeout
-            data["tier"] = tier_data
+        data = dict(data)
+        tier_data = data.pop("tier", data.pop("target", None))
+        if isinstance(tier_data, LlmTarget):
+            endpoint = tier_data.endpoint
+            data.setdefault("api_key", endpoint.api_key)
+            data.setdefault("base_url", endpoint.base_url)
+            data.setdefault("timeout", endpoint.timeout_secs)
+        elif isinstance(tier_data, dict):
+            data.setdefault("api_key", tier_data.get("api_key"))
+            data.setdefault("base_url", tier_data.get("base_url"))
+            data.setdefault("timeout", tier_data.get("timeout", tier_data.get("timeout_secs")))
         return data
 
 
@@ -136,7 +133,7 @@ class PassthroughFactory(BaseMiddlewareFactory[PassthroughConfig]):
         processors: list[RequestProcessor] = []
         if config.enable_stats:
             # The accumulator is shared with the response processor and
-            # with ``StatsLLMBackend``; we re-derive it on each part-builder
+            # with ``StatsLlmBackend``; we re-derive it on each part-builder
             # via the per-call ``_stats_state`` cache below so both
             # processors see the same instance.
             processors.append(StatsRequestProcessor())
@@ -149,28 +146,21 @@ class PassthroughFactory(BaseMiddlewareFactory[PassthroughConfig]):
         return ResponsePipeline(processors)
 
     def build_backend(self, config: PassthroughConfig) -> LLMBackend:
-        # Local import: ``OpenAILLMClient`` pulls in the OpenAI SDK; defer
-        # until ``build_backend`` is actually called so the IGW path
-        # (which only uses ``build_request_pipeline`` /
-        # ``build_response_pipeline``) doesn't pay the import cost.
-        from switchyard.lib.llm_client import OpenAILLMClient
-
-        client = OpenAILLMClient(
-            api_key=config.tier.api_key,
-            base_url=config.tier.base_url,
-            timeout=config.tier.timeout,
+        backend: LLMBackend = OpenAiPassthroughBackend(
+            api_key=config.api_key,
+            base_url=config.base_url,
+            timeout=config.timeout,
         )
-        backend: LLMBackend = OpenAILLMBackend(client)
         if config.enable_stats:
             from switchyard.lib.backends.stats_llm_backend import (
-                StatsLLMBackend,
+                StatsLlmBackend,
             )
 
-            backend = StatsLLMBackend(backend, self._stats_accumulator(config))
+            backend = StatsLlmBackend(backend, self._stats_accumulator(config))
         return backend
 
-    def build_translator(self, config: PassthroughConfig) -> ResponseTranslator:  # noqa: ARG002
-        return DefaultResponseTranslator()
+    def build_translator(self, config: PassthroughConfig) -> TranslationEngine:  # noqa: ARG002
+        return TranslationEngine()
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -179,7 +169,7 @@ class PassthroughFactory(BaseMiddlewareFactory[PassthroughConfig]):
     def _stats_accumulator(self, config: PassthroughConfig) -> StatsAccumulator:
         """Return the stats accumulator shared by this build pass.
 
-        The response processor and ``StatsLLMBackend`` must point at the
+        The response processor and ``StatsLlmBackend`` must point at the
         *same* accumulator so token counts, latency, and backend-call
         counters land in one bucket. ``MiddlewareBundle.from_factory``
         calls the part-builders sequentially within a single build pass;

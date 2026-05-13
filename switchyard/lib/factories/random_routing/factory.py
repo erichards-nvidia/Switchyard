@@ -22,10 +22,11 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any, ClassVar
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, ValidationInfo, field_validator
 
-from switchyard.lib.backends.backend_tier import (
-    BackendTier,
+from switchyard.lib.backends.llm_target import (
+    LlmTarget,
+    coerce_llm_target,
 )
 from switchyard.lib.middleware_bundle import MiddlewareBundle
 from switchyard.lib.processors.random_routing_request_processor import (
@@ -44,20 +45,18 @@ from switchyard.lib.roles import (
     LLMBackend,
     RequestProcessor,
     ResponseProcessor,
-    ResponseTranslator,
 )
 from switchyard.lib.stats_accumulator import StatsAccumulator
-from switchyard.lib.translators.default_response_translator import (
-    DefaultResponseTranslator,
-)
+from switchyard_rust.components import RandomRoutingProcessorConfig
+from switchyard_rust.translation import TranslationEngine
 
 
 class RandomRoutingConfig(BaseModel):
-    """Configuration for :class:`RandomRoutingLLMBackend`.
+    """Bundle configuration for the random-routing recipe.
 
-    Bundles both tiers + coin bias + recipe extras (``rng_seed``,
-    ``preset``). Passed directly to :class:`RandomRoutingLLMBackend`
-    and to :meth:`SwitchyardRecipes.random_routing_recipe`.
+    The Rust ``RandomRoutingProcessorConfig`` stays scoped to request
+    selection. This Python wrapper owns recipe/factory settings such as
+    stats and preset provenance.
 
     Attributes:
         strong: Strong tier — typically the higher-quality model.
@@ -74,10 +73,10 @@ class RandomRoutingConfig(BaseModel):
             recording (hot path is one ``if``) and suppresses the
             HTTP endpoint.
         rng_seed: Optional integer seed for deterministic routing in
-            config-driven hosts. ``None`` uses a fresh RNG. The
-            recipe also accepts a pre-built ``random.Random``
-            instance which overrides this value (Python-only escape
-            hatch — instances aren't serializable through Pydantic).
+            config-driven hosts. ``None`` uses a fresh RNG. The recipe
+            still accepts a deprecated pre-built ``random.Random``
+            instance and samples one Rust RNG seed from it; it does not
+            preserve Python's old RNG sequence.
         preset: Optional name of the :class:`RandomRoutingPresets`
             factory that produced this config. Surfaced back through
             :meth:`get_routing_stats` under ``_server_config.preset``
@@ -86,20 +85,25 @@ class RandomRoutingConfig(BaseModel):
             flags.
     """
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
-    strong: BackendTier
-    weak: BackendTier
+    strong: LlmTarget
+    weak: LlmTarget
     strong_probability: float = 0.5
     enable_stats: bool = True
     rng_seed: int | None = None
     preset: str | None = None
 
+    @field_validator("strong", "weak", mode="before")
+    @classmethod
+    def _coerce_target(cls, value: object, info: ValidationInfo) -> LlmTarget:
+        return coerce_llm_target(value, default_id=info.field_name or "target")
+
     @field_validator("strong", "weak")
     @classmethod
-    def _tier_model_non_empty(cls, tier: BackendTier) -> BackendTier:
+    def _target_model_non_empty(cls, tier: LlmTarget) -> LlmTarget:
         if not tier.model:
-            raise ValueError("tier.model must be a non-empty string")
+            raise ValueError("target.model must be a non-empty string")
         return tier
 
     @field_validator("strong_probability")
@@ -110,6 +114,16 @@ class RandomRoutingConfig(BaseModel):
                 f"strong_probability must be in [0.0, 1.0], got {v!r}"
             )
         return v
+
+    @property
+    def processor_config(self) -> RandomRoutingProcessorConfig:
+        """Return the Rust request-processor config for this bundle config."""
+        return RandomRoutingProcessorConfig(
+            strong=self.strong,
+            weak=self.weak,
+            strong_probability=self.strong_probability,
+            rng_seed=self.rng_seed,
+        )
 
 
 class RandomRoutingFactory(BaseMiddlewareFactory[RandomRoutingConfig]):
@@ -123,9 +137,9 @@ class RandomRoutingFactory(BaseMiddlewareFactory[RandomRoutingConfig]):
     | Slot              | RandomRoutingFactory |
     |-------------------| -------------------- |
     | request_pipeline  | [RandomRoutingIGW]   |
-    | backend           | RandomRoutingLLMBackend (+ stats wrapper) |
+    | backend           | MultiLlmBackend (+ stats wrapper) |
     | response_pipeline | [StatsResponseProcessor] |
-    | translator        | DefaultResponseTranslator |
+    | translator        | TranslationEngine |
     """
 
     name: ClassVar[str] = "random_routing"
@@ -156,7 +170,7 @@ class RandomRoutingFactory(BaseMiddlewareFactory[RandomRoutingConfig]):
     def _stats_accumulator(self, config: RandomRoutingConfig) -> StatsAccumulator:
         """Return the shared accumulator for a build pass.
 
-        The response processor and ``StatsLLMBackend`` must share one
+        The response processor and ``StatsLlmBackend`` must share one
         accumulator so token counts, latency, and backend-call counters
         land in one bucket. Keyed by ``id(config)`` so separate build
         passes (different config objects) get independent accumulators.
@@ -177,7 +191,7 @@ class RandomRoutingFactory(BaseMiddlewareFactory[RandomRoutingConfig]):
         if config.enable_stats:
             processors.append(StatsRequestProcessor())
         processors.extend(self._pre_routing_request_processors)
-        processors.append(RandomRoutingRequestProcessor(config))
+        processors.append(RandomRoutingRequestProcessor(config.processor_config))
         return RequestPipeline(processors)
 
     def build_response_pipeline(self, config: RandomRoutingConfig) -> ResponsePipeline:
@@ -187,26 +201,21 @@ class RandomRoutingFactory(BaseMiddlewareFactory[RandomRoutingConfig]):
         return ResponsePipeline(processors)
 
     def build_backend(self, config: RandomRoutingConfig) -> LLMBackend:
-        # Local import: pulls in the multi-tier backend + (transitively)
-        # the OpenAI / Anthropic SDKs. Deferred until ``build_backend``
-        # is actually called so IGW hosts don't pay the cost.
-        from switchyard.lib.backends.random_routing_llm_backend import (
-            RandomRoutingLLMBackend,
-        )
+        from switchyard.lib.backends.multi_llm_backend import build_multi_llm_backend
 
-        inner: LLMBackend = RandomRoutingLLMBackend(config)
+        inner: LLMBackend = build_multi_llm_backend((config.strong, config.weak))
         if config.enable_stats:
             from switchyard.lib.backends.stats_llm_backend import (
-                StatsLLMBackend,
+                StatsLlmBackend,
             )
 
-            return StatsLLMBackend(inner, self._stats_accumulator(config))
+            return StatsLlmBackend(inner, self._stats_accumulator(config))
         return inner
 
     def build_translator(
         self, config: RandomRoutingConfig,  # noqa: ARG002
-    ) -> ResponseTranslator:
-        return DefaultResponseTranslator()
+    ) -> TranslationEngine:
+        return TranslationEngine()
 
 
 def _bundle_from_config(config: RandomRoutingConfig) -> MiddlewareBundle:

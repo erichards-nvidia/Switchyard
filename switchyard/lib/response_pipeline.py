@@ -8,9 +8,9 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable, Iterator
 
-from switchyard.lib.chat_response.base import ChatResponse
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.roles import ResponseProcessor
+from switchyard_rust.core import ChatResponse
 
 log = logging.getLogger(__name__)
 

@@ -130,7 +130,7 @@ switchyard routellm \
 ```python
 import asyncio
 
-from switchyard import OpenAIChatRequest, SwitchyardRecipes
+from switchyard import ChatRequest, SwitchyardRecipes
 
 switchyard = SwitchyardRecipes.passthrough_recipe(
     api_key="sk-...",
@@ -138,12 +138,12 @@ switchyard = SwitchyardRecipes.passthrough_recipe(
 )
 
 async def chat(user_message: str) -> str:
-    request = OpenAIChatRequest({
+    request = ChatRequest.openai_chat({
         "model": "gpt-4o",
         "messages": [{"role": "user", "content": user_message}],
     })
     response = await switchyard.call(request)
-    # response is a ChatResponse subclass with .body (dict) and streaming support
+    # response is a Rust-backed ChatResponse with a JSON-compatible body.
     return response.body.get("choices", [{}])[0].get("message", {}).get("content", "")
 
 result = asyncio.run(chat("What is the capital of France?"))

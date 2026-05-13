@@ -5,13 +5,13 @@
 
 This file is the highest-leverage entry in the mocked-test suite added after
 the post-PR-#12 wiring regressions. Where ``test_inference_e2e.py`` swaps in
-a fake ``LLMBackend`` subclass — bypassing the entire ``OpenAILLMBackend`` +
+a fake ``LLMBackend`` subclass — bypassing the entire ``OpenAiPassthroughBackend`` +
 openai-SDK + httpx code path — these tests exercise that path end-to-end:
 
     inbound HTTP request
        → Switchyard chain (real RequestProcessors / ResponseProcessors)
-       → OpenAILLMBackend (real openai SDK call)
-       → respx-intercepted upstream
+       → OpenAiPassthroughBackend (Rust HTTP call)
+       → local OpenAI-compatible upstream stub
        → response back through the chain
        → outbound HTTP response
 
@@ -19,25 +19,23 @@ A regression anywhere in that pipeline (renamed module, missing kwarg, wrong
 base_url forwarding, stale processor wiring, broken stats accumulator)
 fails one of these tests instead of slipping to top-of-tree.
 
-All tests run offline: respx intercepts all outbound HTTPS, ASGITransport
-intercepts inbound HTTP, and no real network is touched.
+All tests run offline: ASGITransport intercepts inbound HTTP, the upstream
+is a local loopback HTTP server, and no external network is touched.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator
+import threading
+from collections.abc import AsyncIterator, Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
 
 import httpx
 import pytest
-import respx
 
 from switchyard import SwitchyardRecipes
 from switchyard.server.switchyard_app import build_switchyard_app
-
-_UPSTREAM_BASE = "https://upstream-openai.test/v1"
-_UPSTREAM_CHAT_URL = f"{_UPSTREAM_BASE}/chat/completions"
-
 
 # ---------------------------------------------------------------------------
 # Upstream payloads
@@ -84,22 +82,104 @@ def _sse_stream_body(chunks: list[dict[str, object]]) -> bytes:
     return "".join(out).encode("utf-8")
 
 
+class _OpenAICompatStub:
+    def __init__(self) -> None:
+        self._server: ThreadingHTTPServer | None = None
+        self._thread: threading.Thread | None = None
+        self._lock = threading.Lock()
+        self._requests: list[dict[str, Any]] = []
+        self._responses: list[tuple[int, bytes, str]] = []
+
+    def __enter__(self) -> _OpenAICompatStub:
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("content-length", "0"))
+                raw = self.rfile.read(length)
+                body = json.loads(raw.decode("utf-8"))
+                with owner._lock:
+                    owner._requests.append({
+                        "path": self.path,
+                        "authorization": self.headers.get("authorization"),
+                        "body": body,
+                    })
+                    if owner._responses:
+                        status, content, content_type = owner._responses.pop(0)
+                    else:
+                        status = 500
+                        content = b'{"error":{"message":"no stub response queued"}}'
+                        content_type = "application/json"
+
+                self.send_response(status)
+                self.send_header("content-type", content_type)
+                self.send_header("content-length", str(len(content)))
+                self.send_header("connection", "close")
+                self.end_headers()
+                self.wfile.write(content)
+
+            def log_message(self, _format: str, *args: object) -> None:
+                return None
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+
+    @property
+    def base_url(self) -> str:
+        if self._server is None:
+            raise RuntimeError("stub server is not running")
+        host, port = self._server.server_address
+        return f"http://{host}:{port}/v1"
+
+    @property
+    def requests(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return list(self._requests)
+
+    def respond_json(self, status: int, body: dict[str, object]) -> None:
+        content = json.dumps(body).encode("utf-8")
+        with self._lock:
+            self._responses.append((status, content, "application/json"))
+
+    def respond_sse(self, body: bytes) -> None:
+        with self._lock:
+            self._responses.append((200, body, "text/event-stream"))
+
+
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
 
 
 @pytest.fixture
-async def passthrough_client() -> AsyncIterator[httpx.AsyncClient]:
+def passthrough_upstream() -> Iterator[_OpenAICompatStub]:
+    with _OpenAICompatStub() as upstream:
+        yield upstream
+
+
+@pytest.fixture
+async def passthrough_client(
+    passthrough_upstream: _OpenAICompatStub,
+) -> AsyncIterator[httpx.AsyncClient]:
     """A FastAPI client wired through the real passthrough recipe.
 
-    The recipe builds a real ``OpenAILLMBackend`` pointed at
-    ``_UPSTREAM_BASE`` — tests stack a respx route on
-    ``_UPSTREAM_CHAT_URL`` to control the upstream response.
+    The recipe builds a real ``OpenAiPassthroughBackend`` pointed at
+    a local OpenAI-compatible stub to control the upstream response.
     """
     switchyard = SwitchyardRecipes.passthrough_recipe(
         api_key="test-key-not-used",
-        base_url=_UPSTREAM_BASE,
+        base_url=passthrough_upstream.base_url,
         enable_stats=False,
     )
     app = build_switchyard_app(switchyard)
@@ -123,13 +203,12 @@ async def passthrough_client() -> AsyncIterator[httpx.AsyncClient]:
 class TestPassthroughRecipeOpenAI:
     """Inbound OpenAI Chat Completions through the real passthrough recipe."""
 
-    @respx.mock
     async def test_non_streaming_round_trip(
-        self, passthrough_client: httpx.AsyncClient
+        self,
+        passthrough_client: httpx.AsyncClient,
+        passthrough_upstream: _OpenAICompatStub,
     ) -> None:
-        route = respx.post(_UPSTREAM_CHAT_URL).mock(
-            return_value=httpx.Response(200, json=_completion_payload(content="pong"))
-        )
+        passthrough_upstream.respond_json(200, _completion_payload(content="pong"))
 
         resp = await passthrough_client.post(
             "/v1/chat/completions",
@@ -142,24 +221,19 @@ class TestPassthroughRecipeOpenAI:
         assert resp.status_code == 200, resp.text
         body = resp.json()
         assert body["choices"][0]["message"]["content"] == "pong"
-        assert route.called, "passthrough never invoked the upstream"
+        assert passthrough_upstream.requests, "passthrough never invoked the upstream"
 
-    @respx.mock
     async def test_streaming_round_trip(
-        self, passthrough_client: httpx.AsyncClient
+        self,
+        passthrough_client: httpx.AsyncClient,
+        passthrough_upstream: _OpenAICompatStub,
     ) -> None:
         chunks = [
             _completion_chunk(content="foo"),
             _completion_chunk(content="bar"),
             _completion_chunk(finish="stop"),
         ]
-        route = respx.post(_UPSTREAM_CHAT_URL).mock(
-            return_value=httpx.Response(
-                200,
-                content=_sse_stream_body(chunks),
-                headers={"content-type": "text/event-stream"},
-            )
-        )
+        passthrough_upstream.respond_sse(_sse_stream_body(chunks))
 
         resp = await passthrough_client.post(
             "/v1/chat/completions",
@@ -172,7 +246,7 @@ class TestPassthroughRecipeOpenAI:
 
         assert resp.status_code == 200, resp.text
         assert "text/event-stream" in resp.headers["content-type"]
-        assert route.called
+        assert passthrough_upstream.requests
 
         data_lines = [
             line[6:]
@@ -197,13 +271,12 @@ class TestPassthroughRecipeOpenAI:
 class TestPassthroughRecipeAnthropic:
     """Inbound Anthropic Messages, translated to OpenAI for the upstream call."""
 
-    @respx.mock
     async def test_non_streaming_translates_both_directions(
-        self, passthrough_client: httpx.AsyncClient
+        self,
+        passthrough_client: httpx.AsyncClient,
+        passthrough_upstream: _OpenAICompatStub,
     ) -> None:
-        route = respx.post(_UPSTREAM_CHAT_URL).mock(
-            return_value=httpx.Response(200, json=_completion_payload(content="hi"))
-        )
+        passthrough_upstream.respond_json(200, _completion_payload(content="hi"))
 
         resp = await passthrough_client.post(
             "/v1/messages",
@@ -221,11 +294,11 @@ class TestPassthroughRecipeAnthropic:
         assert body["content"][0]["type"] == "text"
         assert body["content"][0]["text"] == "hi"
         assert body["stop_reason"] == "end_turn"
-        assert route.called, "Anthropic inbound did not reach the OpenAI upstream"
+        assert passthrough_upstream.requests, "Anthropic inbound did not reach the OpenAI upstream"
 
         # Verify the request the upstream SAW was already in OpenAI Chat
         # Completions shape — i.e. the request translator ran.
-        upstream_body = json.loads(route.calls.last.request.content)
+        upstream_body = passthrough_upstream.requests[-1]["body"]
         assert "messages" in upstream_body
         assert upstream_body["messages"][-1]["content"] == "ping"
 
@@ -238,13 +311,12 @@ class TestPassthroughRecipeAnthropic:
 class TestPassthroughRecipeResponsesApi:
     """Inbound OpenAI Responses API, translated to Chat Completions upstream."""
 
-    @respx.mock
     async def test_non_streaming_translates_both_directions(
-        self, passthrough_client: httpx.AsyncClient
+        self,
+        passthrough_client: httpx.AsyncClient,
+        passthrough_upstream: _OpenAICompatStub,
     ) -> None:
-        route = respx.post(_UPSTREAM_CHAT_URL).mock(
-            return_value=httpx.Response(200, json=_completion_payload(content="resp-ok"))
-        )
+        passthrough_upstream.respond_json(200, _completion_payload(content="resp-ok"))
 
         resp = await passthrough_client.post(
             "/v1/responses",
@@ -258,7 +330,7 @@ class TestPassthroughRecipeResponsesApi:
         assert msg["role"] == "assistant"
         assert msg["content"][0]["type"] == "output_text"
         assert msg["content"][0]["text"] == "resp-ok"
-        assert route.called
+        assert passthrough_upstream.requests
 
 
 # ---------------------------------------------------------------------------
@@ -274,13 +346,12 @@ class TestPassthroughRecipeBackendErrors:
     we want CI to catch.
     """
 
-    @respx.mock
     async def test_upstream_500_does_not_return_200(
-        self, passthrough_client: httpx.AsyncClient
+        self,
+        passthrough_client: httpx.AsyncClient,
+        passthrough_upstream: _OpenAICompatStub,
     ) -> None:
-        respx.post(_UPSTREAM_CHAT_URL).mock(
-            return_value=httpx.Response(500, json={"error": {"message": "boom"}})
-        )
+        passthrough_upstream.respond_json(500, {"error": {"message": "boom"}})
 
         resp = await passthrough_client.post(
             "/v1/chat/completions",
@@ -296,15 +367,14 @@ class TestPassthroughRecipeBackendErrors:
         )
         assert resp.status_code >= 400
 
-    @respx.mock
     async def test_upstream_401_does_not_return_200(
-        self, passthrough_client: httpx.AsyncClient
+        self,
+        passthrough_client: httpx.AsyncClient,
+        passthrough_upstream: _OpenAICompatStub,
     ) -> None:
-        respx.post(_UPSTREAM_CHAT_URL).mock(
-            return_value=httpx.Response(
-                401,
-                json={"error": {"message": "bad key", "type": "invalid_api_key"}},
-            )
+        passthrough_upstream.respond_json(
+            401,
+            {"error": {"message": "bad key", "type": "invalid_api_key"}},
         )
 
         resp = await passthrough_client.post(

@@ -25,11 +25,6 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
-from switchyard.lib.chat_request import OpenAIChatRequest
-from switchyard.lib.chat_response import (
-    CompletionChatResponse,
-    StreamingChatResponse,
-)
 from switchyard.lib.factories.latency_service import (
     EndpointHealthStatus,
     LatencyServiceBackendConfig,
@@ -37,6 +32,11 @@ from switchyard.lib.factories.latency_service import (
     LatencyServiceLLMBackend,
 )
 from switchyard.lib.proxy_context import ProxyContext
+from switchyard_rust.core import (
+    ChatRequest,
+    ChatResponseType,
+    response_type_matches,
+)
 
 from .conftest import find_free_port, get_nvidia_config
 
@@ -174,7 +174,7 @@ def _make_backend(
     return LatencyServiceLLMBackend(config)
 
 
-def _chat_request(stream: bool = False) -> OpenAIChatRequest:
+def _chat_request(stream: bool = False) -> ChatRequest:
     # ``max_tokens`` is deliberately generous so reasoning-capable
     # backends (e.g. the GPT-5 / Qwen 3.5 families) have room to spend
     # the first several hundred tokens on internal reasoning before
@@ -185,7 +185,7 @@ def _chat_request(stream: bool = False) -> OpenAIChatRequest:
         "max_tokens": 2048,
         "stream": stream,
     }
-    return OpenAIChatRequest(body)  # type: ignore[arg-type]
+    return ChatRequest.openai_chat(body)  # type: ignore[arg-type]
 
 
 def _wait_for_first_poll(
@@ -219,9 +219,9 @@ class TestLatencyServiceBackendNonStreaming:
             ctx = ProxyContext()
             response = await backend.call(ctx, _chat_request())
 
-            assert isinstance(response, CompletionChatResponse)
-            assert response.body.choices[0].message.content
-            assert response.body.choices[0].message.role == "assistant"
+            assert response_type_matches(response, ChatResponseType.OPENAI_COMPLETION)
+            assert response.body["choices"][0]["message"]["content"]
+            assert response.body["choices"][0]["message"]["role"] == "assistant"
             assert ctx.metadata["_latency_service_model"] == MODEL_A
             assert ctx.metadata["_proxy_actual_model"] == MODEL_A
         finally:
@@ -237,10 +237,10 @@ class TestLatencyServiceBackendNonStreaming:
             ctx = ProxyContext()
             response = await backend.call(ctx, _chat_request())
 
-            assert isinstance(response, CompletionChatResponse)
-            assert response.body.usage is not None
-            assert response.body.usage.prompt_tokens > 0
-            assert response.body.usage.completion_tokens > 0
+            assert response_type_matches(response, ChatResponseType.OPENAI_COMPLETION)
+            assert response.body["usage"] is not None
+            assert response.body["usage"]["prompt_tokens"] > 0
+            assert response.body["usage"]["completion_tokens"] > 0
         finally:
             backend.shutdown()
 
@@ -263,7 +263,7 @@ class TestLatencyServiceBackendStreaming:
 
             ctx = ProxyContext()
             response = await backend.call(ctx, _chat_request(stream=True))
-            assert isinstance(response, StreamingChatResponse)
+            assert response_type_matches(response, ChatResponseType.OPENAI_STREAM)
 
             chunks = [chunk async for chunk in response.stream]
             assert len(chunks) >= 2, "Expected at least one content chunk + stop chunk"

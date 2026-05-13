@@ -43,6 +43,33 @@ async def test_snapshot_sync_matches_async_snapshot_and_includes_tier_tokens():
     assert sync_snapshot["tiers"]["weak"]["completion_tokens"] == 5
 
 
+async def test_snapshot_includes_generic_tier_rollup():
+    stats = StatsAccumulator()
+    await stats.record_success(model="plugin/model-a", tier="plugin")
+    await stats.record_usage(
+        model="plugin/model-a",
+        prompt_tokens=2,
+        completion_tokens=3,
+        tier="plugin",
+    )
+    await stats.record_success(model="plugin/model-b", tier="plugin")
+    await stats.record_usage(
+        model="plugin/model-b",
+        prompt_tokens=5,
+        completion_tokens=7,
+        tier="plugin",
+    )
+
+    snapshot = await stats.snapshot()
+
+    assert snapshot["models"]["plugin/model-a"]["tier"] == "plugin"
+    assert snapshot["models"]["plugin/model-b"]["tier"] == "plugin"
+    assert snapshot["tiers"]["plugin"]["model"] == "plugin/model-a"
+    assert snapshot["tiers"]["plugin"]["calls"] == 2
+    assert snapshot["tiers"]["plugin"]["prompt_tokens"] == 7
+    assert snapshot["tiers"]["plugin"]["completion_tokens"] == 10
+
+
 async def test_reset_sync_clears_async_recorded_stats():
     stats = StatsAccumulator()
     await stats.record_success(model="model")

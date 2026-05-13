@@ -1,0 +1,42 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+//! Request-side intake processor.
+
+use async_trait::async_trait;
+use serde_json::Value;
+use switchyard_core::{ChatRequest, ProxyContext, RequestProcessor, Result};
+
+use crate::intake::context::{IntakeRequestState, RequestMetadata};
+use crate::intake::payload::now_millis;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct IntakeRequestProcessor;
+
+#[async_trait]
+impl RequestProcessor for IntakeRequestProcessor {
+    async fn process(&self, ctx: &mut ProxyContext, request: ChatRequest) -> Result<ChatRequest> {
+        let metadata = ctx.get::<RequestMetadata>().cloned().unwrap_or_default();
+        let client_opt_in = metadata
+            .intake
+            .enabled
+            .or_else(|| extract_store_toggle(&request));
+        let skip = client_opt_in != Some(true);
+        let request_snapshot = (!skip).then(|| request.clone());
+        ctx.insert(IntakeRequestState {
+            started_at_ms: now_millis(),
+            inbound_format: request.request_type(),
+            session_id: metadata.session_id,
+            skip,
+            request_snapshot,
+        });
+        Ok(request)
+    }
+}
+
+fn extract_store_toggle(request: &ChatRequest) -> Option<bool> {
+    match request.body() {
+        Value::Object(object) => object.get("store").and_then(Value::as_bool),
+        _ => None,
+    }
+}

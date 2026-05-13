@@ -12,10 +12,8 @@ from dataclasses import replace
 from typing import cast
 
 from switchyard.cli.command_utils import (
-    REASONING_EFFORT_CHOICES,
     is_interactive_terminal,
     parse_probability,
-    parse_reasoning_effort,
     strip_forwarded_args,
 )
 from switchyard.cli.config.user_config import (
@@ -204,7 +202,6 @@ def maybe_bootstrap_launch_config(
         ),
         claude_strong_probability=getattr(args, "strong_probability", None),
         codex_strong_probability=getattr(args, "strong_probability", None),
-        claude_reasoning_effort=getattr(args, "reasoning_effort", None),
         no_model_discovery=getattr(args, "no_model_discovery", False),
         no_tui=getattr(args, "no_tui", False),
     )
@@ -233,11 +230,6 @@ def route_from_launch_args(
         if getattr(args, "strong_probability", None) is not None
         else configured_route.strong_probability
     )
-    reasoning_effort = (
-        getattr(args, "reasoning_effort", None)
-        or configured_route.reasoning_effort
-    )
-
     if route_type == "single":
         endpoints = None
         primary_endpoint = configured_route.endpoint(PRIMARY_TIER)
@@ -246,7 +238,6 @@ def route_from_launch_args(
         return LaunchRouteConfig(
             type="single",
             model=model,
-            reasoning_effort=reasoning_effort,
             endpoints=endpoints,
         )
 
@@ -255,8 +246,6 @@ def route_from_launch_args(
         model=model,
         weak_model=weak_model,
         strong_probability=parse_probability(strong_probability),
-        reasoning_effort=reasoning_effort,
-        weak_reasoning_effort=configured_route.weak_reasoning_effort,
         endpoints=configured_route.endpoints,
     )
 
@@ -265,25 +254,19 @@ def route_from_random_config(config: RandomRoutingConfig) -> LaunchRouteConfig:
     """Render a random-routing config as a launcher route for summaries."""
 
     endpoints: dict[str, LaunchTierEndpointConfig] = {}
-    if config.strong.base_url:
+    if config.strong.endpoint.base_url:
         endpoints[PRIMARY_TIER] = LaunchTierEndpointConfig(
-            base_url=config.strong.base_url,
+            base_url=config.strong.endpoint.base_url,
         )
-    if config.weak.base_url:
-        endpoints[WEAK_TIER] = LaunchTierEndpointConfig(base_url=config.weak.base_url)
+    if config.weak.endpoint.base_url:
+        endpoints[WEAK_TIER] = LaunchTierEndpointConfig(
+            base_url=config.weak.endpoint.base_url,
+        )
     return LaunchRouteConfig(
         type="random",
         model=config.strong.model,
         weak_model=config.weak.model,
         strong_probability=config.strong_probability,
-        reasoning_effort=(
-            config.strong.tuning.reasoning_effort.value
-            if config.strong.tuning.reasoning_effort else None
-        ),
-        weak_reasoning_effort=(
-            config.weak.tuning.reasoning_effort.value
-            if config.weak.tuning.reasoning_effort else None
-        ),
         endpoints=endpoints or None,
     )
 
@@ -453,18 +436,6 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
         )
         api_key = "dummy"
 
-    reasoning_effort_raw = route.reasoning_effort
-    try:
-        reasoning_effort = (
-            parse_reasoning_effort(reasoning_effort_raw)
-            if reasoning_effort_raw else None
-        )
-    except ValueError as exc:
-        raise SystemExit(
-            "launch claude: reasoning effort must be one of "
-            f"{', '.join(REASONING_EFFORT_CHOICES)}."
-        ) from exc
-
     intake = resolve_launch_intake_config(
         args, target="claude", default_app="claude-code-switchyard",
     )
@@ -481,7 +452,6 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
             api_key=primary_connectivity.api_key or "dummy",
             port=args.port,
             timeout=args.timeout,
-            reasoning_effort=reasoning_effort,
             claude_args=claude_args,
             intake=intake,
         ))

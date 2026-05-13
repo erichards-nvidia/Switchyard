@@ -14,9 +14,9 @@ from dataclasses import dataclass
 
 import httpx
 
-from switchyard.lib.backends.backend_tier import (
+from switchyard.lib.backends.llm_target import (
     BackendFormat,
-    BackendTier,
+    LlmTarget,
 )
 
 log = logging.getLogger(__name__)
@@ -27,7 +27,7 @@ _DEFAULT_TIMEOUT_S = 3.0
 class BackendFormatResolution:
     """Concrete backend format selected for a generic tier."""
 
-    backend_format: BackendFormat
+    format: BackendFormat
     reason: str
 
 
@@ -35,37 +35,37 @@ class BackendFormatResolver:
     """Resolve ``BackendFormat.AUTO`` through reusable capability probes."""
 
     @staticmethod
-    def resolve(tier: BackendTier) -> BackendFormatResolution:
+    def resolve(tier: LlmTarget) -> BackendFormatResolution:
         """Return the concrete backend format for ``tier``.
 
         Explicit formats are already resolved. ``AUTO`` needs a real endpoint
         probe, so missing probe inputs fail fast instead of silently picking
         a backend that may only work by accident.
         """
-        if tier.backend_format is not BackendFormat.AUTO:
+        if tier.format != BackendFormat.AUTO:
             return BackendFormatResolution(
-                backend_format=tier.backend_format,
+                format=tier.format,
                 reason="backend format is explicitly configured",
             )
 
         return BackendFormatResolver._resolve_auto(tier)
 
     @staticmethod
-    def _resolve_auto(tier: BackendTier) -> BackendFormatResolution:
-        if not tier.base_url:
+    def _resolve_auto(tier: LlmTarget) -> BackendFormatResolution:
+        if not tier.endpoint.base_url:
             raise ValueError(
-                "backend_format='auto' requires base_url so Switchyard can "
+                "format='auto' requires base_url so Switchyard can "
                 "probe Anthropic Messages support.",
             )
-        if not tier.api_key:
+        if not tier.endpoint.api_key:
             raise ValueError(
-                "backend_format='auto' requires api_key so Switchyard can "
+                "format='auto' requires api_key so Switchyard can "
                 "probe Anthropic Messages support.",
             )
 
         if not _looks_like_anthropic_model(tier.model):
             return BackendFormatResolution(
-                backend_format=BackendFormat.OPENAI,
+                format=BackendFormat.OPENAI,
                 reason=(
                     "model does not look Anthropic-native; using OpenAI "
                     "Chat Completions format"
@@ -73,16 +73,16 @@ class BackendFormatResolver:
             )
 
         if probe_anthropic_messages_support_sync(
-            base_url=tier.base_url,
-            api_key=tier.api_key,
+            base_url=tier.endpoint.base_url,
+            api_key=tier.endpoint.api_key,
         ):
             return BackendFormatResolution(
-                backend_format=BackendFormat.ANTHROPIC,
+                format=BackendFormat.ANTHROPIC,
                 reason="endpoint exposes Anthropic Messages support",
             )
 
         return BackendFormatResolution(
-            backend_format=BackendFormat.OPENAI,
+            format=BackendFormat.OPENAI,
             reason="endpoint did not expose Anthropic Messages support",
         )
 

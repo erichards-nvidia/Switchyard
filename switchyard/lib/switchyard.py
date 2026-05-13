@@ -5,7 +5,7 @@
 
 Enforces the chain shape::
 
-    [RequestProcessor*] → LLMBackend → [ResponseProcessor*] → ResponseTranslator
+    [RequestProcessor*] → LLMBackend → [ResponseProcessor*] → TranslationEngine
 
 Runs the chain end-to-end for a single request.
 """
@@ -14,9 +14,8 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
-from switchyard.lib.chat_request.base import ChatRequest
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.request_pipeline import RequestPipeline
 from switchyard.lib.response_pipeline import ResponsePipeline
@@ -24,9 +23,12 @@ from switchyard.lib.roles import (
     LLMBackend,
     RequestProcessor,
     ResponseProcessor,
-    ResponseTranslator,
     TranslatedResponse,
 )
+from switchyard_rust.core import ChatRequest
+
+if TYPE_CHECKING:
+    from switchyard_rust.translation import TranslationEngine
 
 log = logging.getLogger(__name__)
 
@@ -35,7 +37,7 @@ class Switchyard:
     """Chain executor.
 
     Accepts a list of request processors, exactly one backend, an
-    optional list of response processors, and exactly one translator.
+    optional list of response processors, and one terminal translation engine.
     Validates the shape at construction time — misconfigured chains
     fail fast, not at request time.
     """
@@ -51,7 +53,7 @@ class Switchyard:
         request_processors: Iterable[RequestProcessor] | None = None,
         backend: LLMBackend,
         response_processors: Iterable[ResponseProcessor] | None = None,
-        translator: ResponseTranslator,
+        translator: TranslationEngine,
     ) -> None:
         self._request_pipeline = RequestPipeline(request_processors)
         self._backend = backend
@@ -60,7 +62,7 @@ class Switchyard:
 
     def iter_components(
         self,
-    ) -> list[RequestProcessor | LLMBackend | ResponseProcessor | ResponseTranslator]:
+    ) -> list[RequestProcessor | LLMBackend | ResponseProcessor | TranslationEngine]:
         """Return all chain components in execution order.
 
         The app factory iterates this list to:
@@ -70,7 +72,7 @@ class Switchyard:
           (if defined)
 
         Components are heterogeneous: request processors, the single
-        backend, response processors, and the terminal translator.
+        backend, response processors, and the terminal translation engine.
         """
         return [
             *self._request_pipeline.iter_processors(),
@@ -104,7 +106,7 @@ class Switchyard:
 
             response = await self._response_pipeline.process(context, response)
 
-            log.debug("translator: %s", type(self._translator).__name__)
+            log.debug("translation engine: %s", type(self._translator).__name__)
             result = await self._translator.translate(context, request, response)
             log.debug("chain complete: result=%s", type(result).__name__)
             return result

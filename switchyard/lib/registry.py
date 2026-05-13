@@ -26,19 +26,18 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, Protocol, TypeVar, runtime_checkable
 
 if TYPE_CHECKING:
-    from pydantic import BaseModel
-
     from switchyard.lib.request_pipeline import RequestPipeline
     from switchyard.lib.response_pipeline import ResponsePipeline
-    from switchyard.lib.roles import LLMBackend, ResponseTranslator
+    from switchyard.lib.roles import LLMBackend
     from switchyard.lib.switchyard import Switchyard
+    from switchyard_rust.translation import TranslationEngine
 
 
 # ``ConfigT`` is contravariant in the part-builders (the factory consumes a
 # config) and covariant in ``validate`` (the factory produces a config).
-# Pyright / ty accept this when ConfigT is bound to ``BaseModel`` and used
-# at both call sites with the same factory's concrete subclass.
-ConfigT = TypeVar("ConfigT", bound="BaseModel")
+# Rust-owned configs are PyO3 classes, while older factories still use
+# Pydantic models. Keep the registry generic over the actual config object.
+ConfigT = TypeVar("ConfigT")
 
 
 @runtime_checkable
@@ -74,7 +73,7 @@ class MiddlewareFactory(Protocol[ConfigT]):
     """
 
     name: ClassVar[str]
-    config_class: ClassVar[type[BaseModel]]
+    config_class: ClassVar[type[Any]]
 
     def validate(self, raw: Any) -> ConfigT: ...
 
@@ -84,7 +83,7 @@ class MiddlewareFactory(Protocol[ConfigT]):
 
     def build_backend(self, config: ConfigT) -> LLMBackend | None: ...
 
-    def build_translator(self, config: ConfigT) -> ResponseTranslator | None: ...
+    def build_translator(self, config: ConfigT) -> TranslationEngine | None: ...
 
 
 class BaseMiddlewareFactory(Generic[ConfigT]):
@@ -105,7 +104,7 @@ class BaseMiddlewareFactory(Generic[ConfigT]):
     def build_backend(self, config: ConfigT) -> LLMBackend | None:
         return None
 
-    def build_translator(self, config: ConfigT) -> ResponseTranslator | None:
+    def build_translator(self, config: ConfigT) -> TranslationEngine | None:
         return None
 
 

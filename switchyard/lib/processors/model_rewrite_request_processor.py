@@ -5,9 +5,9 @@
 
 from __future__ import annotations
 
-from switchyard.lib.chat_request.base import ChatRequest
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.roles import RequestProcessor
+from switchyard_rust.core import ChatRequest
 
 
 class ModelRewriteRequestProcessor(RequestProcessor):
@@ -23,5 +23,5 @@ class ModelRewriteRequestProcessor(RequestProcessor):
 
     async def process(self, ctx: ProxyContext, request: ChatRequest) -> ChatRequest:
         del ctx
-        request.body["model"] = self._model  # type: ignore[attr-defined]
+        request.set_model(self._model)
         return request

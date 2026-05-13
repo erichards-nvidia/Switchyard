@@ -55,7 +55,7 @@ class ModelPriceData:
 # below use the 5m TTL prices because that is what our random router
 # gets by default (no explicit ``cache_control.type = "ephemeral_1h"``
 # on the request path).  Add per-tier overrides in
-# :class:`BackendTier` when we start pinning the 1h TTL.
+# :class:`LlmTarget` when we start pinning the 1h TTL.
 MODEL_PRICING: dict[str, ModelPriceData] = {
     # --- OpenAI / NVIDIA Inference Hub (OpenAI wire format) ---
     # OpenAI caching has no write premium; ``cache_write`` = ``input``.

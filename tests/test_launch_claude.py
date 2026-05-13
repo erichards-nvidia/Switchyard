@@ -37,16 +37,10 @@ from switchyard.cli.launchers.launch_intake_config import LaunchIntakeConfig
 from switchyard.cli.launchers.model_routing import (
     random_routing_virtual_model_id,
 )
-from switchyard.lib.chat_request import (
-    AnthropicChatRequest,
-    OpenAIChatRequest,
-    ResponsesChatRequest,
-)
 from switchyard.lib.factories.random_routing import (
     BackendFormat,
-    BackendTier,
+    LlmTarget,
     RandomRoutingConfig,
-    RandomRoutingLLMBackend,
 )
 from switchyard.lib.middleware_registry import MiddlewareRegistry
 from switchyard.lib.processors.model_rewrite_request_processor import (
@@ -57,12 +51,13 @@ from switchyard.lib.processors.random_routing_request_processor import (
 )
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.stats_accumulator import StatsAccumulator
+from switchyard_rust.core import ChatRequest
 
 
 def test_random_routing_virtual_model_id_is_client_neutral() -> None:
     config = RandomRoutingConfig(
-        strong=BackendTier(model="azure/anthropic/claude-opus-4-7"),
-        weak=BackendTier(model="nvidia/nvidia/nemotron-3-super-120b-long-ctx"),
+        strong=LlmTarget(model="azure/anthropic/claude-opus-4-7"),
+        weak=LlmTarget(model="nvidia/nvidia/nemotron-3-super-120b-long-ctx"),
         strong_probability=0.25,
     )
 
@@ -84,7 +79,7 @@ class TestModelRewriteRequestProcessor:
 
     async def test_rewrites_anthropic_request(self):
         proc = _ModelRewriteRequestProcessor("nvidia/moonshotai/kimi-k2.5")
-        req = AnthropicChatRequest({
+        req = ChatRequest.anthropic({
             "model": "claude-sonnet-4-5",
             "messages": [{"role": "user", "content": "hi"}],
             "max_tokens": 100,
@@ -95,13 +90,13 @@ class TestModelRewriteRequestProcessor:
 
     async def test_rewrites_openai_chat_request(self):
         proc = _ModelRewriteRequestProcessor("target-model")
-        req = OpenAIChatRequest({"model": "gpt-4o", "messages": []})
+        req = ChatRequest.openai_chat({"model": "gpt-4o", "messages": []})
         await proc.process(ProxyContext(), req)
         assert req.body["model"] == "target-model"
 
     async def test_rewrites_responses_request(self):
         proc = _ModelRewriteRequestProcessor("target-model")
-        req = ResponsesChatRequest({"model": "gpt-4o", "input": "hi"})
+        req = ChatRequest.openai_responses({"model": "gpt-4o", "input": "hi"})
         await proc.process(ProxyContext(), req)
         assert req.body["model"] == "target-model"
 
@@ -285,7 +280,7 @@ class TestLaunchClaude:
         monkeypatch.setattr(subprocess, "run", fake_run)
 
         intake = LaunchIntakeConfig.from_resolved(
-            base_url=None,
+            base_url="https://intake.example",
             workspace=None,
             api_key=None,
             app="claude-code",
@@ -487,11 +482,8 @@ class TestLaunchClaude:
         assert intake.session_id == "sess-cli"
 
     def test_selects_native_backend_when_probe_true(self, monkeypatch):
-        """Probe returning True → chain stats-wraps AnthropicNativeLLMBackend."""
-        from switchyard.lib.backends.anthropic_native_llm_backend import (
-            AnthropicNativeLLMBackend,
-        )
-        from switchyard.lib.backends.stats_llm_backend import StatsLLMBackend
+        """Probe returning True -> chain stats-wraps an Anthropic-native backend."""
+        from switchyard.lib.backends.stats_llm_backend import StatsLlmBackend
 
         monkeypatch.setattr(
             "switchyard.lib.backends.backend_format_resolver."
@@ -531,19 +523,16 @@ class TestLaunchClaude:
             port=None, timeout=None, claude_args=[],
         )
         backend = captured_switchyard["backend"]
-        assert isinstance(backend, StatsLLMBackend)
-        assert isinstance(backend._inner, AnthropicNativeLLMBackend)
+        assert isinstance(backend, StatsLlmBackend)
+        assert [item.value for item in backend.supported_request_types] == ["anthropic"]
         assert not any(
             isinstance(component, ModelRewriteRequestProcessor)
             for component in captured_switchyard["switchyard"].iter_components()
         )
 
     def test_selects_translated_backend_when_probe_false(self, monkeypatch):
-        """Probe returning False → chain stats-wraps OpenAILLMBackend."""
-        from switchyard.lib.backends.openai_llm_backend import (
-            OpenAILLMBackend,
-        )
-        from switchyard.lib.backends.stats_llm_backend import StatsLLMBackend
+        """Probe returning False -> chain stats-wraps an OpenAI-native backend."""
+        from switchyard.lib.backends.stats_llm_backend import StatsLlmBackend
         # Default autouse fixture already sets probe to False; no override needed.
 
         captured_switchyard: dict = {}
@@ -578,8 +567,8 @@ class TestLaunchClaude:
             port=None, timeout=None, claude_args=[],
         )
         backend = captured_switchyard["backend"]
-        assert isinstance(backend, StatsLLMBackend)
-        assert isinstance(backend._inner, OpenAILLMBackend)
+        assert isinstance(backend, StatsLlmBackend)
+        assert [item.value for item in backend.supported_request_types] == ["openai_chat"]
         assert not any(
             isinstance(component, ModelRewriteRequestProcessor)
             for component in captured_switchyard["switchyard"].iter_components()
@@ -587,7 +576,7 @@ class TestLaunchClaude:
 
     def test_random_routing_launch_includes_routing_processor(self, monkeypatch):
         """Launcher-built random routing uses model dispatch for picker overrides."""
-        from switchyard.lib.backends.stats_llm_backend import StatsLLMBackend
+        from switchyard.lib.backends.stats_llm_backend import StatsLlmBackend
 
         captured_switchyard: dict = {}
 
@@ -618,15 +607,15 @@ class TestLaunchClaude:
         monkeypatch.setattr(subprocess, "run", fake_run)
 
         config = RandomRoutingConfig(
-            strong=BackendTier(
+            strong=LlmTarget(
                 model="strong/model",
-                backend_format=BackendFormat.OPENAI,
+                format=BackendFormat.OPENAI,
                 api_key="sk-test",
                 base_url="https://inference-api.nvidia.com/v1",
             ),
-            weak=BackendTier(
+            weak=LlmTarget(
                 model="weak/model",
-                backend_format=BackendFormat.OPENAI,
+                format=BackendFormat.OPENAI,
                 api_key="sk-test",
                 base_url="https://inference-api.nvidia.com/v1",
             ),
@@ -678,8 +667,12 @@ class TestLaunchClaude:
         )
 
         backend = routing_chain._backend
-        assert isinstance(backend, StatsLLMBackend)
-        assert isinstance(backend._inner, RandomRoutingLLMBackend)
+        assert isinstance(backend, StatsLlmBackend)
+        assert [item.value for item in backend.supported_request_types] == [
+            "openai_chat",
+            "openai_responses",
+            "anthropic",
+        ]
         assert any(
             isinstance(component, RandomRoutingRequestProcessor)
             for component in routing_chain.iter_components()
@@ -800,15 +793,16 @@ def _record_stats(
     prompt_tokens: int,
     completion_tokens: int,
 ) -> None:
-    asyncio.run(stats.record_success(model=model, tier=tier))
-    asyncio.run(
-        stats.record_usage(
+    async def _record() -> None:
+        await stats.record_success(model=model, tier=tier)
+        await stats.record_usage(
             model=model,
             tier=tier,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
-        ),
-    )
+        )
+
+    asyncio.run(_record())
 
 
 class TestMakeFooterFn:

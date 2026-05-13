@@ -12,11 +12,11 @@ every request.
 
 Chain integration::
 
-    [RequestProcessor*] → LatencyServiceLLMBackend → [ResponseProcessor*] → ResponseTranslator
+    [RequestProcessor*] → LatencyServiceLLMBackend → [ResponseProcessor*] → TranslationEngine
 
 Request-format translation (Anthropic / Responses → OpenAI Chat) is
-delegated to :class:`ChatRequestTranslationEngine`, mirroring
-:class:`OpenAILLMBackend`.  Non-OpenAI inbound formats therefore flow
+delegated to :class:`switchyard_rust.translation.TranslationEngine`, mirroring
+:class:`OpenAiNativeBackend`.  Non-OpenAI inbound formats therefore flow
 through transparently.
 """
 
@@ -34,26 +34,18 @@ from switchyard.lib.backends.health_poller import (
     EndpointHealthStatus,
     HealthPoller,
 )
-from switchyard.lib.chat_request.base import ChatRequestType
-from switchyard.lib.chat_request.openai_chat import OpenAIChatRequest
-from switchyard.lib.chat_response.base import ChatResponse
-from switchyard.lib.chat_response.openai_chat import (
-    CompletionChatResponse,
-    ResponseStream,
-    StreamingChatResponse,
-)
+from switchyard.lib.chat_response.openai_chat import ResponseStream
 from switchyard.lib.config.latency_service_backend_config import (
     LatencyServiceBackendConfig,
 )
 from switchyard.lib.llm_client import OpenAILLMClient
 from switchyard.lib.roles import LLMBackend
-from switchyard.lib.translation.request_engine import (
-    ChatRequestTranslationEngine,
-)
+from switchyard_rust.core import ChatRequestType, ChatResponse, request_type_matches
+from switchyard_rust.translation import TranslationEngine
 
 if TYPE_CHECKING:
-    from switchyard.lib.chat_request.base import ChatRequest
     from switchyard.lib.proxy_context import ProxyContext
+    from switchyard_rust.core import ChatRequest
 
 log = logging.getLogger(__name__)
 
@@ -69,7 +61,7 @@ class LatencyServiceLLMBackend(LLMBackend):
     On each ``call()``:
 
     1. Convert the request to OpenAI Chat format via
-       :class:`ChatRequestTranslationEngine`.
+       :class:`switchyard_rust.translation.TranslationEngine`.
     2. Pick an endpoint from the health cache — ``HEALTHY`` preferred,
        then ``UNKNOWN``, then ``DEGRADED``.  Within the chosen tier,
        selection is weighted by inverse ``last_latency_ms`` when every
@@ -79,8 +71,7 @@ class LatencyServiceLLMBackend(LLMBackend):
     4. Call ``OpenAILLMClient.acompletion``.  On error, retry with a
        different endpoint (dedup prevents re-selecting the same one
        within a single request).
-    5. Wrap the response into a ``CompletionChatResponse`` or
-       ``StreamingChatResponse``.
+    5. Wrap the response into a Rust-owned ``ChatResponse``.
     """
 
     def __init__(self, config: LatencyServiceBackendConfig) -> None:
@@ -88,6 +79,7 @@ class LatencyServiceLLMBackend(LLMBackend):
             raise ValueError("At least one endpoint must be configured")
 
         self._config = config
+        self._translation = TranslationEngine()
         self._clients: dict[str, OpenAILLMClient] = {}
         self._health_cache: dict[str, EndpointHealth] = {}
         self._cache_lock = threading.Lock()
@@ -185,10 +177,13 @@ class LatencyServiceLLMBackend(LLMBackend):
     # -- Request processing (hot path — no Latency Service call) ------------
 
     async def call(self, ctx: ProxyContext, request: ChatRequest) -> ChatResponse:
-        normalized = ChatRequestTranslationEngine.to_any_of(
+        normalized = self._translation.request_to_any_of(
             request, self.supported_request_types,
         )
-        assert isinstance(normalized, OpenAIChatRequest)  # noqa: S101
+        if not request_type_matches(normalized, ChatRequestType.OPENAI_CHAT):
+            raise TypeError(
+                "LatencyServiceLLMBackend expected an OpenAI Chat request after translation"
+            )
         body = dict(normalized.body)
 
         last_exc: Exception | None = None
@@ -221,8 +216,8 @@ class LatencyServiceLLMBackend(LLMBackend):
             ctx.metadata["_proxy_actual_model"] = model_id
 
             if isinstance(result, AsyncStream):
-                return StreamingChatResponse(ResponseStream(result))
-            return CompletionChatResponse(result)
+                return ChatResponse.openai_stream(ResponseStream(result))
+            return ChatResponse.openai_completion(result)
 
         raise last_exc  # type: ignore[misc]
 

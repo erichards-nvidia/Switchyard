@@ -40,24 +40,3 @@ def test_intake_payload_builder_version_fallback_is_unknown() -> None:
         result = intake_payload_builder._switchyard_version()
 
     assert result == "unknown"
-
-
-def test_random_routing_stats_config_uses_switchyard_package() -> None:
-    from switchyard.lib.backends.random_routing_llm_backend import RandomRoutingLLMBackend
-    from switchyard.lib.factories.random_routing import BackendTier, RandomRoutingConfig
-
-    config = RandomRoutingConfig(
-        strong=BackendTier(model="strong", api_key="sk-strong"),
-        weak=BackendTier(model="weak"),
-    )
-    backend = object.__new__(RandomRoutingLLMBackend)
-    backend._config = config
-    backend._preset = config.preset
-
-    with patch(
-        "switchyard.lib.backends.random_routing_llm_backend.version",
-        side_effect=_mock_version,
-    ):
-        config = backend._server_config_dict()
-
-    assert config["switchyard_version"] == "1.0.0"

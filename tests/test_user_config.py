@@ -45,7 +45,6 @@ def test_user_config_round_trips_and_credentials_are_private(tmp_path):
             launch={
                 "claude": LaunchConfig(
                     model="aws/anthropic/bedrock-claude-opus-4-7",
-                    reasoning_effort="high",
                     route=LaunchRouteConfig(
                         type="random",
                         model="aws/anthropic/bedrock-claude-opus-4-7",
@@ -85,7 +84,6 @@ def test_user_config_round_trips_and_credentials_are_private(tmp_path):
 
     assert config.provider("nvidia").base_url == "https://example.test/v1"
     assert config.launch_target("claude").model == "aws/anthropic/bedrock-claude-opus-4-7"
-    assert config.launch_target("claude").reasoning_effort == "high"
     route = config.launch_target("claude").effective_route()
     assert route.endpoint(PRIMARY_TIER).base_url == "https://strong.example/v1"
     assert route.endpoint(WEAK_TIER).base_url == "https://weak.example/v1"

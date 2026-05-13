@@ -27,7 +27,7 @@ What these tests verify
 2. ``_build_claude_switchyard`` is a plain function (not ``async def``).
 3. No ``asyncio.run()`` is called during switchyard construction.
 4. A proxy built and started the correct way handles requests end-to-end
-   without hanging (backend mocked at the call() level, no real HTTP).
+   without hanging against a loopback OpenAI-compatible upstream.
 5. The "old" pattern — asyncio.run() before client construction — is
    documented as a regression scenario and checked for cross-loop hang.
 """
@@ -35,7 +35,9 @@ What these tests verify
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
 import httpx
@@ -77,6 +79,58 @@ def _minimal_openai_completion(model: str = "test-model") -> dict:
         ],
         "usage": {"prompt_tokens": 5, "completion_tokens": 1, "total_tokens": 6},
     }
+
+
+class _OpenAICompatStub:
+    def __init__(self) -> None:
+        self._server: ThreadingHTTPServer | None = None
+        self._thread: threading.Thread | None = None
+        self._requests: list[dict[str, object]] = []
+
+    def __enter__(self) -> _OpenAICompatStub:
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("content-length", "0"))
+                raw = self.rfile.read(length)
+                body = json.loads(raw.decode("utf-8"))
+                owner._requests.append({"path": self.path, "body": body})
+                content = json.dumps(_minimal_openai_completion()).encode("utf-8")
+                self.send_response(200)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(content)))
+                self.send_header("connection", "close")
+                self.end_headers()
+                self.wfile.write(content)
+
+            def log_message(self, _format: str, *args: object) -> None:
+                return None
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+
+    @property
+    def base_url(self) -> str:
+        if self._server is None:
+            raise RuntimeError("stub server is not running")
+        host, port = self._server.server_address
+        return f"http://{host}:{port}/v1"
+
+    @property
+    def requests(self) -> list[dict[str, object]]:
+        return list(self._requests)
 
 
 # ---------------------------------------------------------------------------
@@ -176,7 +230,6 @@ def test_no_asyncio_run_during_switchyard_construction():
             api_key="test-key",
             base_url=_BASE_URL,
             timeout=1.0,
-            reasoning_effort=None,
             stats=StatsAccumulator(),
         )
 
@@ -199,9 +252,7 @@ def test_proxy_request_completes_not_hanging():
     Regression test for event-loop contention.  We:
     1. Build the switchyard via the fixed code path (no asyncio.run).
     2. Start uvicorn in a background thread.
-    3. Patch ``OpenAILLMBackend.call`` to return a canned response so no real
-       upstream HTTP call is needed (the test is about proxy infrastructure,
-       not the backend itself).
+    3. Point the real Rust backend at a loopback OpenAI-compatible upstream.
     4. POST to /v1/messages with a 5-second client timeout.
     5. Assert a response arrives.  A hang would surface as httpx.ReadTimeout.
 
@@ -209,37 +260,20 @@ def test_proxy_request_completes_not_hanging():
     asyncio.run()), step 4 would time out because the async call in uvicorn's
     loop would await primitives bound to the now-closed startup loop.
     """
-    from openai.types.chat import ChatCompletion
-
-    from switchyard.lib.backends.openai_llm_backend import OpenAILLMBackend
-    from switchyard.lib.chat_response.openai_chat import CompletionChatResponse
-
     port = _find_free_port()
     stats = StatsAccumulator()
 
-    # Build the switchyard with no running event loop — the correct pattern.
-    switchyard = _build_claude_switchyard(
-        model="test-model",
-        api_key="test-key",
-        base_url=_BASE_URL,
-        timeout=2.0,
-        reasoning_effort=None,
-        stats=stats,
-    )
-
-    canned = ChatCompletion.model_validate(_minimal_openai_completion())
-
-    async def _fake_backend_call(self, ctx, request):  # noqa: ANN001
-        return CompletionChatResponse(canned)
-
-    server, thread = _spawn_proxy_thread(switchyard, port)
-    try:
-        assert _wait_ready(port, timeout_s=5.0), "proxy did not start within 5 s"
-
-        # Apply the patch after startup so the server is alive, then immediately
-        # fire the request.  patch.object replaces the class attribute globally,
-        # so it is visible to uvicorn's thread when it dispatches the call.
-        with patch.object(OpenAILLMBackend, "call", new=_fake_backend_call):
+    with _OpenAICompatStub() as upstream:
+        switchyard = _build_claude_switchyard(
+            model="test-model",
+            api_key="test-key",
+            base_url=upstream.base_url,
+            timeout=2.0,
+            stats=stats,
+        )
+        server, thread = _spawn_proxy_thread(switchyard, port)
+        try:
+            assert _wait_ready(port, timeout_s=5.0), "proxy did not start within 5 s"
             with httpx.Client(timeout=5.0) as client:
                 resp = client.post(
                     f"http://127.0.0.1:{port}/v1/messages",
@@ -250,11 +284,11 @@ def test_proxy_request_completes_not_hanging():
                     },
                 )
 
-        # Any HTTP response (200 or 4xx) proves no hang occurred.
-        assert resp.status_code < 600, f"unexpected status {resp.status_code}"
-    finally:
-        server.should_exit = True
-        thread.join(timeout=3.0)
+            assert resp.status_code == 200, resp.text
+            assert upstream.requests, "proxy did not call the loopback upstream"
+        finally:
+            server.should_exit = True
+            thread.join(timeout=3.0)
 
 
 # ---------------------------------------------------------------------------
@@ -282,11 +316,6 @@ def test_proxy_built_after_closed_loop_documents_hang_risk():
 
     Either way the test never actually hangs the suite.
     """
-    from openai.types.chat import ChatCompletion
-
-    from switchyard.lib.backends.openai_llm_backend import OpenAILLMBackend
-    from switchyard.lib.chat_response.openai_chat import CompletionChatResponse
-
     # Step 1 — close loop L1, exactly as the old launch_claude did.
     async def _noop() -> None:
         pass
@@ -296,60 +325,52 @@ def test_proxy_built_after_closed_loop_documents_hang_risk():
     # Step 2 — build async clients (now with no running loop, but L1 is gone).
     port = _find_free_port()
     stats = StatsAccumulator()
-    switchyard = _build_claude_switchyard(
-        model="test-model",
-        api_key="test-key",
-        base_url=_BASE_URL,
-        timeout=1.0,
-        reasoning_effort=None,
-        stats=stats,
-    )
+    with _OpenAICompatStub() as upstream:
+        switchyard = _build_claude_switchyard(
+            model="test-model",
+            api_key="test-key",
+            base_url=upstream.base_url,
+            timeout=1.0,
+            stats=stats,
+        )
+        server, thread = _spawn_proxy_thread(switchyard, port)
+        completed = threading.Event()
+        status_holder: list[int] = []
 
-    canned = ChatCompletion.model_validate(_minimal_openai_completion())
+        def _make_request() -> None:
+            try:
+                with httpx.Client(timeout=2.0) as c:
+                    r = c.post(
+                        f"http://127.0.0.1:{port}/v1/messages",
+                        json={
+                            "model": "test-model",
+                            "max_tokens": 10,
+                            "messages": [{"role": "user", "content": "ping"}],
+                        },
+                    )
+                status_holder.append(r.status_code)
+            except Exception:
+                pass
+            finally:
+                completed.set()
 
-    async def _fake_backend_call(self, ctx, request):  # noqa: ANN001
-        return CompletionChatResponse(canned)
-
-    server, thread = _spawn_proxy_thread(switchyard, port)
-    completed = threading.Event()
-    status_holder: list[int] = []
-
-    def _make_request() -> None:
         try:
-            with httpx.Client(timeout=2.0) as c:
-                r = c.post(
-                    f"http://127.0.0.1:{port}/v1/messages",
-                    json={
-                        "model": "test-model",
-                        "max_tokens": 10,
-                        "messages": [{"role": "user", "content": "ping"}],
-                    },
-                )
-            status_holder.append(r.status_code)
-        except Exception:
-            pass
-        finally:
-            completed.set()
-
-    try:
-        assert _wait_ready(port, timeout_s=5.0), "proxy did not start"
-
-        with patch.object(OpenAILLMBackend, "call", new=_fake_backend_call):
+            assert _wait_ready(port, timeout_s=5.0), "proxy did not start"
             t = threading.Thread(target=_make_request, daemon=True)
             t.start()
             finished_in_time = completed.wait(timeout=2.5)
 
-        if not finished_in_time:
-            # Cross-loop hang reproduced on this platform — mark xfail so CI
-            # reports it as a known failure rather than a blocking hang.
-            pytest.xfail(
-                "Request did not complete within 2.5 s after asyncio.run() was "
-                "called before client construction. This confirms the cross-loop "
-                "hang bug is reproducible on this Python/httpx/anyio version. "
-                "The fix (sync probe, no asyncio.run before build) prevents this."
-            )
-        # If it finished — the platform doesn't exhibit the bug.  Pass.
-        assert status_holder, "request thread exited without recording a status"
-    finally:
-        server.should_exit = True
-        thread.join(timeout=3.0)
+            if not finished_in_time:
+                # Cross-loop hang reproduced on this platform — mark xfail so CI
+                # reports it as a known failure rather than a blocking hang.
+                pytest.xfail(
+                    "Request did not complete within 2.5 s after asyncio.run() was "
+                    "called before client construction. This confirms the cross-loop "
+                    "hang bug is reproducible on this Python/httpx/anyio version. "
+                    "The fix (sync probe, no asyncio.run before build) prevents this."
+                )
+            # If it finished — the platform doesn't exhibit the bug.  Pass.
+            assert status_holder, "request thread exited without recording a status"
+        finally:
+            server.should_exit = True
+            thread.join(timeout=3.0)
