@@ -34,17 +34,19 @@ import httpx
 import pytest
 import respx
 
-from switchyard.experimental.deterministic_routing import (
-    DeterministicRoutingLLMBackend,
-    LLMClassifierConfig,
-    LLMClassifierRequestProcessor,
+from switchyard.experimental.plan_executor import (
     PlanningConfig,
     PlanningRequestProcessor,
-    SignalTierSelectorConfig,
-    SignalTierSelectorRequestProcessor,
 )
 from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
 from switchyard.lib.switchyard import Switchyard
+from switchyard.router import (
+    DeterministicRoutingLLMBackend,
+    LLMClassifierConfig,
+    LLMClassifierRequestProcessor,
+    SignalTierSelectorConfig,
+    SignalTierSelectorRequestProcessor,
+)
 from switchyard.server.switchyard_app import build_switchyard_app
 from switchyard_rust.translation import TranslationEngine
 
@@ -447,7 +449,17 @@ class TestLLMClassifierE2E:
         assert "routing classifier" in messages[0]["content"].lower()
         assert messages[1]["role"] == "user"
         assert "debug this traceback" in messages[1]["content"]
-        assert classifier_req.get("response_format") == {"type": "json_object"}
+        # Classifier defaults to strict Structured Outputs: response_format
+        # carries the pydantic schema with strict: true.
+        rf = classifier_req.get("response_format")
+        assert rf is not None and rf["type"] == "json_schema"
+        assert rf["json_schema"]["name"] == "RouteSignals"
+        assert rf["json_schema"]["strict"] is True
+        sent_schema = rf["json_schema"]["schema"]
+        assert sent_schema["type"] == "object"
+        assert sent_schema["additionalProperties"] is False
+        # Strict mode requires every property in `required`, even ones with defaults.
+        assert set(sent_schema["required"]) == set(sent_schema["properties"].keys())
 
         # The downstream backend got the tier-specific model name, not
         # the client's requested model.

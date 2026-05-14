@@ -9,8 +9,8 @@ mod cost;
 mod usage;
 
 pub use accumulator::{
-    LatencyHistogramSnapshot, ModelStatsSnapshot, StatsAccumulator, StatsSnapshot,
-    TierStatsSnapshot, TokenTotals,
+    ClassifierStatsSnapshot, LatencyHistogramSnapshot, ModelStatsSnapshot, StatsAccumulator,
+    StatsSnapshot, TierStatsSnapshot, TokenTotals,
 };
 pub use context::{
     selected_stats_model, selected_stats_tier, StatsBackendLatency, StatsRequestStart,

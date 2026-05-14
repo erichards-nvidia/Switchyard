@@ -320,6 +320,120 @@ fn generic_tier_labels_are_included_in_tier_rollups() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn classifier_bucket_is_empty_by_default() -> Result<()> {
+    let accumulator = StatsAccumulator::new();
+    accumulator.record_usage(
+        "claude-sonnet-4-6",
+        TokenUsage {
+            prompt_tokens: 1_000_000,
+            ..TokenUsage::default()
+        },
+        None,
+        None,
+        Some("strong"),
+    )?;
+    let snapshot = accumulator.snapshot()?;
+    assert!(snapshot.classifier.models.is_empty());
+    assert_eq!(snapshot.classifier.total_requests, 0);
+    assert_eq!(snapshot.cost_estimate.classifier_cost, 0.0);
+    // backend_cost == total_cost when classifier is empty.
+    assert_eq!(
+        snapshot.cost_estimate.backend_cost,
+        snapshot.cost_estimate.total_cost
+    );
+    Ok(())
+}
+
+#[test]
+fn classifier_bucket_keeps_same_model_separate_from_routed_traffic() -> Result<()> {
+    // Default TB-lite config: classifier_model == weak_model. Both record
+    // against the same model id but must land in distinct buckets so spend
+    // is plainly attributable.
+    let accumulator = StatsAccumulator::new();
+    let model = "claude-sonnet-4-6";
+    accumulator.record_success(model, None, Some("weak"))?;
+    accumulator.record_usage(
+        model,
+        TokenUsage {
+            prompt_tokens: 1_000_000,
+            ..TokenUsage::default()
+        },
+        None,
+        None,
+        Some("weak"),
+    )?;
+    accumulator.record_classifier_usage(
+        model,
+        TokenUsage {
+            prompt_tokens: 500_000,
+            ..TokenUsage::default()
+        },
+        Some(42.0),
+    )?;
+
+    let snapshot = accumulator.snapshot()?;
+
+    // Backend bucket: one row, original 1M prompt tokens.
+    let backend = snapshot
+        .models
+        .get(model)
+        .ok_or_else(|| SwitchyardError::Other("backend row missing".to_string()))?;
+    assert_eq!(backend.prompt_tokens, 1_000_000);
+    assert_eq!(backend.calls, 1);
+
+    // Classifier bucket: same model id, separate row, separate counts.
+    let classifier = snapshot
+        .classifier
+        .models
+        .get(model)
+        .ok_or_else(|| SwitchyardError::Other("classifier row missing".to_string()))?;
+    assert_eq!(classifier.prompt_tokens, 500_000);
+    assert_eq!(classifier.calls, 1);
+    assert_eq!(snapshot.classifier.total_requests, 1);
+
+    // Cost split: backend = 3.0 (1M @ $3/M); classifier = 1.5 (500k @ $3/M).
+    // total_cost rolls both in.
+    assert_eq!(snapshot.cost_estimate.backend_cost, 3.0);
+    assert_eq!(snapshot.cost_estimate.classifier_cost, 1.5);
+    assert_eq!(snapshot.cost_estimate.total_cost, 4.5);
+    Ok(())
+}
+
+#[test]
+fn classifier_latency_lands_on_classifier_model_call_latency() -> Result<()> {
+    let accumulator = StatsAccumulator::new();
+    accumulator.record_classifier_usage("claude-sonnet-4-6", TokenUsage::default(), Some(15.0))?;
+    let snapshot = accumulator.snapshot()?;
+    let row = snapshot
+        .classifier
+        .models
+        .get("claude-sonnet-4-6")
+        .ok_or_else(|| SwitchyardError::Other("classifier row missing".to_string()))?;
+    assert_eq!(row.model_call_latency.count, 1);
+    assert_eq!(row.model_call_latency.total_ms, 15.0);
+    Ok(())
+}
+
+#[test]
+fn reset_clears_classifier_bucket() -> Result<()> {
+    let accumulator = StatsAccumulator::new();
+    accumulator.record_classifier_usage(
+        "claude-sonnet-4-6",
+        TokenUsage {
+            prompt_tokens: 100,
+            ..TokenUsage::default()
+        },
+        None,
+    )?;
+    accumulator.reset()?;
+    let snapshot = accumulator.snapshot()?;
+    assert!(snapshot.classifier.models.is_empty());
+    assert_eq!(snapshot.classifier.total_requests, 0);
+    assert_eq!(snapshot.cost_estimate.classifier_cost, 0.0);
+    Ok(())
+}
+
 fn model_stats<'a>(snapshot: &'a StatsSnapshot, model: &str) -> Result<&'a ModelStatsSnapshot> {
     snapshot
         .models

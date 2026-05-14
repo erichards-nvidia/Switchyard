@@ -56,29 +56,31 @@ from typing import Any
 
 import pytest
 
-from switchyard.experimental.deterministic_routing import (
+from switchyard.experimental.plan_executor import (
     CTX_DETERMINISTIC_EXECUTION_PLAN,
     CTX_DETERMINISTIC_EXECUTION_PLAN_TEXT,
-    CTX_DETERMINISTIC_ROUTE_SIGNALS,
-    CTX_DETERMINISTIC_ROUTING_TIER,
-    CTX_DETERMINISTIC_TIER_DECISION,
-    DeterministicRoutingLLMBackend,
     ExecutionPlan,
-    LLMClassifierConfig,
-    LLMClassifierRequestProcessor,
     PlanningConfig,
     PlanningRequestProcessor,
     PlanningTriggerMode,
-    RouteSignals,
-    SignalTierSelectorConfig,
-    SignalTierSelectorRequestProcessor,
-    TierSelectionDecision,
 )
 from switchyard.lib.backends import OpenAiPassthroughBackend
 from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
 from switchyard.lib.chat_response.base import ChatResponse
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.roles import LLMBackend, RequestProcessor
+from switchyard.router import (
+    CTX_DETERMINISTIC_ROUTE_SIGNALS,
+    CTX_DETERMINISTIC_ROUTING_TIER,
+    CTX_DETERMINISTIC_TIER_DECISION,
+    DeterministicRoutingLLMBackend,
+    LLMClassifierConfig,
+    LLMClassifierRequestProcessor,
+    RouteSignals,
+    SignalTierSelectorConfig,
+    SignalTierSelectorRequestProcessor,
+    TierSelectionDecision,
+)
 from switchyard_rust.core import ChatRequest
 
 from .conftest import get_nvidia_config

@@ -31,7 +31,7 @@ pub use request_processors::{
 };
 pub use response_processors::{IntakeResponseProcessor, StatsResponseProcessor};
 pub use stats::{
-    CostBreakdown, CostEstimate, LatencyHistogramSnapshot, ModelStatsSnapshot, StatsAccumulator,
-    StatsBackendLatency, StatsRequestStart, StatsRouteLabel, StatsSnapshot, TierStatsSnapshot,
-    TokenTotals, TokenUsage,
+    ClassifierStatsSnapshot, CostBreakdown, CostEstimate, LatencyHistogramSnapshot,
+    ModelStatsSnapshot, StatsAccumulator, StatsBackendLatency, StatsRequestStart, StatsRouteLabel,
+    StatsSnapshot, TierStatsSnapshot, TokenTotals, TokenUsage,
 };

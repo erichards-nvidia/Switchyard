@@ -105,6 +105,41 @@ impl StatsAccumulator {
         Ok(())
     }
 
+    /// Records one LLM-classifier overhead call.
+    ///
+    /// The classifier's per-request call is not part of the routed-backend
+    /// chain and must stay out of `by_model` — otherwise the default TB-lite
+    /// config (classifier model == weak-tier model) double-counts the spend.
+    /// `record_classifier_usage` writes to a dedicated bucket; the snapshot
+    /// exposes it under `classifier.models` with its own `cost_estimate`.
+    pub fn record_classifier_usage(
+        &self,
+        model: impl Into<String>,
+        usage: TokenUsage,
+        latency_ms: Option<f64>,
+    ) -> Result<()> {
+        let mut inner = self.lock();
+        inner.classifier_requests = inner.classifier_requests.saturating_add(1);
+        let stats = inner.classifier_stats_mut(model.into());
+        stats.calls = stats.calls.saturating_add(1);
+        stats.prompt_tokens = stats.prompt_tokens.saturating_add(usage.prompt_tokens);
+        stats.completion_tokens = stats
+            .completion_tokens
+            .saturating_add(usage.completion_tokens);
+        stats.cached_tokens = stats.cached_tokens.saturating_add(usage.cached_tokens);
+        stats.cache_creation_tokens = stats
+            .cache_creation_tokens
+            .saturating_add(usage.cache_creation_tokens);
+        stats.reasoning_tokens = stats
+            .reasoning_tokens
+            .saturating_add(usage.reasoning_tokens);
+        if let Some(latency) = latency_ms {
+            stats.model_call_latency.record(latency);
+            stats.total_latency.record(latency);
+        }
+        Ok(())
+    }
+
     /// Returns a computed snapshot suitable for JSON serialization.
     pub fn snapshot(&self) -> Result<StatsSnapshot> {
         let inner = self.lock().clone();
@@ -130,6 +165,9 @@ struct StatsAccumulatorInner {
     total_requests: u64,
     total_errors: u64,
     routing_overhead: LatencyHistogram,
+    by_classifier: BTreeMap<String, ModelStats>,
+    classifier_model_order: Vec<String>,
+    classifier_requests: u64,
 }
 
 impl StatsAccumulatorInner {
@@ -143,72 +181,25 @@ impl StatsAccumulatorInner {
         }
     }
 
+    fn classifier_stats_mut(&mut self, model: String) -> &mut ModelStats {
+        match self.by_classifier.entry(model) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                self.classifier_model_order.push(entry.key().clone());
+                entry.insert(ModelStats::default())
+            }
+        }
+    }
+
     fn snapshot(&self) -> StatsSnapshot {
-        let mut totals = TokenTotals::default();
-        for stats in self.by_model.values() {
-            totals.prompt = totals.prompt.saturating_add(stats.prompt_tokens);
-            totals.completion = totals.completion.saturating_add(stats.completion_tokens);
-            totals.cached = totals.cached.saturating_add(stats.cached_tokens);
-            totals.cache_creation = totals
-                .cache_creation
-                .saturating_add(stats.cache_creation_tokens);
-            totals.reasoning = totals.reasoning.saturating_add(stats.reasoning_tokens);
-        }
-        totals.total = totals.prompt.saturating_add(totals.completion);
-
-        let mut models = BTreeMap::new();
-        for (model, stats) in &self.by_model {
-            let token_total = stats.prompt_tokens.saturating_add(stats.completion_tokens);
-            let request_pct = if self.total_requests == 0 {
-                0.0
-            } else {
-                round2(stats.calls as f64 / self.total_requests as f64 * 100.0)
-            };
-            let token_pct = if totals.total == 0 {
-                0.0
-            } else {
-                round2(token_total as f64 / totals.total as f64 * 100.0)
-            };
-            let avg_prompt_tokens = if stats.calls == 0 {
-                0.0
-            } else {
-                round2(stats.prompt_tokens as f64 / stats.calls as f64)
-            };
-            let avg_completion_tokens = if stats.calls == 0 {
-                0.0
-            } else {
-                round2(stats.completion_tokens as f64 / stats.calls as f64)
-            };
-            let cache_hit_rate = if stats.prompt_tokens == 0 {
-                0.0
-            } else {
-                round4(stats.cached_tokens as f64 / stats.prompt_tokens as f64)
-            };
-
-            models.insert(
-                model.clone(),
-                ModelStatsSnapshot {
-                    calls: stats.calls,
-                    errors: stats.errors,
-                    request_pct,
-                    prompt_tokens: stats.prompt_tokens,
-                    completion_tokens: stats.completion_tokens,
-                    total_tokens: token_total,
-                    token_pct,
-                    cached_tokens: stats.cached_tokens,
-                    cache_creation_tokens: stats.cache_creation_tokens,
-                    reasoning_tokens: stats.reasoning_tokens,
-                    avg_prompt_tokens,
-                    avg_completion_tokens,
-                    cache_hit_rate,
-                    model_call_latency: stats.model_call_latency.snapshot(),
-                    total_latency: stats.total_latency.snapshot(),
-                    tier: stats.tier.clone(),
-                },
-            );
-        }
-
+        let (models, totals) = build_model_snapshots(&self.by_model, self.total_requests);
         let total_tokens = totals.total;
+        let mut cost_estimate = estimate_cost(&models);
+
+        let classifier = build_classifier_snapshot(&self.by_classifier, self.classifier_requests);
+        cost_estimate.classifier_cost = classifier.cost_estimate.total_cost;
+        cost_estimate.total_cost =
+            round6(cost_estimate.backend_cost + cost_estimate.classifier_cost);
 
         StatsSnapshot {
             total_requests: self.total_requests,
@@ -220,10 +211,95 @@ impl StatsAccumulatorInner {
                 total_tokens,
                 self.total_requests,
             ),
-            cost_estimate: estimate_cost(&models),
+            cost_estimate,
             models,
             routing_overhead: self.routing_overhead.snapshot(),
+            classifier,
         }
+    }
+}
+
+fn build_model_snapshots(
+    by_model: &BTreeMap<String, ModelStats>,
+    total_requests: u64,
+) -> (BTreeMap<String, ModelStatsSnapshot>, TokenTotals) {
+    let mut totals = TokenTotals::default();
+    for stats in by_model.values() {
+        totals.prompt = totals.prompt.saturating_add(stats.prompt_tokens);
+        totals.completion = totals.completion.saturating_add(stats.completion_tokens);
+        totals.cached = totals.cached.saturating_add(stats.cached_tokens);
+        totals.cache_creation = totals
+            .cache_creation
+            .saturating_add(stats.cache_creation_tokens);
+        totals.reasoning = totals.reasoning.saturating_add(stats.reasoning_tokens);
+    }
+    totals.total = totals.prompt.saturating_add(totals.completion);
+
+    let mut models = BTreeMap::new();
+    for (model, stats) in by_model {
+        let token_total = stats.prompt_tokens.saturating_add(stats.completion_tokens);
+        let request_pct = if total_requests == 0 {
+            0.0
+        } else {
+            round2(stats.calls as f64 / total_requests as f64 * 100.0)
+        };
+        let token_pct = if totals.total == 0 {
+            0.0
+        } else {
+            round2(token_total as f64 / totals.total as f64 * 100.0)
+        };
+        let avg_prompt_tokens = if stats.calls == 0 {
+            0.0
+        } else {
+            round2(stats.prompt_tokens as f64 / stats.calls as f64)
+        };
+        let avg_completion_tokens = if stats.calls == 0 {
+            0.0
+        } else {
+            round2(stats.completion_tokens as f64 / stats.calls as f64)
+        };
+        let cache_hit_rate = if stats.prompt_tokens == 0 {
+            0.0
+        } else {
+            round4(stats.cached_tokens as f64 / stats.prompt_tokens as f64)
+        };
+
+        models.insert(
+            model.clone(),
+            ModelStatsSnapshot {
+                calls: stats.calls,
+                errors: stats.errors,
+                request_pct,
+                prompt_tokens: stats.prompt_tokens,
+                completion_tokens: stats.completion_tokens,
+                total_tokens: token_total,
+                token_pct,
+                cached_tokens: stats.cached_tokens,
+                cache_creation_tokens: stats.cache_creation_tokens,
+                reasoning_tokens: stats.reasoning_tokens,
+                avg_prompt_tokens,
+                avg_completion_tokens,
+                cache_hit_rate,
+                model_call_latency: stats.model_call_latency.snapshot(),
+                total_latency: stats.total_latency.snapshot(),
+                tier: stats.tier.clone(),
+            },
+        );
+    }
+    (models, totals)
+}
+
+fn build_classifier_snapshot(
+    by_classifier: &BTreeMap<String, ModelStats>,
+    total_requests: u64,
+) -> ClassifierStatsSnapshot {
+    let (models, totals) = build_model_snapshots(by_classifier, total_requests);
+    let cost_estimate = estimate_cost(&models);
+    ClassifierStatsSnapshot {
+        total_requests,
+        total_tokens: totals,
+        models,
+        cost_estimate,
     }
 }
 
@@ -357,6 +433,17 @@ pub struct StatsSnapshot {
     pub tiers: BTreeMap<String, TierStatsSnapshot>,
     pub routing_overhead: LatencyHistogramSnapshot,
     pub cost_estimate: CostEstimate,
+    pub classifier: ClassifierStatsSnapshot,
+}
+
+/// LLM-classifier overhead stats, recorded out-of-band from routed-backend
+/// traffic so the two never alias on a shared model id.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ClassifierStatsSnapshot {
+    pub total_requests: u64,
+    pub total_tokens: TokenTotals,
+    pub models: BTreeMap<String, ModelStatsSnapshot>,
+    pub cost_estimate: CostEstimate,
 }
 
 /// Aggregate token totals.
@@ -472,4 +559,8 @@ fn round2(value: f64) -> f64 {
 
 fn round4(value: f64) -> f64 {
     (value * 10_000.0).round() / 10_000.0
+}
+
+fn round6(value: f64) -> f64 {
+    (value * 1_000_000.0).round() / 1_000_000.0
 }

@@ -21,6 +21,8 @@ def coerce_llm_target(value: object, *, default_id: str) -> LlmTarget:
                 model=value.model,
                 format=value.format,
                 endpoint=value.endpoint,
+                extra_body=value.extra_body,
+                extra_headers=value.extra_headers,
             )
         return value
     if isinstance(value, BaseModel):
@@ -39,6 +41,8 @@ def coerce_llm_target(value: object, *, default_id: str) -> LlmTarget:
     base_url = data.pop("base_url", None)
     api_key = data.pop("api_key", None)
     timeout_secs = data.pop("timeout_secs", data.pop("timeout", None))
+    extra_body = data.pop("extra_body", None)
+    extra_headers = data.pop("extra_headers", None)
     data.pop("tuning", None)
     if data:
         unknown = ", ".join(sorted(data))
@@ -52,6 +56,8 @@ def coerce_llm_target(value: object, *, default_id: str) -> LlmTarget:
         base_url=base_url,
         api_key=api_key,
         timeout_secs=timeout_secs,
+        extra_body=extra_body,
+        extra_headers=extra_headers,
     )
 
 
@@ -62,6 +68,8 @@ def llm_target_with_format(target: LlmTarget, target_format: BackendFormat) -> L
         model=target.model,
         format=target_format,
         endpoint=target.endpoint,
+        extra_body=target.extra_body,
+        extra_headers=target.extra_headers,
     )
 
 

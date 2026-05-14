@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from switchyard.lib.stats_accumulator import StatsAccumulator
 
 
@@ -81,3 +83,90 @@ async def test_reset_sync_clears_async_recorded_stats():
     assert snapshot["total_requests"] == 0
     assert snapshot["total_tokens"]["total"] == 0
     assert snapshot["models"] == {}
+
+
+async def test_classifier_usage_recorded_into_separate_bucket():
+    """Classifier calls don't leak into the routed-backend ``models`` block.
+
+    Default TB-lite config has classifier-model == weak-model
+    (Nemotron-3-Super-v3). Without the separate bucket the two would
+    accumulate into the same entry and the per-classifier breakdown
+    would be lost.
+    """
+    stats = StatsAccumulator()
+    # Same model name on both sides — exactly the collision case.
+    await stats.record_success(model="nvidia/nemotron-3-super-v3", tier="weak")
+    await stats.record_usage(
+        model="nvidia/nemotron-3-super-v3",
+        prompt_tokens=1_000,
+        completion_tokens=200,
+        tier="weak",
+    )
+    await stats.record_classifier_usage(
+        model="nvidia/nemotron-3-super-v3",
+        prompt_tokens=300,
+        completion_tokens=50,
+        latency_ms=42.0,
+    )
+
+    snapshot = await stats.snapshot()
+
+    # Backend bucket counts the routed call only.
+    backend = snapshot["models"]["nvidia/nemotron-3-super-v3"]
+    assert backend["prompt_tokens"] == 1_000
+    assert backend["completion_tokens"] == 200
+    assert backend["calls"] == 1
+    # Classifier bucket counts the classifier call only.
+    classifier = snapshot["classifier"]["models"]["nvidia/nemotron-3-super-v3"]
+    assert classifier["prompt_tokens"] == 300
+    assert classifier["completion_tokens"] == 50
+    assert classifier["calls"] == 1
+    assert classifier["model_call_latency"]["count"] == 1
+
+
+async def test_cost_estimate_total_includes_classifier_overhead():
+    """Headline ``cost_estimate.total_cost`` is backend + classifier.
+
+    Existing consumers (``run_sequential.py``, dashboards) read
+    ``total_cost`` and don't know about the new classifier bucket; the
+    accumulator must roll the two together so those readers reflect
+    true spend.
+    """
+    stats = StatsAccumulator()
+    # Use a model with known pricing so we get non-zero numbers.
+    await stats.record_success(model="nvidia/nvidia/nemotron-3-super-v3", tier="weak")
+    await stats.record_usage(
+        model="nvidia/nvidia/nemotron-3-super-v3",
+        prompt_tokens=1_000_000,
+        completion_tokens=0,
+        tier="weak",
+    )
+    await stats.record_classifier_usage(
+        model="nvidia/nvidia/nemotron-3-super-v3",
+        prompt_tokens=1_000_000,
+        completion_tokens=0,
+    )
+
+    snapshot = await stats.snapshot()
+    cost = snapshot["cost_estimate"]
+    # Nemotron-3 Super input is $0.10/Mtok — backend 1M tokens = $0.10,
+    # classifier 1M tokens = $0.10, total = $0.20.
+    assert cost["backend_cost"] == pytest.approx(0.10, rel=0.01)
+    assert cost["classifier_cost"] == pytest.approx(0.10, rel=0.01)
+    assert cost["total_cost"] == pytest.approx(0.20, rel=0.01)
+
+
+async def test_reset_clears_classifier_bucket():
+    stats = StatsAccumulator()
+    await stats.record_classifier_usage(
+        model="router/clf",
+        prompt_tokens=100,
+        completion_tokens=20,
+    )
+
+    stats.reset_sync()
+
+    snapshot = await stats.snapshot()
+    assert snapshot["classifier"]["total_requests"] == 0
+    assert snapshot["classifier"]["models"] == {}
+    assert snapshot["cost_estimate"]["classifier_cost"] == 0.0

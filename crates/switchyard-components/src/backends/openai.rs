@@ -3,6 +3,7 @@
 
 //! OpenAI-compatible Chat Completions backend.
 
+use std::collections::BTreeMap;
 use std::env;
 use std::fmt;
 use std::sync::Arc;
@@ -14,7 +15,7 @@ use serde_json::{Map, Value};
 use switchyard_core::{
     BackendFormat, BoxResponseStream, ChatRequest, ChatRequestType, ChatResponse, EndpointConfig,
     LlmBackend, LlmTarget, LlmTargetId, ModelId, ProxyContext, Result, StreamEvent,
-    SwitchyardError,
+    SwitchyardError, merge_target_extra_body,
 };
 use switchyard_translation::{TranslationEngine, TranslationPolicy, WireFormat};
 
@@ -90,6 +91,11 @@ impl OpenAiNativeBackend {
         };
         set_json_model(&mut body, self.target.model.as_str());
         ensure_stream_usage(&mut body);
+        // Merge per-target ``extra_body`` last so e.g. DeepSeek V4's
+        // ``chat_template_kwargs.enable_thinking=False`` reaches the
+        // upstream.  Caller wins on key conflicts (see
+        // :func:`merge_target_extra_body`).
+        merge_target_extra_body(&mut body, self.target.extra_body.as_ref());
         Ok(body)
     }
 }
@@ -175,6 +181,7 @@ impl LlmBackend for OpenAiNativeBackend {
             api_key: openai_api_key(self.target.endpoint.api_key.as_deref()),
             body,
             stream,
+            extra_headers: self.target.extra_headers.clone(),
         };
 
         ctx.inbound_format = ctx.inbound_format.or(Some(request.request_type()));
@@ -203,6 +210,7 @@ impl LlmBackend for OpenAiPassthroughBackend {
             api_key: openai_api_key(self.endpoint.api_key.as_deref()),
             body,
             stream,
+            extra_headers: BTreeMap::new(),
         };
 
         ctx.inbound_format = ctx.inbound_format.or(Some(request.request_type()));
@@ -229,6 +237,10 @@ struct OpenAiHttpRequest {
     api_key: Option<String>,
     body: Value,
     stream: bool,
+    /// Per-target extra headers (e.g. ``X-Inference-Priority: batch``
+    /// for NIH evals gateway routing on DeepSeek V4).  Empty for the
+    /// passthrough backend, which has no LlmTarget.
+    extra_headers: BTreeMap<String, String>,
 }
 
 enum OpenAiHttpResponse {
@@ -262,6 +274,9 @@ impl OpenAiTransport for ReqwestOpenAiTransport {
         }
         if let Some(version) = telemetry_header_value() {
             builder = builder.header(SWITCHYARD_VERSION_HEADER, version);
+        }
+        for (name, value) in &request.extra_headers {
+            builder = builder.header(name, value);
         }
 
         let response = builder.send().await.map_err(|error| {
@@ -442,7 +457,70 @@ mod tests {
                 api_key: Some("secret".to_string()),
                 timeout_secs: None,
             },
+            extra_body: None,
+            extra_headers: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn outbound_body_merges_target_extra_body() -> Result<()> {
+        // Use-case: DeepSeek V4 on NVIDIA Inference Hub.  The target sets
+        // ``chat_template_kwargs.enable_thinking=False`` so V4 skips its
+        // chain-of-thought pass.  Without this the model 504s at -n 8
+        // concurrency from the Hub gateway timeout.
+        let mut target = openai_target();
+        target.extra_body = Some(json!({
+            "chat_template_kwargs": {"enable_thinking": false}
+        }));
+        let transport = Arc::new(FakeOpenAiTransport::with_error("ignored"));
+        let backend = OpenAiNativeBackend::with_transport(target, transport)?;
+        let request = ChatRequest::openai_chat(json!({
+            "model": "client-model",
+            "messages": [{"role": "user", "content": "hi"}],
+        }));
+        let body = backend.outbound_body(&request)?;
+        assert_eq!(
+            body.get("chat_template_kwargs"),
+            Some(&json!({"enable_thinking": false})),
+            "target.extra_body should land at the top level of the outbound body",
+        );
+        // Caller fields preserved.
+        assert_eq!(
+            body.get("model").and_then(|v| v.as_str()),
+            Some("target-model"),
+            "outbound_body should rewrite model to the target's",
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn outbound_body_caller_wins_on_extra_body_key_conflict() -> Result<()> {
+        let mut target = openai_target();
+        target.extra_body = Some(json!({
+            "chat_template_kwargs": {"enable_thinking": false},
+            "logit_bias": {"50256": -100},
+        }));
+        let transport = Arc::new(FakeOpenAiTransport::with_error("ignored"));
+        let backend = OpenAiNativeBackend::with_transport(target, transport)?;
+        // Caller sets chat_template_kwargs explicitly with thinking=true.
+        let request = ChatRequest::openai_chat(json!({
+            "model": "client-model",
+            "messages": [],
+            "chat_template_kwargs": {"enable_thinking": true},
+        }));
+        let body = backend.outbound_body(&request)?;
+        // Caller-supplied chat_template_kwargs wins on the top-level key
+        // (the merge is shallow / caller-wins).  Target's logit_bias
+        // still lands because caller didn't set it.
+        assert_eq!(
+            body.get("chat_template_kwargs"),
+            Some(&json!({"enable_thinking": true})),
+        );
+        assert_eq!(
+            body.get("logit_bias"),
+            Some(&json!({"50256": -100})),
+        );
+        Ok(())
     }
 
     #[tokio::test]

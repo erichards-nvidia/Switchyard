@@ -3,7 +3,7 @@
 
 """Experimental LLM-backed planning primitives."""
 
-from switchyard.experimental.deterministic_routing.plan_executor.plan import (
+from switchyard.experimental.plan_executor.plan import (
     CTX_DETERMINISTIC_EXECUTION_PLAN,
     CTX_DETERMINISTIC_EXECUTION_PLAN_TEXT,
     ExecutionPlan,
@@ -11,7 +11,7 @@ from switchyard.experimental.deterministic_routing.plan_executor.plan import (
     PlanStepKind,
     render_execution_plan,
 )
-from switchyard.experimental.deterministic_routing.plan_executor.request_processor import (
+from switchyard.experimental.plan_executor.request_processor import (
     DEFAULT_PLANNER_SYSTEM_PROMPT,
     OpenAIChatPlannerClient,
     PlannerClient,

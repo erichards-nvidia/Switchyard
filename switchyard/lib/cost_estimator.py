@@ -71,6 +71,64 @@ MODEL_PRICING: dict[str, ModelPriceData] = {
     "openai/nvidia/nvidia/nemotron-3-super-v3": ModelPriceData(
         input=0.10, output=0.50, cached=0.01, cache_write=0.10,
     ),
+    # Moonshot Kimi K2.6 — official platform.kimi.ai pricing (May 2026).
+    # OpenAI wire format, so no cache_write premium (cache_write = input).
+    "nvidia/moonshotai/kimi-k2.6": ModelPriceData(
+        input=0.95, output=4.00, cached=0.16, cache_write=0.95,
+    ),
+    "openai/nvidia/moonshotai/kimi-k2.6": ModelPriceData(
+        input=0.95, output=4.00, cached=0.16, cache_write=0.95,
+    ),
+    # Moonshot Kimi K2 / K2.5 — platform.kimi.ai (k2-thinking variant
+    # pricing, the closest standard tier; NVIDIA hub serves this as
+    # ``kimi-k2.5``).  K2 series scheduled for discontinuation 2026-05-25
+    # per Moonshot; entry kept for runs still pinning the older preset
+    # until those migrate to K2.6.
+    "nvidia/moonshotai/kimi-k2.5": ModelPriceData(
+        input=0.60, output=2.50, cached=0.15, cache_write=0.60,
+    ),
+    "openai/nvidia/moonshotai/kimi-k2.5": ModelPriceData(
+        input=0.60, output=2.50, cached=0.15, cache_write=0.60,
+    ),
+    # DeepSeek V4 Flash — official api-docs.deepseek.com standard list
+    # price (post-promo). 284B total / 13B active, 1M-token context
+    # window. Aggressive cache discount (98% off on hits). OpenAI wire
+    # format on NVIDIA hub; no cache_write premium.
+    "nvidia/deepseek-ai/deepseek-v4-flash": ModelPriceData(
+        input=0.14, output=0.28, cached=0.0028, cache_write=0.14,
+    ),
+    "openai/nvidia/deepseek-ai/deepseek-v4-flash": ModelPriceData(
+        input=0.14, output=0.28, cached=0.0028, cache_write=0.14,
+    ),
+    "deepseek-v4-flash": ModelPriceData(
+        input=0.14, output=0.28, cached=0.0028, cache_write=0.14,
+    ),
+    # DeepSeek V4 Pro — official api-docs.deepseek.com standard list
+    # price (post-promo). 1.6T total / 49B active, 1M-token context
+    # window. Pro tier is currently under a 75% promotional discount
+    # through 2026-05-31 UTC ($0.435 / $0.87 effective); we price at
+    # the standard rate for stable cost-model comparisons that outlive
+    # the promo window. The ``evals-`` prefix variant is the same
+    # model exposed on NVIDIA Inference Hub's benchmarking gateway
+    # (paired with the ``X-Inference-Priority: batch`` header) —
+    # bypasses the regular gateway's 6-min timeout that manifests as
+    # cascading 504s on V4-class models under -n 8 concurrency. Same
+    # per-token pricing on either gateway.
+    "nvidia/deepseek-ai/deepseek-v4-pro": ModelPriceData(
+        input=1.74, output=3.48, cached=0.0145, cache_write=1.74,
+    ),
+    "openai/nvidia/deepseek-ai/deepseek-v4-pro": ModelPriceData(
+        input=1.74, output=3.48, cached=0.0145, cache_write=1.74,
+    ),
+    "nvidia/deepseek-ai/evals-deepseek-v4-pro": ModelPriceData(
+        input=1.74, output=3.48, cached=0.0145, cache_write=1.74,
+    ),
+    "openai/nvidia/deepseek-ai/evals-deepseek-v4-pro": ModelPriceData(
+        input=1.74, output=3.48, cached=0.0145, cache_write=1.74,
+    ),
+    "deepseek-v4-pro": ModelPriceData(
+        input=1.74, output=3.48, cached=0.0145, cache_write=1.74,
+    ),
     # --- Anthropic Claude on AWS Bedrock (via NVIDIA Inference Hub) ---
     # 5-minute cache write = 1.25x input; cache read = 0.1x input.
     "aws/anthropic/bedrock-claude-opus-4-7": ModelPriceData(
@@ -88,11 +146,11 @@ MODEL_PRICING: dict[str, ModelPriceData] = {
     # variant don't silently report $0 in cost dashboards.  Used by
     # ``RandomRoutingPresets.opus_kimi`` as the Bedrock-avoidance path
     # for Claude Code (Bedrock's 64-char ``toolSpec.name`` cap breaks
-    # on auto-injected MCP tool names).  No Azure 4.7 entry because
-    # Inference Hub only ships Opus 4.7 via Bedrock today — add one
-    # here if/when that changes and a ``opus_47_kimi``-style Azure
-    # preset follows.
+    # on auto-injected MCP tool names).
     "azure/anthropic/claude-opus-4-6": ModelPriceData(
+        input=5.00, output=25.00, cached=0.50, cache_write=6.25,
+    ),
+    "azure/anthropic/claude-opus-4-7": ModelPriceData(
         input=5.00, output=25.00, cached=0.50, cache_write=6.25,
     ),
     "aws/anthropic/bedrock-claude-sonnet-4-6": ModelPriceData(
@@ -332,5 +390,28 @@ def format_cost_report(
                       f"({comp_tok:,} tokens)")
         lines.append(f"    Model total: ${m_total:,.4f}")
         lines.append("")
-    lines.append(f"  TOTAL COST: ${_as_float(cost['total_cost']):,.4f}")
+    # ``cost["total_cost"]`` is backend-only — ``estimate_cost`` ran
+    # against the backend ``models`` block. Add the classifier overhead
+    # (recorded into a separate accumulator bucket and surfaced under
+    # ``stats["classifier"]``) to get the true grand total.
+    classifier_raw = stats.get("classifier")
+    classifier_block = (
+        classifier_raw if isinstance(classifier_raw, dict) else {}
+    )
+    classifier_cost_raw = classifier_block.get("cost_estimate", {})
+    classifier_cost: dict[str, object] = (
+        classifier_cost_raw if isinstance(classifier_cost_raw, dict) else {}
+    )
+    classifier_total = _as_float(classifier_cost.get("total_cost", 0))
+    backend_total = _as_float(cost["total_cost"])
+    grand_total = backend_total + classifier_total
+    if classifier_total > 0:
+        lines.append(
+            f"  Backend cost:        ${backend_total:,.4f}",
+        )
+        lines.append(
+            f"  Classifier overhead: ${classifier_total:,.4f} "
+            f"({_as_int(classifier_block.get('total_requests', 0))} calls)",
+        )
+    lines.append(f"  TOTAL COST: ${grand_total:,.4f}")
     return "\n".join(lines)

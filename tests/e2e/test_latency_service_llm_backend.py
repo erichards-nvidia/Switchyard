@@ -339,12 +339,12 @@ class TestLatencyServiceBackendHealth:
         )
         try:
             _wait_for_first_poll(backend)
-            assert backend._health_cache[MODEL_A] == EndpointHealthStatus.HEALTHY
+            assert backend._health_cache[MODEL_A].status == EndpointHealthStatus.HEALTHY
 
             mock_latency_service.set_health(MODEL_A, "degraded")
             time.sleep(1.5)  # Wait for at least one poll cycle
 
-            assert backend._health_cache[MODEL_A] == EndpointHealthStatus.DEGRADED
+            assert backend._health_cache[MODEL_A].status == EndpointHealthStatus.DEGRADED
         finally:
             backend.shutdown()
 

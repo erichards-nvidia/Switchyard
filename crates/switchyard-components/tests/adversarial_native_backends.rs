@@ -482,7 +482,17 @@ async fn anthropic_non_streaming_strips_incompatible_fields_and_records_context(
         expected_version.as_deref()
     );
     assert_eq!(request.body["model"], "target-claude");
-    assert_eq!(request.body["messages"][0]["content"], "hello");
+    // Cache-breakpoint injection normalises the single string-content message
+    // into the canonical list-of-text-blocks shape and stamps the ephemeral
+    // marker on the last block (here, the only block).
+    assert_eq!(
+        request.body["messages"][0]["content"],
+        json!([{
+            "type": "text",
+            "text": "hello",
+            "cache_control": {"type": "ephemeral"},
+        }])
+    );
     assert!(request.body.get("reasoning_effort").is_none());
     assert!(request.body.get("context_management").is_none());
     assert_eq!(request.body["made_up_beta_field"], json!({"kept": true}));
@@ -511,7 +521,15 @@ async fn anthropic_translates_responses_requests_with_default_max_tokens() -> Re
     assert_eq!(request.body["model"], "target-claude");
     assert_eq!(request.body["max_tokens"], 128000);
     assert_eq!(request.body["messages"][0]["role"], "user");
-    assert_eq!(request.body["messages"][0]["content"], "translate me");
+    // Cache-breakpoint injection normalises string content into list form.
+    assert_eq!(
+        request.body["messages"][0]["content"],
+        json!([{
+            "type": "text",
+            "text": "translate me",
+            "cache_control": {"type": "ephemeral"},
+        }])
+    );
     Ok(())
 }
 

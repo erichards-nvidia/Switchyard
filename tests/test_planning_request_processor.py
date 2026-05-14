@@ -10,7 +10,7 @@ from typing import Any, cast
 
 import pytest
 
-from switchyard.experimental.deterministic_routing.plan_executor import (
+from switchyard.experimental.plan_executor import (
     CTX_DETERMINISTIC_EXECUTION_PLAN,
     CTX_DETERMINISTIC_EXECUTION_PLAN_TEXT,
     ExecutionPlan,

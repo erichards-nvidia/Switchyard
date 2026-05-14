@@ -10,8 +10,10 @@ from typing import Any, cast
 
 import pytest
 
-from switchyard.experimental.deterministic_routing.llm_classifier import (
+from switchyard.lib.proxy_context import ProxyContext
+from switchyard.router.llm_classifier import (
     CTX_DETERMINISTIC_ROUTE_SIGNALS,
+    ClassifierCompletion,
     LLMClassifierConfig,
     LLMClassifierError,
     LLMClassifierRequestProcessor,
@@ -21,13 +23,32 @@ from switchyard.experimental.deterministic_routing.llm_classifier import (
     TaskType,
     parse_route_signals,
 )
-from switchyard.lib.proxy_context import ProxyContext
 from switchyard_rust.core import ChatRequest
 
 
+class _FakeUsage:
+    """Duck-typed OpenAI-shaped usage object for tests."""
+
+    def __init__(self, prompt_tokens: int, completion_tokens: int, cached_tokens: int = 0) -> None:
+        self.prompt_tokens = prompt_tokens
+        self.completion_tokens = completion_tokens
+        self.prompt_tokens_details = _FakePromptTokensDetails(cached_tokens)
+
+
+class _FakePromptTokensDetails:
+    def __init__(self, cached_tokens: int) -> None:
+        self.cached_tokens = cached_tokens
+
+
 class _FakeClassifierClient:
-    def __init__(self, response: str | Exception) -> None:
+    def __init__(
+        self,
+        response: str | Exception,
+        *,
+        usage: _FakeUsage | None = None,
+    ) -> None:
         self.response = response
+        self.usage = usage
         self.calls: list[dict[str, str]] = []
 
     async def classify(
@@ -36,7 +57,7 @@ class _FakeClassifierClient:
         model: str,
         system_prompt: str,
         request_summary: str,
-    ) -> str:
+    ) -> ClassifierCompletion:
         self.calls.append({
             "model": model,
             "system_prompt": system_prompt,
@@ -44,7 +65,7 @@ class _FakeClassifierClient:
         })
         if isinstance(self.response, Exception):
             raise self.response
-        return self.response
+        return ClassifierCompletion(content=self.response, usage=self.usage)
 
 
 def _request(**body_overrides: Any) -> ChatRequest:
@@ -131,6 +152,92 @@ async def test_request_processor_fail_closed_raises() -> None:
         await processor.process(ProxyContext(), _request())
 
 
+async def test_openai_client_sends_strict_json_schema_response_format() -> None:
+    from switchyard.router.llm_classifier.request_processor import (
+        OpenAIChatLLMClassifierClient,
+    )
+    from switchyard.router.llm_classifier.signals import (
+        CodingAgentRouteDecision,
+    )
+
+    captured: dict[str, Any] = {}
+
+    class _StubLLMClient:
+        async def acompletion(self, **kwargs: Any) -> Any:
+            captured.update(kwargs)
+
+            class _Msg:
+                content = json.dumps({
+                    "recommended_tier": "medium",
+                    "confidence": 0.7,
+                    "abstain": False,
+                    "turn_type": "exploration",
+                    "code_modification_scope": "none",
+                    "tool_call_count_estimate": 0,
+                    "requires_codebase_context": False,
+                })
+
+            class _Choice:
+                message = _Msg()
+
+            class _Result:
+                choices = [_Choice()]
+
+            return _Result()
+
+    client = OpenAIChatLLMClassifierClient(
+        cast(Any, _StubLLMClient()),
+        signal_schema=CodingAgentRouteDecision,
+        structured_output_mode="json_schema",
+    )
+
+    await client.classify(model="m", system_prompt="sp", request_summary="rs")
+
+    rf = captured["response_format"]
+    assert rf["type"] == "json_schema"
+    assert rf["json_schema"]["name"] == "CodingAgentRouteDecision"
+    assert rf["json_schema"]["strict"] is True
+    schema = rf["json_schema"]["schema"]
+    assert schema["additionalProperties"] is False
+    # Every property is required in strict mode, even ones with pydantic defaults.
+    assert set(schema["required"]) == set(schema["properties"].keys())
+    # Banned-by-strict-mode keywords are stripped.
+    assert "minimum" not in schema["properties"]["confidence"]
+    assert "default" not in schema["properties"]["abstain"]
+
+
+async def test_openai_client_json_object_mode_skips_schema() -> None:
+    from switchyard.router.llm_classifier.request_processor import (
+        OpenAIChatLLMClassifierClient,
+    )
+
+    captured: dict[str, Any] = {}
+
+    class _StubLLMClient:
+        async def acompletion(self, **kwargs: Any) -> Any:
+            captured.update(kwargs)
+
+            class _Msg:
+                content = "{}"
+
+            class _Choice:
+                message = _Msg()
+
+            class _Result:
+                choices = [_Choice()]
+
+            return _Result()
+
+    client = OpenAIChatLLMClassifierClient(
+        cast(Any, _StubLLMClient()),
+        structured_output_mode="json_object",
+    )
+
+    await client.classify(model="m", system_prompt="sp", request_summary="rs")
+
+    assert captured["response_format"] == {"type": "json_object"}
+
+
 async def test_request_summary_is_truncated() -> None:
     fake = _FakeClassifierClient(_signals_json())
     processor = LLMClassifierRequestProcessor(
@@ -146,3 +253,205 @@ async def test_request_summary_is_truncated() -> None:
     summary = fake.calls[0]["request_summary"]
     assert len(summary) <= 256
     assert summary.endswith("...<truncated>")
+
+
+async def test_request_summary_drops_prior_turns_and_tool_schemas() -> None:
+    """Slimmed summary keeps system + last user + tool names; drops the rest.
+
+    Why: classifier tax on multi-turn agent traffic (TB, Claude Code) was
+    ~17s/req with full tool schemas + prior turns. Strip non-signal bulk so
+    Nemotron processes O(100) tokens instead of O(4k).
+    """
+    fake = _FakeClassifierClient(_signals_json())
+    processor = LLMClassifierRequestProcessor(
+        LLMClassifierConfig(model="router-model"),
+        client=fake,
+    )
+
+    await processor.process(
+        ProxyContext(),
+        _request(
+            messages=[
+                {"role": "system", "content": "you are an agent"},
+                {"role": "user", "content": "first request"},
+                {"role": "assistant", "content": "PRIOR_ASSISTANT_BULK"},
+                {"role": "tool", "tool_call_id": "x", "content": "TOOL_RESULT_BULK"},
+                {"role": "user", "content": "the latest ask"},
+            ],
+            tools=[
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "run_bash",
+                        "description": "run a shell command",
+                        "parameters": {"type": "object", "properties": {"cmd": {"type": "string"}}},
+                    },
+                },
+            ],
+        ),
+    )
+
+    summary = fake.calls[0]["request_summary"]
+    assert "you are an agent" in summary
+    assert "the latest ask" in summary
+    assert "run_bash" in summary
+    assert "run a shell command" in summary
+    assert "PRIOR_ASSISTANT_BULK" not in summary
+    assert "TOOL_RESULT_BULK" not in summary
+    assert "parameters" not in summary  # tool input schema stripped
+
+
+async def test_request_summary_preserves_first_user_for_terminus2_shape() -> None:
+    """terminus-2 bundles task framing into the FIRST user message (not system).
+
+    On turn 2+ the last user message is just terminal output with no task
+    context. Without preserving the first user message, the classifier
+    would be blind to what task is being solved — confirmed against live
+    classifier-mode runs where the slim summary on turn 2+ contained only
+    "New Terminal Output: ..." with no framing.
+    """
+    fake = _FakeClassifierClient(_signals_json())
+    processor = LLMClassifierRequestProcessor(
+        LLMClassifierConfig(model="router-model"),
+        client=fake,
+    )
+
+    await processor.process(
+        ProxyContext(),
+        _request(
+            messages=[
+                # No system role — framing is here as a user message
+                {"role": "user", "content": "TASK_FRAMING: solve permission inheritance"},
+                {"role": "assistant", "content": "PRIOR_ASSISTANT_BULK"},
+                {"role": "user", "content": "New Terminal Output: mkdir done"},
+            ],
+        ),
+    )
+
+    summary = fake.calls[0]["request_summary"]
+    # Both first and last user messages survive
+    assert "TASK_FRAMING" in summary
+    assert "New Terminal Output: mkdir done" in summary
+    # Prior assistant turn is still dropped
+    assert "PRIOR_ASSISTANT_BULK" not in summary
+
+
+async def test_request_summary_dedupes_single_user_turn() -> None:
+    """Single-turn case: first and last user are the same message — no dup."""
+    fake = _FakeClassifierClient(_signals_json())
+    processor = LLMClassifierRequestProcessor(
+        LLMClassifierConfig(model="router-model"),
+        client=fake,
+    )
+
+    await processor.process(
+        ProxyContext(),
+        _request(messages=[{"role": "user", "content": "ONLY_TURN"}]),
+    )
+
+    summary = fake.calls[0]["request_summary"]
+    # Should appear exactly once in the serialized body
+    assert summary.count("ONLY_TURN") == 1
+
+
+async def test_request_summary_drops_anthropic_tool_input_schema() -> None:
+    fake = _FakeClassifierClient(_signals_json())
+    processor = LLMClassifierRequestProcessor(
+        LLMClassifierConfig(model="router-model"),
+        client=fake,
+    )
+
+    await processor.process(
+        ProxyContext(),
+        _request(
+            messages=[{"role": "user", "content": "anthropic-style request"}],
+            tools=[
+                {
+                    "name": "search",
+                    "description": "search the web",
+                    "input_schema": {"type": "object", "properties": {"q": {"type": "string"}}},
+                },
+            ],
+        ),
+    )
+
+    summary = fake.calls[0]["request_summary"]
+    assert "search the web" in summary
+    assert "input_schema" not in summary
+
+
+async def test_classifier_records_tokens_into_stats_when_accumulator_wired() -> None:
+    """Classifier overhead lands in the dedicated classifier bucket.
+
+    Without this wiring the classifier's LLM spend was invisible to
+    ``/v1/routing/stats`` — exactly the gap that flattered the
+    classifier-vs-force-strong cost comparison in TB-lite runs.
+    """
+    from switchyard.lib.stats_accumulator import StatsAccumulator
+
+    accumulator = StatsAccumulator()
+    fake = _FakeClassifierClient(
+        _signals_json(),
+        usage=_FakeUsage(prompt_tokens=420, completion_tokens=80, cached_tokens=10),
+    )
+    processor = LLMClassifierRequestProcessor(
+        LLMClassifierConfig(model="router-classifier"),
+        client=fake,
+        stats_accumulator=accumulator,
+    )
+
+    await processor.process(ProxyContext(), _request())
+    await processor.process(ProxyContext(), _request())
+
+    snapshot = accumulator.snapshot_sync()
+    # Backend bucket untouched — the classifier doesn't show up among
+    # routed-traffic models even though it ran twice.
+    assert snapshot["models"] == {}
+    assert snapshot["total_requests"] == 0
+    # Classifier block carries the per-call totals + cost.
+    classifier = snapshot["classifier"]
+    assert classifier["total_requests"] == 2
+    assert classifier["models"]["router-classifier"]["calls"] == 2
+    assert classifier["models"]["router-classifier"]["prompt_tokens"] == 840
+    assert classifier["models"]["router-classifier"]["completion_tokens"] == 160
+    assert classifier["models"]["router-classifier"]["cached_tokens"] == 20
+    # Latency was recorded — at least one sample in the histogram.
+    assert classifier["models"]["router-classifier"]["model_call_latency"]["count"] == 2
+
+
+async def test_classifier_skips_stats_recording_when_no_accumulator() -> None:
+    """Backwards compat: omitting the accumulator must not raise."""
+    fake = _FakeClassifierClient(
+        _signals_json(),
+        usage=_FakeUsage(prompt_tokens=100, completion_tokens=20),
+    )
+    processor = LLMClassifierRequestProcessor(
+        LLMClassifierConfig(model="router-classifier"),
+        client=fake,
+    )
+
+    # No accumulator wired; processor still resolves successfully.
+    await processor.process(ProxyContext(), _request())
+
+
+async def test_classifier_records_no_usage_on_failure_path() -> None:
+    """Fail-open path stamps abstain signals and skips usage recording.
+
+    The classifier call never returned, so there are no tokens to charge.
+    Recording zeros would inflate the call-count without a matching cost.
+    """
+    from switchyard.lib.stats_accumulator import StatsAccumulator
+
+    accumulator = StatsAccumulator()
+    fake = _FakeClassifierClient(RuntimeError("upstream 503"))
+    processor = LLMClassifierRequestProcessor(
+        LLMClassifierConfig(model="router-classifier"),
+        client=fake,
+        stats_accumulator=accumulator,
+    )
+
+    await processor.process(ProxyContext(), _request())
+
+    snapshot = accumulator.snapshot_sync()
+    assert snapshot["classifier"]["total_requests"] == 0
+    assert snapshot["classifier"]["models"] == {}

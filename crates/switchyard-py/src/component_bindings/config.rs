@@ -188,7 +188,9 @@ impl PyLlmTarget {
         base_url=None,
         api_key=None,
         timeout_secs=None,
-        timeout=None
+        timeout=None,
+        extra_body=None,
+        extra_headers=None,
     ))]
     fn py_new(
         id: Option<String>,
@@ -200,6 +202,8 @@ impl PyLlmTarget {
         api_key: Option<String>,
         timeout_secs: Option<f64>,
         timeout: Option<f64>,
+        extra_body: Option<&Bound<'_, PyAny>>,
+        extra_headers: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let mut endpoint = endpoint_config_from_python(endpoint)?;
         if base_url.is_some() {
@@ -226,6 +230,44 @@ impl PyLlmTarget {
             (None, None) => return Err(PyValueError::new_err("LlmTarget requires a model string")),
         };
 
+        let extra_body = match extra_body {
+            None => None,
+            Some(value) if value.is_none() => None,
+            Some(value) => Some(value_from_python(value).map_err(|error| {
+                PyValueError::new_err(format!(
+                    "LlmTarget.extra_body must be JSON-serialisable: {error}"
+                ))
+            })?),
+        };
+
+        let extra_headers = match extra_headers {
+            None => std::collections::BTreeMap::new(),
+            Some(value) if value.is_none() => std::collections::BTreeMap::new(),
+            Some(value) => {
+                let raw = value_from_python(value).map_err(|error| {
+                    PyValueError::new_err(format!(
+                        "LlmTarget.extra_headers must be a JSON-serialisable mapping: {error}"
+                    ))
+                })?;
+                let serde_json::Value::Object(map) = raw else {
+                    return Err(PyValueError::new_err(
+                        "LlmTarget.extra_headers must be a dict of str -> str",
+                    ));
+                };
+                let mut out = std::collections::BTreeMap::new();
+                for (k, v) in map {
+                    let serde_json::Value::String(s) = v else {
+                        return Err(PyValueError::new_err(format!(
+                            "LlmTarget.extra_headers[{:?}] must be a string, got {}",
+                            k, v
+                        )));
+                    };
+                    out.insert(k, s);
+                }
+                out
+            }
+        };
+
         Ok(Self {
             inner: LlmTarget {
                 id: LlmTargetId::new(id).map_err(|error| {
@@ -235,6 +277,8 @@ impl PyLlmTarget {
                     .map_err(|error| PyValueError::new_err(format!("invalid model id: {error}")))?,
                 format: backend_format_from_python(format.or(backend_format))?,
                 endpoint,
+                extra_body,
+                extra_headers,
             },
         })
     }
@@ -279,6 +323,25 @@ impl PyLlmTarget {
     #[getter]
     fn timeout(&self) -> Option<f64> {
         self.inner.endpoint.timeout_secs
+    }
+
+    #[getter]
+    fn extra_body(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        match &self.inner.extra_body {
+            None => Ok(py.None()),
+            Some(value) => value_to_python(py, value),
+        }
+    }
+
+    #[getter]
+    fn extra_headers(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let map: serde_json::Map<String, serde_json::Value> = self
+            .inner
+            .extra_headers
+            .iter()
+            .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
+            .collect();
+        value_to_python(py, &serde_json::Value::Object(map))
     }
 
     fn to_dict(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {

@@ -3,28 +3,44 @@
 
 """LLM classifier signal types for experimental deterministic routing."""
 
-from switchyard.experimental.deterministic_routing.llm_classifier.request_processor import (
+from switchyard.router.llm_classifier.presets import (
+    CODING_AGENT_CLASSIFIER_SYSTEM_PROMPT,
+    OPENCLAW_CLASSIFIER_SYSTEM_PROMPT,
+    LLMClassifierPresets,
+    LLMClassifierProfile,
+)
+from switchyard.router.llm_classifier.request_processor import (
     DEFAULT_CLASSIFIER_SYSTEM_PROMPT,
+    ClassifierCompletion,
     LLMClassifierClient,
     LLMClassifierConfig,
     LLMClassifierError,
     LLMClassifierRequestProcessor,
     OpenAIChatLLMClassifierClient,
+    parse_route_decision,
     parse_route_signals,
 )
-from switchyard.experimental.deterministic_routing.llm_classifier.signals import (
+from switchyard.router.llm_classifier.signals import (
     CTX_DETERMINISTIC_ROUTE_SIGNALS,
+    ChannelKind,
+    CodeModificationScope,
+    CodingAgentRouteDecision,
+    CodingAgentTurnType,
     Complexity,
     ContextDependency,
+    MemoryDependency,
+    OpenClawRouteDecision,
+    OpenClawTurnType,
     PrecisionRequirement,
     ReasonCode,
     ReasoningDepth,
     RiskLevel,
+    RouteDecision,
     RouteSignals,
     RouteTier,
     TaskType,
 )
-from switchyard.experimental.deterministic_routing.llm_classifier.tier_selector_request_processor import (
+from switchyard.router.llm_classifier.tier_selector_request_processor import (
     CTX_DETERMINISTIC_TIER_DECISION,
     SignalTierSelectorConfig,
     SignalTierSelectorRequestProcessor,
@@ -32,25 +48,39 @@ from switchyard.experimental.deterministic_routing.llm_classifier.tier_selector_
 )
 
 __all__ = [
+    "CODING_AGENT_CLASSIFIER_SYSTEM_PROMPT",
     "CTX_DETERMINISTIC_ROUTE_SIGNALS",
     "CTX_DETERMINISTIC_TIER_DECISION",
+    "ChannelKind",
+    "ClassifierCompletion",
+    "CodeModificationScope",
+    "CodingAgentRouteDecision",
+    "CodingAgentTurnType",
     "Complexity",
     "ContextDependency",
     "DEFAULT_CLASSIFIER_SYSTEM_PROMPT",
     "LLMClassifierClient",
     "LLMClassifierConfig",
     "LLMClassifierError",
+    "LLMClassifierPresets",
+    "LLMClassifierProfile",
     "LLMClassifierRequestProcessor",
+    "MemoryDependency",
+    "OPENCLAW_CLASSIFIER_SYSTEM_PROMPT",
     "OpenAIChatLLMClassifierClient",
+    "OpenClawRouteDecision",
+    "OpenClawTurnType",
     "PrecisionRequirement",
     "ReasonCode",
     "ReasoningDepth",
     "RiskLevel",
+    "RouteDecision",
     "RouteSignals",
     "RouteTier",
     "SignalTierSelectorConfig",
     "SignalTierSelectorRequestProcessor",
     "TaskType",
     "TierSelectionDecision",
+    "parse_route_decision",
     "parse_route_signals",
 ]

@@ -46,6 +46,8 @@ class LlmTarget:
     base_url: str | None
     api_key: str | None
     timeout: float | None
+    extra_body: dict[str, Any] | None
+    extra_headers: dict[str, str]
 
     def __init__(
         self,
@@ -58,6 +60,8 @@ class LlmTarget:
         api_key: str | None = None,
         timeout_secs: float | None = None,
         timeout: float | None = None,
+        extra_body: dict[str, Any] | None = None,
+        extra_headers: dict[str, str] | None = None,
     ) -> None: ...
     def to_dict(self) -> dict[str, Any]: ...
     def model_dump(self) -> dict[str, Any]: ...
@@ -162,6 +166,16 @@ class StatsAccumulator:
         routing_overhead_ms: float | None = None,
         tier: str | None = None,
     ) -> None: ...
+    async def record_classifier_usage(
+        self,
+        model: str,
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+        cached_tokens: int = 0,
+        cache_creation_tokens: int = 0,
+        reasoning_tokens: int = 0,
+        latency_ms: float | None = None,
+    ) -> None: ...
     async def snapshot(self) -> dict[str, Any]: ...
     def snapshot_sync(self) -> dict[str, Any]: ...
     async def reset(self) -> None: ...
@@ -199,7 +213,11 @@ class OpenAiPassthroughBackend(LLMBackend):
 class AnthropicNativeBackend(LLMBackend):
     target: LlmTarget
 
-    def __init__(self, target: LlmTarget) -> None: ...
+    def __init__(
+        self,
+        target: LlmTarget,
+        inject_cache_breakpoints: bool = True,
+    ) -> None: ...
 
 
 class MultiLlmBackend(LLMBackend):

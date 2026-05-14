@@ -10,10 +10,19 @@ use serde::{Deserialize, Serialize};
 use super::accumulator::ModelStatsSnapshot;
 
 /// Cost estimate for all recorded models.
+///
+/// `total_cost` is the grand total spend including classifier-overhead calls;
+/// `backend_cost` is the portion attributed to routed-backend traffic;
+/// `classifier_cost` is the LLM-classifier-overhead portion (zero unless
+/// `record_classifier_usage` has been called). The split exists because the
+/// default TB-lite config uses the same model id for both buckets and a
+/// single-row aggregation cannot distinguish them.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CostEstimate {
     pub models: BTreeMap<String, CostBreakdown>,
     pub total_cost: f64,
+    pub backend_cost: f64,
+    pub classifier_cost: f64,
 }
 
 /// Per-model cost breakdown.
@@ -52,9 +61,12 @@ pub fn estimate_cost(models: &BTreeMap<String, ModelStatsSnapshot>) -> CostEstim
         estimated.insert(model.clone(), breakdown);
     }
 
+    let total = round6(total_cost);
     CostEstimate {
         models: estimated,
-        total_cost: round6(total_cost),
+        total_cost: total,
+        backend_cost: total,
+        classifier_cost: 0.0,
     }
 }
 
@@ -109,9 +121,61 @@ fn raw_model_price(model: &str) -> Option<ModelPrice> {
                 cache_write: 0.10,
             }
         }
+        // Moonshot Kimi K2.6 — official platform.kimi.ai pricing (May 2026).
+        // OpenAI wire format on NVIDIA Inference Hub; no cache_write
+        // premium (cache_write equals input).
+        "nvidia/moonshotai/kimi-k2.6" | "openai/nvidia/moonshotai/kimi-k2.6" => ModelPrice {
+            input: 0.95,
+            output: 4.00,
+            cached: 0.16,
+            cache_write: 0.95,
+        },
+        // Moonshot Kimi K2 / K2.5 — platform.kimi.ai (k2-thinking variant
+        // pricing, the closest standard tier; NVIDIA hub serves this as
+        // ``kimi-k2.5``).  Same no-cache-write-premium posture.
+        "nvidia/moonshotai/kimi-k2.5" | "openai/nvidia/moonshotai/kimi-k2.5" => ModelPrice {
+            input: 0.60,
+            output: 2.50,
+            cached: 0.15,
+            cache_write: 0.60,
+        },
+        // DeepSeek V4 Flash — official api-docs.deepseek.com standard list
+        // price (post-promo).  284B total / 13B active, 1M-token context
+        // window.  Aggressive cache discount (98% off on hits).  OpenAI
+        // wire format on NVIDIA hub; no cache_write premium.
+        "nvidia/deepseek-ai/deepseek-v4-flash"
+        | "openai/nvidia/deepseek-ai/deepseek-v4-flash"
+        | "deepseek-v4-flash" => ModelPrice {
+            input: 0.14,
+            output: 0.28,
+            cached: 0.0028,
+            cache_write: 0.14,
+        },
+        // DeepSeek V4 Pro — official api-docs.deepseek.com standard list
+        // price (post-promo).  1.6T total / 49B active, 1M-token context
+        // window.  Pro tier is currently under a 75% promotional discount
+        // through 2026-05-31 UTC ($0.435 / $0.87 effective); we price at
+        // the standard rate for stable cost-model comparisons that
+        // outlive the promo window.  ``evals-`` prefix variant is the
+        // same model exposed on NVIDIA Inference Hub's benchmarking
+        // gateway (paired with the ``X-Inference-Priority: batch``
+        // header) — it bypasses the regular gateway's 6-min timeout
+        // that under high concurrency manifests as cascading 504s on
+        // V4-class models.  Same per-token pricing.
+        "nvidia/deepseek-ai/deepseek-v4-pro"
+        | "openai/nvidia/deepseek-ai/deepseek-v4-pro"
+        | "nvidia/deepseek-ai/evals-deepseek-v4-pro"
+        | "openai/nvidia/deepseek-ai/evals-deepseek-v4-pro"
+        | "deepseek-v4-pro" => ModelPrice {
+            input: 1.74,
+            output: 3.48,
+            cached: 0.0145,
+            cache_write: 1.74,
+        },
         "aws/anthropic/bedrock-claude-opus-4-7"
         | "aws/anthropic/bedrock-claude-opus-4-6"
         | "aws/anthropic/bedrock-claude-opus-4-5"
+        | "azure/anthropic/claude-opus-4-7"
         | "azure/anthropic/claude-opus-4-6"
         | "claude-opus-4-7"
         | "claude-opus-4-6"

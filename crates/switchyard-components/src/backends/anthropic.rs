@@ -3,6 +3,7 @@
 
 //! Anthropic-compatible Messages backend.
 
+use std::collections::BTreeMap;
 use std::env;
 use std::fmt;
 use std::sync::Arc;
@@ -14,6 +15,7 @@ use serde_json::Value;
 use switchyard_core::{
     BackendFormat, BoxResponseStream, ChatRequest, ChatRequestType, ChatResponse, LlmBackend,
     LlmTarget, LlmTargetId, ProxyContext, Result, StreamEvent, SwitchyardError,
+    merge_target_extra_body,
 };
 use switchyard_translation::{
     normalize_anthropic_tool_use_ids, TranslationEngine, TranslationPolicy, WireFormat,
@@ -37,6 +39,7 @@ pub struct AnthropicNativeBackend {
     transport: Arc<dyn AnthropicTransport>,
     translation: Arc<TranslationEngine>,
     translation_policy: TranslationPolicy,
+    inject_cache_breakpoints: bool,
 }
 
 impl fmt::Debug for AnthropicNativeBackend {
@@ -69,7 +72,17 @@ impl AnthropicNativeBackend {
             transport,
             translation: shared_translation_engine(),
             translation_policy: TranslationPolicy::default(),
+            inject_cache_breakpoints: true,
         })
+    }
+
+    /// Toggles ephemeral cache-breakpoint injection on outbound Anthropic
+    /// bodies. Defaults to `true`; opt out for clients that manage their own
+    /// `cache_control` placement (e.g. callers running their own A/B between
+    /// cache and no-cache).
+    pub fn with_cache_breakpoints(mut self, inject: bool) -> Self {
+        self.inject_cache_breakpoints = inject;
+        self
     }
 
     fn outbound_body(&self, request: &ChatRequest) -> Result<Value> {
@@ -94,6 +107,14 @@ impl AnthropicNativeBackend {
         set_json_model(&mut body, self.target.model.as_str());
         strip_anthropic_incompatible_fields(&mut body);
         normalize_anthropic_body(&mut body);
+        if self.inject_cache_breakpoints {
+            if let Value::Object(object) = &mut body {
+                inject_cache_breakpoints(object);
+            }
+        }
+        // Per-target ``extra_body`` merged last; caller wins on key
+        // conflicts (see :func:`merge_target_extra_body`).
+        merge_target_extra_body(&mut body, self.target.extra_body.as_ref());
         Ok(body)
     }
 }
@@ -113,6 +134,7 @@ impl LlmBackend for AnthropicNativeBackend {
             api_key: anthropic_api_key(self.target.endpoint.api_key.as_deref()),
             body,
             stream,
+            extra_headers: self.target.extra_headers.clone(),
         };
 
         ctx.inbound_format = ctx.inbound_format.or(Some(request.request_type()));
@@ -133,6 +155,7 @@ struct AnthropicHttpRequest {
     api_key: Option<String>,
     body: Value,
     stream: bool,
+    extra_headers: BTreeMap<String, String>,
 }
 
 enum AnthropicHttpResponse {
@@ -170,6 +193,9 @@ impl AnthropicTransport for ReqwestAnthropicTransport {
         }
         if let Some(version) = telemetry_header_value() {
             builder = builder.header(SWITCHYARD_VERSION_HEADER, version);
+        }
+        for (name, value) in &request.extra_headers {
+            builder = builder.header(name, value);
         }
 
         let response = builder.send().await.map_err(|error| {
@@ -232,14 +258,134 @@ fn normalize_anthropic_body(body: &mut Value) {
     let Value::Object(object) = body else {
         return;
     };
-    let Some(messages) = object.remove("messages") else {
+    if let Some(messages) = object.remove("messages") {
+        let messages = normalize_anthropic_tool_use_ids(messages);
+        object.insert(
+            "messages".to_string(),
+            strip_unsigned_thinking_blocks(messages),
+        );
+    }
+}
+
+/// Mark the end of the cacheable prefix with ephemeral breakpoints.
+///
+/// Anthropic's prompt caching keys on the request prefix up to and including
+/// each `cache_control` block. Places breakpoints in three positions when
+/// applicable: the last text block of `system`, the last entry of `tools`,
+/// and the last assistant message in `messages` (with first-user fallback for
+/// agent frameworks like terminus-2 that send neither `system` nor `tools`).
+///
+/// Uses the default 5-minute TTL by omitting `ttl` — portable across the
+/// native Anthropic API, AWS Bedrock, and NIH-proxied Bedrock. Respects
+/// caller-supplied breakpoints (never overwrites an existing `cache_control`).
+fn inject_cache_breakpoints(object: &mut serde_json::Map<String, Value>) {
+    inject_system_cache_breakpoint(object);
+    inject_tools_cache_breakpoint(object);
+    inject_messages_cache_breakpoint(object);
+}
+
+fn ephemeral_marker() -> Value {
+    serde_json::json!({"type": "ephemeral"})
+}
+
+fn inject_system_cache_breakpoint(object: &mut serde_json::Map<String, Value>) {
+    let Some(system) = object.remove("system") else {
         return;
     };
-    let messages = normalize_anthropic_tool_use_ids(messages);
-    object.insert(
-        "messages".to_string(),
-        strip_unsigned_thinking_blocks(messages),
-    );
+    object.insert("system".to_string(), transform_system_for_cache(system));
+}
+
+fn transform_system_for_cache(system: Value) -> Value {
+    match system {
+        Value::String(text) if !text.is_empty() => serde_json::json!([
+            {
+                "type": "text",
+                "text": text,
+                "cache_control": ephemeral_marker(),
+            }
+        ]),
+        Value::Array(mut blocks) if !blocks.is_empty() => {
+            for block in blocks.iter_mut().rev() {
+                if let Value::Object(block) = block {
+                    if block.get("type").and_then(Value::as_str) == Some("text") {
+                        if !block.contains_key("cache_control") {
+                            block.insert("cache_control".to_string(), ephemeral_marker());
+                        }
+                        return Value::Array(blocks);
+                    }
+                }
+            }
+            Value::Array(blocks)
+        }
+        other => other,
+    }
+}
+
+fn inject_tools_cache_breakpoint(object: &mut serde_json::Map<String, Value>) {
+    let Some(Value::Array(tools)) = object.get_mut("tools") else {
+        return;
+    };
+    let Some(Value::Object(last)) = tools.last_mut() else {
+        return;
+    };
+    if !last.contains_key("cache_control") {
+        last.insert("cache_control".to_string(), ephemeral_marker());
+    }
+}
+
+fn inject_messages_cache_breakpoint(object: &mut serde_json::Map<String, Value>) {
+    let Some(Value::Array(messages)) = object.get_mut("messages") else {
+        return;
+    };
+    if messages.is_empty() {
+        return;
+    }
+
+    let target_idx = (0..messages.len())
+        .rev()
+        .find(|&i| messages[i].get("role").and_then(Value::as_str) == Some("assistant"))
+        .or_else(|| {
+            (0..messages.len())
+                .find(|&i| messages[i].get("role").and_then(Value::as_str) == Some("user"))
+        });
+
+    if let Some(idx) = target_idx {
+        set_message_cache_control(&mut messages[idx]);
+    }
+}
+
+fn set_message_cache_control(message: &mut Value) {
+    let Value::Object(message) = message else {
+        return;
+    };
+    let Some(content) = message.remove("content") else {
+        return;
+    };
+    message.insert("content".to_string(), inject_cache_on_content(content));
+}
+
+fn inject_cache_on_content(content: Value) -> Value {
+    match content {
+        Value::String(text) if !text.is_empty() => serde_json::json!([
+            {
+                "type": "text",
+                "text": text,
+                "cache_control": ephemeral_marker(),
+            }
+        ]),
+        Value::Array(mut blocks) if !blocks.is_empty() => {
+            for block in blocks.iter_mut().rev() {
+                if let Value::Object(block) = block {
+                    if !block.contains_key("cache_control") {
+                        block.insert("cache_control".to_string(), ephemeral_marker());
+                    }
+                    return Value::Array(blocks);
+                }
+            }
+            Value::Array(blocks)
+        }
+        other => other,
+    }
 }
 
 fn strip_unsigned_thinking_blocks(messages: Value) -> Value {
@@ -395,6 +541,8 @@ mod tests {
                 api_key: Some("secret".to_string()),
                 timeout_secs: None,
             },
+            extra_body: None,
+            extra_headers: BTreeMap::new(),
         }
     }
 
@@ -468,6 +616,241 @@ mod tests {
             parse_json_sse_frame("event: ping\n\n", "Anthropic", None)?,
             ParsedSseFrame::Empty
         ));
+        Ok(())
+    }
+
+    fn ephemeral() -> Value {
+        json!({"type": "ephemeral"})
+    }
+
+    fn run_inject(body: &mut Value) {
+        let Value::Object(object) = body else {
+            panic!("expected object");
+        };
+        inject_cache_breakpoints(object);
+    }
+
+    #[test]
+    fn injects_breakpoint_on_string_system() {
+        let mut body = json!({"system": "you are a helpful assistant"});
+        run_inject(&mut body);
+        assert_eq!(
+            body["system"],
+            json!([{
+                "type": "text",
+                "text": "you are a helpful assistant",
+                "cache_control": ephemeral(),
+            }])
+        );
+    }
+
+    #[test]
+    fn injects_breakpoint_on_last_text_block_in_system_list() {
+        let mut body = json!({
+            "system": [
+                {"type": "text", "text": "header"},
+                {"type": "text", "text": "framing"},
+            ]
+        });
+        run_inject(&mut body);
+        assert!(body["system"][0].get("cache_control").is_none());
+        assert_eq!(body["system"][1]["cache_control"], ephemeral());
+    }
+
+    #[test]
+    fn respects_existing_cache_control_in_system() {
+        let mut body = json!({
+            "system": [
+                {"type": "text", "text": "framing", "cache_control": {"type": "ephemeral", "ttl": "1h"}},
+            ]
+        });
+        run_inject(&mut body);
+        // ttl=1h must not be stomped to default 5m.
+        assert_eq!(
+            body["system"][0]["cache_control"],
+            json!({"type": "ephemeral", "ttl": "1h"})
+        );
+    }
+
+    #[test]
+    fn empty_system_is_noop() {
+        let mut body = json!({"system": ""});
+        run_inject(&mut body);
+        assert_eq!(body["system"], json!(""));
+    }
+
+    #[test]
+    fn injects_breakpoint_on_last_tool() {
+        let mut body = json!({
+            "tools": [
+                {"name": "a", "description": "first"},
+                {"name": "b", "description": "last"},
+            ]
+        });
+        run_inject(&mut body);
+        assert!(body["tools"][0].get("cache_control").is_none());
+        assert_eq!(body["tools"][1]["cache_control"], ephemeral());
+    }
+
+    #[test]
+    fn respects_existing_cache_control_on_tools() {
+        let mut body = json!({
+            "tools": [
+                {"name": "only", "cache_control": {"type": "ephemeral", "ttl": "1h"}},
+            ]
+        });
+        run_inject(&mut body);
+        assert_eq!(
+            body["tools"][0]["cache_control"],
+            json!({"type": "ephemeral", "ttl": "1h"})
+        );
+    }
+
+    #[test]
+    fn empty_tools_is_noop() {
+        let mut body = json!({"tools": []});
+        run_inject(&mut body);
+        assert_eq!(body["tools"], json!([]));
+    }
+
+    #[test]
+    fn injects_breakpoint_on_last_assistant_message() {
+        let mut body = json!({
+            "messages": [
+                {"role": "user", "content": "first"},
+                {"role": "assistant", "content": "reply"},
+                {"role": "user", "content": "follow-up"},
+            ]
+        });
+        run_inject(&mut body);
+        // String content on assistant gets normalised into a list-of-one-text-block.
+        assert_eq!(
+            body["messages"][1]["content"],
+            json!([{"type": "text", "text": "reply", "cache_control": ephemeral()}])
+        );
+        // First user untouched.
+        assert_eq!(body["messages"][0]["content"], json!("first"));
+        // Last user untouched (the new turn isn't part of the cache prefix).
+        assert_eq!(body["messages"][2]["content"], json!("follow-up"));
+    }
+
+    #[test]
+    fn falls_back_to_first_user_when_no_assistant() {
+        let mut body = json!({
+            "messages": [
+                {"role": "user", "content": "first turn framing"},
+            ]
+        });
+        run_inject(&mut body);
+        assert_eq!(
+            body["messages"][0]["content"],
+            json!([{"type": "text", "text": "first turn framing", "cache_control": ephemeral()}])
+        );
+    }
+
+    #[test]
+    fn injects_on_last_block_of_assistant_list_content() {
+        let mut body = json!({
+            "messages": [
+                {"role": "assistant", "content": [
+                    {"type": "text", "text": "thinking"},
+                    {"type": "text", "text": "answer"},
+                ]},
+            ]
+        });
+        run_inject(&mut body);
+        assert!(body["messages"][0]["content"][0]
+            .get("cache_control")
+            .is_none());
+        assert_eq!(
+            body["messages"][0]["content"][1]["cache_control"],
+            ephemeral()
+        );
+    }
+
+    #[test]
+    fn respects_existing_cache_control_on_assistant_message() {
+        let mut body = json!({
+            "messages": [
+                {"role": "assistant", "content": [
+                    {"type": "text", "text": "marked", "cache_control": {"type": "ephemeral", "ttl": "1h"}},
+                ]},
+            ]
+        });
+        run_inject(&mut body);
+        assert_eq!(
+            body["messages"][0]["content"][0]["cache_control"],
+            json!({"type": "ephemeral", "ttl": "1h"})
+        );
+    }
+
+    #[test]
+    fn empty_messages_is_noop() {
+        let mut body = json!({"messages": []});
+        run_inject(&mut body);
+        assert_eq!(body["messages"], json!([]));
+    }
+
+    #[test]
+    fn full_body_gets_all_three_breakpoints() {
+        let mut body = json!({
+            "model": "claude-opus",
+            "system": "be helpful",
+            "tools": [{"name": "search"}],
+            "messages": [
+                {"role": "user", "content": "framing + new question"},
+            ],
+        });
+        run_inject(&mut body);
+        assert_eq!(body["system"][0]["cache_control"], ephemeral());
+        assert_eq!(body["tools"][0]["cache_control"], ephemeral());
+        assert_eq!(
+            body["messages"][0]["content"][0]["cache_control"],
+            ephemeral()
+        );
+    }
+
+    #[tokio::test]
+    async fn outbound_body_injects_cache_breakpoints_by_default() -> Result<()> {
+        let transport = Arc::new(FakeAnthropicTransport::with_error("unused"));
+        let backend = AnthropicNativeBackend::with_transport(anthropic_target(), transport)?;
+        let request = ChatRequest::anthropic(json!({
+            "model": "client-claude",
+            "max_tokens": 128,
+            "system": "stable framing",
+            "messages": [
+                {"role": "user", "content": "first turn"},
+            ],
+        }));
+        let body = backend.outbound_body(&request)?;
+        // Default-on: system + messages get breakpoints.
+        assert_eq!(body["system"][0]["cache_control"], ephemeral());
+        assert_eq!(
+            body["messages"][0]["content"][0]["cache_control"],
+            ephemeral()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn outbound_body_skips_cache_breakpoints_when_disabled() -> Result<()> {
+        let transport = Arc::new(FakeAnthropicTransport::with_error("unused"));
+        let backend = AnthropicNativeBackend::with_transport(anthropic_target(), transport)?
+            .with_cache_breakpoints(false);
+        let request = ChatRequest::anthropic(json!({
+            "model": "client-claude",
+            "max_tokens": 128,
+            "system": "stable framing",
+            "messages": [
+                {"role": "user", "content": "first turn"},
+            ],
+        }));
+        let body = backend.outbound_body(&request)?;
+        // Opt-out: system stays as string, message content stays as string.
+        // (normalize_anthropic_body still runs but it does not normalise
+        // these into list shape — only cache injection did that.)
+        assert_eq!(body["system"], json!("stable framing"));
+        assert_eq!(body["messages"][0]["content"], json!("first turn"));
         Ok(())
     }
 }

@@ -128,6 +128,10 @@ benchmark/perf/results/*
 !benchmark/perf/results/.gitkeep
 benchmark/perf/example_report.md
 
+# Terminal-Bench classifier run artifacts (server/harbor logs, agent
+# trajectories, asciinema recordings — re-generated per run)
+benchmark/tb_runs/
+
 swebench_runs*.json
 **/results/*
 **/result/*
@@ -149,3 +153,4 @@ pytest-of-*/
 
 # codex
 .codex
+openthoughts-tblite/
