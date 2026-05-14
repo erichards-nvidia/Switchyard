@@ -70,6 +70,20 @@ jobs:
           fi
           echo "OK: All Python files carry the required SPDX header"
 
+  rust:
+    name: Rust
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust components
+        run: rustup component add rustfmt clippy
+      - name: cargo fmt
+        run: cargo fmt --all --check
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: cargo test
+        run: cargo test --workspace
+
   typecheck:
     name: Typecheck (mypy)
     runs-on: ubuntu-latest

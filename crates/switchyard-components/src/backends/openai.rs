@@ -13,9 +13,9 @@ use async_trait::async_trait;
 use futures_util::StreamExt;
 use serde_json::{Map, Value};
 use switchyard_core::{
-    BackendFormat, BoxResponseStream, ChatRequest, ChatRequestType, ChatResponse, EndpointConfig,
-    LlmBackend, LlmTarget, LlmTargetId, ModelId, ProxyContext, Result, StreamEvent,
-    SwitchyardError, merge_target_extra_body,
+    merge_target_extra_body, BackendFormat, BoxResponseStream, ChatRequest, ChatRequestType,
+    ChatResponse, EndpointConfig, LlmBackend, LlmTarget, LlmTargetId, ModelId, ProxyContext,
+    Result, StreamEvent, SwitchyardError,
 };
 use switchyard_translation::{TranslationEngine, TranslationPolicy, WireFormat};
 
@@ -516,10 +516,7 @@ mod tests {
             body.get("chat_template_kwargs"),
             Some(&json!({"enable_thinking": true})),
         );
-        assert_eq!(
-            body.get("logit_bias"),
-            Some(&json!({"50256": -100})),
-        );
+        assert_eq!(body.get("logit_bias"), Some(&json!({"50256": -100})),);
         Ok(())
     }
 

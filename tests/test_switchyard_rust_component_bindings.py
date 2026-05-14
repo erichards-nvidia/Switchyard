@@ -64,7 +64,14 @@ def test_component_exports_are_native_role_subclasses() -> None:
 
 def test_config_bindings_validate_and_own_values() -> None:
     endpoint = EndpointConfig(base_url="https://example.test/v1", api_key="secret", timeout_secs=3.5)
-    target = LlmTarget("target-a", "model-a", format="openai", endpoint=endpoint)
+    target = LlmTarget(
+        "target-a",
+        "model-a",
+        format="openai",
+        endpoint=endpoint,
+        extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+        extra_headers={"X-Inference-Priority": "batch"},
+    )
 
     assert BackendFormat("openai") == BackendFormat.OPENAI
     assert BackendFormat.OPENAI == "openai"
@@ -76,6 +83,8 @@ def test_config_bindings_validate_and_own_values() -> None:
         "base_url": "https://example.test/v1",
         "timeout_secs": 3.5,
     }
+    assert target.extra_body == {"chat_template_kwargs": {"enable_thinking": False}}
+    assert target.extra_headers == {"X-Inference-Priority": "batch"}
     assert IntakeQueueFullPolicy("block") == IntakeQueueFullPolicy.BLOCK
 
     with pytest.raises(ValueError, match="Unknown backend format"):

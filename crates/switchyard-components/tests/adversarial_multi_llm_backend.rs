@@ -11,8 +11,8 @@ use switchyard_components::{
     LlmTargetBackend, MultiLlmBackend, MultiLlmBackendSelection, MultiLlmSelectionReason,
 };
 use switchyard_core::{
-    BackendFormat, ChatRequest, ChatRequestType, ChatResponse, EndpointConfig, LlmBackend,
-    LlmTarget, LlmTargetId, ModelId, ProxyContext, Result, SwitchyardError,
+    BackendFormat, ChatRequest, ChatRequestType, ChatResponse, LlmBackend, LlmTarget, LlmTargetId,
+    ModelId, ProxyContext, Result, SwitchyardError,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -153,12 +153,9 @@ impl LlmBackend for RecordingBackend {
 }
 
 fn target(id: &'static str, model: &'static str) -> LlmTarget {
-    LlmTarget {
-        id: LlmTargetId::from_static(id),
-        model: ModelId::from_static(model),
-        format: BackendFormat::OpenAi,
-        endpoint: EndpointConfig::default(),
-    }
+    let mut target = LlmTarget::new(LlmTargetId::from_static(id), ModelId::from_static(model));
+    target.format = BackendFormat::OpenAi;
+    target
 }
 
 fn target_backend(

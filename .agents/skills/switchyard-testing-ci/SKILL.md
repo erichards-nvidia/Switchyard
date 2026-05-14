@@ -16,7 +16,7 @@ If your change also touches code you have not yet read, run [`switchyard-codebas
 
 Rust crates under `crates/` (`switchyard-core`, `switchyard-translation`,
 `switchyard-components`, `switchyard-py`) are active on the Rust core branch.
-For Rust-touching diffs, include `cargo fmt --check`, `cargo clippy --workspace
+For Rust-touching diffs, include `cargo fmt --all --check`, `cargo clippy --workspace
 --all-targets -- -D warnings`, and the smallest trustworthy `cargo test` scope;
 use `cargo test --workspace` before calling a broad Rust MR ready.
 
@@ -27,8 +27,8 @@ use `cargo test --workspace` before calling a broad Rust MR ready.
 | Pick gates from the current diff | `python .agents/skills/switchyard-testing-ci/scripts/select_validation.py --changed` |
 | Pre-PR hermetic gate (default) | `uv run ruff check . && uv run mypy switchyard && uv run pytest tests/ -v -m "not integration"` |
 | Mirror CI pytest with no live creds | `env -u NVIDIA_API_KEY -u OPENAI_API_KEY -u ANTHROPIC_API_KEY uv run pytest tests/ -v` |
-| Rust component crate change | `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test -p switchyard-components` |
-| Broad Rust crate change | `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace` |
+| Rust component crate change | `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test -p switchyard-components` |
+| Broad Rust crate change | `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace` |
 | Slim-install regression guard | see [Slim-install smoke gate](#slim-install-smoke-gate) |
 | Live e2e (only on explicit user request) | `NVIDIA_API_KEY=… uv run pytest tests/e2e/ -v -m integration --no-x --maxfail=10` |
 | Skill/docs change only | YAML frontmatter check + `git diff --check` (see [Skill/docs-only gate](#skilldocs-only-gate)) |
@@ -61,10 +61,16 @@ The hard GitHub Actions gates live in `.github/workflows/ci.yml`:
 - `uv run ruff check .`
 - SPDX header check for every Python file found by CI, including `.agents/skills/**/scripts/*.py`
 - `uv run pytest tests/ -v` on Python 3.10, 3.11, and 3.12
+- Rust workspace gate: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+  and `cargo test --workspace`
 - slim-install smoke: isolated `uv run --with` default install/import checks, heavy-package
   absence, and CLI help checks with `switchyard[cli,server] @ file://...`
 - `uv run mypy switchyard` is a signal job (`continue-on-error`) but should still be run for typed
   package code, public APIs, factories, backends, request/response models, and translation changes.
+
+The local pre-commit config also runs the Rust fmt/clippy gate when Rust files,
+`Cargo.toml`, or `Cargo.lock` change. Treat those hooks as hard failures; do not
+bypass them with `--no-verify`.
 
 A CI-equivalent `ruff` claim means a clean checkout or generated artifacts removed. Do not treat
 `uv run ruff check . --exclude docs/.venv-docs --exclude docs/_build` as canonical PR validation;

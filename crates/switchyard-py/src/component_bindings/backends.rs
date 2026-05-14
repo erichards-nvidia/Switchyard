@@ -162,14 +162,8 @@ pub(crate) struct PyAnthropicNativeBackend {
 #[pymethods]
 impl PyAnthropicNativeBackend {
     #[new]
-    #[pyo3(signature = (target, inject_cache_breakpoints=true))]
-    fn py_new(
-        target: PyRef<'_, PyLlmTarget>,
-        inject_cache_breakpoints: bool,
-    ) -> PyResult<PyClassInitializer<Self>> {
-        let backend = AnthropicNativeBackend::new(target.clone_core())
-            .map_err(py_core_error)?
-            .with_cache_breakpoints(inject_cache_breakpoints);
+    fn py_new(target: PyRef<'_, PyLlmTarget>) -> PyResult<PyClassInitializer<Self>> {
+        let backend = AnthropicNativeBackend::new(target.clone_core()).map_err(py_core_error)?;
         let backend = Arc::new(backend);
         let base: Arc<dyn LlmBackend> = backend.clone();
         Ok(PyClassInitializer::from(PyLlmBackend::from_native(base))

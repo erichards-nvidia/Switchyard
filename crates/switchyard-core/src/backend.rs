@@ -104,8 +104,12 @@ impl LlmTarget {
 /// :attr:`LlmTarget.extra_body` into outbound request bodies without
 /// stomping caller-supplied fields.
 pub fn merge_target_extra_body(body: &mut Value, target_extra: Option<&Value>) {
-    let Some(Value::Object(extra)) = target_extra else { return };
-    let Value::Object(body_map) = body else { return };
+    let Some(Value::Object(extra)) = target_extra else {
+        return;
+    };
+    let Value::Object(body_map) = body else {
+        return;
+    };
     for (key, value) in extra {
         body_map.entry(key.clone()).or_insert_with(|| value.clone());
     }

@@ -26,6 +26,20 @@ repos:
         types: [python]
         pass_filenames: false
         stages: [pre-commit]
+      - id: cargo-fmt
+        name: cargo fmt
+        entry: cargo fmt --all --check
+        language: system
+        files: ^(Cargo\.toml|Cargo\.lock|crates/.*\.rs)$
+        pass_filenames: false
+        stages: [pre-commit]
+      - id: cargo-clippy
+        name: cargo clippy
+        entry: cargo clippy --workspace --all-targets -- -D warnings
+        language: system
+        files: ^(Cargo\.toml|Cargo\.lock|crates/.*\.rs)$
+        pass_filenames: false
+        stages: [pre-commit]
       - id: mypy
         name: mypy (strict, non-blocking)
         entry: bash -c 'mypy --config-file=pyproject.toml switchyard/ || true'

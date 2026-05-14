@@ -213,11 +213,7 @@ class OpenAiPassthroughBackend(LLMBackend):
 class AnthropicNativeBackend(LLMBackend):
     target: LlmTarget
 
-    def __init__(
-        self,
-        target: LlmTarget,
-        inject_cache_breakpoints: bool = True,
-    ) -> None: ...
+    def __init__(self, target: LlmTarget) -> None: ...
 
 
 class MultiLlmBackend(LLMBackend):

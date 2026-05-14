@@ -55,16 +55,17 @@ fn target(
     api_key: &str,
     model: &str,
 ) -> Result<LlmTarget> {
-    Ok(LlmTarget {
-        id: LlmTargetId::from_static("primary"),
-        model: ModelId::new(model).map_err(|error| SwitchyardError::Other(error.to_string()))?,
-        format,
-        endpoint: EndpointConfig {
-            base_url: Some(base_url),
-            api_key: Some(api_key.to_string()),
-            timeout_secs: None,
-        },
-    })
+    let mut target = LlmTarget::new(
+        LlmTargetId::from_static("primary"),
+        ModelId::new(model).map_err(|error| SwitchyardError::Other(error.to_string()))?,
+    );
+    target.format = format;
+    target.endpoint = EndpointConfig {
+        base_url: Some(base_url),
+        api_key: Some(api_key.to_string()),
+        timeout_secs: None,
+    };
+    Ok(target)
 }
 
 fn openai_target(base_url: String) -> Result<LlmTarget> {
@@ -198,6 +199,46 @@ async fn openai_non_streaming_posts_configured_body_and_records_context() -> Res
     assert_eq!(request.body["temperature"], 0.2);
     assert_eq!(request.body["made_up_beta_field"], json!({"kept": true}));
     assert!(request.body.get("stream_options").is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn openai_native_applies_target_extra_body_and_headers() -> Result<()> {
+    let server = OneShotServer::json(
+        200,
+        json!({
+            "id": "chatcmpl-test",
+            "object": "chat.completion",
+            "choices": []
+        }),
+    )?;
+    let mut target = openai_target(format!("{}/v1", server.base_url()))?;
+    target.extra_body = Some(json!({
+        "chat_template_kwargs": {"enable_thinking": false}
+    }));
+    target
+        .extra_headers
+        .insert("X-Inference-Priority".to_string(), "batch".to_string());
+    let backend = OpenAiNativeBackend::new(target)?;
+    let mut ctx = ProxyContext::new();
+
+    backend
+        .call(
+            &mut ctx,
+            &ChatRequest::openai_chat(json!({
+                "model": "client-gpt",
+                "messages": [{"role": "user", "content": "hello"}],
+                "stream": false
+            })),
+        )
+        .await?;
+    let request = server.captured()?;
+
+    assert_eq!(
+        request.body["chat_template_kwargs"],
+        json!({"enable_thinking": false})
+    );
+    assert_eq!(request.header("x-inference-priority"), Some("batch"));
     Ok(())
 }
 
@@ -482,17 +523,7 @@ async fn anthropic_non_streaming_strips_incompatible_fields_and_records_context(
         expected_version.as_deref()
     );
     assert_eq!(request.body["model"], "target-claude");
-    // Cache-breakpoint injection normalises the single string-content message
-    // into the canonical list-of-text-blocks shape and stamps the ephemeral
-    // marker on the last block (here, the only block).
-    assert_eq!(
-        request.body["messages"][0]["content"],
-        json!([{
-            "type": "text",
-            "text": "hello",
-            "cache_control": {"type": "ephemeral"},
-        }])
-    );
+    assert_eq!(request.body["messages"][0]["content"], "hello");
     assert!(request.body.get("reasoning_effort").is_none());
     assert!(request.body.get("context_management").is_none());
     assert_eq!(request.body["made_up_beta_field"], json!({"kept": true}));
@@ -521,15 +552,7 @@ async fn anthropic_translates_responses_requests_with_default_max_tokens() -> Re
     assert_eq!(request.body["model"], "target-claude");
     assert_eq!(request.body["max_tokens"], 128000);
     assert_eq!(request.body["messages"][0]["role"], "user");
-    // Cache-breakpoint injection normalises string content into list form.
-    assert_eq!(
-        request.body["messages"][0]["content"],
-        json!([{
-            "type": "text",
-            "text": "translate me",
-            "cache_control": {"type": "ephemeral"},
-        }])
-    );
+    assert_eq!(request.body["messages"][0]["content"], "translate me");
     Ok(())
 }
 

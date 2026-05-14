@@ -338,7 +338,7 @@ class LLMClassifierRequestProcessor(RequestProcessor):
         # ``classifier_signals=`` to tally the distribution of
         # turn_type / scope / tool_count / recommended_tier per run.
         try:
-            signals_payload = signals.model_dump(mode="json")
+            signals_payload: dict[str, Any] = signals.model_dump(mode="json")
         except Exception:
             signals_payload = {"abstain": True}
         signals_payload["policy_tier"] = signals.policy_tier().value
