@@ -19,21 +19,23 @@ Usage::
 
     NVIDIA_API_KEY=nvapi-... \\
     uv run python benchmark/run_sequential.py \\
-        --dataset openthoughts-tblite@2.0 \\
-        --strong-model aws/anthropic/bedrock-claude-opus-4-7 \\
-        --weak-model  nvidia/deepseek-ai/evals-deepseek-v4-pro \\
-        --classifier-model nvidia/deepseek-ai/deepseek-v4-flash \\
-        --strong-backend-format anthropic
+        --dataset openthoughts-tblite@2.0
 
 Server start, ``harbor run``, ``/v1/routing/stats`` capture, and
 tear-down are handled per iteration. A ``summary.md`` lands in
 ``benchmark/tb_runs/<root_job>/`` with the side-by-side table.
 
-This is a thin orchestrator — the heavy lifting lives in
-``benchmark/run_llm_classifier_server.py`` (server) and the
-``tb-lite-llm-classifier`` skill (workflow per mode). When the LLM-classifier chain
-graduates to a real ``SwitchyardRecipes`` recipe / CLI subcommand,
-this script collapses into ``switchyard llm-classifier-routing run --modes ...``.
+This orchestrator delegates server boot to
+:mod:`benchmark.launch_llm_classifier`, which bakes the tested
+config (backend formats, base URL, NVIDIA_API_KEY, timeouts,
+classifier_min_confidence) so the sequential sweep and any one-off
+colleague launch use exactly the same setup.  If you need to vary
+one of those baked-in values across modes, fall back to invoking
+:mod:`benchmark.run_llm_classifier_server` directly.
+
+When the LLM-classifier chain graduates to a real
+``SwitchyardRecipes`` recipe / CLI subcommand, this script collapses
+into ``switchyard llm-classifier-routing run --modes ...``.
 """
 
 from __future__ import annotations
@@ -53,7 +55,14 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SERVER_SCRIPT = REPO_ROOT / "benchmark" / "run_llm_classifier_server.py"
+# Launcher with the tested TB-Lite config baked in.  Keeps this
+# orchestrator and one-off colleague launches in lockstep — any
+# change to the canonical testing config (timeouts, backend formats,
+# base URL, classifier knobs) only needs to land in
+# launch_llm_classifier.py for both code paths to pick it up.  Use
+# run_llm_classifier_server.py directly if you need to override one
+# of the baked-in defaults from the sequential run.
+SERVER_SCRIPT = REPO_ROOT / "benchmark" / "launch_llm_classifier.py"
 
 DEFAULT_MODES = ("force-weak", "force-strong", "classifier")
 
@@ -99,7 +108,16 @@ def _kill_port(port: int) -> None:
 
 
 def _start_server(*, mode: str, args: argparse.Namespace, log_path: Path) -> subprocess.Popen[bytes]:
-    """Spawn the switchyard server in ``mode``; return the Popen handle."""
+    """Spawn the switchyard server in ``mode``; return the Popen handle.
+
+    Invokes :mod:`benchmark.launch_llm_classifier` (not
+    :mod:`run_llm_classifier_server` directly) so the sequential
+    comparison uses exactly the same config a one-off colleague launch
+    would: tested backend formats, timeouts, base URL, and classifier
+    knobs are baked into the launcher.  Per-mode overrides (strong /
+    weak / classifier model swaps, the mode itself, profile, port)
+    stay flexible.
+    """
     cmd = [
         "uv", "run", "python", str(SERVER_SCRIPT),
         "--mode", mode,
@@ -107,16 +125,7 @@ def _start_server(*, mode: str, args: argparse.Namespace, log_path: Path) -> sub
         "--strong-model", args.strong_model,
         "--weak-model", args.weak_model,
         "--classifier-model", args.classifier_model,
-        "--strong-backend-format", args.strong_backend_format,
-        "--weak-backend-format", args.weak_backend_format,
-        "--classifier-min-confidence", str(args.classifier_min_confidence),
-        "--base-url", args.base_url,
-        "--api-key-env", args.api_key_env,
-        "--backend-timeout-s", str(args.backend_timeout_s),
-        "--classifier-timeout-s", str(args.classifier_timeout_s),
-        "--host", args.host,
         "--port", str(args.port),
-        "--log-level", args.log_level,
     ]
     log_fh = open(log_path, "w")
     return subprocess.Popen(cmd, stdout=log_fh, stderr=subprocess.STDOUT, cwd=REPO_ROOT)
@@ -351,24 +360,17 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
 
-    # Server / dataset config (forwarded to the server + harbor verbatim).
+    # Server config — only the knobs that vary per run.  Backend
+    # formats, base URL, API-key env, timeouts, host, log level, and
+    # classifier_min_confidence are baked into launch_llm_classifier.py;
+    # use run_llm_classifier_server.py directly if you need to override
+    # one of those for a sequential sweep.
     parser.add_argument("--profile", default="coding_agent",
                         choices=["coding_agent", "general", "openclaw"])
     parser.add_argument("--strong-model", default="aws/anthropic/bedrock-claude-opus-4-7")
     parser.add_argument("--weak-model", default="nvidia/deepseek-ai/evals-deepseek-v4-pro")
     parser.add_argument("--classifier-model", default="nvidia/deepseek-ai/deepseek-v4-flash")
-    parser.add_argument("--strong-backend-format", default="anthropic",
-                        choices=["openai", "anthropic"])
-    parser.add_argument("--weak-backend-format", default="openai",
-                        choices=["openai", "anthropic"])
-    parser.add_argument("--classifier-min-confidence", type=float, default=0.0)
-    parser.add_argument("--base-url", default="https://inference-api.nvidia.com/v1")
-    parser.add_argument("--api-key-env", default="NVIDIA_API_KEY")
-    parser.add_argument("--backend-timeout-s", type=float, default=600.0)
-    parser.add_argument("--classifier-timeout-s", type=float, default=30.0)
-    parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=4000)
-    parser.add_argument("--log-level", default="info")
 
     # Harbor flags.
     parser.add_argument("--dataset", default="openthoughts-tblite@2.0",
@@ -396,8 +398,12 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
 
-    if not os.environ.get(args.api_key_env):
-        print(f"ERROR: {args.api_key_env} is not set; export it before continuing.",
+    # Matches the launcher's hardcoded TESTED_API_KEY_ENV; surfacing
+    # the missing-env error here saves a per-mode server boot only to
+    # crash on the same check.
+    api_key_env = "NVIDIA_API_KEY"
+    if not os.environ.get(api_key_env):
+        print(f"ERROR: {api_key_env} is not set; export it before continuing.",
               file=sys.stderr)
         return 1
     if not shutil.which("harbor"):

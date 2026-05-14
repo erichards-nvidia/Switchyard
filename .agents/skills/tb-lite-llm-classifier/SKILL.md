@@ -194,13 +194,37 @@ fi
 ### Step 3: Start the switchyard server
 
 Kill any process squatting the port, then start the server in the
-background:
+background.
+
+**Default path — `benchmark/launch_llm_classifier.py`** (recommended
+for benchmark runs and one-off colleague launches; bakes the tested
+config — backend formats, base URL, `NVIDIA_API_KEY`, timeouts,
+`classifier_min_confidence=0.0`):
 
 ```bash
 lsof -ti:${port} | xargs kill -9 2>/dev/null || true
 
 cd "$(git rev-parse --show-toplevel)"   # repo root
 
+uv run python benchmark/launch_llm_classifier.py \
+    --mode "${mode}" \
+    --profile "${profile}" \
+    --strong-model "${strong_model}" \
+    --weak-model "${weak_model}" \
+    --classifier-model "${classifier_model}" \
+    --port "${port}"
+```
+
+A bash wrapper (`benchmark/launch_llm_classifier.sh`) does the
+`NVIDIA_API_KEY` check + `cd`-to-repo-root + exec and accepts the
+same flags — useful when handing the server to a colleague who just
+wants `./benchmark/launch_llm_classifier.sh --port 4001` to work.
+
+**Full-control path — `benchmark/run_llm_classifier_server.py`** (use
+only when a baked default needs to change — different backend format,
+non-NVIDIA base URL, custom timeout, etc.):
+
+```bash
 uv run python benchmark/run_llm_classifier_server.py \
     --mode "${mode}" \
     --profile "${profile}" \
