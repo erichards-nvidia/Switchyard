@@ -3,6 +3,17 @@
 
 """Anthropic Messages API stream adapter re-export."""
 
-from switchyard_rust.core import ChatResponseStream as AnthropicResponseStream
+from typing import TypeAlias
 
-__all__ = ["AnthropicResponseStream"]
+from switchyard_rust.core import ChatResponse as _ChatResponse
+from switchyard_rust.core import ChatResponseStream as _ChatResponseStream
+
+AnthropicChatResponse: TypeAlias = _ChatResponse
+AnthropicStreamingChatResponse: TypeAlias = _ChatResponse
+AnthropicResponseStream: TypeAlias = _ChatResponseStream
+
+__all__ = [
+    "AnthropicChatResponse",
+    "AnthropicResponseStream",
+    "AnthropicStreamingChatResponse",
+]

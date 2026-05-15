@@ -3,19 +3,37 @@
 
 """Rust-backed response values and stream adapters."""
 
-from switchyard.lib.chat_response.anthropic import AnthropicResponseStream
-from switchyard.lib.chat_response.openai_chat import ResponseStream
-from switchyard.lib.chat_response.openai_responses import ResponsesApiStream
+from switchyard.lib.chat_response.anthropic import (
+    AnthropicChatResponse,
+    AnthropicResponseStream,
+    AnthropicStreamingChatResponse,
+)
+from switchyard.lib.chat_response.openai_chat import (
+    CompletionChatResponse,
+    ResponseStream,
+    StreamingChatResponse,
+)
+from switchyard.lib.chat_response.openai_responses import (
+    ResponsesApiChatResponse,
+    ResponsesApiStream,
+    ResponsesApiStreamingChatResponse,
+)
 from switchyard_rust.core import ChatResponse, ChatResponseStream, ChatResponseType
 
 AnyResponseStream = ChatResponseStream
 
 __all__ = [
     "AnyResponseStream",
+    "AnthropicChatResponse",
     "AnthropicResponseStream",
+    "AnthropicStreamingChatResponse",
     "ChatResponse",
     "ChatResponseStream",
     "ChatResponseType",
+    "CompletionChatResponse",
+    "ResponsesApiChatResponse",
     "ResponsesApiStream",
+    "ResponsesApiStreamingChatResponse",
     "ResponseStream",
+    "StreamingChatResponse",
 ]

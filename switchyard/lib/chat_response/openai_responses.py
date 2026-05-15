@@ -3,6 +3,17 @@
 
 """OpenAI Responses API stream adapter re-export."""
 
-from switchyard_rust.core import ChatResponseStream as ResponsesApiStream
+from typing import TypeAlias
 
-__all__ = ["ResponsesApiStream"]
+from switchyard_rust.core import ChatResponse as _ChatResponse
+from switchyard_rust.core import ChatResponseStream as _ChatResponseStream
+
+ResponsesApiChatResponse: TypeAlias = _ChatResponse
+ResponsesApiStreamingChatResponse: TypeAlias = _ChatResponse
+ResponsesApiStream: TypeAlias = _ChatResponseStream
+
+__all__ = [
+    "ResponsesApiChatResponse",
+    "ResponsesApiStream",
+    "ResponsesApiStreamingChatResponse",
+]

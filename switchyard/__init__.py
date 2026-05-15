@@ -20,11 +20,22 @@ from switchyard.lib.backends import (
     NoOpLLMBackend,
     OpenAiNativeBackend,
 )
+from switchyard.lib.chat_request import (
+    AnthropicChatRequest,
+    OpenAIChatRequest,
+    ResponsesChatRequest,
+)
 from switchyard.lib.chat_response import (
+    AnthropicChatResponse,
     AnthropicResponseStream,
+    AnthropicStreamingChatResponse,
     AnyResponseStream,
+    CompletionChatResponse,
+    ResponsesApiChatResponse,
     ResponsesApiStream,
+    ResponsesApiStreamingChatResponse,
     ResponseStream,
+    StreamingChatResponse,
 )
 from switchyard.lib.config import (
     LatencyServiceBackendConfig,
@@ -126,8 +137,11 @@ def __getattr__(name: str) -> Any:
 
 __all__ = [
     # ChatRequest types
+    "AnthropicChatRequest",
     "ChatRequest",
     "ChatRequestType",
+    "OpenAIChatRequest",
+    "ResponsesChatRequest",
     # Chain infrastructure
     "Switchyard",
     "SwitchyardRecipes",
@@ -185,8 +199,14 @@ __all__ = [
     # Translation engine
     "TranslationEngine",
     # ChatResponse types
+    "AnthropicChatResponse",
     "ChatResponse",
     "ChatResponseType",
+    "CompletionChatResponse",
+    "StreamingChatResponse",
+    "ResponsesApiChatResponse",
+    "ResponsesApiStreamingChatResponse",
+    "AnthropicStreamingChatResponse",
     "ResponseStream",
     "ResponsesApiStream",
     "AnthropicResponseStream",
