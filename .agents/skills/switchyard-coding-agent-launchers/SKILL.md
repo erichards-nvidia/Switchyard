@@ -26,9 +26,11 @@ Pair with [`switchyard-codebase-exploration`](../switchyard-codebase-exploration
 | Launch claude with a YAML route bundle | `switchyard launch claude --routing-profiles ~/.config/switchyard/profiles.yaml` |
 | Launch codex with a single model | `switchyard launch codex --model nvidia/moonshotai/kimi-k2.5` |
 | Launch codex single-model + YAML extras | `switchyard launch codex --model gpt-5.2 --routing-profiles profiles.yaml` |
+| Launch with LLM-classifier deterministic routing | `switchyard launch {claude,codex} --deterministic` (zero flags; baked TB-Lite trio) — override with `--model` / `--weak-model` / `--classifier-model` / `--profile` / `--classifier-min-confidence` |
 | Standalone proxy server (no agent) | `switchyard serve --routing-profiles routes.yaml --port 4000` |
-| Add a CLI flag that affects routing | Almost always wrong — push the change into the YAML schema (`switchyard/cli/route_bundle.py`) instead. The launcher CLI is frozen at `--model` / `--routing-profiles`. |
-| Modify the codex launcher | Edit `switchyard/cli/launchers/codex_cli_launcher.py` — keep chain assembly inside `_build_codex_switchyard`, which delegates to `SwitchyardRecipes` |
+| Add a CLI flag that affects routing | Almost always wrong — push the change into the YAML schema (`switchyard/cli/route_bundle.py`) instead. The launcher CLI is frozen at `--model` / `--routing-profiles` / `--deterministic`. |
+| Add a deterministic-routing trio | Edit `switchyard/lib/factories/deterministic_routing/deterministic_routing_presets.py` — add a `@staticmethod` on `DeterministicRoutingPresets` that returns a fully-specified `DeterministicRoutingConfig`. The launcher's `--deterministic` is bound to `coding_agent_default` today; future presets can land beside it. |
+| Modify the codex launcher | Edit `switchyard/cli/launchers/codex_cli_launcher.py` — keep chain assembly inside `_build_codex_switchyard` / `launch_codex_deterministic_routing`, both of which delegate to `SwitchyardRecipes` |
 | Look up which model goes where | Read `switchyard/cli/model_catalog/model_discovery.py` (`fetch_model_ids`), `switchyard/cli/route_bundle.py` (`build_registry_from_bundle`), and `switchyard/lib/registry_builders.py` — also see [Model Registration Map](#model-registration-map) |
 | Inspect saved defaults | Run `switchyard status` (reads `switchyard/cli/config/user_config.py`) |
 | Dry-run a launch (no proxy spawn) | Run `switchyard launch claude --dry-run --model X` |
@@ -95,6 +97,17 @@ class RouteBundle:
 - **A user wants to register a fixed set of models** → write a YAML route bundle and run `switchyard serve --routing-profiles routes.yaml`.
 - **A user wants single-model launch** → `switchyard launch claude/codex --model X`.
 - **A user wants the launcher *plus* extra routes from YAML** → pass `--routing-profiles PATH`. The launcher's `--model` chain registers under the model id; YAML entries merge on top (YAML wins on id conflict). `--model` is optional when `--routing-profiles` is given; the first YAML route becomes the initial agent model.
+
+### `switchyard launch claude --deterministic` — diffs only
+
+`--deterministic` opts the launcher into the LLM-classifier deterministic routing chain. Structural differences from the random path:
+
+- New CLI flags: `--deterministic` (boolean opt-in), `--classifier-model`, `--profile` (choices: `general` / `coding_agent` / `openclaw`), `--classifier-min-confidence`. Defined in `_add_launch_deterministic_args` at `switchyard/cli/switchyard_cli.py` (added to both `launch claude` and `launch codex` subparsers).
+- Dispatch branch in `cmd_launch_claude` / `cmd_launch_codex` (`switchyard/cli/launch_command.py`): when `route.type == "deterministic"`, the launcher calls `build_deterministic_routing_config` (in `switchyard/cli/routing/route_builder.py`) which starts from `DeterministicRoutingPresets.coding_agent_default(...)` and layers any user overrides on top, then invokes `launch_{claude,codex}_deterministic_routing` (`switchyard/cli/launchers/{claude_code,codex_cli}_launcher.py`).
+- Recipe + factory live under `switchyard/lib/factories/deterministic_routing/`. The factory mirrors `random_routing/` (`config.py`, `factory.py`, `deterministic_routing_presets.py`). The chain shape is `[StatsRequestProcessor, LLMClassifierRequestProcessor, SignalTierSelectorRequestProcessor] → DeterministicRoutingLLMBackend (per-tier StatsLlmBackend) → [StatsResponseProcessor] → TranslationEngine`.
+- Mutual exclusion: `--deterministic` rejects `--preset` (presets bundle random-routing model pairs) and `--routing random` (the two routers are orthogonal). Checks live in `cmd_launch_claude` / `cmd_launch_codex` so the error can quote the user's flag combo.
+- Persistence: ephemeral flag only in v1. `LaunchRouteType` accepts `"deterministic"` defensively but `switchyard configure` doesn't ask about it and the launcher never writes it to `~/.config/switchyard/`.
+- The classifier model is *not* registered as a user-selectable tier (it's the routing logic, not a destination). Strong + weak are surfaced in the `/model` picker as direct passthrough overrides exactly like the random-routing path.
 
 ## Anti-Patterns
 

@@ -35,6 +35,7 @@ class OpenAILLMClient:
         api_key: str | None = None,
         base_url: str | None = None,
         timeout: float | None = None,
+        max_retries: int | None = None,
     ) -> None:
         """Initialize the OpenAI client pair.
 
@@ -44,6 +45,11 @@ class OpenAILLMClient:
             base_url: Custom base URL for OpenAI-compatible APIs (e.g.,
                 Azure, vLLM, NVIDIA NIM). Defaults to OpenAI's standard URL.
             timeout: Request timeout in seconds. None means no timeout.
+            max_retries: Override the OpenAI SDK's default 2-retry budget.
+                ``None`` (default) keeps the SDK default. Set ``0`` for the
+                classifier path so a slow-upstream ``ReadTimeout`` falls
+                through to our own ``fail_open`` fallback at the configured
+                timeout rather than compounding via SDK exponential backoff.
         """
         client_kwargs: dict[str, Any] = {}
         if api_key:
@@ -52,6 +58,8 @@ class OpenAILLMClient:
             client_kwargs["base_url"] = base_url
         if timeout is not None:
             client_kwargs["timeout"] = timeout
+        if max_retries is not None:
+            client_kwargs["max_retries"] = max_retries
         client_kwargs["default_headers"] = get_telemetry_headers()
 
         self.client = OpenAI(**client_kwargs)

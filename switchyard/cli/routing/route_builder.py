@@ -6,13 +6,21 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import cast
 
 from switchyard.cli.config.user_config import LaunchRouteConfig
+from switchyard.lib.factories.deterministic_routing import (
+    DeterministicRoutingConfig,
+    DeterministicRoutingPresets,
+    ProfileName,
+)
 from switchyard.lib.factories.random_routing import (
     BackendFormat,
     LlmTarget,
     RandomRoutingConfig,
 )
+
+_SUPPORTED_PROFILES: tuple[str, ...] = ("general", "coding_agent", "openclaw")
 
 
 @dataclass(frozen=True)
@@ -72,8 +80,128 @@ def build_random_routing_config(
     )
 
 
+def build_deterministic_routing_config(
+    route: LaunchRouteConfig,
+    *,
+    primary: LaunchTierConnectivity,
+    weak: LaunchTierConnectivity,
+    classifier_model: str | None,
+    profile_name: str | None,
+    classifier_min_confidence: float | None,
+    backend_format: BackendFormat,
+    timeout: float | None,
+) -> DeterministicRoutingConfig:
+    """Layer ``--deterministic`` CLI overrides on top of the shipping preset.
+
+    The shipping preset (``DeterministicRoutingPresets.coding_agent_default``)
+    is the validated TB-Lite trio. We start from it and override only the
+    fields the user explicitly supplied so ``switchyard launch claude
+    --deterministic`` works with zero flags, while ``--model`` /
+    ``--weak-model`` / ``--classifier-model`` / ``--profile`` /
+    ``--classifier-min-confidence`` each replace one piece.
+
+    Args:
+        route: Resolved :class:`LaunchRouteConfig`. ``route.model`` and
+            ``route.weak_model`` carry the user's explicit overrides
+            (``None`` when not supplied — the preset wins).
+        primary: Connectivity for the strong tier (also reused for the
+            classifier endpoint since the validated trio runs all three
+            against the same NVIDIA Inference Hub).
+        weak: Connectivity for the weak tier.
+        classifier_model: User override for the classifier LLM model id.
+        profile_name: User override for the classifier profile (``general``
+            / ``coding_agent`` / ``openclaw``).
+        classifier_min_confidence: User override for the tier selector's
+            confidence floor.
+        backend_format: Wire format for the strong + weak tier backends.
+            Codex pins :class:`BackendFormat.OPENAI`; Claude defaults
+            the same for the validated trio.
+        timeout: Per-request HTTP timeout for the tier backends
+            (seconds).
+    """
+    if profile_name is not None and profile_name not in _SUPPORTED_PROFILES:
+        raise SystemExit(
+            f"deterministic routing: unknown profile {profile_name!r}; "
+            f"choose one of {list(_SUPPORTED_PROFILES)}."
+        )
+    if classifier_min_confidence is not None and not (
+        0.0 <= classifier_min_confidence <= 1.0
+    ):
+        raise SystemExit(
+            "deterministic routing: --classifier-min-confidence must be in "
+            "[0.0, 1.0].",
+        )
+
+    # Start from the validated shipping bundle so zero-flag launches work.
+    preset = DeterministicRoutingPresets.coding_agent_default(
+        api_key=primary.api_key or "",
+        base_url=primary.base_url,
+        timeout_secs=timeout,
+    )
+
+    strong_model = route.model or preset.strong.model
+    weak_model = route.weak_model or preset.weak.model
+    classifier_model_resolved = classifier_model or preset.classifier.model
+    profile_resolved: ProfileName = cast(
+        ProfileName, profile_name or preset.profile_name,
+    )
+    min_confidence = (
+        classifier_min_confidence
+        if classifier_min_confidence is not None
+        else preset.classifier_min_confidence
+    )
+
+    strong_target = LlmTarget(
+        id="strong",
+        model=strong_model,
+        format=backend_format,
+        api_key=primary.api_key,
+        base_url=primary.base_url,
+        timeout_secs=timeout,
+    )
+    weak_target = LlmTarget(
+        id="weak",
+        model=weak_model,
+        format=backend_format,
+        api_key=weak.api_key,
+        base_url=weak.base_url,
+        timeout_secs=timeout,
+    )
+    classifier_target = LlmTarget(
+        id="classifier",
+        model=classifier_model_resolved,
+        format=backend_format,
+        api_key=primary.api_key,
+        base_url=primary.base_url,
+        timeout_secs=preset.classifier_timeout_s,
+    )
+
+    return DeterministicRoutingConfig(
+        strong=strong_target,
+        weak=weak_target,
+        classifier=classifier_target,
+        profile_name=profile_resolved,
+        classifier_min_confidence=min_confidence,
+        classifier_fail_open=preset.classifier_fail_open,
+        classifier_recent_turn_window=preset.classifier_recent_turn_window,
+        classifier_timeout_s=preset.classifier_timeout_s,
+        enable_stats=preset.enable_stats,
+        preset=(
+            preset.preset
+            if (
+                route.model is None
+                and route.weak_model is None
+                and classifier_model is None
+                and profile_name is None
+            )
+            else None
+        ),
+    )
+
+
 __all__ = [
     "LaunchTierConnectivity",
+    "build_deterministic_routing_config",
     "build_random_routing_config",
     "require_route_model",
 ]

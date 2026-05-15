@@ -97,6 +97,18 @@ This:
 
 No manual proxy management needed!
 
+### Deterministic (LLM-classifier) routing for coding agents
+
+For content-aware strong/weak routing — a per-request LLM classifier picks the tier instead of a coin flip — pass `--deterministic`:
+
+```bash
+export NVIDIA_API_KEY="your-nvidia-key"
+switchyard launch claude --deterministic   # zero other flags
+switchyard launch codex --deterministic
+```
+
+The flag wires the launcher to the validated TB-Lite coding-agent trio (Opus 4.7 strong + DeepSeek V4 Pro weak + DeepSeek V4 Flash classifier). Override any tier with `--model` / `--weak-model` / `--classifier-model` / `--profile`. See [Claude Code routing → Deterministic routing](claude_code_routing.md#deterministic-llm-classifier-routing).
+
 ## Common Patterns
 
 ### Random Routing Between Models

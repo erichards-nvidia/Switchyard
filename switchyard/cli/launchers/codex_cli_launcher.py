@@ -78,6 +78,9 @@ from switchyard.server.shell_tui import ShellTUI
 
 if TYPE_CHECKING:
     from switchyard.cli.launchers.launch_intake_config import LaunchIntakeConfig
+    from switchyard.lib.factories.deterministic_routing import (
+        DeterministicRoutingConfig,
+    )
     from switchyard.lib.roles import RequestProcessor, ResponseProcessor
 
 logger = logging.getLogger(__name__)
@@ -479,6 +482,7 @@ def _run_codex_with_switchyard(
     codex_args: list[str],
     stats: StatsAccumulator,
     tier_breakdown: bool = False,
+    classifier_breakdown: bool = False,
     intake: LaunchIntakeConfig | None = None,
     codex_model_catalog: Sequence[CodexModelCatalogEntry] = (),
 ) -> int:
@@ -523,13 +527,20 @@ def _run_codex_with_switchyard(
             registry = (
                 switchyard if isinstance(switchyard, MiddlewareRegistry) else None
             )
+            # When the caller asks for a tier/classifier breakdown, those
+            # win over per-model rows — the tiers ARE the user-meaningful
+            # breakdown for random / deterministic routing, even though
+            # the registry happens to have multiple model ids (virtual
+            # routing model + per-tier passthroughs + discovered catalog).
             multi_model = registry is not None and len(registry.registered_models()) > 1
+            tiered_view = tier_breakdown or classifier_breakdown
             footer = LiveStatsFooter(
                 stats,
                 display_model,
                 ProxyHealthMonitor(resolved_port),
-                tier_breakdown=tier_breakdown and not multi_model,
-                per_model_rows=1 if multi_model else 0,
+                tier_breakdown=tier_breakdown,
+                classifier_breakdown=classifier_breakdown,
+                per_model_rows=1 if (multi_model and not tiered_view) else 0,
                 registry=registry,
             )
             return ShellTUI(
@@ -650,3 +661,114 @@ def launch_codex(
     )
 
 
+
+
+def _codex_catalog_entry_for_deterministic_model(
+    *,
+    model_id: str,
+    config: DeterministicRoutingConfig,
+) -> CodexModelCatalogEntry:
+    """Build a Codex picker entry tailored to a deterministic-routing config."""
+    from switchyard.lib.registry_builders import (
+        deterministic_routing_virtual_model_id,
+    )
+
+    routing_model = deterministic_routing_virtual_model_id(config)
+    if model_id == routing_model:
+        return (
+            model_id,
+            "Switchyard deterministic routing",
+            (
+                "LLM-classifier routes between "
+                f"{config.strong.model} (strong) and {config.weak.model} (weak) "
+                f"using {config.classifier.model} (classifier, "
+                f"profile={config.profile_name})."
+            ),
+        )
+    if model_id == config.strong.model:
+        return (
+            model_id,
+            f"{_codex_model_display_name(model_id)} (Switchyard strong)",
+            f"Direct Switchyard route to {model_id}.",
+        )
+    if model_id == config.weak.model:
+        return (
+            model_id,
+            f"{_codex_model_display_name(model_id)} (Switchyard weak)",
+            f"Direct Switchyard route to {model_id}.",
+        )
+    return (
+        model_id,
+        f"{_codex_model_display_name(model_id)} (Switchyard)",
+        f"Direct Switchyard passthrough to discovered model {model_id}.",
+    )
+
+
+def launch_codex_deterministic_routing(
+    *,
+    config: DeterministicRoutingConfig,
+    port: int | None,
+    codex_args: list[str],
+    intake: LaunchIntakeConfig | None = None,
+    discovery_disabled: bool = False,
+) -> int:
+    """Start a deterministic-routing proxy and run ``codex`` against it."""
+    from switchyard.cli.command_utils import discover_models
+    from switchyard.lib.registry_builders import (
+        build_deterministic_routing_registry,
+        build_deterministic_routing_switchyard,
+        deterministic_routing_virtual_model_id,
+    )
+
+    def _discovery_fn(base_url: str, api_key: str) -> list[str]:
+        return discover_models(base_url, api_key, disabled=False)
+
+    stats = StatsAccumulator()
+    intake_request, intake_response = build_intake_processors(intake)
+    switchyard = build_deterministic_routing_switchyard(
+        config,
+        stats,
+        pre_routing_request_processors=intake_request,
+        extra_response_processors=intake_response,
+    )
+    routing_model = deterministic_routing_virtual_model_id(config)
+    discovery_fn = None if discovery_disabled else _discovery_fn
+    model_registry = build_deterministic_routing_registry(
+        config,
+        stats,
+        deterministic_routing_switchyard=switchyard,
+        routing_model=routing_model,
+        discovery_fn=discovery_fn,
+        pre_routing_request_processors=intake_request,
+        extra_response_processors=intake_response,
+    )
+    codex_model_catalog: list[CodexModelCatalogEntry] = [
+        _codex_catalog_entry_for_deterministic_model(
+            model_id=routing_model,
+            config=config,
+        ),
+        _codex_catalog_entry_for_deterministic_model(
+            model_id=config.strong.model,
+            config=config,
+        ),
+    ]
+    catalog_models = {entry[0] for entry in codex_model_catalog}
+    for model_id in model_registry.registered_models():
+        if model_id in catalog_models:
+            continue
+        codex_model_catalog.append(_codex_catalog_entry_for_deterministic_model(
+            model_id=model_id,
+            config=config,
+        ))
+        catalog_models.add(model_id)
+    return _run_codex_with_switchyard(
+        model_registry,
+        display_model=config.strong.model,
+        port=port,
+        codex_args=codex_args,
+        stats=stats,
+        tier_breakdown=True,
+        classifier_breakdown=True,
+        intake=intake,
+        codex_model_catalog=codex_model_catalog,
+    )

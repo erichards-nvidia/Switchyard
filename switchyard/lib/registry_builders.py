@@ -30,6 +30,9 @@ from collections.abc import Callable, Sequence
 from typing import TypeAlias
 
 from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
+from switchyard.lib.factories.deterministic_routing import (
+    DeterministicRoutingConfig,
+)
 from switchyard.lib.factories.random_routing import RandomRoutingConfig
 from switchyard.lib.middleware_registry import MiddlewareRegistry
 from switchyard.lib.recipes import SwitchyardRecipes
@@ -262,12 +265,112 @@ def build_random_routing_registry(
     return registry
 
 
+def deterministic_routing_virtual_model_id(
+    config: DeterministicRoutingConfig,
+) -> str:
+    """Stable model id representing this deterministic-routing bundle."""
+    fingerprint = hashlib.sha1(
+        "\0".join((
+            config.strong.model,
+            config.weak.model,
+            config.classifier.model,
+            config.profile_name,
+        )).encode("utf-8"),
+    ).hexdigest()[:8]
+    return f"switchyard-deterministic-{fingerprint}"
+
+
+def build_deterministic_routing_switchyard(
+    config: DeterministicRoutingConfig,
+    stats: StatsAccumulator,
+    *,
+    pre_routing_request_processors: Sequence[RequestProcessor] = (),
+    extra_response_processors: Sequence[ResponseProcessor] = (),
+) -> Switchyard:
+    """Build the deterministic-routing chain used by the launcher."""
+    return SwitchyardRecipes.deterministic_routing_recipe(
+        config,
+        stats_accumulator=stats,
+        pre_routing_request_processors=pre_routing_request_processors,
+        extra_response_processors=extra_response_processors,
+    )
+
+
+def register_deterministic_routing_policy(
+    registry: MiddlewareRegistry,
+    config: DeterministicRoutingConfig,
+    *,
+    deterministic_routing_switchyard: Switchyard,
+    routing_model: str | None = None,
+) -> str:
+    """Layer a deterministic-routing policy on top of a passthrough registry.
+
+    Strong + weak passthrough entries are registered separately by
+    :func:`build_passthrough_registry`; the classifier is not user-selectable.
+    """
+    virtual_model = routing_model or deterministic_routing_virtual_model_id(config)
+    registry.register(
+        virtual_model,
+        deterministic_routing_switchyard,
+        metadata={
+            "display_name": "Switchyard deterministic routing",
+            "description": (
+                "LLM-classifier routes between "
+                f"{config.strong.model} (strong) and {config.weak.model} (weak) "
+                f"using {config.classifier.model} (classifier, "
+                f"profile={config.profile_name})."
+            ),
+            "switchyard": {
+                "recipe": "deterministic_routing",
+                "strong_model": config.strong.model,
+                "weak_model": config.weak.model,
+                "classifier_model": config.classifier.model,
+                "profile": config.profile_name,
+                "classifier_min_confidence": config.classifier_min_confidence,
+            },
+        },
+    )
+    return virtual_model
+
+
+def build_deterministic_routing_registry(
+    config: DeterministicRoutingConfig,
+    stats: StatsAccumulator,
+    *,
+    deterministic_routing_switchyard: Switchyard,
+    routing_model: str | None = None,
+    discovery_fn: DiscoveryFn | None = None,
+    extra_response_processors: Sequence[ResponseProcessor] = (),
+    pre_routing_request_processors: Sequence[RequestProcessor] = (),
+) -> MiddlewareRegistry:
+    """Compose discovery + deterministic-routing-policy layers."""
+    registry = build_passthrough_registry(
+        (config.strong, config.weak),
+        stats,
+        enable_stats=config.enable_stats,
+        discovery_fn=discovery_fn,
+        pre_routing_request_processors=pre_routing_request_processors,
+        extra_response_processors=extra_response_processors,
+    )
+    register_deterministic_routing_policy(
+        registry,
+        config,
+        deterministic_routing_switchyard=deterministic_routing_switchyard,
+        routing_model=routing_model,
+    )
+    return registry
+
+
 __all__ = [
     "DiscoveryFn",
+    "build_deterministic_routing_registry",
+    "build_deterministic_routing_switchyard",
     "build_passthrough_registry",
     "build_random_routing_registry",
     "build_random_routing_switchyard",
     "build_tier_passthrough_switchyard",
+    "deterministic_routing_virtual_model_id",
     "random_routing_virtual_model_id",
+    "register_deterministic_routing_policy",
     "register_random_routing_policy",
 ]

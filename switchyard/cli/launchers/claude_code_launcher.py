@@ -60,6 +60,7 @@ from switchyard.cli.launchers.launcher_runtime import (
     wait_for_proxy_ready,
 )
 from switchyard.cli.launchers.live_stats_footer import (
+    CLASSIFIER_BREAKDOWN_ROWS,
     TIER_BREAKDOWN_ROWS,
     LiveStatsFooter,
 )
@@ -82,6 +83,9 @@ from switchyard.server.shell_tui import ShellTUI
 
 if TYPE_CHECKING:
     from switchyard.cli.launchers.launch_intake_config import LaunchIntakeConfig
+    from switchyard.lib.factories.deterministic_routing import (
+        DeterministicRoutingConfig,
+    )
     from switchyard.lib.roles import RequestProcessor, ResponseProcessor
 
 logger = logging.getLogger(__name__)
@@ -276,6 +280,7 @@ def _print_ready_banner(port: int, display_model: str) -> None:
 
 
 _TIER_BREAKDOWN_ROWS = TIER_BREAKDOWN_ROWS
+_CLASSIFIER_BREAKDOWN_ROWS = CLASSIFIER_BREAKDOWN_ROWS
 
 
 def _make_footer_fn(
@@ -284,6 +289,7 @@ def _make_footer_fn(
     health: ProxyHealthMonitor,
     *,
     tier_breakdown: bool = False,
+    classifier_breakdown: bool = False,
 ) -> Callable[[int], list[tuple[str, int]]]:
     """Return a footer renderer that shows proxy health and live token-usage.
     """
@@ -292,6 +298,7 @@ def _make_footer_fn(
         model,
         health,
         tier_breakdown=tier_breakdown,
+        classifier_breakdown=classifier_breakdown,
     ).as_footer_fn()
 
 
@@ -303,6 +310,7 @@ def _run_claude_with_switchyard(
     claude_args: list[str],
     stats: StatsAccumulator,
     tier_breakdown: bool = False,
+    classifier_breakdown: bool = False,
     intake: LaunchIntakeConfig | None = None,
     custom_model_name: str | None = None,
     custom_model_description: str | None = None,
@@ -404,13 +412,20 @@ def _run_claude_with_switchyard(
             # tiers, catalog hydration, --routing-profiles entries), surface each
             # model the client picks on its own indented row. Otherwise keep
             # the legacy one-row layout (or the random-routing tier rows).
+            # When the caller asks for a tier/classifier breakdown, those
+            # win over per-model rows — the tiers ARE the user-meaningful
+            # breakdown for random / deterministic routing, even though
+            # the registry happens to have multiple model ids (virtual
+            # routing model + per-tier passthroughs + discovered catalog).
             multi_model = registry is not None and len(registry.registered_models()) > 1
+            tiered_view = tier_breakdown or classifier_breakdown
             footer = LiveStatsFooter(
                 stats,
                 display_model,
                 health,
-                tier_breakdown=tier_breakdown and not multi_model,
-                per_model_rows=1 if multi_model else 0,
+                tier_breakdown=tier_breakdown,
+                classifier_breakdown=classifier_breakdown,
+                per_model_rows=1 if (multi_model and not tiered_view) else 0,
                 registry=registry,
             )
             tui = ShellTUI(
@@ -504,3 +519,69 @@ def launch_claude(
     )
 
 
+
+
+def launch_claude_deterministic_routing(
+    *,
+    config: DeterministicRoutingConfig,
+    port: int | None,
+    claude_args: list[str],
+    intake: LaunchIntakeConfig | None = None,
+    discovery_disabled: bool = False,
+) -> int:
+    """Start a deterministic-routing proxy and run ``claude`` against it.
+
+    The LLM-classifier chain (classifier → tier selector → per-tier dispatch)
+    is wrapped in a :class:`MiddlewareRegistry` whose virtual model is the
+    deterministic routing target. Configured strong + weak models register
+    as direct passthrough chains so the Claude Code ``/model`` picker can
+    override the routing policy. The classifier is not user-selectable.
+    """
+    from switchyard.cli.command_utils import discover_models
+    from switchyard.lib.registry_builders import (
+        build_deterministic_routing_registry,
+        build_deterministic_routing_switchyard,
+        deterministic_routing_virtual_model_id,
+    )
+
+    def _discovery_fn(base_url: str, api_key: str) -> list[str]:
+        return discover_models(base_url, api_key, disabled=False)
+
+    _quiet_launch_loggers()
+    stats = StatsAccumulator()
+    intake_request, intake_response = build_intake_processors(intake)
+    switchyard = build_deterministic_routing_switchyard(
+        config,
+        stats,
+        pre_routing_request_processors=intake_request,
+        extra_response_processors=intake_response,
+    )
+    routing_model = deterministic_routing_virtual_model_id(config)
+    discovery_fn = None if discovery_disabled else _discovery_fn
+    model_registry = build_deterministic_routing_registry(
+        config,
+        stats,
+        deterministic_routing_switchyard=switchyard,
+        routing_model=routing_model,
+        discovery_fn=discovery_fn,
+        pre_routing_request_processors=intake_request,
+        extra_response_processors=intake_response,
+    )
+    return _run_claude_with_switchyard(
+        model_registry,
+        display_model=routing_model,
+        port=port,
+        claude_args=claude_args,
+        stats=stats,
+        tier_breakdown=True,
+        classifier_breakdown=True,
+        intake=intake,
+        custom_model_name="Switchyard deterministic routing",
+        custom_model_description=(
+            "LLM-classifier routes between "
+            f"{config.strong.model} (strong) and {config.weak.model} (weak) "
+            f"using {config.classifier.model} (classifier, "
+            f"profile={config.profile_name})"
+        ),
+        custom_model_supported_capabilities="",
+    )

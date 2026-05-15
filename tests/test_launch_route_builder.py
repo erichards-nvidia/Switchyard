@@ -1,9 +1,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import pytest
+
 from switchyard.cli.config.user_config import LaunchRouteConfig
 from switchyard.cli.routing.route_builder import (
     LaunchTierConnectivity,
+    build_deterministic_routing_config,
     build_random_routing_config,
 )
 from switchyard.lib.factories.random_routing import (
@@ -110,3 +113,79 @@ def test_passthrough_registry_skips_discovery_when_fn_is_none() -> None:
 
     # Only the configured tier models register; discovery never runs.
     assert registry.registered_models() == ["strong/model", "weak/model"]
+
+
+def test_deterministic_launch_routes_use_preset_defaults() -> None:
+    """Zero-override --deterministic launches use the validated TB-Lite trio."""
+    route = LaunchRouteConfig(type="deterministic")
+    config = build_deterministic_routing_config(
+        route,
+        primary=_connectivity(),
+        weak=_connectivity(),
+        classifier_model=None,
+        profile_name=None,
+        classifier_min_confidence=None,
+        backend_format=BackendFormat.OPENAI,
+        timeout=600.0,
+    )
+    assert config.strong.model == "azure/anthropic/claude-opus-4-6"
+    assert config.weak.model == "nvidia/deepseek-ai/evals-deepseek-v4-pro"
+    assert config.classifier.model == "nvidia/deepseek-ai/deepseek-v4-flash"
+    assert config.profile_name == "coding_agent"
+    assert config.classifier_min_confidence == 0.0
+    assert config.preset == "coding_agent_default"
+
+
+def test_deterministic_launch_routes_apply_user_overrides() -> None:
+    """User-supplied --model / --weak-model / --classifier-model / --profile win."""
+    route = LaunchRouteConfig(
+        type="deterministic",
+        model="openai/openai/gpt-5.2",
+        weak_model="nvidia/moonshotai/kimi-k2.5",
+    )
+    config = build_deterministic_routing_config(
+        route,
+        primary=_connectivity(),
+        weak=_connectivity(),
+        classifier_model="nvidia/nvidia/nemotron-3-super-v3",
+        profile_name="general",
+        classifier_min_confidence=0.55,
+        backend_format=BackendFormat.OPENAI,
+        timeout=600.0,
+    )
+    assert config.strong.model == "openai/openai/gpt-5.2"
+    assert config.weak.model == "nvidia/moonshotai/kimi-k2.5"
+    assert config.classifier.model == "nvidia/nvidia/nemotron-3-super-v3"
+    assert config.profile_name == "general"
+    assert config.classifier_min_confidence == 0.55
+    assert config.preset is None
+
+
+def test_deterministic_launch_routes_reject_invalid_profile() -> None:
+    route = LaunchRouteConfig(type="deterministic")
+    with pytest.raises(SystemExit, match="unknown profile"):
+        build_deterministic_routing_config(
+            route,
+            primary=_connectivity(),
+            weak=_connectivity(),
+            classifier_model=None,
+            profile_name="invented_profile",
+            classifier_min_confidence=None,
+            backend_format=BackendFormat.OPENAI,
+            timeout=600.0,
+        )
+
+
+def test_deterministic_launch_routes_reject_out_of_range_confidence() -> None:
+    route = LaunchRouteConfig(type="deterministic")
+    with pytest.raises(SystemExit, match=r"\[0\.0, 1\.0\]"):
+        build_deterministic_routing_config(
+            route,
+            primary=_connectivity(),
+            weak=_connectivity(),
+            classifier_model=None,
+            profile_name=None,
+            classifier_min_confidence=1.5,
+            backend_format=BackendFormat.OPENAI,
+            timeout=600.0,
+        )

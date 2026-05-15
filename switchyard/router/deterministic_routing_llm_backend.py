@@ -104,11 +104,19 @@ class DeterministicRoutingLLMBackend(LLMBackend):
             await backend.shutdown()
 
     async def call(self, ctx: ProxyContext, request: ChatRequest) -> ChatResponse:
+        from switchyard_rust.components import set_stats_route_label
+
         tier = self._pick_tier(ctx, request)
         model = self._models[tier]
         request.set_model(model)
         ctx.selected_target = tier
         ctx.selected_model = model
+        # Stamp the tier label so the inner StatsLlmBackend's
+        # ``selected_stats_tier`` returns ``"strong"`` / ``"weak"`` and
+        # the accumulator's snapshot populates the ``tiers`` block —
+        # without this, the launcher's LiveStatsFooter tier rows stay
+        # empty and ``GET /v1/routing/stats`` loses per-tier attribution.
+        set_stats_route_label(ctx, tier)
         return await self._backends[tier].call(ctx, request)
 
     def _pick_tier(self, ctx: ProxyContext, request: ChatRequest) -> str:  # noqa: ARG002

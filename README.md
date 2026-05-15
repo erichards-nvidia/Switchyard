@@ -13,7 +13,7 @@ Typed, composable LLM routing and format translation for Python. Route traffic b
 ## Features
 
 - **Protocol Translation** — convert between OpenAI Chat, Anthropic Messages, and OpenAI Responses formats
-- **Multi-Backend Routing** — random routing, RouteLLM cost-optimized routing, or custom routers
+- **Multi-Backend Routing** — random routing, deterministic LLM-classifier routing, RouteLLM cost-optimized routing, or custom routers
 - **Strong Types** — typed request/response containers for OpenAI, Anthropic, and Responses APIs
 - **Composable Chain** — RequestProcessor → LLMBackend → ResponseProcessor → TranslationEngine architecture
 - **One-Command Launchers** — `switchyard launch claude` and `switchyard launch codex` spin up a local proxy and drop you into the target CLI
@@ -35,6 +35,16 @@ export OPENAI_API_KEY="your-openai-key"
 switchyard launch claude --base-url https://api.openai.com/v1
 switchyard launch codex --base-url https://api.openai.com/v1
 ```
+
+For zero-config **LLM-classifier strong/weak routing** (content-aware, not a coin flip — each turn is rated and dispatched to the right tier):
+
+```bash
+export NVIDIA_API_KEY="your-nvidia-key"
+switchyard launch claude --deterministic
+switchyard launch codex --deterministic
+```
+
+`--deterministic` wires the launcher to the [LLM-classifier routing chain](docs/claude_code_routing.md#deterministic-llm-classifier-routing) with a validated coding-agent trio (Opus 4.7 strong + DeepSeek V4 Pro weak + DeepSeek V4 Flash classifier) — no model flags required. Override any tier with `--model` / `--weak-model` / `--classifier-model` / `--profile`.
 
 This starts a local proxy on an auto-picked port, injects the right env vars into the target CLI, and drops you into the interactive shell. Interactive Claude Code and Codex launches show live request/token totals in the status footer. Exit the CLI → proxy shuts down automatically.
 

@@ -41,6 +41,11 @@ from switchyard.lib.config import (
     LatencyServiceBackendConfig,
     LatencyServiceEndpoint,
 )
+from switchyard.lib.factories.deterministic_routing import (
+    DeterministicRoutingConfig,
+    DeterministicRoutingFactory,
+    DeterministicRoutingPresets,
+)
 from switchyard.lib.factories.intake_sink import (
     IntakePayloadBuilder,
     IntakeRequestProcessor,
@@ -191,6 +196,10 @@ __all__ = [
     "RandomRoutingProcessorConfig",
     "RandomRoutingPresets",
     "LlmTarget",
+    # Deterministic (LLM-classifier) routing usage case
+    "DeterministicRoutingConfig",
+    "DeterministicRoutingFactory",
+    "DeterministicRoutingPresets",
     # RouteLLM
     "CTX_ROUTELLM_TIER",
     "RouteLLMConfig",

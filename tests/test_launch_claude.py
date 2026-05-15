@@ -871,3 +871,64 @@ class TestMakeFooterFn:
         assert _strip_ansi(rows[0][0]).strip() != ""
         assert rows[1] == ("", 0)
         assert rows[2] == ("", 0)
+
+    def test_deterministic_routing_renders_four_rows_with_classifier(self):
+        """``classifier_breakdown=True`` adds a classifier row after the two
+        tier rows, sourced from ``snapshot["classifier"]["models"]``.
+
+        The classifier model's spend is recorded in its own accumulator bucket
+        (separate from ``models`` / ``tiers``) so the default TB-Lite config —
+        where the classifier and weak tier could share an upstream — doesn't
+        double-count. The footer surfaces it as a fourth row labeled
+        ``classif`` so the user sees the LLM-classifier tax alongside the
+        per-tier backend spend.
+        """
+        from switchyard.cli.launchers.claude_code_launcher import (
+            _CLASSIFIER_BREAKDOWN_ROWS,
+        )
+
+        stats = StatsAccumulator()
+        _record_stats(
+            stats,
+            model="aws/anthropic/bedrock-claude-opus-4-7", tier="strong",
+            prompt_tokens=120, completion_tokens=80,
+        )
+        _record_stats(
+            stats,
+            model="nvidia/deepseek-ai/evals-deepseek-v4-pro", tier="weak",
+            prompt_tokens=200, completion_tokens=150,
+        )
+
+        async def _record_classifier() -> None:
+            await stats.record_classifier_usage(
+                model="nvidia/deepseek-ai/deepseek-v4-flash",
+                prompt_tokens=400,
+                completion_tokens=25,
+                latency_ms=42.0,
+            )
+
+        asyncio.run(_record_classifier())
+
+        fn = _make_footer_fn(
+            stats, "switchyard-deterministic-abc12345",
+            cast(ProxyHealthMonitor, _StubHealth()),
+            tier_breakdown=True, classifier_breakdown=True,
+        )
+        rows = fn(120)
+        assert len(rows) == _CLASSIFIER_BREAKDOWN_ROWS == 4
+
+        agg, strong_row, weak_row, classifier_row = (
+            _strip_ansi(r[0]) for r in rows
+        )
+
+        # Aggregate counts strong + weak only (classifier spend is recorded
+        # out-of-band so it doesn't double-count under `total_requests`).
+        assert "2 req" in agg
+        assert "strong" in strong_row and "bedrock-claude-opus-4-7" in strong_row
+        assert "weak" in weak_row and "evals-deepseek-v4-pro" in weak_row
+        # The classifier row carries the classifier model + its own tokens.
+        assert "classif" in classifier_row
+        assert "deepseek-v4-flash" in classifier_row
+        assert "1 req" in classifier_row
+        assert "400 in" in classifier_row
+        assert "25 out" in classifier_row

@@ -155,6 +155,74 @@ def _add_intake_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+_DETERMINISTIC_PROFILE_CHOICES = ("general", "coding_agent", "openclaw")
+
+
+def _add_launch_deterministic_args(parser: argparse.ArgumentParser) -> None:
+    """Attach ``--deterministic`` and its override knobs to a ``launch`` subparser.
+
+    These knobs opt the launcher into the LLM-classifier deterministic
+    routing chain. ``--deterministic`` is the opt-in flag; the other
+    three flags are optional overrides — when omitted, the validated
+    TB-Lite trio from
+    :class:`DeterministicRoutingPresets.coding_agent_default` fills in.
+    """
+    parser.add_argument(
+        "--deterministic",
+        action="store_true",
+        help=(
+            "Route via the LLM-classifier deterministic router. The "
+            "classifier (DeepSeek V4 Flash by default) inspects each "
+            "request and picks strong or weak per the coding-agent "
+            "profile — content-aware, not a coin flip. Zero other flags "
+            "needed: strong/weak/classifier default to the validated "
+            "TB-Lite trio. Mutually exclusive with --routing-profiles."
+        ),
+    )
+    parser.add_argument(
+        "--weak-model",
+        type=str,
+        default=None,
+        help=(
+            "Override the weak-tier model id for --deterministic. "
+            "Defaults to nvidia/deepseek-ai/evals-deepseek-v4-pro."
+        ),
+    )
+    parser.add_argument(
+        "--classifier-model",
+        type=str,
+        default=None,
+        help=(
+            "Override the classifier LLM. Defaults to "
+            "nvidia/deepseek-ai/deepseek-v4-flash (cheap + fast + 1M "
+            "context). Only relevant with --deterministic."
+        ),
+    )
+    parser.add_argument(
+        "--profile",
+        type=str,
+        default=None,
+        choices=_DETERMINISTIC_PROFILE_CHOICES,
+        help=(
+            "Classifier profile. Defaults to coding_agent for both "
+            "launchers (SIMPLE+MEDIUM→weak, COMPLEX/REASONING→strong, "
+            "tool-planning escalation, high-confidence LLM alignment). "
+            "Only relevant with --deterministic."
+        ),
+    )
+    parser.add_argument(
+        "--classifier-min-confidence",
+        type=float,
+        default=None,
+        help=(
+            "Tier-selector confidence floor in [0.0, 1.0]. Below this "
+            "the classifier's decision falls back to the strong tier "
+            "(fail safer, not cheaper). Defaults to 0.0 — honor every "
+            "non-abstain classification. Only relevant with --deterministic."
+        ),
+    )
+
+
 def _add_launch_intake_args(parser: argparse.ArgumentParser) -> None:
     """
     Attach ``--enable-intake`` + companion args to a ``launch`` subparser.
@@ -855,6 +923,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--timeout", type=float, default=None,
         help="Request timeout in seconds for the backend LLM client",
     )
+    _add_launch_deterministic_args(lc)
     _add_launch_intake_args(lc)
     lc.add_argument(
         "claude_args", nargs=argparse.REMAINDER,
@@ -945,6 +1014,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--timeout", type=float, default=None,
         help="Request timeout in seconds for the backend LLM client",
     )
+    _add_launch_deterministic_args(cx)
     _add_launch_intake_args(cx)
     cx.add_argument(
         "codex_args", nargs=argparse.REMAINDER,

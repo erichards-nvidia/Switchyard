@@ -144,11 +144,14 @@ addition; do that the first time you need it.
 - `run-tb-rules-routing` targets the **deprecated** rules-based chain
   under `switchyard.experimental.rules_routing`, which was removed on
   `main` in May 2026.
-- The LLM-classifier chain graduated from `switchyard.experimental.deterministic_routing`
-  to `switchyard.router.*` but isn't promoted to `SwitchyardRecipes` /
-  a CLI subcommand yet, so a benchmark-script entrypoint
-  (`benchmark/run_llm_classifier_server.py`) is the path of least
-  resistance until SWITCH-379 lands.
+- The LLM-classifier chain is now promoted to
+  `SwitchyardRecipes.deterministic_routing_recipe` (factory under
+  `switchyard/lib/factories/deterministic_routing/`) and reachable via
+  `switchyard launch {claude,codex} --deterministic` for one-command
+  agent launches. The benchmark entrypoint
+  (`benchmark/run_llm_classifier_server.py`) stays as-is so the
+  `force-strong` / `force-weak` baseline modes — which the launcher CLI
+  doesn't expose — keep working for sequential comparison sweeps.
 
 ## Workflow
 

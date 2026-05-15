@@ -1,0 +1,301 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Unit tests for ``SwitchyardRecipes.deterministic_routing_recipe``."""
+
+from __future__ import annotations
+
+import pytest
+
+from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
+from switchyard.lib.factories.deterministic_routing import (
+    DeterministicRoutingConfig,
+    DeterministicRoutingPresets,
+)
+from switchyard.lib.factories.deterministic_routing.factory import (
+    _apply_deepseek_overrides,
+)
+from switchyard.lib.processors.stats_request_processor import StatsRequestProcessor
+from switchyard.lib.processors.stats_response_processor_accumulator import (
+    StatsResponseProcessor,
+)
+from switchyard.lib.proxy_context import ProxyContext
+from switchyard.lib.recipes import SwitchyardRecipes
+from switchyard.lib.roles import RequestProcessor, ResponseProcessor
+from switchyard.lib.stats_accumulator import StatsAccumulator
+from switchyard.lib.switchyard import Switchyard
+from switchyard.router import (
+    DeterministicRoutingLLMBackend,
+    LLMClassifierRequestProcessor,
+    SignalTierSelectorRequestProcessor,
+)
+from switchyard_rust.core import ChatRequest, ChatResponse
+from switchyard_rust.translation import TranslationEngine
+
+
+def _config(
+    *,
+    profile_name: str = "coding_agent",
+    enable_stats: bool = True,
+    classifier_min_confidence: float = 0.0,
+) -> DeterministicRoutingConfig:
+    return DeterministicRoutingConfig(
+        strong=LlmTarget(
+            id="strong",
+            model="aws/anthropic/bedrock-claude-opus-4-7",
+            format=BackendFormat.OPENAI,
+            api_key="sk-test",
+            base_url="https://example.invalid/v1",
+        ),
+        weak=LlmTarget(
+            id="weak",
+            model="nvidia/deepseek-ai/evals-deepseek-v4-pro",
+            format=BackendFormat.OPENAI,
+            api_key="sk-test",
+            base_url="https://example.invalid/v1",
+        ),
+        classifier=LlmTarget(
+            id="classifier",
+            model="nvidia/deepseek-ai/deepseek-v4-flash",
+            format=BackendFormat.OPENAI,
+            api_key="sk-test",
+            base_url="https://example.invalid/v1",
+        ),
+        profile_name=profile_name,  # type: ignore[arg-type]
+        classifier_min_confidence=classifier_min_confidence,
+        enable_stats=enable_stats,
+    )
+
+
+class _NoopRequestProcessor(RequestProcessor):
+    async def process(self, _ctx: ProxyContext, request: ChatRequest) -> ChatRequest:
+        return request
+
+
+class _NoopResponseProcessor(ResponseProcessor):
+    async def process(self, _ctx: ProxyContext, response: ChatResponse) -> ChatResponse:
+        return response
+
+
+class TestRecipeStructure:
+    def test_returns_switchyard(self) -> None:
+        switchyard = SwitchyardRecipes.deterministic_routing_recipe(_config())
+        assert isinstance(switchyard, Switchyard)
+
+    def test_backend_is_deterministic_routing(self) -> None:
+        switchyard = SwitchyardRecipes.deterministic_routing_recipe(_config())
+        backends = [
+            c for c in switchyard.iter_components()
+            if isinstance(c, DeterministicRoutingLLMBackend)
+        ]
+        assert len(backends) == 1
+
+    def test_classifier_processor_present(self) -> None:
+        switchyard = SwitchyardRecipes.deterministic_routing_recipe(_config())
+        classifiers = [
+            c for c in switchyard.iter_components()
+            if isinstance(c, LLMClassifierRequestProcessor)
+        ]
+        assert len(classifiers) == 1
+
+    def test_tier_selector_processor_present(self) -> None:
+        switchyard = SwitchyardRecipes.deterministic_routing_recipe(_config())
+        selectors = [
+            c for c in switchyard.iter_components()
+            if isinstance(c, SignalTierSelectorRequestProcessor)
+        ]
+        assert len(selectors) == 1
+
+    def test_translator_present(self) -> None:
+        switchyard = SwitchyardRecipes.deterministic_routing_recipe(_config())
+        translators = [
+            c for c in switchyard.iter_components()
+            if isinstance(c, TranslationEngine)
+        ]
+        assert len(translators) == 1
+
+    def test_classifier_runs_before_tier_selector(self) -> None:
+        switchyard = SwitchyardRecipes.deterministic_routing_recipe(_config())
+        components = list(switchyard.iter_components())
+        classifier_idx = next(
+            idx for idx, c in enumerate(components)
+            if isinstance(c, LLMClassifierRequestProcessor)
+        )
+        selector_idx = next(
+            idx for idx, c in enumerate(components)
+            if isinstance(c, SignalTierSelectorRequestProcessor)
+        )
+        assert classifier_idx < selector_idx
+
+    def test_stats_processors_wired_when_enabled(self) -> None:
+        switchyard = SwitchyardRecipes.deterministic_routing_recipe(_config())
+        assert any(
+            isinstance(c, StatsRequestProcessor)
+            for c in switchyard.iter_components()
+        )
+        assert any(
+            isinstance(c, StatsResponseProcessor)
+            for c in switchyard.iter_components()
+        )
+
+    def test_stats_processors_absent_when_disabled(self) -> None:
+        switchyard = SwitchyardRecipes.deterministic_routing_recipe(
+            _config(enable_stats=False),
+        )
+        assert not any(
+            isinstance(c, StatsRequestProcessor)
+            for c in switchyard.iter_components()
+        )
+        assert not any(
+            isinstance(c, StatsResponseProcessor)
+            for c in switchyard.iter_components()
+        )
+
+    def test_extra_processors_are_wired(self) -> None:
+        request_processor = _NoopRequestProcessor()
+        response_processor = _NoopResponseProcessor()
+        switchyard = SwitchyardRecipes.deterministic_routing_recipe(
+            _config(),
+            extra_request_processors=[request_processor],
+            extra_response_processors=[response_processor],
+        )
+        components = list(switchyard.iter_components())
+        assert request_processor in components
+        assert response_processor in components
+
+    def test_pre_routing_runs_before_classifier(self) -> None:
+        pre = _NoopRequestProcessor()
+        switchyard = SwitchyardRecipes.deterministic_routing_recipe(
+            _config(),
+            pre_routing_request_processors=[pre],
+        )
+        components = list(switchyard.iter_components())
+        stats_idx = next(
+            idx for idx, c in enumerate(components)
+            if isinstance(c, StatsRequestProcessor)
+        )
+        pre_idx = components.index(pre)
+        classifier_idx = next(
+            idx for idx, c in enumerate(components)
+            if isinstance(c, LLMClassifierRequestProcessor)
+        )
+        assert stats_idx < pre_idx < classifier_idx
+
+    async def test_shared_stats_accumulator(self) -> None:
+        """Recording on the shared accumulator must surface in the response processor."""
+        stats = StatsAccumulator()
+        switchyard = SwitchyardRecipes.deterministic_routing_recipe(
+            _config(),
+            stats_accumulator=stats,
+        )
+        response_processor = next(
+            c for c in switchyard.iter_components()
+            if isinstance(c, StatsResponseProcessor)
+        )
+        await stats.record_success("aws/anthropic/bedrock-claude-opus-4-7")
+        assert response_processor.accumulator.snapshot_sync()["total_requests"] == 1
+
+
+class TestStderrSuppression:
+    """The launcher path shares stderr with the spawned agent's TUI, so the
+    classifier processor's ``classifier_signals=...`` dump must be off when the
+    factory builds the chain (benchmark callers still get it via the
+    ``LLMClassifierConfig.dump_signals_to_stderr=True`` default)."""
+
+    def test_factory_disables_classifier_stderr_dump(self) -> None:
+        switchyard = SwitchyardRecipes.deterministic_routing_recipe(_config())
+        classifier = next(
+            c for c in switchyard.iter_components()
+            if isinstance(c, LLMClassifierRequestProcessor)
+        )
+        assert classifier._config.dump_signals_to_stderr is False
+
+
+class TestProfileSelection:
+    @pytest.mark.parametrize("profile", ["general", "coding_agent", "openclaw"])
+    def test_known_profiles_build(self, profile: str) -> None:
+        switchyard = SwitchyardRecipes.deterministic_routing_recipe(
+            _config(profile_name=profile),
+        )
+        assert isinstance(switchyard, Switchyard)
+
+    def test_unknown_profile_rejected_at_config_construction(self) -> None:
+        with pytest.raises(ValueError):
+            DeterministicRoutingConfig(
+                strong={"model": "s"},
+                weak={"model": "w"},
+                classifier={"model": "c"},
+                profile_name="invented_profile",  # type: ignore[arg-type]
+            )
+
+
+class TestDeepSeekOverrides:
+    """The factory layers DeepSeek-specific extras onto tier targets."""
+
+    def test_deepseek_v4_pro_gets_thinking_off(self) -> None:
+        target = LlmTarget(
+            id="weak",
+            model="nvidia/deepseek-ai/evals-deepseek-v4-pro",
+            format=BackendFormat.OPENAI,
+            api_key="k",
+            base_url="https://e/v1",
+        )
+        out = _apply_deepseek_overrides(target)
+        assert out.extra_body == {"chat_template_kwargs": {"enable_thinking": False}}
+
+    def test_deepseek_gets_batch_priority_header(self) -> None:
+        target = LlmTarget(
+            id="weak",
+            model="nvidia/deepseek-ai/deepseek-v4-flash",
+            format=BackendFormat.OPENAI,
+            api_key="k",
+            base_url="https://e/v1",
+        )
+        out = _apply_deepseek_overrides(target)
+        assert out.extra_headers == {"X-Inference-Priority": "batch"}
+
+    def test_non_deepseek_passes_through_unchanged(self) -> None:
+        target = LlmTarget(
+            id="strong",
+            model="aws/anthropic/bedrock-claude-opus-4-7",
+            format=BackendFormat.OPENAI,
+            api_key="k",
+            base_url="https://e/v1",
+        )
+        out = _apply_deepseek_overrides(target)
+        assert out is target  # no rebuild needed
+
+    def test_caller_supplied_extras_win(self) -> None:
+        target = LlmTarget(
+            id="weak",
+            model="nvidia/deepseek-ai/evals-deepseek-v4-pro",
+            format=BackendFormat.OPENAI,
+            api_key="k",
+            base_url="https://e/v1",
+            extra_body={"chat_template_kwargs": {"enable_thinking": True}},
+            extra_headers={"X-Inference-Priority": "interactive"},
+        )
+        out = _apply_deepseek_overrides(target)
+        assert out.extra_body == {"chat_template_kwargs": {"enable_thinking": True}}
+        assert out.extra_headers == {"X-Inference-Priority": "interactive"}
+
+
+class TestPresetIntegration:
+    """Recipe round-trip with the shipping preset."""
+
+    def test_preset_builds_recipe(self) -> None:
+        config = DeterministicRoutingPresets.coding_agent_default(api_key="nvapi-test")
+        switchyard = SwitchyardRecipes.deterministic_routing_recipe(config)
+        backends = [
+            c for c in switchyard.iter_components()
+            if isinstance(c, DeterministicRoutingLLMBackend)
+        ]
+        assert len(backends) == 1
+
+    def test_preset_metadata_round_trips(self) -> None:
+        config = DeterministicRoutingPresets.coding_agent_default(api_key="nvapi-test")
+        assert config.preset == "coding_agent_default"
+        assert config.profile_name == "coding_agent"
+        assert config.strong.model == "azure/anthropic/claude-opus-4-6"
+        assert config.weak.model == "nvidia/deepseek-ai/evals-deepseek-v4-pro"
+        assert config.classifier.model == "nvidia/deepseek-ai/deepseek-v4-flash"

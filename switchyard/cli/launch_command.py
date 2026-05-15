@@ -32,8 +32,10 @@ from switchyard.cli.launchers.launch_intake_config import LaunchIntakeConfig
 from switchyard.cli.output import format_dry_run
 from switchyard.cli.routing import (
     LaunchTierConnectivity,
+    build_deterministic_routing_config,
     require_route_model,
 )
+from switchyard.lib.backends.llm_target import BackendFormat
 from switchyard.lib.factories.random_routing import (
     RandomRoutingConfig,
 )
@@ -74,6 +76,11 @@ def resolve_launch_connectivity(
     return connectivity.api_key, connectivity.base_url
 
 
+def _deterministic_mode_requested(args: argparse.Namespace) -> bool:
+    """Return ``True`` when the launcher should use the LLM-classifier router."""
+    return bool(getattr(args, "deterministic", False))
+
+
 def launch_requirements_satisfied(
     args: argparse.Namespace,
     *,
@@ -87,6 +94,13 @@ def launch_requirements_satisfied(
         api_key_env_vars=api_key_env_vars,
     )
     routing_profiles = getattr(args, "routing_profiles", None)
+    # --deterministic is self-sufficient: the preset bundle supplies models,
+    # profile, classifier — only the primary API key has to come from the user.
+    if _deterministic_mode_requested(args):
+        launch_credentials = load_user_credentials().launch_target(
+            cast(LaunchTarget, target),
+        )
+        return bool(api_key or launch_credentials.api_key(PRIMARY_TIER))
     if target == "claude":
         configured_launch = load_user_config().launch_target("claude")
         configured_route = configured_launch.effective_route()
@@ -289,17 +303,36 @@ def resolve_launch_intake_config(
 def cmd_launch_claude(args: argparse.Namespace) -> None:
     """Start a proxy and spawn ``claude`` against it.
 
-    Two shapes:
+    Three shapes:
 
       * ``--model X`` — single-tier passthrough to X.
       * ``--routing-profiles FILE`` — YAML-driven multi-chain registry.
         ``--model`` is optional; falls back to the first YAML route.
+      * ``--deterministic`` — LLM-classifier strong/weak routing using the
+        validated TB-Lite coding-agent trio. Zero other flags required.
 
-    Random / classifier / latency-aware routing live in the YAML schema.
+    Random / latency-aware routing live in the YAML schema.
     """
-    from switchyard.cli.launchers.claude_code_launcher import launch_claude
+    from switchyard.cli.launchers.claude_code_launcher import (
+        launch_claude,
+        launch_claude_deterministic_routing,
+    )
+    from switchyard.cli.launchers.launcher_runtime import ensure_system_ssl_trust
+
+    # Fixes the classifier's "Connection error" failure on Linux dev hosts
+    # behind a corporate SSL intercept (Python httpx uses certifi by default;
+    # the intercept CA only lives in the system keystore). No-op elsewhere.
+    ensure_system_ssl_trust()
 
     routing_profiles = getattr(args, "routing_profiles", None)
+    deterministic = _deterministic_mode_requested(args)
+    if deterministic and routing_profiles:
+        raise SystemExit(
+            "launch claude: --deterministic and --routing-profiles are "
+            "mutually exclusive. --deterministic is shorthand for a "
+            "built-in classifier-routing chain; --routing-profiles loads "
+            "a user YAML bundle."
+        )
     if not args.dry_run:
         maybe_bootstrap_launch_config(
             args,
@@ -310,7 +343,7 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
     configured_route = configured_launch.effective_route()
     _warn_if_legacy_random_config(configured_route, target="claude")
     route = route_from_launch_args(args, configured_route)
-    if not (routing_profiles and not route.model):
+    if not deterministic and not (routing_profiles and not route.model):
         require_route_model(route, target="claude")
 
     api_key, base_url = resolve_launch_connectivity(
@@ -324,23 +357,93 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
         default_api_key=api_key,
         default_base_url=base_url,
     )
+    weak_connectivity = resolve_route_tier_connectivity(
+        target="claude",
+        route=route,
+        tier=WEAK_TIER,
+        default_api_key=api_key,
+        default_base_url=base_url,
+    )
     claude_args = strip_forwarded_args(args.claude_args)
 
     if args.dry_run:
+        dry_run_classifier_model: str | None = None
+        dry_run_profile: str | None = None
+        dry_run_min_confidence: float | None = None
+        dry_run_route = route
+        if deterministic:
+            deterministic_config = build_deterministic_routing_config(
+                LaunchRouteConfig(
+                    type="deterministic",
+                    model=getattr(args, "model", None),
+                    weak_model=getattr(args, "weak_model", None),
+                ),
+                primary=placeholder_launch_tier_key(primary_connectivity),
+                weak=placeholder_launch_tier_key(weak_connectivity),
+                classifier_model=getattr(args, "classifier_model", None),
+                profile_name=getattr(args, "profile", None),
+                classifier_min_confidence=getattr(
+                    args, "classifier_min_confidence", None,
+                ),
+                backend_format=BackendFormat.OPENAI,
+                timeout=args.timeout,
+            )
+            dry_run_route = LaunchRouteConfig(
+                type="deterministic",
+                model=deterministic_config.strong.model,
+                weak_model=deterministic_config.weak.model,
+            )
+            dry_run_classifier_model = deterministic_config.classifier.model
+            dry_run_profile = deterministic_config.profile_name
+            dry_run_min_confidence = deterministic_config.classifier_min_confidence
         print(format_dry_run(
             target="claude",
-            route=route,
+            route=dry_run_route,
             base_url=primary_connectivity.base_url,
             api_key_set=bool(primary_connectivity.api_key),
             port=args.port,
             timeout=args.timeout,
             forwarded_args=claude_args,
+            classifier_model=dry_run_classifier_model,
+            profile=dry_run_profile,
+            classifier_min_confidence=dry_run_min_confidence,
         ))
         return
 
     intake = resolve_launch_intake_config(
         args, target="claude", default_app="claude-code-switchyard",
     )
+
+    if deterministic:
+        primary_connectivity = require_launch_tier_key(
+            target="claude",
+            tier=PRIMARY_TIER,
+            connectivity=primary_connectivity,
+        )
+        weak_connectivity = placeholder_launch_tier_key(weak_connectivity)
+        deterministic_config = build_deterministic_routing_config(
+            LaunchRouteConfig(
+                type="deterministic",
+                model=getattr(args, "model", None),
+                weak_model=getattr(args, "weak_model", None),
+            ),
+            primary=primary_connectivity,
+            weak=weak_connectivity,
+            classifier_model=getattr(args, "classifier_model", None),
+            profile_name=getattr(args, "profile", None),
+            classifier_min_confidence=getattr(
+                args, "classifier_min_confidence", None,
+            ),
+            backend_format=BackendFormat.OPENAI,
+            timeout=args.timeout,
+        )
+        raise SystemExit(launch_claude_deterministic_routing(
+            config=deterministic_config,
+            port=args.port,
+            claude_args=claude_args,
+            intake=intake,
+            discovery_disabled=bool(getattr(args, "no_model_discovery", False)),
+        ))
 
     if routing_profiles and not route.model:
         from switchyard.cli.route_bundle import load_route_bundle_registry
@@ -373,12 +476,24 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
 def cmd_launch_codex(args: argparse.Namespace) -> None:
     """Start a proxy and spawn ``codex`` against it.
 
-    Same shape as :func:`cmd_launch_claude`: single ``--model`` or
-    ``--routing-profiles FILE``.
+    Same shape as :func:`cmd_launch_claude`: single ``--model``,
+    ``--routing-profiles FILE``, or ``--deterministic``.
     """
-    from switchyard.cli.launchers.codex_cli_launcher import launch_codex
+    from switchyard.cli.launchers.codex_cli_launcher import (
+        launch_codex,
+        launch_codex_deterministic_routing,
+    )
+    from switchyard.cli.launchers.launcher_runtime import ensure_system_ssl_trust
+
+    ensure_system_ssl_trust()
 
     routing_profiles = getattr(args, "routing_profiles", None)
+    deterministic = _deterministic_mode_requested(args)
+    if deterministic and routing_profiles:
+        raise SystemExit(
+            "launch codex: --deterministic and --routing-profiles are "
+            "mutually exclusive."
+        )
     if not args.dry_run:
         maybe_bootstrap_launch_config(
             args,
@@ -389,7 +504,7 @@ def cmd_launch_codex(args: argparse.Namespace) -> None:
     configured_route = configured_launch.effective_route()
     _warn_if_legacy_random_config(configured_route, target="codex")
     route = route_from_launch_args(args, configured_route)
-    if not (routing_profiles and not route.model):
+    if not deterministic and not (routing_profiles and not route.model):
         require_route_model(route, target="codex")
 
     api_key, base_url = resolve_launch_connectivity(
@@ -402,23 +517,93 @@ def cmd_launch_codex(args: argparse.Namespace) -> None:
         default_api_key=api_key,
         default_base_url=base_url,
     )
+    weak_connectivity = resolve_route_tier_connectivity(
+        target="codex",
+        route=route,
+        tier=WEAK_TIER,
+        default_api_key=api_key,
+        default_base_url=base_url,
+    )
     codex_args = strip_forwarded_args(args.codex_args)
 
     if args.dry_run:
+        dry_run_classifier_model: str | None = None
+        dry_run_profile: str | None = None
+        dry_run_min_confidence: float | None = None
+        dry_run_route = route
+        if deterministic:
+            deterministic_config = build_deterministic_routing_config(
+                LaunchRouteConfig(
+                    type="deterministic",
+                    model=getattr(args, "model", None),
+                    weak_model=getattr(args, "weak_model", None),
+                ),
+                primary=placeholder_launch_tier_key(primary_connectivity),
+                weak=placeholder_launch_tier_key(weak_connectivity),
+                classifier_model=getattr(args, "classifier_model", None),
+                profile_name=getattr(args, "profile", None),
+                classifier_min_confidence=getattr(
+                    args, "classifier_min_confidence", None,
+                ),
+                backend_format=BackendFormat.OPENAI,
+                timeout=args.timeout,
+            )
+            dry_run_route = LaunchRouteConfig(
+                type="deterministic",
+                model=deterministic_config.strong.model,
+                weak_model=deterministic_config.weak.model,
+            )
+            dry_run_classifier_model = deterministic_config.classifier.model
+            dry_run_profile = deterministic_config.profile_name
+            dry_run_min_confidence = deterministic_config.classifier_min_confidence
         print(format_dry_run(
             target="codex",
-            route=route,
+            route=dry_run_route,
             base_url=primary_connectivity.base_url,
             api_key_set=bool(primary_connectivity.api_key),
             port=args.port,
             timeout=args.timeout,
             forwarded_args=codex_args,
+            classifier_model=dry_run_classifier_model,
+            profile=dry_run_profile,
+            classifier_min_confidence=dry_run_min_confidence,
         ))
         return
 
     intake = resolve_launch_intake_config(
         args, target="codex", default_app="codex-switchyard",
     )
+
+    if deterministic:
+        primary_connectivity = require_launch_tier_key(
+            target="codex",
+            tier=PRIMARY_TIER,
+            connectivity=primary_connectivity,
+        )
+        weak_connectivity = placeholder_launch_tier_key(weak_connectivity)
+        deterministic_config = build_deterministic_routing_config(
+            LaunchRouteConfig(
+                type="deterministic",
+                model=getattr(args, "model", None),
+                weak_model=getattr(args, "weak_model", None),
+            ),
+            primary=primary_connectivity,
+            weak=weak_connectivity,
+            classifier_model=getattr(args, "classifier_model", None),
+            profile_name=getattr(args, "profile", None),
+            classifier_min_confidence=getattr(
+                args, "classifier_min_confidence", None,
+            ),
+            backend_format=BackendFormat.OPENAI,
+            timeout=args.timeout,
+        )
+        raise SystemExit(launch_codex_deterministic_routing(
+            config=deterministic_config,
+            port=args.port,
+            codex_args=codex_args,
+            intake=intake,
+            discovery_disabled=bool(getattr(args, "no_model_discovery", False)),
+        ))
 
     if routing_profiles and not route.model:
         from switchyard.cli.route_bundle import load_route_bundle_registry

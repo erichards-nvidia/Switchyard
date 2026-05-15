@@ -25,7 +25,7 @@ CONFIG_FILENAME = "config.json"
 CREDENTIALS_FILENAME = "credentials.json"
 
 LaunchTarget = Literal["claude", "codex"]
-LaunchRouteType = Literal["single", "random"]
+LaunchRouteType = Literal["single", "random", "deterministic"]
 PRIMARY_TIER = "primary"
 WEAK_TIER = "weak"
 
@@ -206,6 +206,8 @@ def _route_type_value(data: Mapping[str, object], key: str) -> LaunchRouteType |
         return "single"
     if value == "random":
         return "random"
+    if value == "deterministic":
+        return "deterministic"
     return None
 
 

@@ -32,6 +32,9 @@ from switchyard.lib.switchyard import Switchyard
 
 if TYPE_CHECKING:
     from switchyard.lib.backends.llm_target import LlmTarget
+    from switchyard.lib.factories.deterministic_routing import (
+        DeterministicRoutingConfig,
+    )
     from switchyard.lib.factories.latency_service import (
         LatencyServiceEndpoint,
     )
@@ -507,6 +510,85 @@ class SwitchyardRecipes:
         return _bundle_to_switchyard(
             MiddlewareBundle.from_factory(
                 OSSRouterFactory(
+                    stats_accumulator=stats_accumulator,
+                    pre_routing_request_processors=pre_routing_request_processors,
+                ),
+                config,
+            ),
+            extra_request_processors=extra_request_processors,
+            extra_response_processors=extra_response_processors,
+        )
+
+    # ------------------------------------------------------------------
+    # Deterministic Routing — LLM-classifier strong/weak dispatch
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def deterministic_routing_recipe(
+        config: DeterministicRoutingConfig,
+        *,
+        stats_accumulator: StatsAccumulator | None = None,
+        pre_routing_request_processors: Sequence[RequestProcessor] = (),
+        extra_request_processors: Sequence[RequestProcessor] = (),
+        extra_response_processors: Sequence[ResponseProcessor] = (),
+    ) -> Switchyard:
+        """Content-aware strong/weak routing via an LLM classifier.
+
+        Chain:
+        ``[Stats, *pre_routing, LLMClassifierRequestProcessor,
+        SignalTierSelectorRequestProcessor]
+        → DeterministicRoutingLLMBackend → [StatsResponseProcessor]
+        → TranslationEngine``.
+
+        For each inbound request the chain runs three stages before the
+        dispatch backend: (1) the classifier LLM call extracts a
+        profile-typed :class:`RouteDecision`; (2) the tier selector
+        collapses the four abstract :class:`RouteTier` values into the
+        two concrete labels (``"strong"`` / ``"weak"``) per the
+        profile's tier mapping; (3) the dispatch backend forwards to
+        the matching tier's Rust-native backend. Routing is content-aware,
+        not a coin flip — the actual split depends on traffic mix.
+
+        Default tier on classifier abstain / unknown label is strong
+        ("fail safer, not cheaper").
+
+        Example — the validated TB-Lite trio::
+
+            from switchyard import (
+                DeterministicRoutingPresets, SwitchyardRecipes,
+            )
+
+            config = DeterministicRoutingPresets.coding_agent_default(
+                api_key=nvidia_api_key,
+            )
+            switchyard = SwitchyardRecipes.deterministic_routing_recipe(config)
+
+        Args:
+            config: Full deterministic-routing configuration (strong /
+                weak / classifier targets, profile, classifier knobs).
+                Build via :class:`DeterministicRoutingPresets` for the
+                shipping bundle, or :class:`DeterministicRoutingConfig`
+                for full control.
+            stats_accumulator: Optional shared accumulator so an external
+                stats endpoint and the chain land in the same bucket.
+            pre_routing_request_processors: Processors that run after
+                stats start-time stamping but before the classifier call.
+            extra_request_processors: Processors appended after the tier
+                selector (rare — most callers want pre-routing
+                processors).
+            extra_response_processors: Processors appended after the
+                stats response processor.
+        """
+        # Local import: pulls in the factory (and transitively the
+        # classifier + router primitives) only when this recipe is
+        # actually called. Mirrors ``random_routing_recipe``.
+        from switchyard.lib.factories.deterministic_routing.factory import (
+            DeterministicRoutingFactory,
+        )
+
+        return _bundle_to_switchyard(
+            MiddlewareBundle.from_factory(
+                DeterministicRoutingFactory(
                     stats_accumulator=stats_accumulator,
                     pre_routing_request_processors=pre_routing_request_processors,
                 ),

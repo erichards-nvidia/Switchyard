@@ -151,6 +151,20 @@ class LLMClassifierConfig(BaseModel):
     classifier is non-reasoning, but never below ~600 (small JSON
     schemas need at least that)."""
 
+    dump_signals_to_stderr: bool = True
+    """Emit one ``classifier_signals={...}`` JSON line to ``sys.stderr``
+    per classifier call.
+
+    Defaults ``True`` for the benchmark-server entrypoint, where the
+    server's stderr is captured to a per-run log file and the lines are
+    grepped post-hoc to tally tier-selection distributions. **Disabled
+    by callers that share stderr with an interactive TUI** (e.g. the
+    ``switchyard launch claude --deterministic`` /
+    ``launch codex --deterministic`` paths, where the proxy runs in
+    the same process as the spawned coding agent and bare stderr writes
+    bleed into the agent's terminal rendering). Toggled off in
+    :class:`DeterministicRoutingFactory` for that reason."""
+
     disable_reasoning: bool = True
     """Pass ``chat_template_kwargs.enable_thinking=False`` via
     ``extra_body`` so reasoning models (DeepSeek V4 Flash / V4 Pro,
@@ -288,6 +302,14 @@ class LLMClassifierRequestProcessor(RequestProcessor):
                 api_key=config.api_key,
                 base_url=config.base_url,
                 timeout=config.timeout_s,
+                # Disable the OpenAI SDK's default 2-retry budget on the
+                # classifier path. With slow / cold-start upstreams (e.g.
+                # DeepSeek V4 Flash on NVIDIA Inference Hub) the SDK's
+                # exponential-backoff retries compound to >60s wall time on
+                # what's meant to be a 30s ceiling. Our own ``fail_open``
+                # fallback is the right surface for "classifier didn't
+                # answer in time" — let it fire cleanly at ``timeout_s``.
+                max_retries=0,
             ),
             signal_schema=signal_schema,
             structured_output_mode=config.structured_output_mode,
@@ -337,15 +359,18 @@ class LLMClassifierRequestProcessor(RequestProcessor):
         # which does not pick up non-uvicorn package loggers. Grep
         # ``classifier_signals=`` to tally the distribution of
         # turn_type / scope / tool_count / recommended_tier per run.
-        try:
-            signals_payload: dict[str, Any] = signals.model_dump(mode="json")
-        except Exception:
-            signals_payload = {"abstain": True}
-        signals_payload["policy_tier"] = signals.policy_tier().value
-        sys.stderr.write(
-            f"classifier_signals={json.dumps(signals_payload, sort_keys=True)}\n"
-        )
-        sys.stderr.flush()
+        # Disabled by interactive launcher callers — see
+        # :attr:`LLMClassifierConfig.dump_signals_to_stderr`.
+        if self._config.dump_signals_to_stderr:
+            try:
+                signals_payload: dict[str, Any] = signals.model_dump(mode="json")
+            except Exception:
+                signals_payload = {"abstain": True}
+            signals_payload["policy_tier"] = signals.policy_tier().value
+            sys.stderr.write(
+                f"classifier_signals={json.dumps(signals_payload, sort_keys=True)}\n"
+            )
+            sys.stderr.flush()
         return request
 
     async def _record_classifier_call(

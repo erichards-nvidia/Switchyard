@@ -25,6 +25,9 @@ def _string(value: object) -> str | None:
     return value if isinstance(value, str) else None
 
 
+_TIERED_ROUTE_TYPES = frozenset({"random", "deterministic"})
+
+
 def _format_route(route: Mapping[str, object]) -> list[str]:
     route_type = _string(route.get("type")) or "single"
     lines = [f"route: {route_type}"]
@@ -32,7 +35,7 @@ def _format_route(route: Mapping[str, object]) -> list[str]:
     if model:
         lines.append(f"model: {model}")
     weak_model = _string(route.get("weak_model"))
-    if route_type == "random" and weak_model:
+    if route_type in _TIERED_ROUTE_TYPES and weak_model:
         lines.append(f"weak model: {weak_model}")
     probability = route.get("strong_probability")
     if route_type == "random" and isinstance(probability, (int, float)):
@@ -47,10 +50,10 @@ def _format_route(route: Mapping[str, object]) -> list[str]:
         lines.append(f"API key override: {primary_api_key}")
     weak_endpoint = _mapping(endpoints.get(WEAK_TIER))
     weak_base_url = _string(weak_endpoint.get("base_url"))
-    if route_type == "random" and weak_base_url:
+    if route_type in _TIERED_ROUTE_TYPES and weak_base_url:
         lines.append(f"weak base URL override: {weak_base_url}")
     weak_api_key = _string(weak_endpoint.get("api_key"))
-    if route_type == "random" and weak_api_key:
+    if route_type in _TIERED_ROUTE_TYPES and weak_api_key:
         lines.append(f"weak API key override: {weak_api_key}")
     return lines
 
@@ -120,8 +123,17 @@ def format_dry_run(
     port: int | None,
     timeout: float | None,
     forwarded_args: list[str],
+    classifier_model: str | None = None,
+    profile: str | None = None,
+    classifier_min_confidence: float | None = None,
 ) -> str:
-    """Render resolved launch settings without exposing secrets."""
+    """Render resolved launch settings without exposing secrets.
+
+    The optional ``classifier_*`` and ``profile`` kwargs are populated by
+    the deterministic-routing dispatch path so the dry-run reports the
+    classifier LLM and policy fields that aren't carried on
+    :class:`LaunchRouteConfig`.
+    """
 
     lines = [
         f"Switchyard launch dry run: {target}",
@@ -132,6 +144,13 @@ def format_dry_run(
     ]
     for route_line in format_route_config(route):
         lines.append(route_line)
+    if route.type == "deterministic":
+        if classifier_model:
+            lines.append(f"classifier model: {classifier_model}")
+        if profile:
+            lines.append(f"profile: {profile}")
+        if classifier_min_confidence is not None:
+            lines.append(f"min confidence: {classifier_min_confidence:.2f}")
     if forwarded_args:
         lines.append(f"forwarded args: {' '.join(forwarded_args)}")
     return "\n".join(lines)

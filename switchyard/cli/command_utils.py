@@ -19,7 +19,7 @@ from switchyard.cli.tui.tui_session import TuiSession
 
 logger = logging.getLogger(__name__)
 
-ROUTING_MODE_CHOICES: list[str] = ["single", "random"]
+ROUTING_MODE_CHOICES: list[str] = ["single", "random", "deterministic"]
 
 
 def quiet_dependency_loggers() -> None:

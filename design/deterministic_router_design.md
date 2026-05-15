@@ -74,3 +74,22 @@ The split keeps each part easy to test and change:
 - Backend delivery can reuse existing Switchyard behavior instead of creating a new LLM call path.
 
 This gives us a router that is predictable, inspectable, and practical to ship incrementally.
+
+## Production Promotion
+
+The chain graduated from `switchyard.experimental.deterministic_routing` to `switchyard.router.*`
+after end-to-end validation on Terminal-Bench Lite (88.0% solve vs 84.9% force-strong at ~−25%
+cost on the 100-task `openthoughts-tblite@2.0` sweep at 2026-05). Concrete shipping artifacts:
+
+- **Factory** — `switchyard/lib/factories/deterministic_routing/factory.py` (`DeterministicRoutingFactory`).
+- **Config** — `switchyard/lib/factories/deterministic_routing/config.py` (`DeterministicRoutingConfig`).
+- **Preset** — `switchyard/lib/factories/deterministic_routing/deterministic_routing_presets.py`
+  (`DeterministicRoutingPresets.coding_agent_default` returns the validated trio).
+- **Recipe** — `SwitchyardRecipes.deterministic_routing_recipe(config)` in
+  `switchyard/lib/recipes.py`.
+- **Launcher CLI** — `switchyard launch claude --deterministic` and
+  `switchyard launch codex --deterministic` (see
+  `docs/claude_code_routing.md`).
+
+The original benchmark entrypoint (`benchmark/run_llm_classifier_server.py`) still exists for
+`force-strong` / `force-weak` baseline runs, which the launcher CLI does not expose.

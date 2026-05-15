@@ -5,12 +5,14 @@
 
 from switchyard.cli.routing.route_builder import (
     LaunchTierConnectivity,
+    build_deterministic_routing_config,
     build_random_routing_config,
     require_route_model,
 )
 
 __all__ = [
     "LaunchTierConnectivity",
+    "build_deterministic_routing_config",
     "build_random_routing_config",
     "require_route_model",
 ]

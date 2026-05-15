@@ -1,0 +1,90 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Config dataclass for the deterministic (LLM-classifier) routing recipe."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
+
+from switchyard.lib.backends.llm_target import LlmTarget, coerce_llm_target
+
+ProfileName = Literal["general", "coding_agent", "openclaw"]
+
+
+class DeterministicRoutingConfig(BaseModel):
+    """Bundle configuration for the deterministic (LLM-classifier) routing recipe.
+
+    A strong/weak tier pair plus a classifier LLM target. The classifier
+    inspects each request and decides which tier to dispatch to via the
+    profile's tier mapping; routing is content-aware, not a coin flip.
+
+    Attributes:
+        strong: Strong tier (typically the higher-quality model).
+            Selected when the classifier collapses
+            ``RouteTier.COMPLEX`` / ``RouteTier.REASONING`` (and per
+            profile rules, also on tool-planning escalation).
+        weak: Weak tier (typically the cheap / fast model). Selected
+            when the classifier returns ``RouteTier.SIMPLE`` (and,
+            depending on profile, ``RouteTier.MEDIUM``).
+        classifier: Target for the classifier LLM call itself.
+            ``model`` / ``base_url`` / ``api_key`` are extracted at
+            build time; ``format``, ``extra_body``, ``extra_headers``
+            are ignored (the classifier client owns its own structured-
+            output mechanics and the DeepSeek
+            ``chat_template_kwargs.enable_thinking=False`` knob is
+            applied via :class:`LLMClassifierConfig.disable_reasoning`).
+        profile_name: Selects which :class:`LLMClassifierPresets` factory
+            bundles the classifier prompt + JSON schema + tier mapping.
+        classifier_min_confidence: Below this floor the tier selector
+            falls back to the profile's ``default_tier`` (strong).
+            ``0.0`` (default) honors every non-abstain classification.
+        classifier_fail_open: When ``True`` (default), classifier errors
+            stamp abstain signals and fall back to the default tier.
+            When ``False``, classifier errors propagate as 5xx.
+        classifier_recent_turn_window: Number of trailing turns the
+            classifier sees in addition to the system + first-user
+            anchors. ``4`` matches the validated benchmark default for
+            agent-loop traffic.
+        classifier_timeout_s: Per-call timeout for the classifier LLM
+            (seconds). Defaults to ``30`` — the classifier fails open at
+            timeout, so a short floor bounds tail latency without losing
+            availability.
+        enable_stats: Wire stats request/response processors and per-
+            tier :class:`StatsLlmBackend` wrappers. Default ``True``.
+        preset: Optional name of the
+            :class:`DeterministicRoutingPresets` factory that produced
+            this config — surfaced via ``GET /v1/routing/stats`` so
+            saved stats files self-document which shipping bundle was
+            used.
+    """
+
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
+    strong: LlmTarget
+    weak: LlmTarget
+    classifier: LlmTarget
+    profile_name: ProfileName = "coding_agent"
+    classifier_min_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    classifier_fail_open: bool = True
+    classifier_recent_turn_window: int = Field(default=4, ge=0)
+    classifier_timeout_s: float = Field(default=30.0, gt=0.0)
+    enable_stats: bool = True
+    preset: str | None = None
+
+    @field_validator("strong", "weak", "classifier", mode="before")
+    @classmethod
+    def _coerce_target(cls, value: object, info: ValidationInfo) -> LlmTarget:
+        return coerce_llm_target(value, default_id=info.field_name or "target")
+
+    @field_validator("strong", "weak", "classifier")
+    @classmethod
+    def _target_model_non_empty(cls, tier: LlmTarget) -> LlmTarget:
+        if not tier.model:
+            raise ValueError("target.model must be a non-empty string")
+        return tier
+
+
+__all__ = ["DeterministicRoutingConfig", "ProfileName"]

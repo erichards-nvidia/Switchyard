@@ -15,6 +15,9 @@ from switchyard.lib.stats_accumulator import StatsAccumulator
 TIER_BREAKDOWN_ROWS = 3
 """Footer height for random-routing sessions: aggregate + strong + weak rows."""
 
+CLASSIFIER_BREAKDOWN_ROWS = 4
+"""Footer height for deterministic-routing sessions: aggregate + strong + weak + classifier."""
+
 
 class LiveStatsFooter:
     """Render live Switchyard request/token stats for ``ShellTUI``.
@@ -32,13 +35,15 @@ class LiveStatsFooter:
         health: ProxyHealthMonitor,
         *,
         tier_breakdown: bool = False,
+        classifier_breakdown: bool = False,
         per_model_rows: int = 0,
         registry: MiddlewareRegistry | None = None,
     ) -> None:
         self._stats = stats
         self._default_model_short = model.split("/")[-1]
         self._health = health
-        self._tier_breakdown = tier_breakdown
+        self._tier_breakdown = tier_breakdown or classifier_breakdown
+        self._classifier_breakdown = classifier_breakdown
         # When ``per_model_rows > 0`` the footer renders an aggregate row
         # (no model name) plus one indented row for the currently-active
         # OUTBOUND model — identified by which model in the snapshot's
@@ -71,6 +76,8 @@ class LiveStatsFooter:
         """
         if self._per_model_rows > 0:
             return 1 + self._per_model_rows
+        if self._classifier_breakdown:
+            return CLASSIFIER_BREAKDOWN_ROWS
         if self._tier_breakdown:
             return TIER_BREAKDOWN_ROWS
         return 1
@@ -149,6 +156,8 @@ class LiveStatsFooter:
             self._append_per_model_rows(rows, snapshot)
         elif self._tier_breakdown:
             self._append_tier_rows(rows, snapshot)
+        if self._classifier_breakdown:
+            self._append_classifier_row(rows, snapshot)
         return rows
 
     def _append_per_model_rows(
@@ -231,6 +240,11 @@ class LiveStatsFooter:
         snapshot: Mapping[str, object],
     ) -> None:
         tiers = _mapping_value(snapshot, "tiers")
+        max_tier_rows = (
+            CLASSIFIER_BREAKDOWN_ROWS - 1
+            if self._classifier_breakdown
+            else TIER_BREAKDOWN_ROWS
+        )
         for tier_name in ("strong", "weak"):
             tier_stats = _mapping_value(tiers, tier_name)
             if not tier_stats:
@@ -239,26 +253,63 @@ class LiveStatsFooter:
             calls = _int_value(tier_stats, "calls")
             prompt_tokens = _int_value(tier_stats, "prompt_tokens")
             completion_tokens = _int_value(tier_stats, "completion_tokens")
-            tier_label = tier_name.ljust(6)
-            m_short = name.split("/")[-1]
-            row_plain = (
-                f"   {tier_label}  {m_short}  "
-                f"{calls:,} req · {prompt_tokens:,} in  "
-                f"{completion_tokens:,} out"
-            )
-            row_styled = (
-                f"\x1b[2m   {tier_label}\x1b[0m  "
-                f"\x1b[1m{m_short}\x1b[0m  "
-                f"\x1b[2m{calls:,} req · \x1b[0m"
-                f"\x1b[96m{prompt_tokens:,}\x1b[0m in  "
-                f"\x1b[92m{completion_tokens:,}\x1b[0m out"
-            )
-            rows.append((row_styled, len(row_plain)))
-            if len(rows) >= TIER_BREAKDOWN_ROWS:
+            rows.append(_format_breakdown_row(
+                label=tier_name,
+                model=name,
+                calls=calls,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+            ))
+            if len(rows) >= max_tier_rows:
                 break
 
-        while len(rows) < TIER_BREAKDOWN_ROWS:
+        while len(rows) < max_tier_rows:
             rows.append(("", 0))
+
+    def _append_classifier_row(
+        self,
+        rows: list[tuple[str, int]],
+        snapshot: Mapping[str, object],
+    ) -> None:
+        classifier = _mapping_value(snapshot, "classifier")
+        models = _mapping_value(classifier, "models")
+        first_model_id = next(iter(models), None)
+        if first_model_id is None:
+            rows.append(("", 0))
+            return
+        model_stats = _mapping_value(models, first_model_id)
+        rows.append(_format_breakdown_row(
+            label="classif",
+            model=first_model_id,
+            calls=_int_value(model_stats, "calls"),
+            prompt_tokens=_int_value(model_stats, "prompt_tokens"),
+            completion_tokens=_int_value(model_stats, "completion_tokens"),
+        ))
+
+
+def _format_breakdown_row(
+    *,
+    label: str,
+    model: str,
+    calls: int,
+    prompt_tokens: int,
+    completion_tokens: int,
+) -> tuple[str, int]:
+    tier_label = label.ljust(7)
+    m_short = model.split("/")[-1]
+    row_plain = (
+        f"   {tier_label}  {m_short}  "
+        f"{calls:,} req · {prompt_tokens:,} in  "
+        f"{completion_tokens:,} out"
+    )
+    row_styled = (
+        f"\x1b[2m   {tier_label}\x1b[0m  "
+        f"\x1b[1m{m_short}\x1b[0m  "
+        f"\x1b[2m{calls:,} req · \x1b[0m"
+        f"\x1b[96m{prompt_tokens:,}\x1b[0m in  "
+        f"\x1b[92m{completion_tokens:,}\x1b[0m out"
+    )
+    return (row_styled, len(row_plain))
 
 
 def _mapping_value(data: Mapping[str, object], key: str) -> Mapping[str, object]:

@@ -115,6 +115,40 @@ switchyard launch claude [OPTIONS] [-- CLAUDE_ARGS...]
 | `--timeout` | SDK default | Request timeout in seconds |
 | `CLAUDE_ARGS` | — | Everything after `--` is forwarded verbatim to `claude` |
 
+## Deterministic (LLM-classifier) routing
+
+`switchyard launch claude --deterministic` (and `switchyard launch codex --deterministic`) wires the launcher to the **LLM-classifier deterministic routing chain**. For each request a cheap classifier LLM inspects the recent turns and routes to strong or weak based on the classifier's read of difficulty / tool-planning / scope — **content-aware, not a coin flip**. There is no `--strong-probability` knob; the actual split is a function of the traffic mix.
+
+```bash
+export NVIDIA_API_KEY="your-nvidia-key"
+switchyard launch claude --deterministic    # zero other flags
+switchyard launch codex --deterministic     # zero other flags
+```
+
+The flag opts in to the validated TB-Lite coding-agent trio (no model flags required):
+
+| Tier | Default model |
+|---|---|
+| Strong | `azure/anthropic/claude-opus-4-6` (Azure, not Bedrock — AWS Bedrock caps `toolSpec.name` at 64 chars and Claude Code's MCP plugin tool names routinely exceed that. Azure has no cap.) |
+| Weak | `nvidia/deepseek-ai/evals-deepseek-v4-pro` |
+| Classifier | `nvidia/deepseek-ai/deepseek-v4-flash` |
+| Profile | `coding_agent` (SIMPLE+MEDIUM→weak, COMPLEX/REASONING→strong, with tool-planning escalation) |
+
+Validated on the 100-task `openthoughts-tblite@2.0` Terminal-Bench sweep at 2026-05: **88.0% classifier vs 84.9% force-strong at ~−25% cost vs all-strong** (see `.agents/skills/tb-lite-llm-classifier/SKILL.md`).
+
+`--deterministic` options:
+
+| Flag | Default | Description |
+|---|---|---|
+| `--deterministic` | — | Opt in to the LLM-classifier chain. Mutually exclusive with `--preset` and `--routing random`. |
+| `--model` | `azure/anthropic/claude-opus-4-6` | Override the strong tier model id. |
+| `--weak-model` | `nvidia/deepseek-ai/evals-deepseek-v4-pro` | Override the weak tier model id. |
+| `--classifier-model` | `nvidia/deepseek-ai/deepseek-v4-flash` | Override the classifier LLM. Should be cheap + fast + long-context (every inbound request burns one classifier call). |
+| `--profile` | `coding_agent` | Classifier profile (`general` / `coding_agent` / `openclaw`). Each profile bundles a system prompt + JSON schema + tier mapping. |
+| `--classifier-min-confidence` | `0.0` | Below this floor the tier selector falls back to strong ("fail safer, not cheaper"). |
+
+The classifier itself is *not* registered as a user-selectable tier — it's the routing logic, not a destination. Claude Code's `/model` picker still surfaces the strong and weak models as direct overrides.
+
 ## Advanced: RouteLLM strong/weak routing
 
 For intelligent strong/weak routing instead of pinning to a single model, use the `random_routing_recipe` with RouteLLM. It routes traffic between two models with configurable probabilities — PinchBench shows 90.0% top accuracy vs 88.7% all-strong, essentially free cost savings.

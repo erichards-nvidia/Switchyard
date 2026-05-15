@@ -25,6 +25,39 @@ _debug_file_handler: logging.FileHandler | None = None
 log = logging.getLogger(__name__)
 
 
+#: System CA bundle paths to try (Debian/Ubuntu, RHEL/CentOS/Fedora).
+_SYSTEM_CA_BUNDLE_CANDIDATES = (
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/ssl/cert.pem",
+)
+
+
+def ensure_system_ssl_trust() -> None:
+    """Point Python's TLS at the system CA bundle when one is available.
+
+    The classifier path uses the OpenAI Python SDK → httpx, which defaults
+    to certifi's CA bundle. On Linux dev environments behind a corporate
+    outbound SSL intercept (NVIDIA dev boxes are one), certifi doesn't
+    include the intercept CA — every classifier call fails with
+    ``Connection error`` at TLS handshake. Curl and the Rust backend
+    (``rustls-tls-native-roots`` feature) use the OS keystore at
+    ``/etc/ssl/certs/ca-certificates.crt`` which *does* include the
+    intercept CA. Setting ``SSL_CERT_FILE`` tells Python's httpx /
+    OpenAI SDK to do the same.
+
+    No-op when ``SSL_CERT_FILE`` is already set (user override wins) or
+    when no known system bundle path exists (macOS without an explicit
+    bundle; we don't touch the Mac keychain path).
+    """
+    if os.environ.get("SSL_CERT_FILE"):
+        return
+    for candidate in _SYSTEM_CA_BUNDLE_CANDIDATES:
+        if os.path.exists(candidate):
+            os.environ["SSL_CERT_FILE"] = candidate
+            return
+
+
 def find_free_port() -> int:
     """Bind to ``127.0.0.1:0``, let the OS pick, return the chosen port."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -91,7 +124,20 @@ def configure_debug_file_logging(*, display_model: str) -> Path:
     if _debug_file_handler is not None:
         _debug_file_handler.close()
 
-    file_handler = logging.FileHandler(log_path, mode="w", encoding="utf-8")
+    # Truncate any prior file under this pid (only matters if a stale launch
+    # left one behind), then open the FileHandler in append + delay mode.
+    # Background: uvicorn's startup runs `logging.config.dictConfig(...)`,
+    # which internally calls `logging.shutdown()` on every registered handler.
+    # `FileHandler.close()` then sets `stream=None` AND sets `_closed=True`.
+    # If we'd opened in mode="w", `FileHandler.emit()` refuses to reopen the
+    # stream (to avoid silently truncating the file a second time), and every
+    # subsequent log line vanishes — the handler is still attached but
+    # streamless. Append + delay sidesteps this: the handler is allowed to
+    # reopen its stream on demand, and the file content is preserved.
+    log_path.write_text("", encoding="utf-8")
+    file_handler = logging.FileHandler(
+        log_path, mode="a", encoding="utf-8", delay=True,
+    )
     _debug_file_handler = file_handler
     file_handler.setLevel(logging.DEBUG)
     file_handler.setFormatter(logging.Formatter(
