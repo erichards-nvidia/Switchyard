@@ -24,7 +24,8 @@ pub struct ModelCapabilities {
 pub struct ModelEntry {
     pub model_id: ModelId,
     pub display_name: String,
-    pub factory_id: FactoryId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub factory_id: Option<FactoryId>,
     pub backend_id: BackendId,
     pub routing_profile_id: Option<RoutingProfileId>,
     pub capabilities: ModelCapabilities,
@@ -41,7 +42,23 @@ impl ModelEntry {
         Self {
             model_id,
             display_name: display_name.into(),
-            factory_id,
+            factory_id: Some(factory_id),
+            backend_id,
+            routing_profile_id: None,
+            capabilities: ModelCapabilities::default(),
+        }
+    }
+
+    /// Creates a registry entry for a chain assembled from typed config rather than a factory.
+    pub fn configured_chain(
+        model_id: ModelId,
+        display_name: impl Into<String>,
+        backend_id: BackendId,
+    ) -> Self {
+        Self {
+            model_id,
+            display_name: display_name.into(),
+            factory_id: None,
             backend_id,
             routing_profile_id: None,
             capabilities: ModelCapabilities::default(),

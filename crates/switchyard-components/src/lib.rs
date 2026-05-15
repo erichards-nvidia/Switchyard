@@ -8,6 +8,7 @@
 //! response processors, and recipes.
 
 pub mod backends;
+pub mod config;
 pub mod intake;
 pub mod recipes;
 pub mod request_processors;
@@ -16,8 +17,14 @@ pub mod stats;
 mod telemetry;
 
 pub use backends::{
-    AnthropicNativeBackend, LlmTargetBackend, MultiLlmBackend, MultiLlmBackendSelection,
-    MultiLlmSelectionReason, OpenAiNativeBackend, OpenAiPassthroughBackend, StatsLlmBackend,
+    AnthropicNativeBackend, AnthropicNativeBackendConfig, BackendConfig, LlmTargetBackend,
+    MultiLlmBackend, MultiLlmBackendConfig, MultiLlmBackendSelection, MultiLlmSelectionReason,
+    OpenAiNativeBackend, OpenAiNativeBackendConfig, OpenAiPassthroughBackend, StatsLlmBackend,
+    StatsLlmBackendConfig,
+};
+pub use config::{
+    BuildResources, ChainConfig, ComponentCatalog, MiddlewareConfig, PipelineConfig,
+    SwitchyardConfig, SwitchyardTable,
 };
 pub use intake::{
     HttpIntakeSink, IntakePayloadBuilder, IntakeQueueFullPolicy, IntakeRequestMetadata,
@@ -27,9 +34,13 @@ pub use recipes::{
     RandomRoutingDecision, RandomRoutingEngine, RandomRoutingProcessorConfig, RandomRoutingTier,
 };
 pub use request_processors::{
-    IntakeRequestProcessor, RandomRoutingRequestProcessor, StatsRequestProcessor,
+    IntakeRequestProcessor, RandomRoutingRequestProcessor, RandomRoutingRequestProcessorConfig,
+    RequestProcessorConfig, StatsRequestProcessor, StatsRequestProcessorConfig,
 };
-pub use response_processors::{IntakeResponseProcessor, StatsResponseProcessor};
+pub use response_processors::{
+    IntakeResponseProcessor, ResponseProcessorConfig, StatsResponseProcessor,
+    StatsResponseProcessorConfig,
+};
 pub use stats::{
     ClassifierStatsSnapshot, CostBreakdown, CostEstimate, LatencyHistogramSnapshot,
     ModelStatsSnapshot, StatsAccumulator, StatsBackendLatency, StatsRequestStart, StatsRouteLabel,

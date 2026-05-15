@@ -3,7 +3,7 @@
 
 //! OpenAI-compatible Chat Completions backend.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fmt;
 use std::sync::Arc;
@@ -11,6 +11,7 @@ use std::sync::Arc;
 use async_stream::try_stream;
 use async_trait::async_trait;
 use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use switchyard_core::{
     merge_target_extra_body, BackendFormat, BoxResponseStream, ChatRequest, ChatRequestType,
@@ -24,12 +25,45 @@ use super::common::{
     parse_json_sse_frame, request_wire_format, set_json_model, shared_translation_engine,
     ParsedSseFrame,
 };
+use super::config::{BackendBuildContext, BackendConfigContext, BackendConfigSpec};
 use crate::telemetry::{telemetry_header_value, SWITCHYARD_VERSION_HEADER};
 
 const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
 const OPENAI_API_KEY_ENV: &str = "OPENAI_API_KEY";
 static OPENAI_CHAT_ONLY: [ChatRequestType; 1] = [ChatRequestType::OpenAiChat];
 static OPENAI_PASSTHROUGH_TARGET_ID: &str = "passthrough";
+
+/// Declarative config for one OpenAI-compatible native backend.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenAiNativeBackendConfig {
+    pub target: LlmTargetId,
+}
+
+impl BackendConfigSpec for OpenAiNativeBackendConfig {
+    type Resolved = LlmTarget;
+
+    fn resolve(&self, context: &BackendConfigContext<'_>) -> Result<Self::Resolved> {
+        context.resolve_target_with_format(&self.target, BackendFormat::OpenAi, "openai_native")
+    }
+
+    fn build_resolved(
+        &self,
+        target: Self::Resolved,
+        _context: &BackendBuildContext<'_>,
+        _resources: &crate::config::BuildResources,
+    ) -> Result<Arc<dyn LlmBackend>> {
+        Ok(Arc::new(OpenAiNativeBackend::new(target)?))
+    }
+
+    fn accepted_targets(
+        &self,
+        context: &BackendConfigContext<'_>,
+    ) -> Result<BTreeSet<LlmTargetId>> {
+        let target = self.resolve(context)?;
+        Ok(BTreeSet::from([target.id]))
+    }
+}
 
 /// Backend that calls an OpenAI-compatible Chat Completions API.
 pub struct OpenAiNativeBackend {

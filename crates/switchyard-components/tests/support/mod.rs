@@ -12,6 +12,7 @@ use std::time::Duration;
 use serde_json::Value;
 use switchyard_core::{Result, SwitchyardError};
 
+pub mod config;
 pub mod intake;
 
 #[derive(Debug)]

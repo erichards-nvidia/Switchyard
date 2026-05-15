@@ -201,7 +201,10 @@ async fn full_chain_factory_registry_builds_runnable_chain_from_json_lookup() ->
         .get(&factory_id)?
         .build_full_chain_from_json(json!({"label": "dynamic"}))?;
     assert_eq!(bundle.model_entries()[0].model_id.as_str(), "dynamic-model");
-    assert_eq!(bundle.model_entries()[0].factory_id, factory_id);
+    assert_eq!(
+        bundle.model_entries()[0].factory_id,
+        Some(factory_id.clone())
+    );
 
     bundle
         .into_switchyard()

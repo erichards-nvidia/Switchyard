@@ -5,13 +5,16 @@
 
 pub mod anthropic;
 mod common;
+pub mod config;
 pub mod multi;
 pub mod openai;
 pub mod stats;
 
-pub use anthropic::AnthropicNativeBackend;
+pub use anthropic::{AnthropicNativeBackend, AnthropicNativeBackendConfig};
+pub use config::BackendConfig;
 pub use multi::{
-    LlmTargetBackend, MultiLlmBackend, MultiLlmBackendSelection, MultiLlmSelectionReason,
+    LlmTargetBackend, MultiLlmBackend, MultiLlmBackendConfig, MultiLlmBackendSelection,
+    MultiLlmSelectionReason,
 };
-pub use openai::{OpenAiNativeBackend, OpenAiPassthroughBackend};
-pub use stats::StatsLlmBackend;
+pub use openai::{OpenAiNativeBackend, OpenAiNativeBackendConfig, OpenAiPassthroughBackend};
+pub use stats::{StatsLlmBackend, StatsLlmBackendConfig};

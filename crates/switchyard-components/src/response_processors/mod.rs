@@ -3,8 +3,10 @@
 
 //! Built-in response processor implementations.
 
+pub mod config;
 pub mod intake;
 pub mod stats;
 
+pub use config::ResponseProcessorConfig;
 pub use intake::*;
 pub use stats::*;

@@ -3,16 +3,38 @@
 
 //! Response-side stats processor.
 
+use std::sync::Arc;
+
 use async_stream::try_stream;
 use async_trait::async_trait;
 use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
 use switchyard_core::{BoxResponseStream, ChatResponse, ProxyContext, ResponseProcessor, Result};
 
+use super::config::ResponseProcessorConfigSpec;
+use crate::config::{BuildResources, ComponentCatalog};
 use crate::stats::{
     openai_chat_usage_from_stream_event, openai_responses_usage_from_stream_event,
     selected_stats_model, selected_stats_tier, usage_from_body, AnthropicStreamUsage,
     StatsAccumulator, StatsBackendLatency, StatsRequestStart, TokenUsage,
 };
+
+/// Declarative config for the response-side stats processor.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatsResponseProcessorConfig {}
+
+impl ResponseProcessorConfigSpec for StatsResponseProcessorConfig {
+    fn build(
+        &self,
+        _components: &ComponentCatalog,
+        resources: &BuildResources,
+    ) -> Result<Arc<dyn ResponseProcessor>> {
+        Ok(Arc::new(StatsResponseProcessor::new(
+            resources.stats_accumulator().clone(),
+        )))
+    }
+}
 
 /// Records token usage, total latency, and routing overhead.
 #[derive(Clone, Debug)]

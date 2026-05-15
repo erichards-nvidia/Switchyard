@@ -23,6 +23,7 @@ pub enum BackendFormat {
 
 /// Optional endpoint overrides for an LLM target.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EndpointConfig {
     pub base_url: Option<String>,
     pub api_key: Option<String>,
@@ -31,6 +32,7 @@ pub struct EndpointConfig {
 
 /// A concrete upstream model target that routing processors can select.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LlmTarget {
     pub id: LlmTargetId,
     pub model: ModelId,

@@ -107,6 +107,7 @@ macro_rules! string_id {
 }
 
 string_id!(BackendId);
+string_id!(ComponentId);
 string_id!(FactoryId);
 string_id!(LlmTargetId);
 string_id!(ModelId);
