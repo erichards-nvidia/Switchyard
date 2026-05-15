@@ -39,6 +39,7 @@ if TYPE_CHECKING:
     from switchyard.lib.factories.random_routing import (
         RandomRoutingConfig,
     )
+    from switchyard.lib.factories.routellm import RouteLLMConfig
     from switchyard.lib.stats_accumulator import StatsAccumulator
 
 
@@ -394,6 +395,31 @@ class SwitchyardRecipes:
                     stats_accumulator=stats_accumulator,
                     pre_routing_request_processors=pre_routing_request_processors,
                 ),
+                config,
+            ),
+            extra_request_processors=extra_request_processors,
+            extra_response_processors=extra_response_processors,
+        )
+
+    @staticmethod
+    def routellm_recipe(
+        config: RouteLLMConfig,
+        *,
+        stats_accumulator: StatsAccumulator | None = None,
+        extra_request_processors: Sequence[RequestProcessor] = (),
+        extra_response_processors: Sequence[ResponseProcessor] = (),
+    ) -> Switchyard:
+        """Classifier-driven routing across two configured tiers.
+
+        Chain: ``RouteLLMRequestProcessor → MultiLlmBackend → TranslationEngine``.
+        The request processor loads classifier resources at component startup
+        and shares them process-wide by ``router_type`` + ``classifier_model``.
+        """
+        from switchyard.lib.factories.routellm.factory import RouteLLMFactory
+
+        return _bundle_to_switchyard(
+            MiddlewareBundle.from_factory(
+                RouteLLMFactory(stats_accumulator=stats_accumulator),
                 config,
             ),
             extra_request_processors=extra_request_processors,

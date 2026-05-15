@@ -13,13 +13,19 @@ backend calls.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, ClassVar
+from collections.abc import Iterator, Mapping
+from typing import TYPE_CHECKING, Any, ClassVar, TypeAlias
 
 if TYPE_CHECKING:
     from switchyard.lib.switchyard import Switchyard
 
 log = logging.getLogger(__name__)
+
+
+#: Type accepted by app factories and launcher runtimes — either a single
+#: :class:`Switchyard` chain or a :class:`MiddlewareRegistry` that dispatches
+#: by inbound model id.
+SwitchyardApp: TypeAlias = "Switchyard | MiddlewareRegistry"
 
 
 class MiddlewareRegistry:
@@ -37,6 +43,13 @@ class MiddlewareRegistry:
     def __init__(self) -> None:
         self._by_model: dict[str, Switchyard] = {}
         self._metadata_by_model: dict[str, dict[str, Any]] = {}
+        # Last model id that `lookup_switchyard` successfully resolved.
+        # Updated on every request ingress (each endpoint calls
+        # `lookup_switchyard` once per request before any backend work).
+        # Read by the launcher's live stats footer so the displayed model
+        # tracks what the user actually picked via /model, with no delay
+        # for streaming responses.
+        self._last_looked_up: str | None = None
 
     def register(
         self,
@@ -54,8 +67,21 @@ class MiddlewareRegistry:
         """Return registered model ids in registration order."""
         return list(self._by_model)
 
+    def items(self) -> Iterator[tuple[str, Switchyard, dict[str, Any]]]:
+        """Iterate ``(model_id, chain, metadata)`` triples in registration order.
+
+        Used when a caller needs to merge one registry into another — e.g. a
+        YAML route-bundle entry that expands into multiple model registrations
+        via :func:`switchyard.lib.registry_builders.build_random_routing_registry`.
+        """
+        for model in self._by_model:
+            yield model, self._by_model[model], dict(self._metadata_by_model.get(model, {}))
+
     def lookup_switchyard(self, model: str) -> Switchyard:
         """Return the chain for *model*.
+
+        Records *model* as the last successfully resolved id (see
+        :attr:`last_looked_up`).
 
         Raises:
             KeyError: *model* is unregistered.
@@ -63,8 +89,20 @@ class MiddlewareRegistry:
         chain = self._by_model.get(model)
         if chain is not None:
             log.debug("MiddlewareRegistry: model=%r → registered chain", model)
+            self._last_looked_up = model
             return chain
         raise KeyError(model)
+
+    @property
+    def last_looked_up(self) -> str | None:
+        """Model id from the most recent successful :meth:`lookup_switchyard`.
+
+        ``None`` until the first request arrives. Set at request ingress, so
+        the value reflects the model the user is *currently* sending traffic
+        for — useful for live launcher TUIs that want to display which
+        registry entry the client most recently picked.
+        """
+        return self._last_looked_up
 
     def registered_model_entries(self) -> list[dict[str, Any]]:
         """Return OpenAI-compatible model entries with optional metadata."""

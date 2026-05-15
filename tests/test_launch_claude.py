@@ -31,14 +31,9 @@ from switchyard.cli.launchers.claude_code_launcher import (
     _ModelRewriteRequestProcessor,
     _print_ready_banner,
     launch_claude,
-    launch_claude_random_routing,
 )
 from switchyard.cli.launchers.launch_intake_config import LaunchIntakeConfig
-from switchyard.cli.launchers.model_routing import (
-    random_routing_virtual_model_id,
-)
 from switchyard.lib.factories.random_routing import (
-    BackendFormat,
     LlmTarget,
     RandomRoutingConfig,
 )
@@ -46,10 +41,10 @@ from switchyard.lib.middleware_registry import MiddlewareRegistry
 from switchyard.lib.processors.model_rewrite_request_processor import (
     ModelRewriteRequestProcessor,
 )
-from switchyard.lib.processors.random_routing_request_processor import (
-    RandomRoutingRequestProcessor,
-)
 from switchyard.lib.proxy_context import ProxyContext
+from switchyard.lib.registry_builders import (
+    random_routing_virtual_model_id,
+)
 from switchyard.lib.stats_accumulator import StatsAccumulator
 from switchyard_rust.core import ChatRequest
 
@@ -574,10 +569,15 @@ class TestLaunchClaude:
             for component in captured_switchyard["switchyard"].iter_components()
         )
 
-    def test_random_routing_launch_includes_routing_processor(self, monkeypatch):
-        """Launcher-built random routing uses model dispatch for picker overrides."""
-        from switchyard.lib.backends.stats_llm_backend import StatsLlmBackend
+    def test_routing_profiles_merges_extras_on_top_of_launcher_registry(
+        self, monkeypatch, tmp_path,
+    ):
+        """`--routing-profiles` adds YAML routes on top of the launcher's chain.
 
+        The launcher registers its own ``--model`` chain under ``model``;
+        every YAML entry is merged on top via
+        :meth:`MiddlewareRegistry.register`. YAML wins on id conflict.
+        """
         captured_switchyard: dict = {}
 
         def stub_spawn(switchyard, port):
@@ -597,98 +597,50 @@ class TestLaunchClaude:
             "switchyard.cli.launchers.claude_code_launcher._spawn_proxy_thread",
             stub_spawn,
         )
-        captured_process: dict = {}
-
-        def fake_run(cmd, env, check):
-            captured_process["cmd"] = cmd
-            captured_process["env"] = env
-            return subprocess.CompletedProcess(cmd, returncode=0)
-
-        monkeypatch.setattr(subprocess, "run", fake_run)
-
-        config = RandomRoutingConfig(
-            strong=LlmTarget(
-                model="strong/model",
-                format=BackendFormat.OPENAI,
-                api_key="sk-test",
-                base_url="https://inference-api.nvidia.com/v1",
-            ),
-            weak=LlmTarget(
-                model="weak/model",
-                format=BackendFormat.OPENAI,
-                api_key="sk-test",
-                base_url="https://inference-api.nvidia.com/v1",
-            ),
-            strong_probability=0.25,
-        )
-        routing_model = random_routing_virtual_model_id(config)
         monkeypatch.setattr(
-            "switchyard.cli.launchers.model_routing.discover_models",
-            lambda base_url, api_key, *, disabled: ["extra/model", "strong/model"],
+            subprocess,
+            "run",
+            lambda cmd, env, check: subprocess.CompletedProcess(cmd, returncode=0),
         )
-        launch_claude_random_routing(
-            config=config,
+
+        yaml_path = tmp_path / "extras.yaml"
+        yaml_path.write_text(
+            "routes:\n"
+            "  extras/yaml-only:\n"
+            "    type: model\n"
+            "    target:\n"
+            "      model: extras/yaml-only\n"
+            "      api_key: sk-yaml\n"
+            "      base_url: https://yaml.example/v1\n"
+            "  primary/model:\n"
+            "    type: model\n"
+            "    target:\n"
+            "      model: primary/model\n"
+            "      api_key: sk-yaml-override\n"
+            "      base_url: https://yaml-override.example/v1\n"
+        )
+
+        launch_claude(
+            model="primary/model",
+            base_url="https://example.invalid/v1",
+            api_key="sk-test",
             port=None,
+            timeout=None,
             claude_args=[],
+            routing_profiles=str(yaml_path),
         )
 
         registry = captured_switchyard["app"]
         assert isinstance(registry, MiddlewareRegistry)
-        routing_chain = registry.lookup_switchyard(routing_model)
-        strong_chain = registry.lookup_switchyard("strong/model")
-        weak_chain = registry.lookup_switchyard("weak/model")
-        extra_chain = registry.lookup_switchyard("extra/model")
-        with pytest.raises(KeyError):
-            registry.lookup_switchyard("unregistered/model")
+
+        # Launcher registers `primary/model`; YAML overrides it in place and
+        # adds `extras/yaml-only`.
         assert registry.registered_models() == [
-            "strong/model",
-            "weak/model",
-            "extra/model",
-            routing_model,
+            "primary/model",
+            "extras/yaml-only",
         ]
-
-        assert captured_process["env"]["ANTHROPIC_MODEL"] == routing_model
-        assert captured_process["env"]["ANTHROPIC_SMALL_FAST_MODEL"] == routing_model
-        assert captured_process["env"]["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] == "1"
-        assert captured_process["env"]["ANTHROPIC_CUSTOM_MODEL_OPTION"] == routing_model
-        assert (
-            captured_process["env"]["ANTHROPIC_CUSTOM_MODEL_OPTION_NAME"]
-            == "Switchyard random routing"
-        )
-        assert "strong/model (strong)" in captured_process["env"][
-            "ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION"
-        ]
-        assert "weak/model (weak)" in captured_process["env"][
-            "ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION"
-        ]
-        assert (
-            captured_process["env"]["ANTHROPIC_CUSTOM_MODEL_OPTION_SUPPORTED_CAPABILITIES"]
-            == ""
-        )
-
-        backend = routing_chain._backend
-        assert isinstance(backend, StatsLlmBackend)
-        assert [item.value for item in backend.supported_request_types] == [
-            "openai_chat",
-            "openai_responses",
-            "anthropic",
-        ]
-        assert any(
-            isinstance(component, RandomRoutingRequestProcessor)
-            for component in routing_chain.iter_components()
-        )
-        assert not any(
-            isinstance(component, RandomRoutingRequestProcessor)
-            for component in strong_chain.iter_components()
-        )
-        assert not any(
-            isinstance(component, RandomRoutingRequestProcessor)
-            for component in weak_chain.iter_components()
-        )
-        assert not any(
-            isinstance(component, RandomRoutingRequestProcessor)
-            for component in extra_chain.iter_components()
-        )
+        registry.lookup_switchyard("extras/yaml-only")
+        registry.lookup_switchyard("primary/model")
 
     def test_proxy_never_ready_returns_error(self, monkeypatch):
         fake_server = _make_fake_server(started=False)  # never flips to True
@@ -879,14 +831,14 @@ class TestMakeFooterFn:
 
         agg, strong_row, weak_row = (_strip_ansi(r[0]) for r in rows)
 
-        # Aggregate row: total reqs = 3, summed tokens.
+        # Aggregate row: total reqs = 3, summed tokens. The aggregate has
+        # no model name when a per-tier (or per-model) breakdown follows
+        # below — naming a single model on the aggregate would lie about
+        # which one served any given request.
         assert "3 req" in agg
         assert "1,434 in" in agg
         assert "667 out" in agg
-        # No single model name on the aggregate row — would lie about
-        # which tier served any given request.
         assert "kimi-k2.5" not in agg
-        assert "nemotron" not in agg
 
         # Strong row first, weak second — pinned by the
         # ``tier_breakdown`` sort even though weak was recorded first.

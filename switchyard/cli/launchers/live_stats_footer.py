@@ -9,6 +9,7 @@ from collections.abc import Callable, Mapping
 from typing import cast
 
 from switchyard.cli.launchers.proxy_health_monitor import ProxyHealthMonitor
+from switchyard.lib.middleware_registry import MiddlewareRegistry
 from switchyard.lib.stats_accumulator import StatsAccumulator
 
 TIER_BREAKDOWN_ROWS = 3
@@ -31,16 +32,48 @@ class LiveStatsFooter:
         health: ProxyHealthMonitor,
         *,
         tier_breakdown: bool = False,
+        per_model_rows: int = 0,
+        registry: MiddlewareRegistry | None = None,
     ) -> None:
         self._stats = stats
-        self._model_short = model.split("/")[-1]
+        self._default_model_short = model.split("/")[-1]
         self._health = health
         self._tier_breakdown = tier_breakdown
+        # When ``per_model_rows > 0`` the footer renders an aggregate row
+        # (no model name) plus one indented row for the currently-active
+        # OUTBOUND model — identified by which model in the snapshot's
+        # ``models`` dict had a new call/error since the last render.
+        # That's "the model the user is currently using", in terms of
+        # where traffic is actually flowing at the backend layer.
+        self._per_model_rows = per_model_rows
+        # Tracks per-render `(calls + errors)` per model so we can detect
+        # which model received traffic between renders. The model whose
+        # count increased most is the "currently active" one.
+        self._prev_per_model: dict[str, int] = {}
+        # Sticky "current" model — preserved across idle frames so the row
+        # doesn't go blank when no new traffic arrives.
+        self._current_active_model: str | None = None
+        # Optional registry — when present and ``per_model_rows == 0``, the
+        # footer reads ``registry.last_looked_up`` each render to show the
+        # model the user most recently picked via /model. Updated at request
+        # ingress, so the label is correct even during long streaming
+        # responses.
+        self._registry = registry
 
     @property
     def height(self) -> int:
-        """Number of terminal rows this footer needs."""
-        return TIER_BREAKDOWN_ROWS if self._tier_breakdown else 1
+        """Number of terminal rows this footer needs.
+
+        Per-model breakdown takes precedence over tier breakdown when both
+        are set: per-model is the more general layout (every chain the
+        client picked surfaces on its own line), tier breakdown only
+        applies to a single random-routing chain's strong/weak split.
+        """
+        if self._per_model_rows > 0:
+            return 1 + self._per_model_rows
+        if self._tier_breakdown:
+            return TIER_BREAKDOWN_ROWS
+        return 1
 
     def as_footer_fn(self) -> Callable[[int], list[tuple[str, int]]]:
         """Return the callable shape expected by ``ShellTUI``."""
@@ -52,16 +85,41 @@ class LiveStatsFooter:
         snapshot = self._stats.snapshot_sync()
         total_tokens = _mapping_value(snapshot, "total_tokens")
         request_count = _int_value(snapshot, "total_requests")
+        error_count = _int_value(snapshot, "total_errors")
         prompt_tokens = _int_value(total_tokens, "prompt")
         completion_tokens = _int_value(total_tokens, "completion")
         cached_tokens = _int_value(total_tokens, "cached")
         h_str, h_w = self._health.indicator
+        # Surface errors inline next to the request count so the aggregate
+        # numbers reconcile with the per-model rows below (a failed request
+        # is counted in `total_requests` but doesn't contribute to any
+        # model's `calls`, so the gap was previously invisible).
+        req_label = f"{request_count:,} req"
+        if error_count:
+            req_label += f" ({error_count} err)"
 
-        if self._tier_breakdown:
-            prefix_plain = f" switchyard · {request_count:,} req"
+        # Aggregate row layout depends on which breakdown is enabled.
+        # `per_model_rows > 0` → no model on the aggregate (it's a sum across
+        # all models; each gets its own indented row below).
+        # `tier_breakdown` only → no model on the aggregate either (rows below
+        # show per-tier names).
+        # Otherwise → single-line footer with the currently-picked model
+        # (from registry.last_looked_up, or the launch default).
+        if self._per_model_rows > 0 or self._tier_breakdown:
+            prefix_plain = f" switchyard · {req_label}"
         else:
+            last_looked_up = (
+                self._registry.last_looked_up
+                if self._registry is not None
+                else None
+            )
+            model_short = (
+                last_looked_up.rsplit("/", 1)[-1]
+                if last_looked_up
+                else self._default_model_short
+            )
             prefix_plain = (
-                f" switchyard · {self._model_short} · {request_count:,} req"
+                f" switchyard · {model_short} · {req_label}"
             )
         prefix_styled = f"\x1b[2m{prefix_plain}\x1b[0m"
 
@@ -87,9 +145,85 @@ class LiveStatsFooter:
         )
         rows: list[tuple[str, int]] = [(line, visible)]
 
-        if self._tier_breakdown:
+        if self._per_model_rows > 0:
+            self._append_per_model_rows(rows, snapshot)
+        elif self._tier_breakdown:
             self._append_tier_rows(rows, snapshot)
         return rows
+
+    def _append_per_model_rows(
+        self,
+        rows: list[tuple[str, int]],
+        snapshot: Mapping[str, object],
+    ) -> None:
+        """Append one indented row for the currently-active OUTBOUND model.
+
+        "Currently active" = the model whose call/error count increased
+        most since the previous render frame. Sticky across idle frames
+        (preserves the row when no new traffic arrives) and updates the
+        moment a new request lands at the backend. Per-model id is the
+        routed-to model the backend actually saw, not the registry key the
+        client picked — the aggregate row above sums every chain.
+        """
+        models = _mapping_value(snapshot, "models")
+        per_now: dict[str, int] = {}
+        for model_id, model_stats in models.items():
+            if isinstance(model_stats, Mapping):
+                per_now[model_id] = (
+                    _int_value(model_stats, "calls")
+                    + _int_value(model_stats, "errors")
+                )
+
+        # Pick whichever model's count increased most since last render. If
+        # multiple changed, the one with the largest delta. If none did
+        # (idle frame), keep the previous active model. If none ever, fall
+        # back to whichever model has the highest cumulative count.
+        deltas = {
+            m: n - self._prev_per_model.get(m, 0)
+            for m, n in per_now.items()
+            if n > self._prev_per_model.get(m, 0)
+        }
+        if deltas:
+            self._current_active_model = max(deltas, key=lambda m: deltas[m])
+        elif self._current_active_model is None and per_now:
+            self._current_active_model = max(per_now, key=lambda m: per_now[m])
+        self._prev_per_model = per_now
+
+        active = self._current_active_model
+        active_stats = (
+            models.get(active) if active and isinstance(models.get(active), Mapping)
+            else None
+        )
+
+        target = 1 + self._per_model_rows
+        if active is not None and isinstance(active_stats, Mapping):
+            calls = _int_value(active_stats, "calls")
+            errors = _int_value(active_stats, "errors")
+            in_t = _int_value(active_stats, "prompt_tokens")
+            out_t = _int_value(active_stats, "completion_tokens")
+            cache_t = _int_value(active_stats, "cached_tokens")
+            short = active.rsplit("/", 1)[-1]
+            req_label = f"{calls:,} req"
+            if errors:
+                req_label += f" ({errors} err)"
+            row_plain = (
+                f"    {short}  {req_label} · {in_t:,} in  {out_t:,} out"
+            )
+            if cache_t:
+                row_plain += f"  {cache_t:,} cached"
+            row_styled = (
+                f"\x1b[2m    \x1b[0m"
+                f"\x1b[1m{short}\x1b[0m  "
+                f"\x1b[2m{req_label} · \x1b[0m"
+                f"\x1b[96m{in_t:,}\x1b[0m in  "
+                f"\x1b[92m{out_t:,}\x1b[0m out"
+            )
+            if cache_t:
+                row_styled += f"  \x1b[33m{cache_t:,}\x1b[0m cached"
+            rows.append((row_styled, len(row_plain)))
+
+        while len(rows) < target:
+            rows.append(("", 0))
 
     def _append_tier_rows(
         self,

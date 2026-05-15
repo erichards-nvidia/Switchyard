@@ -1,0 +1,819 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Build a model-dispatch registry from a YAML route bundle.
+
+Each YAML route becomes one entry in a :class:`MiddlewareRegistry`. Chains are
+built through the shared :mod:`switchyard.lib.registry_builders` helpers — the
+same path the Claude/Codex launchers take — so the registry has uniform shape
+no matter which front-end produced it.
+
+The pipeline is::
+
+    raw dict (from YAML / programmatic)
+        │
+        ▼  _parse_route_bundle_dict
+    RouteBundle (defaults + routes + optional pre/post processors)
+        │
+        ▼  build_registry_from_bundle
+    MiddlewareRegistry
+
+Launchers skip the parser and construct a :class:`RouteBundle` directly so
+argparse-driven and YAML-driven assembly share one builder.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from importlib import import_module
+from pathlib import Path
+from typing import Any, Protocol, cast, overload
+
+from switchyard.cli.command_utils import discover_models
+from switchyard.lib.backends.llm_target import LlmTarget, coerce_llm_target
+from switchyard.lib.config import LatencyServiceBackendConfig, LatencyServiceEndpoint
+from switchyard.lib.factories.random_routing import RandomRoutingConfig
+from switchyard.lib.factories.routellm import RouteLLMConfig
+from switchyard.lib.middleware_registry import MiddlewareRegistry
+from switchyard.lib.recipes import SwitchyardRecipes
+from switchyard.lib.registry_builders import (
+    build_passthrough_registry,
+    build_random_routing_registry,
+    build_random_routing_switchyard,
+    build_tier_passthrough_switchyard,
+)
+from switchyard.lib.roles import RequestProcessor, ResponseProcessor
+from switchyard.lib.stats_accumulator import StatsAccumulator
+from switchyard.lib.switchyard import Switchyard
+
+
+def _default_discovery_fn(base_url: str, api_key: str) -> list[str]:
+    """Wrap ``cli.command_utils.discover_models`` for the lib-level callable shape.
+
+    Same wrapping pattern the Claude/Codex launchers use, so a YAML
+    ``random_routing`` route with ``discover: true`` hydrates the same way the
+    launchers do.
+    """
+    return discover_models(base_url, api_key, disabled=False)
+
+
+@dataclass(frozen=True)
+class RouteBundle:
+    """Parsed route-bundle config — input to :func:`build_registry_from_bundle`.
+
+    The YAML loader produces one of these. The ``routes`` map is keyed by
+    inbound model id (the YAML route key) and each value is a ``dict``-shaped
+    route description matching the YAML schema.
+
+    ``stats_accumulator`` lets callers thread their own accumulator into the
+    builder so a launcher that's merging a YAML registry on top of its own
+    can share the same instance with downstream readers (live stats footer,
+    ``/v1/routing/stats``). ``None`` makes the builder create a fresh one.
+
+    Per-chain processor injection (intake telemetry, custom hooks) is a
+    launcher-internal concern handled directly via the lib-level kwargs on
+    :mod:`switchyard.lib.registry_builders` — it does not flow through this
+    bundle shape.
+    """
+
+    defaults: Mapping[str, Any] = field(default_factory=dict)
+    routes: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    stats_accumulator: StatsAccumulator | None = None
+
+
+def llm_target_to_route_dict(target: LlmTarget) -> dict[str, Any]:
+    """Convert an :class:`LlmTarget` into the dict shape a route bundle accepts.
+
+    Used by launchers to construct :class:`RouteBundle` route entries from
+    already-built tier targets without serializing through YAML. Only emits
+    fields with non-default values so the loader's defaults cascade still
+    applies.
+    """
+    data: dict[str, Any] = {
+        "model": target.model,
+        "format": str(target.format),
+    }
+    if target.endpoint.api_key:
+        data["api_key"] = target.endpoint.api_key
+    if target.endpoint.base_url:
+        data["base_url"] = target.endpoint.base_url
+    if target.endpoint.timeout_secs is not None:
+        data["timeout_secs"] = target.endpoint.timeout_secs
+    return data
+
+_ENV_REF_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_TARGET_DEFAULT_KEYS = frozenset({
+    "api_key",
+    "base_url",
+    "format",
+    "backend_format",
+    "timeout",
+    "timeout_secs",
+    "extra_body",
+    "extra_headers",
+    "endpoint",
+})
+_COMMON_ROUTE_KEYS = frozenset({
+    "type",
+    "kind",
+    "defaults",
+    "display_name",
+    "description",
+})
+_ROUTE_METADATA_KEYS = frozenset({
+    "type",
+    "kind",
+    "display_name",
+    "description",
+})
+_TARGET_KEYS = _TARGET_DEFAULT_KEYS | frozenset({
+    "id",
+    "model",
+    "tuning",
+})
+_TARGET_DEFAULT_ROUTE_KEYS = _TARGET_DEFAULT_KEYS | frozenset({"defaults"})
+_MODEL_ROUTE_KEYS = _ROUTE_METADATA_KEYS | _TARGET_DEFAULT_ROUTE_KEYS | frozenset({
+    "target",
+    "model",
+    "discover",
+})
+_RANDOM_ROUTING_ROUTE_KEYS = _ROUTE_METADATA_KEYS | _TARGET_DEFAULT_ROUTE_KEYS | frozenset({
+    "strong",
+    "weak",
+    "strong_probability",
+    "enable_stats",
+    "rng_seed",
+    "preset",
+    "discover",
+})
+_ROUTELLM_ROUTE_KEYS = _ROUTE_METADATA_KEYS | _TARGET_DEFAULT_ROUTE_KEYS | frozenset({
+    "strong",
+    "weak",
+    "threshold",
+    "router_type",
+    "classifier_model",
+    "enable_stats",
+})
+_PASSTHROUGH_SETTING_KEYS = frozenset({
+    "api_key",
+    "base_url",
+    "timeout",
+    "timeout_secs",
+})
+_PASSTHROUGH_ROUTE_KEYS = (
+    _ROUTE_METADATA_KEYS
+    | frozenset({"defaults", "enable_stats", "discover"})
+    | _PASSTHROUGH_SETTING_KEYS
+)
+_LATENCY_ENDPOINT_DEFAULT_KEYS = frozenset({
+    "api_key",
+    "base_url",
+    "timeout",
+    "timeout_secs",
+})
+_LATENCY_ENDPOINT_KEYS = _LATENCY_ENDPOINT_DEFAULT_KEYS | frozenset({"model"})
+_LATENCY_SERVICE_ROUTE_KEYS = _ROUTE_METADATA_KEYS | frozenset({
+    "defaults",
+    "endpoints",
+    "latency_service_url",
+    "latency_url",
+    "poll_interval_s",
+    "poll_timeout_s",
+    "max_retries",
+}) | _LATENCY_ENDPOINT_DEFAULT_KEYS
+_NOOP_ROUTE_KEYS = _ROUTE_METADATA_KEYS
+_ROUTE_KEYS_BY_TYPE: Mapping[str, frozenset[str]] = {
+    "model": _MODEL_ROUTE_KEYS,
+    "random_routing": _RANDOM_ROUTING_ROUTE_KEYS,
+    "routellm": _ROUTELLM_ROUTE_KEYS,
+    "latency_service": _LATENCY_SERVICE_ROUTE_KEYS,
+    "noop": _NOOP_ROUTE_KEYS,
+    "passthrough": _PASSTHROUGH_ROUTE_KEYS,
+}
+_DEFAULT_KEYS_BY_TYPE: Mapping[str, frozenset[str]] = {
+    "model": _TARGET_DEFAULT_KEYS,
+    "random_routing": _TARGET_DEFAULT_KEYS,
+    "routellm": _TARGET_DEFAULT_KEYS,
+    "latency_service": _LATENCY_ENDPOINT_DEFAULT_KEYS,
+    "passthrough": _PASSTHROUGH_SETTING_KEYS,
+    "noop": frozenset(),
+}
+
+
+class RouteBundleConfigError(ValueError):
+    """Raised when a YAML route bundle is malformed."""
+
+
+class _YamlModule(Protocol):
+    def safe_load(self, stream: str) -> object: ...
+
+
+def load_route_bundle_registry(
+    path: str | Path,
+    *,
+    stats_accumulator: StatsAccumulator | None = None,
+) -> MiddlewareRegistry:
+    """Load *path* and return a registry keyed by route model id.
+
+    Pass ``stats_accumulator`` when a caller (typically a launcher) is merging
+    this YAML registry on top of one it already built, so YAML-declared chains
+    record into the same accumulator surfaced at ``/v1/routing/stats`` and the
+    live stats footer. ``None`` (default) creates a fresh accumulator — what
+    standalone ``switchyard serve`` callers want.
+
+    Per-chain processor injection (intake telemetry, etc.) is intentionally
+    not exposed here. It's a launcher-internal concern handled when the
+    launcher builds its own chains — YAML-declared routes do not inherit
+    launcher intake.
+    """
+    yaml = cast(_YamlModule, import_module("yaml"))
+    config_path = Path(path)
+    loaded = yaml.safe_load(config_path.read_text())
+    if loaded is None:
+        loaded = {}
+    return build_route_bundle_registry(
+        _expand_env(loaded),
+        stats_accumulator=stats_accumulator,
+    )
+
+
+def build_route_bundle_registry(
+    raw: object,
+    *,
+    stats_accumulator: StatsAccumulator | None = None,
+) -> MiddlewareRegistry:
+    """Parse *raw* dict and build a :class:`MiddlewareRegistry`.
+
+    Thin entrypoint that the YAML loader and any other dict-driven caller
+    uses. Parses + env-expands + validates the dict into a :class:`RouteBundle`,
+    then delegates to :func:`build_registry_from_bundle`. Optional
+    ``stats_accumulator`` overrides the parsed bundle's default ``None``.
+    """
+    bundle = _parse_route_bundle_dict(raw)
+    if stats_accumulator is not None:
+        bundle = replace(bundle, stats_accumulator=stats_accumulator)
+    return build_registry_from_bundle(bundle)
+
+
+def _parse_route_bundle_dict(raw: object) -> RouteBundle:
+    """Validate *raw* and return a :class:`RouteBundle`.
+
+    Performs env-var expansion, top-level-key validation, and the
+    "routes must contain at least one route" check. Per-route schema
+    validation runs inside :func:`build_registry_from_bundle` so callers
+    that construct a bundle programmatically still benefit.
+    """
+    bundle = _require_mapping(_expand_env(raw), "route bundle")
+    _validate_allowed_keys(bundle, frozenset({"defaults", "routes"}), "route bundle")
+    defaults = _optional_mapping(bundle.get("defaults", {}), "defaults")
+    _validate_allowed_keys(defaults, _TARGET_DEFAULT_KEYS, "defaults")
+    routes_raw = _require_mapping(bundle.get("routes"), "routes")
+    if not routes_raw:
+        raise RouteBundleConfigError("routes must contain at least one route")
+    routes: dict[str, Mapping[str, Any]] = {
+        name: _require_mapping(spec, f"routes.{name}")
+        for name, spec in routes_raw.items()
+    }
+    return RouteBundle(defaults=defaults, routes=routes)
+
+
+def build_registry_from_bundle(
+    bundle: RouteBundle,
+    *,
+    pre_routing_request_processors: Sequence[RequestProcessor] = (),
+    extra_response_processors: Sequence[ResponseProcessor] = (),
+) -> MiddlewareRegistry:
+    """Build a :class:`MiddlewareRegistry` from a :class:`RouteBundle`.
+
+    Single assembly path for both the YAML loader and the launchers.
+
+    If ``bundle.stats_accumulator`` is set, the same accumulator is shared
+    across every produced chain so the live stats footer and
+    ``/v1/routing/stats`` see consistent numbers.
+
+    ``pre_routing_request_processors`` / ``extra_response_processors`` are
+    call-time kwargs (not bundle data) — launchers pass intake processors
+    here; the YAML loader path leaves them empty. YAML routes therefore do
+    not inherit launcher intake telemetry.
+    """
+    registry = MiddlewareRegistry()
+    stats = bundle.stats_accumulator or StatsAccumulator()
+    for model_id, route_raw in bundle.routes.items():
+        if not isinstance(model_id, str) or not model_id:
+            raise RouteBundleConfigError("routes keys must be non-empty strings")
+        route = _normalize_route(model_id, route_raw)
+        route_type = _route_type(model_id, route)
+        _validate_route_keys(model_id, route, route_type)
+        route_defaults = _target_defaults(bundle.defaults, route)
+
+        # `random_routing` always expands into the launcher-shaped N+1 entries:
+        # each tier's configured model registered as a direct passthrough +
+        # a virtual routing-policy id under the route's YAML key. `discover:
+        # true` additionally hydrates each tier's GET /v1/models catalog into
+        # the same registry. This matches the Claude/Codex launcher behavior
+        # so client model pickers always see strong/weak as direct overrides.
+        if route_type == "random_routing":
+            _merge_random_routing_route(
+                registry, model_id, route,
+                target_defaults=route_defaults, stats=stats,
+                discover=_optional_bool(route.get("discover"), default=False),
+                pre_routing_request_processors=pre_routing_request_processors,
+                extra_response_processors=extra_response_processors,
+            )
+            continue
+
+        # `model` and `passthrough` routes with `discover: true` hydrate their
+        # single tier's catalog into the registry alongside the configured
+        # target model.
+        if route_type in ("model", "passthrough") and _optional_bool(
+            route.get("discover"), default=False
+        ):
+            _merge_discovered_single_tier(
+                registry,
+                model_id,
+                route,
+                route_type=route_type,
+                target_defaults=route_defaults,
+                stats=stats,
+                pre_routing_request_processors=pre_routing_request_processors,
+                extra_response_processors=extra_response_processors,
+            )
+            continue
+
+        switchyard = _build_switchyard_for_route(
+            model_id,
+            route,
+            route_type=route_type,
+            target_defaults=route_defaults,
+            stats=stats,
+            pre_routing_request_processors=pre_routing_request_processors,
+            extra_response_processors=extra_response_processors,
+        )
+        registry.register(
+            model_id,
+            switchyard,
+            metadata=_route_metadata(model_id, route, route_type),
+        )
+    return registry
+
+
+def _merge_random_routing_route(
+    registry: MiddlewareRegistry,
+    model_id: str,
+    route: Mapping[str, object],
+    *,
+    target_defaults: Mapping[str, object],
+    stats: StatsAccumulator,
+    discover: bool,
+    pre_routing_request_processors: Sequence[RequestProcessor] = (),
+    extra_response_processors: Sequence[ResponseProcessor] = (),
+) -> None:
+    """Expand a ``random_routing`` route into tier passthroughs + virtual id.
+
+    Always goes through :func:`build_random_routing_registry` from
+    :mod:`switchyard.lib.registry_builders` — the same path the Claude/Codex
+    launchers take. Result:
+
+      - Each tier's configured model registered as a direct passthrough.
+      - When ``discover`` is true, each tier's ``GET /v1/models`` catalog
+        hydrated alongside.
+      - The route's YAML key registered as the virtual routing-policy id.
+
+    The discovery toggle only controls catalog hydration; tier registration
+    happens unconditionally so client model pickers see strong/weak as
+    direct overrides for the random-routing default.
+    """
+    random_config = RandomRoutingConfig.model_validate(
+        _route_config(route, target_defaults, ("strong", "weak"))
+    )
+    sub_registry = build_random_routing_registry(
+        config=random_config,
+        stats=stats,
+        random_routing_switchyard=build_random_routing_switchyard(
+            random_config,
+            stats,
+            pre_routing_request_processors=pre_routing_request_processors,
+            extra_response_processors=extra_response_processors,
+        ),
+        routing_model=model_id,
+        discovery_fn=_default_discovery_fn if discover else None,
+        pre_routing_request_processors=pre_routing_request_processors,
+        extra_response_processors=extra_response_processors,
+    )
+    for sub_model, sub_chain, sub_metadata in sub_registry.items():
+        registry.register(sub_model, sub_chain, metadata=sub_metadata)
+
+
+def _merge_discovered_single_tier(
+    registry: MiddlewareRegistry,
+    model_id: str,
+    route: Mapping[str, object],
+    *,
+    route_type: str,
+    target_defaults: Mapping[str, object],
+    stats: StatsAccumulator,
+    pre_routing_request_processors: Sequence[RequestProcessor] = (),
+    extra_response_processors: Sequence[ResponseProcessor] = (),
+) -> None:
+    """Expand a ``model`` or ``passthrough`` route with ``discover: true``.
+
+    Builds a single ``LlmTarget`` from the route's fields, then goes through
+    :func:`build_passthrough_registry` with the shared
+    :func:`_default_discovery_fn` — the same path the launcher's per-tier
+    passthrough registration takes. Registers the configured tier model plus
+    every catalog entry from the tier's ``GET /v1/models``.
+    """
+    tier = _passthrough_target(model_id, route, target_defaults, route_type)
+    sub_registry = build_passthrough_registry(
+        (tier,),
+        stats,
+        enable_stats=_optional_bool(route.get("enable_stats"), default=True),
+        discovery_fn=_default_discovery_fn,
+        pre_routing_request_processors=pre_routing_request_processors,
+        extra_response_processors=extra_response_processors,
+    )
+    for sub_model, sub_chain, sub_metadata in sub_registry.items():
+        registry.register(sub_model, sub_chain, metadata=sub_metadata)
+
+
+def _build_switchyard_for_route(
+    model_id: str,
+    route: Mapping[str, object],
+    *,
+    route_type: str,
+    target_defaults: Mapping[str, object],
+    stats: StatsAccumulator,
+    pre_routing_request_processors: Sequence[RequestProcessor] = (),
+    extra_response_processors: Sequence[ResponseProcessor] = (),
+) -> Switchyard:
+    if route_type in ("model", "passthrough"):
+        # Both kinds resolve to a single-tier passthrough chain — same shape the
+        # launcher produces via build_passthrough_registry's per-tier registration.
+        # The "passthrough" kind synthesizes a target whose model defaults to the
+        # route's registry key when no explicit target/model is given.
+        target = _passthrough_target(model_id, route, target_defaults, route_type)
+        return build_tier_passthrough_switchyard(
+            target,
+            stats,
+            enable_stats=_optional_bool(route.get("enable_stats"), default=True),
+            extra_request_processors=pre_routing_request_processors,
+            extra_response_processors=extra_response_processors,
+        )
+
+    if route_type == "routellm":
+        routellm_config = RouteLLMConfig.model_validate(
+            _route_config(route, target_defaults, ("strong", "weak"))
+        )
+        return SwitchyardRecipes.routellm_recipe(routellm_config, stats_accumulator=stats)
+
+    if route_type == "latency_service":
+        return _latency_service_switchyard(route, target_defaults)
+
+    if route_type == "noop":
+        return SwitchyardRecipes.noop_recipe()
+
+    raise RouteBundleConfigError(f"unsupported route type {route_type!r}")
+
+
+def _passthrough_target(
+    model_id: str,
+    route: Mapping[str, object],
+    target_defaults: Mapping[str, object],
+    route_type: str,
+) -> LlmTarget:
+    """Resolve the LlmTarget for a ``model`` or ``passthrough`` route.
+
+    ``model`` routes require an explicit ``target`` or ``model`` field. The
+    ``passthrough`` kind is permissive: if no target is given, the route's
+    registry key becomes the model name and the rest of the target is
+    populated from defaults plus inline route fields.
+    """
+    target_raw = route.get("target", route.get("model"))
+    if target_raw is None:
+        if route_type == "model":
+            raise RouteBundleConfigError(f"route {model_id!r} requires target or model")
+        target_raw = model_id
+    return coerce_llm_target(
+        _target_mapping(target_raw, target_defaults, default_id=model_id, where="target"),
+        default_id=model_id,
+    )
+
+
+def _latency_service_switchyard(
+    route: Mapping[str, object],
+    target_defaults: Mapping[str, object],
+) -> Switchyard:
+    endpoints_raw = _require_sequence(route.get("endpoints"), "latency_service.endpoints")
+    endpoints = [
+        _latency_endpoint(value, target_defaults, index=index)
+        for index, value in enumerate(endpoints_raw)
+    ]
+    config = LatencyServiceBackendConfig.model_validate({
+        "latency_service_url": _required_str(
+            route.get("latency_service_url", route.get("latency_url")),
+            "latency_service.latency_service_url",
+        ),
+        "endpoints": endpoints,
+        "poll_interval_s": _optional_float(route.get("poll_interval_s"), default=10.0),
+        "poll_timeout_s": _optional_float(route.get("poll_timeout_s"), default=5.0),
+        "max_retries": _optional_int(route.get("max_retries"), default=2),
+    })
+    return SwitchyardRecipes.latency_service_recipe(
+        latency_service_url=config.latency_service_url,
+        endpoints=config.endpoints,
+        poll_interval_s=config.poll_interval_s,
+        poll_timeout_s=config.poll_timeout_s,
+        max_retries=config.max_retries,
+    )
+
+
+def _route_config(
+    route: Mapping[str, object],
+    target_defaults: Mapping[str, object],
+    target_fields: tuple[str, ...],
+) -> dict[str, object]:
+    data = {
+        key: value
+        for key, value in route.items()
+        if key not in _COMMON_ROUTE_KEYS and key not in _TARGET_DEFAULT_KEYS
+    }
+    for tier_field in target_fields:
+        data[tier_field] = _target_value(
+            route.get(tier_field),
+            target_defaults,
+            default_id=tier_field,
+            where=tier_field,
+        )
+    return data
+
+
+def _target_value(
+    raw: object,
+    defaults: Mapping[str, object],
+    *,
+    default_id: str,
+    where: str,
+) -> LlmTarget:
+    if raw is None:
+        raise RouteBundleConfigError(f"{where} target is required")
+    return coerce_llm_target(
+        _target_mapping(raw, defaults, default_id=default_id, where=where),
+        default_id=default_id,
+    )
+
+
+def _target_mapping(
+    raw: object,
+    defaults: Mapping[str, object],
+    *,
+    default_id: str,
+    where: str,
+) -> dict[str, object]:
+    target = dict(defaults)
+    if isinstance(raw, str):
+        target["model"] = raw
+    elif isinstance(raw, Mapping):
+        target_mapping = _require_mapping(raw, where)
+        _validate_allowed_keys(target_mapping, _TARGET_KEYS, where)
+        target.update(target_mapping)
+    else:
+        raise RouteBundleConfigError(f"{where} must be a string or mapping")
+    target.setdefault("id", default_id)
+    return target
+
+
+def _latency_endpoint(
+    raw: object,
+    defaults: Mapping[str, object],
+    *,
+    index: int,
+) -> LatencyServiceEndpoint:
+    data = dict(defaults)
+    where = f"latency_service.endpoints[{index}]"
+    if isinstance(raw, str):
+        data["model"] = raw
+    elif isinstance(raw, Mapping):
+        endpoint_mapping = _require_mapping(raw, where)
+        _validate_allowed_keys(endpoint_mapping, _LATENCY_ENDPOINT_KEYS, where)
+        data.update(endpoint_mapping)
+    else:
+        raise RouteBundleConfigError(f"{where} must be a string or mapping")
+
+    if "timeout" not in data and "timeout_secs" in data:
+        data["timeout"] = data["timeout_secs"]
+
+    endpoint_data = {
+        key: data[key]
+        for key in ("model", "api_key", "base_url", "timeout")
+        if key in data
+    }
+    return LatencyServiceEndpoint.model_validate(endpoint_data)
+
+
+def _target_defaults(
+    bundle_defaults: Mapping[str, object],
+    route: Mapping[str, object],
+) -> dict[str, object]:
+    defaults = dict(bundle_defaults)
+    nested = route.get("defaults")
+    if nested is not None:
+        defaults.update(_require_mapping(nested, "route.defaults"))
+    for key in _TARGET_DEFAULT_KEYS:
+        if key in route:
+            defaults[key] = route[key]
+    return defaults
+
+
+def _normalize_route(model_id: str, raw: object) -> Mapping[str, object]:
+    if isinstance(raw, str):
+        return {"type": "model", "target": raw}
+    if isinstance(raw, Mapping):
+        return _require_mapping(raw, f"route {model_id!r}")
+    raise RouteBundleConfigError(f"route {model_id!r} must be a string or mapping")
+
+
+def _route_type(model_id: str, route: Mapping[str, object]) -> str:
+    raw_type = route.get("type", route.get("kind"))
+    if raw_type is None:
+        if not route:
+            return "noop"
+        if "latency_service_url" in route or "latency_url" in route:
+            return "latency_service"
+        if "strong" in route and "weak" in route:
+            if any(key in route for key in ("threshold", "router_type", "classifier_model")):
+                return "routellm"
+            return "random_routing"
+        if "target" in route or "model" in route:
+            return "model"
+        raise RouteBundleConfigError(
+            f"route {model_id!r} requires an explicit type or a recognizable route shape"
+        )
+    if not isinstance(raw_type, str):
+        raise RouteBundleConfigError("route type must be a string")
+
+    normalized = raw_type.lower().replace("-", "_")
+    aliases = {
+        "direct": "model",
+        "llm_target": "model",
+        "model": "model",
+        "target": "model",
+        "random": "random_routing",
+        "random_routing": "random_routing",
+        "route_llm": "routellm",
+        "routellm": "routellm",
+        "latency": "latency_service",
+        "latency_service": "latency_service",
+        "noop": "noop",
+        "no_op": "noop",
+        "passthrough": "passthrough",
+    }
+    try:
+        return aliases[normalized]
+    except KeyError as exc:
+        raise RouteBundleConfigError(f"unsupported route type {raw_type!r}") from exc
+
+
+def _validate_route_keys(
+    model_id: str,
+    route: Mapping[str, object],
+    route_type: str,
+) -> None:
+    where = f"route {model_id!r}"
+    _validate_allowed_keys(route, _ROUTE_KEYS_BY_TYPE[route_type], where)
+    if "defaults" in route:
+        defaults = _require_mapping(route["defaults"], f"{where}.defaults")
+        _validate_allowed_keys(
+            defaults,
+            _DEFAULT_KEYS_BY_TYPE[route_type],
+            f"{where}.defaults",
+        )
+
+
+def _validate_allowed_keys(
+    mapping: Mapping[str, object],
+    allowed_keys: frozenset[str],
+    where: str,
+) -> None:
+    unknown = sorted(set(mapping) - allowed_keys)
+    if unknown:
+        raise RouteBundleConfigError(
+            f"unknown key(s) for {where}: {', '.join(unknown)}"
+        )
+
+
+def _route_metadata(
+    model_id: str,
+    route: Mapping[str, object],
+    route_type: str,
+) -> dict[str, object]:
+    metadata: dict[str, object] = {
+        "display_name": _optional_str(route.get("display_name")) or model_id,
+        "switchyard": {"recipe": route_type},
+    }
+    description = _optional_str(route.get("description"))
+    if description is not None:
+        metadata["description"] = description
+    return metadata
+
+
+def _expand_env(value: object) -> object:
+    if isinstance(value, str):
+        return _expand_env_string(value)
+    if isinstance(value, list):
+        return [_expand_env(item) for item in value]
+    if isinstance(value, Mapping):
+        result: dict[str, object] = {}
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise RouteBundleConfigError("route bundle keys must be strings")
+            result[key] = _expand_env(item)
+        return result
+    return value
+
+
+def _expand_env_string(value: str) -> str:
+    missing = [name for name in _ENV_REF_RE.findall(value) if name not in os.environ]
+    if missing:
+        raise RouteBundleConfigError(
+            f"missing environment variable(s): {', '.join(sorted(set(missing)))}"
+        )
+    return os.path.expandvars(value)
+
+
+def _require_mapping(value: object, where: str) -> dict[str, object]:
+    if not isinstance(value, Mapping):
+        raise RouteBundleConfigError(f"{where} must be a mapping")
+    result: dict[str, object] = {}
+    for key, item in value.items():
+        if not isinstance(key, str):
+            raise RouteBundleConfigError(f"{where} keys must be strings")
+        result[key] = item
+    return result
+
+
+def _optional_mapping(value: object, where: str) -> dict[str, object]:
+    if value is None:
+        return {}
+    return _require_mapping(value, where)
+
+
+def _require_sequence(value: object, where: str) -> Sequence[object]:
+    if not isinstance(value, list):
+        raise RouteBundleConfigError(f"{where} must be a list")
+    return value
+
+
+def _required_str(value: object, where: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise RouteBundleConfigError(f"{where} must be a non-empty string")
+    return value
+
+
+def _optional_str(value: object) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise RouteBundleConfigError(f"expected string, got {type(value).__name__}")
+    return value
+
+
+@overload
+def _optional_float(value: object, default: float) -> float: ...
+
+
+@overload
+def _optional_float(value: object, default: None = None) -> float | None: ...
+
+
+def _optional_float(value: object, default: float | None = None) -> float | None:
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise RouteBundleConfigError(f"expected number, got {type(value).__name__}")
+    return float(value)
+
+
+def _optional_int(value: object, default: int) -> int:
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise RouteBundleConfigError(f"expected integer, got {type(value).__name__}")
+    return value
+
+
+def _optional_bool(value: object, *, default: bool) -> bool:
+    if value is None:
+        return default
+    if not isinstance(value, bool):
+        raise RouteBundleConfigError(f"expected boolean, got {type(value).__name__}")
+    return value
+
+
+__all__ = [
+    "RouteBundleConfigError",
+    "build_route_bundle_registry",
+    "load_route_bundle_registry",
+]

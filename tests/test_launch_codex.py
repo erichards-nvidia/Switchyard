@@ -32,21 +32,9 @@ from switchyard.cli.launchers.codex_cli_launcher import (
     _ModelRewriteRequestProcessor,
     _provider_overrides,
     launch_codex,
-    launch_codex_random_routing,
 )
 from switchyard.cli.launchers.launch_intake_config import LaunchIntakeConfig
-from switchyard.cli.launchers.model_routing import (
-    random_routing_virtual_model_id,
-)
-from switchyard.lib.factories.random_routing import (
-    BackendFormat,
-    LlmTarget,
-    RandomRoutingConfig,
-)
 from switchyard.lib.middleware_registry import MiddlewareRegistry
-from switchyard.lib.processors.random_routing_request_processor import (
-    RandomRoutingRequestProcessor,
-)
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard_rust.core import ChatRequest
 
@@ -645,12 +633,15 @@ class TestLaunchCodex:
         assert "switchyard" in rows[0][0]
         assert captured["env"]["OPENAI_API_KEY"] == "switchyard"
 
-    def test_random_routing_uses_random_backend(self, monkeypatch):
-        """Codex random routing uses model dispatch for picker overrides."""
-        from switchyard.lib.backends.stats_llm_backend import (
-            StatsLlmBackend,
-        )
+    def test_routing_profiles_merges_extras_on_top_of_launcher_registry(
+        self, monkeypatch, tmp_path,
+    ):
+        """`--routing-profiles` adds YAML routes on top of the launcher's chain.
 
+        The launcher registers its ``--model`` chain under ``model``; every
+        YAML entry is merged on top via
+        :meth:`MiddlewareRegistry.register`. YAML wins on id conflict.
+        """
         captured_switchyard: dict = {}
 
         def stub_spawn(switchyard, port):
@@ -669,174 +660,48 @@ class TestLaunchCodex:
             "switchyard.cli.launchers.codex_cli_launcher._spawn_proxy_thread",
             stub_spawn,
         )
-        captured_catalog: dict = {}
-
-        def fake_write_catalog(_codex_bin, entries):
-            captured_catalog["entries"] = list(entries)
-            return "/tmp/switchyard-codex-models.json"
-
         monkeypatch.setattr(
             "switchyard.cli.launchers.codex_cli_launcher._write_codex_model_catalog",
-            fake_write_catalog,
-        )
-        captured_process: dict = {}
-
-        def fake_run(cmd, env, check):
-            captured_process["cmd"] = cmd
-            captured_process["env"] = env
-            return subprocess.CompletedProcess(cmd, returncode=0)
-
-        monkeypatch.setattr(subprocess, "run", fake_run)
-
-        config = RandomRoutingConfig(
-            strong=LlmTarget(
-                model="strong/model",
-                format=BackendFormat.OPENAI,
-                api_key="sk-test",
-                base_url="https://inference-api.nvidia.com/v1",
-            ),
-            weak=LlmTarget(
-                model="weak/model",
-                format=BackendFormat.OPENAI,
-                api_key="sk-test",
-                base_url="https://inference-api.nvidia.com/v1",
-            ),
-            strong_probability=0.25,
-        )
-        routing_model = random_routing_virtual_model_id(config)
-        monkeypatch.setattr(
-            "switchyard.cli.launchers.model_routing.discover_models",
-            lambda base_url, api_key, *, disabled: ["extra/model", "strong/model"],
-        )
-        launch_codex_random_routing(
-            config=config,
-            port=None,
-            codex_args=[],
-        )
-
-        registry = captured_switchyard["app"]
-        assert isinstance(registry, MiddlewareRegistry)
-        routing_chain = registry.lookup_switchyard(routing_model)
-        strong_chain = registry.lookup_switchyard("strong/model")
-        weak_chain = registry.lookup_switchyard("weak/model")
-        extra_chain = registry.lookup_switchyard("extra/model")
-        with pytest.raises(KeyError):
-            registry.lookup_switchyard("unregistered/model")
-        assert registry.registered_models() == [
-            "strong/model",
-            "weak/model",
-            "extra/model",
-            routing_model,
-        ]
-        assert [entry[0] for entry in captured_catalog["entries"]] == [
-            routing_model,
-            "strong/model",
-            "weak/model",
-            "extra/model",
-        ]
-        assert captured_process["cmd"][-2:] == ["-m", "strong/model"]
-        assert any(v.startswith("model_catalog_json=") for v in captured_process["cmd"])
-        assert captured_process["env"]["OPENAI_API_KEY"] == "switchyard"
-
-        backend = routing_chain._backend
-        assert isinstance(backend, StatsLlmBackend)
-        assert [item.value for item in backend.supported_request_types] == [
-            "openai_chat",
-            "openai_responses",
-            "anthropic",
-        ]
-        assert any(
-            isinstance(component, RandomRoutingRequestProcessor)
-            for component in routing_chain.iter_components()
-        )
-        assert not any(
-            isinstance(component, RandomRoutingRequestProcessor)
-            for component in strong_chain.iter_components()
-        )
-        assert not any(
-            isinstance(component, RandomRoutingRequestProcessor)
-            for component in weak_chain.iter_components()
-        )
-        assert not any(
-            isinstance(component, RandomRoutingRequestProcessor)
-            for component in extra_chain.iter_components()
-        )
-
-    def test_random_routing_weak_picker_path_respects_disabled_stats(self, monkeypatch):
-        from switchyard.lib.backends.stats_llm_backend import StatsLlmBackend
-        from switchyard.lib.processors.stats_request_processor import (
-            StatsRequestProcessor,
-        )
-        from switchyard.lib.processors.stats_response_processor_accumulator import (
-            StatsResponseProcessor,
-        )
-
-        captured_switchyard: dict = {}
-
-        def stub_spawn(switchyard, port):
-            captured_switchyard["app"] = switchyard
-            return _make_fake_server(started=True), MagicMock()
-
-        monkeypatch.setattr(
-            "switchyard.cli.launchers.codex_cli_launcher._find_codex_binary",
-            lambda: "/fake/bin/codex",
+            lambda _codex_bin, _entries: "/tmp/switchyard-codex-models.json",
         )
         monkeypatch.setattr(
-            "switchyard.cli.launchers.codex_cli_launcher._find_free_port",
-            lambda: 54321,
-        )
-        monkeypatch.setattr(
-            "switchyard.cli.launchers.codex_cli_launcher._spawn_proxy_thread",
-            stub_spawn,
-        )
-        monkeypatch.setattr(
-            subprocess, "run",
+            subprocess,
+            "run",
             lambda cmd, env, check: subprocess.CompletedProcess(cmd, returncode=0),
         )
 
-        config = RandomRoutingConfig(
-            strong=LlmTarget(
-                model="strong/model",
-                format=BackendFormat.OPENAI,
-                api_key="sk-test",
-                base_url="https://inference-api.nvidia.com/v1",
-            ),
-            weak=LlmTarget(
-                model="weak/model",
-                format=BackendFormat.OPENAI,
-                api_key="sk-test",
-                base_url="https://inference-api.nvidia.com/v1",
-            ),
-            strong_probability=0.25,
-            enable_stats=False,
+        yaml_path = tmp_path / "extras.yaml"
+        yaml_path.write_text(
+            "routes:\n"
+            "  extras/yaml-only:\n"
+            "    type: model\n"
+            "    target:\n"
+            "      model: extras/yaml-only\n"
+            "      api_key: sk-yaml\n"
+            "      base_url: https://yaml.example/v1\n"
+            "  primary/model:\n"
+            "    type: model\n"
+            "    target:\n"
+            "      model: primary/model\n"
+            "      api_key: sk-yaml-override\n"
+            "      base_url: https://yaml-override.example/v1\n"
         )
-        routing_model = random_routing_virtual_model_id(config)
-        launch_codex_random_routing(config=config, port=None, codex_args=[])
+
+        launch_codex(
+            model="primary/model",
+            base_url="https://example.invalid/v1",
+            api_key="sk-test",
+            port=None,
+            timeout=None,
+            codex_args=[],
+            routing_profiles=str(yaml_path),
+        )
 
         registry = captured_switchyard["app"]
         assert isinstance(registry, MiddlewareRegistry)
-        routing_chain = registry.lookup_switchyard(routing_model)
-        strong_chain = registry.lookup_switchyard("strong/model")
-        weak_chain = registry.lookup_switchyard("weak/model")
-
-        assert not any(
-            isinstance(
-                component,
-                (StatsRequestProcessor, StatsResponseProcessor, StatsLlmBackend),
-            )
-            for component in routing_chain.iter_components()
-        )
-        assert not any(
-            isinstance(
-                component,
-                (StatsRequestProcessor, StatsResponseProcessor, StatsLlmBackend),
-            )
-            for component in strong_chain.iter_components()
-        )
-        assert not any(
-            isinstance(
-                component,
-                (StatsRequestProcessor, StatsResponseProcessor, StatsLlmBackend),
-            )
-            for component in weak_chain.iter_components()
-        )
+        assert registry.registered_models() == [
+            "primary/model",
+            "extras/yaml-only",
+        ]
+        registry.lookup_switchyard("extras/yaml-only")
+        registry.lookup_switchyard("primary/model")

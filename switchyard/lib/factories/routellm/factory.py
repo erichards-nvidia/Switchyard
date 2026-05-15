@@ -130,6 +130,13 @@ class RouteLLMFactory(BaseMiddlewareFactory[RouteLLMConfig]):
     name: ClassVar[str] = "routellm"
     config_class: ClassVar[type[BaseModel]] = RouteLLMConfig
 
+    def __init__(
+        self,
+        *,
+        stats_accumulator: StatsAccumulator | None = None,
+    ) -> None:
+        self._shared_stats_accumulator = stats_accumulator
+
     def validate(self, raw: Any) -> RouteLLMConfig:
         if isinstance(raw, RouteLLMConfig):
             return raw
@@ -143,6 +150,8 @@ class RouteLLMFactory(BaseMiddlewareFactory[RouteLLMConfig]):
         )
 
     def _stats_accumulator(self, config: RouteLLMConfig) -> StatsAccumulator:
+        if self._shared_stats_accumulator is not None:
+            return self._shared_stats_accumulator
         cache: dict[int, StatsAccumulator] = self.__dict__.setdefault(
             "_accumulator_cache", {},
         )

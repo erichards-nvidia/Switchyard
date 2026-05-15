@@ -63,17 +63,15 @@ from switchyard.cli.launchers.live_stats_footer import (
     TIER_BREAKDOWN_ROWS,
     LiveStatsFooter,
 )
-from switchyard.cli.launchers.model_routing import (
-    SwitchyardApp,
-    build_random_routing_registry,
-    build_random_routing_switchyard,
-    random_routing_virtual_model_id,
-)
 from switchyard.cli.launchers.proxy_health_monitor import ProxyHealthMonitor
+from switchyard.cli.route_bundle import (
+    load_route_bundle_registry,
+)
 from switchyard.lib.backends.llm_target import (
     BackendFormat,
     LlmTarget,
 )
+from switchyard.lib.middleware_registry import SwitchyardApp
 from switchyard.lib.processors.model_rewrite_request_processor import (
     ModelRewriteRequestProcessor,
 )
@@ -84,9 +82,6 @@ from switchyard.server.shell_tui import ShellTUI
 
 if TYPE_CHECKING:
     from switchyard.cli.launchers.launch_intake_config import LaunchIntakeConfig
-    from switchyard.lib.factories.random_routing import (
-        RandomRoutingConfig,
-    )
     from switchyard.lib.roles import RequestProcessor, ResponseProcessor
 
 logger = logging.getLogger(__name__)
@@ -401,11 +396,22 @@ def _run_claude_with_switchyard(
             env_overrides.get("ANTHROPIC_CUSTOM_MODEL_OPTION_SUPPORTED_CAPABILITIES"),
         )
         if stdin_is_tty():
+            from switchyard.lib.middleware_registry import MiddlewareRegistry
+            registry = (
+                switchyard if isinstance(switchyard, MiddlewareRegistry) else None
+            )
+            # If the launcher built a multi-model registry (random-routing
+            # tiers, catalog hydration, --routing-profiles entries), surface each
+            # model the client picks on its own indented row. Otherwise keep
+            # the legacy one-row layout (or the random-routing tier rows).
+            multi_model = registry is not None and len(registry.registered_models()) > 1
             footer = LiveStatsFooter(
                 stats,
                 display_model,
                 health,
-                tier_breakdown=tier_breakdown,
+                tier_breakdown=tier_breakdown and not multi_model,
+                per_model_rows=1 if multi_model else 0,
+                registry=registry,
             )
             tui = ShellTUI(
                 command=[claude_bin, *claude_args],
@@ -435,12 +441,21 @@ def launch_claude(
     timeout: float | None,
     claude_args: list[str],
     intake: LaunchIntakeConfig | None = None,
+    routing_profiles: str | None = None,
 ) -> int:
-    """Start a V2 passthrough proxy and run ``claude`` against it.
+    """Start a passthrough proxy and run ``claude`` against it.
 
     Single-model UX — ``model`` seeds Claude Code's session, while the
     proxy preserves any model Claude Code sends later so ``/model``
     selections remain effective.
+
+    When ``routing_profiles`` is given, the launcher builds a
+    :class:`MiddlewareRegistry` instead of a single chain: ``model`` is
+    registered as a tier passthrough, then every entry from the YAML file
+    is merged on top via :meth:`MiddlewareRegistry.register`. YAML routes
+    win on id conflict. The launcher's stats accumulator is threaded into
+    both the launcher's chain and the YAML loader so all traffic records
+    into the same accumulator.
 
     Returns the ``claude`` process's exit code (or ``127`` if the
     binary wasn't found, ``130`` on Ctrl-C).
@@ -457,8 +472,30 @@ def launch_claude(
         extra_request_processors=intake_request,
         extra_response_processors=intake_response,
     )
+    app: SwitchyardApp = switchyard
+    if routing_profiles is not None:
+        # Wrap the single chain in a MiddlewareRegistry so YAML routes can
+        # merge on top. The launcher's chain registers under `model`; YAML
+        # entries land alongside (and override on id conflict).
+        from switchyard.lib.middleware_registry import MiddlewareRegistry
+        registry = MiddlewareRegistry()
+        registry.register(
+            model,
+            switchyard,
+            metadata={
+                "description": f"Direct Switchyard route to {model}.",
+                "switchyard": {"recipe": "passthrough", "source": "configured"},
+            },
+        )
+        yaml_registry = load_route_bundle_registry(
+            routing_profiles,
+            stats_accumulator=stats,
+        )
+        for sub_model, sub_chain, sub_metadata in yaml_registry.items():
+            registry.register(sub_model, sub_chain, metadata=sub_metadata)
+        app = registry
     return _run_claude_with_switchyard(
-        switchyard,
+        app,
         display_model=model,
         port=port,
         claude_args=claude_args,
@@ -467,55 +504,3 @@ def launch_claude(
     )
 
 
-def launch_claude_random_routing(
-    *,
-    config: RandomRoutingConfig,
-    port: int | None,
-    claude_args: list[str],
-    intake: LaunchIntakeConfig | None = None,
-    discovery_disabled: bool = False,
-) -> int:
-    """Start a V2 random-routing proxy and run ``claude`` against it.
-
-    A Switchyard virtual model uses the random-routing chain. Requests
-    for the configured strong or weak model use direct single-tier chains,
-    so Claude Code's ``/model`` picker can override the default routing
-    policy.
-
-    Returns the ``claude`` process's exit code (or ``127`` if the
-    binary wasn't found, ``130`` on Ctrl-C).
-    """
-    stats = StatsAccumulator()
-    intake_request, intake_response = build_intake_processors(intake)
-    switchyard = build_random_routing_switchyard(
-        config,
-        stats,
-        pre_routing_request_processors=intake_request,
-        extra_response_processors=intake_response,
-    )
-    routing_model = random_routing_virtual_model_id(config)
-    model_registry = build_random_routing_registry(
-        config=config,
-        stats=stats,
-        random_routing_switchyard=switchyard,
-        routing_model=routing_model,
-        pre_routing_request_processors=intake_request,
-        extra_response_processors=intake_response,
-        discovery_disabled=discovery_disabled,
-    )
-    return _run_claude_with_switchyard(
-        model_registry,
-        display_model=routing_model,
-        port=port,
-        claude_args=claude_args,
-        stats=stats,
-        tier_breakdown=True,
-        intake=intake,
-        custom_model_name="Switchyard random routing",
-        custom_model_description=(
-            "Random routes "
-            f"{config.strong.model} (strong) and {config.weak.model} (weak), "
-            f"p_strong={config.strong_probability:.2f}"
-        ),
-        custom_model_supported_capabilities="",
-    )

@@ -1,33 +1,36 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Shared launcher helpers for client-selected model routing.
+"""Build :class:`MiddlewareRegistry` instances for client-selected model routing.
 
-Two layers compose the launcher's model-name dispatch:
+Two layers compose model-name dispatch:
 
 * :func:`build_passthrough_registry` — the **discovery layer**. Given a set of
   tiers, registers each tier's configured model as a direct passthrough and
-  hydrates additional entries from each tier's ``GET /v1/models`` catalog.
+  optionally hydrates additional entries from each tier's ``GET /v1/models``
+  catalog via a caller-supplied ``discovery_fn``.
 * :func:`register_random_routing_policy` — the **routing-policy layer**. Adds a
   virtual model id to an existing registry whose chain dispatches via the
   random-routing weighted coin.
 
-:func:`build_random_routing_registry` composes the two for the random-routing
-launcher path.
+:func:`build_random_routing_registry` composes the two for the launcher and
+YAML route-bundle paths. Both callers share this assembly to keep behavior
+consistent.
+
+Discovery is injected as a callable so this module stays free of CLI-only
+dependencies. Pass ``discovery_fn=None`` (the default) to skip discovery
+entirely.
 """
 
 from __future__ import annotations
 
 import hashlib
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import TypeAlias
 
-from switchyard.cli.command_utils import discover_models
 from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
-from switchyard.lib.factories.random_routing import (
-    RandomRoutingConfig,
-)
+from switchyard.lib.factories.random_routing import RandomRoutingConfig
 from switchyard.lib.middleware_registry import MiddlewareRegistry
 from switchyard.lib.recipes import SwitchyardRecipes
 from switchyard.lib.roles import RequestProcessor, ResponseProcessor
@@ -36,7 +39,9 @@ from switchyard.lib.switchyard import Switchyard
 
 logger = logging.getLogger(__name__)
 
-SwitchyardApp: TypeAlias = Switchyard | MiddlewareRegistry
+#: Callable that returns the model ids advertised by an OpenAI-compatible
+#: ``GET /models`` endpoint. Returns an empty list on failure.
+DiscoveryFn: TypeAlias = Callable[[str, str], list[str]]
 
 
 def random_routing_virtual_model_id(config: RandomRoutingConfig) -> str:
@@ -65,7 +70,7 @@ def build_random_routing_switchyard(
     pre_routing_request_processors: Sequence[RequestProcessor] = (),
     extra_response_processors: Sequence[ResponseProcessor] = (),
 ) -> Switchyard:
-    """Build the primary random-routing chain used by launchers."""
+    """Build the primary random-routing chain used by launchers and bundles."""
     return SwitchyardRecipes.random_routing_recipe(
         config,
         stats_accumulator=stats,
@@ -97,7 +102,7 @@ def build_passthrough_registry(
     stats: StatsAccumulator,
     *,
     enable_stats: bool = True,
-    discovery_disabled: bool = False,
+    discovery_fn: DiscoveryFn | None = None,
     pre_routing_request_processors: Sequence[RequestProcessor] = (),
     extra_response_processors: Sequence[ResponseProcessor] = (),
 ) -> MiddlewareRegistry:
@@ -106,11 +111,11 @@ def build_passthrough_registry(
     For each tier this:
 
     1. Registers the tier's configured model as a direct passthrough.
-    2. If discovery is enabled and the tier has both a ``base_url`` and
-       ``api_key``, fetches the tier's ``GET /v1/models`` catalog and
-       registers each remaining model as a passthrough that reuses the tier's
-       connectivity. Discovered models use :class:`BackendFormat.AUTO` so each
-       direct route resolves its backend format independently.
+    2. If ``discovery_fn`` is supplied and the tier has both a ``base_url`` and
+       ``api_key``, calls ``discovery_fn(base_url, api_key)`` and registers each
+       remaining model as a passthrough that reuses the tier's connectivity.
+       Discovered models use :class:`BackendFormat.AUTO` so each direct route
+       resolves its backend format independently.
 
     Catalog fetches are deduped by ``(base_url, api_key)`` so two tiers that
     share an endpoint hit it once. Entries already in the registry (including
@@ -151,19 +156,19 @@ def build_passthrough_registry(
                 description=f"Direct Switchyard route to {tier.model}.",
             )
 
-    # Pass 2: hydrate from each tier's GET /v1/models catalog.
+    # Pass 2: hydrate from each tier's GET /v1/models catalog when a
+    # discovery_fn is supplied.
+    if discovery_fn is None:
+        return registry
+
     for tier in tiers:
-        if (
-            discovery_disabled
-            or not tier.endpoint.base_url
-            or not tier.endpoint.api_key
-        ):
+        if not tier.endpoint.base_url or not tier.endpoint.api_key:
             continue
 
         cache_key = (tier.endpoint.base_url, tier.endpoint.api_key)
         if cache_key not in catalog_cache:
-            catalog_cache[cache_key] = discover_models(
-                tier.endpoint.base_url, tier.endpoint.api_key, disabled=False,
+            catalog_cache[cache_key] = discovery_fn(
+                tier.endpoint.base_url, tier.endpoint.api_key,
             )
 
         for model_id in catalog_cache[cache_key]:
@@ -229,21 +234,22 @@ def build_random_routing_registry(
     *,
     random_routing_switchyard: Switchyard,
     routing_model: str | None = None,
-    discovery_disabled: bool = False,
+    discovery_fn: DiscoveryFn | None = None,
     extra_response_processors: Sequence[ResponseProcessor] = (),
     pre_routing_request_processors: Sequence[RequestProcessor] = (),
 ) -> MiddlewareRegistry:
     """Compose the discovery and random-routing-policy layers.
 
     First builds a passthrough registry for the strong and weak tiers (plus
-    everything advertised by their ``GET /v1/models`` catalogs), then layers
-    the random-routing virtual model on top.
+    everything advertised by their ``GET /v1/models`` catalogs when
+    ``discovery_fn`` is supplied), then layers the random-routing virtual model
+    on top.
     """
     registry = build_passthrough_registry(
         (config.strong, config.weak),
         stats,
         enable_stats=config.enable_stats,
-        discovery_disabled=discovery_disabled,
+        discovery_fn=discovery_fn,
         pre_routing_request_processors=pre_routing_request_processors,
         extra_response_processors=extra_response_processors,
     )
@@ -257,7 +263,7 @@ def build_random_routing_registry(
 
 
 __all__ = [
-    "SwitchyardApp",
+    "DiscoveryFn",
     "build_passthrough_registry",
     "build_random_routing_registry",
     "build_random_routing_switchyard",

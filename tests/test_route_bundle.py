@@ -1,0 +1,340 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Tests for YAML route-bundle registry construction."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from switchyard.cli.route_bundle import (
+    RouteBundleConfigError,
+    build_route_bundle_registry,
+)
+from switchyard.lib.middleware_registry import MiddlewareRegistry
+
+
+def _random_processor(chain: object) -> Any:
+    from switchyard.lib.processors.random_routing_request_processor import (
+        RandomRoutingRequestProcessor,
+    )
+
+    return next(
+        component
+        for component in chain.iter_components()
+        if isinstance(component, RandomRoutingRequestProcessor)
+    )
+
+
+def test_random_route_bundle_registers_model_keys_and_applies_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ROUTE_BUNDLE_KEY", "sk-default")
+
+    registry = build_route_bundle_registry({
+        "defaults": {
+            "api_key": "${ROUTE_BUNDLE_KEY}",
+            "base_url": "https://example.invalid/v1",
+            "format": "openai",
+            "timeout": 30,
+        },
+        "routes": {
+            "A": {
+                "type": "random-routing",
+                "strong": "model-1",
+                "weak": {"model": "model-2", "api_key": "sk-weak"},
+                "strong_probability": 0.7,
+            },
+            "B": {
+                "type": "random_routing",
+                "strong": "model-3",
+                "weak": "model-4",
+                "strong_probability": 0.2,
+            },
+        },
+    })
+
+    # random_routing always registers tier passthroughs alongside the virtual
+    # routing-policy id, matching the Claude/Codex launcher's registry shape.
+    # `discover: true` would additionally hydrate each tier's catalog; absent
+    # here, only configured tier models register.
+    assert registry.registered_models() == [
+        "model-1",   # A's strong tier
+        "model-2",   # A's weak tier
+        "A",         # A's virtual routing-policy id
+        "model-3",   # B's strong tier
+        "model-4",   # B's weak tier
+        "B",         # B's virtual routing-policy id
+    ]
+
+    route_a = _random_processor(registry.lookup_switchyard("A"))
+    assert route_a.config.strong.model == "model-1"
+    assert route_a.config.strong.api_key == "sk-default"
+    assert route_a.config.strong.endpoint.base_url == "https://example.invalid/v1"
+    assert route_a.config.weak.model == "model-2"
+    assert route_a.config.weak.api_key == "sk-weak"
+    assert route_a.config.strong_probability == 0.7
+
+    route_b = _random_processor(registry.lookup_switchyard("B"))
+    assert route_b.config.strong.model == "model-3"
+    assert route_b.config.weak.model == "model-4"
+    assert route_b.config.strong_probability == 0.2
+
+
+def test_route_bundle_infers_routellm_when_classifier_options_are_present() -> None:
+    registry = build_route_bundle_registry({
+        "routes": {
+            "A": {
+                "strong": {"model": "strong-a"},
+                "weak": {"model": "weak-a"},
+                "threshold": 0.4,
+                "router_type": "mf",
+                "classifier_model": "shared-classifier",
+            },
+            "B": {
+                "type": "route-llm",
+                "strong": {"model": "strong-b"},
+                "weak": {"model": "weak-b"},
+                "threshold": 0.6,
+                "router_type": "mf",
+                "classifier_model": "shared-classifier",
+            },
+        },
+    })
+
+    from switchyard.lib.processors.routellm_request_processor import (
+        RouteLLMRequestProcessor,
+    )
+
+    processors = [
+        component
+        for model in registry.registered_models()
+        for component in registry.lookup_switchyard(model).iter_components()
+        if isinstance(component, RouteLLMRequestProcessor)
+    ]
+
+    assert len(processors) == 2
+    assert processors[0]._cache_key == processors[1]._cache_key
+
+
+def test_route_bundle_rejects_missing_environment_variable() -> None:
+    with pytest.raises(RouteBundleConfigError, match="MISSING_ROUTE_KEY"):
+        build_route_bundle_registry({
+            "defaults": {"api_key": "${MISSING_ROUTE_KEY}"},
+            "routes": {"A": "model-a"},
+        })
+
+
+@pytest.mark.parametrize(
+    ("route", "match"),
+    [
+        ({"modle": "gpt-4o"}, "recognizable route shape"),
+        ({"type": "model", "modle": "gpt-4o"}, "modle"),
+        (
+            {
+                "type": "random-routing",
+                "strong": "model-1",
+                "weak": "model-2",
+                "strong_probablity": 0.9,
+            },
+            "strong_probablity",
+        ),
+        ({"type": "passthrough", "model": "gpt-4o"}, "model"),
+        ({"type": "model", "target": {"modle": "gpt-4o"}}, "modle"),
+    ],
+)
+def test_route_bundle_rejects_unknown_route_keys(
+    route: dict[str, object],
+    match: str,
+) -> None:
+    with pytest.raises(RouteBundleConfigError, match=match):
+        build_route_bundle_registry({"routes": {"bad": route}})
+
+
+def test_empty_route_mapping_registers_noop() -> None:
+    registry = build_route_bundle_registry({"routes": {"noop": {}}})
+
+    assert registry.registered_models() == ["noop"]
+    assert registry.registered_model_entries()[0]["switchyard"]["recipe"] == "noop"
+
+
+def test_random_routing_with_discover_hydrates_tier_and_catalog_models(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`discover: true` on a random_routing route mirrors launcher hydration.
+
+    Registers each configured tier model + each tier's catalog model + the
+    virtual routing-policy id (the route's YAML key). One YAML route expands
+    into the same N+1 shape ``build_random_routing_registry`` produces for the
+    Claude/Codex launchers.
+    """
+    monkeypatch.setattr(
+        "switchyard.cli.route_bundle.discover_models",
+        lambda base_url, api_key, *, disabled: (
+            ["catalog/extra"] if base_url == "https://primary.example/v1" else ["catalog/weak-extra"]
+        ),
+    )
+
+    registry = build_route_bundle_registry({
+        "routes": {
+            "switchyard-route": {
+                "type": "random_routing",
+                "discover": True,
+                "strong": {
+                    "model": "strong/model",
+                    "api_key": "k-strong",
+                    "base_url": "https://primary.example/v1",
+                },
+                "weak": {
+                    "model": "weak/model",
+                    "api_key": "k-weak",
+                    "base_url": "https://weak.example/v1",
+                },
+                "strong_probability": 0.4,
+            },
+        },
+    })
+
+    assert registry.registered_models() == [
+        "strong/model",
+        "weak/model",
+        "catalog/extra",
+        "catalog/weak-extra",
+        "switchyard-route",
+    ]
+
+
+def test_model_route_with_discover_hydrates_tier_and_catalog(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``model`` + ``discover: true`` mirrors a single-tier launcher passthrough.
+
+    Registers the configured target model + every catalog entry from the
+    tier's ``GET /v1/models``. No virtual routing-policy id (that's
+    random_routing only).
+    """
+    monkeypatch.setattr(
+        "switchyard.cli.route_bundle.discover_models",
+        lambda base_url, api_key, *, disabled: ["catalog/a", "catalog/b"],
+    )
+
+    registry = build_route_bundle_registry({
+        "routes": {
+            "configured-route": {
+                "type": "model",
+                "discover": True,
+                "target": {
+                    "model": "primary/model",
+                    "api_key": "k",
+                    "base_url": "https://primary.example/v1",
+                },
+            },
+        },
+    })
+
+    # Configured tier model first, then catalog entries. The route's YAML key
+    # does NOT appear separately — `model` routes register under `target.model`.
+    assert registry.registered_models() == [
+        "primary/model",
+        "catalog/a",
+        "catalog/b",
+    ]
+
+
+def test_passthrough_route_with_discover_hydrates_catalog(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``passthrough`` + ``discover: true`` hydrates the catalog under route id.
+
+    The route's YAML key becomes the tier's configured model name (passthrough
+    routes don't take an explicit target); catalog entries register alongside.
+    """
+    monkeypatch.setattr(
+        "switchyard.cli.route_bundle.discover_models",
+        lambda base_url, api_key, *, disabled: ["catalog/x", "catalog/y"],
+    )
+
+    registry = build_route_bundle_registry({
+        "routes": {
+            "openai-passthrough": {
+                "type": "passthrough",
+                "discover": True,
+                "api_key": "k",
+                "base_url": "https://example/v1",
+            },
+        },
+    })
+
+    assert registry.registered_models() == [
+        "openai-passthrough",
+        "catalog/x",
+        "catalog/y",
+    ]
+
+
+def test_random_routing_without_discover_still_registers_tier_passthroughs() -> None:
+    """Without ``discover``, tier passthroughs still register but no catalog hydration.
+
+    Matches the launcher's contract: client model pickers always see strong/
+    weak as direct overrides for the random-routing default, regardless of
+    whether ``/v1/models`` discovery is enabled.
+    """
+    registry = build_route_bundle_registry({
+        "routes": {
+            "switchyard-route": {
+                "type": "random_routing",
+                "strong": {
+                    "model": "strong/model",
+                    "api_key": "k-strong",
+                    "base_url": "https://primary.example/v1",
+                },
+                "weak": {
+                    "model": "weak/model",
+                    "api_key": "k-weak",
+                    "base_url": "https://weak.example/v1",
+                },
+            },
+        },
+    })
+
+    # Tier passthroughs + virtual id. No catalog entries (discover absent).
+    assert registry.registered_models() == [
+        "strong/model",
+        "weak/model",
+        "switchyard-route",
+    ]
+
+
+def test_serve_subcommand_hands_registry_to_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    import switchyard.cli.switchyard_cli as cli
+
+    registry = MiddlewareRegistry()
+    captured: dict[str, Any] = {}
+
+    def _fake_load(path: str) -> MiddlewareRegistry:
+        captured["path"] = path
+        return registry
+
+    def _fake_serve(args: Any, switchyard: object, **kwargs: object) -> None:
+        captured["args"] = args
+        captured["switchyard"] = switchyard
+        captured["kwargs"] = kwargs
+
+    monkeypatch.setattr(cli, "load_route_bundle_registry", _fake_load)
+    monkeypatch.setattr(cli, "build_and_serve", _fake_serve)
+
+    args = cli._build_parser().parse_args([
+        "serve",
+        "--routing-profiles",
+        "routes.yaml",
+        "--port",
+        "4555",
+    ])
+    args.func(args)
+
+    assert captured["path"] == "routes.yaml"
+    assert captured["switchyard"] is registry
+    assert captured["args"].port == 4555
+    assert captured["kwargs"] == {"inbound_default": "both"}

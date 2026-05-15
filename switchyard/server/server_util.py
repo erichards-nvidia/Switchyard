@@ -22,9 +22,13 @@ import os
 from collections.abc import Mapping
 from enum import Enum
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from switchyard.lib.endpoints.base import Endpoint as NemoSwitchyardEndpoint
 from switchyard.lib.switchyard import Switchyard
+
+if TYPE_CHECKING:
+    from switchyard.lib.middleware_registry import MiddlewareRegistry
 
 
 class InboundFormat(Enum):
@@ -329,7 +333,7 @@ def resolve_port(default: int = 4000) -> int:
 
 def build_and_serve(
     args: argparse.Namespace,
-    switchyard: Switchyard,
+    switchyard: Switchyard | MiddlewareRegistry,
     *,
     inbound_default: str = "openai",
     disable_backend_streaming: bool = False,

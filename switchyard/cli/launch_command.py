@@ -13,7 +13,6 @@ from typing import cast
 
 from switchyard.cli.command_utils import (
     is_interactive_terminal,
-    parse_probability,
     strip_forwarded_args,
 )
 from switchyard.cli.config.user_config import (
@@ -33,12 +32,10 @@ from switchyard.cli.launchers.launch_intake_config import LaunchIntakeConfig
 from switchyard.cli.output import format_dry_run
 from switchyard.cli.routing import (
     LaunchTierConnectivity,
-    build_random_routing_config,
     require_route_model,
 )
 from switchyard.lib.factories.random_routing import (
     RandomRoutingConfig,
-    RandomRoutingPresets,
 )
 from switchyard.server.server_util import load_secrets
 
@@ -89,53 +86,26 @@ def launch_requirements_satisfied(
         args,
         api_key_env_vars=api_key_env_vars,
     )
+    routing_profiles = getattr(args, "routing_profiles", None)
     if target == "claude":
         configured_launch = load_user_config().launch_target("claude")
         configured_route = configured_launch.effective_route()
         launch_credentials = load_user_credentials().launch_target("claude")
-        if getattr(args, "preset", None):
-            return bool(api_key)
-        requested_random = (
-            getattr(args, "routing", None) == "random"
-            or bool(getattr(args, "weak_model", None))
-        )
-        route_type = (
-            getattr(args, "routing", None)
-            or ("random" if requested_random else configured_route.type)
-        )
-        has_model = bool(args.model or args.preset or configured_route.model)
-        has_weak_model = bool(
-            getattr(args, "weak_model", None) or configured_route.weak_model
-        )
+        # --routing-profiles is self-sufficient: the YAML carries every chain's
+        # credentials and the first route becomes the initial agent model.
+        if routing_profiles:
+            return True
+        has_model = bool(args.model or configured_route.model)
         has_primary_key = bool(api_key or launch_credentials.api_key(PRIMARY_TIER))
-        has_weak_key = bool(api_key or launch_credentials.api_key(WEAK_TIER))
-        return (
-            has_model
-            and has_primary_key
-            and (route_type != "random" or (has_weak_model and has_weak_key))
-        )
+        return has_model and has_primary_key
     configured_launch = load_user_config().launch_target("codex")
     configured_route = configured_launch.effective_route()
     launch_credentials = load_user_credentials().launch_target("codex")
-    requested_random = (
-        getattr(args, "routing", None) == "random"
-        or bool(getattr(args, "weak_model", None))
-    )
-    route_type = (
-        getattr(args, "routing", None)
-        or ("random" if requested_random else configured_route.type)
-    )
+    if routing_profiles:
+        return True
     has_model = bool(args.model or configured_route.model)
-    has_weak_model = bool(
-        getattr(args, "weak_model", None) or configured_route.weak_model
-    )
     has_primary_key = bool(api_key or launch_credentials.api_key(PRIMARY_TIER))
-    has_weak_key = bool(api_key or launch_credentials.api_key(WEAK_TIER))
-    return (
-        has_model
-        and has_primary_key
-        and (route_type != "random" or (has_weak_model and has_weak_key))
-    )
+    return has_model and has_primary_key
 
 
 def maybe_bootstrap_launch_config(
@@ -153,14 +123,10 @@ def maybe_bootstrap_launch_config(
     ):
         return
     if not is_interactive_terminal():
-        one_off = (
-            "--model/--preset and --api-key"
-            if target == "claude" else "--model and --api-key"
-        )
         raise SystemExit(
             f"Switchyard is missing {target} launch defaults. Run "
             f"`switchyard configure --target {target}` or pass "
-            f"{one_off} for a one-off launch."
+            f"--model and --api-key for a one-off launch."
         )
 
     resolved_api_key, _base_url = resolve_launch_connectivity(
@@ -171,7 +137,7 @@ def maybe_bootstrap_launch_config(
     configure_args = argparse.Namespace(
         show=False,
         reset=False,
-        target="provider" if target == "claude" and args.preset else target,
+        target=target,
         provider=DEFAULT_PROVIDER,
         base_url=args.base_url,
         api_key=args.api_key,
@@ -182,7 +148,7 @@ def maybe_bootstrap_launch_config(
             resolved_api_key=resolved_api_key,
         ),
         reuse_existing_provider=True,
-        claude_model=args.model if target == "claude" and not args.preset else None,
+        claude_model=args.model if target == "claude" else None,
         codex_model=args.model if target == "codex" else None,
         claude_base_url=None,
         claude_api_key=None,
@@ -192,16 +158,12 @@ def maybe_bootstrap_launch_config(
         codex_api_key=None,
         codex_weak_base_url=None,
         codex_weak_api_key=None,
-        claude_routing=getattr(args, "routing", None) if target == "claude" else None,
-        codex_routing=getattr(args, "routing", None) if target == "codex" else None,
-        claude_weak_model=(
-            getattr(args, "weak_model", None) if target == "claude" else None
-        ),
-        codex_weak_model=(
-            getattr(args, "weak_model", None) if target == "codex" else None
-        ),
-        claude_strong_probability=getattr(args, "strong_probability", None),
-        codex_strong_probability=getattr(args, "strong_probability", None),
+        claude_routing=None,
+        codex_routing=None,
+        claude_weak_model=None,
+        codex_weak_model=None,
+        claude_strong_probability=None,
+        codex_strong_probability=None,
         no_model_discovery=getattr(args, "no_model_discovery", False),
         no_tui=getattr(args, "no_tui", False),
     )
@@ -216,37 +178,23 @@ def route_from_launch_args(
     args: argparse.Namespace,
     configured_route: LaunchRouteConfig,
 ) -> LaunchRouteConfig:
-    """Merge one-off launch flags onto the configured route."""
+    """Merge one-off launch flags onto the configured route.
 
-    requested_random = bool(getattr(args, "weak_model", None))
-    route_type = (
-        getattr(args, "routing", None)
-        or ("random" if requested_random else configured_route.type)
-    )
+    The launcher CLI no longer exposes routing-policy flags; routing
+    policies live in routing-profile YAML. We always emit a single-tier
+    route here. Legacy saved random routes are rejected upstream by
+    :func:`_warn_if_legacy_random_config`.
+    """
+
     model = getattr(args, "model", None) or configured_route.model
-    weak_model = getattr(args, "weak_model", None) or configured_route.weak_model
-    strong_probability = (
-        getattr(args, "strong_probability", None)
-        if getattr(args, "strong_probability", None) is not None
-        else configured_route.strong_probability
-    )
-    if route_type == "single":
-        endpoints = None
-        primary_endpoint = configured_route.endpoint(PRIMARY_TIER)
-        if primary_endpoint.base_url:
-            endpoints = {PRIMARY_TIER: primary_endpoint}
-        return LaunchRouteConfig(
-            type="single",
-            model=model,
-            endpoints=endpoints,
-        )
-
+    endpoints = None
+    primary_endpoint = configured_route.endpoint(PRIMARY_TIER)
+    if primary_endpoint.base_url:
+        endpoints = {PRIMARY_TIER: primary_endpoint}
     return LaunchRouteConfig(
-        type="random",
+        type="single",
         model=model,
-        weak_model=weak_model,
-        strong_probability=parse_probability(strong_probability),
-        endpoints=configured_route.endpoints,
+        endpoints=endpoints,
     )
 
 
@@ -336,25 +284,22 @@ def resolve_launch_intake_config(
     )
 
 
+
+
 def cmd_launch_claude(args: argparse.Namespace) -> None:
-    """Start a proxy and spawn ``claude`` against it."""
+    """Start a proxy and spawn ``claude`` against it.
 
-    from switchyard.cli.launchers.claude_code_launcher import (
-        launch_claude,
-        launch_claude_random_routing,
-    )
+    Two shapes:
 
-    if args.model and args.preset:
-        raise SystemExit(
-            "launch claude: --model and --preset are mutually exclusive. "
-            "Use --model <name> for single-model passthrough, or "
-            "--preset <id> for random routing."
-        )
-    if args.preset and (args.routing or args.weak_model):
-        raise SystemExit(
-            "launch claude: --preset cannot be combined with --routing "
-            "or --weak-model."
-        )
+      * ``--model X`` — single-tier passthrough to X.
+      * ``--routing-profiles FILE`` — YAML-driven multi-chain registry.
+        ``--model`` is optional; falls back to the first YAML route.
+
+    Random / classifier / latency-aware routing live in the YAML schema.
+    """
+    from switchyard.cli.launchers.claude_code_launcher import launch_claude
+
+    routing_profiles = getattr(args, "routing_profiles", None)
     if not args.dry_run:
         maybe_bootstrap_launch_config(
             args,
@@ -363,15 +308,15 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
         )
     configured_launch = load_user_config().launch_target("claude")
     configured_route = configured_launch.effective_route()
+    _warn_if_legacy_random_config(configured_route, target="claude")
     route = route_from_launch_args(args, configured_route)
-    if not args.preset:
+    if not (routing_profiles and not route.model):
         require_route_model(route, target="claude")
 
     api_key, base_url = resolve_launch_connectivity(
         args,
         api_key_env_vars=("NVIDIA_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"),
     )
-
     primary_connectivity = resolve_route_tier_connectivity(
         target="claude",
         route=route,
@@ -379,145 +324,61 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
         default_api_key=api_key,
         default_base_url=base_url,
     )
-    weak_connectivity = resolve_route_tier_connectivity(
-        target="claude",
-        route=route,
-        tier=WEAK_TIER,
-        default_api_key=api_key,
-        default_base_url=base_url,
-    )
-    api_key_set = (
-        bool(api_key)
-        if args.preset
-        else bool(primary_connectivity.api_key)
-        and (route.type != "random" or bool(weak_connectivity.api_key))
-    )
     claude_args = strip_forwarded_args(args.claude_args)
 
     if args.dry_run:
-        dry_run_route = route
-        if args.preset:
-            factory = RandomRoutingPresets.get(args.preset)
-            if base_url:
-                config = factory(
-                    api_key=api_key,
-                    base_url=base_url,
-                    strong_probability=parse_probability(args.strong_probability),
-                )
-            else:
-                config = factory(
-                    api_key=api_key,
-                    strong_probability=parse_probability(args.strong_probability),
-                )
-            dry_run_route = route_from_random_config(config)
-        elif route.type == "random":
-            build_random_routing_config(
-                route,
-                primary=placeholder_launch_tier_key(primary_connectivity),
-                weak=placeholder_launch_tier_key(weak_connectivity),
-                timeout=args.timeout,
-            )
         print(format_dry_run(
             target="claude",
-            route=dry_run_route,
-            base_url=base_url if args.preset else primary_connectivity.base_url,
-            api_key_set=api_key_set,
+            route=route,
+            base_url=primary_connectivity.base_url,
+            api_key_set=bool(primary_connectivity.api_key),
             port=args.port,
             timeout=args.timeout,
             forwarded_args=claude_args,
         ))
         return
 
-    if args.preset and not api_key:
-        logger.warning(
-            "No API key resolved. Set --api-key, NVIDIA_API_KEY, OPENAI_API_KEY, "
-            "run `switchyard configure`, or add secrets/secrets.json. "
-            "Using 'dummy' as placeholder.",
-        )
-        api_key = "dummy"
-
     intake = resolve_launch_intake_config(
         args, target="claude", default_app="claude-code-switchyard",
     )
 
-    if not args.preset and route.type == "single":
-        primary_connectivity = require_launch_tier_key(
-            target="claude",
-            tier=PRIMARY_TIER,
-            connectivity=primary_connectivity,
-        )
-        raise SystemExit(launch_claude(
-            model=require_route_model(route, target="claude"),
-            base_url=primary_connectivity.base_url,
-            api_key=primary_connectivity.api_key or "dummy",
-            port=args.port,
-            timeout=args.timeout,
-            claude_args=claude_args,
-            intake=intake,
-        ))
-
-    if route.type == "random" and not args.preset:
-        primary_connectivity = require_launch_tier_key(
-            target="claude",
-            tier=PRIMARY_TIER,
-            connectivity=primary_connectivity,
-        )
-        weak_connectivity = require_launch_tier_key(
-            target="claude",
-            tier=WEAK_TIER,
-            connectivity=weak_connectivity,
-        )
-        config = build_random_routing_config(
-            route,
-            primary=primary_connectivity,
-            weak=weak_connectivity,
-            timeout=args.timeout,
-        )
-        raise SystemExit(launch_claude_random_routing(
-            config=config,
-            port=args.port,
-            claude_args=claude_args,
-            intake=intake,
-            discovery_disabled=bool(getattr(args, "no_model_discovery", False)),
-        ))
-
-    factory = RandomRoutingPresets.get(args.preset)
-    if base_url:
-        config = factory(
-            api_key=api_key,
-            base_url=base_url,
-            strong_probability=parse_probability(args.strong_probability),
-        )
+    if routing_profiles and not route.model:
+        from switchyard.cli.route_bundle import load_route_bundle_registry
+        yaml_reg = load_route_bundle_registry(routing_profiles)
+        if not yaml_reg.registered_models():
+            raise SystemExit(
+                "launch claude: --routing-profiles file has no routes; pass "
+                "--model or add at least one route."
+            )
+        initial = yaml_reg.registered_models()[0]
     else:
-        config = factory(
-            api_key=api_key,
-            strong_probability=parse_probability(args.strong_probability),
+        primary_connectivity = require_launch_tier_key(
+            target="claude",
+            tier=PRIMARY_TIER,
+            connectivity=primary_connectivity,
         )
-
-    logger.info(
-        "launch claude: random-routing preset=%s strong=%s weak=%s p_strong=%.3f",
-        args.preset,
-        config.strong.model,
-        config.weak.model,
-        config.strong_probability,
-    )
-    raise SystemExit(launch_claude_random_routing(
-        config=config,
+        initial = require_route_model(route, target="claude")
+    raise SystemExit(launch_claude(
+        model=initial,
+        base_url=primary_connectivity.base_url or "",
+        api_key=primary_connectivity.api_key or "dummy",
         port=args.port,
+        timeout=args.timeout,
         claude_args=claude_args,
         intake=intake,
-        discovery_disabled=bool(getattr(args, "no_model_discovery", False)),
+        routing_profiles=routing_profiles,
     ))
 
 
 def cmd_launch_codex(args: argparse.Namespace) -> None:
-    """Start a proxy and spawn ``codex`` against it."""
+    """Start a proxy and spawn ``codex`` against it.
 
-    from switchyard.cli.launchers.codex_cli_launcher import (
-        launch_codex,
-        launch_codex_random_routing,
-    )
+    Same shape as :func:`cmd_launch_claude`: single ``--model`` or
+    ``--routing-profiles FILE``.
+    """
+    from switchyard.cli.launchers.codex_cli_launcher import launch_codex
 
+    routing_profiles = getattr(args, "routing_profiles", None)
     if not args.dry_run:
         maybe_bootstrap_launch_config(
             args,
@@ -525,14 +386,15 @@ def cmd_launch_codex(args: argparse.Namespace) -> None:
             api_key_env_vars=("NVIDIA_API_KEY", "OPENAI_API_KEY"),
         )
     configured_launch = load_user_config().launch_target("codex")
-    route = route_from_launch_args(args, configured_launch.effective_route())
-    require_route_model(route, target="codex")
+    configured_route = configured_launch.effective_route()
+    _warn_if_legacy_random_config(configured_route, target="codex")
+    route = route_from_launch_args(args, configured_route)
+    if not (routing_profiles and not route.model):
+        require_route_model(route, target="codex")
 
     api_key, base_url = resolve_launch_connectivity(
-        args,
-        api_key_env_vars=("NVIDIA_API_KEY", "OPENAI_API_KEY"),
+        args, api_key_env_vars=("NVIDIA_API_KEY", "OPENAI_API_KEY"),
     )
-
     primary_connectivity = resolve_route_tier_connectivity(
         target="codex",
         route=route,
@@ -540,31 +402,14 @@ def cmd_launch_codex(args: argparse.Namespace) -> None:
         default_api_key=api_key,
         default_base_url=base_url,
     )
-    weak_connectivity = resolve_route_tier_connectivity(
-        target="codex",
-        route=route,
-        tier=WEAK_TIER,
-        default_api_key=api_key,
-        default_base_url=base_url,
-    )
-    api_key_set = bool(primary_connectivity.api_key) and (
-        route.type != "random" or bool(weak_connectivity.api_key)
-    )
     codex_args = strip_forwarded_args(args.codex_args)
 
     if args.dry_run:
-        if route.type == "random":
-            build_random_routing_config(
-                route,
-                primary=placeholder_launch_tier_key(primary_connectivity),
-                weak=placeholder_launch_tier_key(weak_connectivity),
-                timeout=args.timeout,
-            )
         print(format_dry_run(
             target="codex",
             route=route,
             base_url=primary_connectivity.base_url,
-            api_key_set=api_key_set,
+            api_key_set=bool(primary_connectivity.api_key),
             port=args.port,
             timeout=args.timeout,
             forwarded_args=codex_args,
@@ -575,45 +420,55 @@ def cmd_launch_codex(args: argparse.Namespace) -> None:
         args, target="codex", default_app="codex-switchyard",
     )
 
-    if route.type == "random":
+    if routing_profiles and not route.model:
+        from switchyard.cli.route_bundle import load_route_bundle_registry
+        yaml_reg = load_route_bundle_registry(routing_profiles)
+        if not yaml_reg.registered_models():
+            raise SystemExit(
+                "launch codex: --routing-profiles file has no routes; pass "
+                "--model or add at least one route."
+            )
+        initial = yaml_reg.registered_models()[0]
+    else:
         primary_connectivity = require_launch_tier_key(
             target="codex",
             tier=PRIMARY_TIER,
             connectivity=primary_connectivity,
         )
-        weak_connectivity = require_launch_tier_key(
-            target="codex",
-            tier=WEAK_TIER,
-            connectivity=weak_connectivity,
-        )
-        config = build_random_routing_config(
-            route,
-            primary=primary_connectivity,
-            weak=weak_connectivity,
-            timeout=args.timeout,
-        )
-        raise SystemExit(launch_codex_random_routing(
-            config=config,
-            port=args.port,
-            codex_args=codex_args,
-            intake=intake,
-            discovery_disabled=bool(getattr(args, "no_model_discovery", False)),
-        ))
-
-    primary_connectivity = require_launch_tier_key(
-        target="codex",
-        tier=PRIMARY_TIER,
-        connectivity=primary_connectivity,
-    )
+        initial = require_route_model(route, target="codex")
     raise SystemExit(launch_codex(
-        model=require_route_model(route, target="codex"),
-        base_url=primary_connectivity.base_url,
+        model=initial,
+        base_url=primary_connectivity.base_url or "",
         api_key=primary_connectivity.api_key or "dummy",
         port=args.port,
         timeout=args.timeout,
         codex_args=codex_args,
         intake=intake,
+        routing_profiles=routing_profiles,
     ))
+
+
+def _warn_if_legacy_random_config(
+    route: LaunchRouteConfig, *, target: str,
+) -> None:
+    """Surface a clear error when saved config is still on random-routing.
+
+    The ``random-routing`` CLI subcommand and ``--routing random`` /
+    ``--preset`` / ``--weak-model`` launcher flags were removed; routing
+    policies live in routing-profile YAML files. Saved configs from
+    earlier versions may still declare ``route.type = "random"``; bail
+    with a recovery hint instead of silently launching the wrong shape.
+    """
+    if route.type != "random":
+        return
+    raise SystemExit(
+        f"launch {target}: saved config has route.type=\"random\" but\n"
+        "random-routing CLI flags have been removed. Express your routing\n"
+        "policy as a routing-profile YAML and pass it via\n"
+        "  --routing-profiles PATH\n"
+        "or run `switchyard configure` to reset the saved route to single.\n"
+        "See `switchyard serve --help` and the docs for the YAML schema."
+    )
 
 
 __all__ = [

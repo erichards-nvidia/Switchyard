@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from switchyard.cli.config.user_config import LaunchRouteConfig
-from switchyard.cli.launchers.model_routing import build_passthrough_registry
 from switchyard.cli.routing.route_builder import (
     LaunchTierConnectivity,
     build_random_routing_config,
@@ -12,6 +11,7 @@ from switchyard.lib.factories.random_routing import (
     LlmTarget,
     RandomRoutingConfig,
 )
+from switchyard.lib.registry_builders import build_passthrough_registry
 from switchyard.lib.stats_accumulator import StatsAccumulator
 
 
@@ -40,21 +40,14 @@ def test_random_launch_routes_use_auto_backend_format_for_both_tiers() -> None:
     assert config.weak.format is BackendFormat.AUTO
 
 
-def test_passthrough_registry_dedupes_endpoints_and_registers_discovered_models(
-    monkeypatch,
-) -> None:
-    calls: list[tuple[str, str, bool]] = []
+def test_passthrough_registry_dedupes_endpoints_and_registers_discovered_models() -> None:
+    calls: list[tuple[str, str]] = []
 
-    def fake_discover_models(base_url: str, api_key: str, *, disabled: bool) -> list[str]:
-        calls.append((base_url, api_key, disabled))
+    def fake_discover_models(base_url: str, api_key: str) -> list[str]:
+        calls.append((base_url, api_key))
         if base_url == "https://primary.example/v1":
             return ["primary/extra", "shared/model"]
         return ["weak/extra", "shared/model"]
-
-    monkeypatch.setattr(
-        "switchyard.cli.launchers.model_routing.discover_models",
-        fake_discover_models,
-    )
 
     config = RandomRoutingConfig(
         strong=LlmTarget(
@@ -74,12 +67,13 @@ def test_passthrough_registry_dedupes_endpoints_and_registers_discovered_models(
     registry = build_passthrough_registry(
         (config.strong, config.weak),
         StatsAccumulator(),
+        discovery_fn=fake_discover_models,
     )
 
     # Each (base_url, api_key) pair is fetched exactly once.
     assert calls == [
-        ("https://primary.example/v1", "primary-key", False),
-        ("https://weak.example/v1", "weak-key", False),
+        ("https://primary.example/v1", "primary-key"),
+        ("https://weak.example/v1", "weak-key"),
     ]
     # Configured tier models register before discovered models; identical
     # discovered ids across tiers register against the first tier that saw them.
@@ -92,15 +86,7 @@ def test_passthrough_registry_dedupes_endpoints_and_registers_discovered_models(
     ]
 
 
-def test_passthrough_registry_skips_discovery_when_disabled(monkeypatch) -> None:
-    def boom(*_, **__) -> list[str]:
-        raise AssertionError("discover_models should not be called when disabled")
-
-    monkeypatch.setattr(
-        "switchyard.cli.launchers.model_routing.discover_models",
-        boom,
-    )
-
+def test_passthrough_registry_skips_discovery_when_fn_is_none() -> None:
     config = RandomRoutingConfig(
         strong=LlmTarget(
             model="strong/model",
@@ -119,7 +105,7 @@ def test_passthrough_registry_skips_discovery_when_disabled(monkeypatch) -> None
     registry = build_passthrough_registry(
         (config.strong, config.weak),
         StatsAccumulator(),
-        discovery_disabled=True,
+        # discovery_fn=None (default) — no discovery runs.
     )
 
     # Only the configured tier models register; discovery never runs.

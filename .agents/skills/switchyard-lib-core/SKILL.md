@@ -29,7 +29,7 @@ read [`switchyard-coding-agent-launchers`](../switchyard-coding-agent-launchers/
 | A new response processor | Subclass the Rust-owned `ResponseProcessor` re-exported from `switchyard/lib/roles.py:25`; mirror the wiring at `factory.py:197`. |
 | A new backend | Subclass the Rust-owned `LLMBackend` re-exported from `switchyard/lib/roles.py:25`; place under `switchyard/lib/backends/`. Declare `supported_request_types` so the translation engine knows how to normalize. Wire via `build_backend` like `factory.py:203`. |
 | Direct Rust component bindings | Add concrete PyO3 classes under `crates/switchyard-py/src/component_bindings/`, keep config bindings near the component binding that consumes them, and expose them lazily from `switchyard_rust/components.py`. Do not keep growing `core_bindings.rs` or `switchyard_rust/core.py` with concrete component classes. |
-| A new recipe | Add a `@staticmethod` to `SwitchyardRecipes` in `switchyard/lib/recipes.py`; build a config, call `MiddlewareBundle.from_factory(...)`, return `_bundle_to_switchyard(bundle)`. The random-routing recipe at `recipes.py:263` is the template. |
+| A new recipe | Add a `@staticmethod` to `SwitchyardRecipes` in `switchyard/lib/recipes.py`; build a config, call `MiddlewareBundle.from_factory(...)`, return `_bundle_to_switchyard(bundle)`. The random-routing recipe at `recipes.py:267` is the template. |
 | Stats / telemetry | Reuse the Rust-owned `StatsRequestProcessor` (`switchyard/lib/processors/stats_request_processor.py:6`), `StatsResponseProcessor` (`stats_response_processor_accumulator.py:6`), `StatsLlmBackend` (`switchyard/lib/backends/stats_llm_backend.py:6`), and the shared `StatsAccumulator` (`switchyard/lib/stats_accumulator.py:6`). Do not write a parallel collector. |
 | CLI launcher integration | Have the launcher call a recipe (`SwitchyardRecipes.random_routing_recipe(...)` or `llm_target_recipe(...)`) and hand the result to `build_switchyard_app`. See `switchyard/cli/launchers/claude_code_launcher.py:133` for the canonical wiring. |
 | A new preset for an existing factory | Add a `@staticmethod` to `RandomRoutingPresets` (`switchyard/lib/factories/random_routing/random_routing_presets.py:180+`) and append the id to `RECIPES` (line 150). Presets fix the model pair + backend formats; only connectivity and the coin bias are tunable. |
@@ -88,7 +88,7 @@ something new:
    via `lookup("random_routing")`.
 
 8. **Compose through `SwitchyardRecipes.random_routing_recipe`.**
-   `switchyard/lib/recipes.py:263` builds a `MiddlewareBundle.from_factory(...)`
+   `switchyard/lib/recipes.py:267` builds a `MiddlewareBundle.from_factory(...)`
    and unwraps it via `_bundle_to_switchyard` (`recipes.py:45`). The recipe
    is the single source of truth for "how do I get a runnable Switchyard for
    this config" — CLI launchers, tests, and embedded Python users all call

@@ -8,6 +8,8 @@ Typed, composable LLM routing and format translation for Python. Route traffic b
 
 **Why Switchyard?** Point coding agents like **Claude Code** and **Codex** at any open-source model — Switchyard transparently translates between OpenAI Chat, Anthropic Messages, and OpenAI Responses formats, so each agent keeps speaking its native API while requests are served by vLLM, NVIDIA NIM, Ollama, or any OpenAI-compatible endpoint. The same proxy can also **route across multiple models** — random splits for A/B benchmarking, RouteLLM for cost-optimized strong/weak routing, or a custom router you wire in.
 
+**The CLI is intentionally minimal**: pick a single model (`--model X`) or layer in a YAML bundle of routes (`--routing-profiles FILE`). Every routing policy lives in YAML — no per-policy subcommands or launcher flags.
+
 ## Features
 
 - **Protocol Translation** — convert between OpenAI Chat, Anthropic Messages, and OpenAI Responses formats
@@ -36,23 +38,66 @@ switchyard launch codex --base-url https://api.openai.com/v1
 
 This starts a local proxy on an auto-picked port, injects the right env vars into the target CLI, and drops you into the interactive shell. Interactive Claude Code and Codex launches show live request/token totals in the status footer. Exit the CLI → proxy shuts down automatically.
 
-### 2. Run a standalone proxy server
+### 2. Declare a whole bundle of routes in YAML
 
-```bash
-export OPENAI_API_KEY="your-openai-key"
-switchyard passthrough --port 4000 --inbound both
+The only standalone proxy surface is `switchyard serve --routing-profiles`. Write a YAML bundle of routes, and Switchyard registers each one as its own chain on the same port. Every routing policy (random, RouteLLM, latency-aware, passthrough, noop) lives in YAML — there are no policy-specific CLI subcommands.
+
+```yaml
+# routes.yaml
+defaults:
+  api_key: ${NVIDIA_API_KEY}
+  base_url: https://integrate.api.nvidia.com/v1
+  format: openai
+
+routes:
+  # Alias a single backend model under a friendlier name.
+  fast-nemotron:
+    type: model
+    target: nvidia/nvidia/nemotron-nano-9b-v2
+
+  # Hydrate the entire NVIDIA-hub catalog into /v1/models via discovery.
+  nvidia-catalog:
+    type: passthrough
+    discover: true
+
+  # Weighted routing between two tiers.
+  smart-cascade:
+    type: random_routing
+    strong: nvidia/moonshotai/kimi-k2.5
+    weak: nvidia/nvidia/nemotron-nano-9b-v2
+    strong_probability: 0.3
 ```
 
-Now point any OpenAI or Anthropic client at `http://localhost:4000`:
+#### Serve the bundle directly
 
 ```bash
-curl http://localhost:4000/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "gpt-4o",
-    "messages": [{"role": "user", "content": "Hello!"}]
-  }'
+switchyard serve --routing-profiles routes.yaml --port 4000
+curl http://localhost:4000/v1/models    # lists every registered route
 ```
+
+#### Layer the bundle onto a launcher
+
+`--routing-profiles` works with `switchyard launch claude` and `switchyard launch codex`. The launcher registers its own `--model` chain, then merges the YAML entries on top (YAML wins on id conflict):
+
+```bash
+# Bundle only — no --model needed; initial agent model is the first YAML route.
+switchyard launch codex --routing-profiles routes.yaml
+
+# Single-model launcher + YAML extras layered on top.
+switchyard launch codex \
+    --model openai/openai/gpt-5.2 \
+    --routing-profiles routes.yaml
+```
+
+**Expected behavior:**
+
+- `/v1/models` and the agent's in-app `/model` picker list every YAML route plus the launcher's own `--model` chain.
+- YAML routes with the same id as the launcher-registered route override the launcher's chain (YAML wins).
+- `--model` is optional when `--routing-profiles` is given; the launcher uses the first registered YAML route as the initial selection.
+- The launcher footer always shows the active model with its own request/token counts, plus an aggregate switchyard total. Errors surface inline (e.g. `7 req (2 err)`).
+- `/v1/routing/stats` aggregates token usage across every chain in the registry.
+
+See the [Route Bundle schema](./switchyard/cli/route_bundle.py) for every supported route kind (`model`, `passthrough`, `random_routing`, `routellm`, `latency_service`, `noop`) and field.
 
 ### 3. Use as a Python library
 

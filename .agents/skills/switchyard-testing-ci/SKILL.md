@@ -164,11 +164,11 @@ uv run --isolated --no-project \
   --python 3.12 \
   --with "${SWITCHYARD_EXTRAS_PACKAGE}" \
   switchyard launch claude --help 2>&1 \
-  | grep -q -- '--preset' || { echo 'FAIL: --preset flag missing from help'; exit 1; }
+  | grep -q -- '--routing-profiles' || { echo 'FAIL: --routing-profiles flag missing from help'; exit 1; }
 uv run --isolated --no-project \
   --python 3.12 \
   --with "${SWITCHYARD_EXTRAS_PACKAGE}" \
-  switchyard passthrough --help >/dev/null
+  switchyard serve --help >/dev/null
 ```
 
 ### Skill/docs-only gate

@@ -7,51 +7,37 @@
 Exposed as the ``switchyard`` console script.
 
 Subcommands:
-    passthrough      Direct proxy to a single OpenAI-compatible backend.
-    random-routing   Weighted-coin strong/weak routing for benchmarks
-                     (TerminalBench, PinchBench, SWE-bench).
-    latency-service  Health-aware multi-endpoint routing via the central
-                     Latency Service; tier filter then inverse-latency
-                     weighted selection within the winning tier.
-    launch claude    One-command UX — start a passthrough or random-routing
-                     proxy and spawn Claude Code against it in the same
-                     terminal.
-    launch codex    One-command UX — start a proxy and spawn OpenAI Codex
-                    CLI against it in the same terminal.
+    serve           Serve a routing-profile YAML bundle as model-keyed chains.
+    launch claude   Spawn Claude Code against a proxy. Single model
+                    (``--model``) or full routing via ``--routing-profiles``.
+    launch codex    Spawn OpenAI Codex CLI against a proxy. Same shape as
+                    ``launch claude``.
     verify proxy    Run the proxy-only e2e checklist (no harness binary).
     verify claude   Run the full ``claude`` e2e checklist.
     verify codex    Run the full ``codex`` e2e checklist.
     status          Show saved defaults, binary paths, and optional backend check.
     models          List/search backend models.
+    configure       Interactive setup wizard for saved defaults.
+    noop            Debug backend (fixed response, no LLM call).
 
 Examples::
 
-    switchyard passthrough --port 4000 --api-key sk-...
-    switchyard passthrough --inbound anthropic --base-url https://...
-    switchyard random-routing \\
-        --strong-model openai/openai/openai/gpt-5.2 \\
-        --weak-model openai/nvidia/nvidia/nemotron-3-super-v3 \\
-        --strong-probability 0.5 --port 4000
-    switchyard random-routing \\
-        --preset opus_nemotron_super --strong-probability 0.5 --port 4000
-    switchyard latency-service \\
-        --latency-url https://ih-latency-api-dev.nvidia.com \\
-        --endpoint openai/openai/gpt-5.5 \\
-        --endpoint azure/openai/gpt-5.5 \\
-        --base-url https://inference-api.nvidia.com/v1 \\
-        --port 4000
+    switchyard serve --routing-profiles routes.yaml --port 4000
     switchyard launch claude --model nvidia/moonshotai/kimi-k2.5
-    switchyard launch claude --preset opus_kimi --strong-probability 0.5
-    switchyard launch codex --model nvidia/moonshotai/kimi-k2.5
+    switchyard launch claude --routing-profiles ~/.config/switchyard/profiles.yaml
+    switchyard launch codex  --model openai/openai/gpt-5.2
+    switchyard launch codex  --model openai/openai/gpt-5.2 \\
+        --routing-profiles ~/.config/switchyard/profiles.yaml
     switchyard verify proxy --model openai/openai/gpt-5.2
     switchyard verify claude --model nvidia/moonshotai/kimi-k2.5
     switchyard verify codex  --model nvidia/moonshotai/kimi-k2.5
 
-Intentionally lean — each subcommand delegates to
-:class:`SwitchyardRecipes`, which owns chain assembly.  Shared CLI
-plumbing (arg parsing, secrets loading, credential resolution, final
-server wire-up) lives in :mod:`switchyard.server.server_util`
-
+Routing policies that used to be top-level CLI verbs (``passthrough``,
+``random-routing``, ``routellm``, ``latency-service``) and launcher flags
+(``--routing``, ``--weak-model``, ``--strong-probability``, ``--preset``)
+are now expressed in routing-profile YAML files. The recipes
+(:class:`SwitchyardRecipes`) and factories still own chain assembly;
+``serve``/launch parses the YAML and instantiates the matching recipe.
 """
 
 from __future__ import annotations
@@ -59,7 +45,6 @@ from __future__ import annotations
 import argparse
 import logging
 import os
-from collections.abc import Mapping
 from dataclasses import dataclass
 
 from switchyard.cli.command_utils import (
@@ -87,16 +72,11 @@ from switchyard.cli.launch_command import (
 )
 from switchyard.cli.model_catalog.model_discovery import fetch_model_ids
 from switchyard.cli.models import ModelListRequest, render_models
+from switchyard.cli.route_bundle import load_route_bundle_registry
 from switchyard.cli.status import StatusRequest, render_status
 from switchyard.lib.factories.intake_sink import (
     IntakeSinkConfig,
     IntakeSinkFactory,
-)
-from switchyard.lib.factories.random_routing import (
-    BackendFormat,
-    LlmTarget,
-    RandomRoutingConfig,
-    RandomRoutingPresets,
 )
 from switchyard.lib.recipes import SwitchyardRecipes
 from switchyard.lib.roles import RequestProcessor, ResponseProcessor
@@ -107,7 +87,6 @@ from switchyard.server.server_util import (
     build_and_serve,
     load_secrets,
     resolve_config_with_secrets,
-    resolve_credentials_from_env,
     resolve_port,
 )
 
@@ -250,215 +229,19 @@ def _cmd_launch_codex(args: argparse.Namespace) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Subcommand: passthrough
+# Subcommand: serve
 # ---------------------------------------------------------------------------
 
 
-def _cmd_passthrough(args: argparse.Namespace) -> None:
-    """Direct proxy to a single OpenAI-compatible backend via ``Switchyard``."""
-    inbound = args.inbound or "openai"
-    check_anthropic = inbound in ("anthropic", "both")
-    api_key, base_url = resolve_credentials_from_env(
-        args, check_anthropic=check_anthropic,
-    )
-
-    # Fall back to secrets.json for port + credentials.
-    secrets = load_secrets()
-    if secrets:
-        first_provider: Mapping[str, object] = next(iter(secrets.values()), {})
-        if isinstance(first_provider, dict):
-            api_key_value = first_provider.get("api_key")
-            if api_key is None and isinstance(api_key_value, str):
-                api_key = api_key_value
-            base_url_value = first_provider.get("base_url")
-            if base_url is None and isinstance(base_url_value, str):
-                base_url = base_url_value
-        server_section = secrets.get("server", {})
-        if args.port is None and isinstance(server_section, dict):
-            port_value = server_section.get("port")
-            if isinstance(port_value, (int, str)):
-                args.port = int(port_value)
-
-    if not api_key:
-        logger.warning(
-            "No API key provided. Set --api-key, an appropriate env var, "
-            "or add secrets/secrets.json."
-        )
-
-    extra_request_processors, extra_response_processors = _resolve_intake_processors(
-        args,
-    )
-
-    switchyard = SwitchyardRecipes.passthrough_recipe(
-        api_key=api_key,
-        base_url=base_url,
-        timeout=args.timeout,
-        extra_request_processors=extra_request_processors,
-        extra_response_processors=extra_response_processors,
-    )
-
+def _cmd_serve(args: argparse.Namespace) -> None:
+    """Serve a YAML route bundle as model-keyed Switchyard chains."""
+    registry = load_route_bundle_registry(args.routing_profiles)
     logger.info(
-        "Switchyard passthrough: inbound=%s, base_url=%s",
-        inbound, base_url or "<default>",
+        "Switchyard route bundle loaded %d route(s) from %s",
+        len(registry.registered_models()),
+        args.routing_profiles,
     )
-
-    import uvicorn
-
-    from switchyard.server.switchyard_app import build_switchyard_app
-
-    app = build_switchyard_app(switchyard)
-    port = args.port if isinstance(args.port, int) else resolve_port()
-    uvicorn.run(app, host=args.host, port=port, reload=args.reload)
-
-
-# ---------------------------------------------------------------------------
-# Subcommand: latency-service
-# ---------------------------------------------------------------------------
-
-
-_LATENCY_ENDPOINT_OVERRIDE_KEYS = ("base_url", "api_key", "timeout")
-
-
-def _parse_endpoint_spec(spec: str) -> dict[str, str]:
-    """Parse a ``--endpoint MODEL[,key=value,...]`` argument into a dict.
-
-    The leading comma-separated token is the model id; subsequent
-    ``key=value`` tokens override the shared base_url / api_key / timeout
-    on a per-endpoint basis.  Raises :class:`SystemExit` with a
-    flag-quoted message on malformed input.
-    """
-    parts = spec.split(",")
-    head = parts[0].strip()
-    if not head:
-        raise SystemExit(
-            "--endpoint: model id is required "
-            "(form: MODEL[,base_url=URL,api_key=KEY,timeout=N])"
-        )
-    parsed: dict[str, str] = {"model": head}
-    for part in parts[1:]:
-        part = part.strip()
-        if not part:
-            continue
-        if "=" not in part:
-            raise SystemExit(
-                f"--endpoint: invalid override '{part}' "
-                f"(expected key=value among "
-                f"{', '.join(_LATENCY_ENDPOINT_OVERRIDE_KEYS)})"
-            )
-        key, value = part.split("=", 1)
-        key, value = key.strip(), value.strip()
-        if key not in _LATENCY_ENDPOINT_OVERRIDE_KEYS:
-            raise SystemExit(
-                f"--endpoint: unknown key '{key}' "
-                f"(allowed: {', '.join(_LATENCY_ENDPOINT_OVERRIDE_KEYS)})"
-            )
-        parsed[key] = value
-    return parsed
-
-
-def _cmd_latency_service(args: argparse.Namespace) -> None:
-    """Health-aware multi-endpoint routing via the Latency Service.
-
-    Mirrors :func:`_cmd_passthrough` in shape: resolve CLI flags with
-    env-var fallback, build a recipe, hand the resulting ``Switchyard``
-    to ``build_switchyard_app``, and serve.
-
-    Resolution precedence per knob:
-        * ``--latency-url``    → ``LATENCY_SERVICE_URL``
-        * ``--endpoint``       → ``LATENCY_ENDPOINTS`` (comma-separated
-          model ids — uses shared ``--api-key`` / ``--base-url``)
-        * ``--api-key``        → ``NVIDIA_API_KEY`` → ``OPENAI_API_KEY``
-        * ``--base-url``       → ``NVIDIA_BASE_URL`` → ``OPENAI_BASE_URL``
-
-    Missing required values raise :class:`SystemExit` with a message
-    naming both the flag and the env var so the user can pick whichever
-    surface fits their deployment.
-    """
-    from switchyard.lib.config import LatencyServiceEndpoint
-
-    latency_url = args.latency_url or os.environ.get("LATENCY_SERVICE_URL")
-    if not latency_url:
-        raise SystemExit(
-            "Latency Service URL is required: pass --latency-url "
-            "or set LATENCY_SERVICE_URL"
-        )
-
-    shared_api_key = (
-        args.api_key
-        or os.environ.get("NVIDIA_API_KEY")
-        or os.environ.get("OPENAI_API_KEY")
-    )
-    shared_base_url = (
-        args.base_url
-        or os.environ.get("NVIDIA_BASE_URL")
-        or os.environ.get("OPENAI_BASE_URL")
-    )
-
-    raw_specs: list[str] = list(args.endpoint or [])
-    if not raw_specs:
-        env_specs = os.environ.get("LATENCY_ENDPOINTS", "").strip()
-        if env_specs:
-            raw_specs = [s.strip() for s in env_specs.split(",") if s.strip()]
-    if not raw_specs:
-        raise SystemExit(
-            "At least one --endpoint is required "
-            "(or set LATENCY_ENDPOINTS=model1,model2 for shared "
-            "base_url / api_key)"
-        )
-
-    endpoints: list[LatencyServiceEndpoint] = []
-    for spec in raw_specs:
-        parsed = _parse_endpoint_spec(spec)
-        endpoint_base_url = parsed.get("base_url") or shared_base_url
-        endpoint_api_key = parsed.get("api_key") or shared_api_key
-        timeout: float | None = None
-        if "timeout" in parsed:
-            try:
-                timeout = float(parsed["timeout"])
-            except ValueError as exc:
-                raise SystemExit(
-                    f"--endpoint {parsed['model']}: invalid timeout "
-                    f"'{parsed['timeout']}' (expected float seconds)"
-                ) from exc
-        if not endpoint_base_url:
-            raise SystemExit(
-                f"--endpoint {parsed['model']}: base_url is required "
-                "(set base_url=... on the endpoint, pass --base-url, "
-                "or set NVIDIA_BASE_URL / OPENAI_BASE_URL)"
-            )
-        endpoints.append(
-            LatencyServiceEndpoint(
-                model=parsed["model"],
-                base_url=endpoint_base_url,
-                api_key=endpoint_api_key,
-                timeout=timeout,
-            )
-        )
-
-    switchyard = SwitchyardRecipes.latency_service_recipe(
-        latency_service_url=latency_url,
-        endpoints=endpoints,
-        poll_interval_s=args.poll_interval_s,
-        poll_timeout_s=args.poll_timeout_s,
-        max_retries=args.max_retries,
-    )
-
-    logger.info(
-        "Switchyard latency-service: url=%s endpoints=%s "
-        "poll_interval=%.1fs max_retries=%d",
-        latency_url,
-        [e.model for e in endpoints],
-        args.poll_interval_s,
-        args.max_retries,
-    )
-
-    import uvicorn
-
-    from switchyard.server.switchyard_app import build_switchyard_app
-
-    app = build_switchyard_app(switchyard)
-    port = args.port if isinstance(args.port, int) else resolve_port()
-    uvicorn.run(app, host=args.host, port=port, reload=args.reload)
+    build_and_serve(args, registry, inbound_default="both")
 
 
 # ---------------------------------------------------------------------------
@@ -478,233 +261,6 @@ def _cmd_noop(args: argparse.Namespace) -> None:
     app = build_switchyard_app(switchyard)
     port = args.port if isinstance(args.port, int) else resolve_port()
     uvicorn.run(app, host=args.host, port=port, reload=args.reload)
-
-
-# ---------------------------------------------------------------------------
-# Subcommand: random-routing
-# ---------------------------------------------------------------------------
-
-
-def _build_random_routing_tier(
-    *,
-    label: str,
-    model: str,
-    backend_format: str,
-    tier_api_key: str | None,
-    tier_api_base: str | None,
-    shared_api_key: str | None,
-    shared_api_base: str | None,
-    timeout: float | None,
-) -> LlmTarget:
-    """Assemble one :class:`LlmTarget` from CLI flags.
-
-    Per-tier ``--{strong,weak}-api-{key,base}`` win; empty tier overrides
-    fall through to the shared ``--api-key`` / ``--base-url`` resolved
-    via :func:`resolve_config_with_secrets`.  The ``label`` argument is
-    only used for log messages.
-    """
-    effective_key = tier_api_key or shared_api_key
-    effective_base = tier_api_base or shared_api_base
-    logger.info(
-        "Switchyard random-routing %s tier: model=%s format=%s base_url=%s",
-        label, model, backend_format, effective_base or "<default>",
-    )
-    return LlmTarget(
-        id=label,
-        model=model,
-        format=BackendFormat(backend_format),
-        api_key=effective_key,
-        base_url=effective_base,
-        timeout_secs=timeout,
-    )
-
-
-def _build_preset_config(
-    args: argparse.Namespace,
-    shared_api_key: str | None,
-    shared_api_base: str | None,
-) -> RandomRoutingConfig:
-    """Build a :class:`RandomRoutingConfig` from ``--preset`` + shared creds.
-
-    Presets are strict — only :attr:`RandomRoutingPresets.RECIPES` ids
-    are accepted, model/format are fixed per preset, and
-    callers only tune ``api_key`` / ``base_url`` / ``strong_probability``.
-    Other tier-level flags (``--strong-model``, ``--weak-backend-format``,
-    per-tier creds) are rejected with a clear error so silent overrides
-    can't desync the preset's identity.
-    """
-    # Every one of these flags is per-tier-specific.  None of them
-    # apply when a preset is the source of truth for the model pair and
-    # backend formats — accepting them would silently let callers contradict
-    # the preset's invariants.  Map ``arg_name ->
-    # pretty_flag`` so the error message quotes the exact flag.
-    conflicting = {
-        "strong_model": "--strong-model",
-        "weak_model": "--weak-model",
-        "strong_api_key": "--strong-api-key",
-        "strong_api_base": "--strong-api-base",
-        "weak_api_key": "--weak-api-key",
-        "weak_api_base": "--weak-api-base",
-    }
-    violated = [flag for arg, flag in conflicting.items() if getattr(args, arg)]
-    if violated:
-        raise SystemExit(
-            f"--preset {args.preset!r} locks the model pair; cannot "
-            f"combine with: {', '.join(violated)}. "
-            f"Drop --preset to configure tiers manually, or drop the "
-            f"conflicting flags to keep the preset's defaults."
-        )
-
-    factory = RandomRoutingPresets.get(args.preset)
-    # ``base_url`` is only forwarded when the shared credential
-    # resolution produced a non-empty value.  Omitting it lets each
-    # preset's declared default (currently NVIDIA Inference Hub) take
-    # over — that keeps the canonical URL in exactly one place
-    # (``random_routing_presets.py``) instead of duplicated here.
-    if shared_api_base:
-        config = factory(
-            api_key=shared_api_key,
-            base_url=shared_api_base,
-            strong_probability=args.strong_probability,
-        )
-    else:
-        config = factory(
-            api_key=shared_api_key,
-            strong_probability=args.strong_probability,
-        )
-    # Stats toggle is preset-agnostic — rebuild with the CLI's
-    # --disable-stats verdict applied since the preset factories use
-    # the :class:`RandomRoutingConfig` default (enabled).
-    updates: dict[str, object] = {"preset": args.preset}
-    if args.disable_stats:
-        updates["enable_stats"] = False
-    config = config.model_copy(update=updates)
-    logger.info(
-        "Switchyard random-routing preset=%s strong=%s weak=%s",
-        args.preset, config.strong.model, config.weak.model,
-    )
-    return config
-
-
-def _cmd_random_routing(args: argparse.Namespace) -> None:
-    """Weighted-coin routing between two tiers via ``Switchyard``.
-
-    Counterpart to the legacy ``routellm --router-type
-    random`` flow.  Uses :class:`RandomRoutingRequestProcessor`
-    plus :class:`MultiLlmBackend` — no RouteLLM
-    Controller, no HuggingFace download, no LiteLLM client pool.
-
-    Two configuration paths:
-
-    * ``--preset <id>`` — pick a shipping model pair from
-      :class:`RandomRoutingPresets` (``opus_nemotron_super``,
-      ``gpt5_nemotron_super``, ``opus_kimi``, …).  Model identities
-      and backend formats are fixed by the preset; callers only tune
-      ``--api-key`` / ``--base-url`` / ``--strong-probability``.
-    * ``--strong-model`` + ``--weak-model`` — manual tier assembly with
-      full control over every per-tier knob.
-
-    Each request rolls ``rng.random() < strong_probability``; on hit the
-    strong tier's backend handles the call, otherwise the weak tier.
-    Per-tier token usage flows into ``/v1/routing/stats`` automatically
-    (unless ``--disable-stats`` is set).
-    """
-    # ``resolve_config_with_secrets`` expects ``args.api_base`` and
-    # ``args.api_key`` — the common-args helper registers ``--base-url``,
-    # so mirror it onto ``api_base`` before resolving.  Keeps the legacy
-    # credential waterfall (CLI → env → secrets.json) intact.
-    args.api_base = getattr(args, "base_url", None)
-    shared_api_key, shared_api_base = resolve_config_with_secrets(
-        args,
-        api_key_env_vars=("NVIDIA_API_KEY", "OPENAI_API_KEY"),
-        base_url_env_vars=("NVIDIA_BASE_URL", "OPENAI_BASE_URL"),
-        secrets_section_priority=("nvidia",),
-    )
-
-    if args.preset:
-        if not shared_api_key:
-            logger.warning(
-                "No shared API key resolved for --preset %s. Set --api-key, "
-                "NVIDIA_API_KEY, OPENAI_API_KEY, or add secrets/secrets.json.",
-                args.preset,
-            )
-        config = _build_preset_config(args, shared_api_key, shared_api_base)
-    else:
-        if args.strong_model is None or args.weak_model is None:
-            raise SystemExit(
-                "random-routing requires either --preset or both "
-                "--strong-model and --weak-model."
-            )
-        if not shared_api_key and not (args.strong_api_key and args.weak_api_key):
-            logger.warning(
-                "No shared API key resolved. Set --api-key, NVIDIA_API_KEY, "
-                "OPENAI_API_KEY, add secrets/secrets.json, or set per-tier "
-                "--strong-api-key / --weak-api-key.",
-            )
-
-        strong_tier = _build_random_routing_tier(
-            label="strong",
-            model=args.strong_model,
-            backend_format=args.strong_backend_format,
-            tier_api_key=args.strong_api_key,
-            tier_api_base=args.strong_api_base,
-            shared_api_key=shared_api_key,
-            shared_api_base=shared_api_base,
-            timeout=args.timeout,
-        )
-        weak_tier = _build_random_routing_tier(
-            label="weak",
-            model=args.weak_model,
-            backend_format=args.weak_backend_format,
-            tier_api_key=args.weak_api_key,
-            tier_api_base=args.weak_api_base,
-            shared_api_key=shared_api_key,
-            shared_api_base=shared_api_base,
-            timeout=args.timeout,
-        )
-        # ``RandomRoutingConfig.__post_init__`` raises ``ValueError`` on
-        # out-of-range ``strong_probability``; let that surface naturally
-        # as a CLI-time failure.
-        config = RandomRoutingConfig(
-            strong=strong_tier,
-            weak=weak_tier,
-            strong_probability=args.strong_probability,
-            enable_stats=not args.disable_stats,
-        )
-
-    extra_request_processors, extra_response_processors = _resolve_intake_processors(
-        args,
-    )
-
-    # ``args.preset`` is truthy only on the preset CLI path; raw-flag
-    # invocations leave it ``None`` so ``_server_config.preset`` in
-    # saved stats.json reflects that accurately.
-    switchyard = SwitchyardRecipes.random_routing_recipe(
-        config,
-        preset=args.preset or None,
-        extra_request_processors=extra_request_processors,
-        extra_response_processors=extra_response_processors,
-    )
-
-    logger.info(
-        "Switchyard random-routing: strong=%s weak=%s p_strong=%.3f stats=%s",
-        config.strong.model, config.weak.model,
-        config.strong_probability,
-        "off" if args.disable_stats else "on",
-    )
-
-    # ``random-routing`` is wire-format-agnostic — each picked tier's
-    # inner backend owns its own translation via
-    # :class:`TranslationEngine`, so mounting every inbound
-    # endpoint adds zero per-request cost and makes the server useful
-    # for OpenAI Chat, OpenAI Responses, and Anthropic Messages
-    # clients simultaneously.  Most practical deployments (Claude Code
-    # routing, PinchBench-via-openclaw, SWE-bench-via-Harbor) speak
-    # Anthropic Messages, so defaulting to "openai" would silently
-    # 404 ``/v1/messages`` and make the preset path feel broken.
-    # Callers who want a restricted surface can still pass
-    # ``--inbound openai`` / ``--inbound anthropic`` explicitly.
-    build_and_serve(args, switchyard, inbound_default="both")
 
 
 # ---------------------------------------------------------------------------
@@ -1039,26 +595,6 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     subparsers = parser.add_subparsers(dest="command", help="Server mode")
 
-    # -- passthrough --
-    pt = subparsers.add_parser(
-        "passthrough",
-        help="Direct proxy to a single OpenAI-compatible backend",
-        description=(
-            "Proxy requests to an OpenAI-compatible backend via the "
-            "chain. Serves OpenAI Chat Completions, OpenAI Responses, "
-            "and Anthropic Messages inbound formats simultaneously — "
-            "format translation happens inside the chain."
-        ),
-    )
-    # passthrough_recipe has no model override, so omit --model.
-    add_common_args(pt, include_model=False)
-    pt.add_argument(
-        "--timeout", type=float, default=None,
-        help="Request timeout in seconds for the backend LLM client",
-    )
-    _add_intake_args(pt)
-    pt.set_defaults(func=_cmd_passthrough)
-
     # -- noop --
     noop = subparsers.add_parser(
         "noop",
@@ -1079,201 +615,32 @@ def _build_parser() -> argparse.ArgumentParser:
     add_common_args(noop, include_model=False)
     noop.set_defaults(func=_cmd_noop)
 
-    # -- random-routing --
-    rr = subparsers.add_parser(
-        "random-routing",
-        help="Weighted-coin routing between a strong and a weak tier",
+    # -- serve --
+    serve = subparsers.add_parser(
+        "serve",
+        help="Serve a YAML bundle of model-keyed routes",
         description=(
-            "Route each request to one of two tiers via a weighted coin "
-            "toss (``rng.random() < strong_probability``).  "
-            "Lightweight by design — no RouteLLM Controller, no "
-            "HuggingFace download, no LiteLLM dependency.  Per-tier "
-            "token usage is exposed at "
-            "``GET /v1/routing/stats`` (disable with ``--disable-stats``). "
-            "Serves OpenAI Chat Completions, OpenAI Responses, and "
-            "Anthropic Messages inbound formats simultaneously.  Two "
-            "configuration paths: ``--preset`` for a shipping model pair "
-            "with fixed backend formats, or ``--strong-model`` + "
-            "``--weak-model`` for full manual control."
+            "Serve a YAML route bundle. Each key under routes is an inbound "
+            "model id, and each value builds its own Switchyard chain "
+            "(model, passthrough, random_routing, routellm, latency_service, "
+            "or noop)."
         ),
     )
-    rr.add_argument(
-        "--preset", type=str, default=None,
-        choices=RandomRoutingPresets.RECIPES,
-        help=(
-            "Named model-pair preset from RandomRoutingPresets.  Fixes "
-            "strong/weak model and backend format; "
-            "only --api-key / --base-url / --strong-probability are "
-            "tunable on top.  Mutually exclusive with --strong-model / "
-            "--weak-model and per-tier overrides."
-        ),
+    add_transport_args(serve)
+    serve.add_argument(
+        "--routing-profiles",
+        "-c",
+        dest="routing_profiles",
+        required=True,
+        metavar="PATH",
+        help="Path to a routing-profiles YAML file (route bundle)",
     )
-    # Transport + shared-credential flags.  No ``--model`` because the
-    # router rewrites ``body["model"]`` to the picked tier's model on
-    # every request — a global override doesn't make sense here.
-    add_transport_args(rr)
-    rr.add_argument(
-        "--api-key", type=str, default=None,
-        help=(
-            "Shared API key for both tiers (falls back to NVIDIA_API_KEY / "
-            "OPENAI_API_KEY env vars or secrets.json).  Per-tier "
-            "--strong-api-key / --weak-api-key win when set."
-        ),
+    serve.add_argument(
+        "--workers", "-w", type=int,
+        default=int(os.environ.get("SWITCHYARD_WORKERS", "1")),
+        help="Number of uvicorn worker processes (default: 1, or SWITCHYARD_WORKERS env var)",
     )
-    rr.add_argument(
-        "--base-url", type=str, default=None,
-        help=(
-            "Shared base URL for both tiers (falls back to NVIDIA_BASE_URL "
-            "/ OPENAI_BASE_URL env vars or secrets.json).  Per-tier "
-            "--strong-api-base / --weak-api-base win when set."
-        ),
-    )
-    rr.add_argument(
-        "--timeout", type=float, default=None,
-        help="Request timeout in seconds applied to both tiers' clients",
-    )
-
-    _backend_format_choices = [
-        BackendFormat.OPENAI.value,
-        BackendFormat.ANTHROPIC.value,
-    ]
-
-    # Strong tier.  Required unless ``--preset`` is set — enforced at
-    # call time in :func:`_cmd_random_routing` so the preset path can
-    # leave both flags unset without tripping argparse.
-    rr.add_argument(
-        "--strong-model", type=str, default=None,
-        help=(
-            "Strong-tier model name (written into body[\"model\"] on "
-            "strong picks).  Required unless --preset is set."
-        ),
-    )
-    rr.add_argument(
-        "--strong-backend-format", type=str, default="openai",
-        choices=_backend_format_choices,
-        help=(
-            "Wire format for the strong tier: 'openai' -> "
-            "OpenAiNativeBackend, 'anthropic' -> AnthropicNativeBackend "
-            "(default: openai)"
-        ),
-    )
-    rr.add_argument(
-        "--strong-api-key", type=str, default=None,
-        help="Per-tier API-key override for the strong tier (defaults to --api-key)",
-    )
-    rr.add_argument(
-        "--strong-api-base", type=str, default=None,
-        help="Per-tier base-URL override for the strong tier (defaults to --base-url)",
-    )
-
-    # Weak tier.  Required unless ``--preset`` is set — see the matching
-    # comment on ``--strong-model`` above.
-    rr.add_argument(
-        "--weak-model", type=str, default=None,
-        help=(
-            "Weak-tier model name (written into body[\"model\"] on weak "
-            "picks).  Required unless --preset is set."
-        ),
-    )
-    rr.add_argument(
-        "--weak-backend-format", type=str, default="openai",
-        choices=_backend_format_choices,
-        help="Wire format for the weak tier (default: openai)",
-    )
-    rr.add_argument(
-        "--weak-api-key", type=str, default=None,
-        help="Per-tier API-key override for the weak tier (defaults to --api-key)",
-    )
-    rr.add_argument(
-        "--weak-api-base", type=str, default=None,
-        help="Per-tier base-URL override for the weak tier (defaults to --base-url)",
-    )
-
-    # Routing knob + stats toggle.
-    rr.add_argument(
-        "--strong-probability", type=float, default=0.5,
-        help=(
-            "Probability of routing a request to the strong tier, in "
-            "[0.0, 1.0].  0.0 = always weak, 1.0 = always strong, 0.5 = "
-            "balanced (default).  Higher value = more strong-tier traffic. "
-            ""
-            "``strong_probability = 1.0 - v1_threshold``."
-        ),
-    )
-    rr.add_argument(
-        "--disable-stats", action="store_true",
-        help=(
-            "Disable /v1/routing/stats and skip per-tier token recording "
-            "on the hot path.  Off by default."
-        ),
-    )
-    _add_intake_args(rr)
-    rr.set_defaults(func=_cmd_random_routing)
-
-    # -- latency-service --
-    ls = subparsers.add_parser(
-        "latency-service",
-        help="Health-aware multi-endpoint routing via the Latency Service",
-        description=(
-            "Route across many backend endpoints that serve the same "
-            "logical model, choosing per request by the central Latency "
-            "Service's health verdicts.  Tier priority is HEALTHY > "
-            "UNKNOWN > DEGRADED; within the winning tier selection is "
-            "inverse-latency weighted by ``last_latency_ms``.  Serves "
-            "OpenAI Chat Completions, OpenAI Responses, and Anthropic "
-            "Messages inbound formats simultaneously."
-        ),
-    )
-    add_transport_args(ls)
-    ls.add_argument(
-        "--latency-url", type=str, default=None,
-        help=(
-            "Latency Service base URL "
-            "(e.g. https://ih-latency-api-dev.nvidia.com).  "
-            "Falls back to LATENCY_SERVICE_URL."
-        ),
-    )
-    ls.add_argument(
-        "--endpoint", action="append", default=None,
-        metavar="MODEL[,base_url=URL,api_key=KEY,timeout=N]",
-        help=(
-            "Backend endpoint to route across, repeatable.  Leading "
-            "token is the model id (must match the Latency Service's "
-            "endpoint_id); optional per-endpoint overrides are "
-            "base_url, api_key, and timeout.  Falls back to "
-            "LATENCY_ENDPOINTS=model1,model2 (each uses the shared "
-            "--api-key / --base-url)."
-        ),
-    )
-    ls.add_argument(
-        "--api-key", type=str, default=None,
-        help=(
-            "Shared API key for all endpoints (per-endpoint api_key "
-            "overrides win).  Falls back to NVIDIA_API_KEY, then "
-            "OPENAI_API_KEY."
-        ),
-    )
-    ls.add_argument(
-        "--base-url", type=str, default=None,
-        help=(
-            "Shared upstream base URL for all endpoints (per-endpoint "
-            "base_url overrides win).  Falls back to NVIDIA_BASE_URL, "
-            "then OPENAI_BASE_URL."
-        ),
-    )
-    ls.add_argument(
-        "--poll-interval-s", type=float, default=10.0,
-        help="Health poll interval in seconds (default: 10.0)",
-    )
-    ls.add_argument(
-        "--poll-timeout-s", type=float, default=5.0,
-        help="Timeout for each Latency Service health call (default: 5.0)",
-    )
-    ls.add_argument(
-        "--max-retries", type=int, default=2,
-        help="Max retries on a different endpoint per request (default: 2)",
-    )
-    ls.set_defaults(func=_cmd_latency_service)
+    serve.set_defaults(func=_cmd_serve)
 
     # -- configure --
     cfg = subparsers.add_parser(
@@ -1418,72 +785,33 @@ def _build_parser() -> argparse.ArgumentParser:
             "and ANTHROPIC_MODEL preset (ollama-style).  Proxy shuts down "
             "when claude exits.\n\n"
             "Two modes:\n"
-            "  --model X   single-model passthrough — every request is "
-            "rewritten to model=X and forwarded to --base-url. If omitted, "
-            "the configured Claude model is used.\n"
-            "  --routing random --weak-model Y  random routing between the "
-            "primary model and Y. If omitted, the configured Claude route "
-            "is used.\n"
-            "  --preset X  random routing via a named strong/weak preset "
-            "(e.g. opus_kimi) — each request rolls a weighted coin "
-            "(--strong-probability) between the preset's strong and weak "
-            "tiers.  Model identity and backend formats come from the "
-            "preset; callers only vary --api-key / --base-url / "
-            "--strong-probability."
+            "  --model X                  single-model passthrough — every "
+            "request is rewritten to model=X and forwarded to --base-url. "
+            "Falls back to the configured Claude model when omitted.\n"
+            "  --routing-profiles PATH    serve a YAML bundle of routes "
+            "(random, RouteLLM, latency-service, passthrough, …) on top of "
+            "the launcher. --model becomes optional — the first YAML route "
+            "is used as the initial Claude model."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    # ``--model`` and ``--preset`` are mutually exclusive but neither is
-    # argparse-required: the ``launch claude --help`` path should show
-    # both options side-by-side.  Exact-one-of validation lives in
-    # :func:`_cmd_launch_claude` so the error can quote the user's flag
-    # combo.
     lc.add_argument(
         "--model", type=str, default=None,
         help=(
-            "Passthrough mode: model name on the backend "
-            "(e.g. nvidia/moonshotai/kimi-k2.5).  Mutually exclusive "
-            "with --preset; falls back to `configure` defaults."
+            "Single-model passthrough: model name on the backend "
+            "(e.g. nvidia/moonshotai/kimi-k2.5). Falls back to `configure` "
+            "defaults. Optional when --routing-profiles is given."
         ),
     )
-    lc.add_argument(
-        "--preset", type=str, default=None,
-        choices=RandomRoutingPresets.RECIPES,
-        help=(
-            "Random-routing mode: named strong/weak preset from "
-            "RandomRoutingPresets.  Mutually exclusive with --model."
-        ),
-    )
-    lc.add_argument(
-        "--routing", type=str, default=None,
-        choices=_ROUTING_MODE_CHOICES,
-        help=(
-            "Routing mode for this launch: single (no routing) or random. "
-            "Omit to use the configured Claude default."
-        ),
-    )
-    lc.add_argument(
-        "--weak-model", type=str, default=None,
-        help=(
-            "Random-routing weak model for this launch. The primary/strong "
-            "model comes from --model or the configured Claude model."
-        ),
-    )
-    lc.add_argument(
-        "--strong-probability", type=float, default=None,
-        help=(
-            "Random-routing mode: probability of picking the strong "
-            "tier, in [0.0, 1.0].  Ignored when --model is used "
-            "(default: configured value, or 0.5)."
-        ),
-    )
+    # Routing policies (random, classifier, latency-aware) now live in
+    # routing-profile YAML files. Use `--routing-profiles PATH` to layer them
+    # on top of the launcher.
     lc.add_argument(
         "--base-url", type=str, default=None,
         help=(
             "Backend base URL (default: "
             f"{_DEFAULT_INFERENCE_HUB_BASE_URL}, or NVIDIA_BASE_URL / "
-            "OPENAI_BASE_URL env var).  For --preset, omitting this "
-            "lets the preset's declared default win."
+            "OPENAI_BASE_URL env var)."
         ),
     )
     lc.add_argument(
@@ -1496,6 +824,16 @@ def _build_parser() -> argparse.ArgumentParser:
     lc.add_argument(
         "--no-model-discovery", action="store_true",
         help="First-run setup: skip GET /models and type the model manually",
+    )
+    lc.add_argument(
+        "--routing-profiles", type=str, default=None, metavar="PATH",
+        help=(
+            "Path to a routing-profiles YAML file (same schema as "
+            "`switchyard serve --routing-profiles`). Routes are merged on top of the "
+            "launcher's auto-built registry; YAML wins on id conflict. "
+            "`--model` becomes optional — the first YAML route is used as "
+            "the initial Claude model when no `--model` is given."
+        ),
     )
     lc.add_argument(
         "--no-tui", action="store_true",
@@ -1515,10 +853,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     lc.add_argument(
         "--timeout", type=float, default=None,
-        help=(
-            "Request timeout in seconds for the backend LLM client "
-            "(passthrough mode only; presets use their own default)"
-        ),
+        help="Request timeout in seconds for the backend LLM client",
     )
     _add_launch_intake_args(lc)
     lc.add_argument(
@@ -1539,42 +874,28 @@ def _build_parser() -> argparse.ArgumentParser:
             "(/v1/responses); the chain translates that to OpenAI Chat "
             "Completions for the upstream backend.  Proxy shuts down when "
             "codex exits.\n\n"
-            "Routing: single rewrites every request to model=X and forwards "
-            "to --base-url. Random routes between the primary model and "
-            "--weak-model with --strong-probability. If omitted, the "
-            "configured Codex route is used."
+            "Two modes:\n"
+            "  --model X                  single-model passthrough — every "
+            "request is rewritten to model=X and forwarded to --base-url. "
+            "Falls back to the configured Codex model when omitted.\n"
+            "  --routing-profiles PATH    serve a YAML bundle of routes "
+            "(random, RouteLLM, latency-service, passthrough, …) on top of "
+            "the launcher. --model becomes optional — the first YAML route "
+            "is used as the initial Codex model."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     cx.add_argument(
         "--model", type=str, default=None,
         help=(
-            "Model name on the backend (e.g. nvidia/moonshotai/kimi-k2.5). "
-            "Falls back to `configure` defaults."
+            "Single-model passthrough: model name on the backend "
+            "(e.g. nvidia/moonshotai/kimi-k2.5). Falls back to `configure` "
+            "defaults. Optional when --routing-profiles is given."
         ),
     )
-    cx.add_argument(
-        "--routing", type=str, default=None,
-        choices=_ROUTING_MODE_CHOICES,
-        help=(
-            "Routing mode for this launch: single (no routing) or random. "
-            "Omit to use the configured Codex default."
-        ),
-    )
-    cx.add_argument(
-        "--weak-model", type=str, default=None,
-        help=(
-            "Random-routing weak model for this launch. The primary/strong "
-            "model comes from --model or the configured Codex model."
-        ),
-    )
-    cx.add_argument(
-        "--strong-probability", type=float, default=None,
-        help=(
-            "Random-routing mode: probability of picking the primary model, "
-            "in [0.0, 1.0]. Defaults to configured value or 0.5."
-        ),
-    )
+    # Routing policies (random, classifier, latency-aware) now live in
+    # routing-profile YAML files. Use `--routing-profiles PATH` to layer them
+    # on top of the launcher.
     cx.add_argument(
         "--base-url", type=str, default=None,
         help=(
@@ -1593,6 +914,16 @@ def _build_parser() -> argparse.ArgumentParser:
     cx.add_argument(
         "--no-model-discovery", action="store_true",
         help="First-run setup: skip GET /models and type the model manually",
+    )
+    cx.add_argument(
+        "--routing-profiles", type=str, default=None, metavar="PATH",
+        help=(
+            "Path to a routing-profiles YAML file (same schema as "
+            "`switchyard serve --routing-profiles`). Routes are merged on top of the "
+            "launcher's auto-built registry; YAML wins on id conflict. "
+            "`--model` becomes optional — the first YAML route is used as "
+            "the initial Codex model when no `--model` is given."
+        ),
     )
     cx.add_argument(
         "--no-tui", action="store_true",

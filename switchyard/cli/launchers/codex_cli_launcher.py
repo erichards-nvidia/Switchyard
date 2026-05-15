@@ -58,21 +58,20 @@ from switchyard.cli.launchers.launcher_runtime import (
     wait_for_proxy_ready,
 )
 from switchyard.cli.launchers.live_stats_footer import LiveStatsFooter
-from switchyard.cli.launchers.model_routing import (
-    SwitchyardApp,
-    build_random_routing_registry,
-    build_random_routing_switchyard,
-    random_routing_virtual_model_id,
-)
 from switchyard.cli.launchers.proxy_health_monitor import ProxyHealthMonitor
+from switchyard.cli.route_bundle import (
+    load_route_bundle_registry,
+)
 from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
 from switchyard.lib.factories.random_routing import (
     RandomRoutingConfig,
 )
+from switchyard.lib.middleware_registry import SwitchyardApp
 from switchyard.lib.processors.model_rewrite_request_processor import (
     ModelRewriteRequestProcessor,
 )
 from switchyard.lib.recipes import SwitchyardRecipes
+from switchyard.lib.registry_builders import random_routing_virtual_model_id
 from switchyard.lib.stats_accumulator import StatsAccumulator
 from switchyard.lib.switchyard import Switchyard
 from switchyard.server.shell_tui import ShellTUI
@@ -520,11 +519,18 @@ def _run_codex_with_switchyard(
         )
 
         if stdin_is_tty():
+            from switchyard.lib.middleware_registry import MiddlewareRegistry
+            registry = (
+                switchyard if isinstance(switchyard, MiddlewareRegistry) else None
+            )
+            multi_model = registry is not None and len(registry.registered_models()) > 1
             footer = LiveStatsFooter(
                 stats,
                 display_model,
                 ProxyHealthMonitor(resolved_port),
-                tier_breakdown=tier_breakdown,
+                tier_breakdown=tier_breakdown and not multi_model,
+                per_model_rows=1 if multi_model else 0,
+                registry=registry,
             )
             return ShellTUI(
                 command=_codex_command(
@@ -561,12 +567,21 @@ def launch_codex(
     timeout: float | None,
     codex_args: list[str],
     intake: LaunchIntakeConfig | None = None,
+    routing_profiles: str | None = None,
 ) -> int:
-    """Start a V2 passthrough proxy and run ``codex`` against it.
+    """Start a passthrough proxy and run ``codex`` against it.
 
     Single-model UX — ``model`` seeds the Codex session, while the proxy
     preserves any model Codex sends later so client-side model selection
     remains effective.
+
+    When ``routing_profiles`` is given, the launcher builds a
+    :class:`MiddlewareRegistry` instead of a single chain: ``model`` is
+    registered as a tier passthrough, then every entry from the YAML file
+    is merged on top (including catalog hydration when YAML routes set
+    ``discover: true``). Codex's ``/model`` picker is populated from the
+    merged registry, so YAML-declared models appear alongside the
+    launcher-configured one.
 
     Returns the ``codex`` process's exit code (or ``127`` if the
     binary wasn't found, ``130`` on Ctrl-C).
@@ -582,81 +597,56 @@ def launch_codex(
         extra_request_processors=intake_request,
         extra_response_processors=intake_response,
     )
+    codex_model_catalog: list[CodexModelCatalogEntry] = [
+        (
+            model,
+            f"{_codex_model_display_name(model)} (Switchyard)",
+            f"Routed through Switchyard to {model}.",
+        ),
+    ]
+    app: SwitchyardApp = switchyard
+    if routing_profiles is not None:
+        # Wrap the single chain in a MiddlewareRegistry so YAML routes can
+        # merge on top. The launcher's `model` registers as a tier
+        # passthrough; YAML entries land alongside (override on id conflict).
+        # Codex's /model picker iterates the registry, so YAML-declared
+        # models surface in the picker automatically.
+        from switchyard.lib.middleware_registry import MiddlewareRegistry
+        registry = MiddlewareRegistry()
+        registry.register(
+            model,
+            switchyard,
+            metadata={
+                "description": f"Direct Switchyard route to {model}.",
+                "switchyard": {"recipe": "passthrough", "source": "configured"},
+            },
+        )
+        yaml_registry = load_route_bundle_registry(
+            routing_profiles,
+            stats_accumulator=stats,
+        )
+        for sub_model, sub_chain, sub_metadata in yaml_registry.items():
+            registry.register(sub_model, sub_chain, metadata=sub_metadata)
+        app = registry
+        # Extend the codex catalog to include every YAML-registered model.
+        catalog_models = {entry[0] for entry in codex_model_catalog}
+        for model_id in registry.registered_models():
+            if model_id in catalog_models:
+                continue
+            codex_model_catalog.append((
+                model_id,
+                f"{_codex_model_display_name(model_id)} (Switchyard)",
+                f"Routed through Switchyard to {model_id}.",
+            ))
+            catalog_models.add(model_id)
     return _run_codex_with_switchyard(
-        switchyard,
+        app,
         display_model=model,
         port=port,
         codex_args=codex_args,
         stats=stats,
         intake=intake,
-        codex_model_catalog=[
-            (
-                model,
-                f"{_codex_model_display_name(model)} (Switchyard)",
-                f"Routed through Switchyard to {model}.",
-            ),
-        ],
-    )
-
-
-def launch_codex_random_routing(
-    *,
-    config: RandomRoutingConfig,
-    port: int | None,
-    codex_args: list[str],
-    intake: LaunchIntakeConfig | None = None,
-    discovery_disabled: bool = False,
-) -> int:
-    """Start a V2 random-routing proxy and run ``codex`` against it.
-
-    A Switchyard virtual model uses the random-routing chain. Requests for the
-    configured strong or weak model use direct single-tier chains.
-    """
-
-    stats = StatsAccumulator()
-    intake_request, intake_response = build_intake_processors(intake)
-    switchyard = build_random_routing_switchyard(
-        config,
-        stats,
-        pre_routing_request_processors=intake_request,
-        extra_response_processors=intake_response,
-    )
-    routing_model = random_routing_virtual_model_id(config)
-    model_registry = build_random_routing_registry(
-        config=config,
-        stats=stats,
-        random_routing_switchyard=switchyard,
-        routing_model=routing_model,
-        pre_routing_request_processors=intake_request,
-        extra_response_processors=intake_response,
-        discovery_disabled=discovery_disabled,
-    )
-    codex_model_catalog: list[CodexModelCatalogEntry] = [
-        _codex_catalog_entry_for_registered_model(
-            model_id=routing_model,
-            config=config,
-        ),
-        _codex_catalog_entry_for_registered_model(
-            model_id=config.strong.model,
-            config=config,
-        ),
-    ]
-    catalog_models = {entry[0] for entry in codex_model_catalog}
-    for model_id in model_registry.registered_models():
-        if model_id in catalog_models:
-            continue
-        codex_model_catalog.append(_codex_catalog_entry_for_registered_model(
-            model_id=model_id,
-            config=config,
-        ))
-        catalog_models.add(model_id)
-    return _run_codex_with_switchyard(
-        model_registry,
-        display_model=config.strong.model,
-        port=port,
-        codex_args=codex_args,
-        stats=stats,
-        tier_breakdown=True,
-        intake=intake,
         codex_model_catalog=codex_model_catalog,
     )
+
+
