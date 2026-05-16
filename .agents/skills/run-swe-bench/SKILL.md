@@ -124,6 +124,17 @@ When the backend is `https://inference-api.nvidia.com/v1`:
 - **`OPENAI_API_KEY` on host is required** (not just in the container). Source: `harbor/agents/installed/mini_swe_agent.py:413` checks the host env by provider prefix *before* `create_run_agent_commands` runs. The committed `run_swe_bench_harbor.sh` now sets `OPENAI_API_KEY=dummy` automatically if unset. V2 passthrough ignores the client key (it carries the real NVIDIA key upstream), so a placeholder works.
 - **V2 has no `/health` endpoint** — returns 404. The committed `run_swe_bench_harbor.sh` accepts both `/health` 200 (V1) and 404 (V2) as reachable; anything else (connection refused, 5xx) is fatal.
 - **Registry path**: `run_swe_bench_harbor.sh` previously had `REGISTRY_PATH="${SCRIPT_DIR}/benchmark/registry.json"` which resolved to `benchmark/benchmark/registry.json`. Fixed to `${SCRIPT_DIR}/registry.json`.
+- **Docker network pool — pre-flight prune.** Harbor creates one Docker network per task; the host default pool tops out at ~30 `/24` subnets. After successive sweeps or `-n 16+` attempts, networks accumulate and new tasks fail with `"Error response from daemon: all predefined address pools have been fully subnetted"` in the per-task `result.json`. **The model side is healthy** — Docker is the bottleneck. Hard-prune before kicking off a sweep:
+
+  ```bash
+  docker stop $(docker ps -q) 2>/dev/null
+  docker container prune -f
+  docker network prune -f
+  docker system prune -f
+  echo "networks remaining: $(docker network ls -q | wc -l)"  # expect 3
+  ```
+
+  If `docker network ls` still shows >10 networks after prune, the daemon needs a restart (`sudo systemctl restart docker`). Permanent fix on a shared host is `default-address-pools` in `/etc/docker/daemon.json` — bumps pool to ~200+ networks.
 
 ## Reading results
 

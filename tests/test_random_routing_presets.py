@@ -49,6 +49,7 @@ _MODEL_OPUS_4_6_BEDROCK = "aws/anthropic/bedrock-claude-opus-4-6"
 _MODEL_OPUS_4_6_AZURE = "azure/anthropic/claude-opus-4-6"
 _MODEL_OPUS_4_7_BEDROCK = "aws/anthropic/bedrock-claude-opus-4-7"
 _MODEL_GPT_5_2 = "openai/openai/openai/gpt-5.2"
+_MODEL_GPT_5_5 = "openai/openai/openai/gpt-5.5"
 _MODEL_NEMOTRON_SUPER_V3 = "nvidia/nvidia/nemotron-3-super-v3"
 _MODEL_KIMI_K2_6 = "nvidia/moonshotai/kimi-k2.6"
 _MODEL_MINIMAX_M2_7 = "nvidia/minimaxai/minimax-m2.7"
@@ -82,6 +83,7 @@ class TestRecipesRegistry:
             "opus_47_nemotron_super",
             "opus_47_kimi",
             "opus_47_minimax",
+            "opus_47_gpt55",
         }
 
 
@@ -333,6 +335,39 @@ class TestOpus47MinimaxContract:
         )
         assert config.strong.api_key == "sk-test"
         assert config.weak.api_key == "sk-test"
+
+
+# ---------------------------------------------------------------------------
+# opus_47_gpt55
+# ---------------------------------------------------------------------------
+
+
+class TestOpus47Gpt55Contract:
+    """4.7 Bedrock strong + GPT-5.5 (OpenAI-native) weak — cross-provider pair."""
+
+    def test_default_config(self):
+        config = RandomRoutingPresets.opus_47_gpt55()
+        assert config.strong.model == _MODEL_OPUS_4_7_BEDROCK
+        assert config.weak.model == _MODEL_GPT_5_5
+        # See TestOpus47NemotronSuperContract.test_default_config for
+        # why the strong tier runs on the Anthropic-native path.
+        assert config.strong.format is BackendFormat.ANTHROPIC
+        assert config.weak.format is BackendFormat.OPENAI
+        assert config.strong_probability == 0.5
+        assert config.strong.api_key is None
+        assert config.strong.base_url == _INFERENCE_HUB
+        assert config.weak.api_key is None
+        assert config.weak.base_url == _INFERENCE_HUB
+
+    def test_credential_overrides_reach_both_tiers(self):
+        config = RandomRoutingPresets.opus_47_gpt55(
+            api_key="sk-test",
+            base_url="https://custom.example/v1",
+        )
+        assert config.strong.api_key == "sk-test"
+        assert config.strong.base_url == "https://custom.example/v1"
+        assert config.weak.api_key == "sk-test"
+        assert config.weak.base_url == "https://custom.example/v1"
 
 
 # ---------------------------------------------------------------------------

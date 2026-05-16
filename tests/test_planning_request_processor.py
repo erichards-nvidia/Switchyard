@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for the experimental planning request processor."""
+"""Tests for the planning request processor (slim two-field schema)."""
 
 from __future__ import annotations
 
@@ -10,21 +10,39 @@ from typing import Any, cast
 
 import pytest
 
-from switchyard.experimental.plan_executor import (
-    CTX_DETERMINISTIC_EXECUTION_PLAN,
-    CTX_DETERMINISTIC_EXECUTION_PLAN_TEXT,
-    ExecutionPlan,
+from switchyard.lib.proxy_context import ProxyContext
+from switchyard.router.plan_executor import (
+    CTX_PLANNER_DECISION,
+    PlannerCompletion,
+    PlannerDecision,
     PlanningConfig,
     PlanningError,
     PlanningRequestProcessor,
     PlanningTriggerMode,
-    parse_execution_plan,
+    parse_planner_decision,
 )
-from switchyard.lib.proxy_context import ProxyContext
 from switchyard_rust.core import ChatRequest
+
+_PLAN_TEXT = (
+    "I'll approach this in steps:\n"
+    "1. Read /app/api_bug.py and the existing tests to map the bugs.\n"
+    "2. Implement /app/api.py satisfying every test behavior.\n"
+    "3. Run the test suite and iterate until it passes.\n\n"
+    "Starting now."
+)
+_REVISION_TEXT = (
+    "Pausing to reassess — the test harness uses pytest-asyncio rather than "
+    "the asyncio fixture I assumed. Updated approach: switch to async fixtures "
+    "and re-run. Resuming work."
+)
+_WRAPPED_PLAN = f"<plan>\n{_PLAN_TEXT}\n</plan>"
+_WRAPPED_REVISION = f"<plan>\n{_REVISION_TEXT}\n</plan>"
 
 
 class _FakePlannerClient:
+    """Test double — captures the system_prompt + request_summary the
+    processor selected, so tests can assert on planner-prompt routing."""
+
     def __init__(self, response: str | Exception) -> None:
         self.response = response
         self.calls: list[dict[str, str]] = []
@@ -35,7 +53,7 @@ class _FakePlannerClient:
         model: str,
         system_prompt: str,
         request_summary: str,
-    ) -> str:
+    ) -> PlannerCompletion:
         self.calls.append({
             "model": model,
             "system_prompt": system_prompt,
@@ -43,98 +61,221 @@ class _FakePlannerClient:
         })
         if isinstance(self.response, Exception):
             raise self.response
-        return self.response
+        # ``usage=None`` mirrors the production code's tolerance — the
+        # audit-line builder treats missing usage as zero counts.
+        return PlannerCompletion(content=self.response, usage=None)
 
 
-def _plan_json(**overrides: Any) -> str:
-    payload: dict[str, Any] = {
-        "task_summary": "Refactor the auth middleware and update tests.",
-        "steps": [
-            {
-                "id": "1",
-                "title": "Inspect current middleware and tests",
-                "kind": "inspect",
-                "details": "Find existing auth flow and regression coverage.",
-            },
-            {
-                "id": "2",
-                "title": "Patch middleware behavior",
-                "kind": "edit",
-                "details": "",
-            },
-        ],
-        "risks": ["Token refresh behavior may regress."],
-        "test_strategy": ["Run focused auth middleware tests."],
-        "confidence": 0.84,
-    }
-    payload.update(overrides)
-    return json.dumps(payload)
+def _decision_with_plan_json(plan_text: str = _PLAN_TEXT) -> str:
+    """Planner output that emits a plan (the slim shape)."""
+    return json.dumps({"plan_needed": True, "plan_text": plan_text})
 
 
-def _openai_request() -> ChatRequest:
+def _decision_no_plan_json() -> str:
+    """Planner output declining to plan (fast path)."""
+    return json.dumps({"plan_needed": False, "plan_text": ""})
+
+
+def _openai_request_first_turn() -> ChatRequest:
+    """Outbound conversation with no prior plan in history (initial-plan trigger)."""
     return ChatRequest.openai_chat(cast(Any, {
         "model": "client-model",
         "messages": [{"role": "user", "content": "refactor auth middleware"}],
     }))
 
 
-async def test_planning_processor_always_runs_and_injects_openai_chat_plan() -> None:
-    fake = _FakePlannerClient(_plan_json())
+def _openai_request_with_prior_plan() -> ChatRequest:
+    """Outbound conversation where a prior assistant turn contains a
+    ``<plan>...</plan>`` block — this is the revision-mode trigger."""
+    prior_assistant = (
+        "<plan>\nPrior approach: 1. inspect /app, 2. patch, 3. test.\n</plan>\n\n"
+        "I checked /app/middleware.py — found the auth bug."
+    )
+    return ChatRequest.openai_chat(cast(Any, {
+        "model": "client-model",
+        "messages": [
+            {"role": "user", "content": "refactor auth middleware"},
+            {"role": "assistant", "content": prior_assistant},
+            {"role": "user", "content": "the test is failing now"},
+        ],
+    }))
+
+
+def _openai_request_with_assistant_no_plan() -> ChatRequest:
+    """Outbound conversation with prior assistant turns but no
+    ``<plan>...</plan>`` block — should still take the initial-plan
+    path (the assistant turns alone don't trigger revision mode)."""
+    return ChatRequest.openai_chat(cast(Any, {
+        "model": "client-model",
+        "messages": [
+            {"role": "user", "content": "refactor auth middleware"},
+            {"role": "assistant", "content": "Inspecting /app/middleware..."},
+            {"role": "user", "content": "looking for the bug"},
+        ],
+    }))
+
+
+async def test_planning_processor_prefills_wrapped_plan_on_initial_turn() -> None:
+    """When the conversation has no prior plan, planner uses the initial
+    system prompt and the resulting plan is appended as a trailing
+    assistant turn wrapped in ``<plan>...</plan>``."""
+    fake = _FakePlannerClient(_decision_with_plan_json())
     processor = PlanningRequestProcessor(
-        PlanningConfig(model="planner-model"),
+        PlanningConfig(model="planner-model", cadence_n=1),
         client=fake,
     )
-    req = _openai_request()
+    req = _openai_request_first_turn()
     ctx = ProxyContext()
 
     returned = await processor.process(ctx, req)
 
     assert returned is req
-    plan = ctx.metadata[CTX_DETERMINISTIC_EXECUTION_PLAN]
-    assert isinstance(plan, ExecutionPlan)
-    assert plan.confidence == 0.84
-    assert CTX_DETERMINISTIC_EXECUTION_PLAN_TEXT in ctx.metadata
-    assert req.body["messages"][0]["role"] == "system"
-    assert "Use this precomputed execution plan" in req.body["messages"][0]["content"]
+
+    decision = ctx.metadata[CTX_PLANNER_DECISION]
+    assert isinstance(decision, PlannerDecision)
+    assert decision.plan_needed is True
+    assert decision.plan_text == _PLAN_TEXT  # the raw, unwrapped form
+
+    # Prefill: last message is now an assistant turn carrying the
+    # wrapped plan.
+    messages = req.body["messages"]
+    assert messages[-1] == {"role": "assistant", "content": _WRAPPED_PLAN}
+
+    # Initial-prompt path: the planner saw the initial system prompt.
+    assert "drafting the agent's opening thought" in fake.calls[0]["system_prompt"]
     assert fake.calls[0]["model"] == "planner-model"
-    assert '"request_type": "openai_chat"' in fake.calls[0]["request_summary"]
-    assert '"signals"' not in fake.calls[0]["request_summary"]
+
+
+async def test_planning_processor_uses_revision_prompt_when_prior_plan_in_history() -> None:
+    """When an assistant turn already contains a ``<plan>...</plan>``
+    block, the planner uses the revision system prompt and the prior
+    plan is shown inline at the top of the request_summary."""
+    fake = _FakePlannerClient(_decision_with_plan_json(_REVISION_TEXT))
+    processor = PlanningRequestProcessor(
+        # cadence_n=1: this test exercises a turn with a prior
+        # assistant message, which would otherwise be cadence-skipped
+        # at the default ``cadence_n=2``.
+        PlanningConfig(model="planner-model", cadence_n=1),
+        client=fake,
+    )
+    req = _openai_request_with_prior_plan()
+    ctx = ProxyContext()
+
+    await processor.process(ctx, req)
+
+    # Revision-prompt path.
+    assert "software architect reassessing" in fake.calls[0]["system_prompt"]
+    # Prior plan was shown inline at the top of the summary so the
+    # planner can decide whether to revise.
+    request_summary = fake.calls[0]["request_summary"]
+    assert request_summary.startswith("Prior plan:\n")
+    assert "Prior approach: 1. inspect /app" in request_summary
+
+    # The revision plan was prefilled in wrapped form at the tail.
+    messages = req.body["messages"]
+    assert messages[-1] == {"role": "assistant", "content": _WRAPPED_REVISION}
+
+
+async def test_planning_processor_uses_initial_prompt_when_no_plan_in_history() -> None:
+    """Prior assistant turns *without* a ``<plan>`` block do NOT trigger
+    revision mode — the planner still uses the initial prompt because
+    no plan has been emitted yet for this task."""
+    fake = _FakePlannerClient(_decision_with_plan_json())
+    processor = PlanningRequestProcessor(
+        # cadence_n=1: this test has a prior assistant message which
+        # would be cadence-skipped at the default ``cadence_n=2``.
+        PlanningConfig(model="planner-model", cadence_n=1),
+        client=fake,
+    )
+    req = _openai_request_with_assistant_no_plan()
+    ctx = ProxyContext()
+
+    await processor.process(ctx, req)
+
+    # Initial-prompt path even though the conversation already has
+    # assistant turns — the discriminator is "is there a <plan> block
+    # in any prior assistant turn," not "any prior assistant turn."
+    assert "drafting the agent's opening thought" in fake.calls[0]["system_prompt"]
+    # No "Prior plan:" preamble in the request_summary.
+    assert "Prior plan:" not in fake.calls[0]["request_summary"]
+
+
+async def test_planning_processor_skips_injection_when_planner_declines() -> None:
+    """``plan_needed=False`` leaves the request body untouched."""
+    fake = _FakePlannerClient(_decision_no_plan_json())
+    processor = PlanningRequestProcessor(
+        PlanningConfig(model="planner-model", cadence_n=1),
+        client=fake,
+    )
+    req = _openai_request_first_turn()
+    ctx = ProxyContext()
+
+    await processor.process(ctx, req)
+
+    decision = ctx.metadata[CTX_PLANNER_DECISION]
+    assert isinstance(decision, PlannerDecision)
+    assert decision.plan_needed is False
+    assert decision.plan_text == ""
+
+    # Request body was not mutated.
+    messages = req.body["messages"]
+    assert len(messages) == 1
+    assert messages[0]["role"] == "user"
 
 
 async def test_planning_processor_can_be_disabled() -> None:
-    fake = _FakePlannerClient(_plan_json())
+    fake = _FakePlannerClient(_decision_with_plan_json())
     processor = PlanningRequestProcessor(
         PlanningConfig(model="planner-model", trigger_mode=PlanningTriggerMode.DISABLED),
         client=fake,
     )
-    req = _openai_request()
+    req = _openai_request_first_turn()
     ctx = ProxyContext()
 
     await processor.process(ctx, req)
 
     assert fake.calls == []
-    assert CTX_DETERMINISTIC_EXECUTION_PLAN not in ctx.metadata
+    assert CTX_PLANNER_DECISION not in ctx.metadata
     assert req.body["messages"][0]["role"] == "user"
 
 
-def test_parse_execution_plan_accepts_json_fence() -> None:
-    plan = parse_execution_plan(f"```json\n{_plan_json()}\n```")
+def test_parse_planner_decision_accepts_json_fence() -> None:
+    """``parse_planner_decision`` strips a leading markdown fence."""
+    decision = parse_planner_decision(f"```json\n{_decision_with_plan_json()}\n```")
+    assert decision.plan_needed is True
+    assert decision.plan_text == _PLAN_TEXT
 
-    assert plan.task_summary.startswith("Refactor")
-    assert plan.steps[0].kind.value == "inspect"
+
+def test_parse_planner_decision_accepts_no_plan_shape() -> None:
+    decision = parse_planner_decision(_decision_no_plan_json())
+    assert decision.plan_needed is False
+    assert decision.plan_text == ""
+
+
+def test_parse_planner_decision_rejects_inconsistent_shapes() -> None:
+    """``plan_needed=True`` requires non-empty ``plan_text``."""
+    with pytest.raises(PlanningError):
+        parse_planner_decision(json.dumps({"plan_needed": True, "plan_text": ""}))
+
+
+def test_planner_decision_normalizes_false_with_spurious_text() -> None:
+    """``plan_needed=False`` with non-empty ``plan_text`` is normalized
+    to empty — we trust the gate."""
+    decision = PlannerDecision(plan_needed=False, plan_text="leaked")
+    assert decision.plan_text == ""
 
 
 async def test_planning_processor_fail_open_continues_without_plan() -> None:
     fake = _FakePlannerClient("not json")
     processor = PlanningRequestProcessor(
-        PlanningConfig(model="planner-model"),
+        PlanningConfig(model="planner-model", cadence_n=1),
         client=fake,
     )
     ctx = ProxyContext()
 
-    await processor.process(ctx, _openai_request())
+    await processor.process(ctx, _openai_request_first_turn())
 
-    assert CTX_DETERMINISTIC_EXECUTION_PLAN not in ctx.metadata
+    assert CTX_PLANNER_DECISION not in ctx.metadata
 
 
 async def test_planning_processor_fail_closed_raises() -> None:
@@ -148,11 +289,15 @@ async def test_planning_processor_fail_closed_raises() -> None:
     )
 
     with pytest.raises(PlanningError):
-        await processor.process(ProxyContext(), _openai_request())
+        await processor.process(ProxyContext(), _openai_request_first_turn())
 
 
-async def test_planning_processor_injects_anthropic_system_prompt() -> None:
-    fake = _FakePlannerClient(_plan_json())
+async def test_planning_processor_prefills_anthropic_messages() -> None:
+    """Anthropic wire format uses the same prefill mechanic — append the
+    plan as an assistant turn at the tail of ``messages``.  The
+    top-level ``system`` field stays untouched (it's terminus-2's
+    behavior contract, not a plan slot)."""
+    fake = _FakePlannerClient(_decision_with_plan_json())
     processor = PlanningRequestProcessor(
         PlanningConfig(model="planner-model"),
         client=fake,
@@ -160,18 +305,23 @@ async def test_planning_processor_injects_anthropic_system_prompt() -> None:
     req = ChatRequest.anthropic(cast(Any, {
         "model": "claude-test",
         "max_tokens": 128,
-        "system": "Existing system.",
+        "system": "Existing system contract — preserved untouched.",
         "messages": [{"role": "user", "content": "refactor auth middleware"}],
     }))
 
     await processor.process(ProxyContext(), req)
 
-    assert req.body["system"].startswith("Existing system.")
-    assert "Use this precomputed execution plan" in req.body["system"]
+    # System field stays the original behavior contract.
+    assert req.body["system"] == "Existing system contract — preserved untouched."
+    # Plan appears as a prefilled (wrapped) assistant turn at the tail.
+    messages = req.body["messages"]
+    assert messages[-1] == {"role": "assistant", "content": _WRAPPED_PLAN}
 
 
-async def test_planning_processor_injects_responses_input_string() -> None:
-    fake = _FakePlannerClient(_plan_json())
+async def test_planning_processor_prefills_responses_input_string() -> None:
+    """Responses API with a string ``input``: wrap into list form and
+    append the plan as an assistant prefill turn."""
+    fake = _FakePlannerClient(_decision_with_plan_json())
     processor = PlanningRequestProcessor(
         PlanningConfig(model="planner-model"),
         client=fake,
@@ -183,6 +333,7 @@ async def test_planning_processor_injects_responses_input_string() -> None:
 
     await processor.process(ProxyContext(), req)
 
-    assert isinstance(req.body["input"], str)
-    assert req.body["input"].startswith("Use this precomputed execution plan")
-    assert "User request:\nrefactor auth middleware" in req.body["input"]
+    input_value = req.body["input"]
+    assert isinstance(input_value, list)
+    assert input_value[0] == {"role": "user", "content": "refactor auth middleware"}
+    assert input_value[-1] == {"role": "assistant", "content": _WRAPPED_PLAN}

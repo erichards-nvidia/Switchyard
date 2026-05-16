@@ -107,6 +107,48 @@ def _kill_port(port: int) -> None:
     time.sleep(0.5)
 
 
+def _docker_hard_prune() -> None:
+    """Aggressively prune Docker state between sweep iterations.
+
+    Harbor creates one Docker network per task (its per-task compose
+    project).  The host's default Docker daemon caps out around
+    ~30 ``/24`` networks before new tasks fail with::
+
+        Error response from daemon: all predefined address pools have been fully subnetted
+
+    After a long sweep (or any prior ``-n 16`` attempt), leftover
+    networks accumulate even when per-task cleanup happens; the
+    safest move between iterations is to stop everything and
+    aggressively prune.  Permanent fix on a shared host is
+    ``default-address-pools`` in ``/etc/docker/daemon.json`` (needs
+    sudo + daemon restart) — until then, every iteration of a
+    multi-mode sweep runs through this prune.
+
+    All commands tolerate missing Docker or empty state (no
+    containers / no networks).  Stderr is discarded since the prune
+    is best-effort; the next iteration's Harbor invocation will
+    surface any remaining state through its own errors.
+    """
+    # ``docker stop $(docker ps -q)`` with empty list errors; check first.
+    try:
+        running = subprocess.check_output(
+            ["docker", "ps", "-q"], text=True, stderr=subprocess.DEVNULL,
+        ).split()
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return
+    if running:
+        subprocess.run(
+            ["docker", "stop", *running],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    for prune_target in ("container", "network", "system"):
+        subprocess.run(
+            ["docker", prune_target, "prune", "-f"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    time.sleep(1.0)
+
+
 def _start_server(*, mode: str, args: argparse.Namespace, log_path: Path) -> subprocess.Popen[bytes]:
     """Spawn the switchyard server in ``mode``; return the Popen handle.
 
@@ -199,6 +241,10 @@ def _per_mode_run(*, mode: str, args: argparse.Namespace, root_dir: Path) -> dic
     (results_dir / "start_time").write_text(stamp + "\n")
 
     _kill_port(args.port)
+    # Aggressively prune Docker state between sweep iterations so the
+    # next mode doesn't inherit network-pool exhaustion from a prior
+    # mode's leftover state.  See :func:`_docker_hard_prune` docstring.
+    _docker_hard_prune()
     server_log = results_dir / "server.log"
     server = _start_server(mode=mode, args=args, log_path=server_log)
 

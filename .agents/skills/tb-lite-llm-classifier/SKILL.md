@@ -61,18 +61,23 @@ Extract from the user's request; use defaults otherwise.
 
 | Parameter | Default | Description |
 | --- | --- | --- |
-| `profile` | `coding_agent` | Classifier profile bundle (`general`, `coding_agent`, or `openclaw`). Each profile pairs a system prompt with a matching JSON schema (`RouteSignals` / `CodingAgentRouteDecision` / `OpenClawRouteDecision`) and a tier mapping: `general` keeps `SIMPLE→weak, others→strong` (conservative); `coding_agent` and `openclaw` both collapse `SIMPLE+MEDIUM→weak`. `coding_agent` and `openclaw` additionally enable `escalate_on_tool_planning` — a one-way gate that lifts weak-bound turns with multi-step tool sequences (`tool_call_count_estimate >= 2` or `turn_type=PLANNING/TOOL_ORCHESTRATION`) back to strong, since weak models tend to fumble multi-step orchestration. For TB 2.0 / Terminus-2 runs, pick `coding_agent` — the closest fit for autonomous bash-loop turns now that the dedicated eval-harness profile is gone. For Claude Code / Codex / Cursor traffic, also pick `coding_agent`. For OpenClaw personal-assistant messaging-channel traffic, pick `openclaw`. |
+| `profile` | `coding_agent` | Classifier profile bundle (`coding_agent`, `general`, or `openclaw`). Each profile pairs a system prompt with a matching JSON schema (`CodingAgentRouteDecision` / `RouteSignals` / `OpenClawRouteDecision`) and a tier mapping: `coding_agent` and `openclaw` collapse `SIMPLE+MEDIUM→weak`; `general` keeps `SIMPLE→weak, others→strong` (conservative). `coding_agent` and `openclaw` additionally enable two one-way escalation gates: (1) `escalate_on_tool_planning` lifts weak-bound turns with multi-step tool sequences (`tool_call_count_estimate >= 2` or `turn_type=PLANNING/TOOL_ORCHESTRATION`) back to strong, since weak models fumble multi-step orchestration; (2) `align_with_llm_recommendation` promotes a weak-bound turn to strong whenever the classifier's `recommended_tier` is COMPLEX/REASONING with `confidence >= alignment_min_confidence` (profile default `0.85`) — trusting the LLM's gestalt read of multi-turn debugging / cross-file refactoring context that discrete schema fields underweight. For TB 2.0 / Terminus-2 runs, Claude Code / Codex / Cursor traffic, pick `coding_agent` (now the CLI default; was `general` until 2026-05). For OpenClaw personal-assistant messaging-channel traffic, pick `openclaw`. **Note:** `benchmark/run_sequential.py` and `benchmark/run_llm_classifier_server.py` agree on `coding_agent` as the default; if you ever see `general` get picked, you're on a pre-2026-05 branch. |
 | `mode` | `classifier` | `classifier` (real tier-picking), `force-strong` (all → strong, classifier bypassed), or `force-weak` (all → weak, classifier bypassed). The two `force-*` modes incur no classifier cost. |
-| `strong_model` | `aws/anthropic/bedrock-claude-opus-4-7` | Strong-tier model id as exposed on NVIDIA Inference Hub. Also the cost-savings baseline. **No** LiteLLM prefix (`openai/…`) — the backend forwards the model string verbatim to the OpenAI SDK; hub 401s on unknown prefixes. |
-| `weak_model` | `nvidia/deepseek-ai/evals-deepseek-v4-pro` | Weak-tier model id. Ignored when `mode=force-strong`. Default is the **benchmarking-gateway variant** of DeepSeek V4 Pro (1.6T/49B-MoE, 1M context, ~99% cache-hit discount). The `evals-` prefix on NVIDIA Inference Hub routes traffic through Hub's benchmarking gateway (paired with `X-Inference-Priority: batch` + `chat_template_kwargs.enable_thinking=False` set automatically by the server for DeepSeek targets — see "DeepSeek V4 specifics" below), bypassing the regular gateway's 6-min timeout that otherwise manifests as cascading 504s on V4-class models under `-n 8` concurrency. Same per-token pricing and same model weights as the non-evals variant ($1.74 / $3.48 per 1M, with V4 Pro under a 75% promo through 2026-05-31 UTC → actual spend ~$0.435 / $0.87). For non-benchmark traffic use `nvidia/deepseek-ai/deepseek-v4-pro` instead. |
-| `classifier_model` | `nvidia/deepseek-ai/deepseek-v4-flash` | Classifier LLM. Must support `response_format={"type": "json_object"}` *and* must emit JSON directly (not via reasoning_content) — see "DeepSeek V4 specifics" for why DeepSeek V4 needs `enable_thinking=False`, applied automatically by the server. Should be **cheap + fast** — every inbound request burns one classifier call. Default DeepSeek V4 Flash (284B/13B-MoE, 1M context, $0.14 input / $0.0028 cached). Long context means agent-loop prompts don't get truncated; aggressive cache discount keeps the classifier tax tiny on multi-turn sessions where the same framing repeats. Don't use Opus here. |
-| `strong_backend_format` | `openai` | Wire format for the strong tier: `openai` or `anthropic`. Use `anthropic` for Opus 4.7 on Bedrock — adaptive thinking only works on `/v1/messages` (see `run-tb-experiment`'s known limitations). |
+| `strong_model` | `aws/anthropic/bedrock-claude-opus-4-7` | Strong-tier model id. Default is **Opus 4.7 on Bedrock** — the cost-savings baseline. For the Anthropic-native wire format on this hub deployment, also pass `--strong-backend-format anthropic` (adaptive thinking only works on `/v1/messages`). **No** LiteLLM prefix (`openai/…`) — the backend forwards the model string verbatim to the OpenAI SDK; the hub 401s on unknown prefixes. |
+| `weak_model` | `nvidia/deepseek-ai/evals-deepseek-v4-pro` | Weak-tier model id. Default is **DeepSeek V4 Pro** (1.6T/49B-MoE, 1M context, ~99% cache-hit discount), specifically the *eval-gateway* variant. The DeepSeek V4 Pro model is exposed on NVIDIA Inference Hub at two URLs with identical weights and pricing: `nvidia/deepseek-ai/evals-deepseek-v4-pro` (benchmarking gateway — what you want for `-n 8` TB runs; no 6-min request timeout; gets `X-Inference-Priority: batch` automatically) and `nvidia/deepseek-ai/deepseek-v4-pro` (regular gateway — for production traffic that needs the normal tenant routing). Same per-token pricing on both ($1.74 / $3.48 per 1M; V4 Pro under a 75% promo through 2026-05-31 UTC → actual spend ~$0.435 / $0.87). Both get `chat_template_kwargs.enable_thinking=False` auto-injected (see "DeepSeek V4 specifics"). Ignored when `mode=force-strong`. |
+| `classifier_model` | `nvidia/deepseek-ai/deepseek-v4-flash` | Classifier LLM. Default is **DeepSeek V4 Flash** (284B/13B-MoE, 1M context, $0.14 input / $0.0028 cached). Must support `response_format={"type": "json_object"}` *and* must emit JSON directly (not via reasoning_content) — see "DeepSeek V4 specifics" for why DeepSeek V4 needs `enable_thinking=False`, applied automatically by the server. Should be **cheap + fast** — every inbound request burns one classifier call. Long context means agent-loop prompts don't get truncated; aggressive cache discount keeps the classifier tax tiny on multi-turn sessions where the same framing repeats. Don't use Opus here. |
+| `strong_backend_format` | `openai` | Wire format for the strong tier: `openai` or `anthropic`. Use `anthropic` for Opus 4.7 on Bedrock — adaptive thinking only works on `/v1/messages` (see `run-tb-experiment`'s known limitations). `run_sequential.py` defaults this to `anthropic`; the server CLI defaults to `openai`. Pass `--strong-backend-format anthropic` to the server when invoking it directly with the Opus default. |
 | `weak_backend_format` | `openai` | Wire format for the weak tier. |
 | `classifier_min_confidence` | `0.0` | Below this signal confidence, the tier selector falls back to the **strong** tier. `0.0` honors every non-abstain classification. `0.55` matches the rules-routing default for a meaningful confidence floor. |
+| `classifier_recent_turn_window` | `4` | Number of trailing assistant/tool/user messages the classifier sees in addition to the system + first-user anchors. `0` is the historical "last user message only" slice — small prompt, classifier blind to recent agent activity. `4` (current default) catches the last assistant turn + tool result + current user msg on agent-loop traffic; cache-friendly because each turn appends to a stable prefix the upstream prompt-caches (extra tokens cost ~2% of list price on DeepSeek V4 Flash). Raise if you see the classifier underrate complex multi-tool sequences. |
+| `classifier_fail_closed` | `false` | Opt out of fail-open behavior. With the default (`false`), a classifier error stamps abstain signals and routes to the profile's default tier (strong). Pass `--classifier-fail-closed` to surface classifier errors as 5xx to the client — only useful in strict-test environments. |
 | `port` | `4000` | Server bind port. |
 | `host` | `127.0.0.1` | Server bind host. |
-| `base_url` | `https://inference-api.nvidia.com/v1` | OpenAI-compatible upstream for both tiers + classifier. |
+| `base_url` | `https://inference-api.nvidia.com/v1` | OpenAI-compatible upstream for all three (strong / weak / classifier) when no per-tier override is set. |
+| `strong_base_url` / `weak_base_url` / `classifier_base_url` | _(none, inherits `base_url`)_ | Per-tier base-URL overrides. Use when one tier (e.g. classifier) lives on a different endpoint — e.g. classifier on a cached internal route, strong/weak on the hub. Pass `nvidia/deepseek-ai/evals-deepseek-v4-pro` as `weak_model` with `weak_base_url` pointing at the benchmarking-gateway endpoint, or split the classifier onto a dedicated low-latency endpoint. |
 | `api_key_env` | `NVIDIA_API_KEY` | Env var holding the upstream key. Use `OPENAI_API_KEY` etc. for non-NIH endpoints. |
+| `strong_api_key_env` / `weak_api_key_env` / `classifier_api_key_env` | _(none, inherits `api_key_env`)_ | Per-tier env-var overrides for the upstream API key. Use when a tier lives on a different tenant. |
+| `log_level` | `info` | Uvicorn log level. **Must be `debug` for tier-distribution counting** — the `SignalTierSelectorRequestProcessor: tier=…` log line (the one Step 6's grep parses) is emitted at debug level. Step 3 below passes `--log-level debug` by default for this reason. |
 | `backend_timeout_s` | `600` | Per-request HTTP timeout (seconds) for both tier backends. TB agent calls can be minutes. |
 | `classifier_timeout_s` | `30` | Per-call timeout for the classifier LLM. Short by design — fail fast and fail open. |
 | `dataset` | `openthoughts-tblite@2.0` | Harbor dataset. Default is the 100-task NousResearch "tblite" reformat — what the user means by "lite" without further qualification. Set explicitly to `terminal-bench@2.0` for the 89-task Stanford original (what Anthropic publishes against), or `terminal-bench-pro@1.0` for the 200-task "Pro" set. |
@@ -97,25 +102,24 @@ the inner loop "edit code → re-run → read numbers" tolerable. The
 classifier-logic tweaks are apples-to-apples — never re-pick the
 sample between runs you intend to compare.
 
-Stratification:
+The canonical list lives at **`benchmark/tb_lite_subset_20.txt`** (one
+task per line, `#` for comments, with difficulty buckets and category
+tags inline). Edit that file when you need to revise the set; this
+skill mirrors the high-level stratification below but defers to the
+file for the exact names.
 
-- **5 easy** (cheap pass rate floor — verifies the weak tier still
-  catches the easy stuff): `broken-python`, `cosign-keyless-signing`,
-  `convolutional-layers`, `jq-data-processing`, `mlflow-register`
-- **8 medium** (where the classifier matters most — these are the
-  tasks the router is supposed to differentiate on):
-  `acl-permissions-inheritance`, `cpp-daemon-sighup-segfault`,
-  `git-repo-forensics`, `iris-dataset-classification`,
-  `monorepo-changelog-cli`, `parking-lot-pathfinding`,
-  `rsa-jwt-token-api-redis-blacklist`, `todos-api`
-- **6 hard** (strong-tier-only or near-miss zone): `application-debug`,
-  `breast-cancer-mlflow`, `db-migration-local-storage`,
-  `pdf-table-parsing`, `sakila-sqlite-queries`, `server-log-analysis`
-- **1 expert** (ceiling probe): `book-portfolio-analysis`
+Stratification (5 easy + 8 medium + 6 hard + 1 expert across 13
+categories — software-engineering, data-science, system-administration,
+debugging, security, machine-learning, general, forensics, backend,
+parsing, sql, data-engineering, data-processing):
 
-Categories represented (13): software-engineering, data-science,
-system-administration, debugging, security, machine-learning, general,
-forensics, backend, parsing, sql, data-engineering, data-processing.
+- **easy (5)** — weak-tier floor; verifies the cheap tier still catches simple work.
+- **medium (8)** — discriminator zone; where the classifier matters most.
+- **hard (6)** — strong-tier-only / near-miss zone; tests the ceiling.
+- **expert (1)** — ceiling probe.
+
+For the actual task names see `benchmark/tb_lite_subset_20.txt`; that
+file is what `run_sequential.py --task-list-file` reads.
 
 ### What the subset is — and isn't — good for
 
@@ -130,12 +134,19 @@ forensics, backend, parsing, sql, data-engineering, data-processing.
 
 ### Using the subset with `run_sequential.py`
 
-Currently `benchmark/run_sequential.py` accepts only single-task pinning
-(`--task-id`). To run the subset across three modes, either patch the
-wrapper to accept a `--task-ids` list (or read the 20 from a file), or
-invoke harbor directly from a shell loop that walks the modes. The
-script is small enough that a `--task-list-file` flag is a ~20-line
-addition; do that the first time you need it.
+`benchmark/run_sequential.py` accepts `--task-list-file` directly. Pass
+the canonical list to run the curated 20 across all three modes:
+
+```bash
+uv run python benchmark/run_sequential.py \
+    --task-list-file benchmark/tb_lite_subset_20.txt \
+    --modes force-weak force-strong classifier
+```
+
+The flag expands each non-comment line into a `--include-task-name`
+arg to Harbor. Combine with the other `run_sequential.py` flags
+(`--profile`, `--strong-backend-format`, etc.) exactly as for a full
+run; only the task filter differs.
 
 ## Why a custom skill (not random-routing or rules-routing)
 
@@ -161,17 +172,19 @@ Print a summary table before starting:
 
 ```
 Experiment Configuration:
-  Profile:                  coding_agent                            (or general / openclaw)
+  Profile:                  coding_agent                            (default; or general / openclaw)
   Mode:                     classifier                              (or force-strong / force-weak)
-  Strong model:             aws/anthropic/bedrock-claude-opus-4-7
-  Weak model:               nvidia/deepseek-ai/evals-deepseek-v4-pro  (skipped if force-strong)
-  Classifier model:         nvidia/deepseek-ai/deepseek-v4-flash
-  Strong backend format:    openai
+  Strong model:             aws/anthropic/bedrock-claude-opus-4-7   (Opus 4.7 on Bedrock)
+  Weak model:               nvidia/deepseek-ai/evals-deepseek-v4-pro  (DeepSeek V4 Pro, eval-gateway variant; skipped if force-strong)
+  Classifier model:         nvidia/deepseek-ai/deepseek-v4-flash    (DeepSeek V4 Flash)
+  Strong backend format:    openai                                  (use 'anthropic' for adaptive thinking on Opus)
   Weak backend format:      openai
   Min confidence floor:     0.00
+  Classifier turn window:   4                                       (trailing turns shown to the classifier)
   Endpoint:                 https://inference-api.nvidia.com/v1
   API key env var:          NVIDIA_API_KEY
   Port:                     4000
+  Log level:                debug                                   (required for Step 6 tier counting)
   Dataset:                  openthoughts-tblite@2.0                  (default; "lite")
   Agent:                    terminus-2
   Harbor model label:       openai/gpt-5.2
@@ -193,6 +206,49 @@ if [[ -z "${!api_key_env}" ]]; then
     exit 1
 fi
 ```
+
+### Step 2.5: Docker network hygiene — hard-prune before the sweep
+
+Harbor spins up one Docker network per task (terminus-2's per-task
+compose project).  The host's Docker daemon has a finite pool of
+`/24` subnets — the default config tops out around **30 networks**.
+After successive sweeps, leftover networks from prior runs accumulate
+even when `-n` is moderate, and new tasks fail with:
+
+```
+Error response from daemon: all predefined address pools have been fully subnetted
+failed to create network <task>__<hash>_default: ...
+```
+
+Failure-mode signature in Harbor output:
+
+- Most/all trials show `RuntimeError` exceptions
+- Per-task `result.json` has `exception_info.exception_message` containing
+  `"all predefined address pools have been fully subnetted"`
+- Harbor's reported score collapses to near-zero (every errored task
+  contributes `reward=0` to the mean)
+- **The model side is healthy** — the upstream LLM never got the request
+
+Hard-prune before kicking off a sweep:
+
+```bash
+# Stop everything and prune all unused state.
+docker stop $(docker ps -q) 2>/dev/null
+docker container prune -f
+docker network prune -f
+docker system prune -f
+
+# Verify we're back to a clean state.
+echo "networks remaining: $(docker network ls -q | wc -l)"
+# Expected: 3 (bridge, host, none).  If >10, prior state didn't fully
+# release — restart the daemon (sudo systemctl restart docker).
+```
+
+For sequential sweep loops (e.g. ``run_sequential.py``), the prune
+should happen *between* iterations so each new sweep starts clean.
+Permanent fix on a shared host is `default-address-pools` in
+`/etc/docker/daemon.json` (needs sudo + daemon restart) — bumps the
+pool to ~200+ `/24` networks.
 
 ### Step 3: Start the switchyard server
 
@@ -223,11 +279,24 @@ A bash wrapper (`benchmark/launch_llm_classifier.sh`) does the
 same flags — useful when handing the server to a colleague who just
 wants `./benchmark/launch_llm_classifier.sh --port 4001` to work.
 
+Caveat: the one-button launcher bakes ``log_level=info`` and does not
+tee stdout to a file, so the tier-distribution grep in Step 6 will
+find nothing.  When you need that observability (sweep runs, A/B
+debugging), use the full-control path below instead.
+
 **Full-control path — `benchmark/run_llm_classifier_server.py`** (use
-only when a baked default needs to change — different backend format,
-non-NVIDIA base URL, custom timeout, etc.):
+when a baked default needs to change — different backend format,
+non-NVIDIA base URL, custom timeout — or when you need debug-level
+logs teed to `server.log` for tier-distribution analysis):
 
 ```bash
+# Define RESULTS_DIR up front so the tee below populates the file
+# Step 6's tier-distribution grep reads.
+TIMESTAMP="$(date -u +%Y-%m-%d_%H-%M-%S)"
+JOB_NAME="tb-llm-classifier-${mode}-${TIMESTAMP}"
+RESULTS_DIR="benchmark/tb_runs/${JOB_NAME}"
+mkdir -p "${RESULTS_DIR}"
+
 uv run python benchmark/run_llm_classifier_server.py \
     --mode "${mode}" \
     --profile "${profile}" \
@@ -237,12 +306,15 @@ uv run python benchmark/run_llm_classifier_server.py \
     --strong-backend-format "${strong_backend_format}" \
     --weak-backend-format "${weak_backend_format}" \
     --classifier-min-confidence "${classifier_min_confidence}" \
+    --classifier-recent-turn-window "${classifier_recent_turn_window:-4}" \
     --base-url "${base_url}" \
     --api-key-env "${api_key_env}" \
     --backend-timeout-s "${backend_timeout_s}" \
     --classifier-timeout-s "${classifier_timeout_s}" \
     --host "${host}" \
-    --port "${port}"
+    --port "${port}" \
+    --log-level debug \
+    2>&1 | tee "${RESULTS_DIR}/server.log"
 ```
 
 Use `run_in_background: true` — the server must stay up for Harbor to
@@ -269,14 +341,10 @@ task output, surface the error, abort.
 
 Time the run (a "Lite" full run at default settings is 2–6 hours). Use
 `run_in_background: true` for full runs; the agent should poll status,
-not block on Harbor.
+not block on Harbor. `RESULTS_DIR` and `JOB_NAME` are already exported
+from Step 3.
 
 ```bash
-TIMESTAMP="$(date -u +%Y-%m-%d_%H-%M-%S)"
-JOB_NAME="tb-llm-classifier-${mode}-${TIMESTAMP}"
-RESULTS_DIR="benchmark/tb_runs/${JOB_NAME}"
-mkdir -p "${RESULTS_DIR}"
-
 HARBOR_FLAGS=(
     --agent "${agent}"
     --model "${harbor_model}"
@@ -297,38 +365,13 @@ if [[ -n "${task_id:-}" ]]; then
     HARBOR_FLAGS+=( --include-task-name "${task_id}" )
 fi
 if [[ "${subset}" == "true" ]]; then
-    # Curated 20-task iteration subset — see "Iteration subset" section
-    # below. Stratified across difficulty + category; same 20 every run
-    # so deltas are apples-to-apples.
-    TB_LITE_SUBSET_20=(
-        # easy (5)
-        broken-python
-        cosign-keyless-signing
-        convolutional-layers
-        jq-data-processing
-        mlflow-register
-        # medium (8)
-        acl-permissions-inheritance
-        cpp-daemon-sighup-segfault
-        git-repo-forensics
-        iris-dataset-classification
-        monorepo-changelog-cli
-        parking-lot-pathfinding
-        rsa-jwt-token-api-redis-blacklist
-        todos-api
-        # hard (6)
-        application-debug
-        breast-cancer-mlflow
-        db-migration-local-storage
-        pdf-table-parsing
-        sakila-sqlite-queries
-        server-log-analysis
-        # expert (1)
-        book-portfolio-analysis
-    )
-    for t in "${TB_LITE_SUBSET_20[@]}"; do
-        HARBOR_FLAGS+=( --include-task-name "${t}" )
-    done
+    # Curated 20-task iteration subset — canonical list at
+    # ``benchmark/tb_lite_subset_20.txt``. Strip comments + blank lines.
+    while IFS= read -r task; do
+        task="${task%%#*}"
+        task="${task//[[:space:]]/}"
+        [[ -n "${task}" ]] && HARBOR_FLAGS+=( --include-task-name "${task}" )
+    done < benchmark/tb_lite_subset_20.txt
 fi
 if [[ "${smoke}" == "true" ]]; then
     HARBOR_FLAGS+=( --dataset "hello-world@1.0" )
@@ -358,9 +401,10 @@ After Harbor exits:
 1. **Tier distribution from server log**. The classifier chain
    doesn't persist routing decisions yet (sibling TODO to the
    rules-routing one — eventually rolls into the same audit log).
-   Until then, run the server with `--log-level debug` so the tier
-   selector emits one `SignalTierSelectorRequestProcessor: tier=…`
-   line per request, then grep:
+   Step 3 already runs the server with `--log-level debug` and tees
+   stdout into `${RESULTS_DIR}/server.log`, so the tier selector emits
+   one `SignalTierSelectorRequestProcessor: tier=…` line per request.
+   Count them with:
 
    ```bash
    grep "SignalTierSelectorRequestProcessor:" "${RESULTS_DIR}/server.log" 2>/dev/null \
@@ -368,8 +412,9 @@ After Harbor exits:
        | tee "${RESULTS_DIR}/tier_counts.txt"
    ```
 
-   (Re-run with `--log-level debug` on the server next time if this
-   file is empty.)
+   (If `tier_counts.txt` is empty, you're either pre-Step 3 or the
+   server was started with `--log-level info` — re-launch it through
+   the Step 3 block.)
 
 2. **Harbor result**: copy and summarize.
 
@@ -493,6 +538,14 @@ saved. `force-weak` is the floor; if `classifier` is between
   warning; with the current host profile `-n 8` is the new
   comfortable single-process ceiling, with room to push to `-n 12`
   for one-off runs.)
+- **Docker network pool — pre-flight prune.** Harbor creates one
+  Docker network per task; the host default pool tops out at ~30 `/24`
+  subnets. After successive sweeps or `-n 16+` attempts, networks
+  accumulate and new tasks fail with `"all predefined address pools
+  have been fully subnetted"` — model side is healthy; it's a
+  host-Docker issue. Always run the hard-prune block in "Step 2.5:
+  Docker network hygiene" before kicking off a sweep, and between
+  iterations of `run_sequential.py` (or any other multi-sweep loop).
 - **For variance / pass@k comparisons**, pass `-k 5` to Harbor —
   that's `--n-attempts 5`. Matches Anthropic's published TB 2.0
   methodology. Each attempt is independent so this multiplies the
@@ -519,19 +572,36 @@ re-derive the story.
 
 | Knob | Value | Applied to | Why |
 | --- | --- | --- | --- |
-| `extra_body.chat_template_kwargs.enable_thinking` | `False` | any model with `deepseek-v4` in the id (weak + classifier) | DeepSeek V4 ships with chain-of-thought enabled by default. With `response_format={"type": "json_object"}` (which the classifier needs for strict-schema JSON) vLLM upstream bug #41132 misroutes the JSON payload into `reasoning_content` and the `content` field comes back empty — the classifier sees nothing and abstains every request. Independently, even when CoT works the V4 reasoning pass takes 13–16 s per call vs ~5 s without; under `-n 8` Harbor concurrency that bunches into the proxy timeout window and cascades 504s. `enable_thinking=False` is the **only** flag that actually disables reasoning on this hub deployment — `reasoning_effort=disabled`, `thinking=False`, and `thinking_budget=0` all probe to no-ops. Injection lives in `_target_extra_body_for()` in `benchmark/run_llm_classifier_server.py:95`; for the classifier's separate code path the same flag is also threaded via the `disable_reasoning=True` config on `LLMClassifierConfig` (default `True`). |
-| `extra_headers["X-Inference-Priority"]` | `"batch"` | any model with `deepseek` in the id (weak + classifier) | Routes traffic through NIH's benchmarking gateway, which doesn't enforce the regular gateway's ~6-minute request timeout. Without it, V4-class calls under `-n 8` periodically tip into 504s at the proxy layer well before `backend_timeout_s` (600 s) would fire. Pair with the `evals-` model-id prefix on the weak tier (`nvidia/deepseek-ai/evals-deepseek-v4-pro`) to actually land on the evals gateway tenant; the header alone is silently ignored on tenants without evals access. Injection lives in `_target_extra_headers_for()` in `benchmark/run_llm_classifier_server.py:116`. |
+| `extra_body.chat_template_kwargs.enable_thinking` | `False` | tier targets: any model with `deepseek-v4` in the id (weak + strong). classifier client: auto-detected — `True` when the classifier model matches the `_NIH_OSS_PROVIDERS` allowlist (`deepseek`, `nemotron`, `moonshotai`, `kimi`, `qwen`), `False` for vendor-proxy classifier ids (Bedrock-Anthropic, OpenAI-direct) since Bedrock 400s with `"chat_template_kwargs: Extra inputs are not permitted"`. | DeepSeek V4 ships with chain-of-thought enabled by default. With `response_format={"type": "json_object"}` (which the classifier needs for strict-schema JSON) vLLM upstream bug #41132 misroutes the JSON payload into `reasoning_content` and the `content` field comes back empty — the classifier sees nothing and abstains every request. Independently, even when CoT works the V4 reasoning pass takes 13–16 s per call vs ~5 s without; under `-n 8` Harbor concurrency that bunches into the proxy timeout window and cascades 504s. `enable_thinking=False` is the **only** flag that actually disables reasoning on this hub deployment — `reasoning_effort=disabled`, `thinking=False`, and `thinking_budget=0` all probe to no-ops. Tier-target injection lives in `_target_extra_body_for()` in `benchmark/run_llm_classifier_server.py`; for the classifier's separate code path the same flag is threaded via `LLMClassifierConfig.disable_reasoning` (library default `True`, overridden per-call by `_classifier_needs_disable_reasoning(classifier_model)` in the benchmark script — mirror of the planner benchmark's `_planner_needs_disable_reasoning()`). |
+| `extra_headers["X-Inference-Priority"]` | `"batch"` | any model with `deepseek` / `nemotron` / `moonshotai` / `kimi` / `qwen` in the id — i.e. open-source models served by NIH's own vLLM / SGLang fleet (strong + weak + classifier tiers all use the same gate). | Routes traffic through NIH's benchmarking gateway, which doesn't enforce the regular gateway's ~6-minute request timeout. Without it, V4-class calls under `-n 8` periodically tip into 504s at the proxy layer well before `backend_timeout_s` (600 s) would fire. Pair with the `evals-` model-id prefix on the weak tier (`nvidia/deepseek-ai/evals-deepseek-v4-pro`) to actually land on the evals gateway tenant; the header alone is silently ignored on tenants without evals access. **Not** applied to vendor-proxy routes (`aws/anthropic/…`, `openai/openai/…`): empirically, NIH's Bedrock-anthropic proxy interprets the header and switches to a route bound to an IAM role this tenant cannot assume, returning HTTP 500 `Not authorized to perform sts:AssumeRoleWithWebIdentity`. Confirmed by smoke 2026-05: substring-gated 5/5 succeed, unconditional 3/3 fail. Tier-level injection lives in `_target_extra_headers_for()` in `benchmark/run_llm_classifier_server.py` (allowlist constant `_NIH_OSS_PROVIDERS` alongside); the classifier path threads it through `LLMClassifierConfig.extra_headers` (default `None`; the benchmark script wires it to `_target_extra_headers_for(classifier_model)` in `_build_switchyard`). |
 
-Both knobs are per-`LlmTarget` (Rust core, plumbed through PyO3 — see
+For the **strong and weak tiers**, both knobs ride on the per-tier
+`LlmTarget` (Rust core, plumbed through PyO3 — see
 `crates/switchyard-core/src/backend.rs` and the `extra_body` /
 `extra_headers` fields on
 `switchyard.lib.backends.llm_target.LlmTarget`). The Rust backend
 merges `target.extra_body` into the outbound JSON with shallow
 caller-wins semantics (`merge_target_extra_body`) and appends every
-`extra_headers` entry on the reqwest builder. If you swap the weak or
-classifier tier to a different DeepSeek deployment, edit the model-id
-dispatch in `run_llm_classifier_server.py`; if you swap to a non-DeepSeek
-model, no action needed.
+`extra_headers` entry on the reqwest builder.
+
+The **classifier's own LLM call** does not go through `LlmTarget` —
+it uses a Python client (`OpenAIChatLLMClassifierClient`) directly.
+Both knobs are threaded into that client via fields on
+`LLMClassifierConfig`: `disable_reasoning=True` (default) emits the
+same `chat_template_kwargs.enable_thinking=False` body, and
+`extra_headers` (set to `{"X-Inference-Priority": "batch"}` by
+`_build_switchyard` in the benchmark script) forwards on the
+`acompletion(...)` call.
+
+If you swap the weak or classifier tier to a different DeepSeek
+deployment, edit the model-id dispatch for `_target_extra_body_for`
+in `run_llm_classifier_server.py` (substring-keyed on `"deepseek-v4"`).
+The `X-Inference-Priority: batch` header is gated on the
+`_NIH_OSS_PROVIDERS` allowlist (`deepseek`, `nemotron`, `moonshotai`,
+`kimi`, `qwen`) — add to that tuple if you introduce another
+OSS-on-NIH provider. Do **not** add vendor proxies (`anthropic`,
+`openai/openai`) — empirically the header breaks Bedrock-Anthropic
+with an IAM error.
 
 Validation that confirmed both knobs are load-bearing: the 100-task
 3-mode sweep on 2026-05 with `evals-deepseek-v4-pro` (weak) +

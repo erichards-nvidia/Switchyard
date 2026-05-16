@@ -113,23 +113,71 @@ def _target_extra_body_for(model: str) -> dict[str, object] | None:
     return None
 
 
-def _target_extra_headers_for(model: str) -> dict[str, str] | None:
-    """Return per-model ``extra_headers`` overrides for ``LlmTarget``.
+# Substrings identifying open-source models served by NIH's own vLLM /
+# SGLang fleet (as opposed to vendor proxies like Bedrock-Anthropic or
+# native OpenAI). NIH's benchmarking gateway honors
+# ``X-Inference-Priority: batch`` for these and removes the ~6-min
+# proxy-layer request timeout — critical for V4-class CoT models under
+# ``-n 8``. For vendor-proxy paths (``aws/anthropic/…``, ``openai/openai/…``),
+# the header is *not* benign: NIH's Bedrock proxy interprets it and
+# switches to a route bound to an IAM role this tenant can't assume
+# (HTTP 500 ``Not authorized to perform sts:AssumeRoleWithWebIdentity``),
+# so we must omit the header on those calls. Substring-keyed rather
+# than a hard prefix match because NIH model ids embed the provider in
+# the middle segment (``nvidia/deepseek-ai/...``, ``nvidia/moonshotai/...``).
+_NIH_OSS_PROVIDERS: tuple[str, ...] = (
+    "deepseek",
+    "nemotron",
+    "moonshotai",  # Kimi
+    "kimi",
+    "qwen",
+)
 
-    DeepSeek models on NVIDIA Inference Hub need
-    ``X-Inference-Priority: batch`` to route through Hub's
-    benchmarking gateway, which doesn't enforce the regular
-    gateway's ~6-minute timeout. Without this header, long
-    benchmark sweeps cascade 504s on V4-class models because the
-    chain-of-thought pass times out at the proxy layer well before
-    our ``backend_timeout_s`` would fire. The header is benign on
-    non-benchmark traffic — Hub silently ignores unknown
-    ``X-Inference-Priority`` values on tenants without evals access
-    — but for our sweeps it's load-bearing.
+
+def _model_is_nih_oss(model: str) -> bool:
+    """True if ``model`` is an open-source model served on NIH's own
+    vLLM/SGLang fleet, where ``X-Inference-Priority: batch`` lands on
+    the benchmarking gateway. False for vendor-proxy routes (Bedrock-
+    Anthropic, native OpenAI), where the header is *not* benign — see
+    :data:`_NIH_OSS_PROVIDERS`.
     """
-    if "deepseek" in model:
+    m = model.lower()
+    return any(p in m for p in _NIH_OSS_PROVIDERS)
+
+
+def _target_extra_headers_for(model: str) -> dict[str, str] | None:
+    """Return per-model ``extra_headers`` overrides for any outbound call
+    from this script (strong / weak tier targets *and* the classifier's
+    own LLM client).
+
+    Sends ``X-Inference-Priority: batch`` iff the model is in
+    :data:`_NIH_OSS_PROVIDERS`. The header is empirically *not* benign on
+    NIH's Bedrock-anthropic proxy (it triggers an alternate IAM-bound
+    route that returns 500), so we must not blanket-apply.
+    """
+    if _model_is_nih_oss(model):
         return {"X-Inference-Priority": "batch"}
     return None
+
+
+def _classifier_needs_disable_reasoning(classifier_model: str) -> bool:
+    """Whether the classifier's upstream needs the ``enable_thinking=False``
+    hint.
+
+    Mirror of :func:`_planner_needs_disable_reasoning` in
+    :mod:`benchmark.run_plan_executor_server`.  Required for OSS-on-NIH
+    models (DeepSeek V4 Flash / Pro, Nemotron, Kimi, Qwen — any
+    vLLM/SGLang-served path with reasoning enabled by default);
+    rejected by vendor proxies (Anthropic Opus on Bedrock 400s with
+    ``"chat_template_kwargs: Extra inputs are not permitted"``).  The
+    classifier library default
+    (:attr:`LLMClassifierConfig.disable_reasoning`) stays ``True``
+    because the typical classifier deployment is DeepSeek V4 Flash;
+    this auto-detect kicks in only when a benchmark caller swaps the
+    classifier model to a Bedrock/vendor-proxy id.
+    """
+    return _model_is_nih_oss(classifier_model)
+
 
 # ``--mode`` values.  ``classifier`` is the production routing chain;
 # the two ``force-*`` modes bypass the classifier and tier selector to
@@ -248,6 +296,20 @@ def _build_switchyard(
             timeout_s=classifier_timeout_s,
             fail_open=classifier_fail_open,
             recent_turn_window=classifier_recent_turn_window,
+            # Same benchmarking-gateway header the strong/weak tiers get
+            # via :func:`_target_extra_headers_for`, gated on the same
+            # OSS-provider allowlist (the header breaks Bedrock-Anthropic
+            # — see :func:`_target_extra_headers_for` docstring). The
+            # classifier's client doesn't go through ``LlmTarget`` so
+            # this dispatch has to happen explicitly here.
+            extra_headers=_target_extra_headers_for(classifier_model),
+            # Auto-detect: library default is ``True`` (right for the
+            # DeepSeek-Flash typical case); override to ``False`` when
+            # the classifier model is a vendor-proxy id (Bedrock-Opus
+            # 400s on the unknown ``chat_template_kwargs`` field).
+            # Mirror of the planner benchmark's
+            # :func:`_planner_needs_disable_reasoning`.
+            disable_reasoning=_classifier_needs_disable_reasoning(classifier_model),
         )
         classifier = LLMClassifierRequestProcessor(
             classifier_config,
@@ -305,15 +367,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--profile",
         choices=sorted(_PROFILE_FACTORIES),
-        default="general",
+        default="coding_agent",
         help=(
             "Classifier profile (ignored when --mode is 'force-strong' or "
-            "'force-weak'): 'general' (mixed traffic, SIMPLE->weak), "
-            "'coding_agent' (Claude Code / Codex / Cursor, SIMPLE+MEDIUM->weak), "
-            "or 'openclaw' (OpenClaw personal-assistant channels "
-            "(Telegram / Discord / Slack / iMessage / WhatsApp), "
-            "SIMPLE+MEDIUM->weak). Each profile bundles a matching classifier "
-            "system prompt and JSON schema."
+            "'force-weak'): 'coding_agent' (default; Claude Code / Codex / "
+            "Cursor / TB-Lite terminus-2, SIMPLE+MEDIUM->weak with "
+            "tool-planning escalation + LLM alignment bump), 'general' "
+            "(mixed-traffic conservative, SIMPLE->weak), or 'openclaw' "
+            "(OpenClaw personal-assistant channels — Telegram / Discord / "
+            "Slack / iMessage / WhatsApp, SIMPLE+MEDIUM->weak). Each "
+            "profile bundles a matching classifier system prompt and JSON "
+            "schema."
         ),
     )
 

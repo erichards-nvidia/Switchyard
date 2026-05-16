@@ -18,6 +18,7 @@ from switchyard.lib.llm_client import OpenAILLMClient
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.roles import RequestProcessor
 from switchyard.lib.stats_accumulator import StatsAccumulator
+from switchyard.router._structured_output import build_response_format
 from switchyard.router.llm_classifier.signals import (
     CTX_DETERMINISTIC_ROUTE_SIGNALS,
     RouteDecision,
@@ -151,6 +152,18 @@ class LLMClassifierConfig(BaseModel):
     classifier is non-reasoning, but never below ~600 (small JSON
     schemas need at least that)."""
 
+    extra_headers: dict[str, str] | None = None
+    """Per-call HTTP headers forwarded on every classifier completion.
+
+    Mirrors :attr:`~switchyard.lib.backends.llm_target.LlmTarget.extra_headers`
+    for the classifier's own LLM call, which goes through a separate
+    client (not :class:`LlmTarget`). Typical use: pin
+    ``X-Inference-Priority: batch`` on benchmark deployments so the
+    classifier's calls land on the same benchmarking gateway as the
+    routed tier backends and inherit the relaxed proxy timeout.
+    Unknown headers are silently ignored upstream, so passing them on
+    non-NIH endpoints is benign."""
+
     dump_signals_to_stderr: bool = True
     """Emit one ``classifier_signals={...}`` JSON line to ``sys.stderr``
     per classifier call.
@@ -226,6 +239,7 @@ class OpenAIChatLLMClassifierClient:
         structured_output_mode: Literal["json_schema", "json_object"] = "json_schema",
         max_completion_tokens: int = 4096,
         disable_reasoning: bool = True,
+        extra_headers: dict[str, str] | None = None,
     ) -> None:
         if structured_output_mode == "json_schema" and signal_schema is None:
             raise ValueError(
@@ -237,7 +251,8 @@ class OpenAIChatLLMClassifierClient:
         self._structured_output_mode = structured_output_mode
         self._max_completion_tokens = max_completion_tokens
         self._disable_reasoning = disable_reasoning
-        self._response_format = _build_response_format(signal_schema, structured_output_mode)
+        self._extra_headers = extra_headers
+        self._response_format = build_response_format(signal_schema, structured_output_mode)
 
     async def classify(
         self,
@@ -270,6 +285,7 @@ class OpenAIChatLLMClassifierClient:
             max_tokens=self._max_completion_tokens,
             response_format=self._response_format,
             extra_body=extra_body,
+            extra_headers=self._extra_headers,
         )
         return ClassifierCompletion(
             content=_completion_content(result),
@@ -315,6 +331,7 @@ class LLMClassifierRequestProcessor(RequestProcessor):
             structured_output_mode=config.structured_output_mode,
             max_completion_tokens=config.max_completion_tokens,
             disable_reasoning=config.disable_reasoning,
+            extra_headers=config.extra_headers,
         )
 
     async def process(self, ctx: ProxyContext, request: ChatRequest) -> ChatRequest:
@@ -341,6 +358,14 @@ class LLMClassifierRequestProcessor(RequestProcessor):
                 "stamping abstain signals: %s",
                 exc,
             )
+            if self._stats_accumulator is not None:
+                # Record the failure into the classifier bucket so
+                # ``/v1/routing/stats`` reports ``classifier.total_errors``
+                # alongside ``classifier.total_requests`` — otherwise a
+                # silent fail-open hides the failure rate from the
+                # benchmark observer.  Mirrors the success-branch
+                # ``_record_classifier_call`` below.
+                await self._stats_accumulator.record_classifier_error(self._config.model)
             signals = self._signal_schema.make_abstain(
                 self._config.fallback_recommended_tier,
             )
@@ -604,71 +629,6 @@ def _strip_markdown_fence(raw: str) -> str:
     if lines and lines[-1].startswith("```"):
         lines = lines[:-1]
     return "\n".join(lines).strip()
-
-
-# Keywords that pydantic emits but OpenAI Structured Outputs' strict subset
-# does not accept. We drop them from the wire schema.
-_STRICT_DROP_KEYS: frozenset[str] = frozenset({
-    "default",
-    "minimum",
-    "maximum",
-    "exclusiveMinimum",
-    "exclusiveMaximum",
-    "multipleOf",
-    "format",
-    "pattern",
-    "minLength",
-    "maxLength",
-    "minItems",
-    "maxItems",
-    "uniqueItems",
-    "title",
-})
-
-
-def _to_strict_openai_schema(model_cls: type[BaseModel]) -> dict[str, Any]:
-    """Convert a pydantic JSON schema to the OpenAI Structured Outputs subset.
-
-    Strict mode requires every object to set ``additionalProperties: false``
-    and list ALL of its property keys under ``required`` (even ones that have
-    defaults in the pydantic model). Several JSON-Schema keywords are not
-    supported and must be stripped.
-    """
-    result = _strictify(model_cls.model_json_schema())
-    assert isinstance(result, dict)
-    return result
-
-
-def _strictify(node: Any) -> Any:
-    if isinstance(node, dict):
-        out: dict[str, Any] = {}
-        for key, value in node.items():
-            if key in _STRICT_DROP_KEYS:
-                continue
-            out[key] = _strictify(value)
-        if out.get("type") == "object" and "properties" in out:
-            out["additionalProperties"] = False
-            out["required"] = list(out["properties"].keys())
-        return out
-    if isinstance(node, list):
-        return [_strictify(item) for item in node]
-    return node
-
-
-def _build_response_format(
-    signal_schema: type[BaseModel] | None,
-    mode: Literal["json_schema", "json_object"],
-) -> dict[str, Any]:
-    if mode == "json_object" or signal_schema is None:
-        return {"type": "json_object"}
-    return {
-        "type": "json_schema",
-        "json_schema": {
-            "name": signal_schema.__name__,
-            "strict": True,
-            "schema": _to_strict_openai_schema(signal_schema),
-        },
-    }
 
 
 __all__ = [

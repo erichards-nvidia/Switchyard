@@ -70,6 +70,17 @@ MODEL_PRICING: dict[str, ModelPriceData] = {
     "openai/nvidia/nvidia/nemotron-3-super-v3": ModelPriceData(
         input=0.10, output=0.50, cached=0.01, cache_write=0.10,
     ),
+    # Nemotron 3 Nano 30B-A3B — NVIDIA NIM published price (May 2026):
+    # $0.05 / $0.20 per 1M tokens. 30B total / 3B active params, 262K
+    # context window. OpenAI wire format on NIH; no cache_write premium.
+    # NIH model id is case-sensitive — only the CamelCase variant is
+    # exposed under the default-models key tier.
+    "nvidia/nvidia/Nemotron-3-Nano-30B-A3B": ModelPriceData(
+        input=0.05, output=0.20, cached=0.005, cache_write=0.05,
+    ),
+    "openai/nvidia/nvidia/Nemotron-3-Nano-30B-A3B": ModelPriceData(
+        input=0.05, output=0.20, cached=0.005, cache_write=0.05,
+    ),
     # Moonshot Kimi K2.6 — official platform.kimi.ai pricing (May 2026).
     # OpenAI wire format, so no cache_write premium (cache_write = input).
     "nvidia/moonshotai/kimi-k2.6": ModelPriceData(

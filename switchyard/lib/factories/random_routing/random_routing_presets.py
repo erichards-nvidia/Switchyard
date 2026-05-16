@@ -117,6 +117,7 @@ _MODEL_OPUS_4_7_BEDROCK = "aws/anthropic/bedrock-claude-opus-4-7"
 # Pricing matches Bedrock Opus 4.6 (see ``core/cost_estimator.py``).
 _MODEL_OPUS_4_6_AZURE = "azure/anthropic/claude-opus-4-6"
 _MODEL_GPT_5_2 = "openai/openai/openai/gpt-5.2"
+_MODEL_GPT_5_5 = "openai/openai/openai/gpt-5.5"
 _MODEL_NEMOTRON_SUPER_V3 = "nvidia/nvidia/nemotron-3-super-v3"
 _MODEL_KIMI_K2_6 = "nvidia/moonshotai/kimi-k2.6"
 _MODEL_MINIMAX_M2_7 = "nvidia/minimaxai/minimax-m2.7"
@@ -155,6 +156,7 @@ class RandomRoutingPresets:
         "opus_47_nemotron_super",
         "opus_47_kimi",
         "opus_47_minimax",
+        "opus_47_gpt55",
     ]
 
     @classmethod
@@ -478,6 +480,54 @@ class RandomRoutingPresets:
             weak=LlmTarget(
                 id="weak",
                 model=_MODEL_MINIMAX_M2_7,
+                format=BackendFormat.OPENAI,
+                api_key=api_key,
+                base_url=base_url,
+            ),
+            strong_probability=strong_probability,
+        )
+
+    @staticmethod
+    def opus_47_gpt55(
+        *,
+        api_key: str | None = None,
+        base_url: str = _INFERENCE_HUB_BASE_URL,
+        strong_probability: float = 0.5,
+    ) -> RandomRoutingConfig:
+        """Claude Opus 4.7 (strong) + GPT-5.5 (weak).
+
+        Cross-provider 4.7 pair — Anthropic Opus on the strong side,
+        OpenAI GPT-5.5 on the weak side.  Useful when you want a
+        weak tier that shares a training lineage with the strong-tier
+        baselines GPT-5.x runs are compared against, instead of a
+        Nemotron / Kimi / MiniMax weak tier.
+
+        Strong tier uses :attr:`BackendFormat.ANTHROPIC` for the same
+        reason as the other ``opus_47_*`` presets: Opus 4.7 on
+        Bedrock rejects ``thinking: {type: "enabled"}`` (the shape
+        LiteLLM emits when it sees ``reasoning_effort`` on the Chat
+        Completions path) and requires ``thinking.type=adaptive`` +
+        ``output_config.effort``, which :class:`AnthropicNativeBackend`
+        writes.  GPT-5.5 stays on the OpenAI Chat Completions path.
+
+        Claude Code caveat: same as :meth:`opus_47_kimi` and
+        :meth:`opus_47_minimax` — Bedrock's 64-char ``toolSpec.name``
+        cap still applies, so this preset will hit ``BedrockException``
+        400s on long MCP tool names.  Prefer :meth:`opus_kimi` (4.6
+        Azure) for Claude Code traffic with third-party MCP servers
+        attached.
+        """
+        return RandomRoutingConfig(
+            strong=LlmTarget(
+                id="strong",
+                model=_MODEL_OPUS_4_7_BEDROCK,
+                format=BackendFormat.ANTHROPIC,
+                api_key=api_key,
+                base_url=base_url,
+            ),
+            weak=LlmTarget(
+                id="weak",
+                model=_MODEL_GPT_5_5,
                 format=BackendFormat.OPENAI,
                 api_key=api_key,
                 base_url=base_url,

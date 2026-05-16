@@ -434,11 +434,16 @@ async def test_classifier_skips_stats_recording_when_no_accumulator() -> None:
     await processor.process(ProxyContext(), _request())
 
 
-async def test_classifier_records_no_usage_on_failure_path() -> None:
-    """Fail-open path stamps abstain signals and skips usage recording.
+async def test_classifier_records_error_on_failure_path() -> None:
+    """Fail-open path stamps abstain signals and records the error.
 
-    The classifier call never returned, so there are no tokens to charge.
-    Recording zeros would inflate the call-count without a matching cost.
+    The classifier call failed, so there are no tokens to charge — but the
+    failure itself must surface on ``/v1/routing/stats`` so a silent
+    fail-open does not hide the failure rate.  ``total_requests`` and
+    ``total_errors`` both increment; per-model ``calls`` stays at zero
+    (it counts completed, token-bearing calls), and per-model ``errors``
+    increments so ``errors / (calls + errors)`` reads as the true
+    failure rate.
     """
     from switchyard.lib.stats_accumulator import StatsAccumulator
 
@@ -453,5 +458,11 @@ async def test_classifier_records_no_usage_on_failure_path() -> None:
     await processor.process(ProxyContext(), _request())
 
     snapshot = accumulator.snapshot_sync()
-    assert snapshot["classifier"]["total_requests"] == 0
-    assert snapshot["classifier"]["models"] == {}
+    classifier = snapshot["classifier"]
+    assert classifier["total_requests"] == 1
+    assert classifier["total_errors"] == 1
+    model_stats = classifier["models"]["router-classifier"]
+    assert model_stats["calls"] == 0
+    assert model_stats["errors"] == 1
+    assert model_stats["prompt_tokens"] == 0
+    assert model_stats["completion_tokens"] == 0
