@@ -3,8 +3,12 @@
 
 """FastAPI endpoint module exposing stats over HTTP.
 
-Serves both ``/v1/stats`` (native) and ``/v1/routing/stats`` (alias
-for backwards compatibility — same response body).
+Serves three paths off the same shared stats source:
+
+- ``GET /v1/stats`` — native JSON snapshot.
+- ``GET /v1/routing/stats`` — alias of ``/v1/stats`` for backwards compat.
+- ``GET /metrics`` — Prometheus text-format exposition rendered from the
+  same snapshot via :func:`switchyard.lib.prometheus_exposition.render_prometheus`.
 """
 
 from __future__ import annotations
@@ -12,9 +16,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter
+from fastapi.responses import Response
 
 from switchyard.lib.endpoints.base import Endpoint as NemoSwitchyardEndpoint
 from switchyard.lib.live_stats_collector import LiveStatsCollector
+from switchyard.lib.prometheus_exposition import render_prometheus
 from switchyard.lib.stats_accumulator import StatsAccumulator
 
 if TYPE_CHECKING:
@@ -23,17 +29,23 @@ if TYPE_CHECKING:
 
 StatsSource = StatsAccumulator | LiveStatsCollector
 
+# Prometheus text exposition format 0.0.4 content-type.
+PROMETHEUS_CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
+
 
 class StatsEndpoint(NemoSwitchyardEndpoint):
-    """Exposes stats via ``GET /v1/stats`` (+ ``/v1/routing/stats`` alias).
+    """Exposes stats via ``GET /v1/stats``, ``/v1/routing/stats`` alias,
+    and ``GET /metrics`` (Prometheus exposition).
 
-    Contributed
-    automatically by :class:`StatsResponseProcessor.get_endpoint` — no
-    manual wiring required.
+    Contributed automatically by :class:`StatsResponseProcessor.get_endpoint`
+    — no manual wiring required.
 
     The ``/v1/routing/stats`` alias exists so existing consumers of the
     historical endpoint path (``benchmark/run_terminal_bench_harbor.sh``, external
     dashboards) work against passthrough without any config change.
+
+    ``/metrics`` renders the same underlying snapshot for Prometheus scrapers;
+    JSON behavior on ``/v1/stats`` is untouched.
     """
 
     def __init__(self, stats: StatsSource) -> None:
@@ -57,6 +69,18 @@ class StatsEndpoint(NemoSwitchyardEndpoint):
                 await stats.reset()
             return {"status": "reset"}
 
+        async def get_metrics() -> Response:
+            """Prometheus text-format exposition of the shared stats snapshot."""
+            snapshot = (
+                stats.to_dict()
+                if isinstance(stats, LiveStatsCollector)
+                else await stats.snapshot()
+            )
+            return Response(
+                content=render_prometheus(snapshot),
+                media_type=PROMETHEUS_CONTENT_TYPE,
+            )
+
         # native path.
         routes.get("/v1/stats")(get_stats)
         routes.post("/v1/stats/reset")(reset_stats)
@@ -65,3 +89,10 @@ class StatsEndpoint(NemoSwitchyardEndpoint):
         routes.post("/v1/routing/stats/reset")(reset_stats)
 
         app.include_router(routes, tags=["Stats"])
+
+        # Prometheus exposition lives at the conventional ``/metrics`` path,
+        # untagged from the JSON Stats routes so scraper discovery / OpenAPI
+        # consumers see them separately.
+        metrics_router = APIRouter()
+        metrics_router.get("/metrics")(get_metrics)
+        app.include_router(metrics_router, tags=["Metrics"])
