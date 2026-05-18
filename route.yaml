@@ -1,6 +1,6 @@
 defaults:
   api_key: ${NVIDIA_API_KEY}
-  base_url: https://integrate.api.nvidia.com/v1
+  base_url: https://inference-api.nvidia.com/v1
   format: openai
 
 routes:
@@ -27,7 +27,7 @@ routes:
     classifier:
       model: nvidia/nvidia/llama-3.3-nemotron-super-49b-v1.5
       api_key: ${NVIDIA_API_KEY}
-      base_url: https://integrate.api.nvidia.com/v1
+      base_url: https://inference-api.nvidia.com/v1
       timeout_secs: 30.0
       min_confidence: 0.6           # tier-selector confidence floor
       fail_open: true               # on classifier error, route to strong
@@ -35,8 +35,8 @@ routes:
     strong:
       model: nvidia/moonshotai/kimi-k2.5
       api_key: ${NVIDIA_API_KEY}
-      base_url: https://integrate.api.nvidia.com/v1
+      base_url: https://inference-api.nvidia.com/v1
     weak:
       model: nvidia/nvidia/nemotron-nano-9b-v2
       api_key: ${NVIDIA_API_KEY}
-      base_url: https://integrate.api.nvidia.com/v1
+      base_url: https://inference-api.nvidia.com/v1

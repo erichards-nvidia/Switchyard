@@ -383,14 +383,14 @@ def _config_to_json(config: UserConfig) -> dict[str, object]:
     for target, target_config in (config.launch or {}).items():
         launch[target] = _launch_config_to_json(target_config)
 
-    body: dict[str, object] = {
+    top: dict[str, object] = {
         "default_provider": config.default_provider,
         "providers": providers,
         "launch": launch,
     }
     if config.routing_profiles:
-        body["routing_profiles"] = config.routing_profiles
-    return body
+        top["routing_profiles"] = config.routing_profiles
+    return top
 
 
 def _credentials_to_json(credentials: UserCredentials) -> dict[str, object]:

@@ -18,7 +18,6 @@ from switchyard.cli.config.user_config import (
     UserConfig,
     UserCredentials,
     build_redacted_snapshot,
-    get_config_path,
     load_user_config,
     load_user_credentials,
     resolve_provider_connectivity,

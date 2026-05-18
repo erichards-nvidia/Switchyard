@@ -94,7 +94,7 @@ def _materialize_saved_bundle(bundle: dict[str, object]) -> str:
     """
     import tempfile
 
-    import yaml
+    import yaml  # type: ignore[import-untyped]
 
     fd = tempfile.NamedTemporaryFile(
         mode="w", suffix=".yaml", delete=False, prefix="switchyard-routes-",
@@ -372,8 +372,15 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
     # the intercept CA only lives in the system keystore). No-op elsewhere.
     ensure_system_ssl_trust()
 
-    routing_profiles = _resolve_routing_profiles(args)
     deterministic = _deterministic_mode_requested(args)
+    # When --deterministic is set, skip the saved-bundle fallback so the
+    # mutex check only fires on an *explicit* --routing-profiles CLI flag.
+    # The saved bundle is a configure-time default; --deterministic on the
+    # CLI is a stronger explicit choice and wins silently.
+    routing_profiles = (
+        getattr(args, "routing_profiles", None) if deterministic
+        else _resolve_routing_profiles(args)
+    )
     if deterministic and routing_profiles:
         raise SystemExit(
             "launch claude: --deterministic and --routing-profiles are "
@@ -535,8 +542,15 @@ def cmd_launch_codex(args: argparse.Namespace) -> None:
 
     ensure_system_ssl_trust()
 
-    routing_profiles = _resolve_routing_profiles(args)
     deterministic = _deterministic_mode_requested(args)
+    # When --deterministic is set, skip the saved-bundle fallback so the
+    # mutex check only fires on an *explicit* --routing-profiles CLI flag.
+    # The saved bundle is a configure-time default; --deterministic on the
+    # CLI is a stronger explicit choice and wins silently.
+    routing_profiles = (
+        getattr(args, "routing_profiles", None) if deterministic
+        else _resolve_routing_profiles(args)
+    )
     if deterministic and routing_profiles:
         raise SystemExit(
             "launch codex: --deterministic and --routing-profiles are "
