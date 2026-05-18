@@ -81,6 +81,56 @@ def _deterministic_mode_requested(args: argparse.Namespace) -> bool:
     return bool(getattr(args, "deterministic", False))
 
 
+_SAVED_BUNDLE_TEMPFILES: list[str] = []
+
+
+def _materialize_saved_bundle(bundle: dict[str, object]) -> str:
+    """Re-serialize a saved bundle dict to a YAML tempfile and return its path.
+
+    The launcher's downstream API takes a YAML path; saved bundles are
+    stored as parsed dicts in ``config.json``. The tempfile is retained
+    for the process lifetime so the launcher's per-request reads keep
+    working without re-materializing each time.
+    """
+    import tempfile
+
+    import yaml
+
+    fd = tempfile.NamedTemporaryFile(
+        mode="w", suffix=".yaml", delete=False, prefix="switchyard-routes-",
+    )
+    try:
+        yaml.safe_dump(bundle, fd, sort_keys=False)
+    finally:
+        fd.close()
+    _SAVED_BUNDLE_TEMPFILES.append(fd.name)
+    return fd.name
+
+
+def _resolve_routing_profiles(args: argparse.Namespace) -> str | None:
+    """Resolve the routing-profile YAML path for a launch.
+
+    Precedence:
+        CLI ``--routing-profiles PATH``  >  saved parsed bundle in
+        ``UserConfig.routing_profiles`` (only when no ``--model`` is on
+        the CLI).
+
+    Passing ``--model X`` alone is an explicit opt-in to a single-model
+    launch; the saved bundle is *not* injected on top. When the fallback
+    fires we re-serialize the saved bundle to a tempfile (the launcher
+    API takes a path).
+    """
+    cli_value = getattr(args, "routing_profiles", None)
+    if cli_value:
+        return cast(str, cli_value)
+    if getattr(args, "model", None):
+        return None
+    saved = load_user_config().routing_profiles
+    if not saved:
+        return None
+    return _materialize_saved_bundle(saved)
+
+
 def launch_requirements_satisfied(
     args: argparse.Namespace,
     *,
@@ -101,21 +151,19 @@ def launch_requirements_satisfied(
             cast(LaunchTarget, target),
         )
         return bool(api_key or launch_credentials.api_key(PRIMARY_TIER))
-    if target == "claude":
-        configured_launch = load_user_config().launch_target("claude")
-        configured_route = configured_launch.effective_route()
-        launch_credentials = load_user_credentials().launch_target("claude")
-        # --routing-profiles is self-sufficient: the YAML carries every chain's
-        # credentials and the first route becomes the initial agent model.
-        if routing_profiles:
-            return True
-        has_model = bool(args.model or configured_route.model)
-        has_primary_key = bool(api_key or launch_credentials.api_key(PRIMARY_TIER))
-        return has_model and has_primary_key
-    configured_launch = load_user_config().launch_target("codex")
+    target_key = cast(LaunchTarget, target)
+    user_config = load_user_config()
+    configured_launch = user_config.launch_target(target_key)
     configured_route = configured_launch.effective_route()
-    launch_credentials = load_user_credentials().launch_target("codex")
+    launch_credentials = load_user_credentials().launch_target(target_key)
+    # --routing-profiles (CLI flag or saved top-level bundle) is self-sufficient:
+    # the YAML carries every chain's credentials and the first route becomes
+    # the initial agent model. The saved bundle is only consulted when no
+    # --model is on the CLI (passing --model X is an explicit opt-in to a
+    # single-model launch).
     if routing_profiles:
+        return True
+    if not args.model and user_config.routing_profiles:
         return True
     has_model = bool(args.model or configured_route.model)
     has_primary_key = bool(api_key or launch_credentials.api_key(PRIMARY_TIER))
@@ -324,7 +372,7 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
     # the intercept CA only lives in the system keystore). No-op elsewhere.
     ensure_system_ssl_trust()
 
-    routing_profiles = getattr(args, "routing_profiles", None)
+    routing_profiles = _resolve_routing_profiles(args)
     deterministic = _deterministic_mode_requested(args)
     if deterministic and routing_profiles:
         raise SystemExit(
@@ -487,7 +535,7 @@ def cmd_launch_codex(args: argparse.Namespace) -> None:
 
     ensure_system_ssl_trust()
 
-    routing_profiles = getattr(args, "routing_profiles", None)
+    routing_profiles = _resolve_routing_profiles(args)
     deterministic = _deterministic_mode_requested(args)
     if deterministic and routing_profiles:
         raise SystemExit(

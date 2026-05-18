@@ -338,3 +338,82 @@ def test_serve_subcommand_hands_registry_to_server(monkeypatch: pytest.MonkeyPat
     assert captured["switchyard"] is registry
     assert captured["args"].port == 4555
     assert captured["kwargs"] == {"inbound_default": "both"}
+
+
+class TestDeterministicRouteType:
+    """`type: deterministic` wires the LLM-classifier chain via YAML."""
+
+    def _bundle(self) -> dict:
+        return {
+            "routes": {
+                "myrouter/llm-classifier": {
+                    "type": "deterministic",
+                    "profile": "general",
+                    "classifier": {
+                        "model": "nvidia/nv-classifier",
+                        "api_key": "sk-classifier",
+                        "base_url": "https://classifier.invalid/v1",
+                        "timeout_secs": 30.0,
+                        "min_confidence": 0.6,
+                        "fail_open": True,
+                        "recent_turn_window": 4,
+                    },
+                    "strong": {
+                        "model": "openai/gpt-5.2",
+                        "api_key": "sk-strong",
+                        "base_url": "https://strong.invalid/v1",
+                    },
+                    "weak": {
+                        "model": "nvidia/nemotron-3-super",
+                        "api_key": "sk-weak",
+                        "base_url": "https://weak.invalid/v1",
+                    },
+                },
+            },
+        }
+
+    def test_registers_under_route_key(self):
+        from switchyard.cli.route_bundle import build_route_bundle_registry
+        registry = build_route_bundle_registry(self._bundle())
+        assert registry.registered_models() == ["myrouter/llm-classifier"]
+
+    def test_rejects_missing_classifier_block(self):
+        from switchyard.cli.route_bundle import (
+            RouteBundleConfigError,
+            build_route_bundle_registry,
+        )
+        bundle = self._bundle()
+        del bundle["routes"]["myrouter/llm-classifier"]["classifier"]
+        with pytest.raises(RouteBundleConfigError) as exc:
+            build_route_bundle_registry(bundle)
+        assert "classifier" in str(exc.value)
+
+    def test_rejects_unknown_profile(self):
+        from switchyard.cli.route_bundle import (
+            RouteBundleConfigError,
+            build_route_bundle_registry,
+        )
+        bundle = self._bundle()
+        bundle["routes"]["myrouter/llm-classifier"]["profile"] = "no_such_profile"
+        with pytest.raises(RouteBundleConfigError) as exc:
+            build_route_bundle_registry(bundle)
+        assert "profile" in str(exc.value).lower()
+
+    def test_accepts_coding_agent_and_openclaw_profiles(self):
+        from switchyard.cli.route_bundle import build_route_bundle_registry
+        for profile in ("coding_agent", "openclaw"):
+            bundle = self._bundle()
+            bundle["routes"]["myrouter/llm-classifier"]["profile"] = profile
+            registry = build_route_bundle_registry(bundle)
+            assert "myrouter/llm-classifier" in registry.registered_models()
+
+    def test_rejects_unknown_classifier_key(self):
+        from switchyard.cli.route_bundle import (
+            RouteBundleConfigError,
+            build_route_bundle_registry,
+        )
+        bundle = self._bundle()
+        bundle["routes"]["myrouter/llm-classifier"]["classifier"]["bogus"] = 1
+        with pytest.raises(RouteBundleConfigError) as exc:
+            build_route_bundle_registry(bundle)
+        assert "bogus" in str(exc.value)

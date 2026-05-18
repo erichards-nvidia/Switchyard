@@ -104,7 +104,8 @@ def _format_binary(name: str, path: str | None) -> str:
 
 
 def _format_launch_target(target: LaunchTarget) -> list[str]:
-    route = load_user_config().launch_target(target).effective_route()
+    launch_config = load_user_config().launch_target(target)
+    route = launch_config.effective_route()
     lines = [f"{target}:"]
     if route.model:
         for route_line in format_route_config(route):
@@ -134,6 +135,16 @@ def render_status(request: StatusRequest) -> str:
         f"base URL: {connectivity.base_url}",
         f"base URL source: {_base_url_source(cli_base_url=request.cli_base_url, provider=provider, secrets=request.secrets)}",
         f"API key source: {_api_key_source(cli_api_key=request.cli_api_key, provider=provider, secrets=request.secrets)}",
+    ]
+    saved_bundle = user_config.routing_profiles
+    if isinstance(saved_bundle, dict):
+        routes = saved_bundle.get("routes")
+        n = len(routes) if isinstance(routes, dict) else 0
+        summary = f"<{n} route(s) saved>"
+    else:
+        summary = "<not configured>"
+    lines.append(f"routing profiles: {summary}")
+    lines += [
         "",
         "Launch defaults",
         *_format_launch_target("claude"),

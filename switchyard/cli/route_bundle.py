@@ -185,6 +185,27 @@ _LATENCY_SERVICE_ROUTE_KEYS = _ROUTE_METADATA_KEYS | frozenset({
     "max_retries",
 }) | _LATENCY_ENDPOINT_DEFAULT_KEYS
 _NOOP_ROUTE_KEYS = _ROUTE_METADATA_KEYS
+_DETERMINISTIC_ROUTE_KEYS = (
+    _ROUTE_METADATA_KEYS
+    | _TARGET_DEFAULT_ROUTE_KEYS
+    | frozenset({
+        "classifier",
+        "strong",
+        "weak",
+        "profile",
+        "enable_stats",
+    })
+)
+_DETERMINISTIC_CLASSIFIER_KEYS = frozenset({
+    "model",
+    "api_key",
+    "base_url",
+    "timeout",
+    "timeout_secs",
+    "min_confidence",
+    "fail_open",
+    "recent_turn_window",
+})
 _ROUTE_KEYS_BY_TYPE: Mapping[str, frozenset[str]] = {
     "model": _MODEL_ROUTE_KEYS,
     "random_routing": _RANDOM_ROUTING_ROUTE_KEYS,
@@ -192,6 +213,7 @@ _ROUTE_KEYS_BY_TYPE: Mapping[str, frozenset[str]] = {
     "latency_service": _LATENCY_SERVICE_ROUTE_KEYS,
     "noop": _NOOP_ROUTE_KEYS,
     "passthrough": _PASSTHROUGH_ROUTE_KEYS,
+    "deterministic": _DETERMINISTIC_ROUTE_KEYS,
 }
 _DEFAULT_KEYS_BY_TYPE: Mapping[str, frozenset[str]] = {
     "model": _TARGET_DEFAULT_KEYS,
@@ -200,7 +222,23 @@ _DEFAULT_KEYS_BY_TYPE: Mapping[str, frozenset[str]] = {
     "latency_service": _LATENCY_ENDPOINT_DEFAULT_KEYS,
     "passthrough": _PASSTHROUGH_SETTING_KEYS,
     "noop": frozenset(),
+    "deterministic": _TARGET_DEFAULT_KEYS,
 }
+
+
+def _deterministic_profile_factories() -> dict[
+    str, Any,
+]:
+    """LLM-classifier presets recognized by ``type: deterministic`` routes."""
+    from switchyard.router import LLMClassifierPresets
+    return {
+        "general": LLMClassifierPresets.general_2_tier,
+        "coding_agent": LLMClassifierPresets.coding_agent_2_tier,
+        "openclaw": LLMClassifierPresets.openclaw_2_tier,
+    }
+
+
+_DETERMINISTIC_PROFILE_FACTORIES = _deterministic_profile_factories()
 
 
 class RouteBundleConfigError(ValueError):
@@ -475,7 +513,160 @@ def _build_switchyard_for_route(
     if route_type == "noop":
         return SwitchyardRecipes.noop_recipe()
 
+    if route_type == "deterministic":
+        return _deterministic_switchyard(
+            model_id,
+            route,
+            target_defaults=target_defaults,
+            stats=stats,
+            pre_routing_request_processors=pre_routing_request_processors,
+            extra_response_processors=extra_response_processors,
+        )
+
     raise RouteBundleConfigError(f"unsupported route type {route_type!r}")
+
+
+def _deterministic_switchyard(
+    model_id: str,
+    route: Mapping[str, object],
+    *,
+    target_defaults: Mapping[str, object],
+    stats: StatsAccumulator,
+    pre_routing_request_processors: Sequence[RequestProcessor],
+    extra_response_processors: Sequence[ResponseProcessor],
+) -> Switchyard:
+    """Build the LLM-classifier deterministic-routing chain for a route.
+
+    Wires the chain assembled in :mod:`switchyard.router`:
+
+        StatsRequestProcessor
+          → LLMClassifierRequestProcessor    (real LLM call → RouteSignals)
+          → SignalTierSelectorRequestProcessor   (collapse to strong/weak)
+          → DeterministicRoutingLLMBackend       (per-tier OpenAI backend)
+          → DefaultResponseTranslator
+
+    YAML schema::
+
+        type: deterministic
+        profile: general            # general | coding_agent | openclaw
+        classifier:
+          model: nvidia/...
+          api_key: ${NVIDIA_API_KEY}
+          base_url: https://...
+          timeout_secs: 30.0
+          min_confidence: 0.6       # tier-selector confidence floor
+          fail_open: true           # on classifier error, route to strong
+          recent_turn_window: 4
+        strong:
+          model: openai/openai/gpt-5.2
+          api_key: ${OPENAI_API_KEY}
+          base_url: https://api.openai.com/v1
+        weak:
+          model: nvidia/nvidia/nemotron-3-super
+          api_key: ${NVIDIA_API_KEY}
+          base_url: https://inference-api.nvidia.com/v1
+    """
+    from switchyard.lib.backends.multi_llm_backend import build_native_backend
+    from switchyard.lib.backends.stats_llm_backend import StatsLlmBackend
+    from switchyard.lib.processors.stats_request_processor import (
+        StatsRequestProcessor,
+    )
+    from switchyard.lib.processors.stats_response_processor_accumulator import (
+        StatsResponseProcessor,
+    )
+    from switchyard.router import (
+        DeterministicRoutingLLMBackend,
+        LLMClassifierRequestProcessor,
+        SignalTierSelectorRequestProcessor,
+    )
+    from switchyard_rust.translation import TranslationEngine
+
+    classifier_raw = route.get("classifier")
+    if not isinstance(classifier_raw, dict):
+        raise RouteBundleConfigError(
+            f"route {model_id!r}: type=deterministic requires a `classifier:` "
+            "mapping with model/api_key/base_url",
+        )
+    _validate_allowed_keys(
+        classifier_raw, _DETERMINISTIC_CLASSIFIER_KEYS,
+        f"{model_id}.classifier",
+    )
+
+    strong = _target_value(
+        route.get("strong"), target_defaults, default_id="strong", where="strong",
+    )
+    weak = _target_value(
+        route.get("weak"), target_defaults, default_id="weak", where="weak",
+    )
+
+    profile_name = _optional_str(route.get("profile")) or "general"
+    profile_factory = _DETERMINISTIC_PROFILE_FACTORIES.get(profile_name)
+    if profile_factory is None:
+        raise RouteBundleConfigError(
+            f"route {model_id!r}: unknown profile {profile_name!r}; "
+            f"expected one of {sorted(_DETERMINISTIC_PROFILE_FACTORIES)}",
+        )
+    profile = profile_factory(weak="weak", strong="strong")
+
+    classifier_config = profile.make_classifier_config(
+        model=_required_str(classifier_raw.get("model"), f"{model_id}.classifier.model"),
+        api_key=_required_str(classifier_raw.get("api_key"), f"{model_id}.classifier.api_key"),
+        base_url=_required_str(classifier_raw.get("base_url"), f"{model_id}.classifier.base_url"),
+        timeout_s=_optional_float(
+            classifier_raw.get("timeout_secs", classifier_raw.get("timeout")),
+            default=30.0,
+        ),
+        fail_open=_optional_bool(classifier_raw.get("fail_open"), default=True),
+        recent_turn_window=_optional_int(
+            classifier_raw.get("recent_turn_window"), default=4,
+        ),
+    )
+    tier_selector_config = profile.make_tier_selector_config(
+        min_confidence=_optional_float(
+            classifier_raw.get("min_confidence"), default=0.6,
+        ),
+    )
+
+    backend = DeterministicRoutingLLMBackend(
+        tiers={
+            "strong": (
+                StatsLlmBackend(build_native_backend(strong), stats),
+                strong.model,
+            ),
+            "weak": (
+                StatsLlmBackend(build_native_backend(weak), stats),
+                weak.model,
+            ),
+        },
+        default_tier="strong",
+    )
+
+    enable_stats = _optional_bool(route.get("enable_stats"), default=True)
+    request_processors: list[RequestProcessor] = list(pre_routing_request_processors)
+    if enable_stats:
+        request_processors.append(StatsRequestProcessor())
+    request_processors.append(
+        LLMClassifierRequestProcessor(
+            classifier_config,
+            signal_schema=profile.signal_schema,
+            stats_accumulator=stats,
+        ),
+    )
+    request_processors.append(
+        SignalTierSelectorRequestProcessor(tier_selector_config),
+    )
+
+    response_processors: list[ResponseProcessor] = []
+    if enable_stats:
+        response_processors.append(StatsResponseProcessor(stats))
+    response_processors.extend(extra_response_processors)
+
+    return Switchyard(
+        request_processors=request_processors,
+        backend=backend,
+        response_processors=response_processors,
+        translator=TranslationEngine(),
+    )
 
 
 def _passthrough_target(
@@ -669,6 +860,9 @@ def _route_type(model_id: str, route: Mapping[str, object]) -> str:
         "noop": "noop",
         "no_op": "noop",
         "passthrough": "passthrough",
+        "deterministic": "deterministic",
+        "llm_classifier": "deterministic",
+        "llm_classifier_routing": "deterministic",
     }
     try:
         return aliases[normalized]

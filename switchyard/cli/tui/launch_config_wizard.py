@@ -84,22 +84,20 @@ class LaunchConfigWizard:
             cycle_label_plural="models",
         ).select(self.session)
 
-    def select_routing_mode(self, *, default: str) -> str:
-        return ChoiceSelector(
-            title="Routing mode",
-            options=[
-                ChoiceOption(value="single", label="No routing"),
-                ChoiceOption(value="random", label="Random between two models"),
-            ],
-            default=default,
-        ).select(self.session)
+    def prompt_routing_profiles(self, *, default: str | None) -> str | None:
+        """Prompt for an optional routing-profile YAML path.
 
-    def prompt_strong_probability(self, default: float) -> float:
-        value = self.session.prompt_text("Strong model probability", str(default))
-        try:
-            parsed = float(value)
-        except ValueError as exc:
-            raise SystemExit("Strong model probability must be a number.") from exc
-        if not 0.0 <= parsed <= 1.0:
-            raise SystemExit("Strong model probability must be between 0.0 and 1.0.")
-        return parsed
+        Used by ``switchyard serve`` and as a fallback for
+        ``switchyard launch claude/codex``. Returns ``None`` for an empty
+        response or when the user types ``-`` to clear, so the saved
+        path is removed rather than persisted as an empty string.
+        """
+        prompt_label = (
+            "Routing-profiles YAML path "
+            "(press enter to skip; type '-' to clear)"
+        )
+        value = self.session.prompt_text(prompt_label, default or "")
+        cleaned = value.strip()
+        if cleaned == "-" or not cleaned:
+            return None
+        return cleaned

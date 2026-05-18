@@ -10,7 +10,6 @@ import pytest
 from switchyard.cli.config.user_config import (
     DEFAULT_INFERENCE_HUB_BASE_URL,
     PRIMARY_TIER,
-    WEAK_TIER,
     LaunchConfig,
     LaunchCredentials,
     LaunchRouteConfig,
@@ -19,6 +18,7 @@ from switchyard.cli.config.user_config import (
     UserConfig,
     UserCredentials,
     build_redacted_snapshot,
+    get_config_path,
     load_user_config,
     load_user_credentials,
     resolve_provider_connectivity,
@@ -37,6 +37,18 @@ def _clear_provider_env_vars(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_user_config_round_trips_and_credentials_are_private(tmp_path):
+    bundle = {
+        "routes": {
+            "example/model": {
+                "type": "model",
+                "target": {
+                    "model": "example/model",
+                    "api_key": "sk-test",
+                    "base_url": "https://example.invalid/v1",
+                },
+            },
+        },
+    }
     save_user_config(
         UserConfig(
             providers={
@@ -46,21 +58,18 @@ def test_user_config_round_trips_and_credentials_are_private(tmp_path):
                 "claude": LaunchConfig(
                     model="aws/anthropic/bedrock-claude-opus-4-7",
                     route=LaunchRouteConfig(
-                        type="random",
+                        type="single",
                         model="aws/anthropic/bedrock-claude-opus-4-7",
-                        weak_model="nvidia/nvidia/nemotron-3-super-v3",
                         endpoints={
                             PRIMARY_TIER: LaunchTierEndpointConfig(
                                 base_url="https://strong.example/v1",
-                            ),
-                            WEAK_TIER: LaunchTierEndpointConfig(
-                                base_url="https://weak.example/v1",
                             ),
                         },
                     ),
                 ),
                 "codex": LaunchConfig(model="openai/openai/openai/gpt-5.5"),
             },
+            routing_profiles=bundle,
         ),
         config_dir=tmp_path,
     )
@@ -69,10 +78,7 @@ def test_user_config_round_trips_and_credentials_are_private(tmp_path):
             api_keys={"nvidia": "nvapi-secret"},
             launch={
                 "claude": LaunchCredentials(
-                    api_keys={
-                        PRIMARY_TIER: "strong-secret",
-                        WEAK_TIER: "weak-secret",
-                    },
+                    api_keys={PRIMARY_TIER: "strong-secret"},
                 ),
             },
         ),
@@ -85,15 +91,47 @@ def test_user_config_round_trips_and_credentials_are_private(tmp_path):
     assert config.provider("nvidia").base_url == "https://example.test/v1"
     assert config.launch_target("claude").model == "aws/anthropic/bedrock-claude-opus-4-7"
     route = config.launch_target("claude").effective_route()
+    assert route.type == "single"
     assert route.endpoint(PRIMARY_TIER).base_url == "https://strong.example/v1"
-    assert route.endpoint(WEAK_TIER).base_url == "https://weak.example/v1"
     assert config.launch_target("codex").model == "openai/openai/openai/gpt-5.5"
+    assert config.routing_profiles == bundle
     assert credentials.api_key("nvidia") == "nvapi-secret"
     assert credentials.launch_target("claude").api_key(PRIMARY_TIER) == "strong-secret"
-    assert credentials.launch_target("claude").api_key(WEAK_TIER) == "weak-secret"
 
     mode = stat.S_IMODE((tmp_path / "credentials.json").stat().st_mode)
     assert mode == 0o600
+
+
+def test_top_level_routing_profiles_round_trips(tmp_path):
+    bundle = {"routes": {"example/model": {"type": "model"}}}
+    save_user_config(UserConfig(routing_profiles=bundle), config_dir=tmp_path)
+    loaded = load_user_config(tmp_path)
+    assert loaded.routing_profiles == bundle
+
+
+def test_top_level_routing_profiles_clears_when_none(tmp_path):
+    save_user_config(
+        UserConfig(routing_profiles={"routes": {"a": {"type": "model"}}}),
+        config_dir=tmp_path,
+    )
+    save_user_config(UserConfig(routing_profiles=None), config_dir=tmp_path)
+    assert load_user_config(tmp_path).routing_profiles is None
+
+
+def test_redacted_snapshot_surfaces_only_route_ids(tmp_path):
+    """The snapshot exposes route ids but never the full bundle (env-var
+    references inside the bundle may resolve to secrets at run time)."""
+    save_user_config(
+        UserConfig(routing_profiles={"routes": {
+            "alpha/model": {"type": "model"},
+            "beta/model": {"type": "passthrough"},
+        }}),
+        config_dir=tmp_path,
+    )
+    snapshot = build_redacted_snapshot(tmp_path)
+    saved = snapshot["routing_profiles"]
+    assert isinstance(saved, dict)
+    assert saved == {"route_ids": ["alpha/model", "beta/model"]}
 
 
 def test_resolve_provider_connectivity_precedence(monkeypatch, tmp_path):

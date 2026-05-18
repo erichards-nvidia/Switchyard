@@ -11,6 +11,7 @@ spawn a child process.
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import logging
 import subprocess
@@ -932,3 +933,280 @@ class TestMakeFooterFn:
         assert "1 req" in classifier_row
         assert "400 in" in classifier_row
         assert "25 out" in classifier_row
+
+_MINIMAL_YAML_BUNDLE = (
+    "routes:\n"
+    "  example/model:\n"
+    "    type: model\n"
+    "    target:\n"
+    "      model: example/model\n"
+    "      api_key: sk-test\n"
+    "      base_url: https://example.invalid/v1\n"
+)
+
+
+class TestResolveRoutingProfiles:
+    """Precedence rules for the saved-bundle + CLI routing-profile resolution."""
+
+    _BUNDLE = {"routes": {"example/model": {"type": "model"}}}
+
+    def test_cli_value_wins_over_saved(self, monkeypatch, tmp_path):
+        from switchyard.cli.config.user_config import UserConfig, save_user_config
+        from switchyard.cli.launch_command import _resolve_routing_profiles
+        monkeypatch.setenv("SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        save_user_config(UserConfig(routing_profiles=self._BUNDLE))
+        args = argparse.Namespace(routing_profiles="/cli/path.yaml", model=None)
+        assert _resolve_routing_profiles(args) == "/cli/path.yaml"
+
+    def test_saved_bundle_materialized_to_yaml_tempfile(
+        self, monkeypatch, tmp_path,
+    ):
+        """The saved dict is re-serialized to a tempfile path the launcher reads."""
+        import yaml
+
+        from switchyard.cli.config.user_config import UserConfig, save_user_config
+        from switchyard.cli.launch_command import _resolve_routing_profiles
+        monkeypatch.setenv("SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        save_user_config(UserConfig(routing_profiles=self._BUNDLE))
+        args = argparse.Namespace(routing_profiles=None, model=None)
+        resolved = _resolve_routing_profiles(args)
+        assert resolved is not None
+        materialized = Path(resolved)
+        assert materialized.exists()
+        assert yaml.safe_load(materialized.read_text()) == self._BUNDLE
+
+    def test_model_only_does_not_inject_saved(self, monkeypatch, tmp_path):
+        """`--model X` alone is an explicit opt-in to single-model; saved bundle stays out."""
+        from switchyard.cli.config.user_config import UserConfig, save_user_config
+        from switchyard.cli.launch_command import _resolve_routing_profiles
+        monkeypatch.setenv("SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        save_user_config(UserConfig(routing_profiles=self._BUNDLE))
+        args = argparse.Namespace(routing_profiles=None, model="some/model")
+        assert _resolve_routing_profiles(args) is None
+
+    def test_cli_value_wins_even_with_model_flag(self, monkeypatch, tmp_path):
+        """`--model X --routing-profiles Y` composes (CLI path wins, saved ignored)."""
+        from switchyard.cli.config.user_config import UserConfig, save_user_config
+        from switchyard.cli.launch_command import _resolve_routing_profiles
+        monkeypatch.setenv("SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        save_user_config(UserConfig(routing_profiles=self._BUNDLE))
+        args = argparse.Namespace(
+            routing_profiles="/cli/path.yaml", model="some/model",
+        )
+        assert _resolve_routing_profiles(args) == "/cli/path.yaml"
+
+    def test_returns_none_when_nothing_saved_or_passed(self, monkeypatch, tmp_path):
+        from switchyard.cli.launch_command import _resolve_routing_profiles
+        monkeypatch.setenv("SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        args = argparse.Namespace(routing_profiles=None, model=None)
+        assert _resolve_routing_profiles(args) is None
+
+
+class TestServeRoutingProfilesFallback:
+    """`switchyard serve` falls back to the saved parsed bundle (no tempfile)."""
+
+    _BUNDLE = {
+        "routes": {
+            "example/model": {
+                "type": "model",
+                "target": {
+                    "model": "example/model",
+                    "api_key": "sk-test",
+                    "base_url": "https://example.invalid/v1",
+                },
+            },
+        },
+    }
+
+    def test_falls_back_to_saved_bundle_when_cli_omitted(
+        self, monkeypatch, tmp_path,
+    ):
+        """Saved dict feeds straight into build_route_bundle_registry."""
+        from switchyard.cli.config.user_config import UserConfig, save_user_config
+        from switchyard.cli.switchyard_cli import _build_parser, _cmd_serve
+
+        monkeypatch.setenv("SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        save_user_config(UserConfig(routing_profiles=self._BUNDLE))
+
+        captured: dict = {}
+
+        def fake_build_and_serve(args, registry, *, inbound_default):
+            captured["registered_models"] = registry.registered_models()
+            captured["inbound_default"] = inbound_default
+
+        monkeypatch.setattr(
+            "switchyard.cli.switchyard_cli.build_and_serve",
+            fake_build_and_serve,
+        )
+
+        parser = _build_parser()
+        args = parser.parse_args(["serve", "--port", "4000"])
+        _cmd_serve(args)
+        assert captured["registered_models"] == ["example/model"]
+        assert captured["inbound_default"] == "both"
+
+    def test_cli_path_overrides_saved(self, monkeypatch, tmp_path):
+        from switchyard.cli.config.user_config import UserConfig, save_user_config
+        from switchyard.cli.switchyard_cli import _build_parser, _cmd_serve
+
+        monkeypatch.setenv("SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        cli_yaml = tmp_path / "cli.yaml"
+        cli_yaml.write_text(_MINIMAL_YAML_BUNDLE)
+        save_user_config(UserConfig(routing_profiles=self._BUNDLE))
+
+        captured: dict = {}
+
+        def fake_build_and_serve(args, registry, *, inbound_default):
+            captured["routing_profiles"] = args.routing_profiles
+
+        monkeypatch.setattr(
+            "switchyard.cli.switchyard_cli.build_and_serve",
+            fake_build_and_serve,
+        )
+
+        parser = _build_parser()
+        args = parser.parse_args([
+            "serve", "--routing-profiles", str(cli_yaml), "--port", "4000",
+        ])
+        _cmd_serve(args)
+        # CLI path wins as-is.
+        assert captured["routing_profiles"] == str(cli_yaml)
+
+    def test_errors_when_neither_cli_nor_saved(self, monkeypatch, tmp_path):
+        from switchyard.cli.switchyard_cli import _build_parser, _cmd_serve
+
+        monkeypatch.setenv("SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        parser = _build_parser()
+        args = parser.parse_args(["serve", "--port", "4000"])
+        with pytest.raises(SystemExit) as excinfo:
+            _cmd_serve(args)
+        assert "routing-profiles" in str(excinfo.value)
+
+
+class TestConfigurePersistsRoutingProfiles:
+    """`switchyard configure --routing-profiles PATH` parses + snapshots the bundle."""
+
+    def test_cli_path_persists_parsed_bundle(self, monkeypatch, tmp_path):
+        from switchyard.cli.config.user_config import load_user_config
+        from switchyard.cli.switchyard_cli import _build_parser, _cmd_configure
+
+        cwd = tmp_path / "cwd"
+        cwd.mkdir()
+        yaml_content = (
+            "routes:\n"
+            "  example/model:\n"
+            "    type: model\n"
+            "    target:\n"
+            "      model: example/model\n"
+            "      api_key: ${TEST_API_KEY}\n"
+            "      base_url: https://example.invalid/v1\n"
+        )
+        rel_yaml = cwd / "route.yaml"
+        rel_yaml.write_text(yaml_content)
+        monkeypatch.chdir(cwd)
+
+        config_dir = tmp_path / "config"
+        monkeypatch.setenv("SWITCHYARD_CONFIG_DIR", str(config_dir))
+        monkeypatch.setattr(
+            "switchyard.cli.command_utils.is_interactive_terminal",
+            lambda: False,
+        )
+        monkeypatch.setattr(
+            "switchyard.cli.configure_command.is_interactive_terminal",
+            lambda: False,
+        )
+        monkeypatch.setattr(
+            "switchyard.cli.configure_command.discover_models",
+            lambda base_url, api_key, *, disabled: ["model-a"],
+        )
+
+        parser = _build_parser()
+        args = parser.parse_args([
+            "configure",
+            "--target", "claude",
+            "--api-key", "sk-test",
+            "--claude-model", "model-a",
+            "--routing-profiles", "route.yaml",
+            "--no-model-discovery",
+        ])
+        _cmd_configure(args)
+
+        saved = load_user_config(config_dir).routing_profiles
+        assert saved is not None
+        # Env-var references should be preserved verbatim (re-expanded at load).
+        target = saved["routes"]["example/model"]["target"]
+        assert target["api_key"] == "${TEST_API_KEY}"
+
+    def test_empty_routing_profiles_clears_saved_content(
+        self, monkeypatch, tmp_path,
+    ):
+        """Passing --routing-profiles '' wipes the saved snapshot."""
+        from switchyard.cli.config.user_config import (
+            UserConfig,
+            load_user_config,
+            save_user_config,
+        )
+        from switchyard.cli.switchyard_cli import _build_parser, _cmd_configure
+
+        config_dir = tmp_path / "config"
+        monkeypatch.setenv("SWITCHYARD_CONFIG_DIR", str(config_dir))
+        save_user_config(
+            UserConfig(routing_profiles={"routes": {"x": {"type": "model"}}}),
+            config_dir=config_dir,
+        )
+        monkeypatch.setattr(
+            "switchyard.cli.command_utils.is_interactive_terminal",
+            lambda: False,
+        )
+        monkeypatch.setattr(
+            "switchyard.cli.configure_command.is_interactive_terminal",
+            lambda: False,
+        )
+        monkeypatch.setattr(
+            "switchyard.cli.configure_command.discover_models",
+            lambda base_url, api_key, *, disabled: ["model-a"],
+        )
+
+        parser = _build_parser()
+        args = parser.parse_args([
+            "configure",
+            "--target", "claude",
+            "--api-key", "sk-test",
+            "--claude-model", "model-a",
+            "--routing-profiles", "",
+            "--no-model-discovery",
+        ])
+        _cmd_configure(args)
+
+        assert load_user_config(config_dir).routing_profiles is None
+
+    def test_missing_path_errors_clearly(self, monkeypatch, tmp_path):
+        from switchyard.cli.switchyard_cli import _build_parser, _cmd_configure
+
+        config_dir = tmp_path / "config"
+        monkeypatch.setenv("SWITCHYARD_CONFIG_DIR", str(config_dir))
+        monkeypatch.setattr(
+            "switchyard.cli.command_utils.is_interactive_terminal",
+            lambda: False,
+        )
+        monkeypatch.setattr(
+            "switchyard.cli.configure_command.is_interactive_terminal",
+            lambda: False,
+        )
+        monkeypatch.setattr(
+            "switchyard.cli.configure_command.discover_models",
+            lambda base_url, api_key, *, disabled: ["model-a"],
+        )
+
+        parser = _build_parser()
+        args = parser.parse_args([
+            "configure",
+            "--target", "claude",
+            "--api-key", "sk-test",
+            "--claude-model", "model-a",
+            "--routing-profiles", "/this/does/not/exist.yaml",
+            "--no-model-discovery",
+        ])
+        with pytest.raises(SystemExit) as excinfo:
+            _cmd_configure(args)
+        assert "file not found" in str(excinfo.value)

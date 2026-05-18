@@ -101,6 +101,15 @@ def format_config_snapshot(snapshot: Mapping[str, object]) -> str:
             api_key = _string(provider.get("api_key"))
             lines.append(f"    API key: {api_key or '<missing>'}")
 
+    saved_bundle = snapshot.get("routing_profiles")
+    if isinstance(saved_bundle, dict):
+        route_ids = saved_bundle.get("route_ids")
+        if isinstance(route_ids, list) and route_ids:
+            lines.append("")
+            lines.append("Routing profiles (saved bundle)")
+            for route_id in route_ids:
+                lines.append(f"  {route_id}")
+
     launch = _mapping(snapshot.get("launch"))
     if launch:
         lines.append("")

@@ -48,13 +48,6 @@ import os
 from dataclasses import dataclass
 
 from switchyard.cli.command_utils import (
-    ROUTING_MODE_CHOICES as _ROUTING_MODE_CHOICES,
-)
-from switchyard.cli.command_utils import (
-    parse_probability,
-    strip_forwarded_args,
-)
-from switchyard.cli.command_utils import (
     quiet_dependency_loggers as _quiet_dependency_loggers,
 )
 from switchyard.cli.config.user_config import (
@@ -91,11 +84,6 @@ from switchyard.server.server_util import (
 )
 
 logger = logging.getLogger(__name__)
-
-# Historical private aliases kept for tests and local call sites while the
-# implementation lives in smaller command modules.
-_parse_probability = parse_probability
-_strip_forwarded_args = strip_forwarded_args
 
 _DEFAULT_INFERENCE_HUB_BASE_URL = DEFAULT_INFERENCE_HUB_BASE_URL
 
@@ -303,11 +291,30 @@ def _cmd_launch_codex(args: argparse.Namespace) -> None:
 
 def _cmd_serve(args: argparse.Namespace) -> None:
     """Serve a YAML route bundle as model-keyed Switchyard chains."""
-    registry = load_route_bundle_registry(args.routing_profiles)
+    from switchyard.cli.config.user_config import load_user_config
+    from switchyard.cli.route_bundle import build_route_bundle_registry
+
+    if args.routing_profiles:
+        registry = load_route_bundle_registry(args.routing_profiles)
+        source = args.routing_profiles
+    else:
+        saved = load_user_config().routing_profiles
+        if not saved:
+            raise SystemExit(
+                "serve: no routing-profiles given. Pass --routing-profiles "
+                "PATH or run `switchyard configure --routing-profiles PATH` "
+                "to save one."
+            )
+        # Saved bundles are stored as parsed dicts, so we can skip the
+        # YAML parse step and feed them straight into the dict-driven
+        # entrypoint. Env-var references inside the dict expand inside
+        # build_route_bundle_registry on each run.
+        registry = build_route_bundle_registry(saved)
+        source = f"<saved bundle, {len(registry.registered_models())} route(s)>"
     logger.info(
         "Switchyard route bundle loaded %d route(s) from %s",
         len(registry.registered_models()),
-        args.routing_profiles,
+        source,
     )
     build_and_serve(args, registry, inbound_default="both")
 
@@ -699,9 +706,13 @@ def _build_parser() -> argparse.ArgumentParser:
         "--routing-profiles",
         "-c",
         dest="routing_profiles",
-        required=True,
+        default=None,
         metavar="PATH",
-        help="Path to a routing-profiles YAML file (route bundle)",
+        help=(
+            "Path to a routing-profiles YAML file (route bundle). "
+            "Falls back to the path saved by `switchyard configure "
+            "--routing-profiles PATH` when omitted."
+        ),
     )
     serve.add_argument(
         "--workers", "-w", type=int,
@@ -781,46 +792,15 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Codex model API-key override. Omit to use the default API key.",
     )
     cfg.add_argument(
-        "--claude-routing", type=str, default=None,
-        choices=_ROUTING_MODE_CHOICES,
-        help="Claude routing mode to save: single or random",
-    )
-    cfg.add_argument(
-        "--claude-weak-model", type=str, default=None,
-        help="Claude random-routing weak model.",
-    )
-    cfg.add_argument(
-        "--claude-weak-base-url", type=str, default=None,
-        help="Claude weak-model endpoint override.",
-    )
-    cfg.add_argument(
-        "--claude-weak-api-key", type=str, default=None,
-        help="Claude weak-model API-key override.",
-    )
-    cfg.add_argument(
-        "--claude-strong-probability", type=float, default=None,
-        help="Claude random-routing probability of using the primary model.",
-    )
-    cfg.add_argument(
-        "--codex-routing", type=str, default=None,
-        choices=_ROUTING_MODE_CHOICES,
-        help="Codex routing mode to save: single or random",
-    )
-    cfg.add_argument(
-        "--codex-weak-model", type=str, default=None,
-        help="Codex random-routing weak model.",
-    )
-    cfg.add_argument(
-        "--codex-weak-base-url", type=str, default=None,
-        help="Codex weak-model endpoint override.",
-    )
-    cfg.add_argument(
-        "--codex-weak-api-key", type=str, default=None,
-        help="Codex weak-model API-key override.",
-    )
-    cfg.add_argument(
-        "--codex-strong-probability", type=float, default=None,
-        help="Codex random-routing probability of using the primary model.",
+        "--routing-profiles", type=str, default=None, metavar="PATH",
+        dest="routing_profiles",
+        help=(
+            "Path to a routing-profiles YAML file to use as the default for "
+            "`switchyard serve` and as the fallback for "
+            "`switchyard launch claude/codex` when neither --model nor "
+            "--routing-profiles is passed on the launch CLI. Pass an empty "
+            "string to clear a previously saved path."
+        ),
     )
     cfg.add_argument(
         "--no-model-discovery", action="store_true",

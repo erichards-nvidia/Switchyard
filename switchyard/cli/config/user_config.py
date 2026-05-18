@@ -95,11 +95,21 @@ class LaunchConfig:
 
 @dataclass(frozen=True)
 class UserConfig:
-    """Non-secret Switchyard defaults stored under the user config dir."""
+    """Non-secret Switchyard defaults stored under the user config dir.
+
+    ``routing_profiles`` is a parsed routing-profile YAML bundle saved by
+    ``switchyard configure --routing-profiles PATH``. Stored as a parsed
+    JSON object inline (not as a path — paths rot when files move); env
+    var references inside the bundle are preserved verbatim and
+    re-expanded on each load. Consumed by ``switchyard serve`` (and as a
+    fallback for ``switchyard launch claude/codex``) when no CLI
+    ``--routing-profiles`` is passed.
+    """
 
     default_provider: str = DEFAULT_PROVIDER
     providers: dict[str, ProviderConfig] | None = None
     launch: dict[LaunchTarget, LaunchConfig] | None = None
+    routing_profiles: dict[str, object] | None = None
 
     def provider(self, name: str | None = None) -> ProviderConfig:
         providers = self.providers or {}
@@ -316,10 +326,16 @@ def load_user_config(config_dir: Path | None = None) -> UserConfig:
         )
 
     default_provider = _str_value(data, "default_provider") or DEFAULT_PROVIDER
+    routing_profiles_raw = data.get("routing_profiles")
+    routing_profiles = (
+        cast(dict[str, object], routing_profiles_raw)
+        if isinstance(routing_profiles_raw, dict) else None
+    )
     return UserConfig(
         default_provider=default_provider,
         providers=providers,
         launch=launch,
+        routing_profiles=routing_profiles,
     )
 
 
@@ -367,11 +383,14 @@ def _config_to_json(config: UserConfig) -> dict[str, object]:
     for target, target_config in (config.launch or {}).items():
         launch[target] = _launch_config_to_json(target_config)
 
-    return {
+    body: dict[str, object] = {
         "default_provider": config.default_provider,
         "providers": providers,
         "launch": launch,
     }
+    if config.routing_profiles:
+        body["routing_profiles"] = config.routing_profiles
+    return body
 
 
 def _credentials_to_json(credentials: UserCredentials) -> dict[str, object]:
@@ -482,13 +501,22 @@ def build_redacted_snapshot(config_dir: Path | None = None) -> dict[str, object]
                 endpoint["api_key"] = redacted
         launch[target] = body
 
-    return {
+    snapshot: dict[str, object] = {
         "config_path": str(get_config_path(config_dir)),
         "credentials_path": str(get_credentials_path(config_dir)),
         "default_provider": config.default_provider,
         "providers": providers,
         "launch": launch,
     }
+    if config.routing_profiles:
+        # Surface only route ids — the saved bundle can carry env-var
+        # references to secrets that we don't want printing to stdout.
+        routes = config.routing_profiles.get("routes")
+        if isinstance(routes, dict):
+            snapshot["routing_profiles"] = {"route_ids": sorted(routes.keys())}
+        else:
+            snapshot["routing_profiles"] = {"route_ids": []}
+    return snapshot
 
 
 def get_configured_launch_model(
