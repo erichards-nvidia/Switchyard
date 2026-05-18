@@ -402,6 +402,54 @@ class TestCall:
         assert call_kwargs["model"] == "model-A"
         assert "messages" in call_kwargs
 
+    async def test_upstream_model_override_used_in_body(self):
+        """When upstream_model is set, it's the value sent in body['model']."""
+        config = LatencyServiceBackendConfig(
+            latency_service_url=LATENCY_SERVICE_URL,
+            endpoints=[
+                LatencyServiceEndpoint(
+                    model="openai/gpt-5.5",
+                    upstream_model="openai/openai/gpt-5.5",
+                    base_url="https://inference-api.nvidia.com/v1",
+                    api_key="nvapi-test",
+                ),
+            ],
+        )
+        backend = _make_backend(config)
+        backend._clients["openai/gpt-5.5"].acompletion = AsyncMock(
+            return_value=_make_completion()
+        )
+
+        ctx = ProxyContext()
+        await backend.call(ctx, _openai_request(model="incoming-model"))
+
+        call_kwargs = backend._clients["openai/gpt-5.5"].acompletion.call_args.kwargs
+        assert call_kwargs["model"] == "openai/openai/gpt-5.5"
+        assert ctx.metadata["_latency_service_model"] == "openai/gpt-5.5"
+        assert ctx.metadata["_proxy_actual_model"] == "openai/gpt-5.5"
+
+    async def test_upstream_model_default_falls_back_to_model(self):
+        """Without upstream_model, body['model'] should be the lookup key."""
+        config = LatencyServiceBackendConfig(
+            latency_service_url=LATENCY_SERVICE_URL,
+            endpoints=[
+                LatencyServiceEndpoint(
+                    model="openai/gpt-5.5",
+                    base_url="http://llm.test",
+                    api_key="k",
+                ),
+            ],
+        )
+        backend = _make_backend(config)
+        backend._clients["openai/gpt-5.5"].acompletion = AsyncMock(
+            return_value=_make_completion()
+        )
+
+        await backend.call(ProxyContext(), _openai_request())
+
+        call_kwargs = backend._clients["openai/gpt-5.5"].acompletion.call_args.kwargs
+        assert call_kwargs["model"] == "openai/gpt-5.5"
+
 
 # ---------------------------------------------------------------------------
 # Readiness and shutdown

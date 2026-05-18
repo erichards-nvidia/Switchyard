@@ -21,12 +21,20 @@ from pydantic import BaseModel, ConfigDict, Field
 class LatencyServiceEndpoint(BaseModel):
     """One LLM backend registered with the Latency Service.
 
-    The ``model`` field doubles as the endpoint ID used by the Latency
-    Service — it must be unique across the endpoint list and it is the
-    value the Latency Service returns health verdicts under.
+    The ``model`` field is the endpoint ID used by the Latency Service —
+    it must be unique across the endpoint list and it is the value the
+    Latency Service returns health verdicts under.  By default it is also
+    the value written into ``body["model"]`` when calling the upstream;
+    set ``upstream_model`` when the upstream expects a different name
+    (e.g. routing the latency-service key ``"openai/gpt-5.5"`` through an
+    IH gateway that expects ``"openai/openai/gpt-5.5"``).
 
     Attributes:
-        model: Model/endpoint ID.  Unique routing + health-lookup key.
+        model: Latency-service lookup key.  Must be unique across the
+            endpoint list.  Also used as ``body["model"]`` unless
+            ``upstream_model`` is set.
+        upstream_model: Optional override for ``body["model"]`` sent to
+            the upstream LLM.  Defaults to ``model`` when ``None``.
         api_key: API key for the backing LLM API.
         base_url: Base URL for the backing LLM API (include ``/v1``).
         timeout: Request timeout in seconds, forwarded to the underlying
@@ -36,6 +44,7 @@ class LatencyServiceEndpoint(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     model: str
+    upstream_model: str | None = None
     api_key: str | None = None
     base_url: str | None = None
     timeout: float | None = None

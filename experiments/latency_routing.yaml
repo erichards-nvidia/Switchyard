@@ -1,0 +1,75 @@
+# =============================================================================
+# Latency-aware routing demo: same model, two routes through NVIDIA Inference Hub
+# =============================================================================
+#
+# This config wires switchyard's latency_service routing to the live dev
+# Latency Service (https://ih-latency-api-dev.nvidia.com) and routes traffic
+# to NVIDIA Inference Hub (https://inference-api.nvidia.com/v1).
+#
+# Both endpoints serve the same logical model (gpt-5.5), but through
+# different upstream providers behind IH. Switchyard biases traffic toward
+# the faster one based on live latency samples (inverse-latency weighted
+# within tier; tier preference HEALTHY > UNKNOWN > DEGRADED).
+#
+# -----------------------------------------------------------------------------
+# Prerequisites
+# -----------------------------------------------------------------------------
+#   1. uv installed and `uv sync` run at the project root.
+#   2. A valid NVIDIA Inference Hub API key (sk-... or nvapi-...) exported as
+#      $NVIDIA_API_KEY in the shell where you run `switchyard serve`. The
+#      key is YOUR key for OUTBOUND calls to IH - it never leaves your
+#      machine. The Latency Service itself is queried unauthenticated.
+#
+# -----------------------------------------------------------------------------
+# Run
+# -----------------------------------------------------------------------------
+#   export NVIDIA_API_KEY=...
+#   uv run switchyard serve \
+#       --routing-profiles experiments/latency_routing.yaml --port 4100
+#
+#   # In another shell:
+#   curl -s -X POST http://127.0.0.1:4100/v1/chat/completions \
+#     -H 'Content-Type: application/json' \
+#     -d '{"model":"gpt-5.5","messages":[{"role":"user","content":"hi"}],
+#          "max_tokens":16}' | jq .model
+#
+# The response's `model` field echoes back the upstream_model that was
+# selected - either openai/openai/gpt-5.5 or azure/openai/gpt-5.5. Fire 30+
+# requests to see the latency-weighted distribution.
+#
+# -----------------------------------------------------------------------------
+# Why two `model` fields per endpoint?
+# -----------------------------------------------------------------------------
+# The Latency Service registers each endpoint under an ID it picked
+# (`openai/gpt-5.5`, `azure_openai/gpt-5.5`). IH expects a different
+# namespaced name for the same destination (`openai/openai/gpt-5.5`,
+# `azure/openai/gpt-5.5`). Switchyard's `model` is the Latency Service
+# lookup key; `upstream_model` is what's stamped into body["model"] on
+# outbound calls. When they're equal, `upstream_model` can be omitted.
+#
+# Fidelity caveat: the Latency Service probes the providers DIRECT (not
+# through IH), so measured latency is the direct-route latency, while real
+# switchyard calls add the small IH gateway overhead. The relative ordering
+# (OpenAI faster than Azure) holds, so routing decisions are correct, but
+# absolute numbers differ slightly from end-to-end. Closing this gap would
+# require NVIDIA_API_KEY to be configured on the Latency Service deployment
+# so it could probe IH directly - currently not the case on
+# ih-latency-api-dev.
+# =============================================================================
+
+routes:
+  gpt-5.5:
+    type: latency_service
+    latency_service_url: https://ih-latency-api-dev.nvidia.com
+    poll_interval_s: 10.0
+    poll_timeout_s: 5.0
+    max_retries: 2
+    endpoints:
+      - model: openai/gpt-5.5                   # Latency Service endpoint_id
+        upstream_model: openai/openai/gpt-5.5   # IH model name to call
+        base_url: https://inference-api.nvidia.com/v1
+        api_key: ${NVIDIA_API_KEY}
+      - model: azure_openai/gpt-5.5             # Latency Service endpoint_id
+        upstream_model: azure/openai/gpt-5.5    # IH model name to call
+        base_url: https://inference-api.nvidia.com/v1
+        api_key: ${NVIDIA_API_KEY}

@@ -81,6 +81,7 @@ class LatencyServiceLLMBackend(LLMBackend):
         self._config = config
         self._translation = TranslationEngine()
         self._clients: dict[str, OpenAILLMClient] = {}
+        self._upstream_models: dict[str, str] = {}
         self._health_cache: dict[str, EndpointHealth] = {}
         self._cache_lock = threading.Lock()
 
@@ -99,12 +100,13 @@ class LatencyServiceLLMBackend(LLMBackend):
                 base_url=ep_cfg.base_url,
                 timeout=ep_cfg.timeout,
             )
+            self._upstream_models[model_id] = ep_cfg.upstream_model or model_id
             self._health_cache[model_id] = EndpointHealth(
                 status=EndpointHealthStatus.UNKNOWN,
             )
             log.info(
-                "LatencyServiceLLMBackend endpoint: model=%s base_url=%s",
-                model_id, ep_cfg.base_url,
+                "LatencyServiceLLMBackend endpoint: model=%s upstream_model=%s base_url=%s",
+                model_id, self._upstream_models[model_id], ep_cfg.base_url,
             )
 
         self._poller = HealthPoller(
@@ -196,10 +198,11 @@ class LatencyServiceLLMBackend(LLMBackend):
                 model_id = random.choice(remaining)
             tried.add(model_id)
 
-            body["model"] = model_id
+            upstream_model = self._upstream_models[model_id]
+            body["model"] = upstream_model
             log.debug(
-                "LatencyServiceLLMBackend: attempt=%d model=%s stream=%s",
-                attempt + 1, model_id, body.get("stream"),
+                "LatencyServiceLLMBackend: attempt=%d model=%s upstream=%s stream=%s",
+                attempt + 1, model_id, upstream_model, body.get("stream"),
             )
 
             try:
