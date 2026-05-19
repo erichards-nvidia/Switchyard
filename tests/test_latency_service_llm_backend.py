@@ -452,6 +452,54 @@ class TestCall:
 
 
 # ---------------------------------------------------------------------------
+# Caller-supplied API key forwarding
+# ---------------------------------------------------------------------------
+
+
+class TestCallerApiKey:
+    """Per-request caller-key forwarding for multi-tenant deployments.
+
+    When the HTTP endpoint extracts an ``Authorization: Bearer ...`` header
+    and writes the value into ``ctx.metadata[CTX_CALLER_API_KEY]``, the
+    backend must pass that key through to the SDK call as a per-call
+    override. Absence falls back to the config-supplied key.
+    """
+
+    async def test_caller_key_passed_to_sdk(self):
+        from switchyard.lib.proxy_context import CTX_CALLER_API_KEY
+
+        backend = _make_backend(_config("model-A"))
+        backend._clients["model-A"].acompletion = AsyncMock(
+            return_value=_make_completion()
+        )
+
+        ctx = ProxyContext()
+        ctx.metadata[CTX_CALLER_API_KEY] = "nvapi-caller-supplied"
+        await backend.call(ctx, _openai_request())
+
+        call_kwargs = backend._clients["model-A"].acompletion.call_args.kwargs
+        assert call_kwargs["api_key"] == "nvapi-caller-supplied"
+
+    async def test_missing_caller_key_falls_back_to_config(self):
+        """ctx without a caller key sends api_key=None to OpenAILLMClient.
+
+        ``OpenAILLMClient.acompletion`` then uses the construction-time
+        config key (no ``with_options`` override). The test only asserts
+        the contract at the seam — that we pass ``api_key=None`` so the
+        client falls back, rather than passing a stale or empty string.
+        """
+        backend = _make_backend(_config("model-A"))
+        backend._clients["model-A"].acompletion = AsyncMock(
+            return_value=_make_completion()
+        )
+
+        await backend.call(ProxyContext(), _openai_request())
+
+        call_kwargs = backend._clients["model-A"].acompletion.call_args.kwargs
+        assert call_kwargs["api_key"] is None
+
+
+# ---------------------------------------------------------------------------
 # Readiness and shutdown
 # ---------------------------------------------------------------------------
 

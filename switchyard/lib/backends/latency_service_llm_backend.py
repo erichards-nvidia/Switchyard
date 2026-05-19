@@ -39,6 +39,7 @@ from switchyard.lib.config.latency_service_backend_config import (
     LatencyServiceBackendConfig,
 )
 from switchyard.lib.llm_client import OpenAILLMClient
+from switchyard.lib.proxy_context import CTX_CALLER_API_KEY
 from switchyard.lib.roles import LLMBackend
 from switchyard_rust.core import ChatRequestType, ChatResponse, request_type_matches
 from switchyard_rust.translation import TranslationEngine
@@ -190,6 +191,7 @@ class LatencyServiceLLMBackend(LLMBackend):
 
         last_exc: Exception | None = None
         tried: set[str] = set()
+        caller_api_key = ctx.metadata.get(CTX_CALLER_API_KEY)
 
         for attempt in range(1 + self._config.max_retries):
             model_id = self._select_endpoint()
@@ -206,7 +208,9 @@ class LatencyServiceLLMBackend(LLMBackend):
             )
 
             try:
-                result = await self._clients[model_id].acompletion(**body)
+                result = await self._clients[model_id].acompletion(
+                    api_key=caller_api_key, **body,
+                )
             except Exception as exc:
                 log.warning(
                     "Model %s failed (attempt %d): %s",

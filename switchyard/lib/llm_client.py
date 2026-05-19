@@ -40,8 +40,12 @@ class OpenAILLMClient:
         """Initialize the OpenAI client pair.
 
         Args:
-            api_key: API key for authentication. If not provided, falls back
-                to OPENAI_API_KEY environment variable.
+            api_key: API key for authentication. When omitted or empty,
+                an inert placeholder is used so the SDK can construct;
+                callers must then supply a real key per-request via
+                ``acompletion(api_key=...)`` (BYO-key mode). The
+                placeholder never reaches a real upstream — without a
+                caller key the SDK call fails with the upstream's 401.
             base_url: Custom base URL for OpenAI-compatible APIs (e.g.,
                 Azure, vLLM, NVIDIA NIM). Defaults to OpenAI's standard URL.
             timeout: Request timeout in seconds. None means no timeout.
@@ -54,6 +58,15 @@ class OpenAILLMClient:
         client_kwargs: dict[str, Any] = {}
         if api_key:
             client_kwargs["api_key"] = api_key
+        else:
+            # BYO-key deployments construct the client with no
+            # server-side credential and supply the caller's key per
+            # request via ``acompletion(api_key=...)``. The SDK refuses
+            # to construct without *some* key, so we inject an inert
+            # placeholder that is overridden on every real call. If a
+            # caller forgets to send a key, the upstream sees this
+            # placeholder and returns 401 — no real secret can leak.
+            client_kwargs["api_key"] = "switchyard-byo-key-required"
         if base_url:
             client_kwargs["base_url"] = base_url
         if timeout is not None:
@@ -65,9 +78,20 @@ class OpenAILLMClient:
         self.client = OpenAI(**client_kwargs)
         self.async_client = AsyncOpenAI(**client_kwargs)
 
-    async def acompletion(self, **kwargs: Any) -> Any:
+    async def acompletion(
+        self,
+        *,
+        api_key: str | None = None,
+        **kwargs: Any,
+    ) -> Any:
         """Async wrapper for chat completions.
 
-        Delegates to the underlying AsyncOpenAI client's chat.completions.create.
+        When ``api_key`` is supplied, the call uses that credential via the
+        SDK's ``with_options`` override instead of the client's
+        construction-time key. Used by backends that forward a per-request
+        caller credential (BYO-key multi-tenant deployments).
         """
+        if api_key:
+            client = self.async_client.with_options(api_key=api_key)
+            return await client.chat.completions.create(**kwargs)
         return await self.async_client.chat.completions.create(**kwargs)

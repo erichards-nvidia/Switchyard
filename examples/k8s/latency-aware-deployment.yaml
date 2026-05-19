@@ -1,0 +1,142 @@
+# =============================================================================
+# Multi-tenant latency-aware Switchyard on Kubernetes
+# =============================================================================
+#
+# Deploys Switchyard as a shared OpenAI-compatible endpoint that routes
+# inference traffic across NVIDIA Inference Hub endpoints, biased by live
+# verdicts from https://ih-latency-api-dev.nvidia.com.
+#
+# Tenancy model: BYO key. Each caller sends their own NVIDIA API key in
+# the request's ``Authorization: Bearer <key>`` header. Switchyard
+# forwards that credential as the upstream API key per request. The
+# manifest holds no Secret and sets no key-bearing env var — when a
+# caller omits the header, the upstream simply returns 401.
+#
+# Client usage once deployed:
+#
+#   curl -X POST http://<service-dns>/v1/chat/completions \
+#     -H 'Content-Type: application/json' \
+#     -H "Authorization: Bearer $YOUR_NVIDIA_API_KEY" \
+#     -d '{"model":"gpt-5.5","messages":[{"role":"user","content":"hi"}]}'
+#
+# Model discovery:
+#
+#   curl http://<service-dns>/v1/models
+#
+# Returns the route keys defined in the ConfigMap (here: ``gpt-5.5``).
+#
+# Image: replace ``<YOUR-REGISTRY>/switchyard:<TAG>`` with an image you
+# have built and pushed. This repo does not ship a published image; see
+# the project README for build instructions.
+# =============================================================================
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: switchyard-latency-routes
+  namespace: llm-routing
+data:
+  routes.yaml: |
+    routes:
+      gpt-5.5:
+        type: latency_service
+        latency_service_url: https://ih-latency-api-dev.nvidia.com
+        poll_interval_s: 10.0
+        poll_timeout_s: 5.0
+        max_retries: 2
+        endpoints:
+          # No api_key here: this is BYO-key mode. Each request's
+          # ``Authorization: Bearer <key>`` header supplies the
+          # upstream credential. If a caller omits the header, the
+          # upstream returns 401 — Switchyard does not fall back to a
+          # server-side key.
+          - model: openai/gpt-5.5
+            upstream_model: openai/openai/gpt-5.5
+            base_url: https://inference-api.nvidia.com/v1
+          - model: azure_openai/gpt-5.5
+            upstream_model: azure/openai/gpt-5.5
+            base_url: https://inference-api.nvidia.com/v1
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: switchyard-latency
+  namespace: llm-routing
+  labels:
+    app: switchyard-latency
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: switchyard-latency
+  template:
+    metadata:
+      labels:
+        app: switchyard-latency
+    spec:
+      containers:
+        - name: switchyard
+          image: <YOUR-REGISTRY>/switchyard:<TAG>
+          imagePullPolicy: IfNotPresent
+          command:
+            - switchyard
+            - serve
+            - --routing-profiles
+            - /etc/switchyard/routes.yaml
+            - --port
+            - "4100"
+          # No env vars required: this deployment runs in BYO-key
+          # mode. Real credentials come from each caller's
+          # Authorization header per request.
+          ports:
+            - name: http
+              containerPort: 4100
+          readinessProbe:
+            httpGet:
+              path: /v1/models
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /v1/models
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: 1000m
+              memory: 1Gi
+          volumeMounts:
+            - name: routes
+              mountPath: /etc/switchyard
+              readOnly: true
+      volumes:
+        - name: routes
+          configMap:
+            name: switchyard-latency-routes
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: switchyard-latency
+  namespace: llm-routing
+  labels:
+    app: switchyard-latency
+spec:
+  type: ClusterIP
+  selector:
+    app: switchyard-latency
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+# Cluster-internal DNS: switchyard-latency.llm-routing.svc.cluster.local
+# Add an Ingress / Gateway / VirtualService alongside this Service to
+# expose the endpoint externally.

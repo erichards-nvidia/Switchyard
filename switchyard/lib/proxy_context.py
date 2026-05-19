@@ -33,8 +33,17 @@ CTX_ORIGINAL_MODEL = "_original_model"
 #: FormatTranslateRequestProcessor.
 CTX_TARGET_FORMAT = "_target_format"
 
+#: Caller-supplied API key extracted from the inbound request's
+#: ``Authorization: Bearer <key>`` (or ``x-api-key``) header. Set by the
+#: HTTP endpoint after header parsing; consumed by backends that support
+#: per-caller credential forwarding (e.g. ``LatencyServiceLLMBackend``).
+#: Absent when the caller did not supply a credential or supplied a known
+#: launcher-sentinel placeholder.
+CTX_CALLER_API_KEY = "_caller_api_key"
+
 
 __all__ = [
+    "CTX_CALLER_API_KEY",
     "CTX_ORIGINAL_FORMAT",
     "CTX_ORIGINAL_MODEL",
     "CTX_ORIGINAL_REQUEST",

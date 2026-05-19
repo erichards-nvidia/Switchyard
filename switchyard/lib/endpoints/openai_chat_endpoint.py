@@ -31,10 +31,11 @@ from openai.types.chat.completion_create_params import CompletionCreateParamsBas
 from switchyard.lib.endpoints.base import Endpoint as NemoSwitchyardEndpoint
 from switchyard.lib.endpoints.sse_helpers import iter_chat_completion_sse
 from switchyard.lib.middleware_registry import MiddlewareRegistry
-from switchyard.lib.proxy_context import ProxyContext
+from switchyard.lib.proxy_context import CTX_CALLER_API_KEY, ProxyContext
 from switchyard.lib.request_metadata import (
     RequestMetadata,
     attach_request_metadata,
+    extract_caller_api_key,
 )
 from switchyard_rust.core import ChatRequest
 
@@ -85,6 +86,9 @@ class OpenAIChatEndpoint(NemoSwitchyardEndpoint):
             chat_request = ChatRequest.openai_chat(body)
             ctx = ProxyContext()
             attach_request_metadata(ctx, RequestMetadata.from_headers(request.headers))
+            caller_key = extract_caller_api_key(request.headers)
+            if caller_key is not None:
+                ctx.metadata[CTX_CALLER_API_KEY] = caller_key
             result = await switchyard.call(chat_request, ctx=ctx)
 
             if body.get("stream"):
