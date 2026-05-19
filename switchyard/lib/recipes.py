@@ -215,6 +215,8 @@ class SwitchyardRecipes:
         poll_interval_s: float = 10.0,
         poll_timeout_s: float = 5.0,
         max_retries: int = 2,
+        extra_request_processors: Sequence[RequestProcessor] = (),
+        extra_response_processors: Sequence[ResponseProcessor] = (),
     ) -> Switchyard:
         """Route across many endpoints by Latency Service health verdicts.
 
@@ -255,7 +257,9 @@ class SwitchyardRecipes:
             max_retries=max_retries,
         )
         return _bundle_to_switchyard(
-            MiddlewareBundle.from_factory(LatencyServiceFactory(), config)
+            MiddlewareBundle.from_factory(LatencyServiceFactory(), config),
+            extra_request_processors=extra_request_processors,
+            extra_response_processors=extra_response_processors,
         )
 
     # ------------------------------------------------------------------

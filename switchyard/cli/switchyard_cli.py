@@ -294,8 +294,13 @@ def _cmd_serve(args: argparse.Namespace) -> None:
     from switchyard.cli.config.user_config import load_user_config
     from switchyard.cli.route_bundle import build_route_bundle_registry
 
+    request_processors, response_processors = _resolve_intake_processors(args)
     if args.routing_profiles:
-        registry = load_route_bundle_registry(args.routing_profiles)
+        registry = load_route_bundle_registry(
+            args.routing_profiles,
+            pre_routing_request_processors=request_processors,
+            extra_response_processors=response_processors,
+        )
         source = args.routing_profiles
     else:
         saved = load_user_config().routing_profiles
@@ -309,7 +314,11 @@ def _cmd_serve(args: argparse.Namespace) -> None:
         # YAML parse step and feed them straight into the dict-driven
         # entrypoint. Env-var references inside the dict expand inside
         # build_route_bundle_registry on each run.
-        registry = build_route_bundle_registry(saved)
+        registry = build_route_bundle_registry(
+            saved,
+            pre_routing_request_processors=request_processors,
+            extra_response_processors=response_processors,
+        )
         source = f"<saved bundle, {len(registry.registered_models())} route(s)>"
     logger.info(
         "Switchyard route bundle loaded %d route(s) from %s",
@@ -702,6 +711,7 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     add_transport_args(serve)
+    _add_intake_args(serve)
     serve.add_argument(
         "--routing-profiles",
         "-c",

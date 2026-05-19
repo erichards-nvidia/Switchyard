@@ -55,6 +55,7 @@ import sys
 
 import uvicorn
 
+from switchyard.cli.switchyard_cli import _add_intake_args, _resolve_intake_processors
 from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
 from switchyard.lib.backends.multi_llm_backend import build_native_backend
 from switchyard.lib.backends.stats_llm_backend import StatsLlmBackend
@@ -62,7 +63,7 @@ from switchyard.lib.processors.stats_request_processor import StatsRequestProces
 from switchyard.lib.processors.stats_response_processor_accumulator import (
     StatsResponseProcessor,
 )
-from switchyard.lib.roles import RequestProcessor
+from switchyard.lib.roles import RequestProcessor, ResponseProcessor
 from switchyard.lib.stats_accumulator import StatsAccumulator
 from switchyard.lib.switchyard import Switchyard
 from switchyard.router import (
@@ -222,6 +223,8 @@ def _build_switchyard(
     weak_base_url: str,
     weak_backend_format: BackendFormat,
     weak_timeout_s: float,
+    extra_request_processors: list[RequestProcessor] | None = None,
+    extra_response_processors: list[ResponseProcessor] | None = None,
 ) -> Switchyard:
     """Hand-assemble the routing chain for the chosen ``mode``.
 
@@ -286,6 +289,7 @@ def _build_switchyard(
         forced_tier = TIER_STRONG if mode == MODE_FORCE_STRONG else TIER_WEAK
         request_processors: list[RequestProcessor] = [
             StatsRequestProcessor(),
+            *(extra_request_processors or []),
             FixedTierRequestProcessor(forced_tier),
         ]
     elif mode == MODE_CLASSIFIER:
@@ -323,7 +327,12 @@ def _build_switchyard(
         tier_selector = SignalTierSelectorRequestProcessor(
             profile.make_tier_selector_config(min_confidence=classifier_min_confidence),
         )
-        request_processors = [StatsRequestProcessor(), classifier, tier_selector]
+        request_processors = [
+            StatsRequestProcessor(),
+            *(extra_request_processors or []),
+            classifier,
+            tier_selector,
+        ]
     else:
         raise ValueError(
             f"Unknown mode {mode!r}; expected one of "
@@ -333,7 +342,10 @@ def _build_switchyard(
     return Switchyard(
         request_processors=request_processors,
         backend=backend,
-        response_processors=[StatsResponseProcessor(stats)],
+        response_processors=[
+            StatsResponseProcessor(stats),
+            *(extra_response_processors or []),
+        ],
         translator=TranslationEngine(),
     )
 
@@ -559,8 +571,10 @@ def main(argv: list[str] | None = None) -> int:
         choices=["critical", "error", "warning", "info", "debug", "trace"],
         help="Uvicorn log level (default info).",
     )
+    _add_intake_args(parser)
 
     args = parser.parse_args(argv)
+    request_processors, response_processors = _resolve_intake_processors(args)
 
     # Resolve credentials.  Skipping --strong-api-key-env / --weak-* /
     # --classifier-* falls back to the shared --api-key-env.
@@ -608,6 +622,8 @@ def main(argv: list[str] | None = None) -> int:
         weak_base_url=args.weak_base_url or args.base_url,
         weak_backend_format=args.weak_backend_format,
         weak_timeout_s=args.backend_timeout_s,
+        extra_request_processors=request_processors,
+        extra_response_processors=response_processors,
     )
 
     mapping_str = ", ".join(
@@ -642,6 +658,8 @@ def main(argv: list[str] | None = None) -> int:
             f"(fallback tier: {profile.default_tier})",
         )
     print(f"  Binding: http://{args.host}:{args.port}")
+    if args.intake_enabled:
+        print("  Intake:  enabled")
 
     uvicorn.run(
         build_switchyard_app(switchyard),

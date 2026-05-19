@@ -14,6 +14,9 @@ from switchyard.cli.route_bundle import (
     build_route_bundle_registry,
 )
 from switchyard.lib.middleware_registry import MiddlewareRegistry
+from switchyard.lib.proxy_context import ProxyContext
+from switchyard.lib.roles import RequestProcessor, ResponseProcessor
+from switchyard_rust.core import ChatRequest, ChatResponse
 
 
 def _random_processor(chain: object) -> Any:
@@ -26,6 +29,16 @@ def _random_processor(chain: object) -> Any:
         for component in chain.iter_components()
         if isinstance(component, RandomRoutingRequestProcessor)
     )
+
+
+class _NoopRequestProcessor(RequestProcessor):
+    async def process(self, _ctx: ProxyContext, request: ChatRequest) -> ChatRequest:
+        return request
+
+
+class _NoopResponseProcessor(ResponseProcessor):
+    async def process(self, _ctx: ProxyContext, response: ChatResponse) -> ChatResponse:
+        return response
 
 
 def test_random_route_bundle_registers_model_keys_and_applies_defaults(
@@ -307,37 +320,93 @@ def test_random_routing_without_discover_still_registers_tier_passthroughs() -> 
     ]
 
 
-def test_serve_subcommand_hands_registry_to_server(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_route_bundle_threads_extra_processors_through_routes() -> None:
+    request_processor = _NoopRequestProcessor()
+    response_processor = _NoopResponseProcessor()
+
+    registry = build_route_bundle_registry(
+        {"routes": {"noop": {"type": "noop"}}},
+        pre_routing_request_processors=[request_processor],
+        extra_response_processors=[response_processor],
+    )
+
+    components = registry.lookup_switchyard("noop").iter_components()
+    assert request_processor in components
+    assert response_processor in components
+
+
+def test_serve_subcommand_hands_registry_to_server(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
     import switchyard.cli.switchyard_cli as cli
 
-    registry = MiddlewareRegistry()
+    yaml_path = tmp_path / "routes.yaml"
+    yaml_path.write_text("routes:\n  noop:\n    type: noop\n")
     captured: dict[str, Any] = {}
-
-    def _fake_load(path: str) -> MiddlewareRegistry:
-        captured["path"] = path
-        return registry
 
     def _fake_serve(args: Any, switchyard: object, **kwargs: object) -> None:
         captured["args"] = args
         captured["switchyard"] = switchyard
         captured["kwargs"] = kwargs
 
-    monkeypatch.setattr(cli, "load_route_bundle_registry", _fake_load)
     monkeypatch.setattr(cli, "build_and_serve", _fake_serve)
 
     args = cli._build_parser().parse_args([
         "serve",
         "--routing-profiles",
-        "routes.yaml",
+        str(yaml_path),
         "--port",
         "4555",
     ])
     args.func(args)
 
-    assert captured["path"] == "routes.yaml"
-    assert captured["switchyard"] is registry
+    assert isinstance(captured["switchyard"], MiddlewareRegistry)
+    assert captured["switchyard"].registered_models() == ["noop"]
     assert captured["args"].port == 4555
     assert captured["kwargs"] == {"inbound_default": "both"}
+
+
+def test_serve_subcommand_enables_intake_from_cli_args(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    import switchyard.cli.switchyard_cli as cli
+    from switchyard.lib.processors import (
+        IntakeRequestProcessor,
+        IntakeResponseProcessor,
+    )
+
+    yaml_path = tmp_path / "routes.yaml"
+    yaml_path.write_text(
+        "routes:\n"
+        "  noop:\n"
+        "    type: noop\n"
+    )
+    captured: dict[str, Any] = {}
+
+    def _fake_serve(args: Any, switchyard: object, **kwargs: object) -> None:
+        captured["switchyard"] = switchyard
+
+    monkeypatch.setattr(cli, "build_and_serve", _fake_serve)
+
+    args = cli._build_parser().parse_args([
+        "serve",
+        "--routing-profiles",
+        str(yaml_path),
+        "--intake-enabled",
+        "--intake-base-url",
+        "https://intake.example.test",
+        "--intake-api-key",
+        "sk-intake",
+        "--port",
+        "4555",
+    ])
+    args.func(args)
+
+    components = captured["switchyard"].lookup_switchyard("noop").iter_components()
+    assert any(isinstance(component, IntakeRequestProcessor) for component in components)
+    assert any(isinstance(component, IntakeResponseProcessor) for component in components)
 
 
 class TestDeterministicRouteType:

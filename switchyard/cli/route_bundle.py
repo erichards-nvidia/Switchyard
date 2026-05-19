@@ -73,10 +73,10 @@ class RouteBundle:
     can share the same instance with downstream readers (live stats footer,
     ``/v1/routing/stats``). ``None`` makes the builder create a fresh one.
 
-    Per-chain processor injection (intake telemetry, custom hooks) is a
-    launcher-internal concern handled directly via the lib-level kwargs on
-    :mod:`switchyard.lib.registry_builders` — it does not flow through this
-    bundle shape.
+    Per-chain processor injection (Intake telemetry, custom hooks) is
+    call-site runtime state, not bundle data. ``serve`` and launchers may pass
+    processors through the registry builder, but route YAML never declares
+    those processors itself.
     """
 
     defaults: Mapping[str, Any] = field(default_factory=dict)
@@ -253,6 +253,8 @@ def load_route_bundle_registry(
     path: str | Path,
     *,
     stats_accumulator: StatsAccumulator | None = None,
+    pre_routing_request_processors: Sequence[RequestProcessor] = (),
+    extra_response_processors: Sequence[ResponseProcessor] = (),
 ) -> MiddlewareRegistry:
     """Load *path* and return a registry keyed by route model id.
 
@@ -262,10 +264,9 @@ def load_route_bundle_registry(
     live stats footer. ``None`` (default) creates a fresh accumulator — what
     standalone ``switchyard serve`` callers want.
 
-    Per-chain processor injection (intake telemetry, etc.) is intentionally
-    not exposed here. It's a launcher-internal concern handled when the
-    launcher builds its own chains — YAML-declared routes do not inherit
-    launcher intake.
+    ``pre_routing_request_processors`` / ``extra_response_processors`` let
+    callers attach process-level middleware such as Intake telemetry to every
+    YAML-declared route.
     """
     yaml = cast(_YamlModule, import_module("yaml"))
     config_path = Path(path)
@@ -273,8 +274,10 @@ def load_route_bundle_registry(
     if loaded is None:
         loaded = {}
     return build_route_bundle_registry(
-        _expand_env(loaded),
+        loaded,
         stats_accumulator=stats_accumulator,
+        pre_routing_request_processors=pre_routing_request_processors,
+        extra_response_processors=extra_response_processors,
     )
 
 
@@ -282,6 +285,8 @@ def build_route_bundle_registry(
     raw: object,
     *,
     stats_accumulator: StatsAccumulator | None = None,
+    pre_routing_request_processors: Sequence[RequestProcessor] = (),
+    extra_response_processors: Sequence[ResponseProcessor] = (),
 ) -> MiddlewareRegistry:
     """Parse *raw* dict and build a :class:`MiddlewareRegistry`.
 
@@ -293,7 +298,11 @@ def build_route_bundle_registry(
     bundle = _parse_route_bundle_dict(raw)
     if stats_accumulator is not None:
         bundle = replace(bundle, stats_accumulator=stats_accumulator)
-    return build_registry_from_bundle(bundle)
+    return build_registry_from_bundle(
+        bundle,
+        pre_routing_request_processors=pre_routing_request_processors,
+        extra_response_processors=extra_response_processors,
+    )
 
 
 def _parse_route_bundle_dict(raw: object) -> RouteBundle:
@@ -333,9 +342,9 @@ def build_registry_from_bundle(
     ``/v1/routing/stats`` see consistent numbers.
 
     ``pre_routing_request_processors`` / ``extra_response_processors`` are
-    call-time kwargs (not bundle data) — launchers pass intake processors
-    here; the YAML loader path leaves them empty. YAML routes therefore do
-    not inherit launcher intake telemetry.
+    call-time kwargs (not bundle data). ``serve`` and launchers pass
+    process-level processors such as Intake here when CLI/env config enables
+    them; YAML routes never declare those processors themselves.
     """
     registry = MiddlewareRegistry()
     stats = bundle.stats_accumulator or StatsAccumulator()
@@ -505,13 +514,26 @@ def _build_switchyard_for_route(
         routellm_config = RouteLLMConfig.model_validate(
             _route_config(route, target_defaults, ("strong", "weak"))
         )
-        return SwitchyardRecipes.routellm_recipe(routellm_config, stats_accumulator=stats)
+        return SwitchyardRecipes.routellm_recipe(
+            routellm_config,
+            stats_accumulator=stats,
+            extra_request_processors=pre_routing_request_processors,
+            extra_response_processors=extra_response_processors,
+        )
 
     if route_type == "latency_service":
-        return _latency_service_switchyard(route, target_defaults)
+        return _latency_service_switchyard(
+            route,
+            target_defaults,
+            extra_request_processors=pre_routing_request_processors,
+            extra_response_processors=extra_response_processors,
+        )
 
     if route_type == "noop":
-        return SwitchyardRecipes.noop_recipe()
+        return SwitchyardRecipes.noop_recipe(
+            extra_request_processors=pre_routing_request_processors,
+            extra_response_processors=extra_response_processors,
+        )
 
     if route_type == "deterministic":
         return _deterministic_switchyard(
@@ -696,6 +718,9 @@ def _passthrough_target(
 def _latency_service_switchyard(
     route: Mapping[str, object],
     target_defaults: Mapping[str, object],
+    *,
+    extra_request_processors: Sequence[RequestProcessor] = (),
+    extra_response_processors: Sequence[ResponseProcessor] = (),
 ) -> Switchyard:
     endpoints_raw = _require_sequence(route.get("endpoints"), "latency_service.endpoints")
     endpoints = [
@@ -718,6 +743,8 @@ def _latency_service_switchyard(
         poll_interval_s=config.poll_interval_s,
         poll_timeout_s=config.poll_timeout_s,
         max_retries=config.max_retries,
+        extra_request_processors=extra_request_processors,
+        extra_response_processors=extra_response_processors,
     )
 
 
