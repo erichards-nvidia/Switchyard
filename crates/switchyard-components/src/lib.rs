@@ -17,14 +17,14 @@ pub mod stats;
 mod telemetry;
 
 pub use backends::{
-    AnthropicNativeBackend, AnthropicNativeBackendConfig, BackendConfig, LlmTargetBackend,
-    MultiLlmBackend, MultiLlmBackendConfig, MultiLlmBackendSelection, MultiLlmSelectionReason,
+    AnthropicNativeBackend, AnthropicNativeBackendConfig, BackendConfig, BackendSelection,
+    BackendSelectionReason, LlmTargetBackend, MultiLlmBackend, MultiLlmBackendConfig,
     OpenAiNativeBackend, OpenAiNativeBackendConfig, OpenAiPassthroughBackend, StatsLlmBackend,
     StatsLlmBackendConfig,
 };
 pub use config::{
-    BuildResources, ChainConfig, ComponentCatalog, MiddlewareConfig, PipelineConfig,
-    SwitchyardConfig, SwitchyardTable,
+    BuildResources, ComponentCatalog, MiddlewareConfig, PipelineConfig, RouteConfig,
+    SwitchyardConfig, SwitchyardTable, TargetConfig,
 };
 pub use intake::{
     HttpIntakeSink, IntakePayloadBuilder, IntakeQueueFullPolicy, IntakeRequestMetadata,

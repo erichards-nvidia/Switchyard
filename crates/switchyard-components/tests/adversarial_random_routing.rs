@@ -13,6 +13,7 @@ use switchyard_core::{
     RequestProcessor, Result, SwitchyardError,
 };
 
+// Builds a deterministic strong/weak config for routing tests.
 fn config(strong_probability: f64, rng_seed: u64) -> Result<RandomRoutingProcessorConfig> {
     Ok(RandomRoutingProcessorConfig::new(
         LlmTarget::new(
@@ -28,6 +29,7 @@ fn config(strong_probability: f64, rng_seed: u64) -> Result<RandomRoutingProcess
     .with_rng_seed(Some(rng_seed)))
 }
 
+// Builds an OpenAI Chat request whose non-model fields must be preserved.
 fn openai_request(model: &str) -> ChatRequest {
     ChatRequest::openai_chat(json!({
         "model": model,
@@ -36,6 +38,7 @@ fn openai_request(model: &str) -> ChatRequest {
     }))
 }
 
+// Runs one request through a processor and returns the resulting context.
 async fn route_once(
     processor: &RandomRoutingRequestProcessor,
     request: ChatRequest,
@@ -45,6 +48,7 @@ async fn route_once(
     Ok((ctx, request))
 }
 
+// Fetches the typed routing decision with a clear test error when missing.
 fn decision(ctx: &ProxyContext) -> Result<&RandomRoutingDecision> {
     match ctx.get::<RandomRoutingDecision>() {
         Some(decision) => Ok(decision),
@@ -54,6 +58,7 @@ fn decision(ctx: &ProxyContext) -> Result<&RandomRoutingDecision> {
     }
 }
 
+// Probability zero is a hard weak route and should preserve request payload fields.
 #[tokio::test]
 async fn probability_zero_always_routes_to_weak_and_preserves_body_fields() -> Result<()> {
     let processor = RandomRoutingRequestProcessor::new(config(0.0, 7)?)?;
@@ -62,10 +67,9 @@ async fn probability_zero_always_routes_to_weak_and_preserves_body_fields() -> R
     assert_eq!(request.model(), Some("weak-model"));
     assert_eq!(request.body()["messages"][0]["content"], "keep me");
     assert_eq!(request.body()["temperature"], 0.3);
-    assert_eq!(ctx.selected_model, Some(ModelId::from_static("weak-model")));
     assert_eq!(
-        ctx.selected_target,
-        Some(LlmTargetId::from_static("weak-target"))
+        ctx.selected_target(),
+        Some(&LlmTargetId::from_static("weak-target"))
     );
 
     let decision = decision(&ctx)?;
@@ -77,6 +81,7 @@ async fn probability_zero_always_routes_to_weak_and_preserves_body_fields() -> R
     Ok(())
 }
 
+// Probability one is a hard strong route.
 #[tokio::test]
 async fn probability_one_always_routes_to_strong() -> Result<()> {
     let processor = RandomRoutingRequestProcessor::new(config(1.0, 7)?)?;
@@ -84,17 +89,14 @@ async fn probability_one_always_routes_to_strong() -> Result<()> {
 
     assert_eq!(request.model(), Some("strong-model"));
     assert_eq!(
-        ctx.selected_model,
-        Some(ModelId::from_static("strong-model"))
-    );
-    assert_eq!(
-        ctx.selected_target,
-        Some(LlmTargetId::from_static("strong-target"))
+        ctx.selected_target(),
+        Some(&LlmTargetId::from_static("strong-target"))
     );
     assert_eq!(decision(&ctx)?.tier, RandomRoutingTier::Strong);
     Ok(())
 }
 
+// Equal seeds should produce identical routing sequences across processors.
 #[tokio::test]
 async fn seeded_processors_produce_the_same_routing_sequence() -> Result<()> {
     let left = RandomRoutingRequestProcessor::new(config(0.5, 42)?)?;
@@ -115,6 +117,7 @@ async fn seeded_processors_produce_the_same_routing_sequence() -> Result<()> {
     Ok(())
 }
 
+// Malformed request bodies should be repaired into an object with the selected model.
 #[tokio::test]
 async fn malformed_non_object_request_body_is_recovered_with_selected_model() -> Result<()> {
     let processor = RandomRoutingRequestProcessor::new(config(1.0, 11)?)?;
@@ -124,6 +127,7 @@ async fn malformed_non_object_request_body_is_recovered_with_selected_model() ->
     Ok(())
 }
 
+// Invalid probabilities must fail during processor construction, not at call time.
 #[test]
 fn invalid_probability_is_rejected_before_processing_requests() -> Result<()> {
     for value in [-0.1, 1.1, f64::NAN, f64::INFINITY] {
@@ -149,6 +153,7 @@ fn invalid_probability_is_rejected_before_processing_requests() -> Result<()> {
     Ok(())
 }
 
+// LLM target serde remains compatible with Python-authored configs.
 #[test]
 fn llm_target_format_wire_values_match_python_config_contract() -> Result<()> {
     assert_eq!(
@@ -196,6 +201,7 @@ fn llm_target_format_wire_values_match_python_config_contract() -> Result<()> {
     Ok(())
 }
 
+// Random routing config defaults remain stable and accept inclusive boundaries.
 #[test]
 fn random_routing_config_defaults_and_accepts_boundary_probabilities() -> Result<()> {
     let base = RandomRoutingProcessorConfig::new(

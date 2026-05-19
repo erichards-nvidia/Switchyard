@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Tests for typed central component config and chain construction.
+//! Tests for typed central component config and route construction.
 
 mod support;
 
@@ -12,11 +12,10 @@ use async_trait::async_trait;
 use parking_lot::Mutex;
 use serde_json::json;
 use switchyard_components::{
-    BackendConfig, BuildResources, ChainConfig, ComponentCatalog, MiddlewareConfig,
-    MultiLlmBackendConfig, PipelineConfig, RandomRoutingDecision,
-    RandomRoutingRequestProcessorConfig, RequestProcessorConfig, ResponseProcessorConfig,
-    StatsLlmBackendConfig, StatsRequestProcessorConfig, StatsResponseProcessorConfig,
-    SwitchyardConfig, SwitchyardTable,
+    BackendConfig, BuildResources, ComponentCatalog, MiddlewareConfig, MultiLlmBackendConfig,
+    PipelineConfig, RandomRoutingDecision, RandomRoutingRequestProcessorConfig,
+    RequestProcessorConfig, ResponseProcessorConfig, RouteConfig, StatsLlmBackendConfig,
+    StatsRequestProcessorConfig, StatsResponseProcessorConfig, SwitchyardConfig, SwitchyardTable,
 };
 use switchyard_core::{
     BackendId, ChatRequest, ChatRequestType, ChatResponse, ComponentId, LlmBackend, LlmTargetId,
@@ -28,6 +27,20 @@ use support::config::{
 };
 use support::SequenceServer;
 
+// Guards the default: configured targets are not public server routes.
+#[test]
+fn config_does_not_publish_targets_unless_exposed() -> TestResult {
+    let config = minimal_openai_config()?;
+    let table = config.build()?;
+
+    assert_eq!(table.len(), 1);
+    assert!(table.contains(&ModelId::from_static("primary-profile")));
+    assert!(!table.contains(&ModelId::from_static("primary")));
+    assert!(!table.contains(&ModelId::from_static("primary-model")));
+    Ok(())
+}
+
+// Covers a full table with routed profiles, direct profiles, exposed targets, and shared stats.
 #[tokio::test]
 async fn config_builds_runnable_table_with_shared_components() -> TestResult {
     let server = SequenceServer::json(vec![
@@ -59,6 +72,34 @@ async fn config_builds_runnable_table_with_shared_components() -> TestResult {
                 }
             }),
         ),
+        (
+            200,
+            json!({
+                "id": "chatcmpl-direct-strong",
+                "object": "chat.completion",
+                "model": "strong-model",
+                "choices": [],
+                "usage": {
+                    "prompt_tokens": 5,
+                    "completion_tokens": 6,
+                    "total_tokens": 11
+                }
+            }),
+        ),
+        (
+            200,
+            json!({
+                "id": "chatcmpl-direct-weak",
+                "object": "chat.completion",
+                "model": "weak-model",
+                "choices": [],
+                "usage": {
+                    "prompt_tokens": 1,
+                    "completion_tokens": 2,
+                    "total_tokens": 3
+                }
+            }),
+        ),
     ])?;
     let base_url = format!("{}/v1", server.base_url());
     let strong = openai_target("strong", "strong-model", &base_url)?;
@@ -68,12 +109,17 @@ async fn config_builds_runnable_table_with_shared_components() -> TestResult {
     let stats_out_id = ComponentId::from_static("stats_out");
     let raw_router_id = BackendId::from_static("raw-router");
     let router_id = BackendId::from_static("router");
-    let random_chain = ModelId::from_static("random-profile");
-    let direct_chain = ModelId::from_static("direct-default");
+    let random_route = ModelId::from_static("random-profile");
+    let direct_route = ModelId::from_static("direct-default");
+    let mut targets = target_map([strong.clone(), weak.clone()]);
+    // Direct target serving is explicit so this test opts both targets in.
+    for target in targets.values_mut() {
+        target.expose = true;
+    }
 
     let config = SwitchyardConfig {
         components: ComponentCatalog::new(
-            target_map([strong.clone(), weak.clone()]),
+            targets,
             BTreeMap::from([
                 (
                     stats_in_id.clone(),
@@ -107,17 +153,17 @@ async fn config_builds_runnable_table_with_shared_components() -> TestResult {
                 BackendConfig::Stats(StatsLlmBackendConfig::new(raw_router_id)),
             ),
         ]),
-        chains: BTreeMap::from([
+        routes: BTreeMap::from([
             (
-                random_chain.clone(),
-                ChainConfig::with_pipeline(
+                random_route.clone(),
+                RouteConfig::with_pipeline(
                     router_id.clone(),
                     PipelineConfig::new([stats_in_id.clone(), route_id], [stats_out_id.clone()]),
                 ),
             ),
             (
-                direct_chain.clone(),
-                ChainConfig::with_pipeline(
+                direct_route.clone(),
+                RouteConfig::with_pipeline(
                     router_id,
                     PipelineConfig::new([stats_in_id], [stats_out_id]),
                 ),
@@ -126,22 +172,31 @@ async fn config_builds_runnable_table_with_shared_components() -> TestResult {
     };
     let table = config.build()?;
 
-    assert_eq!(table.len(), 2);
-    assert!(table.contains(&random_chain));
-    assert!(table.contains(&direct_chain));
+    // Two named routes plus each exposed target ID and target model.
+    assert_eq!(table.len(), 6);
+    assert!(table.contains(&random_route));
+    assert!(table.contains(&direct_route));
+    assert!(table.contains(&ModelId::from_static("strong")));
+    assert!(table.contains(&ModelId::from_static("weak")));
+    assert!(table.contains(&ModelId::from_static("strong-model")));
+    assert!(table.contains(&ModelId::from_static("weak-model")));
     assert_eq!(
         table
             .model_entries()
-            .iter()
+            .into_iter()
             .map(|entry| entry.model_id.clone())
             .collect::<Vec<_>>(),
-        vec![direct_chain.clone(), random_chain.clone()]
+        vec![
+            direct_route.clone(),
+            random_route.clone(),
+            ModelId::from_static("strong"),
+            ModelId::from_static("strong-model"),
+            ModelId::from_static("weak"),
+            ModelId::from_static("weak-model")
+        ]
     );
-    assert!(table
-        .model_entries()
-        .iter()
-        .all(|entry| entry.factory_id.is_none()));
 
+    // The random route selects the strong target because the probability is 1.0.
     let routed = table
         .call(ChatRequest::openai_chat(json!({
             "model": "random-profile",
@@ -154,6 +209,7 @@ async fn config_builds_runnable_table_with_shared_components() -> TestResult {
         Some(&json!("strong-model"))
     );
 
+    // The direct route falls back to the Multi-LLM default target.
     let direct = table
         .call(ChatRequest::openai_chat(json!({
             "model": "direct-default",
@@ -166,35 +222,70 @@ async fn config_builds_runnable_table_with_shared_components() -> TestResult {
         Some(&json!("weak-model"))
     );
 
+    // The exposed target ID bypasses routing and calls the strong backend directly.
+    let direct_target = table
+        .call(ChatRequest::openai_chat(json!({
+            "model": "strong",
+            "messages": [],
+            "stream": false
+        })))
+        .await?;
+    assert_eq!(
+        direct_target.body().and_then(|body| body.get("model")),
+        Some(&json!("strong-model"))
+    );
+
+    // The exposed target model alias reaches the same direct target path.
+    let direct_target_model = table
+        .call(ChatRequest::openai_chat(json!({
+            "model": "weak-model",
+            "messages": [],
+            "stream": false
+        })))
+        .await?;
+    assert_eq!(
+        direct_target_model
+            .body()
+            .and_then(|body| body.get("model")),
+        Some(&json!("weak-model"))
+    );
+
+    // The upstream mock confirms the final model rewrite per call.
     let captured = server.captured()?;
-    assert_eq!(captured.len(), 2);
+    assert_eq!(captured.len(), 4);
     assert_eq!(captured[0].path, "/v1/chat/completions");
     assert_eq!(captured[0].body["model"], json!("strong-model"));
     assert_eq!(captured[1].path, "/v1/chat/completions");
     assert_eq!(captured[1].body["model"], json!("weak-model"));
+    assert_eq!(captured[2].path, "/v1/chat/completions");
+    assert_eq!(captured[2].body["model"], json!("strong-model"));
+    assert_eq!(captured[3].path, "/v1/chat/completions");
+    assert_eq!(captured[3].body["model"], json!("weak-model"));
 
+    // Stats should aggregate named routes and direct target routes together.
     let snapshot = table.resources().stats_accumulator().snapshot()?;
-    assert_eq!(snapshot.total_requests, 2);
-    assert_eq!(snapshot.total_tokens.prompt, 12);
-    assert_eq!(snapshot.total_tokens.completion, 6);
-    assert_eq!(snapshot.routing_overhead.count, 2);
+    assert_eq!(snapshot.total_requests, 4);
+    assert_eq!(snapshot.total_tokens.prompt, 18);
+    assert_eq!(snapshot.total_tokens.completion, 14);
+    assert_eq!(snapshot.routing_overhead.count, 4);
     let strong_stats = snapshot
         .models
         .get("strong-model")
         .ok_or_else(|| SwitchyardError::Other("strong model stats missing".to_string()))?;
-    assert_eq!(strong_stats.calls, 1);
-    assert_eq!(strong_stats.model_call_latency.count, 1);
+    assert_eq!(strong_stats.calls, 2);
+    assert_eq!(strong_stats.model_call_latency.count, 2);
     let weak_stats = snapshot
         .models
         .get("weak-model")
         .ok_or_else(|| SwitchyardError::Other("weak model stats missing".to_string()))?;
-    assert_eq!(weak_stats.calls, 1);
-    assert_eq!(weak_stats.model_call_latency.count, 1);
+    assert_eq!(weak_stats.calls, 2);
+    assert_eq!(weak_stats.model_call_latency.count, 2);
     Ok(())
 }
 
+// Ensures JSON config deserializes into a runnable multi-route table.
 #[tokio::test]
-async fn structured_config_deserializes_and_runs_multi_chain_table() -> TestResult {
+async fn structured_config_deserializes_and_runs_multi_route_table() -> TestResult {
     let server = SequenceServer::json(vec![
         (
             200,
@@ -228,7 +319,7 @@ async fn structured_config_deserializes_and_runs_multi_chain_table() -> TestResu
     let base_url = format!("{}/v1", server.base_url());
 
     let config: SwitchyardConfig = serde_json::from_value(json!({
-        "chain": {
+        "route": {
             "direct-default": {
                 "backend": "router",
                 "request_pipeline": ["stats_in"],
@@ -240,26 +331,20 @@ async fn structured_config_deserializes_and_runs_multi_chain_table() -> TestResu
                 "response_pipeline": ["stats_out"]
             }
         },
-        "targets": {
+        "target": {
             "strong": {
-                "id": "strong",
                 "model": "strong-model",
                 "format": "openai",
-                "endpoint": {
-                    "base_url": base_url,
-                    "api_key": "test-key",
-                    "timeout_secs": 5.0
-                }
+                "base_url": base_url,
+                "api_key": "test-key",
+                "timeout_secs": 5.0
             },
             "weak": {
-                "id": "weak",
                 "model": "weak-model",
                 "format": "openai",
-                "endpoint": {
-                    "base_url": base_url,
-                    "api_key": "test-key",
-                    "timeout_secs": 5.0
-                }
+                "base_url": base_url,
+                "api_key": "test-key",
+                "timeout_secs": 5.0
             }
         },
         "request_processors": {
@@ -320,6 +405,92 @@ async fn structured_config_deserializes_and_runs_multi_chain_table() -> TestResu
     Ok(())
 }
 
+// Verifies shared endpoint definitions can be reused and selectively overridden.
+#[tokio::test]
+async fn shared_endpoint_definitions_are_reused_and_can_be_overridden_per_target() -> TestResult {
+    let server = SequenceServer::json(vec![
+        (
+            200,
+            json!({
+                "id": "chatcmpl-strong",
+                "object": "chat.completion",
+                "model": "strong-model",
+                "choices": [],
+            }),
+        ),
+        (
+            200,
+            json!({
+                "id": "chatcmpl-weak",
+                "object": "chat.completion",
+                "model": "weak-model",
+                "choices": [],
+            }),
+        ),
+    ])?;
+    let base_url = format!("{}/v1", server.base_url());
+
+    let config: SwitchyardConfig = serde_json::from_value(json!({
+        "route": {
+            "direct-strong": {"backend": "strong-backend"},
+            "direct-weak": {"backend": "weak-backend"}
+        },
+        "endpoint": {
+            "shared-openai": {
+                "base_url": base_url,
+                "api_key": "shared-key",
+                "timeout_secs": 5.0
+            }
+        },
+        "target": {
+            "strong": {
+                "model": "strong-model",
+                "format": "openai",
+                "endpoint": "shared-openai"
+            },
+            "weak": {
+                "model": "weak-model",
+                "format": "openai",
+                "endpoint": "shared-openai",
+                "api_key": "weak-key"
+            }
+        },
+        "backends": {
+            "strong-backend": {"type": "openai_native", "target": "strong"},
+            "weak-backend": {"type": "openai_native", "target": "weak"}
+        }
+    }))?;
+    let table = config.build()?;
+
+    table
+        .call(ChatRequest::openai_chat(json!({
+            "model": "direct-strong",
+            "messages": [],
+            "stream": false
+        })))
+        .await?;
+    table
+        .call(ChatRequest::openai_chat(json!({
+            "model": "direct-weak",
+            "messages": [],
+            "stream": false
+        })))
+        .await?;
+
+    let captured = server.captured()?;
+    assert_eq!(captured[0].path, "/v1/chat/completions");
+    assert_eq!(captured[0].body["model"], json!("strong-model"));
+    assert_eq!(
+        captured[0].header("authorization"),
+        Some("Bearer shared-key")
+    );
+    assert_eq!(captured[1].path, "/v1/chat/completions");
+    assert_eq!(captured[1].body["model"], json!("weak-model"));
+    assert_eq!(captured[1].header("authorization"), Some("Bearer weak-key"));
+    Ok(())
+}
+
+// Builds middleware without a backend so pipeline-only config remains useful.
 #[tokio::test]
 async fn middleware_config_builds_bundle_without_backend() -> TestResult {
     let strong = openai_target("strong", "strong-model", "https://example.test/v1")?;
@@ -375,8 +546,10 @@ async fn middleware_config_builds_bundle_without_backend() -> TestResult {
         .await?;
 
     assert_eq!(routed.model(), Some("weak-model"));
-    assert_eq!(ctx.selected_model, Some(ModelId::from_static("weak-model")));
-    assert_eq!(ctx.selected_target, Some(LlmTargetId::from_static("weak")));
+    assert_eq!(
+        ctx.selected_target(),
+        Some(&LlmTargetId::from_static("weak"))
+    );
     let decision = ctx
         .get::<RandomRoutingDecision>()
         .ok_or_else(|| SwitchyardError::Other("random routing decision missing".to_string()))?;
@@ -405,6 +578,7 @@ async fn middleware_config_builds_bundle_without_backend() -> TestResult {
     Ok(())
 }
 
+// Verifies table dispatch fails cleanly when request model routing is impossible.
 #[tokio::test]
 async fn switchyard_table_dispatch_rejects_missing_and_unknown_models() -> TestResult {
     let table = minimal_openai_config()?.build()?;
@@ -434,24 +608,23 @@ async fn switchyard_table_dispatch_rejects_missing_and_unknown_models() -> TestR
     Ok(())
 }
 
+// Verifies startup rollback and reverse shutdown ordering for route tables.
 #[tokio::test]
 async fn switchyard_table_lifecycle_rolls_back_and_shuts_down_in_reverse_order() -> TestResult {
     let startup_log = Arc::new(Mutex::new(Vec::new()));
     let mut startup_table = SwitchyardTable::new();
     startup_table.insert(
         ModelId::from_static("first"),
-        BackendId::from_static("first-backend"),
         lifecycle_chain("first", startup_log.clone(), false, false),
     )?;
     startup_table.insert(
         ModelId::from_static("second"),
-        BackendId::from_static("second-backend"),
         lifecycle_chain("second", startup_log.clone(), true, false),
     )?;
 
     let error = error_from(
         startup_table.startup().await,
-        "table startup should surface the failing chain",
+        "table startup should surface the failing route",
     );
     assert!(error.to_string().contains("startup failed for second"));
     assert_eq!(
@@ -467,12 +640,10 @@ async fn switchyard_table_lifecycle_rolls_back_and_shuts_down_in_reverse_order()
     let mut shutdown_table = SwitchyardTable::new();
     shutdown_table.insert(
         ModelId::from_static("first"),
-        BackendId::from_static("first-backend"),
         lifecycle_chain("first", shutdown_log.clone(), false, true),
     )?;
     shutdown_table.insert(
         ModelId::from_static("second"),
-        BackendId::from_static("second-backend"),
         lifecycle_chain("second", shutdown_log.clone(), false, false),
     )?;
 
@@ -488,6 +659,7 @@ async fn switchyard_table_lifecycle_rolls_back_and_shuts_down_in_reverse_order()
     Ok(())
 }
 
+// Builds a one-backend chain whose lifecycle behavior is controlled by flags.
 fn lifecycle_chain(
     name: &'static str,
     log: Arc<Mutex<Vec<String>>>,
@@ -503,6 +675,7 @@ fn lifecycle_chain(
     Switchyard::builder().backend(backend).build()
 }
 
+// Backend stub used to observe startup and shutdown ordering.
 struct LifecycleBackend {
     name: &'static str,
     log: Arc<Mutex<Vec<String>>>,
@@ -512,10 +685,12 @@ struct LifecycleBackend {
 
 #[async_trait]
 impl LlmBackend for LifecycleBackend {
+    // The test backend only accepts OpenAI chat requests.
     fn supported_request_types(&self) -> &[ChatRequestType] {
         &[ChatRequestType::OpenAiChat]
     }
 
+    // The call path is intentionally successful; lifecycle methods own failures.
     async fn call(&self, _ctx: &mut ProxyContext, _request: &ChatRequest) -> Result<ChatResponse> {
         Ok(ChatResponse::openai_completion(json!({
             "id": format!("chatcmpl-{}", self.name),
@@ -523,6 +698,7 @@ impl LlmBackend for LifecycleBackend {
         })))
     }
 
+    // Records startup and optionally fails for rollback coverage.
     async fn startup(&self) -> Result<()> {
         self.log.lock().push(format!("start:{}", self.name));
         if self.fail_startup {
@@ -534,6 +710,7 @@ impl LlmBackend for LifecycleBackend {
         Ok(())
     }
 
+    // Records shutdown and optionally fails for first-error coverage.
     async fn shutdown(&self) -> Result<()> {
         self.log.lock().push(format!("shutdown:{}", self.name));
         if self.fail_shutdown {

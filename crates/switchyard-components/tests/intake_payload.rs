@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+//! Intake payload tests for Python-compatible payload shape and metadata.
+
 mod support;
 
 use serde_json::{json, Value};
@@ -10,8 +12,11 @@ use switchyard_components::{
 };
 use switchyard_core::{ChatRequest, ChatRequestType, LlmTargetId, ModelId, ProxyContext, Result};
 
-use support::intake::{completion, completion_with_usage, openai_chat_request};
+use support::intake::{
+    completion, completion_with_usage, openai_chat_request, record_backend_selection,
+};
 
+// Test helper mirrors runtime telemetry version resolution.
 fn expected_switchyard_version() -> String {
     std::env::var("SWITCHYARD_VERSION")
         .ok()
@@ -20,6 +25,7 @@ fn expected_switchyard_version() -> String {
         .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
 }
 
+// Responses requests are normalized to Chat payloads and synthetic stream IDs are hidden.
 #[test]
 fn payload_builder_normalizes_responses_request_and_omits_synthetic_external_id() -> Result<()> {
     let builder = IntakePayloadBuilder::new(IntakeSinkConfig {
@@ -31,7 +37,7 @@ fn payload_builder_normalizes_responses_request_and_omits_synthetic_external_id(
         "input": "say hi"
     }));
     let mut ctx = ProxyContext::new();
-    ctx.selected_model = Some(ModelId::from_static("gpt-4o"));
+    record_backend_selection(&mut ctx, ModelId::from_static("gpt-4o"));
     ctx.insert(RequestMetadata {
         intake: IntakeRequestMetadata {
             app: Some("codex".to_string()),
@@ -77,6 +83,7 @@ fn payload_builder_normalizes_responses_request_and_omits_synthetic_external_id(
     Ok(())
 }
 
+// Usage payloads should include timing, token counts, and known-model costs.
 #[test]
 fn payload_usage_block_carries_timing_tokens_and_known_model_cost() -> Result<()> {
     let builder = IntakePayloadBuilder::new(IntakeSinkConfig {
@@ -85,7 +92,7 @@ fn payload_usage_block_carries_timing_tokens_and_known_model_cost() -> Result<()
     });
     let request = openai_chat_request("openai/openai/gpt-5.2");
     let mut ctx = ProxyContext::new();
-    ctx.selected_model = Some(ModelId::from_static("openai/openai/gpt-5.2"));
+    record_backend_selection(&mut ctx, ModelId::from_static("openai/openai/gpt-5.2"));
     ctx.insert(IntakeRequestState {
         started_at_ms: 1_700_000_000_000,
         inbound_format: ChatRequestType::OpenAiChat,
@@ -134,12 +141,13 @@ fn payload_usage_block_carries_timing_tokens_and_known_model_cost() -> Result<()
     Ok(())
 }
 
+// Random routing decisions should survive into intake routing metadata.
 #[test]
 fn payload_carries_random_routing_metadata_from_typed_context() -> Result<()> {
     let builder = IntakePayloadBuilder::new(IntakeSinkConfig::default());
     let request = openai_chat_request("client-model");
     let mut ctx = ProxyContext::new();
-    ctx.selected_model = Some(ModelId::from_static("weak-model"));
+    record_backend_selection(&mut ctx, ModelId::from_static("weak-model"));
     ctx.insert(RandomRoutingDecision {
         tier: RandomRoutingTier::Weak,
         selected_target: LlmTargetId::from_static("weak"),
@@ -171,6 +179,7 @@ fn payload_carries_random_routing_metadata_from_typed_context() -> Result<()> {
     Ok(())
 }
 
+// Generic stats route labels fill the routing payload when no router decision exists.
 #[test]
 fn payload_carries_custom_route_label_when_no_random_decision_exists() -> Result<()> {
     let builder = IntakePayloadBuilder::new(IntakeSinkConfig::default());
@@ -200,6 +209,7 @@ fn payload_carries_custom_route_label_when_no_random_decision_exists() -> Result
     Ok(())
 }
 
+// Unknown models still report token usage but do not invent prices.
 #[test]
 fn payload_usage_omits_cost_for_unknown_model_even_with_tokens() -> Result<()> {
     let builder = IntakePayloadBuilder::new(IntakeSinkConfig {
@@ -208,7 +218,7 @@ fn payload_usage_omits_cost_for_unknown_model_even_with_tokens() -> Result<()> {
     });
     let request = openai_chat_request("made-up-model");
     let mut ctx = ProxyContext::new();
-    ctx.selected_model = Some(ModelId::from_static("made-up-model"));
+    record_backend_selection(&mut ctx, ModelId::from_static("made-up-model"));
     ctx.insert(IntakeRequestState {
         started_at_ms: 1_700_000_000_000,
         inbound_format: ChatRequestType::OpenAiChat,
@@ -240,6 +250,7 @@ fn payload_usage_omits_cost_for_unknown_model_even_with_tokens() -> Result<()> {
     Ok(())
 }
 
+// Known models without token usage should not produce partial cost estimates.
 #[test]
 fn payload_usage_omits_cost_when_tokens_are_missing_for_known_model() -> Result<()> {
     let builder = IntakePayloadBuilder::new(IntakeSinkConfig {
@@ -248,7 +259,7 @@ fn payload_usage_omits_cost_when_tokens_are_missing_for_known_model() -> Result<
     });
     let request = openai_chat_request("openai/openai/gpt-5.2");
     let mut ctx = ProxyContext::new();
-    ctx.selected_model = Some(ModelId::from_static("openai/openai/gpt-5.2"));
+    record_backend_selection(&mut ctx, ModelId::from_static("openai/openai/gpt-5.2"));
     ctx.insert(IntakeRequestState {
         started_at_ms: 1_700_000_000_000,
         inbound_format: ChatRequestType::OpenAiChat,
@@ -275,6 +286,7 @@ fn payload_usage_omits_cost_when_tokens_are_missing_for_known_model() -> Result<
     Ok(())
 }
 
+// Missing backend selection should be represented as null, not as the request model.
 #[test]
 fn payload_usage_uses_null_model_when_served_model_is_missing() -> Result<()> {
     let builder = IntakePayloadBuilder::new(IntakeSinkConfig {

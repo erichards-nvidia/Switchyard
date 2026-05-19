@@ -15,7 +15,7 @@ rather than from memory.
 If your change also touches code you have not yet read, run [`switchyard-codebase-exploration`](../switchyard-codebase-exploration/SKILL.md) first so the validation set covers the real impact, not just the diff surface.
 
 Rust crates under `crates/` (`switchyard-core`, `switchyard-translation`,
-`switchyard-components`, `switchyard-py`) are active on the Rust core branch.
+`switchyard-components`, `switchyard-server`, `switchyard-py`) are active on the Rust core branch.
 For Rust-touching diffs, include `cargo fmt --all --check`, `cargo clippy --workspace
 --all-targets -- -D warnings`, and the smallest trustworthy `cargo test` scope;
 use `cargo test --workspace` before calling a broad Rust MR ready.
@@ -28,6 +28,7 @@ use `cargo test --workspace` before calling a broad Rust MR ready.
 | Pre-PR hermetic gate (default) | `uv run ruff check . && uv run mypy switchyard && uv run pytest tests/ -v -m "not integration"` |
 | Mirror CI pytest with no live creds | `env -u NVIDIA_API_KEY -u OPENAI_API_KEY -u ANTHROPIC_API_KEY uv run pytest tests/ -v` |
 | Rust component crate change | `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test -p switchyard-components` |
+| Rust server crate change | `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test -p switchyard-server` |
 | Broad Rust crate change | `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace` |
 | Slim-install regression guard | see [Slim-install smoke gate](#slim-install-smoke-gate) |
 | Live e2e (only on explicit user request) | `NVIDIA_API_KEY=… uv run pytest tests/e2e/ -v -m integration --no-x --maxfail=10` |

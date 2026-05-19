@@ -14,10 +14,13 @@ use crate::ids::{LlmTargetId, ModelId};
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BackendFormat {
+    /// Format has not been resolved yet and must not reach native backend build.
     #[default]
     Auto,
+    /// OpenAI-compatible chat/responses wire format.
     #[serde(rename = "openai")]
     OpenAi,
+    /// Anthropic Messages wire format.
     Anthropic,
 }
 
@@ -25,18 +28,40 @@ pub enum BackendFormat {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EndpointConfig {
+    /// Optional upstream base URL, usually ending in `/v1`.
     pub base_url: Option<String>,
+    /// Optional upstream API key; environment fallback remains backend-specific.
     pub api_key: Option<String>,
+    /// Optional upstream request timeout in seconds.
     pub timeout_secs: Option<f64>,
+}
+
+impl EndpointConfig {
+    /// Merges a shared endpoint with target-local overrides.
+    ///
+    /// Fields set directly on the target win over fields inherited from the
+    /// shared endpoint definition.
+    pub fn with_overrides(&self, overrides: &Self) -> Self {
+        Self {
+            base_url: overrides.base_url.clone().or_else(|| self.base_url.clone()),
+            api_key: overrides.api_key.clone().or_else(|| self.api_key.clone()),
+            timeout_secs: overrides.timeout_secs.or(self.timeout_secs),
+        }
+    }
 }
 
 /// A concrete upstream model target that routing processors can select.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LlmTarget {
+    /// Stable target ID used by routers and config references.
     pub id: LlmTargetId,
+    /// Upstream model name sent to the provider.
     pub model: ModelId,
+    /// Native wire format expected by the upstream target.
     pub format: BackendFormat,
+    /// Connection settings for the upstream target.
+    #[serde(default)]
     pub endpoint: EndpointConfig,
     /// Per-target outbound request extensions, merged into the request
     /// body by the wire-specific backend before the upstream call.

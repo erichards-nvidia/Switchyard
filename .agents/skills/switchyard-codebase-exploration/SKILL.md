@@ -8,6 +8,7 @@ description: Use when modifying, debugging, reviewing, refactoring, renaming, re
 > Rust crates under `crates/` are active on the Rust core branch. The current
 > `codebase_map.py` helper still scans Python sources only, so Rust migration
 > work must manually inspect `crates/switchyard-core`, `crates/switchyard-components`,
+> `crates/switchyard-server`,
 > `crates/switchyard-translation`, `crates/switchyard-py`, and `crates/*/tests`.
 > Direct PyO3 bindings for concrete components live under
 > `crates/switchyard-py/src/component_bindings/` with Python lazy exports in

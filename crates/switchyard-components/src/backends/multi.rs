@@ -15,11 +15,12 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use switchyard_core::{
-    ChatRequest, ChatRequestType, ChatResponse, LlmBackend, LlmTarget, LlmTargetId, ModelId,
-    ProxyContext, Result, SwitchyardError,
+    ChatRequest, ChatRequestType, ChatResponse, LlmBackend, LlmTarget, LlmTargetId, ProxyContext,
+    Result, SwitchyardError,
 };
 
 use super::config::{BackendBuildContext, BackendConfigContext, BackendConfigSpec};
+use super::{BackendSelection, BackendSelectionReason};
 
 const DEFAULT_SUPPORTED_REQUEST_TYPES: [ChatRequestType; 3] = [
     ChatRequestType::OpenAiChat,
@@ -27,38 +28,18 @@ const DEFAULT_SUPPORTED_REQUEST_TYPES: [ChatRequestType; 3] = [
     ChatRequestType::Anthropic,
 ];
 
-/// How `MultiLlmBackend` chose the target for a request.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MultiLlmSelectionReason {
-    /// A router or caller set `ProxyContext.selected_target`.
-    ContextTarget,
-    /// The backend was configured with a deterministic default target.
-    DefaultTarget,
-    /// Only one target is configured, so there is no routing ambiguity.
-    SingleTarget,
-    /// The inbound request model uniquely matched a configured target model.
-    RequestModel,
-}
-
-/// Typed record of the target selected by `MultiLlmBackend`.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct MultiLlmBackendSelection {
-    pub target_id: LlmTargetId,
-    pub model: ModelId,
-    pub original_model: Option<String>,
-    pub reason: MultiLlmSelectionReason,
-}
-
 /// Declarative config for a multi-target backend.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MultiLlmBackendConfig {
+    /// Target IDs this backend is allowed to serve.
     pub targets: Vec<LlmTargetId>,
+    /// Optional target used when no processor selected a target.
     #[serde(default)]
     pub default_target: Option<LlmTargetId>,
 }
 
+/// Resolved multi-LLM config with concrete target definitions.
 pub(crate) struct ResolvedMultiLlmBackendConfig {
     targets: Vec<LlmTarget>,
     default_target: Option<LlmTargetId>,
@@ -83,6 +64,7 @@ impl MultiLlmBackendConfig {
 impl BackendConfigSpec for MultiLlmBackendConfig {
     type Resolved = ResolvedMultiLlmBackendConfig;
 
+    // Resolves and validates target references before runtime build.
     fn resolve(&self, context: &BackendConfigContext<'_>) -> Result<Self::Resolved> {
         if self.targets.is_empty() {
             return Err(SwitchyardError::InvalidConfig(
@@ -105,6 +87,7 @@ impl BackendConfigSpec for MultiLlmBackendConfig {
         })
     }
 
+    // Builds one native child backend for each resolved target.
     fn build_resolved(
         &self,
         resolved: Self::Resolved,
@@ -123,6 +106,7 @@ impl BackendConfigSpec for MultiLlmBackendConfig {
         Ok(Arc::new(backend))
     }
 
+    // Reports the target set this backend can accept from request processors.
     fn accepted_targets(
         &self,
         context: &BackendConfigContext<'_>,
@@ -139,7 +123,9 @@ impl BackendConfigSpec for MultiLlmBackendConfig {
 /// One configured upstream target and the backend that can call it.
 #[derive(Clone)]
 pub struct LlmTargetBackend {
+    // Target metadata used for model rewriting and public stats.
     target: LlmTarget,
+    // Backend implementation that executes calls for the target.
     backend: Arc<dyn LlmBackend>,
 }
 
@@ -172,8 +158,11 @@ impl fmt::Debug for LlmTargetBackend {
 /// Backend that delegates each request to one of several configured targets.
 #[derive(Clone)]
 pub struct MultiLlmBackend {
+    // Target/backends are stored in lifecycle order.
     targets: Vec<LlmTargetBackend>,
+    // Request formats advertised by this backend.
     supported_request_types: Vec<ChatRequestType>,
+    // Deterministic fallback when no router selected a target.
     default_target_id: Option<LlmTargetId>,
 }
 
@@ -231,17 +220,20 @@ impl MultiLlmBackend {
         &'a self,
         ctx: &ProxyContext,
         request: &ChatRequest,
-    ) -> Result<(&'a LlmTargetBackend, MultiLlmSelectionReason)> {
-        if let Some(target_id) = &ctx.selected_target {
+    ) -> Result<(&'a LlmTargetBackend, BackendSelectionReason)> {
+        // Explicit context selection wins because request processors are the
+        // routing policy layer.
+        if let Some(target_id) = ctx.selected_target() {
             let Some(target) = self.target(target_id) else {
                 return Err(SwitchyardError::InvalidConfig(format!(
                     "selected target {target_id} is not configured; known targets: {}",
                     self.known_target_ids()
                 )));
             };
-            return Ok((target, MultiLlmSelectionReason::ContextTarget));
+            return Ok((target, BackendSelectionReason::ContextTarget));
         }
 
+        // A configured default only applies when no processor selected a target.
         if let Some(target_id) = &self.default_target_id {
             let Some(target) = self.target(target_id) else {
                 return Err(SwitchyardError::InvalidConfig(format!(
@@ -249,25 +241,29 @@ impl MultiLlmBackend {
                     self.known_target_ids()
                 )));
             };
-            return Ok((target, MultiLlmSelectionReason::DefaultTarget));
+            return Ok((target, BackendSelectionReason::DefaultTarget));
         }
 
+        // A single-target backend is unambiguous even without a router.
         if self.targets.len() == 1 {
             let Some(target) = self.targets.first() else {
                 return Err(SwitchyardError::InvalidConfig(
                     "MultiLlmBackend requires at least one target".to_string(),
                 ));
             };
-            return Ok((target, MultiLlmSelectionReason::SingleTarget));
+            return Ok((target, BackendSelectionReason::SingleTarget));
         }
 
+        // As a final convenience, match the request model to a unique target
+        // model. Duplicate matches remain ambiguous.
         self.target_for_request_model(request)
     }
 
+    /// Selects a target by matching the request model to configured target models.
     fn target_for_request_model<'a>(
         &'a self,
         request: &ChatRequest,
-    ) -> Result<(&'a LlmTargetBackend, MultiLlmSelectionReason)> {
+    ) -> Result<(&'a LlmTargetBackend, BackendSelectionReason)> {
         let Some(model) = request.model() else {
             return Err(self.missing_selection_error(None));
         };
@@ -279,7 +275,7 @@ impl MultiLlmBackend {
             .collect::<Vec<_>>();
 
         match matches.as_slice() {
-            [target] => Ok((*target, MultiLlmSelectionReason::RequestModel)),
+            [target] => Ok((*target, BackendSelectionReason::RequestModel)),
             [] => Err(self.missing_selection_error(Some(model))),
             _ => Err(SwitchyardError::InvalidConfig(format!(
                 "request model {model:?} matches multiple targets; set selected_target explicitly"
@@ -287,16 +283,18 @@ impl MultiLlmBackend {
         }
     }
 
+    /// Builds the error used when no routing signal identifies one target.
     fn missing_selection_error(&self, request_model: Option<&str>) -> SwitchyardError {
         let request_model = request_model
             .map(|model| format!(" and request model {model:?} did not match a configured target"))
             .unwrap_or_default();
         SwitchyardError::InvalidConfig(format!(
-            "MultiLlmBackend has multiple targets but no selected_target{request_model}; known targets: {}",
+                "MultiLlmBackend has multiple targets but no selected target{request_model}; known targets: {}",
             self.known_target_ids()
         ))
     }
 
+    /// Formats configured target IDs for diagnostics.
     fn known_target_ids(&self) -> String {
         self.targets
             .iter()
@@ -326,10 +324,12 @@ impl fmt::Debug for MultiLlmBackend {
 
 #[async_trait]
 impl LlmBackend for MultiLlmBackend {
+    // Returns request formats this backend accepts before delegation.
     fn supported_request_types(&self) -> &[ChatRequestType] {
         &self.supported_request_types
     }
 
+    // Rewrites the request model to the selected target and delegates once.
     async fn call(&self, ctx: &mut ProxyContext, request: &ChatRequest) -> Result<ChatResponse> {
         let request_type = request.request_type();
         if !self.supported_request_types.contains(&request_type) {
@@ -343,18 +343,19 @@ impl LlmBackend for MultiLlmBackend {
         let mut routed_request = request.clone();
         routed_request.set_model(target.target.model.as_str());
 
-        ctx.selected_target = Some(target.target.id.clone());
-        ctx.selected_model = Some(target.target.model.clone());
-        let _ = ctx.insert(MultiLlmBackendSelection {
-            target_id: target.target.id.clone(),
-            model: target.target.model.clone(),
-            original_model: request.model().map(str::to_string),
+        // Stamping BackendSelection lets stats processors attribute the final
+        // provider call without coupling to this backend's internals.
+        let _ = ctx.insert(BackendSelection::for_target(
+            target.target.id.clone(),
+            target.target.model.clone(),
+            request.model().map(str::to_string),
             reason,
-        });
+        ));
 
         target.backend.call(ctx, &routed_request).await
     }
 
+    // Starts child backends in configured order and rolls back on failure.
     async fn startup(&self) -> Result<()> {
         let mut started: Vec<&LlmTargetBackend> = Vec::new();
         for target in &self.targets {
@@ -369,6 +370,7 @@ impl LlmBackend for MultiLlmBackend {
         Ok(())
     }
 
+    // Shuts child backends down in reverse order while preserving first error.
     async fn shutdown(&self) -> Result<()> {
         let mut first_error = None;
         for target in self.targets.iter().rev() {
@@ -383,6 +385,7 @@ impl LlmBackend for MultiLlmBackend {
     }
 }
 
+/// Validates constructor invariants for target lists.
 fn validate_targets(targets: &[LlmTargetBackend]) -> Result<()> {
     if targets.is_empty() {
         return Err(SwitchyardError::InvalidConfig(
@@ -402,6 +405,7 @@ fn validate_targets(targets: &[LlmTargetBackend]) -> Result<()> {
     Ok(())
 }
 
+/// Deduplicates request types while preserving caller order.
 fn normalize_request_types(
     request_types: impl IntoIterator<Item = ChatRequestType>,
 ) -> Result<Vec<ChatRequestType>> {

@@ -15,13 +15,17 @@ use crate::intake::{
     IntakeSink, IntakeSinkConfig, IntakeStreamCapture, IntakeStreamFormat,
 };
 
+/// Response processor that converts completed responses into intake payloads.
 #[derive(Clone)]
 pub struct IntakeResponseProcessor {
+    /// Payload builder shared by buffered and streaming responses.
     builder: IntakePayloadBuilder,
+    /// Sink used to deliver payloads without blocking response correctness.
     sink: Arc<dyn IntakeSink>,
 }
 
 impl IntakeResponseProcessor {
+    /// Creates an intake response processor with an injected sink.
     pub fn new(config: IntakeSinkConfig, sink: Arc<dyn IntakeSink>) -> Self {
         Self {
             builder: IntakePayloadBuilder::new(config),
@@ -29,11 +33,13 @@ impl IntakeResponseProcessor {
         }
     }
 
+    /// Creates an intake response processor backed by the default HTTP sink.
     pub fn with_http_sink(config: IntakeSinkConfig) -> Result<Self> {
         let sink = Arc::new(HttpIntakeSink::new(config.clone())?);
         Ok(Self::new(config, sink))
     }
 
+    /// Returns the payload builder for tests and diagnostics.
     pub fn builder(&self) -> &IntakePayloadBuilder {
         &self.builder
     }
@@ -96,6 +102,7 @@ impl ResponseProcessor for IntakeResponseProcessor {
 }
 
 impl IntakeResponseProcessor {
+    /// Builds a payload for a buffered response using request state from context.
     fn buffered_payload(
         &self,
         ctx: &ProxyContext,
@@ -108,6 +115,8 @@ impl IntakeResponseProcessor {
     }
 }
 
+// Wraps a response stream, mirrors all events to the caller, and emits intake
+// after the upstream stream finishes.
 fn wrap_stream(
     mut stream: BoxResponseStream,
     builder: IntakePayloadBuilder,
@@ -142,6 +151,8 @@ fn wrap_stream(
     })
 }
 
+// Intake is deliberately fail-open: build and enqueue failures are logged but
+// never replace the user-visible LLM response.
 async fn enqueue_payload(sink: Arc<dyn IntakeSink>, payload: Result<serde_json::Value>) {
     match payload {
         Ok(payload) => {

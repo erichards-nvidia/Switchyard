@@ -8,7 +8,7 @@ mod support;
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use switchyard_components::{
-    AnthropicNativeBackend, OpenAiNativeBackend, OpenAiPassthroughBackend,
+    AnthropicNativeBackend, BackendSelection, OpenAiNativeBackend, OpenAiPassthroughBackend,
 };
 use switchyard_core::{
     BackendFormat, ChatRequest, ChatRequestType, ChatResponse, ChatResponseType, EndpointConfig,
@@ -18,6 +18,19 @@ use switchyard_core::{
 
 use support::{CapturedRequest, OneShotServer};
 
+// Reads the selected model stamped by the backend into context.
+fn selected_model(ctx: &ProxyContext) -> Option<&ModelId> {
+    ctx.get::<BackendSelection>()
+        .map(|selection| &selection.model)
+}
+
+// Reads the selected target stamped by native backends into context.
+fn selected_target(ctx: &ProxyContext) -> Option<&LlmTargetId> {
+    ctx.get::<BackendSelection>()
+        .and_then(|selection| selection.target_id.as_ref())
+}
+
+// Mirrors runtime telemetry header resolution for assertions.
 fn expected_switchyard_version_header() -> Option<String> {
     if env_value_opts_out(
         std::env::var("SWITCHYARD_TELEMETRY_OPT_OUT")
@@ -39,6 +52,7 @@ fn expected_switchyard_version_header() -> Option<String> {
     )
 }
 
+// Parses telemetry opt-out environment values like the production helper.
 fn env_value_opts_out(value: Option<&str>) -> bool {
     let Some(value) = value.map(str::trim) else {
         return false;
@@ -49,6 +63,7 @@ fn env_value_opts_out(value: Option<&str>) -> bool {
     )
 }
 
+// Builds a target with explicit endpoint credentials for native backend tests.
 fn target(
     format: BackendFormat,
     base_url: String,
@@ -68,6 +83,7 @@ fn target(
     Ok(target)
 }
 
+// Builds an OpenAI target fixture.
 fn openai_target(base_url: String) -> Result<LlmTarget> {
     target(
         BackendFormat::OpenAi,
@@ -77,6 +93,7 @@ fn openai_target(base_url: String) -> Result<LlmTarget> {
     )
 }
 
+// Builds an Anthropic target fixture.
 fn anthropic_target(base_url: String) -> Result<LlmTarget> {
     target(
         BackendFormat::Anthropic,
@@ -86,6 +103,7 @@ fn anthropic_target(base_url: String) -> Result<LlmTarget> {
     )
 }
 
+// Builds a passthrough OpenAI endpoint fixture.
 fn openai_endpoint(base_url: String) -> EndpointConfig {
     EndpointConfig {
         base_url: Some(base_url),
@@ -94,6 +112,7 @@ fn openai_endpoint(base_url: String) -> EndpointConfig {
     }
 }
 
+// Calls the OpenAI backend against a one-shot mock server.
 async fn openai_call(body: Value) -> Result<(ChatResponse, CapturedRequest, ProxyContext)> {
     let server = OneShotServer::json(
         200,
@@ -111,6 +130,7 @@ async fn openai_call(body: Value) -> Result<(ChatResponse, CapturedRequest, Prox
     Ok((response, server.captured()?, ctx))
 }
 
+// Drains JSON stream events and rejects unexpected text frames.
 async fn collect_json_events(response: ChatResponse) -> Result<Vec<Value>> {
     let mut stream = match response {
         ChatResponse::OpenAiStream(stream) | ChatResponse::AnthropicStream(stream) => stream,
@@ -135,6 +155,7 @@ async fn collect_json_events(response: ChatResponse) -> Result<Vec<Value>> {
     Ok(events)
 }
 
+// OpenAI native backends should only advertise OpenAI Chat input.
 #[test]
 fn openai_backend_is_openai_chat_only() -> Result<()> {
     let backend = OpenAiNativeBackend::new(openai_target("http://127.0.0.1:1/v1".to_string())?)?;
@@ -146,6 +167,7 @@ fn openai_backend_is_openai_chat_only() -> Result<()> {
     Ok(())
 }
 
+// OpenAI passthrough keeps the same OpenAI Chat-only role contract.
 #[test]
 fn openai_passthrough_backend_is_openai_chat_only() -> Result<()> {
     let backend =
@@ -158,6 +180,7 @@ fn openai_passthrough_backend_is_openai_chat_only() -> Result<()> {
     Ok(())
 }
 
+// Non-streaming OpenAI calls should preserve body fields and stamp context.
 #[tokio::test]
 async fn openai_non_streaming_posts_configured_body_and_records_context() -> Result<()> {
     let (response, request, ctx) = openai_call(json!({
@@ -177,10 +200,13 @@ async fn openai_non_streaming_posts_configured_body_and_records_context() -> Res
         "chatcmpl-test"
     );
     assert_eq!(ctx.inbound_format, Some(ChatRequestType::OpenAiChat));
-    assert_eq!(ctx.selected_model, Some(ModelId::from_static("target-gpt")));
     assert_eq!(
-        ctx.selected_target,
-        Some(LlmTargetId::from_static("primary"))
+        selected_model(&ctx),
+        Some(&ModelId::from_static("target-gpt"))
+    );
+    assert_eq!(
+        selected_target(&ctx),
+        Some(&LlmTargetId::from_static("primary"))
     );
 
     assert_eq!(request.method, "POST");
@@ -202,6 +228,7 @@ async fn openai_non_streaming_posts_configured_body_and_records_context() -> Res
     Ok(())
 }
 
+// Native OpenAI targets should apply per-target body and header overrides.
 #[tokio::test]
 async fn openai_native_applies_target_extra_body_and_headers() -> Result<()> {
     let server = OneShotServer::json(
@@ -242,6 +269,7 @@ async fn openai_native_applies_target_extra_body_and_headers() -> Result<()> {
     Ok(())
 }
 
+// Passthrough OpenAI calls should not rewrite caller model names.
 #[tokio::test]
 async fn openai_passthrough_preserves_client_model_and_records_context() -> Result<()> {
     let server = OneShotServer::json(
@@ -270,8 +298,11 @@ async fn openai_passthrough_preserves_client_model_and_records_context() -> Resu
 
     assert_eq!(response.response_type(), ChatResponseType::OpenAiCompletion);
     assert_eq!(ctx.inbound_format, Some(ChatRequestType::OpenAiChat));
-    assert_eq!(ctx.selected_model, Some(ModelId::from_static("client-gpt")));
-    assert!(ctx.selected_target.is_none());
+    assert_eq!(
+        selected_model(&ctx),
+        Some(&ModelId::from_static("client-gpt"))
+    );
+    assert!(selected_target(&ctx).is_none());
     assert_eq!(request.path, "/v1/chat/completions");
     assert_eq!(
         request.header("authorization"),
@@ -281,6 +312,7 @@ async fn openai_passthrough_preserves_client_model_and_records_context() -> Resu
     Ok(())
 }
 
+// OpenAI streams should request usage and stop cleanly on `[DONE]`.
 #[tokio::test]
 async fn openai_streaming_injects_usage_opt_in_and_parses_done() -> Result<()> {
     let server = OneShotServer::sse(
@@ -315,6 +347,7 @@ async fn openai_streaming_injects_usage_opt_in_and_parses_done() -> Result<()> {
     Ok(())
 }
 
+// Existing stream options should win over backend usage defaults.
 #[tokio::test]
 async fn openai_streaming_respects_usage_opt_out_and_preserves_other_options() -> Result<()> {
     let server = OneShotServer::sse("data: [DONE]\n\n")?;
@@ -349,6 +382,7 @@ async fn openai_streaming_respects_usage_opt_out_and_preserves_other_options() -
     Ok(())
 }
 
+// OpenAI native should translate Anthropic requests before upstream dispatch.
 #[tokio::test]
 async fn openai_translates_anthropic_requests_before_native_call() -> Result<()> {
     let server = OneShotServer::json(200, json!({"id": "chatcmpl-test", "choices": []}))?;
@@ -374,6 +408,7 @@ async fn openai_translates_anthropic_requests_before_native_call() -> Result<()>
     Ok(())
 }
 
+// OpenAI passthrough should translate Anthropic shape without model rewriting.
 #[tokio::test]
 async fn openai_passthrough_translates_anthropic_without_rewriting_model() -> Result<()> {
     let server = OneShotServer::json(200, json!({"id": "chatcmpl-test", "choices": []}))?;
@@ -395,14 +430,15 @@ async fn openai_passthrough_translates_anthropic_without_rewriting_model() -> Re
 
     assert_eq!(ctx.inbound_format, Some(ChatRequestType::Anthropic));
     assert_eq!(
-        ctx.selected_model,
-        Some(ModelId::from_static("client-claude"))
+        selected_model(&ctx),
+        Some(&ModelId::from_static("client-claude"))
     );
     assert_eq!(request.body["model"], "client-claude");
     assert_eq!(request.body["messages"][0]["content"], "translate me");
     Ok(())
 }
 
+// OpenAI native must reject targets configured for Anthropic format.
 #[test]
 fn openai_backend_rejects_anthropic_targets() -> Result<()> {
     let Err(error) = OpenAiNativeBackend::new(target(
@@ -420,6 +456,7 @@ fn openai_backend_rejects_anthropic_targets() -> Result<()> {
     Ok(())
 }
 
+// OpenAI upstream error responses should preserve status and body in the error.
 #[tokio::test]
 async fn openai_error_status_includes_status_and_body() -> Result<()> {
     let server = OneShotServer::json(
@@ -452,6 +489,7 @@ async fn openai_error_status_includes_status_and_body() -> Result<()> {
     Ok(())
 }
 
+// Anthropic native backends should only advertise Anthropic input.
 #[test]
 fn anthropic_backend_is_anthropic_only() -> Result<()> {
     let backend = AnthropicNativeBackend::new(anthropic_target("http://127.0.0.1:1".to_string())?)?;
@@ -463,6 +501,7 @@ fn anthropic_backend_is_anthropic_only() -> Result<()> {
     Ok(())
 }
 
+// Non-streaming Anthropic calls should strip incompatible fields and stamp context.
 #[tokio::test]
 async fn anthropic_non_streaming_strips_incompatible_fields_and_records_context() -> Result<()> {
     let server = OneShotServer::json(
@@ -505,12 +544,12 @@ async fn anthropic_non_streaming_strips_incompatible_fields_and_records_context(
     );
     assert_eq!(ctx.inbound_format, Some(ChatRequestType::Anthropic));
     assert_eq!(
-        ctx.selected_model,
-        Some(ModelId::from_static("target-claude"))
+        selected_model(&ctx),
+        Some(&ModelId::from_static("target-claude"))
     );
     assert_eq!(
-        ctx.selected_target,
-        Some(LlmTargetId::from_static("primary"))
+        selected_target(&ctx),
+        Some(&LlmTargetId::from_static("primary"))
     );
 
     assert_eq!(request.method, "POST");
@@ -531,6 +570,7 @@ async fn anthropic_non_streaming_strips_incompatible_fields_and_records_context(
     Ok(())
 }
 
+// Responses requests should translate into Anthropic Messages with default max_tokens.
 #[tokio::test]
 async fn anthropic_translates_responses_requests_with_default_max_tokens() -> Result<()> {
     let server = OneShotServer::json(200, json!({"id": "msg-test", "content": []}))?;
@@ -556,6 +596,7 @@ async fn anthropic_translates_responses_requests_with_default_max_tokens() -> Re
     Ok(())
 }
 
+// Invalid Anthropic tool-use IDs should be sanitized consistently with results.
 #[tokio::test]
 async fn anthropic_sanitizes_invalid_tool_use_ids_and_matching_results() -> Result<()> {
     let server = OneShotServer::json(200, json!({"id": "msg-test", "content": []}))?;
@@ -602,6 +643,7 @@ async fn anthropic_sanitizes_invalid_tool_use_ids_and_matching_results() -> Resu
     Ok(())
 }
 
+// Unsigned synthetic thinking blocks should be removed before Anthropic replay.
 #[tokio::test]
 async fn anthropic_strips_unsigned_thinking_blocks_before_native_call() -> Result<()> {
     let server = OneShotServer::json(200, json!({"id": "msg-test", "content": []}))?;
@@ -664,6 +706,7 @@ async fn anthropic_strips_unsigned_thinking_blocks_before_native_call() -> Resul
     Ok(())
 }
 
+// Anthropic SSE should produce JSON stream events.
 #[tokio::test]
 async fn anthropic_streaming_returns_stream_events() -> Result<()> {
     let server = OneShotServer::sse(
@@ -695,6 +738,7 @@ async fn anthropic_streaming_returns_stream_events() -> Result<()> {
     Ok(())
 }
 
+// Anthropic native must reject targets configured for OpenAI format.
 #[test]
 fn anthropic_backend_rejects_openai_targets() -> Result<()> {
     let Err(error) = AnthropicNativeBackend::new(target(
@@ -712,6 +756,7 @@ fn anthropic_backend_rejects_openai_targets() -> Result<()> {
     Ok(())
 }
 
+// Anthropic upstream error responses should preserve status and body in the error.
 #[tokio::test]
 async fn anthropic_error_status_includes_status_and_body() -> Result<()> {
     let server = OneShotServer::json(
@@ -745,6 +790,7 @@ async fn anthropic_error_status_includes_status_and_body() -> Result<()> {
     Ok(())
 }
 
+// Native backends should reject unresolved Auto formats until config resolves them.
 #[test]
 fn native_backends_reject_unresolved_auto_targets() -> Result<()> {
     let auto_openai = target(

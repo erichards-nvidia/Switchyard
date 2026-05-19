@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+//! Pipeline-only config for hosts that provide their own backend.
+
 use serde::{Deserialize, Serialize};
 use switchyard_core::{MiddlewareBundle, Result};
 
@@ -13,8 +15,10 @@ use super::validation::reject_unused_components;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MiddlewareConfig {
+    /// Shared targets and processors available to this middleware pipeline.
     #[serde(flatten)]
     pub components: ComponentCatalog,
+    /// Request and response processor order.
     #[serde(flatten)]
     pub pipeline: PipelineConfig,
 }

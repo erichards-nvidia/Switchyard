@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use switchyard_core::ProxyContext;
 
+use crate::backends::BackendSelection;
 use crate::recipes::RandomRoutingDecision;
 
 /// Request start time captured by `StatsRequestProcessor`.
@@ -50,9 +51,8 @@ impl StatsRouteLabel {
 
 /// Returns the selected model label for stats attribution.
 pub fn selected_stats_model(ctx: &ProxyContext, fallback: Option<&str>) -> String {
-    ctx.selected_model
-        .as_ref()
-        .map(|model| model.as_str().to_string())
+    ctx.get::<BackendSelection>()
+        .map(|selection| selection.model.as_str().to_string())
         .or_else(|| fallback.map(str::to_string))
         .unwrap_or_else(|| "<unknown>".to_string())
 }
@@ -62,6 +62,8 @@ pub fn selected_stats_tier(ctx: &ProxyContext) -> Option<String> {
     if let Some(label) = ctx.get::<StatsRouteLabel>() {
         return Some(label.0.clone());
     }
-    ctx.get::<RandomRoutingDecision>()
-        .map(|decision| decision.tier.as_str().to_string())
+    if let Some(decision) = ctx.get::<RandomRoutingDecision>() {
+        return Some(decision.tier.as_str().to_string());
+    }
+    None
 }

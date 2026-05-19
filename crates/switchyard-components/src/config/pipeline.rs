@@ -1,18 +1,25 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+//! Config shape for request and response processor ordering.
+//!
+//! Pipeline config only stores ordered component IDs; component definitions stay
+//! in the shared catalog so many routes can reuse the same processors.
+
 use serde::{Deserialize, Serialize};
 use switchyard_core::{ComponentId, Result, SwitchyardError};
 
 use super::catalog::ComponentCatalog;
 use super::validation::validate_no_duplicate_refs;
 
-/// Request and response processor order for one chain or middleware bundle.
+/// Request and response processor order for one route or middleware bundle.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PipelineConfig {
+    /// Ordered request processor IDs to run before the backend.
     #[serde(default)]
     pub request_pipeline: Vec<ComponentId>,
+    /// Ordered response processor IDs to run after the backend.
     #[serde(default)]
     pub response_pipeline: Vec<ComponentId>,
 }
@@ -34,11 +41,14 @@ impl PipelineConfig {
         self.validate_with_owner(catalog, "pipeline")
     }
 
+    /// Validates references with an owner label for actionable error messages.
     pub(super) fn validate_with_owner(
         &self,
         catalog: &ComponentCatalog,
         owner: &str,
     ) -> Result<()> {
+        // Duplicate processors are rejected to avoid accidental double-counting
+        // of stats or repeated request mutation.
         validate_no_duplicate_refs("request pipeline processor", &self.request_pipeline)?;
         validate_no_duplicate_refs("response pipeline processor", &self.response_pipeline)?;
 

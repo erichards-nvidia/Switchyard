@@ -17,20 +17,25 @@ use tokio::task::JoinHandle;
 
 use crate::intake::config::{IntakeQueueFullPolicy, IntakeSinkConfig};
 
+/// Async sink contract for intake payload delivery.
 #[async_trait]
 pub trait IntakeSink: Send + Sync {
+    /// Enqueues or delivers one intake payload.
     async fn enqueue(&self, payload: Value) -> Result<()>;
 
+    /// Flushes background resources before shutdown.
     async fn shutdown(&self) -> Result<()> {
         Ok(())
     }
 }
 
+/// HTTP-backed intake sink with an internal async worker queue.
 #[derive(Clone)]
 pub struct HttpIntakeSink {
     inner: Arc<HttpIntakeSinkInner>,
 }
 
+/// Shared sink state so cloned processors send into the same queue.
 struct HttpIntakeSinkInner {
     config: IntakeSinkConfig,
     client: reqwest::Client,
@@ -41,12 +46,16 @@ struct HttpIntakeSinkInner {
     dropped: AtomicU64,
 }
 
+/// Messages consumed by the intake background worker.
 enum WorkerMessage {
+    /// Payload to POST to the intake service.
     Payload(Value),
+    /// Graceful shutdown request.
     Shutdown,
 }
 
 impl HttpIntakeSink {
+    /// Creates an HTTP intake sink and validates queue/client configuration.
     pub fn new(config: IntakeSinkConfig) -> Result<Self> {
         validate_config(&config)?;
         let client = reqwest::Client::builder()
@@ -71,10 +80,12 @@ impl HttpIntakeSink {
         })
     }
 
+    /// Returns the sink configuration.
     pub fn config(&self) -> &IntakeSinkConfig {
         &self.inner.config
     }
 
+    /// Starts the worker lazily so unused intake configs do not spawn tasks.
     fn ensure_worker(&self) -> Result<()> {
         if self.inner.closed.load(Ordering::Acquire) {
             return Err(SwitchyardError::InvalidConfig(
@@ -173,6 +184,8 @@ async fn worker_loop(
     client: reqwest::Client,
     mut receiver: mpsc::Receiver<WorkerMessage>,
 ) {
+    // The worker is fail-open: individual POST failures are logged and dropped
+    // so intake availability never blocks the LLM response path.
     while let Some(message) = receiver.recv().await {
         match message {
             WorkerMessage::Payload(payload) => {
@@ -188,6 +201,7 @@ async fn worker_loop(
     }
 }
 
+/// Posts a payload, retrying transient failures according to config.
 async fn post_with_retries(
     config: &IntakeSinkConfig,
     client: &reqwest::Client,
@@ -211,6 +225,7 @@ async fn post_with_retries(
     }
 }
 
+/// Posts one payload to the intake API.
 async fn post_once(
     config: &IntakeSinkConfig,
     client: &reqwest::Client,
@@ -236,6 +251,7 @@ async fn post_once(
     )))
 }
 
+/// Validates sink configuration before any background worker is started.
 fn validate_config(config: &IntakeSinkConfig) -> Result<()> {
     if !matches!(config.intake_base_url.as_deref(), Some(base_url) if !base_url.is_empty()) {
         return Err(SwitchyardError::InvalidConfig(
@@ -256,6 +272,7 @@ fn validate_config(config: &IntakeSinkConfig) -> Result<()> {
     Ok(())
 }
 
+/// Builds the intake entries URL from base URL and workspace.
 fn entries_url(config: &IntakeSinkConfig) -> String {
     let base_url = config
         .intake_base_url
@@ -268,6 +285,7 @@ fn entries_url(config: &IntakeSinkConfig) -> String {
     )
 }
 
+/// Percent-encodes one URL path segment without pulling in another dependency.
 fn percent_encode_path_segment(value: &str) -> String {
     let mut encoded = String::with_capacity(value.len());
     for byte in value.bytes() {
@@ -285,6 +303,7 @@ fn percent_encode_path_segment(value: &str) -> String {
     encoded
 }
 
+/// Converts a 4-bit value into uppercase hex.
 fn nibble_to_hex(value: u8) -> char {
     match value {
         0..=9 => char::from(b'0' + value),
@@ -299,6 +318,7 @@ mod tests {
 
     use super::*;
 
+    // Workspace names are path segments, so reserved characters must be encoded.
     #[test]
     fn percent_encodes_workspace_path_segment() -> Result<()> {
         assert_eq!(percent_encode_path_segment("team space"), "team%20space");

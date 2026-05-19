@@ -10,6 +10,7 @@ use switchyard_core::{ChatRequest, ProxyContext, RequestProcessor, Result};
 use crate::intake::context::{IntakeRequestState, RequestMetadata};
 use crate::intake::payload::now_millis;
 
+/// Captures request-side intake state for the response processor.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct IntakeRequestProcessor;
 
@@ -34,6 +35,7 @@ impl RequestProcessor for IntakeRequestProcessor {
     }
 }
 
+// The OpenAI `store` flag is treated as an intake opt-in when headers are absent.
 fn extract_store_toggle(request: &ChatRequest) -> Option<bool> {
     match request.body() {
         Value::Object(object) => object.get("store").and_then(Value::as_bool),

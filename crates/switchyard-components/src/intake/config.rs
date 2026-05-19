@@ -7,23 +7,35 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+/// Behavior when the async intake queue is full.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IntakeQueueFullPolicy {
+    /// Drop the payload and keep serving the user response.
     #[default]
     Drop,
+    /// Wait for queue capacity before returning from enqueue.
     Block,
 }
 
+/// Runtime configuration for the HTTP intake sink.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct IntakeSinkConfig {
+    /// Base URL of the intake API service.
     pub intake_base_url: Option<String>,
+    /// Workspace path segment for the intake API.
     pub workspace: Option<String>,
+    /// User ID attached to every intake payload.
     pub user_id: String,
+    /// Bearer token used when posting intake payloads.
     pub api_key: Option<String>,
+    /// Maximum buffered payloads before applying `on_queue_full`.
     pub max_queue_size: usize,
+    /// Per-request HTTP timeout in seconds.
     pub request_timeout_s: f64,
+    /// Number of retry attempts after the first failed POST.
     pub max_retries: u32,
+    /// Queue pressure behavior.
     pub on_queue_full: IntakeQueueFullPolicy,
 }
 
@@ -59,6 +71,7 @@ impl Default for IntakeSinkConfig {
 }
 
 impl IntakeSinkConfig {
+    /// Returns the configured workspace or the Python-compatible default.
     pub fn workspace_or_default(&self) -> &str {
         self.workspace.as_deref().unwrap_or("default")
     }

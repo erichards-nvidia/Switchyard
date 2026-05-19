@@ -7,15 +7,17 @@ use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::fmt;
 
-use crate::ids::{LlmTargetId, ModelId, RequestId};
+use crate::ids::{LlmTargetId, RequestId};
 use crate::types::ChatRequestType;
 
 /// Mutable state shared across processors and the backend for one request.
 #[derive(Default)]
 pub struct ProxyContext {
+    /// Optional request ID propagated across processors and backends.
     pub request_id: Option<RequestId>,
+    /// Optional inbound wire format recorded by endpoint or translation code.
     pub inbound_format: Option<ChatRequestType>,
-    pub selected_model: Option<ModelId>,
+    /// Optional target selected by a request processor for backend dispatch.
     pub selected_target: Option<LlmTargetId>,
     extensions: Extensions,
 }
@@ -42,6 +44,21 @@ impl ProxyContext {
     /// Returns mutable access to typed extension values.
     pub fn extensions_mut(&mut self) -> &mut Extensions {
         &mut self.extensions
+    }
+
+    /// Returns the selected target for backend dispatch.
+    pub fn selected_target(&self) -> Option<&LlmTargetId> {
+        self.selected_target.as_ref()
+    }
+
+    /// Replaces the selected target, returning the previous target.
+    pub fn set_selected_target(&mut self, target_id: LlmTargetId) -> Option<LlmTargetId> {
+        self.selected_target.replace(target_id)
+    }
+
+    /// Clears the selected target.
+    pub fn clear_selected_target(&mut self) -> Option<LlmTargetId> {
+        self.selected_target.take()
     }
 
     /// Inserts a typed extension, returning the previous value of the same type.
@@ -82,7 +99,6 @@ impl fmt::Debug for ProxyContext {
         f.debug_struct("ProxyContext")
             .field("request_id", &self.request_id)
             .field("inbound_format", &self.inbound_format)
-            .field("selected_model", &self.selected_model)
             .field("selected_target", &self.selected_target)
             .field("extensions_len", &self.extensions.len())
             .finish()

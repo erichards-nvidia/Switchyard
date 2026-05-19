@@ -23,10 +23,14 @@ const DEFAULT_STRONG_PROBABILITY: f64 = 0.5;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RandomRoutingRequestProcessorConfig {
+    /// Target selected when the random draw falls under `strong_probability`.
     pub strong_target: LlmTargetId,
+    /// Target selected when the random draw falls outside `strong_probability`.
     pub weak_target: LlmTargetId,
+    /// Probability of selecting `strong_target`.
     #[serde(default = "default_strong_probability")]
     pub strong_probability: f64,
+    /// Optional deterministic RNG seed for reproducible routing tests.
     #[serde(default)]
     pub rng_seed: Option<u64>,
 }
@@ -88,15 +92,17 @@ impl RequestProcessorConfigSpec for RandomRoutingRequestProcessorConfig {
 }
 
 impl RandomRoutingRequestProcessorConfig {
+    /// Resolves target references from the shared component catalog.
     fn to_runtime_config_from_catalog(
         &self,
         components: &ComponentCatalog,
     ) -> Result<RandomRoutingProcessorConfig> {
         self.to_runtime_config_with(|target_id, field| {
-            target_from_catalog(components, target_id, field).cloned()
+            target_from_catalog(components, target_id, field)
         })
     }
 
+    /// Builds the runtime random-routing config from resolved targets.
     fn runtime_config_from_targets(
         &self,
         strong: LlmTarget,
@@ -142,6 +148,7 @@ impl RandomRoutingRequestProcessor {
 
 #[async_trait]
 impl RequestProcessor for RandomRoutingRequestProcessor {
+    // Rewrites the model field and stamps typed routing metadata into context.
     async fn process(
         &self,
         ctx: &mut ProxyContext,
@@ -149,23 +156,24 @@ impl RequestProcessor for RandomRoutingRequestProcessor {
     ) -> Result<ChatRequest> {
         let decision = self.select(request.model().map(str::to_owned))?;
         request.set_model(decision.selected_model.as_str());
-        ctx.selected_model = Some(decision.selected_model.clone());
-        ctx.selected_target = Some(decision.selected_target.clone());
+        ctx.set_selected_target(decision.selected_target.clone());
         ctx.insert(decision);
         Ok(request)
     }
 }
 
+// Serde default for omitted `strong_probability`.
 fn default_strong_probability() -> f64 {
     DEFAULT_STRONG_PROBABILITY
 }
 
-fn target_from_catalog<'a>(
-    components: &'a ComponentCatalog,
+// Resolves one target and wraps errors with the config field that referenced it.
+fn target_from_catalog(
+    components: &ComponentCatalog,
     target_id: &LlmTargetId,
     field: &str,
-) -> Result<&'a LlmTarget> {
-    components.target(target_id).map_err(|error| {
+) -> Result<LlmTarget> {
+    components.resolved_target(target_id).map_err(|error| {
         SwitchyardError::InvalidConfig(format!(
             "{field} references invalid target {target_id}: {error}"
         ))

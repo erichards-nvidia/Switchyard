@@ -7,16 +7,16 @@ every small object.
 The target design is:
 
 ```text
-one typed central config object with named chains
+one typed central config object with named routes
   -> shared component definitions
-  -> per-chain backend + pipeline order
+  -> per-route backend + pipeline order
   -> component-local config traits
   -> macro-generated component config enums and dispatch
-  -> one or more Switchyard chains
+  -> one or more Switchyard routes
 ```
 
 The central config owns composition. Individual components own their own typed
-configuration. A server config can build many chains without duplicating target,
+configuration. A server config can build many routes without duplicating target,
 backend, request processor, or response processor definitions.
 
 ## Design Rule
@@ -56,16 +56,16 @@ source.
 ## Central Config Scope
 
 The central config should stay small and stable. It should describe only shared
-named resources and the named chains that compose them:
+named resources and the named routes that compose them:
 
 - targets
 - backend definitions
 - request processor definitions
 - response processor definitions
-- chain IDs
-- selected backend for each chain
-- request processor order for each chain
-- response processor order for each chain
+- route IDs
+- selected backend for each route
+- request processor order for each route
+- response processor order for each route
 - shared references, such as target IDs
 - environment-variable resolution for secrets
 
@@ -76,11 +76,11 @@ The config is intentionally split into three concepts:
 
 - `ComponentCatalog`: shared target and processor definitions.
 - `PipelineConfig`: only the ordered request/response processor references.
-- `ChainConfig`: one executable chain profile, selecting a backend and a
+- `RouteConfig`: one executable route profile, selecting a backend and a
   pipeline order.
 
-Full server mode adds backend definitions and maps public chain/model IDs to
-`ChainConfig` values:
+Full server mode adds backend definitions and maps public route/model IDs to
+`RouteConfig` values:
 
 ```rust
 pub struct SwitchyardConfig {
@@ -89,12 +89,13 @@ pub struct SwitchyardConfig {
 
     pub backends: BTreeMap<BackendId, BackendConfig>,
 
-    #[serde(rename = "chain")]
-    pub chains: BTreeMap<ModelId, ChainConfig>,
+    #[serde(rename = "route")]
+    pub routes: BTreeMap<ModelId, RouteConfig>,
 }
 
 pub struct ComponentCatalog {
-    pub targets: BTreeMap<LlmTargetId, LlmTarget>,
+    pub endpoints: BTreeMap<EndpointId, EndpointConfig>,
+    pub targets: BTreeMap<LlmTargetId, TargetConfig>,
     pub request_processors: BTreeMap<ComponentId, RequestProcessorConfig>,
     pub response_processors: BTreeMap<ComponentId, ResponseProcessorConfig>,
 }
@@ -104,7 +105,7 @@ pub struct PipelineConfig {
     pub response_pipeline: Vec<ComponentId>,
 }
 
-pub struct ChainConfig {
+pub struct RouteConfig {
     pub backend: BackendId,
     #[serde(flatten)]
     pub pipeline: PipelineConfig,
@@ -112,8 +113,8 @@ pub struct ChainConfig {
 ```
 
 `PipelineConfig` must not own targets or processor definitions. It is the
-chain-local execution order only. This avoids duplicating component definitions
-when multiple chains reuse the same backend, target, stats processor, intake
+route-local execution order only. This avoids duplicating component definitions
+when multiple routes reuse the same backend, target, stats processor, intake
 processor, or routing processor.
 
 Host-owned-backend integrations, such as NMP, still need a middleware-only
@@ -129,16 +130,19 @@ pub struct MiddlewareConfig {
 ```
 
 `MiddlewareConfig` builds a `MiddlewareBundle`. `SwitchyardConfig` builds a
-named dispatch table of full `Switchyard` chains.
+named dispatch table of full `Switchyard` routes.
 
-`LlmTarget` already contains the target ID, model, format, and endpoint config.
-Do not add a second target config object unless a future loader proves that we
-need a small format-specific adapter.
+`TargetConfig` is the file-facing shape: the map key is the target ID, and the
+value carries model, format, endpoint reference, optional endpoint overrides,
+and per-target request/headers. `LlmTarget` remains the runtime shape built
+after validation, where the target ID is useful for routing decisions, stats,
+and diagnostics.
 
 Use existing ID types from `switchyard-core/src/ids.rs` wherever they are real
 domain concepts:
 
 - `LlmTargetId` for configured upstream targets.
+- `EndpointId` for shared endpoint definitions.
 - `BackendId` for named backend instances.
 - `ModelId` inside `LlmTarget`.
 - Add one `ComponentId` using the existing string-ID macro for named request and
@@ -161,7 +165,7 @@ This keeps the component boundary explicit without copying Python's
 
 ## Macro Shape
 
-Macros should remove repetitive enum and builder boilerplate, not hide the chain
+Macros should remove repetitive enum and builder boilerplate, not hide the route
 shape or create a runtime registration system.
 
 ```rust
@@ -238,7 +242,7 @@ but that trait should receive a catalog-like context instead of
 `PipelineConfig`. The pipeline order decides which configured processor IDs run;
 the catalog lets a specific processor resolve shared targets or other component
 references. Response processor configs already receive `BuildResources` because
-stats processors share an accumulator across configured chains. Avoid adding
+stats processors share an accumulator across configured routes. Avoid adding
 backend-style resolved config types to processors until they need shared
 reference resolution.
 
@@ -262,21 +266,33 @@ That table should generate the repeated validation and construction matches for
 native backends. `BackendFormat::Auto` remains in core for Python compatibility,
 but the Rust native builder rejects it until the target format is resolved.
 
+`BackendFormat` describes the upstream backend protocol that a target speaks.
+It is intentionally not the same axis as the inbound HTTP endpoint. The Rust
+server can accept `/v1/responses` and translate that request through an
+OpenAI-compatible Chat Completions backend, so `format = "openai"` remains
+correct for those targets. A future native `/v1/responses` upstream caller
+should add an `openai_responses` backend format and backend implementation
+together; adding the enum value alone would make configs claim a protocol the
+runtime cannot call.
+
 ## TOML Shape
 
-An eventual loader-facing TOML server config should look like this:
+The loader-facing TOML server config should look like this:
 
 ```toml
-[targets.strong]
+[endpoint.openai]
+base_url = "https://api.openai.com/v1"
+api_key = "${OPENAI_API_KEY}"
+
+[target.strong]
 model = "openai/gpt-5.2"
 format = "openai"
-base_url = { env = "OPENAI_BASE_URL" }
-api_key = { env = "OPENAI_API_KEY" }
+endpoint = "openai"
 
-[targets.weak]
+[target.weak]
 model = "nvidia/nemotron"
 format = "openai"
-api_key = { env = "NVIDIA_API_KEY" }
+endpoint = "openai"
 
 [request_processors.route]
 type = "random_routing"
@@ -299,24 +315,27 @@ default_target = "strong"
 type = "stats"
 inner = "raw_router"
 
-[chain.random-profile]
+[route.random-profile]
 backend = "router"
 request_pipeline = ["stats_in", "route"]
 response_pipeline = ["stats_out"]
 
-[chain.direct-default]
+[route.direct-default]
 backend = "router"
 request_pipeline = ["stats_in"]
 response_pipeline = ["stats_out"]
 ```
 
-Named tables define reusable component instances. Each `[chain.<id>]` table
-selects a backend and orders the request/response processors for one executable
-profile. The chain table key is the public model/profile ID that a Rust server
-can expose through `/v1/models` and use for dispatch.
+Named tables define reusable component instances. `[endpoint.<id>]` tables
+define shared upstream connectivity once; each target can reference one with
+`endpoint = "<id>"` and optionally override individual endpoint fields inline. Each
+`[route.<id>]` table selects a backend and orders the request/response
+processors for one executable profile. The route table key is the public
+model/profile ID that a Rust server can expose through `/v1/models` and use for
+dispatch.
 
 `direct-default` above relies on `multi_llm.default_target = "strong"`. If we
-want chain-local direct-target profiles without changing the backend default,
+want route-local direct-target profiles without changing the backend default,
 add a tiny fixed-target request processor later:
 
 ```toml
@@ -324,7 +343,7 @@ add a tiny fixed-target request processor later:
 type = "fixed_target"
 target = "strong"
 
-[chain.direct-strong]
+[route.direct-strong]
 backend = "router"
 request_pipeline = ["stats_in", "pick_strong"]
 response_pipeline = ["stats_out"]
@@ -344,11 +363,11 @@ Config that wants full stats must wire all needed roles explicitly. A stats
 request/response processor must not implicitly mutate the selected backend into
 a stats backend wrapper.
 
-This TOML shape is not direct `serde` input for `SwitchyardConfig`. The loader
-will adapt it into the typed Rust object by deriving `LlmTarget.id` from the
-table key and resolving target-level conveniences such as `base_url` /
-`api_key` environment references into `LlmTarget.endpoint`. Direct serde tests
-should construct the fully typed shape.
+This TOML shape is direct `serde` input for `SwitchyardConfig`. The server
+loader recursively resolves `${VAR}` placeholders in TOML/JSON string values
+before decoding into the typed Rust config. Missing, empty, malformed, or
+unterminated environment placeholders fail during config load rather than on
+the first request.
 
 The eventual parser treats each component table as:
 
@@ -361,13 +380,14 @@ The component's local typed config validates the remaining fields.
 
 ## What We Need
 
-- One central server config object with many named chains.
+- One central server config object with many named routes.
+- Reusable named endpoint definitions with per-target overrides.
 - One `ComponentCatalog` shared by server and middleware-only modes.
 - One `PipelineConfig` shape that only represents request/response processor
   order.
 - One `MiddlewareConfig` shape for host-owned-backend integrations.
 - One builder that turns a validated `SwitchyardConfig` into a named dispatch
-  table of `Switchyard` chains.
+  table of `Switchyard` routes.
 - Role-specific config traits plus macro-generated tagged enums and dispatch for:
   - request processor configs
   - response processor configs
@@ -383,7 +403,7 @@ clean.
 
 ## Switchyard Runtime Shape
 
-The `Switchyard` object should not become the multi-chain server object.
+The `Switchyard` object should not become the multi-route server object.
 
 `Switchyard` is already the right runtime primitive: one request pipeline, one
 backend, and one response pipeline. It owns startup/shutdown ordering and the
@@ -399,51 +419,61 @@ Keep that invariant. Add a separate server-facing dispatch type, for example
 
 ```rust
 pub struct SwitchyardTable {
-    chains: BTreeMap<ModelId, Switchyard>,
-    model_entries: Vec<ModelEntry>,
+    entries: BTreeMap<ModelId, SwitchyardTableEntry>,
     resources: BuildResources,
+    stats_enabled: bool,
 }
 ```
 
 That type should:
 
-- choose a chain from the inbound request model/profile ID
-- expose chain IDs through `/v1/models`
-- expose target model IDs only when the config defines explicit chains for
-  those model IDs
-- start all chains and roll back already-started chains if startup fails
-- shut chains down in deterministic reverse order
-- share one `BuildResources` instance across built chains when the config wants
+- choose a route from the inbound request model/profile ID
+- expose route IDs and direct target IDs through `/v1/models`
+- register each configured target ID as a direct native-backend route, so
+  callers can bypass routing profiles by sending `"model": "<target id>"`
+- keep upstream target model names as display/metadata, not routing identity,
+  so two targets can point at the same model through different endpoints or
+  headers
+- start all routes and roll back already-started routes if startup fails
+- shut routes down in deterministic reverse order
+- share one `BuildResources` instance across built routes when the config wants
   shared stats or shared clients
 - expose the `BuildResources` used to build the table, so stats and other
   shared runtime state remain reachable even when callers use `build()`
 
 This keeps the core runtime small and lets the Rust server own model dispatch.
 The Python `MiddlewareRegistry` concept does not need to be copied into the
-chain object.
+route object.
 
 ## Validation Model
 
-Validation should happen at the object that owns the reference graph.
+Serde should own file shape, field strictness, and ID parsing. The builder should
+own only cross-reference checks that serde cannot know about. Do not add
+separate internal "validated config" structs unless they remove real runtime
+ambiguity; most cases should decode directly into `SwitchyardConfig` /
+`MiddlewareConfig` and build from there.
+
+Cross-reference validation should happen at the object that owns the reference
+graph.
 
 `ComponentCatalog` validates:
 
-- target map keys match `LlmTarget.id`
+- target and endpoint references resolve
 - component-local config invariants
 - processor configs can resolve any target references they contain
 
 `SwitchyardConfig` validates:
 
-- at least one chain is configured
-- every chain references a configured backend
-- every chain references configured request and response processors
+- at least one route is configured
+- every route references a configured backend
+- every route references configured request and response processors
 - request processors that can stamp `selected_target` only select targets the
-  chain's configured backend can serve, including through backend wrappers
+  route's configured backend can serve, including through backend wrappers
 - each configured backend validates against the shared catalog
-- duplicate processors are rejected inside a single chain's pipeline
-- configured processors are used by at least one chain, unless we explicitly
+- duplicate processors are rejected inside a single route's pipeline
+- configured processors are used by at least one route, unless we explicitly
   decide to allow reusable dormant definitions
-- configured backends are used by at least one chain or by another referenced
+- configured backends are used by at least one route or by another referenced
   backend wrapper
 
 `MiddlewareConfig` validates the same processor and target rules as
@@ -466,9 +496,9 @@ impl MiddlewareConfig {
 
 impl SwitchyardConfig {
     pub fn build_with_resources(&self, resources: &BuildResources) -> Result<SwitchyardTable>;
-    pub fn build_chain_with_resources(
+    pub fn build_route_with_resources(
         &self,
-        chain_id: &ModelId,
+        route_id: &ModelId,
         resources: &BuildResources,
     ) -> Result<Switchyard>;
 }
@@ -479,12 +509,12 @@ stateful build resources. The returned `SwitchyardTable` exposes the fresh
 `BuildResources` it used, so stats accumulation is observable without forcing
 every caller onto `build_with_resources`.
 
-Each chain should get its own processor instances unless a processor config
+Each route should get its own processor instances unless a processor config
 explicitly builds a shared handle through `BuildResources`. The stats processors
 are the current example: separate processor objects can write into the same
 `StatsAccumulator`.
 
-Backends can be built per chain at first. If backend sharing becomes necessary
+Backends can be built per route at first. If backend sharing becomes necessary
 for connection pooling or lifecycle cost, add it through `BuildResources` or a
 dedicated backend cache after tests prove the semantics.
 
@@ -493,14 +523,14 @@ dedicated backend cache after tests prove the semantics.
 - A separate factory file for every component.
 - Runtime registries or catalogs for built-in components.
 - Python-style `MiddlewareFactory` copied into Rust.
-- Full-chain factories for every recipe.
+- Full-route factories for every recipe.
 - A large recipe system before the TOML flow proves it needs one.
 - Components mutating or appending fields into a central config object.
 - Format loaders for every config syntax on day one.
 
 The right mental model is not "components contribute fields to a central
 struct." It is "components own local typed configs; the central config composes
-named component instances into chains."
+named component instances into routes."
 
 ## Strictness
 
@@ -509,10 +539,10 @@ Configuration should fail loudly.
 - Component configs should use `#[serde(deny_unknown_fields)]`.
 - Unknown component `type` values should fail during deserialization.
 - Empty IDs should be rejected by the existing validated ID types.
-- The builder should reject chain references to missing processors or backends.
+- The builder should reject route references to missing processors or backends.
 - The builder should reject backend configs that reference missing targets.
 - Duplicate TOML keys should remain parser errors.
-- A processor or backend listed in config but not referenced by any chain is
+- A processor or backend listed in config but not referenced by any route is
   allowed only if we intentionally support reusable dormant definitions;
   otherwise reject it.
 
@@ -520,8 +550,10 @@ Configuration should fail loudly.
 
 The durable contract is the typed `SwitchyardConfig`, not TOML itself.
 
-Once the typed config and builder are stable, small loader functions can support
-one or more file formats:
+The Rust server now has the first thin loader over this typed contract:
+`switchyard-server --config <path>` reads TOML or JSON into `SwitchyardConfig`
+and then builds a `SwitchyardTable`. Additional loader surfaces should keep the
+same shape:
 
 ```text
 TOML -> SwitchyardConfig or MiddlewareConfig
@@ -529,14 +561,14 @@ YAML -> SwitchyardConfig or MiddlewareConfig
 JSON -> SwitchyardConfig or MiddlewareConfig
 ```
 
-TOML is the best hand-written local config format. JSON and YAML may be useful
-for Kubernetes and generated deployment configs, but they are not P0. Supporting
-multiple formats should be a thin parsing layer over the same typed config, not
-three different config models.
+TOML is the best hand-written local config format. JSON is supported because it
+is useful for generated deployment configs. YAML may be useful for Kubernetes,
+but it is not P0. Supporting multiple formats should remain a thin parsing
+layer over the same typed config, not three different config models.
 
 The loader can choose the output shape from top-level sections. A document with
-`[chain.<id>]` selects full server mode. A document with `request_pipeline` /
-`response_pipeline` and no `[chain]` selects middleware-only mode.
+`[route.<id>]` selects full server mode. A document with `request_pipeline` /
+`response_pipeline` and no `[route]` selects middleware-only mode.
 
 ## Blast Radius
 
@@ -547,7 +579,7 @@ High impact:
 
 - `crates/switchyard-components/src/config.rs`: split `PipelineConfig`,
   introduce `ComponentCatalog` and `MiddlewareConfig`, change `SwitchyardConfig`
-  from one chain to many named chains, and add the multi-chain build surface.
+  from one route to many named routes, and add the multi-route build surface.
 - `crates/switchyard-components/src/request_processors/config.rs`: processor
   config traits should receive a catalog-like context, not the old
   all-in-one `PipelineConfig`.
@@ -557,20 +589,19 @@ High impact:
   validation should resolve targets and nested backend references through the
   shared component catalog inside the full server config.
 - `crates/switchyard-components/tests/config*.rs`: central-config tests need
-  fixtures for multi-chain validation, serde strictness, nested backends, and
+  fixtures for multi-route validation, serde strictness, nested backends, and
   middleware-only validation.
 
 Medium impact:
 
 - `crates/switchyard-components/src/lib.rs`: new public config exports.
-- `crates/switchyard-core/src/model.rs`: may need richer `ModelEntry` metadata
-  for chain/profile IDs and target model IDs, but the existing type is probably
-  enough for the first pass.
+- `crates/switchyard-core/src/model.rs`: `ModelEntry` should carry a typed
+  public route metadata instead of encoding target routes as synthetic backend IDs.
 - `crates/switchyard-core/src/bundle.rs`: `MiddlewareBundle` remains useful for
   NMP. A new table/dispatch type should live beside config or in server code,
   not replace `MiddlewareBundle`.
 - `crates/switchyard-py/src/component_bindings/config.rs`: bindings that expose
-  the current one-chain `SwitchyardConfig` will need signature updates if they
+  the current one-route `SwitchyardConfig` will need signature updates if they
   remain in scope.
 
 Low impact:
@@ -579,40 +610,42 @@ Low impact:
   refactor. Keeping it stable is the point.
 - Native backend implementations and processor implementations: most runtime
   code should not change unless their config trait signatures change.
-- File loaders: not P0. They can adapt TOML/YAML/JSON into the typed config
-  after the Rust object model is stable.
+- File loaders: keep them thin. `switchyard-server` currently supports TOML and
+  JSON for full server configs; YAML and middleware-only file loading can wait.
 
 The riskiest behavior change is validation around unused components. In a
-single-chain config, "unused" meant "not referenced by this one pipeline." In a
-multi-chain config, it must mean "not referenced by any chain." Tests should
+single-route config, "unused" meant "not referenced by this one pipeline." In a
+multi-route config, it must mean "not referenced by any route." Tests should
 cover that explicitly.
 
 ## Initial Scope
 
-The first implementation should support only the central typed object and its
-validation/build path. Do not start with file parsing.
+The first implementation supported the central typed object and its
+validation/build path. The next server slice adds TOML/JSON loading only after
+that typed contract exists.
 
 P0:
 
 - Split the current all-in-one `PipelineConfig` into `ComponentCatalog` and a
   smaller `PipelineConfig`.
 - Add `MiddlewareConfig` for NMP and other host-owned-backend flows.
-- Change `SwitchyardConfig.chain` from one `ChainConfig` to
-  `BTreeMap<ModelId, ChainConfig>` serialized as `[chain.<id>]`.
+- Change `SwitchyardConfig.route` from one `RouteConfig` to
+  `BTreeMap<ModelId, RouteConfig>` serialized as `[route.<id>]`.
 - Add a server-facing `SwitchyardTable` or equivalent dispatch output without
   changing `Switchyard`.
 - Update config trait contexts so processors and backends resolve shared
   targets through the catalog.
-- Validate references across all chains and reject truly unused definitions.
+- Validate references across all routes and reject truly unused definitions.
 - Support explicit backend wrappers, starting with stats wrapping another
   configured backend.
 - Add direct Rust tests for:
-  - two chains reusing the same component definitions
+  - two routes reusing the same component definitions
   - middleware-only config building without a backend
-  - `/v1/models`-ready model entries containing configured chain IDs
+  - `/v1/models`-ready model entries containing configured route IDs and direct
+    target IDs, with upstream model names as display metadata
   - missing backend, missing processor, missing target, duplicate processor
     references, and unused definitions
-  - stats request/backend/response accounting across a built multi-chain table
+  - stats request/backend/response accounting across a built multi-route table
 
 P1:
 

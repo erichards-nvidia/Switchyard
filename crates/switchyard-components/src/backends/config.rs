@@ -11,17 +11,22 @@ use switchyard_core::{
     BackendFormat, BackendId, LlmBackend, LlmTarget, LlmTargetId, Result, SwitchyardError,
 };
 
+use super::common::validate_timeout_secs;
 use super::{
     AnthropicNativeBackend, AnthropicNativeBackendConfig, LlmTargetBackend, MultiLlmBackendConfig,
     OpenAiNativeBackend, OpenAiNativeBackendConfig, StatsLlmBackendConfig,
 };
 use crate::config::{BuildResources, ComponentCatalog};
 
+/// Component-local backend config contract used by the generated backend enum.
 pub(crate) trait BackendConfigSpec {
+    /// Fully resolved config shape used at runtime build time.
     type Resolved;
 
+    /// Resolves IDs and validates references without constructing runtime clients.
     fn resolve(&self, context: &BackendConfigContext<'_>) -> Result<Self::Resolved>;
 
+    /// Builds the runtime backend from the already-resolved config.
     fn build_resolved(
         &self,
         resolved: Self::Resolved,
@@ -29,17 +34,21 @@ pub(crate) trait BackendConfigSpec {
         resources: &BuildResources,
     ) -> Result<Arc<dyn LlmBackend>>;
 
+    /// Validates the backend-specific invariants.
     fn validate(&self, context: &BackendConfigContext<'_>) -> Result<()> {
         self.resolve(context).map(|_| ())
     }
 
+    /// Returns nested backend references used by wrapper backends.
     fn referenced_backends(&self) -> Vec<&BackendId> {
         Vec::new()
     }
 
+    /// Returns every target this backend may legally serve.
     fn accepted_targets(&self, context: &BackendConfigContext<'_>)
         -> Result<BTreeSet<LlmTargetId>>;
 
+    /// Resolves and builds the backend in one step for route construction.
     fn build(
         &self,
         context: &BackendBuildContext<'_>,
@@ -50,6 +59,9 @@ pub(crate) trait BackendConfigSpec {
     }
 }
 
+// Defines the tagged serde enum and forwards each operation to the matching
+// backend-specific config implementation. New backend variants should be added
+// once here instead of hand-writing dispatch in validation and build code.
 macro_rules! define_backend_configs {
     (
         $(#[$meta:meta])*
@@ -139,11 +151,14 @@ macro_rules! define_backend_configs {
     };
 }
 
+// Maps runtime target formats to their native backend constructors. `Auto`
+// intentionally remains unsupported here until Python compatibility no longer
+// needs that serde value.
 macro_rules! define_native_backend_formats {
     ($($format:path => $backend:ty),+ $(,)?) => {
-        fn validate_native_backend_format(target: &LlmTarget, owner: &str) -> Result<()> {
+        pub(crate) fn validate_native_backend_for_target(target: &LlmTarget, owner: &str) -> Result<()> {
             match target.format {
-                $($format => Ok(()),)+
+                $($format => validate_timeout_secs(owner, target.endpoint.timeout_secs),)+
                 BackendFormat::Auto => Err(SwitchyardError::InvalidConfig(format!(
                     "{owner} target {} must have a resolved backend format",
                     target.id
@@ -151,7 +166,10 @@ macro_rules! define_native_backend_formats {
             }
         }
 
-        fn build_native_backend_for_target(target: &LlmTarget) -> Result<Arc<dyn LlmBackend>> {
+        pub(crate) fn build_native_backend_for_target(
+            target: &LlmTarget,
+        ) -> Result<Arc<dyn LlmBackend>> {
+            validate_native_backend_for_target(target, "native backend")?;
             match target.format {
                 $($format => Ok(Arc::new(<$backend>::new(target.clone())?)),)+
                 BackendFormat::Auto => Err(SwitchyardError::InvalidConfig(format!(
@@ -163,9 +181,13 @@ macro_rules! define_native_backend_formats {
     };
 }
 
+/// Read-only backend config resolution context.
 pub(crate) struct BackendConfigContext<'a> {
+    /// Shared components referenced by backend configs.
     components: &'a ComponentCatalog,
+    /// Backend map used for nested wrapper references.
     backends: &'a BTreeMap<BackendId, BackendConfig>,
+    /// Current backend stack used to detect reference cycles.
     path: Vec<BackendId>,
 }
 
@@ -182,10 +204,12 @@ impl<'a> BackendConfigContext<'a> {
         }
     }
 
-    pub(crate) fn target(&self, target_id: &LlmTargetId) -> Result<&'a LlmTarget> {
-        self.components.target(target_id)
+    /// Resolves one target from the component catalog.
+    pub(crate) fn target(&self, target_id: &LlmTargetId) -> Result<LlmTarget> {
+        self.components.resolved_target(target_id)
     }
 
+    /// Resolves a target and enforces that it has the backend's expected format.
     pub(crate) fn resolve_target_with_format(
         &self,
         target_id: &LlmTargetId,
@@ -194,7 +218,8 @@ impl<'a> BackendConfigContext<'a> {
     ) -> Result<LlmTarget> {
         let target = self.target(target_id)?;
         if target.format == expected {
-            return Ok(target.clone());
+            validate_timeout_secs(backend_type, target.endpoint.timeout_secs)?;
+            return Ok(target);
         }
         Err(SwitchyardError::InvalidConfig(format!(
             "{backend_type} backend target {} must have {expected:?} format, got {:?}",
@@ -202,6 +227,7 @@ impl<'a> BackendConfigContext<'a> {
         )))
     }
 
+    /// Resolves a non-empty target list and rejects repeated target IDs.
     pub(crate) fn resolve_unique_native_targets(
         &self,
         owner: &str,
@@ -214,18 +240,21 @@ impl<'a> BackendConfigContext<'a> {
             .collect()
     }
 
+    /// Resolves one target that can be served by a native backend.
     fn resolve_native_target(&self, owner: &str, target_id: &LlmTargetId) -> Result<LlmTarget> {
         let target = self.target(target_id)?;
-        validate_native_backend_format(target, owner)?;
-        Ok(target.clone())
+        validate_native_backend_for_target(&target, owner)?;
+        Ok(target)
     }
 
+    /// Validates a nested backend reference using cycle-aware context.
     pub(crate) fn validate_backend_ref(&self, owner: &str, backend_id: &BackendId) -> Result<()> {
         let backend = self.resolve_backend_ref(owner, backend_id)?;
         let context = self.child(backend_id);
         backend.validate_in_context(&context)
     }
 
+    /// Resolves accepted targets for a nested backend reference.
     pub(crate) fn accepted_targets_for_backend_ref(
         &self,
         owner: &str,
@@ -236,6 +265,7 @@ impl<'a> BackendConfigContext<'a> {
         backend.accepted_targets_in_context(&context)
     }
 
+    /// Resolves a nested backend reference and reports cycles with the full path.
     fn resolve_backend_ref(
         &self,
         owner: &str,
@@ -256,6 +286,7 @@ impl<'a> BackendConfigContext<'a> {
         })
     }
 
+    /// Extends the reference path for a nested backend operation.
     fn child(&self, backend_id: &BackendId) -> Self {
         let mut path = self.path.clone();
         path.push(backend_id.clone());
@@ -267,7 +298,9 @@ impl<'a> BackendConfigContext<'a> {
     }
 }
 
+/// Backend build context with the same reference stack as validation.
 pub(crate) struct BackendBuildContext<'a> {
+    /// Read-only validation context reused during build.
     config: BackendConfigContext<'a>,
 }
 
@@ -286,6 +319,7 @@ impl<'a> BackendBuildContext<'a> {
         &self.config
     }
 
+    /// Builds a native target backend while keeping the target visible for wrappers.
     pub(crate) fn build_native_target_backend(
         &self,
         target: LlmTarget,
@@ -294,6 +328,7 @@ impl<'a> BackendBuildContext<'a> {
         Ok(LlmTargetBackend::new(target, backend))
     }
 
+    /// Builds a nested backend reference with cycle-aware context.
     pub(crate) fn build_backend_ref(
         &self,
         owner: &str,
@@ -323,6 +358,8 @@ define_native_backend_formats! {
     BackendFormat::Anthropic => AnthropicNativeBackend,
 }
 
+// Target lists are user-authored config, so duplicate references are rejected
+// before they can make routing behavior ambiguous.
 fn validate_no_duplicate_target_refs(owner: &str, refs: &[LlmTargetId]) -> Result<()> {
     let mut seen = BTreeSet::new();
     for id in refs {

@@ -14,13 +14,16 @@ use switchyard_core::{
 };
 use switchyard_translation::{TranslationEngine, TranslationPolicy, WireFormat};
 
+use crate::backends::BackendSelection;
 use crate::intake::config::IntakeSinkConfig;
 use crate::intake::context::{IntakeRequestState, RequestMetadata};
 use crate::recipes::RandomRoutingDecision;
 use crate::stats::{estimate_model_cost, has_model_price, StatsRouteLabel};
 use crate::telemetry::switchyard_version;
 
+/// Placeholder model label used when no backend selected model is available.
 pub const UNKNOWN_MODEL: &str = "unknown";
+/// Synthetic stream IDs should not be used as external intake IDs.
 pub const SYNTHETIC_STREAM_RESPONSE_IDS: &[&str] = &[
     "chatcmpl-intake-stream",
     "chatcmpl-switchyard-stream",
@@ -28,19 +31,29 @@ pub const SYNTHETIC_STREAM_RESPONSE_IDS: &[&str] = &[
     "resp_switchyard_stream",
 ];
 
+/// Snapshot of request context needed to construct one intake payload.
 #[derive(Clone, Debug)]
 pub struct IntakePayloadContext {
+    /// Request metadata extracted from headers or typed context.
     pub request_metadata: RequestMetadata,
+    /// Request start timestamp in milliseconds.
     pub started_at_ms: Option<i64>,
+    /// Original inbound wire format.
     pub inbound_format: Option<ChatRequestType>,
+    /// Client session ID, if available.
     pub session_id: Option<String>,
+    /// Request snapshot captured by `IntakeRequestProcessor`.
     pub request_snapshot: Option<ChatRequest>,
+    /// Backend-selected served model, if known.
     pub served_model: Option<String>,
+    /// Routing label to include in the intake payload.
     pub routing: Option<IntakeRoutingMetadata>,
+    /// Response end timestamp in milliseconds.
     pub ended_at_ms: Option<i64>,
 }
 
 impl IntakePayloadContext {
+    /// Extracts the intake payload context from the typed proxy context.
     pub fn from_proxy_context(ctx: &ProxyContext, ended_at_ms: Option<i64>) -> Self {
         let request_state = ctx.get::<IntakeRequestState>();
         Self {
@@ -50,9 +63,8 @@ impl IntakePayloadContext {
             session_id: request_state.and_then(|state| state.session_id.clone()),
             request_snapshot: request_state.and_then(|state| state.request_snapshot.clone()),
             served_model: ctx
-                .selected_model
-                .as_ref()
-                .map(|model| model.as_str().to_string())
+                .get::<BackendSelection>()
+                .map(|selection| selection.model.as_str().to_string())
                 .filter(|model| !model.is_empty()),
             routing: routing_from_context(ctx),
             ended_at_ms,
@@ -60,20 +72,28 @@ impl IntakePayloadContext {
     }
 }
 
+/// Minimal routing metadata attached to intake payloads.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IntakeRoutingMetadata {
+    /// Router family that produced the decision.
     pub router_type: String,
+    /// Tier or route label selected by the router.
     pub routed_to: String,
 }
 
+/// Builds Python-compatible intake payloads from normalized request/response data.
 #[derive(Clone)]
 pub struct IntakePayloadBuilder {
+    /// Sink config values needed in the payload context block.
     config: IntakeSinkConfig,
+    /// Translation engine used to normalize all formats to OpenAI Chat.
     translation: Arc<TranslationEngine>,
+    /// Translation policy used for request and response normalization.
     policy: TranslationPolicy,
 }
 
 impl IntakePayloadBuilder {
+    /// Creates a payload builder for one intake sink config.
     pub fn new(config: IntakeSinkConfig) -> Self {
         Self {
             config,
@@ -82,16 +102,19 @@ impl IntakePayloadBuilder {
         }
     }
 
+    /// Returns the intake sink config backing this builder.
     pub fn config(&self) -> &IntakeSinkConfig {
         &self.config
     }
 
+    /// Returns the request snapshot or a processor error if intake state is missing.
     pub fn request_from_state<'a>(&self, ctx: &'a IntakePayloadContext) -> Result<&'a ChatRequest> {
         ctx.request_snapshot.as_ref().ok_or_else(|| {
             SwitchyardError::Processor("missing intake request snapshot in context".to_string())
         })
     }
 
+    /// Builds a payload from native Switchyard request and response values.
     pub fn build(
         &self,
         ctx: &IntakePayloadContext,
@@ -104,6 +127,7 @@ impl IntakePayloadBuilder {
         self.build_from_openai(ctx, openai_request, openai_response, stream)
     }
 
+    /// Builds a payload from an already-normalized OpenAI Chat response body.
     pub fn build_from_openai_response_body(
         &self,
         ctx: &IntakePayloadContext,
@@ -115,6 +139,7 @@ impl IntakePayloadBuilder {
         self.build_from_openai(ctx, openai_request, openai_response, stream)
     }
 
+    /// Assembles the final intake API JSON payload.
     fn build_from_openai(
         &self,
         ctx: &IntakePayloadContext,
@@ -168,6 +193,7 @@ impl IntakePayloadBuilder {
         Ok(Value::Object(payload))
     }
 
+    /// Normalizes the captured request into OpenAI Chat payload shape.
     fn translate_request_to_openai(&self, request: &ChatRequest) -> Result<Value> {
         match request.request_type() {
             ChatRequestType::OpenAiChat => Ok(request.body().clone()),
@@ -188,6 +214,7 @@ impl IntakePayloadBuilder {
         }
     }
 
+    /// Normalizes buffered responses into OpenAI Chat completion shape.
     fn translate_response_to_openai(&self, response: &ChatResponse) -> Result<Value> {
         let Some(body) = response.body() else {
             return Err(SwitchyardError::Processor(
@@ -232,6 +259,7 @@ impl IntakePayloadBuilder {
         }
     }
 
+    /// Adds Switchyard-specific request metadata under the request body.
     fn switchyard_request_metadata(
         &self,
         ctx: &IntakePayloadContext,
@@ -258,6 +286,7 @@ impl IntakePayloadBuilder {
         metadata
     }
 
+    /// Builds the usage block expected by the intake service.
     fn usage(
         &self,
         ctx: &IntakePayloadContext,
@@ -325,6 +354,7 @@ impl IntakePayloadBuilder {
         block
     }
 
+    /// Returns the fully-qualified intake app label.
     fn context_app(&self, ctx: &IntakePayloadContext) -> String {
         let app = ctx
             .request_metadata
@@ -339,6 +369,7 @@ impl IntakePayloadBuilder {
         }
     }
 
+    /// Returns the intake task name, defaulting to chat.
     fn task_name(&self, ctx: &IntakePayloadContext) -> String {
         ctx.request_metadata
             .intake
@@ -348,6 +379,7 @@ impl IntakePayloadBuilder {
     }
 }
 
+/// Returns current wall-clock time in milliseconds since Unix epoch.
 pub fn now_millis() -> i64 {
     match SystemTime::now().duration_since(UNIX_EPOCH) {
         Ok(duration) => {
@@ -362,6 +394,7 @@ pub fn now_millis() -> i64 {
     }
 }
 
+/// Returns the stable intake string value for a request wire type.
 pub fn request_type_value(request_type: ChatRequestType) -> &'static str {
     match request_type {
         ChatRequestType::OpenAiChat => "openai_chat",
@@ -370,20 +403,29 @@ pub fn request_type_value(request_type: ChatRequestType) -> &'static str {
     }
 }
 
+/// Stream format captured by intake.
 #[derive(Clone, Copy, Debug)]
 pub enum IntakeStreamFormat {
+    /// OpenAI Chat Completions stream.
     OpenAiChat,
+    /// OpenAI Responses API stream.
     OpenAiResponses,
+    /// Anthropic Messages stream.
     Anthropic,
 }
 
+/// Format-specific stream capture state.
 pub enum IntakeStreamCapture {
+    /// OpenAI Chat stream capture.
     OpenAiChat(OpenAiChatStreamCapture),
+    /// OpenAI Responses stream capture.
     OpenAiResponses(ResponsesStreamCapture),
+    /// Anthropic stream capture.
     Anthropic(AnthropicStreamCapture),
 }
 
 impl IntakeStreamCapture {
+    /// Creates a capture adapter for the outbound stream format.
     pub fn new(format: IntakeStreamFormat, served_model: Option<&str>) -> Self {
         match format {
             IntakeStreamFormat::OpenAiChat => {
@@ -398,6 +440,7 @@ impl IntakeStreamCapture {
         }
     }
 
+    /// Observes one stream event while preserving the caller-visible stream.
     pub fn observe(&mut self, event: &StreamEvent) {
         match self {
             Self::OpenAiChat(capture) => capture.observe(event),
@@ -406,6 +449,7 @@ impl IntakeStreamCapture {
         }
     }
 
+    /// Converts captured stream state into an OpenAI Chat completion body.
     pub fn finish(self) -> Result<Value> {
         match self {
             Self::OpenAiChat(capture) => Ok(capture.finish()),
@@ -415,6 +459,7 @@ impl IntakeStreamCapture {
     }
 }
 
+/// Reconstructs an OpenAI Chat completion from OpenAI stream chunks.
 pub fn openai_chat_response_from_stream(
     events: &[StreamEvent],
     served_model: Option<&str>,
@@ -426,6 +471,7 @@ pub fn openai_chat_response_from_stream(
     capture.finish()
 }
 
+/// Reconstructs an OpenAI Chat completion from Anthropic stream events.
 pub fn anthropic_response_from_stream(events: &[StreamEvent], served_model: Option<&str>) -> Value {
     let mut capture = AnthropicStreamCapture::new(served_model);
     for event in events {
@@ -434,6 +480,7 @@ pub fn anthropic_response_from_stream(events: &[StreamEvent], served_model: Opti
     capture.finish()
 }
 
+/// Reconstructs an OpenAI Chat completion from Responses stream events.
 pub fn responses_response_from_stream(
     events: &[StreamEvent],
     served_model: Option<&str>,
@@ -445,17 +492,26 @@ pub fn responses_response_from_stream(
     capture.finish()
 }
 
+/// Capture state for OpenAI Responses streaming.
 pub struct ResponsesStreamCapture {
+    /// Backend-selected model fallback.
     served_model: Option<String>,
+    /// Response ID from the stream, if observed.
     response_id: Option<String>,
+    /// Response creation timestamp from the stream, if observed.
     created_at: Option<f64>,
+    /// Accumulated output text.
     content: String,
+    /// Tool calls keyed by Responses output index.
     tool_calls: BTreeMap<usize, ResponsesToolCallState>,
+    /// Usage block captured from response metadata.
     usage: Option<Value>,
+    /// Full completed response when the stream provides one.
     completed_response: Option<Value>,
 }
 
 impl ResponsesStreamCapture {
+    /// Creates empty Responses stream capture state.
     fn new(served_model: Option<&str>) -> Self {
         Self {
             served_model: served_model.map(str::to_string),
@@ -468,6 +524,7 @@ impl ResponsesStreamCapture {
         }
     }
 
+    /// Merges one Responses stream event into the capture state.
     fn observe(&mut self, event: &StreamEvent) {
         let StreamEvent::Json(value) = event else {
             return;
@@ -509,6 +566,7 @@ impl ResponsesStreamCapture {
         }
     }
 
+    /// Captures response-level metadata from in-progress or completed events.
     fn capture_response_metadata(&mut self, response: &Value) {
         if let Some(response_id) = response.get("id").and_then(Value::as_str) {
             self.response_id = Some(response_id.to_string());
@@ -528,6 +586,7 @@ impl ResponsesStreamCapture {
         }
     }
 
+    /// Merges a Responses output item into the final synthetic response.
     fn merge_output_item(&mut self, item: Option<&Value>, output_index: usize) {
         let Some(item) = item.and_then(Value::as_object) else {
             return;
@@ -562,6 +621,7 @@ impl ResponsesStreamCapture {
         }
     }
 
+    /// Finishes capture and translates Responses output back to OpenAI Chat.
     fn finish(self) -> Result<Value> {
         let response =
             self.completed_response.unwrap_or_else(|| {
@@ -612,13 +672,18 @@ impl ResponsesStreamCapture {
 
 #[derive(Default)]
 struct ResponsesToolCallState {
+    /// Stable item ID when the stream provides one.
     id: Option<String>,
+    /// Provider call ID when separate from item ID.
     call_id: Option<String>,
+    /// Function name.
     name: Option<String>,
+    /// Incrementally assembled JSON arguments string.
     arguments: String,
 }
 
 impl ResponsesToolCallState {
+    /// Converts captured tool-call state into a Responses function_call item.
     fn into_response_item(self, fallback_index: usize) -> Option<Value> {
         (self.name.is_some() || !self.arguments.is_empty()).then(|| {
             let id = self
@@ -637,6 +702,7 @@ impl ResponsesToolCallState {
     }
 }
 
+/// Converts Switchyard request type into translation wire format.
 fn request_wire_format(request_type: ChatRequestType) -> WireFormat {
     match request_type {
         ChatRequestType::OpenAiChat => WireFormat::OpenAiChat,
@@ -645,6 +711,7 @@ fn request_wire_format(request_type: ChatRequestType) -> WireFormat {
     }
 }
 
+/// Ensures a normalized request or response is a JSON object.
 fn object_from_value(value: Value, label: &str) -> Result<Map<String, Value>> {
     match value {
         Value::Object(object) => Ok(object),
@@ -654,6 +721,7 @@ fn object_from_value(value: Value, label: &str) -> Result<Map<String, Value>> {
     }
 }
 
+/// Returns a response ID that is safe to use as an external intake ID.
 fn response_external_id(openai_response: &Map<String, Value>) -> Option<String> {
     let response_id = openai_response.get("id").and_then(Value::as_str)?;
     if response_id.is_empty() || SYNTHETIC_STREAM_RESPONSE_IDS.contains(&response_id) {
@@ -663,6 +731,7 @@ fn response_external_id(openai_response: &Map<String, Value>) -> Option<String> 
     }
 }
 
+/// Extracts routing metadata from typed context extensions.
 fn routing_from_context(ctx: &ProxyContext) -> Option<IntakeRoutingMetadata> {
     if let Some(decision) = ctx.get::<RandomRoutingDecision>() {
         return Some(IntakeRoutingMetadata {
@@ -670,15 +739,21 @@ fn routing_from_context(ctx: &ProxyContext) -> Option<IntakeRoutingMetadata> {
             routed_to: decision.tier.as_str().to_string(),
         });
     }
-    ctx.get::<StatsRouteLabel>()
-        .map(|label| label.0.trim())
-        .filter(|label| !label.is_empty())
-        .map(|label| IntakeRoutingMetadata {
-            router_type: "custom".to_string(),
-            routed_to: label.to_string(),
-        })
+    if let Some(label) = ctx.get::<StatsRouteLabel>() {
+        return route_label_metadata(label.0.trim());
+    }
+    None
 }
 
+/// Converts a non-empty route label into custom intake routing metadata.
+fn route_label_metadata(label: &str) -> Option<IntakeRoutingMetadata> {
+    (!label.is_empty()).then(|| IntakeRoutingMetadata {
+        router_type: "custom".to_string(),
+        routed_to: label.to_string(),
+    })
+}
+
+/// Coerces JSON token counters into signed integers like Python did.
 fn coerce_i64(value: Option<&Value>) -> Option<i64> {
     match value {
         Some(Value::Bool(value)) => Some(i64::from(*value)),
@@ -690,12 +765,14 @@ fn coerce_i64(value: Option<&Value>) -> Option<i64> {
     }
 }
 
+/// Coerces JSON indexes into `usize` for stream reconstruction maps.
 fn coerce_usize(value: Option<&Value>) -> Option<usize> {
     value
         .and_then(Value::as_u64)
         .and_then(|value| usize::try_from(value).ok())
 }
 
+/// Converts streamed tool-call arguments to their string representation.
 fn json_argument_string(value: Option<&Value>) -> String {
     match value {
         Some(Value::String(value)) => value.clone(),
@@ -706,6 +783,7 @@ fn json_argument_string(value: Option<&Value>) -> String {
     }
 }
 
+/// Pulls visible text out of a Responses message output item.
 fn extract_responses_message_text(content: Option<&Value>) -> String {
     let Some(parts) = content.and_then(Value::as_array) else {
         return String::new();
@@ -728,10 +806,12 @@ fn extract_responses_message_text(content: Option<&Value>) -> String {
     text
 }
 
+/// Chooses the OpenAI finish reason for synthesized chat completions.
 fn default_openai_finish_reason(has_tools: bool) -> Value {
     Value::String(if has_tools { "tool_calls" } else { "stop" }.to_string())
 }
 
+/// Maps Anthropic stop reasons onto OpenAI Chat finish reasons.
 fn anthropic_stop_reason_to_openai(reason: Value) -> Value {
     let Some(reason) = reason.as_str() else {
         return reason;
@@ -747,10 +827,12 @@ fn anthropic_stop_reason_to_openai(reason: Value) -> Value {
     )
 }
 
+/// Serializes optional integer values as JSON null when absent.
 fn i64_value(value: Option<i64>) -> Value {
     value.map(Value::from).unwrap_or(Value::Null)
 }
 
+/// Serializes optional millisecond timestamps as ISO strings.
 fn iso_value(value_ms: Option<i64>) -> Value {
     value_ms
         .map(ms_to_iso)
@@ -758,6 +840,7 @@ fn iso_value(value_ms: Option<i64>) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// Chooses the best timestamp for the intake context creation time.
 fn created_at_iso(started_at_ms: Option<i64>, ended_at_ms: Option<i64>) -> String {
     started_at_ms
         .or(ended_at_ms)
@@ -765,6 +848,7 @@ fn created_at_iso(started_at_ms: Option<i64>, ended_at_ms: Option<i64>) -> Strin
         .unwrap_or_else(|| ms_to_iso(now_millis()))
 }
 
+/// Formats milliseconds since epoch in Python-compatible UTC ISO form.
 fn ms_to_iso(value_ms: i64) -> String {
     let seconds = value_ms.div_euclid(1000);
     let millis = value_ms.rem_euclid(1000);
@@ -783,6 +867,7 @@ fn ms_to_iso(value_ms: i64) -> String {
     }
 }
 
+/// Converts days since Unix epoch to a civil date without chrono.
 fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -797,19 +882,30 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (year, m as u32, d as u32)
 }
 
+/// Capture state for OpenAI Chat Completions streaming.
 pub struct OpenAiChatStreamCapture {
+    /// Backend-selected model fallback.
     served_model: Option<String>,
+    /// Completion ID from stream chunks.
     id: Option<String>,
+    /// Model reported by stream chunks.
     model: Option<String>,
+    /// Creation timestamp from stream chunks.
     created: Option<i64>,
+    /// Accumulated visible assistant content.
     content: String,
+    /// Accumulated reasoning content when providers stream it separately.
     reasoning_content: String,
+    /// Tool calls keyed by OpenAI stream index.
     tool_calls: Vec<OpenAiToolCallState>,
+    /// Last non-null finish reason seen in the stream.
     finish_reason: Option<Value>,
+    /// First usage block seen in the stream.
     usage: Option<Value>,
 }
 
 impl OpenAiChatStreamCapture {
+    /// Creates empty OpenAI Chat stream capture state.
     fn new(served_model: Option<&str>) -> Self {
         Self {
             served_model: served_model.map(str::to_string),
@@ -824,6 +920,7 @@ impl OpenAiChatStreamCapture {
         }
     }
 
+    /// Merges one OpenAI Chat stream chunk into the capture state.
     fn observe(&mut self, event: &StreamEvent) {
         let StreamEvent::Json(value) = event else {
             return;
@@ -883,6 +980,7 @@ impl OpenAiChatStreamCapture {
         }
     }
 
+    /// Merges a possibly-partial tool-call delta by stream index.
     fn merge_tool_call(&mut self, tool_call: &Value) {
         let index = tool_call
             .get("index")
@@ -919,6 +1017,7 @@ impl OpenAiChatStreamCapture {
         }
     }
 
+    /// Builds a buffered OpenAI Chat completion from captured stream state.
     fn finish(self) -> Value {
         let has_tool_calls = self.tool_calls.iter().any(OpenAiToolCallState::has_payload);
         let content = if self.content.is_empty() {
@@ -979,16 +1078,21 @@ impl OpenAiChatStreamCapture {
 
 #[derive(Default)]
 struct OpenAiToolCallState {
+    /// Provider tool-call ID.
     id: Option<String>,
+    /// Function name.
     name: Option<String>,
+    /// Incrementally assembled JSON arguments string.
     arguments: String,
 }
 
 impl OpenAiToolCallState {
+    /// Returns true when this partial tool call carries useful data.
     fn has_payload(&self) -> bool {
         self.id.is_some() || self.name.is_some() || !self.arguments.is_empty()
     }
 
+    /// Converts captured tool-call state into OpenAI Chat tool_call shape.
     fn into_openai(self, index: usize) -> Option<Value> {
         self.has_payload().then(|| {
             json!({
@@ -1003,20 +1107,32 @@ impl OpenAiToolCallState {
     }
 }
 
+/// Capture state for Anthropic Messages streaming.
 pub struct AnthropicStreamCapture {
+    /// Backend-selected model fallback.
     served_model: Option<String>,
+    /// Message ID from the stream.
     id: Option<String>,
+    /// Model reported by the stream.
     model: Option<String>,
+    /// Content blocks keyed by Anthropic content index.
     content_blocks: BTreeMap<usize, AnthropicContentBlockState>,
+    /// Input tokens from usage events.
     input_tokens: i64,
+    /// Output tokens from usage events.
     output_tokens: i64,
+    /// Cache-read input tokens from usage events.
     cache_read_input_tokens: i64,
+    /// Cache-creation input tokens from usage events.
     cache_creation_input_tokens: i64,
+    /// Anthropic stop reason from the stream.
     stop_reason: Option<Value>,
+    /// Whether any usage event was seen.
     saw_usage: bool,
 }
 
 impl AnthropicStreamCapture {
+    /// Creates empty Anthropic stream capture state.
     fn new(served_model: Option<&str>) -> Self {
         Self {
             served_model: served_model.map(str::to_string),
@@ -1032,6 +1148,7 @@ impl AnthropicStreamCapture {
         }
     }
 
+    /// Merges one Anthropic Messages stream event into the capture state.
     fn observe(&mut self, event: &StreamEvent) {
         let StreamEvent::Json(value) = event else {
             return;
@@ -1135,6 +1252,7 @@ impl AnthropicStreamCapture {
         }
     }
 
+    /// Merges Anthropic usage counters, preserving the latest delta semantics.
     fn merge_usage(&mut self, usage: &Value) {
         if !usage.is_object() {
             return;
@@ -1154,6 +1272,7 @@ impl AnthropicStreamCapture {
         }
     }
 
+    /// Builds a buffered OpenAI Chat completion from captured Anthropic state.
     fn finish(self) -> Value {
         let prompt_tokens = self
             .input_tokens
@@ -1228,19 +1347,27 @@ impl AnthropicStreamCapture {
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum AnthropicContentKind {
+    /// Text or thinking block that should become assistant content.
     Text,
+    /// Tool-use block that should become an OpenAI tool call.
     ToolUse,
 }
 
 struct AnthropicContentBlockState {
+    /// Captured block kind.
     kind: AnthropicContentKind,
+    /// Accumulated text content for text blocks.
     text: String,
+    /// Anthropic tool-use ID for tool blocks.
     id: Option<String>,
+    /// Tool name for tool-use blocks.
     name: Option<String>,
+    /// Incrementally assembled tool input JSON.
     arguments: String,
 }
 
 impl AnthropicContentBlockState {
+    /// Creates an empty text block for deltas that arrive before a start event.
     fn text() -> Self {
         Self {
             kind: AnthropicContentKind::Text,
@@ -1251,6 +1378,7 @@ impl AnthropicContentBlockState {
         }
     }
 
+    /// Converts an Anthropic tool-use block into OpenAI Chat tool-call shape.
     fn to_openai_tool_call(&self, index: usize) -> Value {
         json!({
             "id": self
@@ -1271,6 +1399,7 @@ mod tests {
     use super::*;
     use switchyard_core::Result;
 
+    // Timestamp formatting should match the Python intake payloads exactly.
     #[test]
     fn formats_python_style_utc_iso_timestamps() -> Result<()> {
         assert_eq!(ms_to_iso(1_700_000_000_000), "2023-11-14T22:13:20+00:00");

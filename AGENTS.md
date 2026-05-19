@@ -262,6 +262,13 @@ uvicorn.run(build_switchyard_app(switchyard), port=4000)
 - **Testing**: `respx` for HTTP mocking, `pytest-mock` for general mocking. `asyncio_mode = "auto"` — no `@pytest.mark.asyncio` needed.
 - **Rust**: do not use `.expect()` in Rust source or tests. Propagate errors with `?`,
   return typed errors, or match explicitly in tests so failures stay intentional and visible.
+- **Comments**: For Rust changes, add concise comments for module/file intent, public structs/enums,
+  public methods, private helpers with non-obvious behavior, and tests that encode important
+  behavior. Prefer one-line comments when enough. Add block comments before complex validation,
+  routing, config-building, async, lifecycle, or concurrency logic.
+- **Docstrings**: Add docstrings for public functions, classes, methods, and API entry points. In
+  Rust, use `///` doc comments for public items; in Python, use concise triple-quoted docstrings.
+  Public docs should state what the API does, important invariants, and error behavior when relevant.
 
 ## Boundaries
 

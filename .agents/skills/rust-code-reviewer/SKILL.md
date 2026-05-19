@@ -9,6 +9,7 @@ For switchyard, this skill is most appropriate for these areas. Be strict if the
 - `crates/switchyard-core/`
 - `crates/switchyard-translation/`
 - `crates/switchyard-components/`
+- `crates/switchyard-server/`
 - `crates/switchyard-py/` — Python/Rust FFI surface
 
 ## Core Review Philosophy

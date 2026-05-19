@@ -26,6 +26,7 @@ use super::common::{
     ParsedSseFrame,
 };
 use super::config::{BackendBuildContext, BackendConfigContext, BackendConfigSpec};
+use super::{BackendSelection, BackendSelectionReason};
 use crate::telemetry::{telemetry_header_value, SWITCHYARD_VERSION_HEADER};
 
 const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
@@ -37,6 +38,7 @@ static OPENAI_PASSTHROUGH_TARGET_ID: &str = "passthrough";
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpenAiNativeBackendConfig {
+    /// Target ID this backend will call.
     pub target: LlmTargetId,
 }
 
@@ -67,9 +69,13 @@ impl BackendConfigSpec for OpenAiNativeBackendConfig {
 
 /// Backend that calls an OpenAI-compatible Chat Completions API.
 pub struct OpenAiNativeBackend {
+    /// Resolved target used for endpoint credentials and model rewriting.
     target: LlmTarget,
+    /// HTTP transport, injectable for deterministic tests.
     transport: Arc<dyn OpenAiTransport>,
+    /// Shared request translator for non-OpenAI inbound payloads.
     translation: Arc<TranslationEngine>,
+    /// Translation policy kept explicit so future server policy remains visible.
     translation_policy: TranslationPolicy,
 }
 
@@ -136,9 +142,13 @@ impl OpenAiNativeBackend {
 
 /// Backend that calls an OpenAI-compatible Chat Completions API without rewriting `model`.
 pub struct OpenAiPassthroughBackend {
+    /// Endpoint used without an owning LLM target or model rewrite.
     endpoint: EndpointConfig,
+    /// HTTP transport, injectable for tests.
     transport: Arc<dyn OpenAiTransport>,
+    /// Shared request translator for supported non-OpenAI inbound payloads.
     translation: Arc<TranslationEngine>,
+    /// Translation policy kept local to the backend.
     translation_policy: TranslationPolicy,
 }
 
@@ -219,8 +229,13 @@ impl LlmBackend for OpenAiNativeBackend {
         };
 
         ctx.inbound_format = ctx.inbound_format.or(Some(request.request_type()));
-        ctx.selected_model = Some(self.target.model.clone());
-        ctx.selected_target = Some(self.target.id.clone());
+        let previous_selection = ctx.get::<BackendSelection>().cloned();
+        ctx.insert(BackendSelection::native_target_observation(
+            previous_selection.as_ref(),
+            self.target.id.clone(),
+            self.target.model.clone(),
+            request.model().map(str::to_string),
+        ));
 
         match self.transport.send(http_request).await? {
             OpenAiHttpResponse::Buffered(body) => Ok(ChatResponse::openai_completion(body)),
@@ -254,7 +269,11 @@ impl LlmBackend for OpenAiPassthroughBackend {
             .and_then(Value::as_str)
             .and_then(|model| ModelId::new(model.to_string()).ok())
         {
-            ctx.selected_model = Some(model);
+            ctx.insert(BackendSelection::for_model(
+                model,
+                request.model().map(str::to_string),
+                BackendSelectionReason::PassthroughModel,
+            ));
         }
 
         match self.transport.send(http_request).await? {
@@ -266,10 +285,15 @@ impl LlmBackend for OpenAiPassthroughBackend {
 
 #[derive(Clone, Debug, PartialEq)]
 struct OpenAiHttpRequest {
+    /// Target ID used only for logging and diagnostics.
     target_id: LlmTargetId,
+    /// Fully resolved Chat Completions URL.
     url: String,
+    /// Per-target API key or process environment fallback.
     api_key: Option<String>,
+    /// Already-normalized OpenAI Chat Completions request body.
     body: Value,
+    /// Whether the upstream call should be treated as SSE.
     stream: bool,
     /// Per-target extra headers (e.g. ``X-Inference-Priority: batch``
     /// for NIH evals gateway routing on DeepSeek V4).  Empty for the
@@ -278,16 +302,20 @@ struct OpenAiHttpRequest {
 }
 
 enum OpenAiHttpResponse {
+    /// Complete JSON response from a non-streaming upstream call.
     Buffered(Value),
+    /// Streamed SSE response converted into Switchyard stream events.
     Stream(BoxResponseStream),
 }
 
 #[async_trait]
 trait OpenAiTransport: Send + Sync {
+    /// Sends one already-normalized OpenAI Chat Completions request.
     async fn send(&self, request: OpenAiHttpRequest) -> Result<OpenAiHttpResponse>;
 }
 
 struct ReqwestOpenAiTransport {
+    /// Reused async HTTP client with configured timeout behavior.
     client: reqwest::Client,
 }
 
@@ -362,6 +390,7 @@ fn validate_target_format(target: &LlmTarget) -> Result<()> {
     }
 }
 
+// OpenAI-compatible streaming users need usage events for stats accounting.
 fn ensure_stream_usage(body: &mut Value) {
     let Value::Object(object) = body else {
         return;
@@ -388,6 +417,7 @@ fn ensure_stream_usage(body: &mut Value) {
     }
 }
 
+// Accept either a root `/v1` URL or an already-specific chat completions URL.
 fn chat_completions_url(base_url: Option<&str>) -> String {
     let base_url = base_url
         .unwrap_or(DEFAULT_OPENAI_BASE_URL)
@@ -418,6 +448,8 @@ fn openai_sse_stream(response: reqwest::Response) -> BoxResponseStream {
             })?;
             buffer.extend_from_slice(&chunk);
 
+            // Drain complete frames immediately while preserving partial frames
+            // across TCP chunks.
             while let Some(frame) = drain_next_sse_frame(&mut buffer, "OpenAI")? {
                 match parse_json_sse_frame(&frame, "OpenAI", Some("[DONE]"))? {
                     ParsedSseFrame::Json(value) => yield StreamEvent::Json(value),
@@ -427,6 +459,8 @@ fn openai_sse_stream(response: reqwest::Response) -> BoxResponseStream {
             }
         }
 
+        // A non-standard upstream might omit the final double newline; parse a
+        // trailing complete frame instead of losing its usage chunk.
         if has_non_whitespace_bytes(&buffer) {
             let frame = decode_sse_frame(&buffer, "OpenAI")?;
             match parse_json_sse_frame(&frame, "OpenAI", Some("[DONE]"))? {

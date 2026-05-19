@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+//! Stats processor tests covering request stamps, backend wrappers, and stream usage.
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -9,9 +11,9 @@ use async_trait::async_trait;
 use futures_util::StreamExt;
 use serde_json::json;
 use switchyard_components::{
-    RandomRoutingDecision, RandomRoutingTier, StatsAccumulator, StatsBackendLatency,
-    StatsLlmBackend, StatsRequestProcessor, StatsRequestStart, StatsResponseProcessor,
-    StatsRouteLabel,
+    BackendSelection, BackendSelectionReason, RandomRoutingDecision, RandomRoutingTier,
+    StatsAccumulator, StatsBackendLatency, StatsLlmBackend, StatsRequestProcessor,
+    StatsRequestStart, StatsResponseProcessor, StatsRouteLabel,
 };
 use switchyard_core::{
     ChatRequest, ChatRequestType, ChatResponse, LlmBackend, LlmTargetId, ModelId, ProxyContext,
@@ -20,6 +22,16 @@ use switchyard_core::{
 
 static SUPPORTED_OPENAI_CHAT: [ChatRequestType; 1] = [ChatRequestType::OpenAiChat];
 
+// Stamps a served model into context the same way native backends do.
+fn record_backend_selection(ctx: &mut ProxyContext, model: ModelId) {
+    let _ = ctx.insert(BackendSelection::for_model(
+        model,
+        None,
+        BackendSelectionReason::PassthroughModel,
+    ));
+}
+
+// Fake backend records lifecycle and request observations for stats tests.
 struct FakeBackend {
     response: Mutex<Option<Result<ChatResponse>>>,
     calls: Mutex<Vec<Option<String>>>,
@@ -30,6 +42,7 @@ struct FakeBackend {
 }
 
 impl FakeBackend {
+    // Creates a fake backend that returns one successful response.
     fn success(response: ChatResponse) -> Self {
         Self {
             response: Mutex::new(Some(Ok(response))),
@@ -41,6 +54,7 @@ impl FakeBackend {
         }
     }
 
+    // Creates a fake backend that returns one error.
     fn error(error: SwitchyardError) -> Self {
         Self {
             response: Mutex::new(Some(Err(error))),
@@ -52,16 +66,19 @@ impl FakeBackend {
         }
     }
 
+    // Configures the model that the fake backend records in context.
     fn with_selected_model(mut self, model: ModelId) -> Self {
         self.selected_model = Some(model);
         self
     }
 
+    // Configures the route label that the fake backend records in context.
     fn with_tier(mut self, tier: impl Into<String>) -> Self {
         self.tier = Some(tier.into());
         self
     }
 
+    // Returns every request model observed by the fake backend.
     fn calls(&self) -> Result<Vec<Option<String>>> {
         Ok(self
             .calls
@@ -83,7 +100,7 @@ impl LlmBackend for FakeBackend {
             .map_err(|_| SwitchyardError::Other("fake calls mutex poisoned".to_string()))?
             .push(request.model().map(str::to_string));
         if let Some(model) = &self.selected_model {
-            ctx.selected_model = Some(model.clone());
+            record_backend_selection(ctx, model.clone());
         }
         if let Some(tier) = &self.tier {
             ctx.insert(StatsRouteLabel::new(tier.clone()));
@@ -106,6 +123,7 @@ impl LlmBackend for FakeBackend {
     }
 }
 
+// Request stats should add timing state without changing the request.
 #[tokio::test]
 async fn request_processor_stamps_start_without_mutating_request() -> Result<()> {
     let processor = StatsRequestProcessor;
@@ -123,6 +141,7 @@ async fn request_processor_stamps_start_without_mutating_request() -> Result<()>
     Ok(())
 }
 
+// End-to-end stats components should share one accumulator across the chain.
 #[tokio::test]
 async fn full_stats_chain_shares_one_accumulator_across_all_components() -> Result<()> {
     let accumulator = StatsAccumulator::new();
@@ -161,6 +180,7 @@ async fn full_stats_chain_shares_one_accumulator_across_all_components() -> Resu
     Ok(())
 }
 
+// Backend wrapper should record served model latency and delegate lifecycle.
 #[tokio::test]
 async fn backend_wrapper_records_success_using_served_model_and_delegates_lifecycle() -> Result<()>
 {
@@ -202,6 +222,7 @@ async fn backend_wrapper_records_success_using_served_model_and_delegates_lifecy
     Ok(())
 }
 
+// If a backend does not stamp a served model, request model is the fallback.
 #[tokio::test]
 async fn backend_wrapper_falls_back_to_request_model_when_backend_does_not_stamp_model(
 ) -> Result<()> {
@@ -223,6 +244,7 @@ async fn backend_wrapper_falls_back_to_request_model_when_backend_does_not_stamp
     Ok(())
 }
 
+// Backend wrapper should preserve the original error while counting it.
 #[tokio::test]
 async fn backend_wrapper_records_errors_and_preserves_original_error() -> Result<()> {
     let accumulator = StatsAccumulator::new();
@@ -253,13 +275,14 @@ async fn backend_wrapper_records_errors_and_preserves_original_error() -> Result
     Ok(())
 }
 
+// Response stats should clamp impossible negative overhead to zero.
 #[tokio::test]
 async fn response_processor_records_openai_usage_latency_and_clamps_negative_overhead() -> Result<()>
 {
     let accumulator = StatsAccumulator::new();
     let processor = StatsResponseProcessor::new(accumulator.clone());
     let mut ctx = ProxyContext::new();
-    ctx.selected_model = Some(ModelId::new("openai-model")?);
+    record_backend_selection(&mut ctx, ModelId::new("openai-model")?);
     ctx.insert(StatsRequestStart::now());
     ctx.insert(StatsBackendLatency(Duration::from_secs(60)));
 
@@ -293,12 +316,13 @@ async fn response_processor_records_openai_usage_latency_and_clamps_negative_ove
     Ok(())
 }
 
+// Anthropic cache counters should contribute to prompt token accounting.
 #[tokio::test]
 async fn response_processor_sums_anthropic_cache_buckets_into_prompt_tokens() -> Result<()> {
     let accumulator = StatsAccumulator::new();
     let processor = StatsResponseProcessor::new(accumulator.clone());
     let mut ctx = ProxyContext::new();
-    ctx.selected_model = Some(ModelId::new("claude-model")?);
+    record_backend_selection(&mut ctx, ModelId::new("claude-model")?);
 
     let response = ChatResponse::anthropic_completion(json!({
         "usage": {
@@ -321,12 +345,13 @@ async fn response_processor_sums_anthropic_cache_buckets_into_prompt_tokens() ->
     Ok(())
 }
 
+// Responses streams should pass through unchanged while capturing final usage.
 #[tokio::test]
 async fn streaming_response_is_forwarded_and_records_nested_responses_usage() -> Result<()> {
     let accumulator = StatsAccumulator::new();
     let processor = StatsResponseProcessor::new(accumulator.clone());
     let mut ctx = ProxyContext::new();
-    ctx.selected_model = Some(ModelId::new("responses-model")?);
+    record_backend_selection(&mut ctx, ModelId::new("responses-model")?);
     ctx.insert(StatsRequestStart::now());
 
     let events = vec![
@@ -363,12 +388,13 @@ async fn streaming_response_is_forwarded_and_records_nested_responses_usage() ->
     Ok(())
 }
 
+// OpenAI streams should record the first real usage block only.
 #[tokio::test]
 async fn openai_chat_stream_records_first_usage_chunk_only_with_details() -> Result<()> {
     let accumulator = StatsAccumulator::new();
     let processor = StatsResponseProcessor::new(accumulator.clone());
     let mut ctx = ProxyContext::new();
-    ctx.selected_model = Some(ModelId::new("chat-stream-model")?);
+    record_backend_selection(&mut ctx, ModelId::new("chat-stream-model")?);
 
     let events = vec![
         StreamEvent::Json(json!({"usage": null})),
@@ -402,12 +428,13 @@ async fn openai_chat_stream_records_first_usage_chunk_only_with_details() -> Res
     Ok(())
 }
 
+// Anthropic streaming usage can arrive in start and delta events.
 #[tokio::test]
 async fn anthropic_stream_merges_start_and_delta_usage_and_commits_once_at_stop() -> Result<()> {
     let accumulator = StatsAccumulator::new();
     let processor = StatsResponseProcessor::new(accumulator.clone());
     let mut ctx = ProxyContext::new();
-    ctx.selected_model = Some(ModelId::new("claude-stream-model")?);
+    record_backend_selection(&mut ctx, ModelId::new("claude-stream-model")?);
     ctx.insert(StatsRequestStart::now());
 
     let events = vec![
@@ -445,12 +472,13 @@ async fn anthropic_stream_merges_start_and_delta_usage_and_commits_once_at_stop(
     Ok(())
 }
 
+// Later Anthropic input-token deltas should override a zero start value.
 #[tokio::test]
 async fn anthropic_stream_delta_input_tokens_override_zero_start_tokens() -> Result<()> {
     let accumulator = StatsAccumulator::new();
     let processor = StatsResponseProcessor::new(accumulator.clone());
     let mut ctx = ProxyContext::new();
-    ctx.selected_model = Some(ModelId::new("claude-delta-input")?);
+    record_backend_selection(&mut ctx, ModelId::new("claude-delta-input")?);
 
     let events = vec![
         StreamEvent::Json(json!({
@@ -476,12 +504,13 @@ async fn anthropic_stream_delta_input_tokens_override_zero_start_tokens() -> Res
     Ok(())
 }
 
+// Streams with no usage should remain transparent and avoid fake stats entries.
 #[tokio::test]
 async fn stream_without_usage_passes_through_without_creating_stats_entry() -> Result<()> {
     let accumulator = StatsAccumulator::new();
     let processor = StatsResponseProcessor::new(accumulator.clone());
     let mut ctx = ProxyContext::new();
-    ctx.selected_model = Some(ModelId::new("no-usage-stream")?);
+    record_backend_selection(&mut ctx, ModelId::new("no-usage-stream")?);
 
     let events = vec![
         StreamEvent::Json(json!({"choices": [{"delta": {"content": "a"}}]})),
@@ -497,12 +526,13 @@ async fn stream_without_usage_passes_through_without_creating_stats_entry() -> R
     Ok(())
 }
 
+// Buffered responses without usage still create a zero-token model entry.
 #[tokio::test]
 async fn buffered_response_without_usage_records_zero_token_model_entry() -> Result<()> {
     let accumulator = StatsAccumulator::new();
     let processor = StatsResponseProcessor::new(accumulator.clone());
     let mut ctx = ProxyContext::new();
-    ctx.selected_model = Some(ModelId::new("missing-usage-model")?);
+    record_backend_selection(&mut ctx, ModelId::new("missing-usage-model")?);
 
     processor
         .process(
@@ -519,12 +549,13 @@ async fn buffered_response_without_usage_records_zero_token_model_entry() -> Res
     Ok(())
 }
 
+// Malformed usage fields should be ignored without losing valid alternatives.
 #[tokio::test]
 async fn malformed_usage_values_are_ignored_without_wrapping_or_panicking() -> Result<()> {
     let accumulator = StatsAccumulator::new();
     let processor = StatsResponseProcessor::new(accumulator.clone());
     let mut ctx = ProxyContext::new();
-    ctx.selected_model = Some(ModelId::new("malformed-usage-model")?);
+    record_backend_selection(&mut ctx, ModelId::new("malformed-usage-model")?);
 
     processor
         .process(
@@ -551,12 +582,13 @@ async fn malformed_usage_values_are_ignored_without_wrapping_or_panicking() -> R
     Ok(())
 }
 
+// Random-routing context should populate tier rollups in response stats.
 #[tokio::test]
 async fn response_processor_uses_random_routing_decision_for_tier_rollups() -> Result<()> {
     let accumulator = StatsAccumulator::new();
     let processor = StatsResponseProcessor::new(accumulator.clone());
     let mut ctx = ProxyContext::new();
-    ctx.selected_model = Some(ModelId::new("weak-model")?);
+    record_backend_selection(&mut ctx, ModelId::new("weak-model")?);
     ctx.insert(RandomRoutingDecision {
         tier: RandomRoutingTier::Weak,
         selected_target: LlmTargetId::from_static("weak"),
@@ -587,12 +619,13 @@ async fn response_processor_uses_random_routing_decision_for_tier_rollups() -> R
     Ok(())
 }
 
+// Explicit stats route labels intentionally override random-routing labels.
 #[tokio::test]
 async fn explicit_stats_route_label_takes_precedence_over_random_routing_decision() -> Result<()> {
     let accumulator = StatsAccumulator::new();
     let processor = StatsResponseProcessor::new(accumulator.clone());
     let mut ctx = ProxyContext::new();
-    ctx.selected_model = Some(ModelId::new("labeled-model")?);
+    record_backend_selection(&mut ctx, ModelId::new("labeled-model")?);
     ctx.insert(StatsRouteLabel::new("plugin"));
     ctx.insert(RandomRoutingDecision {
         tier: RandomRoutingTier::Weak,
@@ -627,6 +660,7 @@ async fn explicit_stats_route_label_takes_precedence_over_random_routing_decisio
     Ok(())
 }
 
+// Drains an OpenAI Responses stream after the stats wrapper has observed it.
 async fn drain_responses_stream(response: ChatResponse) -> Result<Vec<StreamEvent>> {
     let ChatResponse::OpenAiResponsesStream(mut stream) = response else {
         return Err(SwitchyardError::Other(
@@ -640,6 +674,7 @@ async fn drain_responses_stream(response: ChatResponse) -> Result<Vec<StreamEven
     Ok(events)
 }
 
+// Drains an OpenAI Chat stream after the stats wrapper has observed it.
 async fn drain_openai_stream(response: ChatResponse) -> Result<Vec<StreamEvent>> {
     let ChatResponse::OpenAiStream(mut stream) = response else {
         return Err(SwitchyardError::Other(
@@ -653,6 +688,7 @@ async fn drain_openai_stream(response: ChatResponse) -> Result<Vec<StreamEvent>>
     Ok(events)
 }
 
+// Drains an Anthropic stream after the stats wrapper has observed it.
 async fn drain_anthropic_stream(response: ChatResponse) -> Result<Vec<StreamEvent>> {
     let ChatResponse::AnthropicStream(mut stream) = response else {
         return Err(SwitchyardError::Other(
@@ -666,6 +702,7 @@ async fn drain_anthropic_stream(response: ChatResponse) -> Result<Vec<StreamEven
     Ok(events)
 }
 
+// Fetches one model stats block with an explicit test error on absence.
 fn model_stats<'a>(
     snapshot: &'a switchyard_components::StatsSnapshot,
     model: &str,

@@ -8,13 +8,12 @@ mod common;
 pub mod config;
 pub mod multi;
 pub mod openai;
+mod selection;
 pub mod stats;
 
 pub use anthropic::{AnthropicNativeBackend, AnthropicNativeBackendConfig};
 pub use config::BackendConfig;
-pub use multi::{
-    LlmTargetBackend, MultiLlmBackend, MultiLlmBackendConfig, MultiLlmBackendSelection,
-    MultiLlmSelectionReason,
-};
+pub use multi::{LlmTargetBackend, MultiLlmBackend, MultiLlmBackendConfig};
 pub use openai::{OpenAiNativeBackend, OpenAiNativeBackendConfig, OpenAiPassthroughBackend};
+pub use selection::{BackendSelection, BackendSelectionReason};
 pub use stats::{StatsLlmBackend, StatsLlmBackendConfig};

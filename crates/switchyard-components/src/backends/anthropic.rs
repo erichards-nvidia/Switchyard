@@ -28,6 +28,7 @@ use super::common::{
     ParsedSseFrame,
 };
 use super::config::{BackendBuildContext, BackendConfigContext, BackendConfigSpec};
+use super::BackendSelection;
 use crate::telemetry::{telemetry_header_value, SWITCHYARD_VERSION_HEADER};
 
 const DEFAULT_ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com";
@@ -39,6 +40,7 @@ static ANTHROPIC_ONLY: [ChatRequestType; 1] = [ChatRequestType::Anthropic];
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AnthropicNativeBackendConfig {
+    /// Target ID this backend will call.
     pub target: LlmTargetId,
 }
 
@@ -73,9 +75,13 @@ impl BackendConfigSpec for AnthropicNativeBackendConfig {
 
 /// Backend that calls an Anthropic-compatible Messages API.
 pub struct AnthropicNativeBackend {
+    /// Resolved target used for endpoint credentials and model rewriting.
     target: LlmTarget,
+    /// HTTP transport, injectable for deterministic tests.
     transport: Arc<dyn AnthropicTransport>,
+    /// Shared request translator for non-Anthropic inbound payloads.
     translation: Arc<TranslationEngine>,
+    /// Translation policy kept explicit so backend behavior is inspectable.
     translation_policy: TranslationPolicy,
 }
 
@@ -160,8 +166,13 @@ impl LlmBackend for AnthropicNativeBackend {
         };
 
         ctx.inbound_format = ctx.inbound_format.or(Some(request.request_type()));
-        ctx.selected_model = Some(self.target.model.clone());
-        ctx.selected_target = Some(self.target.id.clone());
+        let previous_selection = ctx.get::<BackendSelection>().cloned();
+        ctx.insert(BackendSelection::native_target_observation(
+            previous_selection.as_ref(),
+            self.target.id.clone(),
+            self.target.model.clone(),
+            request.model().map(str::to_string),
+        ));
 
         match self.transport.send(http_request).await? {
             AnthropicHttpResponse::Buffered(body) => Ok(ChatResponse::anthropic_completion(body)),
@@ -172,25 +183,35 @@ impl LlmBackend for AnthropicNativeBackend {
 
 #[derive(Clone, Debug, PartialEq)]
 struct AnthropicHttpRequest {
+    /// Target ID used only for logging and diagnostics.
     target_id: LlmTargetId,
+    /// Fully resolved Messages API URL.
     url: String,
+    /// Per-target API key or process environment fallback.
     api_key: Option<String>,
+    /// Already-normalized Anthropic Messages request body.
     body: Value,
+    /// Whether the upstream call should be treated as SSE.
     stream: bool,
+    /// Per-target headers merged onto the outbound request.
     extra_headers: BTreeMap<String, String>,
 }
 
 enum AnthropicHttpResponse {
+    /// Complete JSON response from a non-streaming upstream call.
     Buffered(Value),
+    /// Streamed SSE response converted into Switchyard stream events.
     Stream(BoxResponseStream),
 }
 
 #[async_trait]
 trait AnthropicTransport: Send + Sync {
+    /// Sends one already-normalized Anthropic Messages request.
     async fn send(&self, request: AnthropicHttpRequest) -> Result<AnthropicHttpResponse>;
 }
 
 struct ReqwestAnthropicTransport {
+    /// Reused async HTTP client with configured timeout behavior.
     client: reqwest::Client,
 }
 
@@ -269,6 +290,7 @@ fn validate_target_format(target: &LlmTarget) -> Result<()> {
     }
 }
 
+// Drop fields accepted by OpenAI-like APIs but rejected by Anthropic Messages.
 fn strip_anthropic_incompatible_fields(body: &mut Value) {
     if let Value::Object(object) = body {
         object.remove("reasoning_effort");
@@ -276,6 +298,7 @@ fn strip_anthropic_incompatible_fields(body: &mut Value) {
     }
 }
 
+// Normalize translated Anthropic payloads before applying target overrides.
 fn normalize_anthropic_body(body: &mut Value) {
     let Value::Object(object) = body else {
         return;
@@ -289,6 +312,8 @@ fn normalize_anthropic_body(body: &mut Value) {
     }
 }
 
+// Anthropic requires signed thinking blocks on replay; remove unsigned blocks
+// so passthrough and translated requests remain accepted by the API.
 fn strip_unsigned_thinking_blocks(messages: Value) -> Value {
     match messages {
         Value::Array(messages) => Value::Array(
@@ -370,6 +395,8 @@ fn anthropic_sse_stream(response: reqwest::Response) -> BoxResponseStream {
             })?;
             buffer.extend_from_slice(&chunk);
 
+            // Anthropic SSE has named events, but the payload we care about is
+            // still the JSON `data:` line.
             while let Some(frame) = drain_next_sse_frame(&mut buffer, "Anthropic")? {
                 match parse_json_sse_frame(&frame, "Anthropic", None)? {
                     ParsedSseFrame::Json(value) => yield StreamEvent::Json(value),
@@ -378,6 +405,8 @@ fn anthropic_sse_stream(response: reqwest::Response) -> BoxResponseStream {
             }
         }
 
+        // Preserve the last frame when an upstream closes without a final SSE
+        // separator.
         if has_non_whitespace_bytes(&buffer) {
             let frame = decode_sse_frame(&buffer, "Anthropic")?;
             match parse_json_sse_frame(&frame, "Anthropic", None)? {

@@ -1,36 +1,40 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+//! Validation tests for central config references and component subconfigs.
+
 mod support;
 
 use std::collections::BTreeMap;
 
 use switchyard_components::{
-    AnthropicNativeBackendConfig, BackendConfig, ChainConfig, ComponentCatalog,
-    MultiLlmBackendConfig, OpenAiNativeBackendConfig, PipelineConfig,
-    RandomRoutingRequestProcessorConfig, RequestProcessorConfig, ResponseProcessorConfig,
-    StatsLlmBackendConfig, StatsRequestProcessorConfig, StatsResponseProcessorConfig,
-    SwitchyardConfig,
+    AnthropicNativeBackendConfig, BackendConfig, ComponentCatalog, MultiLlmBackendConfig,
+    OpenAiNativeBackendConfig, PipelineConfig, RandomRoutingRequestProcessorConfig,
+    RequestProcessorConfig, ResponseProcessorConfig, RouteConfig, StatsLlmBackendConfig,
+    StatsRequestProcessorConfig, StatsResponseProcessorConfig, SwitchyardConfig, TargetConfig,
 };
-use switchyard_core::{BackendFormat, BackendId, ComponentId, LlmTargetId, ModelId};
+use switchyard_core::{
+    BackendFormat, BackendId, ComponentId, EndpointConfig, EndpointId, LlmTargetId, ModelId,
+};
 
 use support::config::{
-    anthropic_target, assert_invalid, minimal_openai_config, openai_target, primary_chain_mut,
-    target_map, TestResult,
+    anthropic_target, assert_invalid, expose_target, minimal_openai_config, openai_target,
+    primary_route_mut, target_map, TestResult,
 };
 
+// Covers route-level reference validation and unused component rejection.
 #[test]
-fn config_validation_rejects_bad_chain_references_and_unused_components() -> TestResult {
+fn config_validation_rejects_bad_route_references_and_unused_components() -> TestResult {
     let mut empty = minimal_openai_config()?;
-    empty.chains.clear();
+    empty.routes.clear();
     assert_invalid(
         empty.validate(),
-        "empty chain map should fail",
-        "at least one chain",
+        "empty route map should fail",
+        "at least one route",
     )?;
 
     let mut missing = minimal_openai_config()?;
-    primary_chain_mut(&mut missing)?
+    primary_route_mut(&mut missing)?
         .pipeline
         .request_pipeline
         .push(ComponentId::from_static("missing"));
@@ -41,7 +45,7 @@ fn config_validation_rejects_bad_chain_references_and_unused_components() -> Tes
     )?;
 
     let mut missing_backend = minimal_openai_config()?;
-    primary_chain_mut(&mut missing_backend)?.backend = BackendId::from_static("missing-backend");
+    primary_route_mut(&mut missing_backend)?.backend = BackendId::from_static("missing-backend");
     assert_invalid(
         missing_backend.validate(),
         "missing backend should fail",
@@ -58,7 +62,7 @@ fn config_validation_rejects_bad_chain_references_and_unused_components() -> Tes
     assert_invalid(
         unused_backend.validate(),
         "unused backend should fail",
-        "backend unused-backend is configured but not referenced by the chains",
+        "backend unused-backend is configured but not referenced by the routes",
     )?;
 
     let mut wrapped_backend = minimal_openai_config()?;
@@ -68,7 +72,7 @@ fn config_validation_rejects_bad_chain_references_and_unused_components() -> Tes
             "primary-backend",
         ))),
     );
-    primary_chain_mut(&mut wrapped_backend)?.backend = BackendId::from_static("stats-backend");
+    primary_route_mut(&mut wrapped_backend)?.backend = BackendId::from_static("stats-backend");
     wrapped_backend.validate()?;
 
     let mut unused = minimal_openai_config()?;
@@ -79,12 +83,12 @@ fn config_validation_rejects_bad_chain_references_and_unused_components() -> Tes
     assert_invalid(
         unused.validate(),
         "unused request processor should fail",
-        "request processor unused is configured but not referenced by the chains",
+        "request processor unused is configured but not referenced by the routes",
     )?;
 
     let mut duplicate = minimal_openai_config()?;
     let stats_id = ComponentId::from_static("stats");
-    primary_chain_mut(&mut duplicate)?.pipeline.request_pipeline =
+    primary_route_mut(&mut duplicate)?.pipeline.request_pipeline =
         vec![stats_id.clone(), stats_id.clone()];
     duplicate.components.request_processors.insert(
         stats_id,
@@ -97,7 +101,7 @@ fn config_validation_rejects_bad_chain_references_and_unused_components() -> Tes
     )?;
 
     let mut missing_response = minimal_openai_config()?;
-    primary_chain_mut(&mut missing_response)?
+    primary_route_mut(&mut missing_response)?
         .pipeline
         .response_pipeline
         .push(ComponentId::from_static("missing-response"));
@@ -115,12 +119,12 @@ fn config_validation_rejects_bad_chain_references_and_unused_components() -> Tes
     assert_invalid(
         unused_response.validate(),
         "unused response processor should fail",
-        "response processor unused-response is configured but not referenced by the chains",
+        "response processor unused-response is configured but not referenced by the routes",
     )?;
 
     let mut duplicate_response = minimal_openai_config()?;
     let stats_out_id = ComponentId::from_static("stats_out");
-    primary_chain_mut(&mut duplicate_response)?
+    primary_route_mut(&mut duplicate_response)?
         .pipeline
         .response_pipeline = vec![stats_out_id.clone(), stats_out_id.clone()];
     duplicate_response.components.response_processors.insert(
@@ -135,8 +139,9 @@ fn config_validation_rejects_bad_chain_references_and_unused_components() -> Tes
     Ok(())
 }
 
+// Reusing a processor across multiple routes should be valid and non-duplicative.
 #[test]
-fn config_validation_allows_components_reused_across_multiple_chains() -> TestResult {
+fn config_validation_allows_components_reused_across_multiple_routes() -> TestResult {
     let mut config = minimal_openai_config()?;
     let backend_id = BackendId::from_static("primary-backend");
     let stats_id = ComponentId::from_static("stats");
@@ -144,18 +149,68 @@ fn config_validation_allows_components_reused_across_multiple_chains() -> TestRe
         stats_id.clone(),
         RequestProcessorConfig::Stats(StatsRequestProcessorConfig::default()),
     );
-    config.chains.insert(
+    config.routes.insert(
         ModelId::from_static("secondary-profile"),
-        ChainConfig::with_pipeline(backend_id, PipelineConfig::new([stats_id.clone()], [])),
+        RouteConfig::with_pipeline(backend_id, PipelineConfig::new([stats_id.clone()], [])),
     );
-    primary_chain_mut(&mut config)?.pipeline.request_pipeline = vec![stats_id];
+    primary_route_mut(&mut config)?.pipeline.request_pipeline = vec![stats_id];
 
     config.validate()?;
     Ok(())
 }
 
+// Exposed direct targets must not collide with routes or with other exposed targets.
 #[test]
-fn middleware_config_rejects_unused_components_independently_of_server_chains() -> TestResult {
+fn config_validation_rejects_ambiguous_direct_target_exports() -> TestResult {
+    let mut target_id_route_conflict = minimal_openai_config()?;
+    // Once exposed, the target ID becomes a public model table key.
+    expose_target(&mut target_id_route_conflict, "primary")?;
+    target_id_route_conflict.routes.insert(
+        ModelId::from_static("primary"),
+        RouteConfig::new(BackendId::from_static("primary-backend")),
+    );
+    assert_invalid(
+        target_id_route_conflict.validate(),
+        "target public id should not collide with configured route id",
+        "target primary public id primary conflicts with route primary",
+    )?;
+
+    let mut target_model_route_conflict = minimal_openai_config()?;
+    // Once exposed, the upstream model name also becomes a public model key.
+    expose_target(&mut target_model_route_conflict, "primary")?;
+    target_model_route_conflict.routes.insert(
+        ModelId::from_static("primary-model"),
+        RouteConfig::new(BackendId::from_static("primary-backend")),
+    );
+    assert_invalid(
+        target_model_route_conflict.validate(),
+        "target public model should not collide with configured route id",
+        "target primary public model primary-model conflicts with route primary-model",
+    )?;
+
+    let mut repeated_target_model = minimal_openai_config()?;
+    // Two exposed targets cannot advertise the same upstream model alias.
+    expose_target(&mut repeated_target_model, "primary")?;
+    let secondary = openai_target("secondary", "primary-model", "https://example.test/v1")?;
+    repeated_target_model
+        .components
+        .targets
+        .insert(LlmTargetId::from_static("secondary"), {
+            let mut target = TargetConfig::from_target(secondary);
+            target.expose = true;
+            target
+        });
+    assert_invalid(
+        repeated_target_model.validate(),
+        "targets with the same model should not create ambiguous direct routes",
+        "target secondary public model primary-model conflicts with target primary",
+    )?;
+    Ok(())
+}
+
+// Pipeline-only configs validate independently from server route tables.
+#[test]
+fn middleware_config_rejects_unused_components_independently_of_server_routes() -> TestResult {
     let mut config = switchyard_components::MiddlewareConfig::new(
         ComponentCatalog::new(
             BTreeMap::new(),
@@ -181,21 +236,9 @@ fn middleware_config_rejects_unused_components_independently_of_server_chains() 
     )
 }
 
+// Backend target lists and backend formats must be concrete before build.
 #[test]
-fn config_validation_rejects_target_mismatches_and_invalid_multi_llm_targets() -> TestResult {
-    let mut mismatch = minimal_openai_config()?;
-    let target = openai_target("primary", "primary-model", "https://example.test/v1")?;
-    mismatch.components.targets.clear();
-    mismatch
-        .components
-        .targets
-        .insert(LlmTargetId::from_static("different"), target);
-    assert_invalid(
-        mismatch.validate(),
-        "target key mismatch should fail",
-        "target map key different does not match target id primary",
-    )?;
-
+fn config_validation_rejects_invalid_multi_llm_targets_and_unresolved_formats() -> TestResult {
     let mut duplicate_targets = minimal_openai_config()?;
     let primary_id = LlmTargetId::from_static("primary");
     duplicate_targets.backends.insert(
@@ -214,10 +257,10 @@ fn config_validation_rejects_target_mismatches_and_invalid_multi_llm_targets() -
     let mut auto_format = minimal_openai_config()?;
     let mut target = openai_target("primary", "primary-model", "https://example.test/v1")?;
     target.format = BackendFormat::Auto;
-    auto_format
-        .components
-        .targets
-        .insert(LlmTargetId::from_static("primary"), target);
+    auto_format.components.targets.insert(
+        LlmTargetId::from_static("primary"),
+        TargetConfig::from_target(target),
+    );
     assert_invalid(
         auto_format.validate(),
         "auto format target should fail",
@@ -226,6 +269,35 @@ fn config_validation_rejects_target_mismatches_and_invalid_multi_llm_targets() -
     Ok(())
 }
 
+// Shared endpoints must be both referenced and present.
+#[test]
+fn config_validation_rejects_missing_and_unused_shared_endpoints() -> TestResult {
+    let mut missing_endpoint = minimal_openai_config()?;
+    let target = missing_endpoint
+        .components
+        .targets
+        .get_mut(&LlmTargetId::from_static("primary"))
+        .ok_or_else(|| switchyard_core::SwitchyardError::Other("primary missing".to_string()))?;
+    target.endpoint = Some(EndpointId::from_static("missing"));
+    assert_invalid(
+        missing_endpoint.validate(),
+        "missing shared endpoint should fail",
+        "references unknown endpoint missing",
+    )?;
+
+    let mut unused_endpoint = minimal_openai_config()?;
+    unused_endpoint
+        .components
+        .endpoints
+        .insert(EndpointId::from_static("unused"), EndpointConfig::default());
+    assert_invalid(
+        unused_endpoint.validate(),
+        "unused shared endpoint should fail",
+        "endpoint unused is configured but not referenced by any target",
+    )
+}
+
+// Request processors cannot select targets the configured backend cannot serve.
 #[test]
 fn config_validation_rejects_selected_targets_that_backend_cannot_serve() -> TestResult {
     let strong = openai_target("strong", "strong-model", "https://example.test/v1")?;
@@ -251,9 +323,9 @@ fn config_validation_rejects_selected_targets_that_backend_cannot_serve() -> Tes
             router_id.clone(),
             BackendConfig::MultiLlm(MultiLlmBackendConfig::new([strong.id.clone()])),
         )]),
-        chains: BTreeMap::from([(
+        routes: BTreeMap::from([(
             ModelId::from_static("random-profile"),
-            ChainConfig::with_pipeline(router_id, PipelineConfig::new([route_id], [])),
+            RouteConfig::with_pipeline(router_id, PipelineConfig::new([route_id], [])),
         )]),
     };
     assert_invalid(
@@ -289,9 +361,9 @@ fn config_validation_rejects_selected_targets_that_backend_cannot_serve() -> Tes
                 BackendConfig::Stats(StatsLlmBackendConfig::new(raw_router_id)),
             ),
         ]),
-        chains: BTreeMap::from([(
+        routes: BTreeMap::from([(
             ModelId::from_static("random-profile"),
-            ChainConfig::with_pipeline(stats_router_id, PipelineConfig::new([route_id], [])),
+            RouteConfig::with_pipeline(stats_router_id, PipelineConfig::new([route_id], [])),
         )]),
     };
     assert_invalid(
@@ -322,9 +394,9 @@ fn config_validation_rejects_selected_targets_that_backend_cannot_serve() -> Tes
                 target: LlmTargetId::from_static("strong"),
             }),
         )]),
-        chains: BTreeMap::from([(
+        routes: BTreeMap::from([(
             ModelId::from_static("random-profile"),
-            ChainConfig::with_pipeline(native_backend_id, PipelineConfig::new([route_id], [])),
+            RouteConfig::with_pipeline(native_backend_id, PipelineConfig::new([route_id], [])),
         )]),
     };
     assert_invalid(
@@ -334,11 +406,12 @@ fn config_validation_rejects_selected_targets_that_backend_cannot_serve() -> Tes
     )
 }
 
+// Request processor configs own their own validation invariants.
 #[test]
 fn config_validation_delegates_to_request_processor_subconfigs() -> TestResult {
     let mut missing_target = minimal_openai_config()?;
     let route_id = ComponentId::from_static("route");
-    primary_chain_mut(&mut missing_target)?
+    primary_route_mut(&mut missing_target)?
         .pipeline
         .request_pipeline = vec![route_id.clone()];
     missing_target.components.request_processors.insert(
@@ -358,7 +431,7 @@ fn config_validation_delegates_to_request_processor_subconfigs() -> TestResult {
 
     let mut invalid_probability = minimal_openai_config()?;
     let route_id = ComponentId::from_static("route");
-    primary_chain_mut(&mut invalid_probability)?
+    primary_route_mut(&mut invalid_probability)?
         .pipeline
         .request_pipeline = vec![route_id.clone()];
     invalid_probability.components.request_processors.insert(
@@ -377,6 +450,7 @@ fn config_validation_delegates_to_request_processor_subconfigs() -> TestResult {
     )
 }
 
+// Backend configs own target-format and wrapper validation invariants.
 #[test]
 fn config_validation_delegates_to_backend_subconfigs() -> TestResult {
     let mut missing_native_target = minimal_openai_config()?;
@@ -398,10 +472,10 @@ fn config_validation_delegates_to_backend_subconfigs() -> TestResult {
         "anthropic-model",
         "https://anthropic.example.test",
     )?;
-    wrong_openai_format
-        .components
-        .targets
-        .insert(anthropic.id.clone(), anthropic.clone());
+    wrong_openai_format.components.targets.insert(
+        anthropic.id.clone(),
+        TargetConfig::from_target(anthropic.clone()),
+    );
     wrong_openai_format.backends.insert(
         BackendId::from_static("primary-backend"),
         BackendConfig::OpenAiNative(OpenAiNativeBackendConfig {
@@ -482,6 +556,7 @@ fn config_validation_delegates_to_backend_subconfigs() -> TestResult {
     )
 }
 
+// Mixed native backend formats should build when declared target formats match.
 #[test]
 fn config_builds_multi_llm_for_declared_native_backend_formats() -> TestResult {
     let openai = openai_target("openai", "openai-model", "https://openai.example.test/v1")?;
@@ -503,9 +578,9 @@ fn config_builds_multi_llm_for_declared_native_backend_formats() -> TestResult {
                 anthropic.id.clone(),
             ])),
         )]),
-        chains: BTreeMap::from([(
+        routes: BTreeMap::from([(
             ModelId::from_static("native-profile"),
-            ChainConfig::new(router_id),
+            RouteConfig::new(router_id),
         )]),
     };
 

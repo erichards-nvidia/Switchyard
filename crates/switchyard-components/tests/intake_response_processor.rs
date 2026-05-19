@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+//! Intake response processor tests for buffered, streaming, and fail-open paths.
+
 mod support;
 
 use std::sync::Arc;
@@ -12,8 +14,11 @@ use switchyard_core::{
     SwitchyardError,
 };
 
-use support::intake::{completion, drain_stream, opted_in_context, RecordingSink};
+use support::intake::{
+    completion, drain_stream, opted_in_context, record_backend_selection, RecordingSink,
+};
 
+// Skip metadata should preserve the response and avoid sink writes.
 #[tokio::test]
 async fn response_processor_skip_metadata_leaves_response_untouched() -> Result<()> {
     let sink = Arc::new(RecordingSink::default());
@@ -36,6 +41,7 @@ async fn response_processor_skip_metadata_leaves_response_untouched() -> Result<
     Ok(())
 }
 
+// Buffered responses should enqueue a single Python-compatible intake payload.
 #[tokio::test]
 async fn response_processor_enqueues_non_streaming_payload() -> Result<()> {
     let sink = Arc::new(RecordingSink::default());
@@ -65,6 +71,7 @@ async fn response_processor_enqueues_non_streaming_payload() -> Result<()> {
     Ok(())
 }
 
+// Intake failures must be fail-open so user responses are not replaced.
 #[tokio::test]
 async fn response_processor_fail_open_when_payload_build_or_sink_enqueue_fails() -> Result<()> {
     let missing_snapshot_sink = Arc::new(RecordingSink::default());
@@ -94,6 +101,7 @@ async fn response_processor_fail_open_when_payload_build_or_sink_enqueue_fails()
     Ok(())
 }
 
+// OpenAI streams should pass through unchanged and enqueue after stream completion.
 #[tokio::test]
 async fn response_processor_wraps_openai_stream_and_enqueues_after_stream_end() -> Result<()> {
     let sink = Arc::new(RecordingSink::default());
@@ -138,6 +146,7 @@ async fn response_processor_wraps_openai_stream_and_enqueues_after_stream_end() 
     Ok(())
 }
 
+// OpenAI streams without usage still produce a valid response payload.
 #[tokio::test]
 async fn response_processor_wraps_openai_stream_without_usage() -> Result<()> {
     let sink = Arc::new(RecordingSink::default());
@@ -181,6 +190,7 @@ async fn response_processor_wraps_openai_stream_without_usage() -> Result<()> {
     Ok(())
 }
 
+// OpenAI stream capture must preserve tool-call deltas and reasoning fields.
 #[tokio::test]
 async fn response_processor_wraps_openai_stream_tool_calls_and_reasoning() -> Result<()> {
     let sink = Arc::new(RecordingSink::default());
@@ -243,12 +253,13 @@ async fn response_processor_wraps_openai_stream_tool_calls_and_reasoning() -> Re
     Ok(())
 }
 
+// Anthropic stream usage should become OpenAI-style prompt/completion usage.
 #[tokio::test]
 async fn response_processor_wraps_anthropic_stream_usage() -> Result<()> {
     let sink = Arc::new(RecordingSink::default());
     let processor = IntakeResponseProcessor::new(IntakeSinkConfig::default(), sink.clone());
     let mut ctx = opted_in_context();
-    ctx.selected_model = Some(ModelId::from_static("claude-opus-4-6"));
+    record_backend_selection(&mut ctx, ModelId::from_static("claude-opus-4-6"));
     let events = vec![
         StreamEvent::Json(json!({
             "type": "message_start",
@@ -291,12 +302,13 @@ async fn response_processor_wraps_anthropic_stream_usage() -> Result<()> {
     Ok(())
 }
 
+// Anthropic tool-use events should become OpenAI Chat tool calls in intake.
 #[tokio::test]
 async fn response_processor_wraps_anthropic_stream_tool_use() -> Result<()> {
     let sink = Arc::new(RecordingSink::default());
     let processor = IntakeResponseProcessor::new(IntakeSinkConfig::default(), sink.clone());
     let mut ctx = opted_in_context();
-    ctx.selected_model = Some(ModelId::from_static("claude-opus-4-6"));
+    record_backend_selection(&mut ctx, ModelId::from_static("claude-opus-4-6"));
     let events = vec![
         StreamEvent::Json(json!({
             "type": "message_start",
@@ -339,12 +351,13 @@ async fn response_processor_wraps_anthropic_stream_tool_use() -> Result<()> {
     Ok(())
 }
 
+// Responses streams with completed response events should use the canonical response.
 #[tokio::test]
 async fn response_processor_wraps_responses_stream_completed_response() -> Result<()> {
     let sink = Arc::new(RecordingSink::default());
     let processor = IntakeResponseProcessor::new(IntakeSinkConfig::default(), sink.clone());
     let mut ctx = opted_in_context();
-    ctx.selected_model = Some(ModelId::from_static("gpt-4o"));
+    record_backend_selection(&mut ctx, ModelId::from_static("gpt-4o"));
     let response_body = json!({
         "id": "resp_123",
         "object": "response",
@@ -408,13 +421,14 @@ async fn response_processor_wraps_responses_stream_completed_response() -> Resul
     Ok(())
 }
 
+// Responses streams without a completed event should synthesize the final response.
 #[tokio::test]
 async fn response_processor_wraps_responses_stream_function_call_without_completed_event(
 ) -> Result<()> {
     let sink = Arc::new(RecordingSink::default());
     let processor = IntakeResponseProcessor::new(IntakeSinkConfig::default(), sink.clone());
     let mut ctx = opted_in_context();
-    ctx.selected_model = Some(ModelId::from_static("gpt-4o"));
+    record_backend_selection(&mut ctx, ModelId::from_static("gpt-4o"));
     let events = vec![
         StreamEvent::Json(json!({
             "type": "response.output_item.added",
@@ -454,6 +468,7 @@ async fn response_processor_wraps_responses_stream_function_call_without_complet
     Ok(())
 }
 
+// Shutdown should delegate to the configured sink exactly once.
 #[tokio::test]
 async fn response_processor_delegates_shutdown_to_sink() -> Result<()> {
     let sink = Arc::new(RecordingSink::default());

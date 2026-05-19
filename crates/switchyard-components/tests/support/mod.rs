@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #![allow(dead_code)]
 
+//! Lightweight HTTP test servers shared by backend and config tests.
+
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -15,15 +17,21 @@ use switchyard_core::{Result, SwitchyardError};
 pub mod config;
 pub mod intake;
 
+/// One HTTP request captured by a local mock server.
 #[derive(Debug)]
 pub struct CapturedRequest {
+    /// Request method.
     pub method: String,
+    /// Request path including query.
     pub path: String,
+    /// Lowercased request headers.
     pub headers: BTreeMap<String, String>,
+    /// JSON request body.
     pub body: Value,
 }
 
 impl CapturedRequest {
+    /// Returns a header value using case-insensitive matching.
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .get(&name.to_ascii_lowercase())
@@ -31,32 +39,44 @@ impl CapturedRequest {
     }
 }
 
+/// Mock server that accepts exactly one request.
 pub struct OneShotServer {
+    /// Base URL clients can call.
     base_url: String,
+    /// Captured request result from the server thread.
     receiver: Receiver<Result<CapturedRequest>>,
+    /// Server thread handle joined when captured output is read.
     handle: Option<JoinHandle<()>>,
 }
 
+/// Mock server that accepts a fixed sequence of requests.
 pub struct SequenceServer {
+    /// Base URL clients can call.
     base_url: String,
+    /// Captured request sequence from the server thread.
     receiver: Receiver<Result<Vec<CapturedRequest>>>,
+    /// Server thread handle joined when captured output is read.
     handle: Option<JoinHandle<()>>,
 }
 
 impl OneShotServer {
+    /// Creates a one-shot server returning JSON.
     pub fn json(status: u16, body: Value) -> Result<Self> {
         Self::raw(status, "application/json", body.to_string())
     }
 
+    /// Creates a one-shot server returning raw SSE.
     #[allow(dead_code)]
     pub fn sse(body: impl Into<String>) -> Result<Self> {
         Self::raw(200, "text/event-stream", body.into())
     }
 
+    /// Returns the base URL for this server.
     pub fn base_url(&self) -> &str {
         &self.base_url
     }
 
+    /// Waits for and returns the captured request.
     pub fn captured(mut self) -> Result<CapturedRequest> {
         let request = self.receiver.recv_timeout(Duration::from_secs(5));
         match &request {
@@ -74,6 +94,7 @@ impl OneShotServer {
         })?
     }
 
+    /// Creates a one-shot server returning an arbitrary content type and body.
     fn raw(status: u16, content_type: &'static str, body: String) -> Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0")
             .map_err(|error| SwitchyardError::Other(format!("bind test server: {error}")))?;
@@ -96,6 +117,7 @@ impl OneShotServer {
 }
 
 impl SequenceServer {
+    /// Creates a sequence server returning one JSON response per request.
     pub fn json(responses: Vec<(u16, Value)>) -> Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0")
             .map_err(|error| SwitchyardError::Other(format!("bind test server: {error}")))?;
@@ -116,10 +138,12 @@ impl SequenceServer {
         })
     }
 
+    /// Returns the base URL for this server.
     pub fn base_url(&self) -> &str {
         &self.base_url
     }
 
+    /// Waits for and returns every captured request.
     pub fn captured(mut self) -> Result<Vec<CapturedRequest>> {
         let requests = self.receiver.recv_timeout(Duration::from_secs(5));
         match &requests {
@@ -138,6 +162,7 @@ impl SequenceServer {
     }
 }
 
+/// Handles one HTTP request and writes a fixed response.
 fn handle_one_request(
     listener: TcpListener,
     status: u16,
@@ -159,6 +184,7 @@ fn handle_one_request(
     Ok(request)
 }
 
+/// Handles a fixed sequence of HTTP requests with matching JSON responses.
 fn handle_request_sequence(
     listener: TcpListener,
     responses: Vec<(u16, Value)>,
@@ -177,6 +203,7 @@ fn handle_request_sequence(
     Ok(requests)
 }
 
+/// Reads one HTTP/1.1 request from a blocking test socket.
 fn read_request(stream: &mut std::net::TcpStream) -> Result<CapturedRequest> {
     let mut bytes = Vec::new();
     let mut chunk = [0_u8; 4096];
@@ -239,6 +266,7 @@ fn read_request(stream: &mut std::net::TcpStream) -> Result<CapturedRequest> {
     })
 }
 
+/// Returns the header/body split and content length once headers are complete.
 fn request_shape(bytes: &[u8]) -> Option<(usize, usize)> {
     let header_end = find_bytes(bytes, b"\r\n\r\n")?;
     let headers = std::str::from_utf8(&bytes[..header_end]).ok()?;
@@ -254,6 +282,7 @@ fn request_shape(bytes: &[u8]) -> Option<(usize, usize)> {
     Some((header_end, content_length))
 }
 
+/// Finds a byte sequence without pulling in memchr for tests.
 fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack
         .windows(needle.len())

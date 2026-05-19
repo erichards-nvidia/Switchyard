@@ -1,11 +1,14 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+//! Small validation helpers shared by central config types.
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use switchyard_core::{Result, SwitchyardError};
 
+/// Rejects duplicate references while preserving stable diagnostic wording.
 pub(super) fn validate_no_duplicate_refs<T>(kind: &str, refs: &[T]) -> Result<()>
 where
     T: Ord + fmt::Display,
@@ -21,6 +24,7 @@ where
     Ok(())
 }
 
+/// Rejects configured components that are absent from one ordered pipeline.
 pub(super) fn reject_unused_components<K, C>(
     kind: &str,
     configured: &BTreeMap<K, C>,
@@ -41,6 +45,7 @@ where
     Ok(())
 }
 
+/// Rejects configured components that are absent from a precomputed reference set.
 pub(super) fn reject_unused_components_in_set<K, C>(
     kind: &str,
     configured: &BTreeMap<K, C>,

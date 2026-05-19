@@ -3,27 +3,35 @@
 
 #![allow(dead_code)]
 
+//! Shared intake fixtures used by payload and processor tests.
+
 use std::sync::Mutex;
 
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use switchyard_components::{
-    IntakeRequestMetadata, IntakeRequestState, IntakeSink, RequestMetadata,
+    BackendSelection, BackendSelectionReason, IntakeRequestMetadata, IntakeRequestState,
+    IntakeSink, RequestMetadata,
 };
 use switchyard_core::{
     ChatRequest, ChatRequestType, ChatResponse, ModelId, ProxyContext, Result, StreamEvent,
     SwitchyardError,
 };
 
+/// In-memory sink that records payloads and shutdown calls.
 #[derive(Default)]
 pub struct RecordingSink {
+    /// Payloads accepted by the fake sink.
     payloads: Mutex<Vec<Value>>,
+    /// Optional one-shot error returned by `enqueue`.
     error: Mutex<Option<SwitchyardError>>,
+    /// Number of times shutdown was invoked.
     shutdowns: Mutex<u64>,
 }
 
 impl RecordingSink {
+    /// Creates a sink whose first enqueue returns an error.
     pub fn with_error(error: SwitchyardError) -> Self {
         Self {
             payloads: Mutex::new(Vec::new()),
@@ -32,6 +40,7 @@ impl RecordingSink {
         }
     }
 
+    /// Returns the payloads captured so far.
     pub fn payloads(&self) -> Result<Vec<Value>> {
         self.payloads
             .lock()
@@ -39,6 +48,7 @@ impl RecordingSink {
             .map(|payloads| payloads.clone())
     }
 
+    /// Returns the shutdown count captured so far.
     pub fn shutdowns(&self) -> Result<u64> {
         self.shutdowns
             .lock()
@@ -75,6 +85,7 @@ impl IntakeSink for RecordingSink {
     }
 }
 
+/// Builds the default OpenAI Chat request used by intake tests.
 pub fn request() -> ChatRequest {
     ChatRequest::openai_chat(json!({
         "model": "gpt-4o",
@@ -82,6 +93,7 @@ pub fn request() -> ChatRequest {
     }))
 }
 
+/// Builds an OpenAI Chat request with a caller-selected model.
 pub fn openai_chat_request(model: &str) -> ChatRequest {
     ChatRequest::openai_chat(json!({
         "model": model,
@@ -89,6 +101,7 @@ pub fn openai_chat_request(model: &str) -> ChatRequest {
     }))
 }
 
+/// Builds a standard OpenAI completion with usage.
 pub fn completion(id: &str, content: &str) -> ChatResponse {
     completion_with_usage(
         id,
@@ -98,6 +111,7 @@ pub fn completion(id: &str, content: &str) -> ChatResponse {
     )
 }
 
+/// Builds a standard OpenAI completion with caller-selected usage.
 pub fn completion_with_usage(
     id: &str,
     model: &str,
@@ -121,9 +135,10 @@ pub fn completion_with_usage(
     ChatResponse::openai_completion(body)
 }
 
+/// Builds a proxy context that has opted into intake capture.
 pub fn opted_in_context() -> ProxyContext {
     let mut ctx = ProxyContext::new();
-    ctx.selected_model = Some(ModelId::from_static("gpt-4o"));
+    record_backend_selection(&mut ctx, ModelId::from_static("gpt-4o"));
     ctx.insert(RequestMetadata {
         session_id: Some("session-123".to_string()),
         intake: IntakeRequestMetadata {
@@ -142,6 +157,16 @@ pub fn opted_in_context() -> ProxyContext {
     ctx
 }
 
+/// Records a backend selection in the typed proxy context.
+pub fn record_backend_selection(ctx: &mut ProxyContext, model: ModelId) {
+    let _ = ctx.insert(BackendSelection::for_model(
+        model,
+        None,
+        BackendSelectionReason::PassthroughModel,
+    ));
+}
+
+/// Drains a streaming response into a vector of stream events.
 pub async fn drain_stream(response: ChatResponse) -> Result<Vec<StreamEvent>> {
     let mut stream = match response {
         ChatResponse::OpenAiStream(stream)

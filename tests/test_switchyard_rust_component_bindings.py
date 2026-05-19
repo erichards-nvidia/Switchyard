@@ -196,7 +196,6 @@ async def test_random_routing_processor_stamps_target_and_rewrites_model() -> No
     assert decision["tier"] == "strong"
     assert decision["original_model"] == "client-model"
     assert request.model == "strong-model"
-    assert ctx.selected_model == "strong-model"
     assert ctx.selected_target == "strong"
 
 

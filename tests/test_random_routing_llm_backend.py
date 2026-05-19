@@ -180,7 +180,7 @@ class TestMultiLlmBackendConstruction:
             _target("weak", "weak-model"),
         ])
 
-        with pytest.raises(RuntimeError, match="multiple targets but no selected_target"):
+        with pytest.raises(RuntimeError, match="multiple targets but no selected target"):
             await backend.call(ProxyContext(), _request("client-only-model"))
 
 
@@ -204,7 +204,6 @@ class TestRandomRoutingProcessorContract:
         assert decision["original_model"] == "client-model"
         assert out.model == "strong-model"
         assert ctx.selected_target == "strong"
-        assert ctx.selected_model == "strong-model"
 
     async def test_processor_preserves_non_model_request_fields(self) -> None:
         config = RandomRoutingConfig(
@@ -229,7 +228,6 @@ class TestRandomRoutingProcessorContract:
         assert out.body["temperature"] == 0.2
         assert out.body["max_tokens"] == 123
         assert ctx.selected_target == "weak"
-        assert ctx.selected_model == "weak-model"
 
     def test_factory_builds_processor_config_without_backend_fluff(self) -> None:
         config = RandomRoutingConfig(

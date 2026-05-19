@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+//! Shared build-time resources for configured Switchyard components.
+
 use crate::stats::StatsAccumulator;
 
 /// Shared resources used while constructing configured components.
