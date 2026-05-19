@@ -374,6 +374,7 @@ See [INSTALLATION.md](INSTALLATION.md) for a full breakdown of what each extra a
 ## Documentation
 
 - **[GETTING_STARTED.md](docs/GETTING_STARTED.md)** — step-by-step setup, first request, troubleshooting
+- **[CLI_REFERENCE.md](docs/CLI_REFERENCE.md)** — canonical reference for every `switchyard` subcommand and flag
 - **[ARCHITECTURE.md](docs/ARCHITECTURE.md)** — chain internals, custom processors, extending Switchyard
 - **[CONTRIBUTING.md](CONTRIBUTING.md)** — dev setup, testing, CI gates, PR process
 - **[DEVELOPMENT.md](DEVELOPMENT.md)** — project structure, benchmarks, conventions

@@ -5,6 +5,7 @@ Switchyard is a typed, composable control plane for LLM traffic. It routes reque
 ## Start here
 
 - [Getting Started](GETTING_STARTED.md) — install Switchyard, run a proxy, and make your first request.
+- [CLI Reference](CLI_REFERENCE.md) — every `switchyard` subcommand and flag in one place.
 - [Architecture](ARCHITECTURE.md) — understand the four-role chain and how to extend it.
 - [Claude Code Routing](claude_code_routing.md) — route Claude Code traffic through Switchyard for cost-aware model selection.
 
