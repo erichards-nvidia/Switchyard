@@ -155,6 +155,58 @@ class _ResponseProcessor(Protocol):
     def shutdown(self) -> Any: ...
 
 
+class _RequestPipeline(_RequestProcessor, Protocol):
+    """Rust-owned request processor pipeline exposed through PyO3."""
+
+    processors: tuple[_RequestProcessor, ...]
+    _processors: tuple[_RequestProcessor, ...]
+
+    def __init__(self, processors: Iterable[_RequestProcessor] | None = None) -> None: ...
+    def __iter__(self) -> Iterator[_RequestProcessor]: ...
+    def __len__(self) -> int: ...
+    def iter_processors(self) -> Iterator[_RequestProcessor]: ...
+    def then(self, processor: _RequestProcessor) -> _RequestPipeline: ...
+
+
+class _ResponsePipeline(_ResponseProcessor, Protocol):
+    """Rust-owned response processor pipeline exposed through PyO3."""
+
+    processors: tuple[_ResponseProcessor, ...]
+    _processors: tuple[_ResponseProcessor, ...]
+
+    def __init__(self, processors: Iterable[_ResponseProcessor] | None = None) -> None: ...
+    def __iter__(self) -> Iterator[_ResponseProcessor]: ...
+    def __len__(self) -> int: ...
+    def iter_processors(self) -> Iterator[_ResponseProcessor]: ...
+    def then(self, processor: _ResponseProcessor) -> _ResponsePipeline: ...
+
+
+class _Switchyard(Protocol):
+    """Rust-owned Python-facing Switchyard chain exposed through PyO3."""
+
+    state_key: ClassVar[str]
+    _request_pipeline: _RequestPipeline
+    _backend: _LLMBackend
+    _response_pipeline: _ResponsePipeline
+    _translator: Any
+
+    def __init__(
+        self,
+        *,
+        request_processors: Iterable[_RequestProcessor] | None = None,
+        backend: _LLMBackend,
+        response_processors: Iterable[_ResponseProcessor] | None = None,
+        translator: Any,
+    ) -> None: ...
+    def iter_components(self) -> list[Any]: ...
+    async def call(
+        self,
+        request: _ChatRequest,
+        *,
+        ctx: _ProxyContext | None = None,
+    ) -> Any: ...
+
+
 class _NativeModule(Protocol):
     ChatRequest: type[_ChatRequest]
     ChatRequestType: type[_ChatRequestType]
@@ -164,8 +216,11 @@ class _NativeModule(Protocol):
     LLMBackend: type[_LLMBackend]
     ProxyMetadata: type[_ProxyMetadata]
     ProxyContext: type[_ProxyContext]
+    RequestPipeline: type[_RequestPipeline]
     RequestProcessor: type[_RequestProcessor]
+    ResponsePipeline: type[_ResponsePipeline]
     ResponseProcessor: type[_ResponseProcessor]
+    Switchyard: type[_Switchyard]
 
 
 def _ensure_switchyard_version_env() -> None:
@@ -311,6 +366,55 @@ if TYPE_CHECKING:
         def startup(self) -> Any: ...
         def shutdown(self) -> Any: ...
 
+    class RequestPipeline(RequestProcessor):
+        """Static view of the Rust-owned request pipeline."""
+
+        processors: tuple[RequestProcessor, ...]
+        _processors: tuple[RequestProcessor, ...]
+
+        def __init__(self, processors: Iterable[RequestProcessor] | None = None) -> None: ...
+        def __iter__(self) -> Iterator[RequestProcessor]: ...
+        def __len__(self) -> int: ...
+        def iter_processors(self) -> Iterator[RequestProcessor]: ...
+        def then(self, processor: RequestProcessor) -> RequestPipeline: ...
+
+    class ResponsePipeline(ResponseProcessor):
+        """Static view of the Rust-owned response pipeline."""
+
+        processors: tuple[ResponseProcessor, ...]
+        _processors: tuple[ResponseProcessor, ...]
+
+        def __init__(self, processors: Iterable[ResponseProcessor] | None = None) -> None: ...
+        def __iter__(self) -> Iterator[ResponseProcessor]: ...
+        def __len__(self) -> int: ...
+        def iter_processors(self) -> Iterator[ResponseProcessor]: ...
+        def then(self, processor: ResponseProcessor) -> ResponsePipeline: ...
+
+    class Switchyard:
+        """Static view of the Rust-owned Python-facing Switchyard chain."""
+
+        state_key: ClassVar[str]
+        _request_pipeline: RequestPipeline
+        _backend: LLMBackend
+        _response_pipeline: ResponsePipeline
+        _translator: Any
+
+        def __init__(
+            self,
+            *,
+            request_processors: Iterable[RequestProcessor] | None = None,
+            backend: LLMBackend,
+            response_processors: Iterable[ResponseProcessor] | None = None,
+            translator: Any,
+        ) -> None: ...
+        def iter_components(self) -> list[Any]: ...
+        async def call(
+            self,
+            request: ChatRequest,
+            *,
+            ctx: ProxyContext | None = None,
+        ) -> Any: ...
+
 
 def __getattr__(name: str) -> object:
     if name == "ChatRequest":
@@ -329,10 +433,16 @@ def __getattr__(name: str) -> object:
         return _load_native().ProxyMetadata
     if name == "ProxyContext":
         return _load_native().ProxyContext
+    if name == "RequestPipeline":
+        return _load_native().RequestPipeline
     if name == "RequestProcessor":
         return _load_native().RequestProcessor
+    if name == "ResponsePipeline":
+        return _load_native().ResponsePipeline
     if name == "ResponseProcessor":
         return _load_native().ResponseProcessor
+    if name == "Switchyard":
+        return _load_native().Switchyard
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -500,8 +610,11 @@ __all__ = [
     "LLMBackend",
     "ProxyMetadata",
     "ProxyContext",
+    "RequestPipeline",
     "RequestProcessor",
+    "ResponsePipeline",
     "ResponseProcessor",
+    "Switchyard",
     "request_type_enum",
     "request_type_matches",
     "request_type_value",

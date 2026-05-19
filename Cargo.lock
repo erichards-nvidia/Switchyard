@@ -1101,6 +1101,7 @@ dependencies = [
 name = "switchyard-py"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "futures-util",
  "pyo3",
  "pyo3-async-runtimes",

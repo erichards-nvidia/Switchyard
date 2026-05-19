@@ -22,6 +22,11 @@ struct MetadataStore {
     values: BTreeMap<String, Py<PyAny>>,
 }
 
+#[derive(Clone)]
+pub(crate) struct PyProxyMetadataStore {
+    inner: Arc<Mutex<MetadataStore>>,
+}
+
 #[pyclass(name = "ProxyMetadata")]
 struct PyProxyMetadata {
     inner: Arc<Mutex<MetadataStore>>,
@@ -29,8 +34,16 @@ struct PyProxyMetadata {
 
 impl PyProxyMetadata {
     fn new() -> Self {
-        Self {
-            inner: Arc::new(Mutex::new(MetadataStore::default())),
+        Self::from_store(PyProxyMetadataStore::default())
+    }
+
+    fn from_store(store: PyProxyMetadataStore) -> Self {
+        Self { inner: store.inner }
+    }
+
+    fn metadata_store(&self) -> PyProxyMetadataStore {
+        PyProxyMetadataStore {
+            inner: Arc::clone(&self.inner),
         }
     }
 
@@ -67,6 +80,14 @@ impl PyProxyMetadata {
             dict.set_item(key, value)?;
         }
         Ok(dict.unbind())
+    }
+}
+
+impl Default for PyProxyMetadataStore {
+    fn default() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(MetadataStore::default())),
+        }
     }
 }
 
@@ -266,6 +287,38 @@ impl PyProxyContext {
         })
     }
 
+    pub(crate) fn from_core(py: Python<'_>, mut inner: ProxyContext) -> PyResult<Self> {
+        let metadata_store = match inner.get::<PyProxyMetadataStore>() {
+            Some(store) => store.clone(),
+            None => {
+                let store = PyProxyMetadataStore::default();
+                inner.insert(store.clone());
+                store
+            }
+        };
+        let metadata = Py::new(py, PyProxyMetadata::from_store(metadata_store))?;
+        Ok(Self {
+            inner: Arc::new(Mutex::new(inner)),
+            in_use: Arc::new(AtomicBool::new(false)),
+            metadata,
+        })
+    }
+
+    pub(crate) fn take_core(&self) -> PyResult<ProxyContext> {
+        if self.in_use.load(Ordering::Acquire) {
+            return Err(PyRuntimeError::new_err(
+                "ProxyContext is already borrowed by an async Rust component",
+            ));
+        }
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| PyValueError::new_err("ProxyContext lock is poisoned"))?;
+        let core = std::mem::take(&mut *guard);
+        *guard = public_context_snapshot(&core);
+        Ok(core)
+    }
+
     pub(crate) fn insert_value<T>(&self, value: T) -> PyResult<()>
     where
         T: Send + Sync + 'static,
@@ -299,6 +352,23 @@ impl PyProxyContextLease {
         self.in_use.store(false, Ordering::Release);
         Ok(())
     }
+}
+
+fn public_context_snapshot(core: &ProxyContext) -> ProxyContext {
+    // Keep this in sync with switchyard_core::ProxyContext public fields:
+    // request_id, inbound_format, selected_model, selected_target.
+    // Extensions are intentionally not cloned wholesale because many Rust-only
+    // values are not cloneable; Python metadata is the public extension that
+    // must survive when a Python component borrows the context.
+    let mut snapshot = ProxyContext::default();
+    snapshot.request_id = core.request_id.clone();
+    snapshot.inbound_format = core.inbound_format;
+    snapshot.selected_model = core.selected_model.clone();
+    snapshot.selected_target = core.selected_target.clone();
+    if let Some(metadata_store) = core.get::<PyProxyMetadataStore>() {
+        snapshot.insert(metadata_store.clone());
+    }
+    snapshot
 }
 
 impl Drop for PyProxyContextLease {
@@ -341,6 +411,8 @@ impl PyProxyContext {
 
         let mut inner = ProxyContext::default();
         inner.request_id = request_id;
+        let metadata_store = metadata.borrow(py).metadata_store();
+        inner.insert(metadata_store);
         if let Some(request_metadata) = request_metadata {
             inner.insert(request_metadata);
         }

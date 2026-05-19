@@ -76,21 +76,36 @@ impl Switchyard {
         response_result.and(backend_result).and(request_result)
     }
 
-    /// Executes a request with a fresh context.
+    /// Primary execution path: runs request processors, the backend, and response processors.
+    ///
+    /// Returns the processed request alongside the response so FFI callers can
+    /// pass the post-request-pipeline request to terminal translation without
+    /// re-running processors or duplicating executor logic.
+    pub async fn call_with_context_parts(
+        &self,
+        ctx: &mut ProxyContext,
+        request: ChatRequest,
+    ) -> Result<(ChatRequest, ChatResponse)> {
+        let request = self.request_pipeline.process(ctx, request).await?;
+        let response = self.backend.call(ctx, &request).await?;
+        let response = self.response_pipeline.process(ctx, response).await?;
+        Ok((request, response))
+    }
+
+    /// Compatibility wrapper for callers that only need the response.
     pub async fn call(&self, request: ChatRequest) -> Result<ChatResponse> {
         let mut ctx = ProxyContext::default();
         self.call_with_context(&mut ctx, request).await
     }
 
-    /// Executes a request using a caller-provided context.
+    /// Compatibility wrapper for callers that provide context but only need the response.
     pub async fn call_with_context(
         &self,
         ctx: &mut ProxyContext,
         request: ChatRequest,
     ) -> Result<ChatResponse> {
-        let request = self.request_pipeline.process(ctx, request).await?;
-        let response = self.backend.call(ctx, &request).await?;
-        self.response_pipeline.process(ctx, response).await
+        let (_, response) = self.call_with_context_parts(ctx, request).await?;
+        Ok(response)
     }
 }
 
@@ -174,7 +189,7 @@ mod tests {
     use serde_json::json;
 
     use crate::context::ProxyContext;
-    use crate::error::Result;
+    use crate::error::{Result, SwitchyardError};
     use crate::roles::{LlmBackend, RequestProcessor, ResponseProcessor};
     use crate::switchyard::Switchyard;
     use crate::types::{ChatRequest, ChatRequestType, ChatResponse};
@@ -309,6 +324,47 @@ mod tests {
                 assert_eq!(response.body()["model"], "request_b-model");
             }
             other => panic!("unexpected response: {other:?}"),
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn switchyard_can_return_processed_request_with_response() -> Result<()> {
+        let log = EventLog::new();
+        let switchyard = Switchyard::builder()
+            .request_processor(Arc::new(RecordingRequestProcessor {
+                name: "translated",
+                log: log.clone(),
+            }))
+            .backend(Arc::new(RecordingBackend { log: log.clone() }))
+            .build();
+
+        let mut ctx = ProxyContext::default();
+        let (processed_request, response) = switchyard
+            .call_with_context_parts(
+                &mut ctx,
+                ChatRequest::openai_chat(json!({
+                    "model": "client-model",
+                    "messages": [],
+                })),
+            )
+            .await?;
+
+        if processed_request.model() != Some("translated-model") {
+            return Err(SwitchyardError::Other(format!(
+                "unexpected processed model: {:?}",
+                processed_request.model()
+            )));
+        }
+        match response {
+            ChatResponse::OpenAiCompletion(response) => {
+                assert_eq!(response.body()["model"], "translated-model");
+            }
+            other => {
+                return Err(SwitchyardError::Other(format!(
+                    "unexpected response: {other:?}"
+                )));
+            }
         }
         Ok(())
     }
