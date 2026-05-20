@@ -18,9 +18,10 @@ mod telemetry;
 
 pub use backends::{
     AnthropicNativeBackend, AnthropicNativeBackendConfig, BackendConfig, BackendSelection,
-    BackendSelectionReason, LlmTargetBackend, MultiLlmBackend, MultiLlmBackendConfig,
-    OpenAiNativeBackend, OpenAiNativeBackendConfig, OpenAiPassthroughBackend, StatsLlmBackend,
-    StatsLlmBackendConfig,
+    BackendSelectionReason, EndpointHealth, EndpointHealthStatus, LatencyServiceBackend,
+    LatencyServiceBackendConfig, LatencyServiceBackendSelection, LlmTargetBackend, MultiLlmBackend,
+    MultiLlmBackendConfig, OpenAiNativeBackend, OpenAiNativeBackendConfig,
+    OpenAiPassthroughBackend, StatsLlmBackend, StatsLlmBackendConfig,
 };
 pub use config::{
     BuildResources, BuiltPipelines, ComponentCatalog, MiddlewareConfig, PipelineConfig,

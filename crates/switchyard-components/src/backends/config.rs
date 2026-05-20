@@ -14,8 +14,9 @@ use switchyard_core::{
 
 use super::common::validate_timeout_secs;
 use super::{
-    AnthropicNativeBackend, AnthropicNativeBackendConfig, LlmTargetBackend, MultiLlmBackendConfig,
-    OpenAiNativeBackend, OpenAiNativeBackendConfig, StatsLlmBackendConfig,
+    AnthropicNativeBackend, AnthropicNativeBackendConfig, LatencyServiceBackendConfig,
+    LlmTargetBackend, MultiLlmBackendConfig, OpenAiNativeBackend, OpenAiNativeBackendConfig,
+    StatsLlmBackendConfig,
 };
 use crate::config::{BuildResources, ComponentCatalog};
 
@@ -400,6 +401,7 @@ define_backend_configs! {
         "openai_native" => OpenAiNative(OpenAiNativeBackendConfig),
         "anthropic_native" => AnthropicNative(AnthropicNativeBackendConfig),
         "multi_llm" => MultiLlm(MultiLlmBackendConfig),
+        "latency_service" => LatencyService(LatencyServiceBackendConfig),
         "stats" => Stats(StatsLlmBackendConfig),
     }
 }
