@@ -6,6 +6,7 @@
 mod support;
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -19,11 +20,13 @@ use switchyard_components::{
 };
 use switchyard_core::{
     BackendId, ChatRequest, ChatRequestType, ChatResponse, ComponentId, LlmBackend, LlmTargetId,
-    ModelId, ProxyContext, Result, Switchyard, SwitchyardError,
+    ModelId, ProxyContext, RequestProcessor, ResponseProcessor, Result, Switchyard,
+    SwitchyardError,
 };
 
 use support::config::{
-    assert_invalid, error_from, minimal_openai_config, openai_target, target_map, TestResult,
+    assert_invalid, error_from, expose_target, minimal_openai_config, openai_target,
+    primary_route_mut, target_map, TestResult,
 };
 use support::SequenceServer;
 
@@ -37,6 +40,58 @@ fn config_does_not_publish_targets_unless_exposed() -> TestResult {
     assert!(table.contains(&ModelId::from_static("primary-profile")));
     assert!(!table.contains(&ModelId::from_static("primary")));
     assert!(!table.contains(&ModelId::from_static("primary-model")));
+    Ok(())
+}
+
+// Shared config definitions should become shared runtime objects, not per-route rebuilds.
+#[test]
+fn config_build_reuses_shared_processors_and_backends_across_routes() -> TestResult {
+    let mut config = minimal_openai_config()?;
+    let stats_in_id = ComponentId::from_static("stats_in");
+    let stats_out_id = ComponentId::from_static("stats_out");
+    let backend_id = BackendId::from_static("primary-backend");
+    config.components.request_processors.insert(
+        stats_in_id.clone(),
+        RequestProcessorConfig::Stats(StatsRequestProcessorConfig::default()),
+    );
+    config.components.response_processors.insert(
+        stats_out_id.clone(),
+        ResponseProcessorConfig::Stats(StatsResponseProcessorConfig::default()),
+    );
+    let pipeline = PipelineConfig::new([stats_in_id.clone()], [stats_out_id.clone()]);
+    primary_route_mut(&mut config)?.pipeline = pipeline.clone();
+    config.routes.insert(
+        ModelId::from_static("secondary-profile"),
+        RouteConfig::with_pipeline(backend_id, pipeline),
+    );
+
+    let table = config.build()?;
+    let primary = table.get(&ModelId::from_static("primary-profile"))?;
+    let secondary = table.get(&ModelId::from_static("secondary-profile"))?;
+
+    assert!(Arc::ptr_eq(primary.backend(), secondary.backend()));
+    assert!(Arc::ptr_eq(
+        &primary.request_pipeline().processors()[0],
+        &secondary.request_pipeline().processors()[0],
+    ));
+    assert!(Arc::ptr_eq(
+        &primary.response_pipeline().processors()[0],
+        &secondary.response_pipeline().processors()[0],
+    ));
+    Ok(())
+}
+
+// Exposed target ID and model-name aliases should point at one runtime route.
+#[test]
+fn exposed_target_aliases_share_one_runtime_route() -> TestResult {
+    let mut config = minimal_openai_config()?;
+    expose_target(&mut config, "primary")?;
+
+    let table = config.build()?;
+    let target_alias = table.get(&ModelId::from_static("primary"))?;
+    let model_alias = table.get(&ModelId::from_static("primary-model"))?;
+
+    assert!(std::ptr::eq(target_alias, model_alias));
     Ok(())
 }
 
@@ -182,9 +237,9 @@ async fn config_builds_runnable_table_with_shared_components() -> TestResult {
     assert!(table.contains(&ModelId::from_static("weak-model")));
     assert_eq!(
         table
-            .model_entries()
+            .served_models()
             .into_iter()
-            .map(|entry| entry.model_id.clone())
+            .map(|entry| entry.id)
             .collect::<Vec<_>>(),
         vec![
             direct_route.clone(),
@@ -490,9 +545,9 @@ async fn shared_endpoint_definitions_are_reused_and_can_be_overridden_per_target
     Ok(())
 }
 
-// Builds middleware without a backend so pipeline-only config remains useful.
+// Builds pipelines without a backend so pipeline-only config remains useful.
 #[tokio::test]
-async fn middleware_config_builds_bundle_without_backend() -> TestResult {
+async fn middleware_config_builds_pipelines_without_backend() -> TestResult {
     let strong = openai_target("strong", "strong-model", "https://example.test/v1")?;
     let weak = openai_target("weak", "weak-model", "https://example.test/v1")?;
     let route_id = ComponentId::from_static("route");
@@ -526,14 +581,13 @@ async fn middleware_config_builds_bundle_without_backend() -> TestResult {
     );
 
     let resources = BuildResources::new();
-    let bundle = config.build_with_resources(&resources)?;
+    let pipelines = config.build_with_resources(&resources)?;
 
-    assert_eq!(bundle.request_pipeline.processors().len(), 2);
-    assert_eq!(bundle.response_pipeline.processors().len(), 1);
-    assert!(bundle.model_entries.is_empty());
+    assert_eq!(pipelines.request_pipeline.processors().len(), 2);
+    assert_eq!(pipelines.response_pipeline.processors().len(), 1);
 
     let mut ctx = ProxyContext::default();
-    let routed: ChatRequest = bundle
+    let routed: ChatRequest = pipelines
         .request_pipeline
         .process(
             &mut ctx,
@@ -555,7 +609,7 @@ async fn middleware_config_builds_bundle_without_backend() -> TestResult {
         .ok_or_else(|| SwitchyardError::Other("random routing decision missing".to_string()))?;
     assert_eq!(decision.original_model.as_deref(), Some("client-model"));
 
-    let processed = bundle
+    let processed = pipelines
         .response_pipeline
         .process(
             &mut ctx,
@@ -659,6 +713,91 @@ async fn switchyard_table_lifecycle_rolls_back_and_shuts_down_in_reverse_order()
     Ok(())
 }
 
+// Shared objects in different route runtimes must start and stop exactly once.
+#[tokio::test]
+async fn switchyard_table_lifecycle_deduplicates_shared_runtime_objects() -> TestResult {
+    let counts = Arc::new(LifecycleCounts::default());
+    let request_processor: Arc<dyn RequestProcessor> = Arc::new(CountingRequestProcessor {
+        counts: counts.clone(),
+        fail_startup: false,
+    });
+    let backend: Arc<dyn LlmBackend> = Arc::new(CountingBackend {
+        counts: counts.clone(),
+        fail_startup: false,
+    });
+    let response_processor: Arc<dyn ResponseProcessor> = Arc::new(CountingResponseProcessor {
+        counts: counts.clone(),
+        fail_startup: false,
+    });
+
+    let mut table = SwitchyardTable::new();
+    table.insert(
+        ModelId::from_static("first"),
+        Switchyard::new(
+            [request_processor.clone()],
+            backend.clone(),
+            [response_processor.clone()],
+        ),
+    )?;
+    table.insert(
+        ModelId::from_static("second"),
+        Switchyard::new([request_processor], backend, [response_processor]),
+    )?;
+
+    table.startup().await?;
+    table.shutdown().await?;
+
+    assert_eq!(counts.request_startup.load(Ordering::SeqCst), 1);
+    assert_eq!(counts.backend_startup.load(Ordering::SeqCst), 1);
+    assert_eq!(counts.response_startup.load(Ordering::SeqCst), 1);
+    assert_eq!(counts.response_shutdown.load(Ordering::SeqCst), 1);
+    assert_eq!(counts.backend_shutdown.load(Ordering::SeqCst), 1);
+    assert_eq!(counts.request_shutdown.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+// Shared startup rollback should also de-duplicate shutdown work after failures.
+#[tokio::test]
+async fn switchyard_table_lifecycle_rolls_back_shared_objects_once_on_failure() -> TestResult {
+    let counts = Arc::new(LifecycleCounts::default());
+    let request_processor: Arc<dyn RequestProcessor> = Arc::new(CountingRequestProcessor {
+        counts: counts.clone(),
+        fail_startup: false,
+    });
+    let backend: Arc<dyn LlmBackend> = Arc::new(CountingBackend {
+        counts: counts.clone(),
+        fail_startup: false,
+    });
+    let response_processor: Arc<dyn ResponseProcessor> = Arc::new(CountingResponseProcessor {
+        counts: counts.clone(),
+        fail_startup: true,
+    });
+
+    let mut table = SwitchyardTable::new();
+    table.insert(
+        ModelId::from_static("first"),
+        Switchyard::new(
+            [request_processor.clone()],
+            backend.clone(),
+            [response_processor.clone()],
+        ),
+    )?;
+    table.insert(
+        ModelId::from_static("second"),
+        Switchyard::new([request_processor], backend, [response_processor]),
+    )?;
+
+    let error = error_from(table.startup().await, "shared response startup should fail");
+    assert!(error.to_string().contains("response startup failed"));
+    assert_eq!(counts.request_startup.load(Ordering::SeqCst), 1);
+    assert_eq!(counts.backend_startup.load(Ordering::SeqCst), 1);
+    assert_eq!(counts.response_startup.load(Ordering::SeqCst), 1);
+    assert_eq!(counts.response_shutdown.load(Ordering::SeqCst), 0);
+    assert_eq!(counts.backend_shutdown.load(Ordering::SeqCst), 1);
+    assert_eq!(counts.request_shutdown.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
 // Builds a one-backend chain whose lifecycle behavior is controlled by flags.
 fn lifecycle_chain(
     name: &'static str,
@@ -681,6 +820,105 @@ struct LifecycleBackend {
     log: Arc<Mutex<Vec<String>>>,
     fail_startup: bool,
     fail_shutdown: bool,
+}
+
+// Shared counters for table lifecycle de-duplication tests.
+#[derive(Default)]
+struct LifecycleCounts {
+    request_startup: AtomicUsize,
+    request_shutdown: AtomicUsize,
+    backend_startup: AtomicUsize,
+    backend_shutdown: AtomicUsize,
+    response_startup: AtomicUsize,
+    response_shutdown: AtomicUsize,
+}
+
+struct CountingRequestProcessor {
+    counts: Arc<LifecycleCounts>,
+    fail_startup: bool,
+}
+
+#[async_trait]
+impl RequestProcessor for CountingRequestProcessor {
+    async fn process(&self, _ctx: &mut ProxyContext, request: ChatRequest) -> Result<ChatRequest> {
+        Ok(request)
+    }
+
+    async fn startup(&self) -> Result<()> {
+        self.counts.request_startup.fetch_add(1, Ordering::SeqCst);
+        if self.fail_startup {
+            return Err(SwitchyardError::Other("request startup failed".to_string()));
+        }
+        Ok(())
+    }
+
+    async fn shutdown(&self) -> Result<()> {
+        self.counts.request_shutdown.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+struct CountingBackend {
+    counts: Arc<LifecycleCounts>,
+    fail_startup: bool,
+}
+
+#[async_trait]
+impl LlmBackend for CountingBackend {
+    fn supported_request_types(&self) -> &[ChatRequestType] {
+        &[ChatRequestType::OpenAiChat]
+    }
+
+    async fn call(&self, _ctx: &mut ProxyContext, _request: &ChatRequest) -> Result<ChatResponse> {
+        Ok(ChatResponse::openai_completion(json!({
+            "id": "chatcmpl-counting",
+            "choices": []
+        })))
+    }
+
+    async fn startup(&self) -> Result<()> {
+        self.counts.backend_startup.fetch_add(1, Ordering::SeqCst);
+        if self.fail_startup {
+            return Err(SwitchyardError::Other("backend startup failed".to_string()));
+        }
+        Ok(())
+    }
+
+    async fn shutdown(&self) -> Result<()> {
+        self.counts.backend_shutdown.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+struct CountingResponseProcessor {
+    counts: Arc<LifecycleCounts>,
+    fail_startup: bool,
+}
+
+#[async_trait]
+impl ResponseProcessor for CountingResponseProcessor {
+    async fn process(
+        &self,
+        _ctx: &mut ProxyContext,
+        response: ChatResponse,
+    ) -> Result<ChatResponse> {
+        Ok(response)
+    }
+
+    async fn startup(&self) -> Result<()> {
+        self.counts.response_startup.fetch_add(1, Ordering::SeqCst);
+        if self.fail_startup {
+            return Err(SwitchyardError::Other(
+                "response startup failed".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn shutdown(&self) -> Result<()> {
+        self.counts.response_shutdown.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
 }
 
 #[async_trait]

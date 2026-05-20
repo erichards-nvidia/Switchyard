@@ -3,7 +3,7 @@
 
 //! Concrete Switchyard implementations built on `switchyard-core`.
 //!
-//! `switchyard-core` owns traits, wire wrappers, registries, and chain execution.
+//! `switchyard-core` owns traits, wire wrappers, and chain execution.
 //! This crate owns built-in implementations: backends, request processors,
 //! response processors, and recipes.
 
@@ -23,8 +23,8 @@ pub use backends::{
     StatsLlmBackendConfig,
 };
 pub use config::{
-    BuildResources, ComponentCatalog, MiddlewareConfig, PipelineConfig, RouteConfig,
-    SwitchyardConfig, SwitchyardTable, TargetConfig,
+    BuildResources, BuiltPipelines, ComponentCatalog, MiddlewareConfig, PipelineConfig,
+    RouteConfig, ServedModel, SwitchyardConfig, SwitchyardTable, TargetConfig,
 };
 pub use intake::{
     HttpIntakeSink, IntakePayloadBuilder, IntakeQueueFullPolicy, IntakeRequestMetadata,

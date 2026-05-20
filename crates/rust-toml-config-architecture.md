@@ -129,7 +129,7 @@ pub struct MiddlewareConfig {
 }
 ```
 
-`MiddlewareConfig` builds a `MiddlewareBundle`. `SwitchyardConfig` builds a
+`MiddlewareConfig` builds `BuiltPipelines`. `SwitchyardConfig` builds a
 named dispatch table of full `Switchyard` routes.
 
 `TargetConfig` is the file-facing shape: the map key is the target ID, and the
@@ -491,16 +491,11 @@ Recommended build surfaces:
 
 ```rust
 impl MiddlewareConfig {
-    pub fn build_with_resources(&self, resources: &BuildResources) -> Result<MiddlewareBundle>;
+    pub fn build_with_resources(&self, resources: &BuildResources) -> Result<BuiltPipelines>;
 }
 
 impl SwitchyardConfig {
     pub fn build_with_resources(&self, resources: &BuildResources) -> Result<SwitchyardTable>;
-    pub fn build_route_with_resources(
-        &self,
-        route_id: &ModelId,
-        resources: &BuildResources,
-    ) -> Result<Switchyard>;
 }
 ```
 
@@ -595,11 +590,11 @@ High impact:
 Medium impact:
 
 - `crates/switchyard-components/src/lib.rs`: new public config exports.
-- `crates/switchyard-core/src/model.rs`: `ModelEntry` should carry a typed
-  public route metadata instead of encoding target routes as synthetic backend IDs.
-- `crates/switchyard-core/src/bundle.rs`: `MiddlewareBundle` remains useful for
-  NMP. A new table/dispatch type should live beside config or in server code,
-  not replace `MiddlewareBundle`.
+- `crates/switchyard-components/src/config/served_model.rs`: `ServedModel`
+  should stay server-facing and avoid reintroducing core model registries.
+- `crates/switchyard-components/src/config/pipeline.rs`: `BuiltPipelines`
+  is the NMP/host-owned-backend return type; do not reintroduce Rust
+  `MiddlewareBundle`.
 - `crates/switchyard-py/src/component_bindings/config.rs`: bindings that expose
   the current one-route `SwitchyardConfig` will need signature updates if they
   remain in scope.

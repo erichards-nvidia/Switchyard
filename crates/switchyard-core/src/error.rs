@@ -5,13 +5,13 @@
 
 use thiserror::Error;
 
-use crate::ids::{BackendId, FactoryId, InvalidId, ModelId};
+use crate::ids::{InvalidId, ModelId};
 use crate::types::ChatRequestType;
 
 /// Result alias for core Switchyard operations.
 pub type Result<T> = std::result::Result<T, SwitchyardError>;
 
-/// Shared error enum for configuration, registry, processor, and backend failures.
+/// Shared error enum for configuration, processor, and backend failures.
 #[derive(Debug, Error)]
 pub enum SwitchyardError {
     #[error("invalid configuration: {0}")]
@@ -25,15 +25,6 @@ pub enum SwitchyardError {
 
     #[error("no model registered for {model}")]
     ModelNotFound { model: ModelId },
-
-    #[error("no backend registered for {backend}")]
-    BackendNotFound { backend: BackendId },
-
-    #[error("no middleware factory registered for {factory}")]
-    FactoryNotFound { factory: FactoryId },
-
-    #[error("middleware bundle is missing required {component}")]
-    MissingBundleComponent { component: &'static str },
 
     #[error("{component} does not support request type {request_type:?}")]
     UnsupportedRequestType {

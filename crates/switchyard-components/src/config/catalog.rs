@@ -7,14 +7,15 @@
 //! to them by ID from routes and backend wrappers.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use switchyard_core::{
-    ComponentId, EndpointConfig, EndpointId, LlmTarget, LlmTargetId, MiddlewareBundle,
-    RequestPipeline, ResponsePipeline, Result, SwitchyardError,
+    ComponentId, EndpointConfig, EndpointId, LlmTarget, LlmTargetId, RequestPipeline,
+    RequestProcessor, ResponsePipeline, ResponseProcessor, Result, SwitchyardError,
 };
 
-use super::pipeline::PipelineConfig;
+use super::pipeline::{BuiltPipelines, PipelineConfig};
 use super::resources::BuildResources;
 use super::target::TargetConfig;
 use crate::request_processors::RequestProcessorConfig;
@@ -106,21 +107,63 @@ impl ComponentCatalog {
         Ok(target.to_runtime_target(target_id.clone(), endpoint))
     }
 
+    /// Resolves all configured targets once for runtime construction.
+    pub(crate) fn resolved_targets(&self) -> Result<BTreeMap<LlmTargetId, LlmTarget>> {
+        self.targets
+            .keys()
+            .map(|target_id| {
+                self.resolved_target(target_id)
+                    .map(|target| (target_id.clone(), target))
+            })
+            .collect()
+    }
+
+    /// Builds each request processor definition once.
+    pub(super) fn build_request_processors(
+        &self,
+        resolved_targets: &BTreeMap<LlmTargetId, LlmTarget>,
+    ) -> Result<BTreeMap<ComponentId, Arc<dyn RequestProcessor>>> {
+        self.request_processors
+            .iter()
+            .map(|(id, config)| {
+                config
+                    .build(self, resolved_targets)
+                    .map(|processor| (id.clone(), processor))
+            })
+            .collect()
+    }
+
+    /// Builds each response processor definition once.
+    pub(super) fn build_response_processors(
+        &self,
+        resources: &BuildResources,
+    ) -> Result<BTreeMap<ComponentId, Arc<dyn ResponseProcessor>>> {
+        self.response_processors
+            .iter()
+            .map(|(id, config)| {
+                config
+                    .build(self, resources)
+                    .map(|processor| (id.clone(), processor))
+            })
+            .collect()
+    }
+
     /// Builds request/response pipeline objects from ordered processor IDs.
-    pub(super) fn build_middleware(
+    pub(super) fn build_pipelines(
         &self,
         pipeline: &PipelineConfig,
         resources: &BuildResources,
         owner: &str,
-    ) -> Result<MiddlewareBundle> {
+    ) -> Result<BuiltPipelines> {
         pipeline.validate_with_owner(self, owner)?;
 
         // Preserve configured processor order exactly; processors can depend on
         // earlier processors stamping context.
+        let resolved_targets = self.resolved_targets()?;
         let mut request_processors = Vec::with_capacity(pipeline.request_pipeline.len());
         for id in &pipeline.request_pipeline {
             let config = self.request_processor(id)?;
-            request_processors.push(config.build(self)?);
+            request_processors.push(config.build(self, &resolved_targets)?);
         }
 
         // Response processors run after the backend and share the same resource
@@ -131,11 +174,10 @@ impl ComponentCatalog {
             response_processors.push(config.build(self, resources)?);
         }
 
-        Ok(MiddlewareBundle {
-            request_pipeline: RequestPipeline::new(request_processors),
-            response_pipeline: ResponsePipeline::new(response_processors),
-            model_entries: Vec::new(),
-        })
+        Ok(BuiltPipelines::new(
+            RequestPipeline::new(request_processors),
+            ResponsePipeline::new(response_processors),
+        ))
     }
 
     /// Validates target endpoint references and rejects unused shared endpoints.

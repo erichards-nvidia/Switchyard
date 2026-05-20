@@ -83,8 +83,12 @@ impl RequestProcessorConfigSpec for RandomRoutingRequestProcessorConfig {
         vec![&self.strong_target, &self.weak_target]
     }
 
-    fn build(&self, components: &ComponentCatalog) -> Result<Arc<dyn RequestProcessor>> {
-        let runtime_config = self.to_runtime_config_from_catalog(components)?;
+    fn build(
+        &self,
+        _components: &ComponentCatalog,
+        resolved_targets: &BTreeMap<LlmTargetId, LlmTarget>,
+    ) -> Result<Arc<dyn RequestProcessor>> {
+        let runtime_config = self.to_runtime_config(resolved_targets)?;
         Ok(Arc::new(RandomRoutingRequestProcessor::new(
             runtime_config,
         )?))

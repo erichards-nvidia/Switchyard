@@ -3,10 +3,11 @@
 
 //! Request processor config dispatch for built-in request processors.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use switchyard_core::{LlmTargetId, RequestProcessor, Result};
+use switchyard_core::{LlmTarget, LlmTargetId, RequestProcessor, Result};
 
 use super::{RandomRoutingRequestProcessorConfig, StatsRequestProcessorConfig};
 use crate::config::ComponentCatalog;
@@ -20,7 +21,11 @@ pub(crate) trait RequestProcessorConfigSpec {
         Vec::new()
     }
 
-    fn build(&self, components: &ComponentCatalog) -> Result<Arc<dyn RequestProcessor>>;
+    fn build(
+        &self,
+        components: &ComponentCatalog,
+        resolved_targets: &BTreeMap<LlmTargetId, LlmTarget>,
+    ) -> Result<Arc<dyn RequestProcessor>>;
 }
 
 macro_rules! define_request_processor_configs {
@@ -59,9 +64,13 @@ macro_rules! define_request_processor_configs {
                 }
             }
 
-            pub(crate) fn build(&self, components: &ComponentCatalog) -> Result<Arc<dyn RequestProcessor>> {
+            pub(crate) fn build(
+                &self,
+                components: &ComponentCatalog,
+                resolved_targets: &BTreeMap<LlmTargetId, LlmTarget>,
+            ) -> Result<Arc<dyn RequestProcessor>> {
                 match self {
-                    $(Self::$variant(config) => <$config as RequestProcessorConfigSpec>::build(config, components),)+
+                    $(Self::$variant(config) => <$config as RequestProcessorConfigSpec>::build(config, components, resolved_targets),)+
                 }
             }
         }

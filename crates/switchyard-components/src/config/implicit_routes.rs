@@ -6,12 +6,14 @@
 //! A target exposed through config can be addressed by both its target ID and
 //! its upstream model name, as long as both public aliases are unambiguous.
 
-use switchyard_core::{LlmTargetId, ModelEntry, ModelId, Result};
+use switchyard_core::{LlmTargetId, ModelId, Result};
+
+use super::served_model::ServedModel;
 
 /// One public route alias generated for an exposed target.
 pub(super) struct ImplicitTargetRoute {
     /// Model-table entry advertised by `/v1/models`.
-    pub(super) model: ModelEntry,
+    pub(super) model: ServedModel,
     /// Human-readable alias kind used in validation error messages.
     pub(super) public_kind: &'static str,
 }
@@ -24,7 +26,7 @@ pub(super) fn implicit_target_routes(
     // The target ID is always a direct alias so users can call `model = "weak"`.
     let target_alias = ModelId::new(target_id.as_str().to_string())?;
     let mut routes = vec![ImplicitTargetRoute {
-        model: ModelEntry::route(target_alias.clone(), target_model.as_str()),
+        model: ServedModel::new(target_alias.clone(), target_model.as_str()),
         public_kind: "id",
     }];
 
@@ -32,7 +34,7 @@ pub(super) fn implicit_target_routes(
         // If the upstream model name differs from the target ID, expose that as
         // an additional alias for OpenAI-compatible clients.
         routes.push(ImplicitTargetRoute {
-            model: ModelEntry::route(target_model.clone(), target_id.as_str()),
+            model: ServedModel::new(target_model.clone(), target_id.as_str()),
             public_kind: "model",
         });
     }

@@ -18,8 +18,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
-use switchyard_components::SwitchyardTable;
-use switchyard_core::{ChatRequest, ModelEntry, ProxyContext, Result, SwitchyardError};
+use switchyard_components::{ServedModel, SwitchyardTable};
+use switchyard_core::{ChatRequest, ProxyContext, Result, SwitchyardError};
 use switchyard_translation::{TranslationEngine, TranslationPolicy, WireFormat};
 use tokio::net::{TcpListener, TcpSocket};
 
@@ -249,9 +249,9 @@ fn llm_error(error: SwitchyardError) -> Response {
 async fn models(State(state): State<ServerState>) -> Json<Value> {
     let entries = state
         .table
-        .model_entries()
+        .served_models()
         .into_iter()
-        .map(model_entry_json)
+        .map(|entry| model_entry_json(&entry))
         .collect::<Vec<_>>();
     let first_id = entries
         .first()
@@ -314,9 +314,9 @@ async fn not_found() -> Response {
 }
 
 /// Converts one advertised model entry into the `/v1/models` payload shape.
-fn model_entry_json(entry: &ModelEntry) -> Value {
+fn model_entry_json(entry: &ServedModel) -> Value {
     json!({
-        "id": entry.model_id.as_str(),
+        "id": entry.id.as_str(),
         "object": "model",
         "type": "model",
         "display_name": entry.display_name,

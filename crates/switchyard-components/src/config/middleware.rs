@@ -4,10 +4,10 @@
 //! Pipeline-only config for hosts that provide their own backend.
 
 use serde::{Deserialize, Serialize};
-use switchyard_core::{MiddlewareBundle, Result};
+use switchyard_core::Result;
 
 use super::catalog::ComponentCatalog;
-use super::pipeline::PipelineConfig;
+use super::pipeline::{BuiltPipelines, PipelineConfig};
 use super::resources::BuildResources;
 use super::validation::reject_unused_components;
 
@@ -52,14 +52,14 @@ impl MiddlewareConfig {
     }
 
     /// Builds request and response pipelines with fresh shared resources.
-    pub fn build(&self) -> Result<MiddlewareBundle> {
+    pub fn build(&self) -> Result<BuiltPipelines> {
         self.build_with_resources(&BuildResources::default())
     }
 
     /// Builds request and response pipelines with caller-owned shared resources.
-    pub fn build_with_resources(&self, resources: &BuildResources) -> Result<MiddlewareBundle> {
+    pub fn build_with_resources(&self, resources: &BuildResources) -> Result<BuiltPipelines> {
         self.validate()?;
         self.components
-            .build_middleware(&self.pipeline, resources, "middleware pipeline")
+            .build_pipelines(&self.pipeline, resources, "middleware pipeline")
     }
 }

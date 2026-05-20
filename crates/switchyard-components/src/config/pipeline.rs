@@ -7,12 +7,12 @@
 //! in the shared catalog so many routes can reuse the same processors.
 
 use serde::{Deserialize, Serialize};
-use switchyard_core::{ComponentId, Result, SwitchyardError};
+use switchyard_core::{ComponentId, RequestPipeline, ResponsePipeline, Result, SwitchyardError};
 
 use super::catalog::ComponentCatalog;
 use super::validation::validate_no_duplicate_refs;
 
-/// Request and response processor order for one route or middleware bundle.
+/// Request and response processor order for one route or host-owned backend.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PipelineConfig {
@@ -69,5 +69,24 @@ impl PipelineConfig {
         }
 
         Ok(())
+    }
+}
+
+/// Runtime request and response pipelines built from a `MiddlewareConfig`.
+#[derive(Clone, Default)]
+pub struct BuiltPipelines {
+    /// Request processors ready to run before a caller-owned backend.
+    pub request_pipeline: RequestPipeline,
+    /// Response processors ready to run after a caller-owned backend.
+    pub response_pipeline: ResponsePipeline,
+}
+
+impl BuiltPipelines {
+    /// Creates runtime pipelines from prebuilt request and response chains.
+    pub fn new(request_pipeline: RequestPipeline, response_pipeline: ResponsePipeline) -> Self {
+        Self {
+            request_pipeline,
+            response_pipeline,
+        }
     }
 }

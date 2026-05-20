@@ -19,6 +19,18 @@ Where Python needs to participate in migrated paths, it should use Rust-owned
 types through PyO3 bindings rather than passing untyped dictionaries through
 helper functions.
 
+The current Rust direction is table-driven:
+
+```text
+serde config -> typed component configs -> shared runtime objects -> SwitchyardTable -> host
+```
+
+The Rust Axum server already follows that shape. It serves from a
+`SwitchyardTable` rather than from Python factory output or per-request config
+assembly. Python registries, factories, and plugin entry points remain important
+compatibility and integration surfaces, but they should adapt into this Rust
+runtime graph instead of becoming Rust core architecture.
+
 ## Compatibility Surface
 
 The following should be treated as public interface compatibility requirements.
@@ -44,7 +56,7 @@ The following should be treated as public interface compatibility requirements.
   - `BackendFormat`
   - `RandomRoutingConfig`
   - factory config models
-- Registry and factory APIs:
+- Python compatibility registry and factory APIs:
   - `MiddlewareFactory`
   - `MiddlewareBundle`
   - `register`
@@ -60,7 +72,8 @@ The following should be treated as public interface compatibility requirements.
 - Stats and cost snapshot shapes consumed by endpoints, scripts, and tests.
 
 These are the pieces Python tests should continue to assert while internals move
-to Rust.
+to Rust. They are Python compatibility requirements, not a requirement to keep
+the same internal Rust object graph.
 
 ## Implementation Details We Can Redesign
 
@@ -73,7 +86,8 @@ The following should not be blindly ported into Rust as core architecture.
   ```
 
 - A separate terminal response-translation trait or adapter.
-- `MiddlewareBundle` having backend and translator slots as a Rust core concept.
+- `MiddlewareBundle` as a Rust concept; it remains a Python compatibility wrapper only.
+- Python-style model and factory registries as Rust core concepts.
 - Random routing as a separate backend instead of a request processor plus
   `MultiLlmBackend` dispatch.
 - Dict-shaped `ProxyContext.metadata` as the primary Rust state model.
@@ -88,8 +102,8 @@ them.
 ## Translation Boundary
 
 Response finalization should not be modeled as a separate translator trait.
-Switchyard now exposes a single Python-facing `TranslationEngine` wrapper over
-the Rust translation crate.
+Switchyard exposes a Python-facing `TranslationEngine` wrapper over the Rust
+translation crate for compatibility.
 
 The Rust core should instead model response finalization explicitly:
 
@@ -103,6 +117,11 @@ backend response
 The actual format conversion engine belongs in `switchyard-translation`. The
 core should depend on clear conversion inputs and outputs, not on a vague
 terminal translator trait copied from the old Python implementation.
+
+For Rust-server paths, translation is host-owned. The Axum server owns the
+shared translation engine and applies it after route execution. A chain inserted
+into a `SwitchyardTable` should not need to carry its own translator unless a
+Python compatibility wrapper still requires that constructor shape.
 
 ## Rust Core Contracts
 
@@ -138,10 +157,13 @@ The core should move toward semantic contracts like these:
   - token usage
   - latency
   - selected tier/model
-- `ModelRegistry`
-  - model name to runnable profile/factory lookup
-- `FactoryRegistry`
-  - config-driven construction without Python-specific bundle shape
+- `SwitchyardTable`
+  - public model/route ID to shared runnable chain lookup
+  - startup and shutdown lifecycle for every route it owns
+  - served-model listing for host endpoints such as `/v1/models`
+- `ComponentCatalog`
+  - typed component specs used during config validation and build
+  - config-driven construction without Python-specific factory registries
 
 Do not add a second `RequestEnvelope` abstraction on top of `ChatRequest`.
 `ChatRequest` already carries the wire-format tag and body. Request-scoped state
@@ -149,6 +171,42 @@ belongs in context, and routing output belongs in `RoutingDecision` / `LlmTarget
 
 These contracts are easier to bind into Python, Flow, or future hosts than the
 current Python chain internals.
+
+## Rust Serving Boundary
+
+Rust serving should use one resolved runtime table for all request handling:
+
+```text
+SwitchyardConfig::build(...) -> SwitchyardTable -> Axum routes
+```
+
+The table is the serving object. It owns the model/route lookup, shared backend
+handles, request and response pipelines, direct-target routes, and lifecycle.
+Server endpoints should not rebuild chains, reinterpret config, or go through a
+parallel Python registry path.
+
+Python can still be a control plane:
+
+- loading user config
+- discovering Python plugins
+- building Python compatibility chains where needed
+- handing resolved chains or config to Rust
+- starting and stopping a Rust-owned server
+
+That control plane should cross into Rust through explicit PyO3 APIs. The
+future bridge should expose a small surface such as:
+
+```text
+SwitchyardTable.insert(model_id, switchyard)
+SwitchyardTable.startup()
+SwitchyardTable.shutdown()
+SwitchyardTable.served_models()
+serve(table, host, port)
+```
+
+The exact Python names can change, but the boundary should stay the same: Python
+assembles or discovers compatibility objects; Rust owns the runtime table,
+Tokio/Axum server, lifecycle, and hot request path.
 
 ## Migration Strategy
 
@@ -186,15 +244,18 @@ Move public APIs one at a time, with Python tests proving compatibility.
    - Keep the Python test suite as the compatibility contract.
    - Add Rust adversarial tests for invariants that Python tests do not cover.
 
-6. Move HTTP/backend execution later.
-   - Python SDK clients and FastAPI endpoints are not the first migration target.
-   - Rust should first own the deterministic control-plane logic.
+6. Move Python serving onto Rust-owned runtime objects.
+   - The Rust Axum server should serve from `SwitchyardTable`.
+   - Python should be able to hand config or a table to Rust rather than
+     rebuilding the same graph through FastAPI-specific state.
+   - PyO3 server bindings should own the Tokio runtime and graceful shutdown.
 
-## First Vertical Slice
+## Historical First Vertical Slice
 
-The first useful slice should be random routing/model selection, not a server.
+The first useful slice was random routing/model selection, not a server.
 
-Rust should provide a deterministic API shaped roughly like:
+That slice established the pattern for deterministic Rust APIs shaped roughly
+like:
 
 ```text
 RoutingEngine::from_config(config) -> RoutingEngine
@@ -213,3 +274,6 @@ Success criteria:
 - The Python public API does not reveal the Rust internal redesign.
 - The Rust core has adversarial tests for malformed config, deterministic RNG,
   and model/tier selection edge cases.
+
+That guidance still applies to new processors and backends, but the current
+serving direction is now the resolved `SwitchyardTable` described above.

@@ -125,13 +125,14 @@ fn startup_banner(args: &ServerArgs, table: &SwitchyardTable, expose_stats: bool
     }
     push_line(&mut output, "");
     push_line(&mut output, "  available models:");
-    for entry in table.model_entries() {
-        if entry.display_name == entry.model_id.as_str() {
-            push_line(&mut output, format!("    - {}", entry.model_id.as_str()));
+    let served_models = table.served_models();
+    for entry in &served_models {
+        if entry.display_name == entry.id.as_str() {
+            push_line(&mut output, format!("    - {}", entry.id.as_str()));
         } else {
             push_line(
                 &mut output,
-                format!("    - {} ({})", entry.model_id.as_str(), entry.display_name),
+                format!("    - {} ({})", entry.id.as_str(), entry.display_name),
             );
         }
     }
@@ -139,9 +140,9 @@ fn startup_banner(args: &ServerArgs, table: &SwitchyardTable, expose_stats: bool
     push_line(&mut output, "  try:");
     push_line(&mut output, format!("    curl -s {local_url}/health"));
     push_line(&mut output, format!("    curl -s {local_url}/v1/models"));
-    if let Some(entry) = table.model_entries().first() {
+    if let Some(entry) = served_models.first() {
         let payload = serde_json::json!({
-            "model": entry.model_id.as_str(),
+            "model": entry.id.as_str(),
             "messages": [{"role": "user", "content": "Say ok"}],
             "max_tokens": 8,
         });

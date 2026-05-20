@@ -3,6 +3,7 @@
 
 //! Backend config dispatch for built-in backend implementations.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -102,17 +103,6 @@ macro_rules! define_backend_configs {
                 }
             }
 
-            pub(crate) fn build(
-                &self,
-                backend_id: &BackendId,
-                components: &ComponentCatalog,
-                backends: &BTreeMap<BackendId, BackendConfig>,
-                resources: &BuildResources,
-            ) -> Result<Arc<dyn LlmBackend>> {
-                let context = BackendBuildContext::root(components, backends, backend_id);
-                self.build_in_context(&context, resources)
-            }
-
             pub(crate) fn build_in_context(
                 &self,
                 context: &BackendBuildContext<'_>,
@@ -185,6 +175,8 @@ macro_rules! define_native_backend_formats {
 pub(crate) struct BackendConfigContext<'a> {
     /// Shared components referenced by backend configs.
     components: &'a ComponentCatalog,
+    /// Targets resolved once for runtime build; validation leaves this empty.
+    resolved_targets: Option<&'a BTreeMap<LlmTargetId, LlmTarget>>,
     /// Backend map used for nested wrapper references.
     backends: &'a BTreeMap<BackendId, BackendConfig>,
     /// Current backend stack used to detect reference cycles.
@@ -199,6 +191,7 @@ impl<'a> BackendConfigContext<'a> {
     ) -> Self {
         Self {
             components,
+            resolved_targets: None,
             backends,
             path: vec![backend_id.clone()],
         }
@@ -206,6 +199,11 @@ impl<'a> BackendConfigContext<'a> {
 
     /// Resolves one target from the component catalog.
     pub(crate) fn target(&self, target_id: &LlmTargetId) -> Result<LlmTarget> {
+        if let Some(targets) = self.resolved_targets {
+            return targets.get(target_id).cloned().ok_or_else(|| {
+                SwitchyardError::InvalidConfig(format!("target {target_id} is not configured"))
+            });
+        }
         self.components.resolved_target(target_id)
     }
 
@@ -292,9 +290,43 @@ impl<'a> BackendConfigContext<'a> {
         path.push(backend_id.clone());
         Self {
             components: self.components,
+            resolved_targets: self.resolved_targets,
             backends: self.backends,
             path,
         }
+    }
+}
+
+/// Per-config backend cache used to share runtime backends across routes.
+#[derive(Default)]
+pub(crate) struct BackendBuildCache {
+    backends: RefCell<BTreeMap<BackendId, Arc<dyn LlmBackend>>>,
+}
+
+impl BackendBuildCache {
+    /// Builds one backend ID once and returns shared handles for repeated references.
+    pub(crate) fn build_backend(
+        &self,
+        backend_id: &BackendId,
+        components: &ComponentCatalog,
+        backends: &BTreeMap<BackendId, BackendConfig>,
+        resolved_targets: &BTreeMap<LlmTargetId, LlmTarget>,
+        resources: &BuildResources,
+    ) -> Result<Arc<dyn LlmBackend>> {
+        if let Some(backend) = self.backends.borrow().get(backend_id).cloned() {
+            return Ok(backend);
+        }
+
+        let backend = backends.get(backend_id).ok_or_else(|| {
+            SwitchyardError::InvalidConfig(format!("backend {backend_id} is not configured"))
+        })?;
+        let context =
+            BackendBuildContext::root(components, backends, backend_id, resolved_targets, self);
+        let built = backend.build_in_context(&context, resources)?;
+        self.backends
+            .borrow_mut()
+            .insert(backend_id.clone(), built.clone());
+        Ok(built)
     }
 }
 
@@ -302,6 +334,8 @@ impl<'a> BackendConfigContext<'a> {
 pub(crate) struct BackendBuildContext<'a> {
     /// Read-only validation context reused during build.
     config: BackendConfigContext<'a>,
+    /// Shared backend cache for the current config build.
+    cache: &'a BackendBuildCache,
 }
 
 impl<'a> BackendBuildContext<'a> {
@@ -309,9 +343,17 @@ impl<'a> BackendBuildContext<'a> {
         components: &'a ComponentCatalog,
         backends: &'a BTreeMap<BackendId, BackendConfig>,
         backend_id: &BackendId,
+        resolved_targets: &'a BTreeMap<LlmTargetId, LlmTarget>,
+        cache: &'a BackendBuildCache,
     ) -> Self {
         Self {
-            config: BackendConfigContext::root(components, backends, backend_id),
+            config: BackendConfigContext {
+                components,
+                resolved_targets: Some(resolved_targets),
+                backends,
+                path: vec![backend_id.clone()],
+            },
+            cache,
         }
     }
 
@@ -335,11 +377,20 @@ impl<'a> BackendBuildContext<'a> {
         backend_id: &BackendId,
         resources: &BuildResources,
     ) -> Result<Arc<dyn LlmBackend>> {
+        if let Some(backend) = self.cache.backends.borrow().get(backend_id).cloned() {
+            return Ok(backend);
+        }
         let backend = self.config.resolve_backend_ref(owner, backend_id)?;
         let context = BackendBuildContext {
             config: self.config.child(backend_id),
+            cache: self.cache,
         };
-        backend.build_in_context(&context, resources)
+        let built = backend.build_in_context(&context, resources)?;
+        self.cache
+            .backends
+            .borrow_mut()
+            .insert(backend_id.clone(), built.clone());
+        Ok(built)
     }
 }
 

@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use switchyard_core::{
-    BackendId, ComponentId, LlmTargetId, ModelId, RequestProcessor, ResponseProcessor, Result,
-    Switchyard, SwitchyardError,
+    BackendId, ComponentId, LlmBackend, LlmTarget, LlmTargetId, ModelId, RequestPipeline,
+    RequestProcessor, ResponsePipeline, ResponseProcessor, Result, Switchyard, SwitchyardError,
 };
 
 use super::catalog::ComponentCatalog;
@@ -22,7 +22,9 @@ use super::route::RouteConfig;
 use super::table::SwitchyardTable;
 use super::validation::reject_unused_components_in_set;
 use crate::backends::{
-    config::{build_native_backend_for_target, validate_native_backend_for_target},
+    config::{
+        build_native_backend_for_target, validate_native_backend_for_target, BackendBuildCache,
+    },
     BackendConfig, StatsLlmBackend,
 };
 use crate::request_processors::{RequestProcessorConfig, StatsRequestProcessor};
@@ -73,11 +75,12 @@ impl SwitchyardConfig {
         let request_stats = self.uses_request_stats();
         let backend_stats = self.uses_backend_stats();
         let response_stats = self.uses_response_stats();
+        let runtime = BuiltComponents::build(&self.components, &self.backends, resources)?;
         let mut table = SwitchyardTable::with_resources(resources.clone())
             .with_stats_enabled(backend_stats || response_stats);
         for (route_id, route) in &self.routes {
-            let switchyard = self.build_route(route, resources)?;
-            table.insert(route_id.clone(), switchyard)?;
+            let switchyard = runtime.build_route(route)?;
+            table.insert_shared(route_id.clone(), switchyard)?;
         }
         // Direct target routes are explicit opt-ins because they bypass route
         // processors such as random routing and classifier routing.
@@ -85,87 +88,18 @@ impl SwitchyardConfig {
             if !target_config.expose {
                 continue;
             }
-            let target = self.components.resolved_target(target_id)?;
-            let switchyard = self.build_direct_target_route(
+            let target = runtime.target(target_id)?;
+            let switchyard = runtime.build_direct_target_route(
                 target_id,
-                resources,
                 request_stats,
                 backend_stats,
                 response_stats,
             )?;
             for route in implicit_target_routes(target_id, &target.model)? {
-                table.insert_model_entry(route.model, switchyard.clone())?;
+                table.insert_served_model(route.model, switchyard.clone())?;
             }
         }
         Ok(table)
-    }
-
-    /// Builds one configured route by ID with caller-owned shared resources.
-    pub fn build_route_with_resources(
-        &self,
-        route_id: &ModelId,
-        resources: &BuildResources,
-    ) -> Result<Switchyard> {
-        self.validate()?;
-        let route = self.route(route_id)?;
-        self.build_route(route, resources)
-    }
-
-    /// Builds the configured route pipeline and attaches the selected backend.
-    fn build_route(&self, route: &RouteConfig, resources: &BuildResources) -> Result<Switchyard> {
-        let middleware =
-            self.components
-                .build_middleware(&route.pipeline, resources, "route pipeline")?;
-        let backend = self.backend(&route.backend)?.build(
-            &route.backend,
-            &self.components,
-            &self.backends,
-            resources,
-        )?;
-        Ok(Switchyard::builder()
-            .request_pipeline(middleware.request_pipeline)
-            .backend(backend)
-            .response_pipeline(middleware.response_pipeline)
-            .build())
-    }
-
-    /// Builds the minimal direct target path used by `target.expose = true`.
-    fn build_direct_target_route(
-        &self,
-        target_id: &LlmTargetId,
-        resources: &BuildResources,
-        request_stats: bool,
-        backend_stats: bool,
-        response_stats: bool,
-    ) -> Result<Switchyard> {
-        let target = self.components.resolved_target(target_id)?;
-        let mut backend = build_native_backend_for_target(&target)?;
-        // Preserve shared stats semantics for direct target calls without
-        // running router-specific request processors.
-        if backend_stats {
-            backend = Arc::new(StatsLlmBackend::new(
-                backend,
-                resources.stats_accumulator().clone(),
-            ));
-        }
-
-        let mut request_processors: Vec<Arc<dyn RequestProcessor>> = Vec::new();
-        if request_stats {
-            request_processors.push(Arc::new(StatsRequestProcessor));
-        }
-
-        let mut response_processors: Vec<Arc<dyn ResponseProcessor>> = Vec::new();
-        if response_stats {
-            response_processors.push(Arc::new(StatsResponseProcessor::new(
-                resources.stats_accumulator().clone(),
-            )));
-        }
-
-        Ok(Switchyard::new(
-            request_processors,
-            backend,
-            response_processors,
-        ))
     }
 
     /// Detects whether any route pipeline uses request-side stats.
@@ -308,13 +242,6 @@ impl SwitchyardConfig {
         }
     }
 
-    /// Looks up one configured route by public model/profile ID.
-    fn route(&self, id: &ModelId) -> Result<&RouteConfig> {
-        self.routes
-            .get(id)
-            .ok_or_else(|| SwitchyardError::ModelNotFound { model: id.clone() })
-    }
-
     /// Delegates backend-specific validation to each backend config.
     fn validate_backends(&self) -> Result<()> {
         for (backend_id, config) in &self.backends {
@@ -339,10 +266,10 @@ impl SwitchyardConfig {
             validate_native_backend_for_target(&target, "direct target")?;
             for route in implicit_target_routes(target_id, &target.model)? {
                 let owner = format!("target {target_id}");
-                if let Some(existing) = owners.insert(route.model.model_id.clone(), owner) {
+                if let Some(existing) = owners.insert(route.model.id.clone(), owner) {
                     return Err(SwitchyardError::InvalidConfig(format!(
                         "target {target_id} public {} {} conflicts with {existing}",
-                        route.public_kind, route.model.model_id,
+                        route.public_kind, route.model.id,
                     )));
                 }
             }
@@ -368,4 +295,131 @@ fn format_target_set(targets: &BTreeSet<LlmTargetId>) -> String {
         .map(LlmTargetId::as_str)
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// Flat runtime handles built once from serde-facing component config.
+struct BuiltComponents {
+    targets: BTreeMap<LlmTargetId, LlmTarget>,
+    request_processors: BTreeMap<ComponentId, Arc<dyn RequestProcessor>>,
+    response_processors: BTreeMap<ComponentId, Arc<dyn ResponseProcessor>>,
+    backends: BTreeMap<BackendId, Arc<dyn LlmBackend>>,
+    resources: BuildResources,
+}
+
+impl BuiltComponents {
+    /// Builds shared runtime objects without changing the public config shape.
+    fn build(
+        components: &ComponentCatalog,
+        backends: &BTreeMap<BackendId, BackendConfig>,
+        resources: &BuildResources,
+    ) -> Result<Self> {
+        let targets = components.resolved_targets()?;
+        let request_processors = components.build_request_processors(&targets)?;
+        let response_processors = components.build_response_processors(resources)?;
+        let backend_cache = BackendBuildCache::default();
+        let mut built_backends = BTreeMap::new();
+        for backend_id in backends.keys() {
+            let backend = backend_cache
+                .build_backend(backend_id, components, backends, &targets, resources)?;
+            built_backends.insert(backend_id.clone(), backend);
+        }
+
+        Ok(Self {
+            targets,
+            request_processors,
+            response_processors,
+            backends: built_backends,
+            resources: resources.clone(),
+        })
+    }
+
+    /// Looks up one resolved target.
+    fn target(&self, target_id: &LlmTargetId) -> Result<&LlmTarget> {
+        self.targets.get(target_id).ok_or_else(|| {
+            SwitchyardError::InvalidConfig(format!("target {target_id} is not configured"))
+        })
+    }
+
+    /// Builds a route chain from shared processors and a shared backend.
+    fn build_route(&self, route: &RouteConfig) -> Result<Arc<Switchyard>> {
+        let request_pipeline = self.request_pipeline(&route.pipeline.request_pipeline)?;
+        let response_pipeline = self.response_pipeline(&route.pipeline.response_pipeline)?;
+        let backend = self.backends.get(&route.backend).cloned().ok_or_else(|| {
+            SwitchyardError::InvalidConfig(format!("backend {} is not configured", route.backend))
+        })?;
+
+        Ok(Arc::new(
+            Switchyard::builder()
+                .request_pipeline(request_pipeline)
+                .backend(backend)
+                .response_pipeline(response_pipeline)
+                .build(),
+        ))
+    }
+
+    /// Builds the minimal direct target path used by `target.expose = true`.
+    fn build_direct_target_route(
+        &self,
+        target_id: &LlmTargetId,
+        request_stats: bool,
+        backend_stats: bool,
+        response_stats: bool,
+    ) -> Result<Arc<Switchyard>> {
+        let target = self.target(target_id)?;
+        let mut backend = build_native_backend_for_target(target)?;
+        // Preserve shared stats semantics for direct target calls without
+        // running router-specific request processors.
+        if backend_stats {
+            backend = Arc::new(StatsLlmBackend::new(
+                backend,
+                self.resources.stats_accumulator().clone(),
+            ));
+        }
+
+        let mut request_processors: Vec<Arc<dyn RequestProcessor>> = Vec::new();
+        if request_stats {
+            request_processors.push(Arc::new(StatsRequestProcessor));
+        }
+
+        let mut response_processors: Vec<Arc<dyn ResponseProcessor>> = Vec::new();
+        if response_stats {
+            response_processors.push(Arc::new(StatsResponseProcessor::new(
+                self.resources.stats_accumulator().clone(),
+            )));
+        }
+
+        Ok(Arc::new(Switchyard::new(
+            request_processors,
+            backend,
+            response_processors,
+        )))
+    }
+
+    /// Converts ordered request processor IDs into a runtime pipeline.
+    fn request_pipeline(&self, ids: &[ComponentId]) -> Result<RequestPipeline> {
+        ids.iter()
+            .map(|id| {
+                self.request_processors.get(id).cloned().ok_or_else(|| {
+                    SwitchyardError::InvalidConfig(format!(
+                        "request processor {id} is not configured"
+                    ))
+                })
+            })
+            .collect::<Result<Vec<_>>>()
+            .map(RequestPipeline::new)
+    }
+
+    /// Converts ordered response processor IDs into a runtime pipeline.
+    fn response_pipeline(&self, ids: &[ComponentId]) -> Result<ResponsePipeline> {
+        ids.iter()
+            .map(|id| {
+                self.response_processors.get(id).cloned().ok_or_else(|| {
+                    SwitchyardError::InvalidConfig(format!(
+                        "response processor {id} is not configured"
+                    ))
+                })
+            })
+            .collect::<Result<Vec<_>>>()
+            .map(ResponsePipeline::new)
+    }
 }

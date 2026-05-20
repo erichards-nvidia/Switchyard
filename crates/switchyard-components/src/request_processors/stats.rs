@@ -3,11 +3,14 @@
 
 //! Request-side stats processor.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use switchyard_core::{ChatRequest, ProxyContext, RequestProcessor, Result};
+use switchyard_core::{
+    ChatRequest, LlmTarget, LlmTargetId, ProxyContext, RequestProcessor, Result,
+};
 
 use super::config::RequestProcessorConfigSpec;
 use crate::config::ComponentCatalog;
@@ -19,7 +22,11 @@ use crate::stats::StatsRequestStart;
 pub struct StatsRequestProcessorConfig {}
 
 impl RequestProcessorConfigSpec for StatsRequestProcessorConfig {
-    fn build(&self, _components: &ComponentCatalog) -> Result<Arc<dyn RequestProcessor>> {
+    fn build(
+        &self,
+        _components: &ComponentCatalog,
+        _resolved_targets: &BTreeMap<LlmTargetId, LlmTarget>,
+    ) -> Result<Arc<dyn RequestProcessor>> {
         Ok(Arc::new(StatsRequestProcessor))
     }
 }
