@@ -11,7 +11,7 @@ from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.request_pipeline import RequestPipeline
 from switchyard.lib.response_pipeline import ResponsePipeline
 from switchyard.lib.roles import RequestProcessor, ResponseProcessor
-from switchyard_rust.core import ChatRequest, ChatResponse
+from switchyard_rust.core import ChatRequest, ChatResponse, SwitchyardProcessorError
 
 
 class _StubRequestProcessor(RequestProcessor):
@@ -106,7 +106,7 @@ async def test_request_pipeline_startup_failure_tears_down_started_processors() 
     assert log == ["a:startup", "b:startup:fail", "a:shutdown"]
 
 
-async def test_request_pipeline_shutdown_swallows_per_processor_errors() -> None:
+async def test_request_pipeline_shutdown_surfaces_first_error_but_continues() -> None:
     log: list[str] = []
 
     class Boom(RequestProcessor):
@@ -123,12 +123,11 @@ async def test_request_pipeline_shutdown_swallows_per_processor_errors() -> None
         [_StubRequestProcessor("a", log), Boom(), _StubRequestProcessor("c", log)]
     )
 
-    # Must not raise; both ``a`` and ``c`` still get cleaned up.
-    await pipeline.shutdown()
+    # The first shutdown error is surfaced after every processor gets cleanup.
+    with pytest.raises(SwitchyardProcessorError, match="boom"):
+        await pipeline.shutdown()
 
-    assert "a:shutdown" in log
-    assert "c:shutdown" in log
-    assert "boom:shutdown:fail" in log
+    assert log == ["c:shutdown", "boom:shutdown:fail", "a:shutdown"]
 
 
 async def test_response_pipeline_lifecycle_mirrors_request_pipeline() -> None:

@@ -47,6 +47,20 @@ if TYPE_CHECKING:
     from switchyard_rust.core import ProxyMetadata as ProxyMetadata
     from switchyard_rust.core import RequestProcessor as RequestProcessor
     from switchyard_rust.core import ResponseProcessor as ResponseProcessor
+    from switchyard_rust.core import SwitchyardBackendError as SwitchyardBackendError
+    from switchyard_rust.core import SwitchyardConfigError as SwitchyardConfigError
+    from switchyard_rust.core import (
+        SwitchyardDuplicateRegistrationError as SwitchyardDuplicateRegistrationError,
+    )
+    from switchyard_rust.core import SwitchyardInvalidIdError as SwitchyardInvalidIdError
+    from switchyard_rust.core import SwitchyardModelNotFoundError as SwitchyardModelNotFoundError
+    from switchyard_rust.core import SwitchyardProcessorError as SwitchyardProcessorError
+    from switchyard_rust.core import SwitchyardRuntimeError as SwitchyardRuntimeError
+    from switchyard_rust.core import SwitchyardTable as SwitchyardTable
+    from switchyard_rust.core import (
+        SwitchyardUnsupportedRequestTypeError as SwitchyardUnsupportedRequestTypeError,
+    )
+    from switchyard_rust.core import SwitchyardUpstreamError as SwitchyardUpstreamError
 
 
 def __getattr__(name: str) -> object:
@@ -115,6 +129,24 @@ def __getattr__(name: str) -> object:
         from switchyard_rust.core import ResponseProcessor
 
         return ResponseProcessor
+    if name == "SwitchyardTable":
+        from switchyard_rust.core import SwitchyardTable
+
+        return SwitchyardTable
+    if name in {
+        "SwitchyardRuntimeError",
+        "SwitchyardConfigError",
+        "SwitchyardInvalidIdError",
+        "SwitchyardDuplicateRegistrationError",
+        "SwitchyardModelNotFoundError",
+        "SwitchyardUnsupportedRequestTypeError",
+        "SwitchyardProcessorError",
+        "SwitchyardBackendError",
+        "SwitchyardUpstreamError",
+    }:
+        from switchyard_rust import core
+
+        return getattr(core, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -149,6 +181,16 @@ __all__ = [
     "StatsLlmBackend",
     "StatsRequestProcessor",
     "StatsResponseProcessor",
+    "SwitchyardBackendError",
+    "SwitchyardConfigError",
+    "SwitchyardDuplicateRegistrationError",
+    "SwitchyardInvalidIdError",
+    "SwitchyardModelNotFoundError",
+    "SwitchyardProcessorError",
+    "SwitchyardRuntimeError",
+    "SwitchyardTable",
+    "SwitchyardUnsupportedRequestTypeError",
+    "SwitchyardUpstreamError",
     "TranslationEngine",
     "is_native_translation_available",
 ]

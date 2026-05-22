@@ -96,10 +96,16 @@ impl RequestProcessor for MutableRequestPipeline {
     }
 
     async fn shutdown(&self) -> Result<()> {
+        let mut first_error = None;
         for processor in self.processors()?.into_iter().rev() {
-            let _ = processor.shutdown().await;
+            if let Err(error) = processor.shutdown().await {
+                first_error.get_or_insert(error);
+            }
         }
-        Ok(())
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 }
 
@@ -182,10 +188,16 @@ impl ResponseProcessor for MutableResponsePipeline {
     }
 
     async fn shutdown(&self) -> Result<()> {
+        let mut first_error = None;
         for processor in self.processors()?.into_iter().rev() {
-            let _ = processor.shutdown().await;
+            if let Err(error) = processor.shutdown().await {
+                first_error.get_or_insert(error);
+            }
         }
-        Ok(())
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 }
 

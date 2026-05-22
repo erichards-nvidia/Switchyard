@@ -207,6 +207,26 @@ class _Switchyard(Protocol):
     ) -> Any: ...
 
 
+class _SwitchyardTable(Protocol):
+    """Rust-owned route table exposed through PyO3."""
+
+    def __init__(self) -> None: ...
+    def insert(self, model_id: str, switchyard: _Switchyard) -> None: ...
+    def contains(self, model_id: str) -> bool: ...
+    async def startup(self) -> None: ...
+    async def shutdown(self) -> None: ...
+    async def call(
+        self,
+        request: _ChatRequest,
+        *,
+        ctx: _ProxyContext | None = None,
+    ) -> _ChatResponse: ...
+    def served_models(self) -> list[dict[str, str]]: ...
+    def __len__(self) -> int: ...
+    def __bool__(self) -> bool: ...
+    def __contains__(self, model_id: str) -> bool: ...
+
+
 class _NativeModule(Protocol):
     ChatRequest: type[_ChatRequest]
     ChatRequestType: type[_ChatRequestType]
@@ -221,6 +241,16 @@ class _NativeModule(Protocol):
     ResponsePipeline: type[_ResponsePipeline]
     ResponseProcessor: type[_ResponseProcessor]
     Switchyard: type[_Switchyard]
+    SwitchyardTable: type[_SwitchyardTable]
+    SwitchyardRuntimeError: type[RuntimeError]
+    SwitchyardConfigError: type[RuntimeError]
+    SwitchyardInvalidIdError: type[RuntimeError]
+    SwitchyardDuplicateRegistrationError: type[RuntimeError]
+    SwitchyardModelNotFoundError: type[RuntimeError]
+    SwitchyardUnsupportedRequestTypeError: type[RuntimeError]
+    SwitchyardProcessorError: type[RuntimeError]
+    SwitchyardBackendError: type[RuntimeError]
+    SwitchyardUpstreamError: type[RuntimeError]
 
 
 def _ensure_switchyard_version_env() -> None:
@@ -415,6 +445,52 @@ if TYPE_CHECKING:
             ctx: ProxyContext | None = None,
         ) -> Any: ...
 
+    class SwitchyardTable:
+        """Static view of the Rust-owned route table."""
+
+        def __init__(self) -> None: ...
+        def insert(self, model_id: str, switchyard: Switchyard) -> None: ...
+        def contains(self, model_id: str) -> bool: ...
+        async def startup(self) -> None: ...
+        async def shutdown(self) -> None: ...
+        async def call(
+            self,
+            request: ChatRequest,
+            *,
+            ctx: ProxyContext | None = None,
+        ) -> ChatResponse: ...
+        def served_models(self) -> list[dict[str, str]]: ...
+        def __len__(self) -> int: ...
+        def __bool__(self) -> bool: ...
+        def __contains__(self, model_id: str) -> bool: ...
+
+    class SwitchyardRuntimeError(RuntimeError):
+        """Base class for Rust-owned Switchyard runtime errors."""
+
+    class SwitchyardConfigError(SwitchyardRuntimeError):
+        """Raised for invalid Rust Switchyard configuration."""
+
+    class SwitchyardInvalidIdError(SwitchyardRuntimeError):
+        """Raised when a Rust Switchyard identifier is invalid."""
+
+    class SwitchyardDuplicateRegistrationError(SwitchyardRuntimeError):
+        """Raised when a Rust Switchyard registry receives a duplicate ID."""
+
+    class SwitchyardModelNotFoundError(SwitchyardRuntimeError):
+        """Raised when a Rust Switchyard route table cannot find a model."""
+
+    class SwitchyardUnsupportedRequestTypeError(SwitchyardRuntimeError):
+        """Raised when a Rust Switchyard component rejects a request format."""
+
+    class SwitchyardProcessorError(SwitchyardRuntimeError):
+        """Raised when a Rust Switchyard processor fails."""
+
+    class SwitchyardBackendError(SwitchyardRuntimeError):
+        """Raised when a Rust Switchyard backend fails."""
+
+    class SwitchyardUpstreamError(SwitchyardRuntimeError):
+        """Raised when a Rust Switchyard upstream call fails."""
+
 
 def __getattr__(name: str) -> object:
     if name == "ChatRequest":
@@ -443,6 +519,20 @@ def __getattr__(name: str) -> object:
         return _load_native().ResponseProcessor
     if name == "Switchyard":
         return _load_native().Switchyard
+    if name == "SwitchyardTable":
+        return _load_native().SwitchyardTable
+    if name in {
+        "SwitchyardRuntimeError",
+        "SwitchyardConfigError",
+        "SwitchyardInvalidIdError",
+        "SwitchyardDuplicateRegistrationError",
+        "SwitchyardModelNotFoundError",
+        "SwitchyardUnsupportedRequestTypeError",
+        "SwitchyardProcessorError",
+        "SwitchyardBackendError",
+        "SwitchyardUpstreamError",
+    }:
+        return getattr(_load_native(), name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -615,6 +705,16 @@ __all__ = [
     "ResponsePipeline",
     "ResponseProcessor",
     "Switchyard",
+    "SwitchyardTable",
+    "SwitchyardBackendError",
+    "SwitchyardConfigError",
+    "SwitchyardDuplicateRegistrationError",
+    "SwitchyardInvalidIdError",
+    "SwitchyardModelNotFoundError",
+    "SwitchyardProcessorError",
+    "SwitchyardRuntimeError",
+    "SwitchyardUnsupportedRequestTypeError",
+    "SwitchyardUpstreamError",
     "request_type_enum",
     "request_type_matches",
     "request_type_value",

@@ -11,6 +11,7 @@ mod translation;
 
 #[pymodule]
 fn _switchyard_rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    errors::register(module)?;
     translation::register(module)?;
     core_bindings::register(module)?;
     component_bindings::register(module)?;
