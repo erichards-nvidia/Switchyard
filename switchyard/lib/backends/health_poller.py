@@ -37,6 +37,7 @@ from __future__ import annotations
 import enum
 import logging
 import threading
+import time
 from typing import NamedTuple
 
 import httpx
@@ -99,6 +100,11 @@ class HealthPoller(threading.Thread):
         self._http_client = httpx.Client(timeout=poll_timeout_s)
         self._stop_event = threading.Event()
         self._poll_count = 0
+        # Failure counter and last-success timestamp drive the /metrics
+        # poll-health gauges; tracked here because the poll loop is the
+        # single point where outcomes are observable.
+        self._poll_failures = 0
+        self._last_success_at: float | None = None
 
     def run(self) -> None:
         while not self._stop_event.is_set():
@@ -117,6 +123,7 @@ class HealthPoller(threading.Thread):
                                 last_latency_ms=info.get("last_latency_ms"),
                             )
                 self._poll_count += 1
+                self._last_success_at = time.monotonic()
             except Exception:
                 logger.warning(
                     "Health poller: failed to reach Latency Service, "
@@ -127,12 +134,39 @@ class HealthPoller(threading.Thread):
                         self._health_cache[mid] = EndpointHealth(
                             status=EndpointHealthStatus.UNKNOWN,
                         )
+                self._poll_failures += 1
             self._stop_event.wait(timeout=self._poll_interval_s)
 
     @property
     def has_polled(self) -> bool:
         """True once at least one poll has successfully updated the cache."""
         return self._poll_count > 0
+
+    @property
+    def poll_successes(self) -> int:
+        """Total number of successful polls since the poller started."""
+        return self._poll_count
+
+    @property
+    def poll_failures(self) -> int:
+        """Total number of poll attempts that failed (including timeouts).
+
+        On every failure, all cached endpoint verdicts are reset to UNKNOWN
+        so routing falls back to random selection instead of acting on
+        stale health data.
+        """
+        return self._poll_failures
+
+    @property
+    def seconds_since_last_success(self) -> float | None:
+        """Monotonic seconds since the last successful poll.
+
+        ``None`` before the first success — useful as a "never polled"
+        signal on /metrics scrapes during startup or sustained outage.
+        """
+        if self._last_success_at is None:
+            return None
+        return time.monotonic() - self._last_success_at
 
     def stop(self) -> None:
         """Signal the polling loop to exit at the next iteration boundary."""

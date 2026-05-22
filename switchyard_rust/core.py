@@ -127,6 +127,7 @@ class _ProxyContext(Protocol):
     inbound_format: _ChatRequestType | None
     selected_model: str | None
     selected_target: str | None
+    backend_call_latency_ms: float | None
 
 
 class _RequestProcessor(Protocol):
@@ -366,6 +367,7 @@ if TYPE_CHECKING:
         inbound_format: _ChatRequestType | None
         selected_model: str | None
         selected_target: str | None
+        backend_call_latency_ms: float | None
 
         def __init__(
             self,

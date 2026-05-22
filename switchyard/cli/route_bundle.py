@@ -183,6 +183,7 @@ _LATENCY_SERVICE_ROUTE_KEYS = _ROUTE_METADATA_KEYS | frozenset({
     "poll_interval_s",
     "poll_timeout_s",
     "max_retries",
+    "enable_stats",
 }) | _LATENCY_ENDPOINT_DEFAULT_KEYS
 _NOOP_ROUTE_KEYS = _ROUTE_METADATA_KEYS
 _DETERMINISTIC_ROUTE_KEYS = (
@@ -525,6 +526,7 @@ def _build_switchyard_for_route(
         return _latency_service_switchyard(
             route,
             target_defaults,
+            stats=stats,
             extra_request_processors=pre_routing_request_processors,
             extra_response_processors=extra_response_processors,
         )
@@ -719,6 +721,7 @@ def _latency_service_switchyard(
     route: Mapping[str, object],
     target_defaults: Mapping[str, object],
     *,
+    stats: StatsAccumulator,
     extra_request_processors: Sequence[RequestProcessor] = (),
     extra_response_processors: Sequence[ResponseProcessor] = (),
 ) -> Switchyard:
@@ -727,6 +730,7 @@ def _latency_service_switchyard(
         _latency_endpoint(value, target_defaults, index=index)
         for index, value in enumerate(endpoints_raw)
     ]
+    enable_stats = _optional_bool(route.get("enable_stats"), default=True)
     config = LatencyServiceBackendConfig.model_validate({
         "latency_service_url": _required_str(
             route.get("latency_service_url", route.get("latency_url")),
@@ -736,6 +740,7 @@ def _latency_service_switchyard(
         "poll_interval_s": _optional_float(route.get("poll_interval_s"), default=10.0),
         "poll_timeout_s": _optional_float(route.get("poll_timeout_s"), default=5.0),
         "max_retries": _optional_int(route.get("max_retries"), default=2),
+        "enable_stats": enable_stats,
     })
     return SwitchyardRecipes.latency_service_recipe(
         latency_service_url=config.latency_service_url,
@@ -743,6 +748,8 @@ def _latency_service_switchyard(
         poll_interval_s=config.poll_interval_s,
         poll_timeout_s=config.poll_timeout_s,
         max_retries=config.max_retries,
+        enable_stats=config.enable_stats,
+        stats_accumulator=stats if config.enable_stats else None,
         extra_request_processors=extra_request_processors,
         extra_response_processors=extra_response_processors,
     )

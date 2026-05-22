@@ -11,7 +11,8 @@ use pyo3::class::basic::CompareOp;
 use pyo3::exceptions::{PyKeyError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict};
-use switchyard_components::{BackendSelection, BackendSelectionReason};
+use std::time::Duration;
+use switchyard_components::{BackendSelection, BackendSelectionReason, StatsBackendLatency};
 use switchyard_core::{LlmTargetId, ModelId, ProxyContext, RequestId};
 
 use crate::component_bindings::intake::request_metadata_from_mapping;
@@ -559,6 +560,42 @@ impl PyProxyContext {
             .lock()?
             .selected_target()
             .map(|target| target.as_str().to_string()))
+    }
+
+    /// Returns the measured backend-call latency in ms, if any backend recorded one.
+    #[getter]
+    fn backend_call_latency_ms(&self) -> PyResult<Option<f64>> {
+        Ok(self
+            .lock()?
+            .get::<StatsBackendLatency>()
+            .map(|latency| latency.as_millis_f64()))
+    }
+
+    /// Records the measured backend-call latency in ms.
+    ///
+    /// The Rust ``StatsLlmBackend`` wraps native backends and writes this
+    /// slot automatically. Python-only backends (e.g. ``LatencyServiceLLMBackend``)
+    /// that can't be wrapped record their measurement here so the
+    /// downstream ``StatsResponseProcessor`` can compute
+    /// ``routing_overhead_ms = total_latency - backend_latency`` and emit
+    /// it on ``/metrics``. Setting ``None`` clears the slot.
+    #[setter]
+    fn set_backend_call_latency_ms(&self, value: Option<f64>) -> PyResult<()> {
+        let mut inner = self.lock()?;
+        match value {
+            Some(ms) => {
+                if !ms.is_finite() || ms < 0.0 {
+                    return Err(PyValueError::new_err(
+                        "backend_call_latency_ms must be a finite, non-negative number",
+                    ));
+                }
+                inner.insert(StatsBackendLatency(Duration::from_secs_f64(ms / 1000.0)));
+            }
+            None => {
+                inner.remove::<StatsBackendLatency>();
+            }
+        }
+        Ok(())
     }
 
     /// Updates the selected target ID.

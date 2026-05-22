@@ -65,6 +65,13 @@ class LatencyServiceBackendConfig(BaseModel):
         max_retries: On error, retry on a different endpoint up to this
             many times.  Dedup prevents re-selecting an endpoint that
             already failed for the same request.
+        enable_stats: When ``True`` (default), the factory wires a
+            :class:`StatsRequestProcessor` + :class:`StatsResponseProcessor`
+            pair sharing one :class:`StatsAccumulator` and wraps the
+            backend in :class:`StatsLlmBackend`, so the chain contributes
+            ``GET /metrics``, ``GET /v1/stats``, and the legacy
+            ``GET /v1/routing/stats`` aliases via the standard
+            ``get_endpoint()`` mechanism in :func:`build_switchyard_app`.
     """
 
     latency_service_url: str = ""
@@ -72,3 +79,4 @@ class LatencyServiceBackendConfig(BaseModel):
     poll_interval_s: float = 10.0
     poll_timeout_s: float = 5.0
     max_retries: int = 2
+    enable_stats: bool = True

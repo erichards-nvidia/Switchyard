@@ -25,9 +25,10 @@ from __future__ import annotations
 import logging
 import random
 import threading
+import time
 from typing import TYPE_CHECKING
 
-from openai import AsyncStream
+from openai import APIStatusError, AsyncStream
 
 from switchyard.lib.backends.health_poller import (
     EndpointHealth,
@@ -38,14 +39,20 @@ from switchyard.lib.chat_response.openai_chat import ResponseStream
 from switchyard.lib.config.latency_service_backend_config import (
     LatencyServiceBackendConfig,
 )
+from switchyard.lib.endpoints import outcome_metrics, prometheus_emitter
 from switchyard.lib.llm_client import OpenAILLMClient
-from switchyard.lib.proxy_context import CTX_CALLER_API_KEY
+from switchyard.lib.proxy_context import (
+    CTX_CALLER_API_KEY,
+    CTX_UPSTREAM_HTTP_BODY,
+    CTX_UPSTREAM_HTTP_STATUS,
+)
 from switchyard.lib.roles import LLMBackend
 from switchyard_rust.core import ChatRequestType, ChatResponse, request_type_matches
 from switchyard_rust.translation import TranslationEngine
 
 if TYPE_CHECKING:
     from switchyard.lib.proxy_context import ProxyContext
+    from switchyard.lib.stats_accumulator import StatsAccumulator
     from switchyard_rust.core import ChatRequest
 
 log = logging.getLogger(__name__)
@@ -75,7 +82,12 @@ class LatencyServiceLLMBackend(LLMBackend):
     5. Wrap the response into a Rust-owned ``ChatResponse``.
     """
 
-    def __init__(self, config: LatencyServiceBackendConfig) -> None:
+    def __init__(
+        self,
+        config: LatencyServiceBackendConfig,
+        *,
+        stats_accumulator: StatsAccumulator | None = None,
+    ) -> None:
         if not config.endpoints:
             raise ValueError("At least one endpoint must be configured")
 
@@ -85,6 +97,12 @@ class LatencyServiceLLMBackend(LLMBackend):
         self._upstream_models: dict[str, str] = {}
         self._health_cache: dict[str, EndpointHealth] = {}
         self._cache_lock = threading.Lock()
+        # When provided, the backend records success/error/latency directly
+        # into the accumulator on each attempt. This mirrors what the Rust
+        # ``StatsLlmBackend`` does for native backends; the Python-only
+        # latency-service backend can't be wrapped by it, so we record
+        # in-place to keep ``/metrics`` populated.
+        self._stats = stats_accumulator
 
         for ep_cfg in config.endpoints:
             model_id = ep_cfg.model
@@ -118,6 +136,11 @@ class LatencyServiceLLMBackend(LLMBackend):
             poll_interval_s=config.poll_interval_s,
             poll_timeout_s=config.poll_timeout_s,
         )
+        # Publish LS verdicts + poll health on /metrics. Registering here
+        # (and unregistering in ``shutdown``) ties emitter lifetime to the
+        # backend's lifetime, so a re-built chain doesn't leak a closure
+        # over a torn-down cache.
+        prometheus_emitter.register(self._render_prometheus_lines)
         self._poller.start()
 
     @property
@@ -207,24 +230,73 @@ class LatencyServiceLLMBackend(LLMBackend):
                 attempt + 1, model_id, upstream_model, body.get("stream"),
             )
 
+            started_at = time.monotonic()
             try:
                 result = await self._clients[model_id].acompletion(
                     api_key=caller_api_key, **body,
                 )
+            except APIStatusError as exc:
+                log.warning(
+                    "Model %s failed (attempt %d): %s",
+                    model_id, attempt + 1, exc,
+                )
+                if self._stats is not None:
+                    await self._stats.record_error(model_id)
+                outcome_metrics.record_upstream_attempt(exc.status_code)
+                last_exc = exc
+                continue
             except Exception as exc:
                 log.warning(
                     "Model %s failed (attempt %d): %s",
                     model_id, attempt + 1, exc,
                 )
+                if self._stats is not None:
+                    await self._stats.record_error(model_id)
+                # Non-HTTP failure (network, pre-status timeout, SDK error) —
+                # treated as a retryable_error in the outcome ratio: those
+                # are exactly the faults a health-aware router should absorb
+                # by selecting a different endpoint on the next attempt.
+                outcome_metrics.record_upstream_attempt(None)
                 last_exc = exc
                 continue
 
-            ctx.metadata["_latency_service_model"] = model_id
-            ctx.metadata["_proxy_actual_model"] = model_id
+            backend_latency_ms = (time.monotonic() - started_at) * 1000.0
+            if self._stats is not None:
+                await self._stats.record_success(model_id, backend_latency_ms)
+            outcome_metrics.record_upstream_attempt(200)
+            # A successful attempt after at least one failure is direct
+            # evidence the steering logic rescued this request. Counted
+            # once per client request, not per recovered retry.
+            if attempt > 0:
+                outcome_metrics.record_retry_recovered()
+
+            # ``ctx.selected_model`` is the cross-language hook the Rust
+            # ``StatsResponseProcessor`` reads to attribute token usage and
+            # end-to-end latency per endpoint. Without it, the response
+            # processor sees no ``BackendSelection`` and buckets every call
+            # to ``model="<unknown>"`` on /metrics.
+            ctx.selected_model = model_id
+            # ``backend_call_latency_ms`` lets the Rust ``StatsResponseProcessor``
+            # compute ``routing_overhead_ms = total_latency - backend_latency``
+            # for this Python-only backend, which can't be wrapped by the
+            # Rust ``StatsLlmBackend`` that normally publishes this signal.
+            ctx.backend_call_latency_ms = backend_latency_ms
 
             if isinstance(result, AsyncStream):
                 return ChatResponse.openai_stream(ResponseStream(result))
             return ChatResponse.openai_completion(result)
+
+        # All attempts failed. If the last failure was an upstream HTTP
+        # error (e.g. 401 from a bad API key), record the status code and
+        # body on ctx so the endpoint can passthrough the upstream status
+        # rather than masking it as a 500. The exception itself still
+        # propagates — the chain is errored — but the endpoint reads ctx
+        # to decide the response code.
+        if isinstance(last_exc, APIStatusError):
+            ctx.metadata[CTX_UPSTREAM_HTTP_STATUS] = last_exc.status_code
+            upstream_body = _extract_upstream_body(last_exc)
+            if upstream_body is not None:
+                ctx.metadata[CTX_UPSTREAM_HTTP_BODY] = upstream_body
 
         raise last_exc  # type: ignore[misc]
 
@@ -237,8 +309,123 @@ class LatencyServiceLLMBackend(LLMBackend):
         teardown hook (see ``server.py``'s lifespan context manager).
         Safe to call multiple times.
         """
+        prometheus_emitter.unregister(self._render_prometheus_lines)
         self._poller.stop()
 
     def is_ready(self) -> bool:
         """True once the background poller has completed at least one successful poll."""
         return self._poller.has_polled
+
+    # -- Metrics emitter ----------------------------------------------------
+
+    def _render_prometheus_lines(self) -> list[str]:
+        """Emit per-endpoint health verdicts and poll-loop health gauges.
+
+        Snapshotted under ``self._cache_lock`` so a poll concurrent with a
+        scrape can't produce a mixed view across endpoints. Output is
+        Prometheus exposition lines without trailing newline — composed
+        by :mod:`switchyard.lib.endpoints.prometheus_emitter`.
+        """
+        with self._cache_lock:
+            snapshot = dict(self._health_cache)
+
+        lines: list[str] = []
+        lines.append(
+            "# HELP switchyard_endpoint_status "
+            "Latency-Service verdict per endpoint (1 = current status; "
+            "exactly one status row per model is non-zero)."
+        )
+        lines.append("# TYPE switchyard_endpoint_status gauge")
+        for model_id, health in sorted(snapshot.items()):
+            current = health.status.value
+            for status in EndpointHealthStatus:
+                value = 1 if status.value == current else 0
+                lines.append(
+                    f'switchyard_endpoint_status{{model="{model_id}",'
+                    f'status="{status.value}"}} {value}'
+                )
+
+        lines.append(
+            "# HELP switchyard_endpoint_last_latency_ms "
+            "Last latency sample (ms) reported by the Latency Service per endpoint. "
+            "Absent until the first poll publishes a non-null sample."
+        )
+        lines.append("# TYPE switchyard_endpoint_last_latency_ms gauge")
+        for model_id, health in sorted(snapshot.items()):
+            if health.last_latency_ms is None:
+                continue
+            lines.append(
+                f'switchyard_endpoint_last_latency_ms{{model="{model_id}"}} '
+                f"{_format_float(health.last_latency_ms)}"
+            )
+
+        lines.append(
+            "# HELP switchyard_latency_service_poll_ok "
+            "1 when the last poll succeeded, 0 when it failed or has not yet run."
+        )
+        lines.append("# TYPE switchyard_latency_service_poll_ok gauge")
+        last_age = self._poller.seconds_since_last_success
+        # ``poll_ok`` flips to 0 the instant a poll fails or before any poll
+        # has run. Combined with ``poll_age_seconds``, scrapers can tell
+        # "never polled" (no age line) from "polled, but last attempt
+        # failed" (age present, ok=0).
+        poll_ok = 1 if last_age is not None and self._poller.poll_failures == 0 else 0
+        lines.append(f"switchyard_latency_service_poll_ok {poll_ok}")
+
+        lines.append(
+            "# HELP switchyard_latency_service_poll_age_seconds "
+            "Monotonic seconds since the last successful poll. Absent before the "
+            "first success."
+        )
+        lines.append("# TYPE switchyard_latency_service_poll_age_seconds gauge")
+        if last_age is not None:
+            lines.append(
+                "switchyard_latency_service_poll_age_seconds "
+                f"{_format_float(last_age)}"
+            )
+
+        lines.append(
+            "# HELP switchyard_latency_service_polls_total "
+            "Total successful health polls since the poller started."
+        )
+        lines.append("# TYPE switchyard_latency_service_polls_total counter")
+        lines.append(
+            f"switchyard_latency_service_polls_total {self._poller.poll_successes}"
+        )
+
+        lines.append(
+            "# HELP switchyard_latency_service_poll_failures_total "
+            "Total failed health polls; each failure resets every endpoint to "
+            "UNKNOWN."
+        )
+        lines.append("# TYPE switchyard_latency_service_poll_failures_total counter")
+        lines.append(
+            "switchyard_latency_service_poll_failures_total "
+            f"{self._poller.poll_failures}"
+        )
+        return lines
+
+
+def _format_float(value: float) -> str:
+    """Render a float for Prometheus exposition with integer collapse."""
+    if value.is_integer():
+        return str(int(value))
+    return f"{value:g}"
+
+
+def _extract_upstream_body(error: APIStatusError) -> object | None:
+    """Best-effort extraction of the upstream response body for passthrough.
+
+    Prefers the structured ``body`` attribute (set by the OpenAI SDK for
+    JSON responses). Falls back to ``response.text`` for responses the
+    SDK couldn't decode. Returns ``None`` when nothing usable is present
+    — the endpoint then synthesizes a generic error envelope.
+    """
+    body: object | None = getattr(error, "body", None)
+    if body is not None:
+        return body
+    response = getattr(error, "response", None)
+    if response is None:
+        return None
+    text: object | None = getattr(response, "text", None)
+    return text if text else None

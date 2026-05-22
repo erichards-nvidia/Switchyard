@@ -18,7 +18,9 @@ from typing import TYPE_CHECKING, Any
 from fastapi import APIRouter
 from fastapi.responses import Response
 
+from switchyard.lib.endpoints import outcome_metrics
 from switchyard.lib.endpoints.base import Endpoint as NemoSwitchyardEndpoint
+from switchyard.lib.endpoints.prometheus_emitter import render as render_extra_metrics
 from switchyard.lib.live_stats_collector import LiveStatsCollector
 from switchyard.lib.prometheus_exposition import render_prometheus
 from switchyard.lib.stats_accumulator import StatsAccumulator
@@ -70,14 +72,25 @@ class StatsEndpoint(NemoSwitchyardEndpoint):
             return {"status": "reset"}
 
         async def get_metrics() -> Response:
-            """Prometheus text-format exposition of the shared stats snapshot."""
+            """Prometheus text-format exposition of the shared stats snapshot.
+
+            Components that own non-request-derived state (Latency Service
+            verdicts, poll-loop health) contribute extra lines via
+            :mod:`switchyard.lib.endpoints.prometheus_emitter` so a single
+            ``/metrics`` scrape carries both surfaces.
+            """
             snapshot = (
                 stats.to_dict()
                 if isinstance(stats, LiveStatsCollector)
                 else await stats.snapshot()
             )
+            outcome_block = "\n".join(outcome_metrics.render_lines()) + "\n"
             return Response(
-                content=render_prometheus(snapshot),
+                content=(
+                    render_prometheus(snapshot)
+                    + outcome_block
+                    + render_extra_metrics()
+                ),
                 media_type=PROMETHEUS_CONTENT_TYPE,
             )
 

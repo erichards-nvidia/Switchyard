@@ -1,0 +1,350 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""End-to-end gate that upstream HTTP errors are passed through verbatim.
+
+Before this fix, a 401 from the upstream LLM (typically a bad API key
+or expired credential) became a generic 500 at the client because the
+Rust executor wrapped the Python ``openai.APIStatusError`` in a
+``SwitchyardError::Backend(error.to_string())``, which surfaced as a
+plain Python ``RuntimeError`` and FastAPI defaulted it to 500.
+
+The fix stashes the upstream status code + body on
+``ProxyContext.metadata`` from the Python backend before the exception
+escapes, then the endpoint inspects ``ctx.metadata`` on the error path
+and returns a passthrough ``JSONResponse``.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
+import openai
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from switchyard.lib.backends.health_poller import HealthPoller
+from switchyard.lib.backends.latency_service_llm_backend import (
+    LatencyServiceLLMBackend,
+)
+from switchyard.lib.config.latency_service_backend_config import (
+    LatencyServiceBackendConfig,
+    LatencyServiceEndpoint,
+)
+from switchyard.lib.endpoints.upstream_error import upstream_response_from_ctx
+from switchyard.lib.proxy_context import (
+    CTX_UPSTREAM_HTTP_BODY,
+    CTX_UPSTREAM_HTTP_STATUS,
+    ProxyContext,
+)
+from switchyard.lib.recipes import SwitchyardRecipes
+from switchyard.server.switchyard_app import build_switchyard_app
+from switchyard_rust.core import ChatRequest
+
+# ---------------------------------------------------------------------------
+# Helper
+# ---------------------------------------------------------------------------
+
+
+def _api_status_error(status: int, body: object = None) -> openai.APIStatusError:
+    """Build an ``openai.APIStatusError`` with a realistic response object."""
+    request = httpx.Request("POST", "http://upstream.test/v1/chat/completions")
+    response = httpx.Response(
+        status_code=status,
+        json=body if body is not None else {"error": {"message": f"upstream {status}"}},
+        request=request,
+    )
+    return openai.APIStatusError(
+        message=f"upstream returned {status}",
+        response=response,
+        body=body,
+    )
+
+
+def _make_backend() -> LatencyServiceLLMBackend:
+    config = LatencyServiceBackendConfig(
+        latency_service_url="http://latency-service.test:8080",
+        endpoints=[
+            LatencyServiceEndpoint(
+                model="model-A",
+                api_key="bad-key",
+                base_url="http://llm.test/v1",
+            ),
+        ],
+    )
+    with patch(
+        "switchyard.lib.backends.latency_service_llm_backend.OpenAILLMClient",
+    ) as mock_cls:
+        mock_cls.side_effect = lambda **kw: MagicMock(name=f"client-{kw.get('base_url')}")
+        with patch.object(HealthPoller, "start"):
+            return LatencyServiceLLMBackend(config)
+
+
+def _openai_request() -> ChatRequest:
+    return ChatRequest.openai_chat({
+        "model": "model-A",
+        "messages": [{"role": "user", "content": "hi"}],
+    })
+
+
+# ---------------------------------------------------------------------------
+# Helper unit tests
+# ---------------------------------------------------------------------------
+
+
+class TestUpstreamResponseFromCtx:
+    def test_returns_none_when_no_status_recorded(self) -> None:
+        ctx = ProxyContext()
+        assert upstream_response_from_ctx(ctx) is None
+
+    def test_wraps_string_body_in_error_envelope(self) -> None:
+        ctx = ProxyContext()
+        ctx.metadata[CTX_UPSTREAM_HTTP_STATUS] = 401
+        ctx.metadata[CTX_UPSTREAM_HTTP_BODY] = "Unauthorized"
+
+        response = upstream_response_from_ctx(ctx)
+
+        assert response is not None
+        assert response.status_code == 401
+
+    def test_passes_dict_body_through_verbatim(self) -> None:
+        ctx = ProxyContext()
+        ctx.metadata[CTX_UPSTREAM_HTTP_STATUS] = 429
+        ctx.metadata[CTX_UPSTREAM_HTTP_BODY] = {
+            "error": {"message": "rate limited", "type": "rate_limit"},
+        }
+
+        response = upstream_response_from_ctx(ctx)
+
+        assert response is not None
+        assert response.status_code == 429
+
+    def test_synthesizes_envelope_when_body_missing(self) -> None:
+        ctx = ProxyContext()
+        ctx.metadata[CTX_UPSTREAM_HTTP_STATUS] = 503
+
+        response = upstream_response_from_ctx(ctx)
+
+        assert response is not None
+        assert response.status_code == 503
+
+    def test_ignores_non_int_status(self) -> None:
+        """Defensive: a stray non-int value must not crash the error path."""
+        ctx = ProxyContext()
+        ctx.metadata[CTX_UPSTREAM_HTTP_STATUS] = "401"  # wrong type — ignore
+
+        assert upstream_response_from_ctx(ctx) is None
+
+
+# ---------------------------------------------------------------------------
+# Backend records status on ctx before raising
+# ---------------------------------------------------------------------------
+
+
+class TestLatencyServiceBackendStashesStatus:
+    async def test_401_recorded_on_ctx_before_raise(self) -> None:
+        backend = _make_backend()
+        backend._clients["model-A"].acompletion = AsyncMock(
+            side_effect=_api_status_error(401, {"error": {"message": "bad key"}}),
+        )
+
+        ctx = ProxyContext()
+        with pytest.raises(openai.APIStatusError):
+            await backend.call(ctx, _openai_request())
+
+        assert ctx.metadata[CTX_UPSTREAM_HTTP_STATUS] == 401
+        body = ctx.metadata[CTX_UPSTREAM_HTTP_BODY]
+        assert isinstance(body, dict)
+        assert body["error"]["message"] == "bad key"
+
+    async def test_429_recorded_on_ctx_before_raise(self) -> None:
+        backend = _make_backend()
+        backend._clients["model-A"].acompletion = AsyncMock(
+            side_effect=_api_status_error(429, {"error": {"message": "slow down"}}),
+        )
+
+        ctx = ProxyContext()
+        with pytest.raises(openai.APIStatusError):
+            await backend.call(ctx, _openai_request())
+
+        assert ctx.metadata[CTX_UPSTREAM_HTTP_STATUS] == 429
+
+    async def test_non_http_error_leaves_ctx_clean(self) -> None:
+        """Network errors etc shouldn't trip the upstream-status passthrough."""
+        backend = _make_backend()
+        backend._clients["model-A"].acompletion = AsyncMock(
+            side_effect=RuntimeError("connection refused"),
+        )
+
+        ctx = ProxyContext()
+        with pytest.raises(RuntimeError, match="connection refused"):
+            await backend.call(ctx, _openai_request())
+
+        assert CTX_UPSTREAM_HTTP_STATUS not in ctx.metadata
+        assert CTX_UPSTREAM_HTTP_BODY not in ctx.metadata
+
+
+# ---------------------------------------------------------------------------
+# End-to-end: HTTP request through the recipe → upstream 401 → client 401
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+async def latency_service_app() -> AsyncIterator[tuple[FastAPI, LatencyServiceLLMBackend]]:
+    """Build a latency-service-backed FastAPI app sharing one backend instance.
+
+    Returns ``(app, backend)`` so each test can patch ``backend._clients[...].acompletion``
+    to simulate a specific upstream response.
+    """
+    config = LatencyServiceBackendConfig(
+        latency_service_url="http://latency-service.test:8080",
+        endpoints=[
+            LatencyServiceEndpoint(
+                model="model-A",
+                api_key="bad-key",
+                base_url="http://llm.test/v1",
+            ),
+        ],
+    )
+    with patch(
+        "switchyard.lib.backends.latency_service_llm_backend.OpenAILLMClient",
+    ) as mock_cls:
+        mock_cls.side_effect = lambda **kw: MagicMock(name=f"client-{kw.get('base_url')}")
+        with patch.object(HealthPoller, "start"), patch.object(HealthPoller, "stop"):
+            switchyard = SwitchyardRecipes.latency_service_recipe(
+                latency_service_url=config.latency_service_url,
+                endpoints=list(config.endpoints),
+            )
+            app = build_switchyard_app(switchyard)
+            # Reach into the chain to find the LatencyServiceLLMBackend
+            # instance so tests can stub the upstream call.
+            backend = _find_latency_backend(switchyard)
+            yield app, backend
+
+
+def _find_latency_backend(switchyard: object) -> LatencyServiceLLMBackend:
+    iter_components = getattr(switchyard, "iter_components", None)
+    assert iter_components is not None
+    for component in iter_components():
+        # The latency-service backend may be wrapped (it isn't today, but
+        # be tolerant) — match by isinstance, with attribute-walk fallback.
+        if isinstance(component, LatencyServiceLLMBackend):
+            return component
+        inner = getattr(component, "_inner", None) or getattr(component, "inner", None)
+        if isinstance(inner, LatencyServiceLLMBackend):
+            return inner
+    raise AssertionError("LatencyServiceLLMBackend not found in chain")
+
+
+def test_upstream_401_passes_through_as_401(
+    latency_service_app: tuple[FastAPI, LatencyServiceLLMBackend],
+) -> None:
+    """A 401 from upstream must become a 401 to the client, not a 500."""
+    app, backend = latency_service_app
+    backend._clients["model-A"].acompletion = AsyncMock(
+        side_effect=_api_status_error(
+            401, {"error": {"message": "bad key", "type": "invalid_api_key"}},
+        ),
+    )
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.post(
+            "/v1/chat/completions",
+            json={"model": "model-A", "messages": [{"role": "user", "content": "ping"}]},
+        )
+
+    assert response.status_code == 401, (
+        f"expected upstream 401 to pass through; got {response.status_code}, "
+        f"body={response.text!r}"
+    )
+    body = response.json()
+    assert body["error"]["message"] == "bad key"
+
+
+def test_upstream_429_passes_through_as_429(
+    latency_service_app: tuple[FastAPI, LatencyServiceLLMBackend],
+) -> None:
+    app, backend = latency_service_app
+    backend._clients["model-A"].acompletion = AsyncMock(
+        side_effect=_api_status_error(
+            429, {"error": {"message": "rate limit", "type": "rate_limit_exceeded"}},
+        ),
+    )
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.post(
+            "/v1/chat/completions",
+            json={"model": "model-A", "messages": [{"role": "user", "content": "ping"}]},
+        )
+
+    assert response.status_code == 429
+
+
+def test_non_http_error_still_returns_500(
+    latency_service_app: tuple[FastAPI, LatencyServiceLLMBackend],
+) -> None:
+    """Errors without an upstream HTTP status (e.g. connection refused) stay 500.
+
+    The passthrough only triggers when the Python backend stashed a real
+    upstream status — otherwise the original 500 semantics are preserved.
+    """
+    app, backend = latency_service_app
+    backend._clients["model-A"].acompletion = AsyncMock(
+        side_effect=RuntimeError("connection refused"),
+    )
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.post(
+            "/v1/chat/completions",
+            json={"model": "model-A", "messages": [{"role": "user", "content": "ping"}]},
+        )
+
+    assert response.status_code == 500
+
+
+# ---------------------------------------------------------------------------
+# Anthropic and Responses endpoints share the same helper
+# ---------------------------------------------------------------------------
+
+
+def test_anthropic_endpoint_passes_through_upstream_401(
+    latency_service_app: tuple[FastAPI, LatencyServiceLLMBackend],
+) -> None:
+    app, backend = latency_service_app
+    backend._clients["model-A"].acompletion = AsyncMock(
+        side_effect=_api_status_error(401, {"error": {"message": "bad key"}}),
+    )
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.post(
+            "/v1/messages",
+            json={
+                "model": "model-A",
+                "max_tokens": 16,
+                "messages": [{"role": "user", "content": "ping"}],
+            },
+        )
+
+    assert response.status_code == 401
+
+
+def test_responses_endpoint_passes_through_upstream_401(
+    latency_service_app: tuple[FastAPI, LatencyServiceLLMBackend],
+) -> None:
+    app, backend = latency_service_app
+    backend._clients["model-A"].acompletion = AsyncMock(
+        side_effect=_api_status_error(401, {"error": {"message": "bad key"}}),
+    )
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.post(
+            "/v1/responses",
+            json={"model": "model-A", "input": "ping"},
+        )
+
+    assert response.status_code == 401
+
+

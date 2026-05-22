@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, cast
 
 from fastapi import FastAPI
 
+from switchyard.lib.endpoints import outcome_metrics
 from switchyard.lib.endpoints.anthropic_messages_endpoint import (
     AnthropicMessagesEndpoint,
 )
@@ -29,6 +30,16 @@ from switchyard.lib.endpoints.openai_chat_endpoint import (
 from switchyard.lib.endpoints.responses_endpoint import (
     ResponsesEndpoint,
 )
+
+#: Inbound LLM-serving paths whose response status codes feed the
+#: client-side outcome counter. Other routes (/v1/models, /v1/stats,
+#: /metrics, /health) are excluded — they don't represent router-served
+#: LLM traffic and would distort the error-rate ratio.
+_LLM_ROUTES: frozenset[str] = frozenset({
+    "/v1/chat/completions",
+    "/v1/messages",
+    "/v1/responses",
+})
 
 if TYPE_CHECKING:
     from switchyard.lib.middleware_registry import MiddlewareRegistry
@@ -99,6 +110,19 @@ def build_switchyard_app(switchyard: Switchyard | MiddlewareRegistry) -> FastAPI
     app = FastAPI(title="Switchyard", lifespan=_lifespan)
 
     app.state.switchyard = switchyard
+
+    @app.middleware("http")
+    async def _record_client_outcome(request, call_next):  # type: ignore[no-untyped-def]
+        """Tally every LLM-route response into the outcome counters.
+
+        Runs after the endpoint produces its response, so it sees the
+        final status code regardless of how it was generated (success,
+        upstream-error passthrough, internal exception, model-not-found).
+        """
+        response = await call_next(request)
+        if request.url.path in _LLM_ROUTES:
+            outcome_metrics.record_client_response(response.status_code)
+        return response
 
     for endpoint in [
         OpenAIChatEndpoint(),

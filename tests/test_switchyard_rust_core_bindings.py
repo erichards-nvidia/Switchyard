@@ -215,6 +215,7 @@ def test_proxy_context_is_rust_owned_with_rust_metadata_mapping() -> None:
     ctx.selected_model = "model-a"
     ctx.selected_target = "target-a"
     ctx.inbound_format = ChatRequestType.OPENAI_CHAT
+    ctx.backend_call_latency_ms = 42.5
 
     assert ctx.metadata["new"] == "value"
     assert ctx.metadata["order"] == ["first"]
@@ -226,6 +227,10 @@ def test_proxy_context_is_rust_owned_with_rust_metadata_mapping() -> None:
     assert ctx.selected_model == "model-a"
     assert ctx.selected_target == "target-a"
     assert ctx.inbound_format == ChatRequestType.OPENAI_CHAT
+    assert ctx.backend_call_latency_ms == 42.5
+
+    ctx.backend_call_latency_ms = None
+    assert ctx.backend_call_latency_ms is None
 
 
 def test_provider_stream_adapters_are_rust_chat_response_stream_aliases() -> None:

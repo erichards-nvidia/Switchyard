@@ -222,8 +222,7 @@ class TestLatencyServiceBackendNonStreaming:
             assert response_type_matches(response, ChatResponseType.OPENAI_COMPLETION)
             assert response.body["choices"][0]["message"]["content"]
             assert response.body["choices"][0]["message"]["role"] == "assistant"
-            assert ctx.metadata["_latency_service_model"] == MODEL_A
-            assert ctx.metadata["_proxy_actual_model"] == MODEL_A
+            assert ctx.selected_model == MODEL_A
         finally:
             backend.shutdown()
 
@@ -301,7 +300,7 @@ class TestLatencyServiceBackendHealth:
             for _ in range(3):
                 ctx = ProxyContext()
                 await backend.call(ctx, _chat_request())
-                selected_models.add(ctx.metadata["_latency_service_model"])
+                selected_models.add(ctx.selected_model)
 
             assert selected_models == {MODEL_A}, (
                 f"Expected all traffic to HEALTHY model, got: {selected_models}"
@@ -322,7 +321,7 @@ class TestLatencyServiceBackendHealth:
             for _ in range(6):
                 ctx = ProxyContext()
                 await backend.call(ctx, _chat_request())
-                selected_models.add(ctx.metadata["_latency_service_model"])
+                selected_models.add(ctx.selected_model)
 
             assert len(selected_models) > 1, (
                 f"Expected random distribution across models, got: {selected_models}"

@@ -360,8 +360,15 @@ class TestCall:
 
         assert response_type_matches(result, ChatResponseType.OPENAI_COMPLETION)
         assert result.body["choices"][0]["message"]["content"] == "world"
-        assert ctx.metadata["_latency_service_model"] == "model-A"
-        assert ctx.metadata["_proxy_actual_model"] == "model-A"
+        # ``selected_model`` is the cross-language ctx field the Rust
+        # ``StatsResponseProcessor`` reads to attribute tokens and
+        # end-to-end latency per endpoint on /metrics.
+        assert ctx.selected_model == "model-A"
+        # ``backend_call_latency_ms`` is the second cross-language hook —
+        # the response processor uses it to compute ``routing_overhead_ms``.
+        # Mocked upstream returns instantly so latency is small but non-None.
+        assert ctx.backend_call_latency_ms is not None
+        assert ctx.backend_call_latency_ms >= 0.0
 
     async def test_streaming_wraps_into_streaming_chat_response(self):
         backend = _make_backend(_config("model-A"))
@@ -425,8 +432,7 @@ class TestCall:
 
         call_kwargs = backend._clients["openai/gpt-5.5"].acompletion.call_args.kwargs
         assert call_kwargs["model"] == "openai/openai/gpt-5.5"
-        assert ctx.metadata["_latency_service_model"] == "openai/gpt-5.5"
-        assert ctx.metadata["_proxy_actual_model"] == "openai/gpt-5.5"
+        assert ctx.selected_model == "openai/gpt-5.5"
 
     async def test_upstream_model_default_falls_back_to_model(self):
         """Without upstream_model, body['model'] should be the lookup key."""
@@ -600,6 +606,39 @@ class TestHealthPoller:
 
         assert health_cache["model-A"].status == EndpointHealthStatus.HEALTHY
         assert "model-UNKNOWN" not in health_cache
+
+    def test_success_increments_polls_and_records_timestamp(self):
+        """``/metrics`` reads these fields to expose poll-loop health."""
+        health_cache: dict[str, EndpointHealth] = {
+            "model-A": EndpointHealth(EndpointHealthStatus.UNKNOWN),
+        }
+        poller = _make_poller(["model-A"], health_cache)
+        _mock_health_response(
+            poller,
+            _health_response(200, json={"endpoint_health": {
+                "model-A": {"status": "healthy", "last_latency_ms": 50.0},
+            }}),
+        )
+        _run_one_poll(poller)
+
+        assert poller.poll_successes == 1
+        assert poller.poll_failures == 0
+        assert poller.seconds_since_last_success is not None
+        assert poller.seconds_since_last_success >= 0
+
+    def test_failure_increments_failures_and_leaves_age_unset(self):
+        """Pre-success failure leaves ``seconds_since_last_success`` None so
+        scrapers can distinguish "never polled" from "polled but stale"."""
+        health_cache: dict[str, EndpointHealth] = {
+            "model-A": EndpointHealth(EndpointHealthStatus.UNKNOWN),
+        }
+        poller = _make_poller(["model-A"], health_cache)
+        _mock_health_response(poller, _health_response(500))
+        _run_one_poll(poller)
+
+        assert poller.poll_successes == 0
+        assert poller.poll_failures == 1
+        assert poller.seconds_since_last_success is None
 
     def test_stop_event_terminates_poller(self):
         health_cache: dict[str, EndpointHealth] = {

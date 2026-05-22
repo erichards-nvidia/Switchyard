@@ -28,6 +28,7 @@ from openai.types.responses.response_create_params import ResponseCreateParamsBa
 
 from switchyard.lib.endpoints.base import Endpoint as NemoSwitchyardEndpoint
 from switchyard.lib.endpoints.sse_helpers import iter_preframed_sse
+from switchyard.lib.endpoints.upstream_error import upstream_response_from_ctx
 from switchyard.lib.middleware_registry import MiddlewareRegistry
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.request_metadata import (
@@ -85,6 +86,9 @@ class ResponsesEndpoint(NemoSwitchyardEndpoint):
             try:
                 result = await switchyard.call(chat_request, ctx=ctx)
             except Exception:
+                upstream = upstream_response_from_ctx(ctx)
+                if upstream is not None:
+                    return upstream
                 log.exception("POST /v1/responses chain raised model=%s", model)
                 raise
 

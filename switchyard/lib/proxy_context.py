@@ -41,6 +41,20 @@ CTX_TARGET_FORMAT = "_target_format"
 #: launcher-sentinel placeholder.
 CTX_CALLER_API_KEY = "_caller_api_key"
 
+#: Upstream HTTP status code recorded by a Python backend when an LLM
+#: provider returns a non-2xx response. Endpoints inspect this on the
+#: error path to passthrough the upstream status (e.g. 401 from a bad
+#: API key) instead of masking it as a 500. Rust backend errors don't
+#: round-trip structurally — they are reported as opaque strings via
+#: ``SwitchyardError::Upstream`` — so this is currently the Python-side
+#: channel only.
+CTX_UPSTREAM_HTTP_STATUS = "_upstream_http_status"
+
+#: Upstream HTTP response body recorded alongside
+#: :data:`CTX_UPSTREAM_HTTP_STATUS`. May be a string or a JSON-decodable
+#: dict — endpoints pass it through to the caller verbatim.
+CTX_UPSTREAM_HTTP_BODY = "_upstream_http_body"
+
 
 __all__ = [
     "CTX_CALLER_API_KEY",
@@ -50,5 +64,7 @@ __all__ = [
     "CTX_PROXY_ACTUAL_MODEL",
     "CTX_ROUTING",
     "CTX_TARGET_FORMAT",
+    "CTX_UPSTREAM_HTTP_BODY",
+    "CTX_UPSTREAM_HTTP_STATUS",
     "ProxyContext",
 ]

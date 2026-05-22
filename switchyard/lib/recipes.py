@@ -215,12 +215,16 @@ class SwitchyardRecipes:
         poll_interval_s: float = 10.0,
         poll_timeout_s: float = 5.0,
         max_retries: int = 2,
+        enable_stats: bool = True,
+        stats_accumulator: StatsAccumulator | None = None,
         extra_request_processors: Sequence[RequestProcessor] = (),
         extra_response_processors: Sequence[ResponseProcessor] = (),
     ) -> Switchyard:
         """Route across many endpoints by Latency Service health verdicts.
 
-        Chain: ``LatencyServiceLLMBackend`` → ``TranslationEngine``
+        Chain: ``[StatsRequestProcessor?] → LatencyServiceLLMBackend
+        (+ stats wrapper if enabled) → [StatsResponseProcessor?]
+        → TranslationEngine``.
 
         The V2 counterpart to V1's ``latency_service_routing_recipe``.
         Designed for Inference Hub deployments where a central Latency
@@ -243,6 +247,15 @@ class SwitchyardRecipes:
             poll_interval_s: Health poll interval in seconds.
             poll_timeout_s: Timeout for each health API call.
             max_retries: Max retries on a different endpoint per request.
+            enable_stats: When ``True`` (default), the factory wires
+                stats request/response processors and a
+                ``StatsLlmBackend`` wrapper sharing one accumulator, so
+                the chain contributes ``GET /metrics``, ``GET /v1/stats``,
+                and the ``/v1/routing/stats`` alias via the standard
+                ``get_endpoint()`` hook in :func:`build_switchyard_app`.
+            stats_accumulator: Optional shared accumulator so an external
+                stats endpoint and the chain land in the same bucket.
+                Ignored when ``enable_stats`` is ``False``.
         """
         # Local import to avoid pulling the usage case into ``SwitchyardRecipes``
         # at module load time.
@@ -255,9 +268,13 @@ class SwitchyardRecipes:
             poll_interval_s=poll_interval_s,
             poll_timeout_s=poll_timeout_s,
             max_retries=max_retries,
+            enable_stats=enable_stats,
         )
         return _bundle_to_switchyard(
-            MiddlewareBundle.from_factory(LatencyServiceFactory(), config),
+            MiddlewareBundle.from_factory(
+                LatencyServiceFactory(stats_accumulator=stats_accumulator),
+                config,
+            ),
             extra_request_processors=extra_request_processors,
             extra_response_processors=extra_response_processors,
         )
