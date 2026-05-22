@@ -1,13 +1,22 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""End-to-end production gate for ``switchyard verify``.
+"""End-to-end production gate for the smoke-test CLI surface.
 
 Shells out to the same CLI a fresh user runs after cloning the repo,
 so the test and the user-facing UX share a single source of truth.
-Each test invokes ``switchyard verify <mode>`` as a subprocess,
-captures its stdout/stderr, and asserts ``returncode == 0`` plus the
-final ``verify <mode>: PASS`` summary line is present.
+Each test invokes one of:
+
+* ``switchyard verify ...`` (proxy + backend; no harness binary)
+* ``switchyard launch claude --smoke ...`` (full claude e2e)
+* ``switchyard launch codex --smoke ...`` (full codex e2e)
+
+…as a subprocess, captures its stdout/stderr, and asserts
+``returncode == 0`` plus the final ``verify <mode>: PASS`` summary
+line is present. (The ``--smoke`` flag dispatches to the same
+:func:`verify_claude` / :func:`verify_codex` helpers the standalone
+``verify claude`` / ``verify codex`` subcommands used to drive, so
+the summary line wording is preserved.)
 
 Three mode-specific test classes:
 
@@ -64,17 +73,37 @@ def _run_verify(
     model: str,
     extra_args: list[str] | None = None,
 ) -> subprocess.CompletedProcess:
-    """Shell out to ``switchyard verify <mode> ...``.
+    """Shell out to the smoke-test CLI for ``mode``.
+
+    Modes dispatch to:
+
+    * ``"proxy"``  → ``switchyard verify ...``
+    * ``"claude"`` → ``switchyard launch claude --smoke ...``
+    * ``"codex"``  → ``switchyard launch codex  --smoke ...``
+
+    All three end up running the same orchestrators in
+    ``switchyard.server.verify`` (``verify_proxy`` / ``verify_claude``
+    / ``verify_codex``) and emit the same ``verify <mode>: PASS`` /
+    ``FAIL`` summary line; the CLI shape is the only thing that
+    changed in the unification.
 
     Invokes via ``python -m`` (not ``.venv/bin/switchyard``) to match
     the convention :mod:`tests.e2e.conftest` uses — keeps the tests
     independent of whether the editable-install script shim has been
     regenerated since the last package install.
     """
+    base_cmd = [sys.executable, "-m", "switchyard.cli.switchyard_cli"]
+    if mode == "proxy":
+        verb_args = ["verify"]
+    elif mode == "claude":
+        verb_args = ["launch", "claude", "--smoke"]
+    elif mode == "codex":
+        verb_args = ["launch", "codex", "--smoke"]
+    else:
+        raise ValueError(f"unsupported smoke mode: {mode!r}")
     cmd = [
-        sys.executable,
-        "-m", "switchyard.cli.switchyard_cli",
-        "verify", mode,
+        *base_cmd,
+        *verb_args,
         "--model", model,
         "--api-key", api_key,
         "--base-url", base_url,
@@ -83,10 +112,10 @@ def _run_verify(
         cmd.extend(extra_args)
 
     env = os.environ.copy()
-    # Belt-and-braces: the verify CLI also resolves from env vars,
-    # but we set OPENAI_API_KEY here so any deeper subprocess (e.g.
-    # the codex CLI shelled out by ``verify codex``) finds it without
-    # requiring the same waterfall.
+    # Belt-and-braces: the verify orchestrator also resolves from env
+    # vars, but we set OPENAI_API_KEY here so any deeper subprocess
+    # (e.g. the codex CLI shelled out by ``launch codex --smoke``)
+    # finds it without requiring the same waterfall.
     env.setdefault("OPENAI_API_KEY", api_key)
 
     logger.info("[Verify] Running: %s", " ".join(cmd))

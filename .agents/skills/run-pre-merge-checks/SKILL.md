@@ -42,7 +42,7 @@ The e2e suite has multiple test files. Each spawns its own (or shared) subproces
 | `test_passthrough_responses_e2e.py` | OpenAI Responses API inbound → translation → Chat Completions backend | Validates the Responses-to-Chat translation engine end-to-end. |
 | `test_random_routing_llm_backend.py` | Random-routing processor plus Rust `MultiLlmBackend` dispatch across OpenAI-compatible and Anthropic-native tiers | Validates the random-routing recipe used by TerminalBench / SWE-bench experiments. |
 | `test_latency_service_llm_backend.py` | `LatencyServiceLLMBackend` health-aware multi-endpoint routing | Validates the health-poller usage case. |
-| `test_verify_e2e.py` | The `switchyard verify` CLI | Validates the user-facing post-clone smoke test. Some sub-tests skip if `claude` / `codex` CLIs aren't installed; that is expected, not a failure. |
+| `test_verify_e2e.py` | The `switchyard verify` + `switchyard launch {claude,codex} --smoke` CLIs | Validates the user-facing post-clone smoke test. Proxy-only mode shells `switchyard verify`; harness modes shell `switchyard launch <target> --smoke`. Sub-tests skip if `claude` / `codex` CLIs aren't installed; that is expected, not a failure. |
 
 These are **session-scoped subprocess fixtures** — running them costs real upstream tokens. Expect ~1–3 minutes wall time and a few cents of API spend per full run.
 

@@ -10,11 +10,11 @@ Subcommands:
     serve           Serve a routing-profile YAML bundle as model-keyed chains.
     launch claude   Spawn Claude Code against a proxy. Single model
                     (``--model``) or full routing via ``--routing-profiles``.
+                    Pair with ``--smoke`` to run a one-shot harness round-trip
+                    and exit (replaces the old ``verify claude``).
     launch codex    Spawn OpenAI Codex CLI against a proxy. Same shape as
-                    ``launch claude``.
-    verify proxy    Run the proxy-only e2e checklist (no harness binary).
-    verify claude   Run the full ``claude`` e2e checklist.
-    verify codex    Run the full ``codex`` e2e checklist.
+                    ``launch claude``, including ``--smoke``.
+    verify          Run the proxy + backend e2e checklist (no harness binary).
     status          Show saved defaults, binary paths, and optional backend check.
     models          List/search backend models.
     configure       Interactive setup wizard for saved defaults.
@@ -25,12 +25,12 @@ Examples::
     switchyard serve --routing-profiles routes.yaml --port 4000
     switchyard launch claude --model nvidia/moonshotai/kimi-k2.5
     switchyard launch claude --routing-profiles ~/.config/switchyard/profiles.yaml
+    switchyard launch claude --smoke --model nvidia/moonshotai/kimi-k2.5
     switchyard launch codex  --model openai/openai/gpt-5.2
     switchyard launch codex  --model openai/openai/gpt-5.2 \\
         --routing-profiles ~/.config/switchyard/profiles.yaml
-    switchyard verify proxy --model openai/openai/gpt-5.2
-    switchyard verify claude --model nvidia/moonshotai/kimi-k2.5
-    switchyard verify codex  --model nvidia/moonshotai/kimi-k2.5
+    switchyard launch codex  --smoke --model nvidia/moonshotai/kimi-k2.5
+    switchyard verify --model openai/openai/gpt-5.2
 
 Routing policies that used to be top-level CLI verbs (``passthrough``,
 ``random-routing``, ``routellm``, ``latency-service``) and launcher flags
@@ -622,42 +622,18 @@ def _resolve_verify_credentials(
     return api_key, resolved_base_url, key_source
 
 
-def _cmd_verify_proxy(args: argparse.Namespace) -> None:
-    """Run the proxy-only verify checklist."""
+def _cmd_verify(args: argparse.Namespace) -> None:
+    """Run the proxy-only verify checklist.
+
+    Harness-driven verify modes (``verify claude`` / ``verify codex``)
+    moved to ``launch claude --smoke`` / ``launch codex --smoke``;
+    ``verify`` is now the leaf for the proxy-only checklist that K8s
+    readiness probes and CI install gates rely on.
+    """
     from switchyard.server.verify import verify_proxy
 
     api_key, base_url, key_source = _resolve_verify_credentials(args)
     raise SystemExit(verify_proxy(
-        model=args.model,
-        base_url=base_url,
-        api_key=api_key,
-        port=args.port,
-        timeout=args.timeout,
-        key_source=key_source,
-    ))
-
-
-def _cmd_verify_claude(args: argparse.Namespace) -> None:
-    """Run the full ``claude`` e2e verify checklist."""
-    from switchyard.server.verify import verify_claude
-
-    api_key, base_url, key_source = _resolve_verify_credentials(args)
-    raise SystemExit(verify_claude(
-        model=args.model,
-        base_url=base_url,
-        api_key=api_key,
-        port=args.port,
-        timeout=args.timeout,
-        key_source=key_source,
-    ))
-
-
-def _cmd_verify_codex(args: argparse.Namespace) -> None:
-    """Run the full ``codex`` e2e verify checklist."""
-    from switchyard.server.verify import verify_codex
-
-    api_key, base_url, key_source = _resolve_verify_credentials(args)
-    raise SystemExit(verify_codex(
         model=args.model,
         base_url=base_url,
         api_key=api_key,
@@ -906,6 +882,16 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Print resolved launch settings without starting the proxy or Claude",
     )
     lc.add_argument(
+        "--smoke", action="store_true",
+        help=(
+            "Smoke-test mode: start the proxy, run one "
+            "`claude -p \"<smoke>\" --max-turns 1` round-trip, assert exit 0, "
+            "and exit. Replaces the old `switchyard verify claude` "
+            "subcommand. Ignores --dry-run and --routing-profiles routing "
+            "complexity — uses the primary tier model for the smoke check."
+        ),
+    )
+    lc.add_argument(
         "--port", type=int, default=None,
         help="Proxy port (default: auto-pick free port)",
     )
@@ -997,6 +983,16 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Print resolved launch settings without starting the proxy or Codex",
     )
     cx.add_argument(
+        "--smoke", action="store_true",
+        help=(
+            "Smoke-test mode: start the proxy, run one "
+            "`codex exec \"<smoke>\"` round-trip, assert exit 0, and exit. "
+            "Replaces the old `switchyard verify codex` subcommand. "
+            "Ignores --dry-run and --routing-profiles routing complexity — "
+            "uses the primary tier model for the smoke check."
+        ),
+    )
+    cx.add_argument(
         "--port", type=int, default=None,
         help="Proxy port (default: auto-pick free port)",
     )
@@ -1086,63 +1082,7 @@ def _build_parser() -> argparse.ArgumentParser:
     # -- verify --
     verify = subparsers.add_parser(
         "verify",
-        help="Run the e2e installation checklist (smoke test for users)",
-        description=(
-            "Sequenced pass/fail checklist that confirms a user's "
-            "switchyard install works end-to-end.  Three modes:\n\n"
-            "  proxy   — backend + chain only, no harness binary required.\n"
-            "  claude  — full e2e: proxy + spawn `claude -p \"...\"`.\n"
-            "  codex   — full e2e: proxy + spawn `codex exec \"...\"`.\n\n"
-            "Doubles as the offline e2e production gate: each mode is "
-            "covered by an opt-in pytest test in "
-            "tests/offline_production_tests/v2/test_verify_e2e.py that "
-            "shells out to this same CLI and asserts exit 0."
-        ),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    verify_sub = verify.add_subparsers(dest="verify_target", help="Mode to verify")
-
-    # Common verify-mode args — same shape across all three sub-modes.
-    # Factored into a helper rather than a parent argparse parser
-    # because each sub-mode wants its own help blurb on these flags
-    # without parent-parser inheritance making the help messy.
-    def _add_verify_args(p: argparse.ArgumentParser) -> None:
-        p.add_argument(
-            "--model", type=str, default=_DEFAULT_VERIFY_MODEL,
-            help=(
-                "Model to verify against the backend (default: "
-                f"{_DEFAULT_VERIFY_MODEL}, matches the e2e test default)."
-            ),
-        )
-        p.add_argument(
-            "--base-url", type=str, default=None,
-            help=(
-                "Backend base URL (default: "
-                f"{_DEFAULT_INFERENCE_HUB_BASE_URL}, or NVIDIA_BASE_URL "
-                "/ OPENAI_BASE_URL env var)."
-            ),
-        )
-        p.add_argument(
-            "--api-key", type=str, default=None,
-            help=(
-                "API key (falls back to NVIDIA_API_KEY, OPENAI_API_KEY, "
-                "secrets.json).  No 'dummy' placeholder fallback — verify "
-                "fails fast on a missing key by design."
-            ),
-        )
-        p.add_argument(
-            "--port", type=int, default=None,
-            help="Proxy port (default: auto-pick free port)",
-        )
-        p.add_argument(
-            "--timeout", type=float, default=None,
-            help="Request timeout in seconds for the backend LLM client",
-        )
-
-    # -- verify proxy --
-    vp = verify_sub.add_parser(
-        "proxy",
-        help="Verify proxy + backend only (no harness binary required)",
+        help="Run the proxy + backend e2e checklist (smoke test for users)",
         description=(
             "Run the proxy-only checklist:\n"
             "  1. Resolve credentials\n"
@@ -1153,57 +1093,44 @@ def _build_parser() -> argparse.ArgumentParser:
             "  6. Tear down proxy\n\n"
             "Fast (~1-3s on a healthy stack), no extra dependencies. "
             "Suitable for K8s readiness probes and pre-deployment "
-            "smoke tests."
+            "smoke tests.  For harness-driven smoke tests (spawn "
+            "claude/codex against the proxy), use `launch claude "
+            "--smoke` / `launch codex --smoke`."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    _add_verify_args(vp)
-    vp.set_defaults(func=_cmd_verify_proxy)
-
-    # -- verify claude --
-    vc = verify_sub.add_parser(
-        "claude",
-        help="Verify the full launch-claude path end-to-end",
-        description=(
-            "Run the proxy-only checklist plus:\n"
-            "  + Locate the `claude` binary on PATH or fallback paths\n"
-            "  + Spawn `claude -p \"<smoke prompt>\" --max-turns 1` "
-            "against the proxy with the same env-var contract "
-            "launch_claude uses\n"
-            "  + Validate exit 0 + non-empty stdout\n\n"
-            "Requires `claude` to be installed (curl -fsSL "
-            "https://claude.ai/install.sh | bash)."
+    verify.add_argument(
+        "--model", type=str, default=_DEFAULT_VERIFY_MODEL,
+        help=(
+            "Model to verify against the backend (default: "
+            f"{_DEFAULT_VERIFY_MODEL}, matches the e2e test default)."
         ),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    _add_verify_args(vc)
-    vc.set_defaults(func=_cmd_verify_claude)
-
-    # -- verify codex --
-    vx = verify_sub.add_parser(
-        "codex",
-        help="Verify the full launch-codex path end-to-end",
-        description=(
-            "Run the proxy-only checklist plus:\n"
-            "  + Locate the `codex` binary on PATH or fallback paths\n"
-            "  + Spawn `codex exec \"<smoke prompt>\"` against the "
-            "proxy with the same six -c provider overrides launch_codex "
-            "uses\n"
-            "  + Validate exit 0 + non-empty stdout\n\n"
-            "Requires `codex` to be installed "
-            "(npm install -g @openai/codex).  Skips the Anthropic "
-            "/v1/messages probe step — codex always uses the OpenAI "
-            "translation chain."
+    verify.add_argument(
+        "--base-url", type=str, default=None,
+        help=(
+            "Backend base URL (default: "
+            f"{_DEFAULT_INFERENCE_HUB_BASE_URL}, or NVIDIA_BASE_URL "
+            "/ OPENAI_BASE_URL env var)."
         ),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    _add_verify_args(vx)
-    vx.set_defaults(func=_cmd_verify_codex)
-
-    def _verify_help(args: argparse.Namespace) -> None:  # noqa: ARG001
-        verify.print_help()
-        raise SystemExit(1)
-    verify.set_defaults(func=_verify_help)
+    verify.add_argument(
+        "--api-key", type=str, default=None,
+        help=(
+            "API key (falls back to NVIDIA_API_KEY, OPENAI_API_KEY, "
+            "secrets.json).  No 'dummy' placeholder fallback — verify "
+            "fails fast on a missing key by design."
+        ),
+    )
+    verify.add_argument(
+        "--port", type=int, default=None,
+        help="Proxy port (default: auto-pick free port)",
+    )
+    verify.add_argument(
+        "--timeout", type=float, default=None,
+        help="Request timeout in seconds for the backend LLM client",
+    )
+    verify.set_defaults(func=_cmd_verify)
 
     return parser
 

@@ -7,14 +7,12 @@ This page is the canonical reference for every `switchyard` subcommand. It mirro
 | Verb | Audience | What it does |
 |---|---|---|
 | [`serve`](#switchyard-serve) | Ops | Long-running proxy server. Loads a YAML routing bundle and exposes all three inbound formats (OpenAI Chat Completions, Anthropic Messages, OpenAI Responses) on one port. |
-| [`launch claude`](#switchyard-launch-claude) | Dev | Spawns Claude Code against a local proxy. Auto-picks a free port, sets `ANTHROPIC_*` env vars, tears the proxy down when Claude exits. |
-| [`launch codex`](#switchyard-launch-codex) | Dev | Same shape for OpenAI Codex CLI; injects a transient `switchyard` provider via repeated `-c` flags. |
+| [`launch claude`](#switchyard-launch-claude) | Dev | Spawns Claude Code against a local proxy. Auto-picks a free port, sets `ANTHROPIC_*` env vars, tears the proxy down when Claude exits. `--smoke` runs a one-shot harness round-trip and exits. |
+| [`launch codex`](#switchyard-launch-codex) | Dev | Same shape for OpenAI Codex CLI; injects a transient `switchyard` provider via repeated `-c` flags. `--smoke` is also supported. |
 | [`configure`](#switchyard-configure) | Both | Persists user-level defaults under `~/.config/switchyard/` (provider credentials, per-launcher model defaults, saved routing-profile path). |
 | [`status`](#switchyard-status) | Both | Prints saved defaults, resolved provider, API-key source, and harness binary paths. Optional live `GET /models` probe. |
 | [`models`](#switchyard-models) | Dev | Lists and searches models from the configured backend, with ranking targeted at `claude` or `codex`. |
-| [`verify proxy`](#switchyard-verify-proxy) | Ops | Sequenced pass/fail checklist for proxy + backend only. K8s readiness probe / CI install gate. No harness binary required. |
-| [`verify claude`](#switchyard-verify-claude) | Dev | `verify proxy` plus a one-shot `claude -p "<smoke>" --max-turns 1` round-trip. |
-| [`verify codex`](#switchyard-verify-codex) | Dev | `verify proxy` plus a one-shot `codex exec "<smoke>"` round-trip. |
+| [`verify`](#switchyard-verify) | Ops | Sequenced pass/fail checklist for proxy + backend only. K8s readiness probe / CI install gate. No harness binary required. For harness-driven smoke tests, see `launch {claude,codex} --smoke`. |
 | [`noop`](#switchyard-noop) | Ops | Proxy with a fixed-response backend (no real LLM call). For benchmarking proxy overhead in isolation. |
 
 ## Cross-cutting flag families
@@ -164,7 +162,7 @@ switchyard launch claude (--model ID | --routing-profiles PATH)
                          [--port PORT] [--timeout SECONDS]
                          [--deterministic [DETERMINISTIC OVERRIDES]]
                          [--enable-intake [INTAKE OVERRIDES]]
-                         [--reconfigure] [--dry-run]
+                         [--reconfigure] [--dry-run] [--smoke]
                          [--no-tui] [--no-model-discovery]
                          [-- CLAUDE_ARGS...]
 ```
@@ -181,6 +179,7 @@ switchyard launch claude (--model ID | --routing-profiles PATH)
 | `--timeout SECONDS` | Request timeout for the backend LLM client. |
 | `--reconfigure` | Run Claude setup before launching, even if defaults already exist. |
 | `--dry-run` | Print resolved launch settings without starting the proxy or Claude. |
+| `--smoke` | Smoke-test mode. Start the proxy, run one `claude -p "<smoke>" --max-turns 1` round-trip, assert exit `0`, and exit. Replaces the old `switchyard verify claude` subcommand. Uses the primary tier model; routing-profile / deterministic complexity is ignored for the smoke step. |
 | `--no-tui` | First-run setup: use plain prompts instead of the TUI selector. |
 | `--no-model-discovery` | First-run setup: skip `GET /models` and type the model manually. |
 | `CLAUDE_ARGS` | Anything after `--` is forwarded verbatim to `claude`. |
@@ -203,6 +202,9 @@ switchyard launch claude --routing-profiles ~/.config/switchyard/profiles.yaml
 # Deterministic strong/weak routing for coding tasks
 switchyard launch claude --deterministic
 
+# One-shot smoke test (replaces the old `switchyard verify claude`)
+switchyard launch claude --smoke --model nvidia/moonshotai/kimi-k2.5
+
 # Forward args to the underlying claude binary
 switchyard launch claude --model openai/openai/gpt-5.2 -- --version
 ```
@@ -219,12 +221,12 @@ switchyard launch codex (--model ID | --routing-profiles PATH)
                         [--port PORT] [--timeout SECONDS]
                         [--deterministic [DETERMINISTIC OVERRIDES]]
                         [--enable-intake [INTAKE OVERRIDES]]
-                        [--reconfigure] [--dry-run]
+                        [--reconfigure] [--dry-run] [--smoke]
                         [--no-tui] [--no-model-discovery]
                         [-- CODEX_ARGS...]
 ```
 
-The flag set is identical to [`launch claude`](#switchyard-launch-claude). `CODEX_ARGS` are forwarded verbatim to `codex`.
+The flag set is identical to [`launch claude`](#switchyard-launch-claude), including `--smoke` for one-shot harness round-trips. `CODEX_ARGS` are forwarded verbatim to `codex`.
 
 **Provider override on the spawned `codex` process**
 
@@ -235,6 +237,7 @@ The flag set is identical to [`launch claude`](#switchyard-launch-claude). `CODE
 ```bash
 switchyard launch codex --model openai/openai/gpt-5.2
 switchyard launch codex --deterministic
+switchyard launch codex --smoke --model nvidia/moonshotai/kimi-k2.5
 switchyard launch codex --model openai/openai/gpt-5.2 -- exec "explain this file"
 ```
 
@@ -354,20 +357,22 @@ switchyard models --target claude --query kimi
 switchyard models --limit 0 --provider nvidia
 ```
 
-## `switchyard verify proxy`
+## `switchyard verify`
 
 Sequenced pass/fail checklist that confirms a Switchyard install works end-to-end against a real backend, without spawning a harness binary. Fast (~1–3s on a healthy stack); suitable for K8s readiness probes and pre-deployment smoke tests.
+
+For harness-driven smoke tests (proxy + spawn `claude` / `codex` once with a fixed prompt), use [`launch claude --smoke`](#switchyard-launch-claude) / [`launch codex --smoke`](#switchyard-launch-codex) instead.
 
 **Synopsis**
 
 ```text
-switchyard verify proxy [--model ID] [--base-url URL] [--api-key VALUE]
-                        [--port PORT] [--timeout SECONDS]
+switchyard verify [--model ID] [--base-url URL] [--api-key VALUE]
+                  [--port PORT] [--timeout SECONDS]
 ```
 
 **Default model**
 
-`openai/openai/gpt-5.2`. Matches the offline production-test default so a user with `secrets/secrets.json` wired up can run `switchyard verify proxy` with no arguments and get a meaningful pass/fail.
+`openai/openai/gpt-5.2`. Matches the offline production-test default so a user with `secrets/secrets.json` wired up can run `switchyard verify` with no arguments and get a meaningful pass/fail.
 
 **Checklist**
 
@@ -386,48 +391,10 @@ switchyard verify proxy [--model ID] [--base-url URL] [--api-key VALUE]
 **Examples**
 
 ```bash
-switchyard verify proxy
-switchyard verify proxy --model openai/openai/gpt-5.2
-switchyard verify proxy --api-key sk-... --base-url https://api.openai.com/v1
+switchyard verify
+switchyard verify --model openai/openai/gpt-5.2
+switchyard verify --api-key sk-... --base-url https://api.openai.com/v1
 ```
-
-## `switchyard verify claude`
-
-`verify proxy` plus a real `claude` round-trip.
-
-**Synopsis**
-
-```text
-switchyard verify claude [--model ID] [--base-url URL] [--api-key VALUE]
-                         [--port PORT] [--timeout SECONDS]
-```
-
-**Adds these steps on top of [`verify proxy`](#switchyard-verify-proxy)**
-
-- Locate the `claude` binary on `PATH` or fallback paths.
-- Spawn `claude -p "<smoke prompt>" --max-turns 1` against the proxy with the same env-var contract `launch claude` uses.
-- Validate exit `0` and non-empty stdout.
-
-**Requires** `claude` to be installed. Install it via the official Anthropic instructions.
-
-## `switchyard verify codex`
-
-`verify proxy` plus a real `codex` round-trip. Skips the `/v1/messages` probe step (Codex always uses the OpenAI translation chain).
-
-**Synopsis**
-
-```text
-switchyard verify codex [--model ID] [--base-url URL] [--api-key VALUE]
-                        [--port PORT] [--timeout SECONDS]
-```
-
-**Adds these steps on top of [`verify proxy`](#switchyard-verify-proxy)**
-
-- Locate the `codex` binary on `PATH` or fallback paths.
-- Spawn `codex exec "<smoke prompt>"` against the proxy with the same six `-c` provider overrides `launch codex` uses.
-- Validate exit `0` and non-empty stdout.
-
-**Requires** `codex` to be installed (`npm install -g @openai/codex`).
 
 ## `switchyard noop`
 

@@ -324,6 +324,46 @@ def placeholder_launch_tier_key(
     return replace(connectivity, api_key="dummy")
 
 
+def _run_launch_smoke(
+    *,
+    target: str,
+    model: str | None,
+    connectivity: LaunchTierConnectivity,
+    port: int | None,
+    timeout: float | None,
+) -> None:
+    """Dispatch the harness-driven smoke checklist and exit.
+
+    ``--smoke`` on ``launch claude`` / ``launch codex`` runs
+    :func:`verify_claude` / :func:`verify_codex` and exits with their
+    return code. Skips deterministic-routing / routing-profile
+    materialization — the smoke test validates the primary-tier
+    passthrough path, which is what the old ``verify {claude,codex}``
+    subcommands exercised. ``raise SystemExit(returncode)`` returns
+    control to the user without spawning the interactive harness.
+    """
+    from switchyard.server.verify import verify_claude, verify_codex
+
+    if not model:
+        raise SystemExit(
+            f"launch {target} --smoke: no model resolved. Pass --model or "
+            "run `switchyard configure` to set a default."
+        )
+    if not connectivity.api_key:
+        raise SystemExit(
+            f"launch {target} --smoke: no API key resolved. Set --api-key, "
+            "an API key env var, or run `switchyard configure`."
+        )
+    verifier = verify_claude if target == "claude" else verify_codex
+    raise SystemExit(verifier(
+        model=model,
+        base_url=connectivity.base_url,
+        api_key=connectivity.api_key,
+        port=port,
+        timeout=timeout,
+    ))
+
+
 def resolve_launch_intake_config(
     args: argparse.Namespace,
     *,
@@ -388,7 +428,7 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
             "built-in classifier-routing chain; --routing-profiles loads "
             "a user YAML bundle."
         )
-    if not args.dry_run:
+    if not args.dry_run and not getattr(args, "smoke", False):
         maybe_bootstrap_launch_config(
             args,
             target="claude",
@@ -420,6 +460,15 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
         default_base_url=base_url,
     )
     claude_args = strip_forwarded_args(args.claude_args)
+
+    if getattr(args, "smoke", False):
+        _run_launch_smoke(
+            target="claude",
+            model=route.model,
+            connectivity=primary_connectivity,
+            port=args.port,
+            timeout=args.timeout,
+        )
 
     if args.dry_run:
         dry_run_classifier_model: str | None = None
@@ -556,7 +605,7 @@ def cmd_launch_codex(args: argparse.Namespace) -> None:
             "launch codex: --deterministic and --routing-profiles are "
             "mutually exclusive."
         )
-    if not args.dry_run:
+    if not args.dry_run and not getattr(args, "smoke", False):
         maybe_bootstrap_launch_config(
             args,
             target="codex",
@@ -587,6 +636,15 @@ def cmd_launch_codex(args: argparse.Namespace) -> None:
         default_base_url=base_url,
     )
     codex_args = strip_forwarded_args(args.codex_args)
+
+    if getattr(args, "smoke", False):
+        _run_launch_smoke(
+            target="codex",
+            model=route.model,
+            connectivity=primary_connectivity,
+            port=args.port,
+            timeout=args.timeout,
+        )
 
     if args.dry_run:
         dry_run_classifier_model: str | None = None

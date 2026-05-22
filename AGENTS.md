@@ -182,7 +182,7 @@ switchyard launch claude --preset opus_kimi --strong-probability 0.5
 switchyard launch codex --model nvidia/moonshotai/kimi-k2.5
 
 # Verification and status
-switchyard verify proxy --model openai/openai/gpt-5.2
+switchyard verify --model openai/openai/gpt-5.2
 switchyard status
 ```
 

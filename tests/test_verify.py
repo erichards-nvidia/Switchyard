@@ -1298,15 +1298,15 @@ class TestVerifyCliHandlers:
         """
         from switchyard.cli.switchyard_cli import (
             _build_parser,
-            _cmd_verify_proxy,
+            _cmd_verify,
         )
         _isolate_credentials(monkeypatch)
 
         parser = _build_parser()
-        args = parser.parse_args(["verify", "proxy"])
+        args = parser.parse_args(["verify"])
 
         with pytest.raises(SystemExit) as exc_info:
-            _cmd_verify_proxy(args)
+            _cmd_verify(args)
 
         msg = str(exc_info.value)
         assert "no API key resolved" in msg
@@ -1326,7 +1326,7 @@ class TestVerifyCliHandlers:
         """
         from switchyard.cli.switchyard_cli import (
             _build_parser,
-            _cmd_verify_proxy,
+            _cmd_verify,
         )
         _isolate_credentials(monkeypatch)
         monkeypatch.setenv("NVIDIA_API_KEY", "sk-resolved")
@@ -1343,14 +1343,14 @@ class TestVerifyCliHandlers:
 
         parser = _build_parser()
         args = parser.parse_args([
-            "verify", "proxy",
+            "verify",
             "--model", "custom-model",
             "--port", "4444",
             "--timeout", "30",
         ])
 
         with pytest.raises(SystemExit) as exc_info:
-            _cmd_verify_proxy(args)
+            _cmd_verify(args)
         assert exc_info.value.code == 0
 
         assert captured["model"] == "custom-model"
