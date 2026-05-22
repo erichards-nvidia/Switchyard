@@ -18,6 +18,7 @@ from switchyard.cli.command_utils import (
 )
 from switchyard.cli.config.user_config import (
     DEFAULT_INFERENCE_HUB_BASE_URL,
+    DEFAULT_PROVIDER,
     PRIMARY_TIER,
     LaunchConfig,
     LaunchCredentials,
@@ -32,6 +33,7 @@ from switchyard.cli.config.user_config import (
     load_user_config,
     load_user_credentials,
     reset_user_config,
+    resolve_provider_connectivity,
     save_user_config,
     save_user_credentials,
 )
@@ -40,7 +42,9 @@ from switchyard.cli.model_catalog.model_discovery import (
     choose_default_codex_model,
     claude_model_candidates,
     codex_model_candidates,
+    fetch_model_ids,
 )
+from switchyard.cli.models import ModelListRequest, ModelListTarget, render_models
 from switchyard.cli.output import format_config_snapshot
 from switchyard.cli.tui.launch_config_wizard import LaunchConfigWizard
 
@@ -220,8 +224,55 @@ def _discover_models_for_endpoint(
     return cache[key]
 
 
+def _list_models(args: argparse.Namespace) -> None:
+    """Print a ranked list of backend models — fold of ``switchyard models``."""
+    from switchyard.server.server_util import load_secrets
+
+    connectivity = resolve_provider_connectivity(
+        cli_api_key=args.api_key,
+        cli_base_url=args.base_url,
+        api_key_env_vars=("NVIDIA_API_KEY", "OPENAI_API_KEY"),
+        base_url_env_vars=("NVIDIA_BASE_URL", "OPENAI_BASE_URL"),
+        secrets=load_secrets(),
+        secrets_section_priority=(DEFAULT_PROVIDER,),
+        default_provider=getattr(args, "provider", None),
+    )
+    if not connectivity.api_key:
+        raise SystemExit(
+            "configure --list-models: no API key resolved. Run "
+            "`switchyard configure`, set NVIDIA_API_KEY, or pass --api-key."
+        )
+    model_ids = fetch_model_ids(
+        base_url=connectivity.base_url,
+        api_key=connectivity.api_key,
+    )
+    # `--target provider` is meaningful for `configure` setup but not for
+    # model ranking; collapse it to `all` so the renderer treats the
+    # ranking target as the launcher-neutral default.
+    raw_target = getattr(args, "target", "all") or "all"
+    target: ModelListTarget
+    if raw_target == "claude":
+        target = "claude"
+    elif raw_target == "codex":
+        target = "codex"
+    else:
+        target = "all"
+    print(render_models(
+        model_ids,
+        ModelListRequest(
+            target=target,
+            query=getattr(args, "query", None),
+            limit=getattr(args, "limit", 50),
+        ),
+    ))
+
+
 def cmd_configure(args: argparse.Namespace) -> None:
     """Set, show, or reset user-level launcher defaults."""
+
+    if getattr(args, "list_models", False):
+        _list_models(args)
+        return
 
     if args.show:
         snapshot = build_redacted_snapshot()

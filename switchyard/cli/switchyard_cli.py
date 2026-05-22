@@ -16,8 +16,9 @@ Subcommands:
                     ``launch claude``, including ``--smoke``.
     verify          Run the proxy + backend e2e checklist (no harness binary).
     status          Show saved defaults, binary paths, and optional backend check.
-    models          List/search backend models.
-    configure       Interactive setup wizard for saved defaults.
+    configure       Interactive setup wizard for saved defaults. ``--show``,
+                    ``--reset``, and ``--list-models`` are mutually-exclusive
+                    introspection modes.
     noop            Debug backend (fixed response, no LLM call).
 
 Examples::
@@ -53,7 +54,6 @@ from switchyard.cli.command_utils import (
 from switchyard.cli.config.user_config import (
     DEFAULT_INFERENCE_HUB_BASE_URL,
     DEFAULT_PROVIDER,
-    resolve_provider_connectivity,
 )
 from switchyard.cli.configure_command import (
     cmd_configure,
@@ -63,8 +63,6 @@ from switchyard.cli.launch_command import (
     cmd_launch_claude,
     cmd_launch_codex,
 )
-from switchyard.cli.model_catalog.model_discovery import fetch_model_ids
-from switchyard.cli.models import ModelListRequest, render_models
 from switchyard.cli.route_bundle import load_route_bundle_registry
 from switchyard.cli.status import StatusRequest, render_status
 from switchyard.lib.factories.intake_sink import (
@@ -348,7 +346,7 @@ def _cmd_noop(args: argparse.Namespace) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Subcommand: status / models
+# Subcommand: status
 # ---------------------------------------------------------------------------
 
 
@@ -362,37 +360,6 @@ def _cmd_status(args: argparse.Namespace) -> None:
             provider=args.provider,
             check=args.check,
             secrets=load_secrets(),
-        ),
-    ))
-
-
-def _cmd_models(args: argparse.Namespace) -> None:
-    """List/search models from the configured OpenAI-compatible provider."""
-
-    connectivity = resolve_provider_connectivity(
-        cli_api_key=args.api_key,
-        cli_base_url=args.base_url,
-        api_key_env_vars=("NVIDIA_API_KEY", "OPENAI_API_KEY"),
-        base_url_env_vars=("NVIDIA_BASE_URL", "OPENAI_BASE_URL"),
-        secrets=load_secrets(),
-        secrets_section_priority=(DEFAULT_PROVIDER,),
-        default_provider=args.provider,
-    )
-    if not connectivity.api_key:
-        raise SystemExit(
-            "models: no API key resolved. Run `switchyard configure`, "
-            "set NVIDIA_API_KEY, or pass --api-key."
-        )
-    model_ids = fetch_model_ids(
-        base_url=connectivity.base_url,
-        api_key=connectivity.api_key,
-    )
-    print(render_models(
-        model_ids,
-        ModelListRequest(
-            target=args.target,
-            query=args.query,
-            limit=args.limit,
         ),
     ))
 
@@ -726,6 +693,14 @@ def _build_parser() -> argparse.ArgumentParser:
         "--reset", action="store_true",
         help="Delete persisted user config and credentials",
     )
+    cfg_mode.add_argument(
+        "--list-models", action="store_true", dest="list_models",
+        help=(
+            "Fetch GET /models from the resolved provider and print a "
+            "ranked, searchable list. Combine with --target / --query / "
+            "--limit."
+        ),
+    )
     cfg.add_argument(
         "--json", action="store_true",
         help="With --show, print the raw redacted JSON snapshot",
@@ -795,6 +770,20 @@ def _build_parser() -> argparse.ArgumentParser:
     cfg.add_argument(
         "--no-tui", action="store_true",
         help="Use plain text prompts instead of the interactive terminal selector",
+    )
+    cfg.add_argument(
+        "--query", "-q", type=str, default=None,
+        help=(
+            "With --list-models, case-insensitive substring filter applied "
+            "to the result set."
+        ),
+    )
+    cfg.add_argument(
+        "--limit", type=int, default=50,
+        help=(
+            "With --list-models, cap on the number of models printed "
+            "(default: 50; pass 0 for unlimited)."
+        ),
     )
     cfg.set_defaults(func=_cmd_configure)
 
@@ -1041,43 +1030,6 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Also call GET /models on the resolved provider",
     )
     status.set_defaults(func=_cmd_status)
-
-    # -- models --
-    models = subparsers.add_parser(
-        "models",
-        help="List/search models from the configured provider",
-        description=(
-            "Fetch GET /models from the resolved provider and print a ranked, "
-            "searchable list. Use --target claude or --target codex to apply "
-            "the same ranking used by first-run setup."
-        ),
-    )
-    models.add_argument(
-        "--target", type=str, default="all",
-        choices=("all", "claude", "codex"),
-        help="Ranking target for model suggestions (default: all)",
-    )
-    models.add_argument(
-        "--query", "-q", type=str, default=None,
-        help="Case-insensitive substring filter",
-    )
-    models.add_argument(
-        "--limit", type=int, default=50,
-        help="Maximum models to print; set 0 for no limit (default: 50)",
-    )
-    models.add_argument(
-        "--provider", type=str, default=None,
-        help="Provider id to use (default: configured default provider)",
-    )
-    models.add_argument(
-        "--base-url", type=str, default=None,
-        help="One-off backend base URL override",
-    )
-    models.add_argument(
-        "--api-key", type=str, default=None,
-        help="One-off API key override",
-    )
-    models.set_defaults(func=_cmd_models)
 
     # -- verify --
     verify = subparsers.add_parser(
