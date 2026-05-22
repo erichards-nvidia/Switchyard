@@ -367,6 +367,17 @@ impl PyProxyContext {
         self.lock()?.insert(value);
         Ok(())
     }
+
+    /// Returns a clone of a typed Rust extension if one is present.
+    ///
+    /// Companion to [`insert_value`] for Python-facing readers of typed
+    /// extensions stamped by Rust processors (e.g. `ContextSignals`).
+    pub(crate) fn get_cloned<T>(&self) -> PyResult<Option<T>>
+    where
+        T: Clone + Send + Sync + 'static,
+    {
+        Ok(self.lock()?.get::<T>().cloned())
+    }
 }
 
 /// Temporary ownership lease for passing `ProxyContext` into async Rust roles.

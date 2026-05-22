@@ -7,6 +7,7 @@ use pyo3::prelude::*;
 
 mod backends;
 mod config;
+mod dimension_collector;
 pub(crate) mod intake;
 mod request_processors;
 mod response_processors;
@@ -19,5 +20,6 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     request_processors::register(module)?;
     response_processors::register(module)?;
     backends::register(module)?;
+    dimension_collector::register(module)?;
     Ok(())
 }

@@ -9,6 +9,7 @@
 
 pub mod backends;
 pub mod config;
+pub mod dimension_collector;
 pub mod intake;
 pub mod recipes;
 pub mod request_processors;
@@ -27,6 +28,7 @@ pub use config::{
     BuildResources, BuiltPipelines, ComponentCatalog, MiddlewareConfig, PipelineConfig,
     RouteConfig, ServedModel, SwitchyardConfig, SwitchyardTable, TargetConfig,
 };
+pub use dimension_collector::{ContextSignals, DimensionScore, Keywords, ScoringConfig};
 pub use intake::{
     HttpIntakeSink, IntakePayloadBuilder, IntakeQueueFullPolicy, IntakeRequestMetadata,
     IntakeRequestState, IntakeSink, IntakeSinkConfig, RequestMetadata,
@@ -35,8 +37,9 @@ pub use recipes::{
     RandomRoutingDecision, RandomRoutingEngine, RandomRoutingProcessorConfig, RandomRoutingTier,
 };
 pub use request_processors::{
-    IntakeRequestProcessor, RandomRoutingRequestProcessor, RandomRoutingRequestProcessorConfig,
-    RequestProcessorConfig, StatsRequestProcessor, StatsRequestProcessorConfig,
+    DimensionCollector, IntakeRequestProcessor, RandomRoutingRequestProcessor,
+    RandomRoutingRequestProcessorConfig, RequestProcessorConfig, StatsRequestProcessor,
+    StatsRequestProcessorConfig,
 };
 pub use response_processors::{
     IntakeResponseProcessor, ResponseProcessorConfig, StatsResponseProcessor,

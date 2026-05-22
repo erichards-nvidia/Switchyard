@@ -13,6 +13,9 @@ _COMPONENT_EXPORTS = frozenset(
     {
         "AnthropicNativeBackend",
         "BackendFormat",
+        "ContextSignals",
+        "DimensionCollector",
+        "DimensionScore",
         "EndpointConfig",
         "IntakeQueueFullPolicy",
         "IntakeRequestMetadata",
@@ -27,10 +30,12 @@ _COMPONENT_EXPORTS = frozenset(
         "RandomRoutingProcessorConfig",
         "RandomRoutingRequestProcessor",
         "RequestMetadata",
+        "ScoringConfig",
         "StatsAccumulator",
         "StatsLlmBackend",
         "StatsRequestProcessor",
         "StatsResponseProcessor",
+        "get_context_signals",
         "set_stats_route_label",
     }
 )
@@ -38,6 +43,9 @@ _COMPONENT_EXPORTS = frozenset(
 if TYPE_CHECKING:
     AnthropicNativeBackend: type[Any]
     BackendFormat: type[Any]
+    ContextSignals: type[Any]
+    DimensionCollector: type[Any]
+    DimensionScore: type[Any]
     EndpointConfig: type[Any]
     IntakeQueueFullPolicy: type[Any]
     IntakeRequestMetadata: type[Any]
@@ -52,10 +60,12 @@ if TYPE_CHECKING:
     RandomRoutingProcessorConfig: type[Any]
     RandomRoutingRequestProcessor: type[Any]
     RequestMetadata: type[Any]
+    ScoringConfig: type[Any]
     StatsAccumulator: type[Any]
     StatsLlmBackend: type[Any]
     StatsRequestProcessor: type[Any]
     StatsResponseProcessor: type[Any]
+    get_context_signals: Any
     set_stats_route_label: Any
 
 

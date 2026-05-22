@@ -9,6 +9,7 @@ from typing import Any, ClassVar
 from switchyard_rust.core import (
     ChatRequestType,
     LLMBackend,
+    ProxyContext,
     RequestProcessor,
     ResponseProcessor,
 )
@@ -271,6 +272,45 @@ class IntakeResponseProcessor(ResponseProcessor):
     config: IntakeSinkConfig
 
     def __init__(self, config: IntakeSinkConfig) -> None: ...
+
+
+class DimensionScore:
+    name: str
+    score: float
+    signal: str | None
+
+
+class ContextSignals:
+    dimensions: list[DimensionScore]
+    token_count_estimate: int
+    agentic_score: float
+
+
+class ScoringConfig:
+    def __init__(
+        self,
+        token_count_short: int = 50,
+        token_count_long: int = 500,
+        code_keywords: Iterable[str] = (),
+        reasoning_keywords: Iterable[str] = (),
+        simple_keywords: Iterable[str] = (),
+        technical_keywords: Iterable[str] = (),
+        creative_keywords: Iterable[str] = (),
+        imperative_verbs: Iterable[str] = (),
+        constraint_indicators: Iterable[str] = (),
+        output_format_keywords: Iterable[str] = (),
+        reference_keywords: Iterable[str] = (),
+        negation_keywords: Iterable[str] = (),
+        domain_specific_keywords: Iterable[str] = (),
+        agentic_task_keywords: Iterable[str] = (),
+    ) -> None: ...
+
+
+class DimensionCollector(RequestProcessor):
+    def __init__(self, config: ScoringConfig | None = None) -> None: ...
+
+
+def get_context_signals(ctx: ProxyContext) -> ContextSignals | None: ...
 
 
 __all__: list[str]
