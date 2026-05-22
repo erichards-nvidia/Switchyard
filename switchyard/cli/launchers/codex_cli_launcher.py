@@ -28,20 +28,24 @@ When ``codex`` exits (or Ctrl-C), the proxy thread is torn down cleanly.
 
 from __future__ import annotations
 
-import copy
 import json
 import logging
 import os
 import shutil
 import subprocess
-import tempfile
 import threading
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TypeAlias
+from typing import TYPE_CHECKING
 
 import uvicorn
 
+from switchyard.cli.launchers.codex_model_catalog import (
+    CodexModelCatalogEntry,
+    _codex_model_display_name,
+    _remove_codex_model_catalog,
+    _write_codex_model_catalog,
+)
 from switchyard.cli.launchers.launch_intake_config import (
     build_intake_processors,
     print_intake_warning,
@@ -94,10 +98,6 @@ _EXIT_SIGINT = 130
 # Arbitrary — codex only cares that ``model_provider`` matches a key in
 # ``model_providers``.  Kept short so the ``codex`` argv stays readable.
 _PROVIDER_ID = "switchyard"
-_CODEX_CATALOG_TEMPLATE_MODEL = "gpt-5.5"
-_CODEX_CATALOG_LOAD_TIMEOUT_S = 2.0
-
-CodexModelCatalogEntry: TypeAlias = tuple[str, str, str]
 
 
 _ModelRewriteRequestProcessor = ModelRewriteRequestProcessor
@@ -177,132 +177,6 @@ def _format_codex_http_headers(headers: dict[str, str]) -> str:
     """Encode header dict as a TOML inline table for codex's ``-c`` flag."""
     parts = ", ".join(f'"{name}"="{value}"' for name, value in headers.items())
     return "{" + parts + "}"
-
-
-def _fallback_codex_model_template() -> dict[str, Any]:
-    """Minimum model metadata shape accepted by Codex's model catalog parser."""
-    return {
-        "slug": "switchyard",
-        "display_name": "Switchyard",
-        "description": "Switchyard-routed model.",
-        "default_reasoning_level": "xhigh",
-        "supported_reasoning_levels": [
-            {"effort": "low", "description": "Fast responses with lighter reasoning"},
-            {"effort": "medium", "description": "Balances speed and reasoning depth"},
-            {"effort": "high", "description": "Greater reasoning depth"},
-            {"effort": "xhigh", "description": "Extra high reasoning depth"},
-        ],
-        "shell_type": "shell_command",
-        "visibility": "list",
-        "supported_in_api": True,
-        "priority": 0,
-        "additional_speed_tiers": [],
-        "availability_nux": None,
-        "upgrade": None,
-        "base_instructions": "You are Codex, a coding agent.",
-        "supports_reasoning_summaries": True,
-        "default_reasoning_summary": "none",
-        "support_verbosity": True,
-        "default_verbosity": "low",
-        "apply_patch_tool_type": "freeform",
-        "web_search_tool_type": "text",
-        "truncation_policy": {"mode": "tokens", "limit": 10000},
-        "supports_parallel_tool_calls": True,
-        "supports_image_detail_original": False,
-        "context_window": 128000,
-        "max_context_window": 128000,
-        "effective_context_window_percent": 95,
-        "experimental_supported_tools": [],
-        "input_modalities": ["text"],
-        "supports_search_tool": False,
-    }
-
-
-def _copy_string_keyed_dict(value: object) -> dict[str, Any] | None:
-    if not isinstance(value, dict):
-        return None
-    return {key: item for key, item in value.items() if isinstance(key, str)}
-
-
-def _load_codex_model_template(codex_bin: str) -> dict[str, Any]:
-    """Copy the installed Codex catalog shape so custom models stay compatible."""
-    try:
-        raw = subprocess.check_output(
-            [codex_bin, "debug", "models", "--bundled"],
-            stderr=subprocess.DEVNULL,
-            text=True,
-            timeout=_CODEX_CATALOG_LOAD_TIMEOUT_S,
-        )
-        catalog = json.loads(raw)
-    except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
-        logger.debug("failed to load bundled Codex model catalog", exc_info=True)
-        return _fallback_codex_model_template()
-
-    catalog_dict = _copy_string_keyed_dict(catalog)
-    models = catalog_dict.get("models") if catalog_dict is not None else None
-    if not isinstance(models, list):
-        return _fallback_codex_model_template()
-
-    for raw_model in models:
-        model = _copy_string_keyed_dict(raw_model)
-        if model is not None and model.get("slug") == _CODEX_CATALOG_TEMPLATE_MODEL:
-            return model
-    for raw_model in models:
-        model = _copy_string_keyed_dict(raw_model)
-        if model is not None:
-            return model
-    return _fallback_codex_model_template()
-
-
-def _build_codex_model_catalog(
-    codex_bin: str, entries: Sequence[CodexModelCatalogEntry],
-) -> dict[str, list[dict[str, Any]]]:
-    template = _load_codex_model_template(codex_bin)
-    models: list[dict[str, Any]] = []
-    for priority, (model_id, display_name, description) in enumerate(entries):
-        model = copy.deepcopy(template)
-        model["slug"] = model_id
-        model["display_name"] = display_name
-        model["description"] = description
-        model["priority"] = priority
-        model["visibility"] = "list"
-        model["supported_in_api"] = True
-        model["availability_nux"] = None
-        model["upgrade"] = None
-        models.append(model)
-    return {"models": models}
-
-
-def _write_codex_model_catalog(
-    codex_bin: str, entries: Sequence[CodexModelCatalogEntry],
-) -> str | None:
-    if not entries:
-        return None
-
-    catalog = _build_codex_model_catalog(codex_bin, entries)
-    with tempfile.NamedTemporaryFile(
-        "w",
-        encoding="utf-8",
-        prefix="switchyard-codex-models-",
-        suffix=".json",
-        delete=False,
-    ) as handle:
-        json.dump(catalog, handle, separators=(",", ":"))
-        handle.write("\n")
-        return handle.name
-
-
-def _remove_codex_model_catalog(path: str | None) -> None:
-    if path is None:
-        return
-    try:
-        os.unlink(path)
-    except OSError:
-        logger.debug("failed to remove temporary Codex model catalog %s", path, exc_info=True)
-
-
-def _codex_model_display_name(model_id: str) -> str:
-    return model_id.rsplit("/", maxsplit=1)[-1]
 
 
 def _codex_catalog_entry_for_registered_model(

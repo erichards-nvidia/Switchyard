@@ -1,0 +1,139 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+from types import ModuleType
+
+import yaml
+
+REPO = Path(__file__).resolve().parents[1]
+GENERATOR = REPO / "benchmark" / "prepare_harbor_dataset.py"
+
+
+def _load_generator_module() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("switchyard_prepare_harbor_dataset", GENERATOR)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _write_task(root: Path, name: str, task_toml: str, dockerfile: str | None = None) -> Path:
+    task = root / name
+    env = task / "environment"
+    env.mkdir(parents=True)
+    (task / "task.toml").write_text(task_toml)
+    if dockerfile is not None:
+        (env / "Dockerfile").write_text(dockerfile)
+    return task
+
+
+def _prepare(tmp_path: Path, source: Path) -> Path:
+    module = _load_generator_module()
+    output = tmp_path / "prepared"
+    return module.prepare_dataset(
+        source_dataset="openthoughts-tblite@2.0",
+        source_dir=source,
+        output_dir=output,
+        harbor_command="harbor",
+        overwrite=False,
+    )
+
+
+def test_prebuilt_docker_image_task_becomes_derived_dockerfile(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    _write_task(
+        source,
+        "prebuilt-task",
+        '[environment]\ndocker_image = "python:3.12-slim"\n',
+    )
+
+    output = _prepare(tmp_path, source)
+    task = output / "prebuilt-task"
+
+    assert "docker_image" not in (task / "task.toml").read_text()
+    dockerfile = (task / "environment" / "Dockerfile").read_text()
+    assert dockerfile.startswith("FROM python:3.12-slim\nUSER root\n")
+    assert "@anthropic-ai/claude-code@2.1.119" in dockerfile
+    assert "@openai/codex@0.125.0" in dockerfile
+    assert "opencode-ai@1.14.31" in dockerfile
+
+
+def test_dockerfile_only_task_gets_prebake_layer(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    _write_task(
+        source,
+        "dockerfile-task",
+        "[environment]\n",
+        "FROM ubuntu:22.04\nRUN echo task\n",
+    )
+
+    output = _prepare(tmp_path, source)
+    dockerfile = (output / "dockerfile-task" / "environment" / "Dockerfile").read_text()
+
+    assert dockerfile.startswith("FROM ubuntu:22.04\nRUN echo task\n")
+    assert "SWITCHYARD_PREBAKED_AGENT_VERSIONS" in dockerfile
+    assert "node-v20.11.1-linux-$node_arch.tar.gz" in dockerfile
+
+
+def test_generated_compose_contains_closed_book_proxy_topology(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    _write_task(
+        source,
+        "compose-task",
+        "[environment]\n",
+        "FROM ubuntu:22.04\n",
+    )
+
+    output = _prepare(tmp_path, source)
+    compose = yaml.safe_load(
+        (output / "compose-task" / "environment" / "docker-compose.yaml").read_text()
+    )
+
+    assert {"main", "proxy"} <= set(compose["services"])
+    assert compose["services"]["main"]["networks"] == ["agent-internal"]
+    assert "switchyard-egress" in compose["services"]["proxy"]["networks"]
+    assert "agent-internal" in compose["services"]["proxy"]["networks"]
+    assert "extra_hosts" not in compose["services"]["proxy"]
+    assert compose["networks"]["agent-internal"]["internal"] is True
+    assert compose["networks"]["switchyard-egress"] == {
+        "external": True,
+        "name": "${SWITCHYARD_DOCKER_NETWORK:?set SWITCHYARD_DOCKER_NETWORK}",
+    }
+    assert "proxy-ca-public" in compose["volumes"]
+    proxy_env = "\n".join(compose["services"]["proxy"]["environment"])
+    assert "OPENAI_BASE_URL=" in proxy_env
+    assert "ANTHROPIC_BASE_URL=" in proxy_env
+    assert "ALLOWED_HOSTS=" in proxy_env
+    assert "VERIFIER_PROXY_TOKEN=${SWITCHYARD_VERIFIER_PROXY_TOKEN:-}" in proxy_env
+    assert "SWITCHYARD_HOST_SOCKET" not in proxy_env
+    assert (output / "compose-task" / "environment" / "proxy" / "rewriter.py").is_file()
+    assert (output / "compose-task" / "environment" / "proxy" / "verifier_proxy.py").is_file()
+
+
+def test_generated_dataset_manifest_records_pins_tasks_and_digests(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    _write_task(source, "task-a", "[environment]\n", "FROM ubuntu:22.04\n")
+    _write_task(source, "task-b", "[environment]\n", "FROM ubuntu:22.04\n")
+
+    output = _prepare(tmp_path, source)
+    manifest = json.loads((output / "switchyard_dataset_manifest.json").read_text())
+
+    assert manifest["source_dataset"] == "openthoughts-tblite@2.0"
+    assert manifest["task_count"] == 2
+    assert manifest["agent_versions"] == {
+        "CLAUDE_CODE_VERSION": "2.1.119",
+        "CODEX_VERSION": "0.125.0",
+        "NODE_VERSION": "20.11.1",
+        "OPENCODE_VERSION": "1.14.31",
+    }
+    assert manifest["closed_book"]["proxy_asset_digest"].startswith("sha256:")
+    assert manifest["closed_book"]["verifier_egress"] == "open-via-authenticated-proxy"
+    assert {task["name"] for task in manifest["tasks"]} == {"task-a", "task-b"}
+    assert all(task["dockerfile_digest"].startswith("sha256:") for task in manifest["tasks"])
+    assert all(task["compose_digest"].startswith("sha256:") for task in manifest["tasks"])

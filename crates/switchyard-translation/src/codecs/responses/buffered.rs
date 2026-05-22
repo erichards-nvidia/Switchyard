@@ -1070,17 +1070,32 @@ fn decode_responses_usage(value: Option<&Value>) -> Usage {
                     .zip(output_tokens)
                     .map(|(input, output)| input + output)
             }),
+        reasoning_tokens: value
+            .get("output_tokens_details")
+            .and_then(|details| details.get("reasoning_tokens"))
+            .or_else(|| {
+                value
+                    .get("completion_tokens_details")
+                    .and_then(|details| details.get("reasoning_tokens"))
+            })
+            .and_then(Value::as_u64),
     }
 }
 
 // Encodes normalized usage into Responses usage JSON.
 fn encode_responses_usage(usage: &Usage) -> Value {
-    json!({
+    let mut value = json!({
         "input_tokens": usage.input_tokens.unwrap_or(0),
         "output_tokens": usage.output_tokens.unwrap_or(0),
         "total_tokens": usage
             .total_tokens
             .or_else(|| Some(usage.input_tokens.unwrap_or(0) + usage.output_tokens.unwrap_or(0)))
             .unwrap_or(0),
-    })
+    });
+    if let Some(reasoning_tokens) = usage.reasoning_tokens {
+        value["output_tokens_details"] = json!({
+            "reasoning_tokens": reasoning_tokens,
+        });
+    }
+    value
 }

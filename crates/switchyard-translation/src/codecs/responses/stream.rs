@@ -530,18 +530,33 @@ fn responses_usage(usage: &serde_json::Map<String, Value>) -> Usage {
             .get("total_tokens")
             .and_then(Value::as_u64)
             .or_else(|| Some(input_tokens.unwrap_or(0) + output_tokens.unwrap_or(0))),
+        reasoning_tokens: usage
+            .get("output_tokens_details")
+            .and_then(|details| details.get("reasoning_tokens"))
+            .or_else(|| {
+                usage
+                    .get("completion_tokens_details")
+                    .and_then(|details| details.get("reasoning_tokens"))
+            })
+            .and_then(Value::as_u64),
     }
 }
 
 // Builds OpenAI Responses usage payloads from normalized usage.
 fn responses_usage_value(usage: &Usage) -> Value {
-    json!({
+    let mut value = json!({
         "input_tokens": usage.input_tokens.unwrap_or(0),
         "output_tokens": usage.output_tokens.unwrap_or(0),
         "total_tokens": usage.total_tokens.unwrap_or_else(|| {
             usage.input_tokens.unwrap_or(0) + usage.output_tokens.unwrap_or(0)
         }),
-    })
+    });
+    if let Some(reasoning_tokens) = usage.reasoning_tokens {
+        value["output_tokens_details"] = json!({
+            "reasoning_tokens": reasoning_tokens,
+        });
+    }
+    value
 }
 
 // Converts any upstream message ID into a Responses-looking response ID.

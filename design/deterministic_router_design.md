@@ -91,5 +91,6 @@ cost on the 100-task `openthoughts-tblite@2.0` sweep at 2026-05). Concrete shipp
   `switchyard launch codex --deterministic` (see
   `docs/claude_code_routing.md`).
 
-The original benchmark entrypoint (`benchmark/run_llm_classifier_server.py`) still exists for
-`force-strong` / `force-weak` baseline runs, which the launcher CLI does not expose.
+Benchmark runs now go through `benchmark/run-baseline.sh` with a checked-in
+`switchyard serve --routing-profiles ...` profile so each run captures a manifest and
+profile snapshot.

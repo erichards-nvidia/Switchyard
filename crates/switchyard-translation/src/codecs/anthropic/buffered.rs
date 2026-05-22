@@ -826,6 +826,10 @@ fn decode_anthropic_usage(value: Option<&Value>) -> Usage {
         total_tokens: input_tokens
             .zip(output_tokens)
             .map(|(input, output)| input + output),
+        reasoning_tokens: value
+            .get("output_tokens_details")
+            .and_then(|details| details.get("reasoning_tokens"))
+            .and_then(Value::as_u64),
     }
 }
 

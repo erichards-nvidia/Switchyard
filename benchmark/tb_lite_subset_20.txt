@@ -2,7 +2,7 @@
 #
 # Used for fast inner-loop A/B tests of routing logic. Same 20 every run so
 # deltas are apples-to-apples. See:
-#   .agents/skills/tb-lite-llm-classifier/SKILL.md  ("Iteration subset")
+#   Used by benchmark/run-baseline.sh via --task-list-file for deterministic iteration subsets.
 #
 # Composition: 5 easy + 8 medium + 6 hard + 1 expert across 13 categories.
 # Wall-time projection at -n 8 (3-mode sequential):  ~45-60 min total.

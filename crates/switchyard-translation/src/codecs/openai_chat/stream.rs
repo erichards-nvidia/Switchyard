@@ -228,6 +228,15 @@ fn openai_usage(usage: &Map<String, Value>) -> Usage {
         input_tokens: usage.get("prompt_tokens").and_then(Value::as_u64),
         output_tokens: usage.get("completion_tokens").and_then(Value::as_u64),
         total_tokens: usage.get("total_tokens").and_then(Value::as_u64),
+        reasoning_tokens: usage
+            .get("completion_tokens_details")
+            .and_then(|details| details.get("reasoning_tokens"))
+            .or_else(|| {
+                usage
+                    .get("output_tokens_details")
+                    .and_then(|details| details.get("reasoning_tokens"))
+            })
+            .and_then(Value::as_u64),
     }
 }
 
@@ -318,6 +327,11 @@ fn openai_usage_value(state: &StreamTranslationState) -> Value {
         "completion_tokens": completion_tokens,
         "total_tokens": state.usage.total_tokens.unwrap_or(prompt_tokens + completion_tokens),
     });
+    if let Some(reasoning_tokens) = state.usage.reasoning_tokens {
+        usage["completion_tokens_details"] = json!({
+            "reasoning_tokens": reasoning_tokens,
+        });
+    }
     if cache_creation_tokens > 0 || cache_read_tokens > 0 {
         usage["prompt_tokens_details"] = json!({
             "cached_tokens": cache_read_tokens,

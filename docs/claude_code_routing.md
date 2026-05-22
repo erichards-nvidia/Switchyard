@@ -134,7 +134,7 @@ The flag opts in to the validated TB-Lite coding-agent trio (no model flags requ
 | Classifier | `nvidia/deepseek-ai/deepseek-v4-flash` |
 | Profile | `coding_agent` (SIMPLE+MEDIUM→weak, COMPLEX/REASONING→strong, with tool-planning escalation) |
 
-Validated on the 100-task `openthoughts-tblite@2.0` Terminal-Bench sweep at 2026-05: **88.0% classifier vs 84.9% force-strong at ~−25% cost vs all-strong** (see `.agents/skills/tb-lite-llm-classifier/SKILL.md`).
+Validated on the 100-task `openthoughts-tblite@2.0` Terminal-Bench sweep at 2026-05: **88.0% classifier vs 84.9% force-strong at ~−25% cost vs all-strong**. Current Harbor baselines should use `benchmark/run-baseline.sh` with a checked-in routing profile so the run manifest captures the exact server configuration.
 
 `--deterministic` options:
 

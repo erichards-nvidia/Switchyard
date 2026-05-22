@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Serve-backed single-model Opus 4.7 profile for Harbor Terminal-Bench Lite.
+# Run with:
+#   benchmark/run-baseline.sh \
+#     --harbor-path benchmark/datasets/openthoughts-tblite-closed-book \
+#     --routing-profiles benchmark/routing-profiles/tb-lite-single-opus-4-7.yaml \
+#     --route-model tb-lite-single-opus-4-7
+# Harbor uses openai/tb-lite-single-opus-4-7; LiteLLM strips the provider
+# prefix and sends this route key to Switchyard.
+#
+# Note: Bedrock-hosted Opus 4.7 rejects `temperature`; this profile captures
+# the single-model route, but clean Harbor runs still need unsupported-param
+# stripping before Opus receives agent sampling fields.
+
+defaults:
+  api_key: ${NVIDIA_API_KEY}
+  base_url: https://inference-api.nvidia.com/v1
+  timeout_secs: 600.0
+
+routes:
+  tb-lite-single-opus-4-7:
+    type: model
+    target:
+      model: aws/anthropic/bedrock-claude-opus-4-7
+      format: anthropic

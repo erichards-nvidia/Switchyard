@@ -17,7 +17,7 @@ Two general-purpose entry points cover most tasks:
 - `.agents/skills/switchyard-codebase-exploration/SKILL.md` — read-before-edit workflow; builds an impact map of the files, symbols, and tests touched by a change.
 - `.agents/skills/switchyard-testing-ci/SKILL.md` — picks the smallest trustworthy local validation set and maps failures to fixes.
 
-Task-specific skills (deploy, host-model, run-pinchbench, run-swe-bench, manage-linear-issues, publish-package, etc.) live alongside them — scan the directory and read the SKILL.md of any whose `description` matches the task. If no skill applies, say so explicitly and proceed; do not silently skip discovery.
+Task-specific skills (deploy, host-model, run-pinchbench, manage-linear-issues, publish-package, etc.) live alongside them — scan the directory and read the SKILL.md of any whose `description` matches the task. If no skill applies, say so explicitly and proceed; do not silently skip discovery.
 
 ### Keep skills in sync with the code they cover
 
@@ -136,7 +136,7 @@ tests/                              # Unit tests (pytest)
 
 ## Tech Stack
 
-- **Python 3.10+**, async-first (asyncio)
+- **Python 3.12+**, async-first (asyncio)
 - **FastAPI + Uvicorn** for HTTP (`switchyard[server]`), **sse-starlette** for SSE streaming
 - **OpenAI SDK** (`openai>=2.30`) — primary client; the translation engine converts all inbound formats to Chat Completions
 - **Anthropic SDK** (`anthropic>=0.94`)
@@ -254,7 +254,7 @@ uvicorn.run(build_switchyard_app(switchyard), port=4000)
 ## Code Style
 
 - **Line length**: 100 chars (ruff, E501 ignored)
-- **Target version**: Python 3.10 — use `X | Y` union syntax
+- **Target version**: Python 3.12 — use `X | Y` union syntax
 - **Imports**: sorted by ruff (`I` rules). Use `TYPE_CHECKING` guards for circular imports.
 - **File naming**: file name = `snake_case` of its primary class. One class per file when practical.
 - **Type hints**: throughout. `py.typed` marker present; mypy runs strict.

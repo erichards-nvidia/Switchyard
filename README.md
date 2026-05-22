@@ -390,7 +390,7 @@ See [INSTALLATION.md](INSTALLATION.md) for a full breakdown of what each extra a
 
 ## Requirements
 
-- Python 3.10+
+- Python 3.12+
 - macOS or Linux
 - API keys for your chosen backend (OpenAI, Anthropic, etc.)
 

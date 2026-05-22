@@ -759,6 +759,7 @@ class TestConvertChatResponseToResponses:
                 "prompt_tokens": 100,
                 "completion_tokens": 50,
                 "total_tokens": 150,
+                "completion_tokens_details": {"reasoning_tokens": 12},
             },
         }
         result = _chat_response_to_responses(response)
@@ -766,6 +767,7 @@ class TestConvertChatResponseToResponses:
         assert result["usage"]["input_tokens"] == 100
         assert result["usage"]["output_tokens"] == 50
         assert result["usage"]["total_tokens"] == 150
+        assert result["usage"]["output_tokens_details"] == {"reasoning_tokens": 12}
 
     def test_response_object_with_model_dump(self):
         """Test with a response object that has model_dump (like litellm responses)."""

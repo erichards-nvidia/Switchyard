@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Typed, composable LLM routing with request/response translation and multi-backend orchestration"
 readme = "README.md"
 license = "Apache-2.0"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 authors = [{ name = "NVIDIA Corporation" }]
 maintainers = [{ name = "NVIDIA Corporation" }]
 keywords = ["llm", "switchyard", "routing", "routellm", "openai", "nemo"]
@@ -16,8 +16,6 @@ classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
     "Programming Language :: Python :: 3 :: Only",
-    "Programming Language :: Python :: 3.10",
-    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Topic :: Software Development :: Libraries :: Python Modules",
@@ -95,6 +93,10 @@ dev = [
     "httpx>=0.28.1,<1.0",
     "socksio>=1.0.0,<2.0",
     "prometheus-client>=0.21.0,<1.0",
+    # Harbor is needed for local evaluation runs. Keep it in the dev group so
+    # normal checkout installs get the canonical benchmark CLI, while package
+    # users still do not see it in published metadata.
+    "harbor @ git+https://github.com/harbor-framework/harbor.git@v0.6.4",
     "switchyard[server]",
 ]
 docs = [

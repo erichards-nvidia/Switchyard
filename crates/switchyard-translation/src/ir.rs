@@ -226,6 +226,7 @@ pub struct Usage {
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     pub total_tokens: Option<u64>,
+    pub reasoning_tokens: Option<u64>,
 }
 
 /// Normalized reason a model stopped producing output.

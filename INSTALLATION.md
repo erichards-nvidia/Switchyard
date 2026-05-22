@@ -207,10 +207,8 @@ This includes:
 
 ## Version Compatibility
 
-Switchyard requires Python 3.10 or later.
+Switchyard requires Python 3.12 or later.
 
 Supported versions:
-- Python 3.10
-- Python 3.11
 - Python 3.12
 - Python 3.13

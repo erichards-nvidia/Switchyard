@@ -1058,19 +1058,34 @@ pub(crate) fn decode_openai_usage(value: Option<&Value>) -> Usage {
         input_tokens: value.get("prompt_tokens").and_then(Value::as_u64),
         output_tokens: value.get("completion_tokens").and_then(Value::as_u64),
         total_tokens: value.get("total_tokens").and_then(Value::as_u64),
+        reasoning_tokens: value
+            .get("completion_tokens_details")
+            .and_then(|details| details.get("reasoning_tokens"))
+            .or_else(|| {
+                value
+                    .get("output_tokens_details")
+                    .and_then(|details| details.get("reasoning_tokens"))
+            })
+            .and_then(Value::as_u64),
     }
 }
 
 /// Encodes normalized usage into OpenAI Chat usage JSON.
 pub(crate) fn encode_openai_usage(usage: &Usage) -> Value {
-    json!({
+    let mut value = json!({
         "prompt_tokens": usage.input_tokens.unwrap_or(0),
         "completion_tokens": usage.output_tokens.unwrap_or(0),
         "total_tokens": usage
             .total_tokens
             .or_else(|| Some(usage.input_tokens.unwrap_or(0) + usage.output_tokens.unwrap_or(0)))
             .unwrap_or(0),
-    })
+    });
+    if let Some(reasoning_tokens) = usage.reasoning_tokens {
+        value["completion_tokens_details"] = json!({
+            "reasoning_tokens": reasoning_tokens,
+        });
+    }
+    value
 }
 
 /// Maps OpenAI finish reasons to normalized stop reasons.

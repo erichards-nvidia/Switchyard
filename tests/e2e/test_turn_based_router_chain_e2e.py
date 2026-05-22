@@ -104,8 +104,8 @@ def _build_full_chain(
 ) -> tuple[list[RequestProcessor], LLMBackend]:
     """Build (request_processors, multi-tier backend) for the turn-based chain.
 
-    Mirrors ``_build_switchyard`` in ``benchmark/run_turn_based_router_server.py``
-    but in-process with direct OpenAiPassthrough-equivalent tier
+    Mirrors the turn-based routing benchmark chain in-process with direct
+    OpenAiPassthrough-equivalent tier
     backends (via :meth:`DeterministicRoutingLLMBackend.from_tiers`,
     which builds standard OpenAI / Anthropic backends from
     :class:`LlmTarget` config).  No stats wrapping — the router itself

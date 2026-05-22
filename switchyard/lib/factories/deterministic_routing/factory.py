@@ -3,9 +3,9 @@
 
 """Deterministic (LLM-classifier) routing :class:`MiddlewareFactory`.
 
-Promotes the inline chain assembly from
-``benchmark/run_llm_classifier_server.py`` into a first-class factory so
-the launcher CLI and standalone embedders can share one chain shape.
+Builds the validated LLM-classifier chain as a first-class factory so the
+launcher CLI, ``switchyard serve`` routing profiles, and standalone embedders
+can share one chain shape.
 
 Chain shape::
 

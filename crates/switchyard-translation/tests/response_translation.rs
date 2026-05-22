@@ -82,6 +82,46 @@ fn anthropic_message_response_translates_to_openai_chat_completion() -> TestResu
     Ok(())
 }
 
+// Verifies Responses usage details survive when translating back to Chat Completions.
+#[test]
+fn responses_reasoning_usage_translates_to_openai_chat_usage_details() -> TestResult {
+    let engine = TranslationEngine::default();
+    let body = json!({
+        "id": "resp_test",
+        "object": "response",
+        "model": "gpt-reasoning",
+        "status": "completed",
+        "output": [{
+            "type": "message",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": "Visible answer"}]
+        }],
+        "usage": {
+            "input_tokens": 10,
+            "output_tokens": 5,
+            "total_tokens": 15,
+            "output_tokens_details": {"reasoning_tokens": 3}
+        }
+    });
+
+    let output = engine
+        .translate_response(
+            WireFormat::OpenAiResponses,
+            WireFormat::OpenAiChat,
+            &body,
+            &TranslationPolicy::default(),
+        )?
+        .body;
+
+    assert_eq!(output["usage"]["prompt_tokens"], 10);
+    assert_eq!(output["usage"]["completion_tokens"], 5);
+    assert_eq!(
+        output["usage"]["completion_tokens_details"],
+        json!({"reasoning_tokens": 3})
+    );
+    Ok(())
+}
+
 // Verifies Anthropic thinking response blocks become OpenAI reasoning_content.
 #[test]
 fn anthropic_thinking_response_translates_to_openai_reasoning_content() -> TestResult {
@@ -130,7 +170,12 @@ fn openai_reasoning_response_translates_to_responses_reasoning_item() -> TestRes
             },
             "finish_reason": "stop"
         }],
-        "usage": {"prompt_tokens": 4, "completion_tokens": 3, "total_tokens": 7}
+        "usage": {
+            "prompt_tokens": 4,
+            "completion_tokens": 3,
+            "total_tokens": 7,
+            "completion_tokens_details": {"reasoning_tokens": 2}
+        }
     });
 
     let output = engine
@@ -149,6 +194,10 @@ fn openai_reasoning_response_translates_to_responses_reasoning_item() -> TestRes
     );
     assert_eq!(output["output"][1]["type"], "message");
     assert_eq!(output["output"][1]["content"][0]["text"], "Visible answer");
+    assert_eq!(
+        output["usage"]["output_tokens_details"],
+        json!({"reasoning_tokens": 2})
+    );
     Ok(())
 }
 

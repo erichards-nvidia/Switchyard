@@ -30,7 +30,7 @@ Pair with [`switchyard-codebase-exploration`](../switchyard-codebase-exploration
 | Standalone proxy server (no agent) | `switchyard serve --routing-profiles routes.yaml --port 4000` |
 | Add a CLI flag that affects routing | Almost always wrong — push the change into the YAML schema (`switchyard/cli/route_bundle.py`) instead. The launcher CLI is frozen at `--model` / `--routing-profiles` / `--deterministic`. |
 | Add a deterministic-routing trio | Edit `switchyard/lib/factories/deterministic_routing/deterministic_routing_presets.py` — add a `@staticmethod` on `DeterministicRoutingPresets` that returns a fully-specified `DeterministicRoutingConfig`. The launcher's `--deterministic` is bound to `coding_agent_default` today; future presets can land beside it. |
-| Modify the codex launcher | Edit `switchyard/cli/launchers/codex_cli_launcher.py` — keep chain assembly inside `_build_codex_switchyard` / `launch_codex_deterministic_routing`, both of which delegate to `SwitchyardRecipes` |
+| Modify the codex launcher | Edit `switchyard/cli/launchers/codex_cli_launcher.py`; shared Codex model-catalog helpers live in `switchyard/cli/launchers/codex_model_catalog.py`. Keep chain assembly inside `_build_codex_switchyard` / `launch_codex_deterministic_routing`, both of which delegate to `SwitchyardRecipes` |
 | Look up which model goes where | Read `switchyard/cli/model_catalog/model_discovery.py` (`fetch_model_ids`), `switchyard/cli/route_bundle.py` (`build_registry_from_bundle`), and `switchyard/lib/registry_builders.py` — also see [Model Registration Map](#model-registration-map) |
 | Inspect saved defaults | Run `switchyard status` (reads `switchyard/cli/config/user_config.py`) |
 | Persist a routing-profile YAML bundle | `switchyard configure --routing-profiles PATH` — parses YAML and stores the dict under `UserConfig.routing_profiles`. Used by `switchyard serve` (when `--routing-profiles` is omitted) and `switchyard launch claude/codex` (when neither `--model` nor `--routing-profiles` is on the CLI). |
@@ -55,7 +55,7 @@ Pair with [`switchyard-codebase-exploration`](../switchyard-codebase-exploration
 
 - Codex talks `POST /v1/responses`, so the single-tier chain pins `BackendFormat.OPENAI` instead of `AUTO` — no native-Anthropic probe.
 - Codex's `openai` provider ignores `OPENAI_BASE_URL`. The launcher injects a transient `switchyard` provider via repeated `-c` flags rather than env vars; `~/.codex/config.toml` is never touched.
-- The `/model` picker in Codex is populated by a temporary JSON catalog file (`_write_codex_model_catalog`) cloned from `codex debug models --bundled`, not env vars.
+- The `/model` picker in Codex is populated by a temporary JSON catalog file (`_write_codex_model_catalog` in `switchyard/cli/launchers/codex_model_catalog.py`) cloned from `codex debug models --bundled`, not env vars.
 
 Both launchers route through `SwitchyardRecipes` — every chain decision lives there or in the YAML route-bundle parser.
 

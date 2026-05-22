@@ -15,10 +15,10 @@ The plan is *only* prefilled into the executor's request — it is never
 echoed back to the client.  Plans guide one turn of executor
 generation and do not persist into the agent harness's conversation
 history.  See the benchmark results in
-``.agents/skills/tb-lite-plan-executor/SKILL.md`` for the rationale:
-echoing plans into the response broke strict-JSON parsers downstream
-(terminus-2 reported ``Extra text detected before JSON object``) and
-provided no measurable lift over a no-planner baseline.
+the project history for the rationale: echoing plans into the response
+broke strict-JSON parsers downstream (terminus-2 reported ``Extra text
+detected before JSON object``) and provided no measurable lift over a
+no-planner baseline.
 
 Independent of :mod:`switchyard.router.llm_classifier`: the planner
 does not read :class:`RouteSignals` or the tier decision, and the

@@ -239,10 +239,7 @@ class PlanningConfig(BaseModel):
     #: unknown ``chat_template_kwargs`` field — verified empirically:
     #: Anthropic Opus on Bedrock 400s with ``"chat_template_kwargs: Extra
     #: inputs are not permitted"``.  Callers using a DeepSeek planner
-    #: must set this to ``True`` explicitly.  The
-    #: ``benchmark/run_plan_executor_server.py`` and
-    #: ``benchmark/launch_plan_executor.py`` entrypoints auto-detect
-    #: from the planner model name.
+    #: must set this to ``True`` explicitly.
     disable_reasoning: bool = False
 
     #: Sampling temperature for the planner call.  ``0.0`` (default)
@@ -290,9 +287,7 @@ class PlanningConfig(BaseModel):
     #: Throttle the planner LLM call to roughly every ``cadence_n``
     #: assistant turns.  Default ``2`` empirically beat both ``1``
     #: (every turn, expensive + noisy) and ``4`` (too sparse) on the
-    #: TB-Lite Nemotron-Nano sweep: see
-    #: ``.agents/skills/tb-lite-plan-executor/SKILL.md`` for the
-    #: comparison table.
+    #: TB-Lite Nemotron-Nano sweep.
     #:
     #: Turn counting is implicit: the processor scans
     #: ``request.body["messages"]`` for ``role: "assistant"`` entries
@@ -907,8 +902,7 @@ def _inject_plan(request: ChatRequest, wrapped_plan: str) -> None:
     OpenAI Chat / native Anthropic / OSS-on-NIH vLLM all qualify.
     NIH's LiteLLM-Bedrock-Anthropic shim does NOT — Bedrock-hosted
     Anthropic models cannot serve as the executor under this
-    primitive.  See the ``tb-lite-plan-executor`` skill for the full
-    contract.
+    primitive.
     """
     body = getattr(request, "body", None)
     if not isinstance(body, dict):

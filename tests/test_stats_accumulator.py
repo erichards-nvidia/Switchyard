@@ -127,7 +127,7 @@ async def test_classifier_usage_recorded_into_separate_bucket():
 async def test_cost_estimate_total_includes_classifier_overhead():
     """Headline ``cost_estimate.total_cost`` is backend + classifier.
 
-    Existing consumers (``run_sequential.py``, dashboards) read
+    Existing consumers (baseline manifests, dashboards) read
     ``total_cost`` and don't know about the new classifier bucket; the
     accumulator must roll the two together so those readers reflect
     true spend.

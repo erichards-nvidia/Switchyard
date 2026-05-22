@@ -8,7 +8,7 @@ Houses three independent kinds of router-related primitives:
 * :mod:`switchyard.router.llm_classifier` — LLM-classifier-based
   deterministic routing.  Graduated from
   ``switchyard.experimental.deterministic_routing`` after end-to-end
-  validation on TB Lite (see ``.agents/skills/tb-lite-llm-classifier``).
+  validation on TB Lite.
   Symbols are re-exported at the top of this module for backwards
   compatibility with the original graduation surface.
 

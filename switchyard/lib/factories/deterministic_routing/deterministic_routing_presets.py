@@ -10,10 +10,9 @@ matching profile.  Callers vary only the per-deployment knobs (``api_key``,
 The shipping default :meth:`DeterministicRoutingPresets.coding_agent_default`
 is the trio validated end-to-end on the 100-task
 ``openthoughts-tblite@2.0`` Terminal-Bench sweep at 2026-05 — 88.0%
-classifier solve vs 84.9% force-strong at ~−25% cost vs all-strong (see
-``.agents/skills/tb-lite-llm-classifier/SKILL.md``). Use this for any
-coding-agent launcher (Claude Code, Codex, Cursor) unless you have a
-strong reason to deviate.
+classifier solve vs 84.9% force-strong at ~−25% cost vs all-strong. Use
+this for any coding-agent launcher (Claude Code, Codex, Cursor) unless you
+have a strong reason to deviate.
 
 Example::
 

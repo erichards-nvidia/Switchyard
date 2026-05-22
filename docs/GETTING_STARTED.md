@@ -4,7 +4,7 @@ This guide walks you through setting up Switchyard and running your first reques
 
 ## Prerequisites
 
-- Python 3.10 or later
+- Python 3.12 or later
 - macOS or Linux
 - An API key for your chosen backend (OpenAI, Anthropic, etc.)
 

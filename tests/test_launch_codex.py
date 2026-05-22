@@ -25,13 +25,15 @@ from switchyard.cli.launchers.codex_cli_launcher import (
     _EXIT_BINARY_NOT_FOUND,
     _EXIT_SIGINT,
     _PROVIDER_ID,
-    _build_codex_model_catalog,
-    _fallback_codex_model_template,
     _find_codex_binary,
     _find_free_port,
     _ModelRewriteRequestProcessor,
     _provider_overrides,
     launch_codex,
+)
+from switchyard.cli.launchers.codex_model_catalog import (
+    _build_codex_model_catalog,
+    _fallback_codex_model_template,
 )
 from switchyard.cli.launchers.launch_intake_config import LaunchIntakeConfig
 from switchyard.lib.middleware_registry import MiddlewareRegistry
@@ -216,7 +218,7 @@ class TestCodexModelCatalog:
             "base_instructions": "template instructions",
         }
         monkeypatch.setattr(
-            "switchyard.cli.launchers.codex_cli_launcher._load_codex_model_template",
+            "switchyard.cli.launchers.codex_model_catalog._load_codex_model_template",
             lambda codex_bin: template,
         )
 
@@ -278,7 +280,7 @@ def _mock_ready_and_tty(monkeypatch):
         lambda: False,
     )
     monkeypatch.setattr(
-        "switchyard.cli.launchers.codex_cli_launcher._load_codex_model_template",
+        "switchyard.cli.launchers.codex_model_catalog._load_codex_model_template",
         lambda codex_bin: _fallback_codex_model_template(),
     )
 

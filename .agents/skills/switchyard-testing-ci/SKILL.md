@@ -61,7 +61,7 @@ The hard GitHub Actions gates live in `.github/workflows/ci.yml`:
 
 - `uv run ruff check .`
 - SPDX header check for every Python file found by CI, including `.agents/skills/**/scripts/*.py`
-- `uv run pytest tests/ -v` on Python 3.10, 3.11, and 3.12
+- `uv run pytest tests/ -v` on Python 3.12 and 3.13
 - Rust workspace gate: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
   and `cargo test --workspace`
 - slim-install smoke: isolated `uv run --with` default install/import checks, heavy-package
