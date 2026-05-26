@@ -117,12 +117,13 @@ switchyard launch claude [OPTIONS] [-- CLAUDE_ARGS...]
 
 ## Deterministic (LLM-classifier) routing
 
-`switchyard launch claude --deterministic` (and `switchyard launch codex --deterministic`) wires the launcher to the **LLM-classifier deterministic routing chain**. For each request a cheap classifier LLM inspects the recent turns and routes to strong or weak based on the classifier's read of difficulty / tool-planning / scope — **content-aware, not a coin flip**. There is no `--strong-probability` knob; the actual split is a function of the traffic mix.
+`switchyard launch claude --deterministic` (and `switchyard launch codex --deterministic` / `switchyard launch openclaw --deterministic`) wires the launcher to the **LLM-classifier deterministic routing chain**. For each request a cheap classifier LLM inspects the recent turns and routes to strong or weak based on the classifier's read of difficulty / tool-planning / scope — **content-aware, not a coin flip**. There is no `--strong-probability` knob; the actual split is a function of the traffic mix.
 
 ```bash
 export NVIDIA_API_KEY="your-nvidia-key"
 switchyard launch claude --deterministic    # zero other flags
 switchyard launch codex --deterministic     # zero other flags
+switchyard launch openclaw --deterministic  # zero other flags
 ```
 
 The flag opts in to the validated TB-Lite coding-agent trio (no model flags required):

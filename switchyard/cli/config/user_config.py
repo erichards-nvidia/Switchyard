@@ -24,7 +24,7 @@ CONFIG_DIR_ENV_VAR = "SWITCHYARD_CONFIG_DIR"
 CONFIG_FILENAME = "config.json"
 CREDENTIALS_FILENAME = "credentials.json"
 
-LaunchTarget = Literal["claude", "codex"]
+LaunchTarget = Literal["claude", "codex", "openclaw"]
 LaunchRouteType = Literal["single", "random", "deterministic"]
 PRIMARY_TIER = "primary"
 WEAK_TIER = "weak"
@@ -315,7 +315,7 @@ def load_user_config(config_dir: Path | None = None) -> UserConfig:
 
     launch_data = _mapping_value(data, "launch")
     launch: dict[LaunchTarget, LaunchConfig] = {}
-    for target in ("claude", "codex"):
+    for target in ("claude", "codex", "openclaw"):
         raw_launch = launch_data.get(target)
         if not isinstance(raw_launch, dict):
             continue
@@ -355,7 +355,7 @@ def load_user_credentials(config_dir: Path | None = None) -> UserCredentials:
 
     launch_data = _mapping_value(data, "launch")
     launch: dict[LaunchTarget, LaunchCredentials] = {}
-    for target in ("claude", "codex"):
+    for target in ("claude", "codex", "openclaw"):
         raw_launch = launch_data.get(target)
         if not isinstance(raw_launch, dict):
             continue

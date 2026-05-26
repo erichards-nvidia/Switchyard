@@ -14,6 +14,9 @@ Subcommands:
                     and exit (replaces the old ``verify claude``).
     launch codex    Spawn OpenAI Codex CLI against a proxy. Same shape as
                     ``launch claude``, including ``--smoke``.
+    launch openclaw Spawn OpenClaw against a proxy via a transient
+                    ``openclaw.json`` workspace. Same shape as
+                    ``launch claude``, including ``--smoke``.
     verify          Run the proxy + backend e2e checklist (no harness binary).
     configure       Interactive setup wizard for saved defaults. ``--show``
                     (optionally with ``--check`` for a live ``GET /models``
@@ -30,6 +33,8 @@ Examples::
     switchyard launch codex  --model openai/openai/gpt-5.2 \\
         --routing-profiles ~/.config/switchyard/profiles.yaml
     switchyard launch codex  --smoke --model nvidia/moonshotai/kimi-k2.5
+    switchyard launch openclaw --model nvidia/moonshotai/kimi-k2.5
+    switchyard launch openclaw --smoke --model nvidia/moonshotai/kimi-k2.5
     switchyard verify --model openai/openai/gpt-5.2
 
 Routing policies that used to be top-level CLI verbs (``passthrough``,
@@ -61,6 +66,7 @@ from switchyard.cli.intake_cli_config import IntakeCliConfig
 from switchyard.cli.launch_command import (
     cmd_launch_claude,
     cmd_launch_codex,
+    cmd_launch_openclaw,
 )
 from switchyard.cli.route_bundle import load_route_bundle_registry
 from switchyard.lib.factories.intake_sink import (
@@ -275,6 +281,10 @@ def _cmd_launch_claude(args: argparse.Namespace) -> None:
 
 def _cmd_launch_codex(args: argparse.Namespace) -> None:
     cmd_launch_codex(args)
+
+
+def _cmd_launch_openclaw(args: argparse.Namespace) -> None:
+    cmd_launch_openclaw(args)
 
 
 # ---------------------------------------------------------------------------
@@ -648,10 +658,10 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     cfg.add_argument(
         "--target", type=str, default="all",
-        choices=("all", "provider", "claude", "codex"),
+        choices=("all", "provider", "claude", "codex", "openclaw"),
         help=(
             "Which defaults to configure: provider credentials only, "
-            "Claude Code, Codex, or all (default: all)"
+            "Claude Code, Codex, OpenClaw, or all (default: all)"
         ),
     )
     cfg.add_argument(
@@ -692,6 +702,18 @@ def _build_parser() -> argparse.ArgumentParser:
     cfg.add_argument(
         "--codex-api-key", type=str, default=None,
         help="Codex model API-key override. Omit to use the default API key.",
+    )
+    cfg.add_argument(
+        "--openclaw-model", type=str, default=None,
+        help="OpenClaw default model. Omit to select from GET /models.",
+    )
+    cfg.add_argument(
+        "--openclaw-base-url", type=str, default=None,
+        help="OpenClaw model endpoint override. Omit to use the default base URL.",
+    )
+    cfg.add_argument(
+        "--openclaw-api-key", type=str, default=None,
+        help="OpenClaw model API-key override. Omit to use the default API key.",
     )
     cfg.add_argument(
         "--routing-profiles", type=str, default=None, metavar="PATH",
@@ -945,6 +967,110 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     cx.set_defaults(func=_cmd_launch_codex)
 
+    # -- launch openclaw --
+    ow = launch_sub.add_parser(
+        "openclaw",
+        help="Launch OpenClaw with a proxy (one terminal, one command)",
+        description=(
+            "Starts a proxy on an auto-picked free local port, then "
+            "spawns `openclaw chat` (alias for `openclaw tui --local`) "
+            "against a transient OpenClaw "
+            "workspace (OPENCLAW_STATE_DIR / OPENCLAW_HOME / "
+            "OPENCLAW_CONFIG_PATH point at a tempdir) — the user's "
+            "real ~/.openclaw/ (sessions, channels, plugins) is "
+            "untouched.\n\n"
+            "OpenClaw talks to the proxy via OpenAI Chat Completions "
+            "(/v1/chat/completions); the proxy translates as needed for "
+            "the upstream backend. Proxy and the transient workspace "
+            "are torn down when openclaw exits.\n\n"
+            "Two modes:\n"
+            "  --model X                  single-model passthrough — every "
+            "request is rewritten to model=X and forwarded to --base-url. "
+            "Falls back to the configured OpenClaw model when omitted.\n"
+            "  --routing-profiles PATH    serve a YAML bundle of routes "
+            "(random, RouteLLM, latency-service, passthrough, …) on top of "
+            "the launcher. --model becomes optional — the first YAML route "
+            "is used as the initial OpenClaw model."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    ow.add_argument(
+        "--model", type=str, default=None,
+        help=(
+            "Single-model passthrough: model name on the backend "
+            "(e.g. nvidia/moonshotai/kimi-k2.5). Falls back to `configure` "
+            "defaults. Optional when --routing-profiles is given."
+        ),
+    )
+    ow.add_argument(
+        "--base-url", type=str, default=None,
+        help=(
+            "Backend base URL (default: "
+            f"{_DEFAULT_INFERENCE_HUB_BASE_URL}, or NVIDIA_BASE_URL / "
+            "OPENAI_BASE_URL env var)."
+        ),
+    )
+    ow.add_argument(
+        "--api-key", type=str, default=None,
+        help=(
+            "API key (falls back to NVIDIA_API_KEY, OPENAI_API_KEY, "
+            "user config, secrets.json)"
+        ),
+    )
+    ow.add_argument(
+        "--no-model-discovery", action="store_true",
+        help="First-run setup: skip GET /models and type the model manually",
+    )
+    ow.add_argument(
+        "--routing-profiles", type=str, default=None, metavar="PATH",
+        help=(
+            "Path to a routing-profiles YAML file (same schema as "
+            "`switchyard serve --routing-profiles`). Routes are merged on top of the "
+            "launcher's auto-built registry; YAML wins on id conflict. "
+            "`--model` becomes optional — the first YAML route is used as "
+            "the initial OpenClaw model when no `--model` is given."
+        ),
+    )
+    ow.add_argument(
+        "--no-tui", action="store_true",
+        help="First-run setup: use plain text prompts instead of the TUI selector",
+    )
+    ow.add_argument(
+        "--reconfigure", action="store_true",
+        help="Run OpenClaw setup before launching, even if defaults already exist",
+    )
+    ow.add_argument(
+        "--dry-run", action="store_true",
+        help="Print resolved launch settings without starting the proxy or OpenClaw",
+    )
+    ow.add_argument(
+        "--port", type=int, default=None,
+        help="Proxy port (default: auto-pick free port)",
+    )
+    ow.add_argument(
+        "--timeout", type=float, default=None,
+        help="Request timeout in seconds for the backend LLM client",
+    )
+    ow.add_argument(
+        "--smoke", action="store_true",
+        help=(
+            "Smoke-test mode: start the proxy, run one openclaw round-trip "
+            "(non-interactive, JSON envelope), assert exit 0, and exit. "
+            "Ignores --dry-run and --routing-profiles routing complexity — "
+            "uses the primary tier model for the smoke check."
+        ),
+    )
+    _add_launch_deterministic_args(ow)
+    _add_launch_intake_args(ow)
+    ow.add_argument(
+        "openclaw_args", nargs=argparse.REMAINDER,
+        help=(
+            "Args forwarded to `openclaw chat` "
+            "(prefix with `--`, e.g. `-- --message 'hi' --thinking high`)"
+        ),
+    )
+    ow.set_defaults(func=_cmd_launch_openclaw)
+
     def _launch_help(args: argparse.Namespace) -> None:  # noqa: ARG001
         launch.print_help()
         raise SystemExit(1)
@@ -965,8 +1091,8 @@ def _build_parser() -> argparse.ArgumentParser:
             "Fast (~1-3s on a healthy stack), no extra dependencies. "
             "Suitable for K8s readiness probes and pre-deployment "
             "smoke tests.  For harness-driven smoke tests (spawn "
-            "claude/codex against the proxy), use `launch claude "
-            "--smoke` / `launch codex --smoke`."
+            "claude/codex/openclaw against the proxy), use "
+            "`launch {claude,codex,openclaw} --smoke`."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )

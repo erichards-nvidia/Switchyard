@@ -212,6 +212,7 @@ def maybe_bootstrap_launch_config(
         reuse_existing_provider=True,
         claude_model=args.model if target == "claude" else None,
         codex_model=args.model if target == "codex" else None,
+        openclaw_model=args.model if target == "openclaw" else None,
         claude_base_url=None,
         claude_api_key=None,
         claude_weak_base_url=None,
@@ -220,12 +221,19 @@ def maybe_bootstrap_launch_config(
         codex_api_key=None,
         codex_weak_base_url=None,
         codex_weak_api_key=None,
+        openclaw_base_url=None,
+        openclaw_api_key=None,
+        openclaw_weak_base_url=None,
+        openclaw_weak_api_key=None,
         claude_routing=None,
         codex_routing=None,
+        openclaw_routing=None,
         claude_weak_model=None,
         codex_weak_model=None,
+        openclaw_weak_model=None,
         claude_strong_probability=None,
         codex_strong_probability=None,
+        openclaw_strong_probability=None,
         no_model_discovery=getattr(args, "no_model_discovery", False),
         no_tui=getattr(args, "no_tui", False),
     )
@@ -334,15 +342,20 @@ def _run_launch_smoke(
 ) -> None:
     """Dispatch the harness-driven smoke checklist and exit.
 
-    ``--smoke`` on ``launch claude`` / ``launch codex`` runs
-    :func:`verify_claude` / :func:`verify_codex` and exits with their
-    return code. Skips deterministic-routing / routing-profile
-    materialization — the smoke test validates the primary-tier
-    passthrough path, which is what the old ``verify {claude,codex}``
-    subcommands exercised. ``raise SystemExit(returncode)`` returns
-    control to the user without spawning the interactive harness.
+    ``--smoke`` on ``launch claude`` / ``launch codex`` / ``launch openclaw``
+    runs :func:`verify_claude` / :func:`verify_codex` /
+    :func:`verify_openclaw` and exits with their return code. Skips
+    deterministic-routing / routing-profile materialization — the smoke
+    test validates the primary-tier passthrough path, which is what the
+    old ``verify {claude,codex}`` subcommands exercised.
+    ``raise SystemExit(returncode)`` returns control to the user without
+    spawning the interactive harness.
     """
-    from switchyard.server.verify import verify_claude, verify_codex
+    from switchyard.server.verify import (
+        verify_claude,
+        verify_codex,
+        verify_openclaw,
+    )
 
     if not model:
         raise SystemExit(
@@ -354,7 +367,12 @@ def _run_launch_smoke(
             f"launch {target} --smoke: no API key resolved. Set --api-key, "
             "an API key env var, or run `switchyard configure`."
         )
-    verifier = verify_claude if target == "claude" else verify_codex
+    verifiers = {
+        "claude": verify_claude,
+        "codex": verify_codex,
+        "openclaw": verify_openclaw,
+    }
+    verifier = verifiers[target]
     raise SystemExit(verifier(
         model=model,
         base_url=connectivity.base_url,
@@ -753,6 +771,190 @@ def cmd_launch_codex(args: argparse.Namespace) -> None:
     ))
 
 
+def cmd_launch_openclaw(args: argparse.Namespace) -> None:
+    """Start a proxy and spawn ``openclaw chat`` against it.
+
+    Same shape as :func:`cmd_launch_claude` / :func:`cmd_launch_codex`:
+    single ``--model``, ``--routing-profiles FILE``, or
+    ``--deterministic``. The launcher writes a transient
+    ``openclaw.json`` in a tempdir and points OpenClaw at it via
+    ``OPENCLAW_STATE_DIR`` / ``OPENCLAW_HOME`` / ``OPENCLAW_CONFIG_PATH``
+    — the user's real ``~/.openclaw/`` (sessions, channels, plugins)
+    stays untouched.
+
+    ``--smoke`` dispatches to :func:`verify_openclaw` and exits with its
+    return code — same shape as ``launch claude/codex --smoke``.
+    """
+    from switchyard.cli.launchers.launcher_runtime import ensure_system_ssl_trust
+    from switchyard.cli.launchers.openclaw_launcher import (
+        launch_openclaw,
+        launch_openclaw_deterministic_routing,
+    )
+
+    ensure_system_ssl_trust()
+
+    deterministic = _deterministic_mode_requested(args)
+    routing_profiles = (
+        getattr(args, "routing_profiles", None) if deterministic
+        else _resolve_routing_profiles(args)
+    )
+    if deterministic and routing_profiles:
+        raise SystemExit(
+            "launch openclaw: --deterministic and --routing-profiles are "
+            "mutually exclusive."
+        )
+    if not args.dry_run and not getattr(args, "smoke", False):
+        maybe_bootstrap_launch_config(
+            args,
+            target="openclaw",
+            api_key_env_vars=(
+                "NVIDIA_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
+            ),
+        )
+    configured_launch = load_user_config().launch_target("openclaw")
+    configured_route = configured_launch.effective_route()
+    _warn_if_legacy_random_config(configured_route, target="openclaw")
+    route = route_from_launch_args(args, configured_route)
+    if not deterministic and not (routing_profiles and not route.model):
+        require_route_model(route, target="openclaw")
+
+    api_key, base_url = resolve_launch_connectivity(
+        args, api_key_env_vars=(
+            "NVIDIA_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
+        ),
+    )
+    primary_connectivity = resolve_route_tier_connectivity(
+        target="openclaw",
+        route=route,
+        tier=PRIMARY_TIER,
+        default_api_key=api_key,
+        default_base_url=base_url,
+    )
+    weak_connectivity = resolve_route_tier_connectivity(
+        target="openclaw",
+        route=route,
+        tier=WEAK_TIER,
+        default_api_key=api_key,
+        default_base_url=base_url,
+    )
+    openclaw_args = strip_forwarded_args(args.openclaw_args)
+
+    if getattr(args, "smoke", False):
+        _run_launch_smoke(
+            target="openclaw",
+            model=route.model,
+            connectivity=primary_connectivity,
+            port=args.port,
+            timeout=args.timeout,
+        )
+
+    if args.dry_run:
+        dry_run_classifier_model: str | None = None
+        dry_run_profile: str | None = None
+        dry_run_min_confidence: float | None = None
+        dry_run_route = route
+        if deterministic:
+            deterministic_config = build_deterministic_routing_config(
+                LaunchRouteConfig(
+                    type="deterministic",
+                    model=getattr(args, "model", None),
+                    weak_model=getattr(args, "weak_model", None),
+                ),
+                primary=placeholder_launch_tier_key(primary_connectivity),
+                weak=placeholder_launch_tier_key(weak_connectivity),
+                classifier_model=getattr(args, "classifier_model", None),
+                profile_name=getattr(args, "profile", None),
+                classifier_min_confidence=getattr(
+                    args, "classifier_min_confidence", None,
+                ),
+                backend_format=BackendFormat.OPENAI,
+                timeout=args.timeout,
+            )
+            dry_run_route = LaunchRouteConfig(
+                type="deterministic",
+                model=deterministic_config.strong.model,
+                weak_model=deterministic_config.weak.model,
+            )
+            dry_run_classifier_model = deterministic_config.classifier.model
+            dry_run_profile = deterministic_config.profile_name
+            dry_run_min_confidence = deterministic_config.classifier_min_confidence
+        print(format_dry_run(
+            target="openclaw",
+            route=dry_run_route,
+            base_url=primary_connectivity.base_url,
+            api_key_set=bool(primary_connectivity.api_key),
+            port=args.port,
+            timeout=args.timeout,
+            forwarded_args=openclaw_args,
+            classifier_model=dry_run_classifier_model,
+            profile=dry_run_profile,
+            classifier_min_confidence=dry_run_min_confidence,
+        ))
+        return
+
+    intake = resolve_launch_intake_config(
+        args, target="openclaw", default_app="openclaw-switchyard",
+    )
+
+    if deterministic:
+        primary_connectivity = require_launch_tier_key(
+            target="openclaw",
+            tier=PRIMARY_TIER,
+            connectivity=primary_connectivity,
+        )
+        weak_connectivity = placeholder_launch_tier_key(weak_connectivity)
+        deterministic_config = build_deterministic_routing_config(
+            LaunchRouteConfig(
+                type="deterministic",
+                model=getattr(args, "model", None),
+                weak_model=getattr(args, "weak_model", None),
+            ),
+            primary=primary_connectivity,
+            weak=weak_connectivity,
+            classifier_model=getattr(args, "classifier_model", None),
+            profile_name=getattr(args, "profile", None),
+            classifier_min_confidence=getattr(
+                args, "classifier_min_confidence", None,
+            ),
+            backend_format=BackendFormat.OPENAI,
+            timeout=args.timeout,
+        )
+        raise SystemExit(launch_openclaw_deterministic_routing(
+            config=deterministic_config,
+            port=args.port,
+            openclaw_args=openclaw_args,
+            intake=intake,
+            discovery_disabled=bool(getattr(args, "no_model_discovery", False)),
+        ))
+
+    if routing_profiles and not route.model:
+        from switchyard.cli.route_bundle import load_route_bundle_registry
+        yaml_reg = load_route_bundle_registry(routing_profiles)
+        if not yaml_reg.registered_models():
+            raise SystemExit(
+                "launch openclaw: --routing-profiles file has no routes; "
+                "pass --model or add at least one route."
+            )
+        initial = yaml_reg.registered_models()[0]
+    else:
+        primary_connectivity = require_launch_tier_key(
+            target="openclaw",
+            tier=PRIMARY_TIER,
+            connectivity=primary_connectivity,
+        )
+        initial = require_route_model(route, target="openclaw")
+    raise SystemExit(launch_openclaw(
+        model=initial,
+        base_url=primary_connectivity.base_url or "",
+        api_key=primary_connectivity.api_key or "dummy",
+        port=args.port,
+        timeout=args.timeout,
+        openclaw_args=openclaw_args,
+        intake=intake,
+        routing_profiles=routing_profiles,
+    ))
+
+
 def _warn_if_legacy_random_config(
     route: LaunchRouteConfig, *, target: str,
 ) -> None:
@@ -779,6 +981,7 @@ def _warn_if_legacy_random_config(
 __all__ = [
     "cmd_launch_claude",
     "cmd_launch_codex",
+    "cmd_launch_openclaw",
     "launch_requirements_satisfied",
     "maybe_bootstrap_launch_config",
     "resolve_launch_connectivity",

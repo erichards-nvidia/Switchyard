@@ -1,6 +1,6 @@
 ---
 name: switchyard-coding-agent-launchers
-description: Use when editing `switchyard launch claude` / `switchyard launch codex` or anything under `switchyard/cli/launchers/`, `switchyard/cli/launch_command.py`, `switchyard/cli/routing/`, `switchyard/cli/model_catalog/`, or `switchyard/cli/config/user_config.py`. Triggers on "modify the claude launcher", "wire codex to a new model", "add a CLI flag", "saved user defaults", "routing profiles", or "first-run configure".
+description: Use when editing `switchyard launch claude` / `switchyard launch codex` / `switchyard launch openclaw` or anything under `switchyard/cli/launchers/`, `switchyard/cli/launch_command.py`, `switchyard/cli/routing/`, `switchyard/cli/model_catalog/`, or `switchyard/cli/config/user_config.py`. Triggers on "modify the claude launcher", "wire codex to a new model", "add an openclaw launcher flag", "saved user defaults", "routing profiles", or "first-run configure".
 ---
 
 # Switchyard Coding-Agent Launchers
@@ -9,8 +9,8 @@ description: Use when editing `switchyard launch claude` / `switchyard launch co
 
 CLI launchers are **thin shells over `SwitchyardRecipes`**. The launcher surface is intentionally minimal — exactly two shapes:
 
-- `switchyard launch claude --model X` (single-model passthrough)
-- `switchyard launch claude --routing-profiles FILE` (YAML bundle layered on the launcher)
+- `switchyard launch {claude,codex,openclaw} --model X` (single-model passthrough)
+- `switchyard launch {claude,codex,openclaw} --routing-profiles FILE` (YAML bundle layered on the launcher)
 
 `--model` and `--routing-profiles` compose: when both are given, the launcher registers `--model` as its own chain and merges the YAML routes on top (YAML wins on id conflict). Every routing policy (random, RouteLLM, latency-aware, passthrough, noop) lives **only** in routing-profile YAML — there are no per-policy launcher flags or top-level `switchyard` subcommands for them.
 
@@ -26,11 +26,14 @@ Pair with [`switchyard-codebase-exploration`](../switchyard-codebase-exploration
 | Launch claude with a YAML route bundle | `switchyard launch claude --routing-profiles ~/.config/switchyard/profiles.yaml` |
 | Launch codex with a single model | `switchyard launch codex --model nvidia/moonshotai/kimi-k2.5` |
 | Launch codex single-model + YAML extras | `switchyard launch codex --model gpt-5.2 --routing-profiles profiles.yaml` |
-| Launch with LLM-classifier deterministic routing | `switchyard launch {claude,codex} --deterministic` (zero flags; baked TB-Lite trio) — override with `--model` / `--weak-model` / `--classifier-model` / `--profile` / `--classifier-min-confidence` |
+| Launch openclaw with a single model | `switchyard launch openclaw --model nvidia/moonshotai/kimi-k2.5` (spawns `openclaw chat` — alias for `openclaw tui --local` — against a transient `OPENCLAW_STATE_DIR`) |
+| Launch openclaw single-model + YAML extras | `switchyard launch openclaw --model gpt-5.2 --routing-profiles profiles.yaml` |
+| Launch with LLM-classifier deterministic routing | `switchyard launch {claude,codex,openclaw} --deterministic` (zero flags; baked TB-Lite trio) — override with `--model` / `--weak-model` / `--classifier-model` / `--profile` / `--classifier-min-confidence` |
 | Standalone proxy server (no agent) | `switchyard serve --routing-profiles routes.yaml --port 4000` |
 | Add a CLI flag that affects routing | Almost always wrong — push the change into the YAML schema (`switchyard/cli/route_bundle.py`) instead. The launcher CLI is frozen at `--model` / `--routing-profiles` / `--deterministic`. |
 | Add a deterministic-routing trio | Edit `switchyard/lib/factories/deterministic_routing/deterministic_routing_presets.py` — add a `@staticmethod` on `DeterministicRoutingPresets` that returns a fully-specified `DeterministicRoutingConfig`. The launcher's `--deterministic` is bound to `coding_agent_default` today; future presets can land beside it. |
 | Modify the codex launcher | Edit `switchyard/cli/launchers/codex_cli_launcher.py`; shared Codex model-catalog helpers live in `switchyard/cli/launchers/codex_model_catalog.py`. Keep chain assembly inside `_build_codex_switchyard` / `launch_codex_deterministic_routing`, both of which delegate to `SwitchyardRecipes` |
+| Modify the openclaw launcher | Edit `switchyard/cli/launchers/openclaw_launcher.py` — keep chain assembly inside `_build_switchyard` / `launch_openclaw_deterministic_routing`, both of which delegate to `SwitchyardRecipes`. Configuration is a transient `openclaw.json` written before spawn (`_build_openclaw_config` + `_write_openclaw_workspace`), pointed at via `OPENCLAW_STATE_DIR` / `OPENCLAW_HOME` / `OPENCLAW_CONFIG_PATH` env vars (`_openclaw_env`). |
 | Look up which model goes where | Read `switchyard/cli/model_catalog/model_discovery.py` (`fetch_model_ids`), `switchyard/cli/route_bundle.py` (`build_registry_from_bundle`), and `switchyard/lib/registry_builders.py` — also see [Model Registration Map](#model-registration-map) |
 | Inspect saved defaults | Run `switchyard configure --show` (reads `switchyard/cli/config/user_config.py`; renders via `render_status` in `switchyard/cli/status.py`) |
 | Persist a routing-profile YAML bundle | `switchyard configure --routing-profiles PATH` — parses YAML and stores the dict under `UserConfig.routing_profiles`. Used by `switchyard serve` (when `--routing-profiles` is omitted) and `switchyard launch claude/codex` (when neither `--model` nor `--routing-profiles` is on the CLI). |
@@ -57,7 +60,18 @@ Pair with [`switchyard-codebase-exploration`](../switchyard-codebase-exploration
 - Codex's `openai` provider ignores `OPENAI_BASE_URL`. The launcher injects a transient `switchyard` provider via repeated `-c` flags rather than env vars; `~/.codex/config.toml` is never touched.
 - The `/model` picker in Codex is populated by a temporary JSON catalog file (`_write_codex_model_catalog` in `switchyard/cli/launchers/codex_model_catalog.py`) cloned from `codex debug models --bundled`, not env vars.
 
-Both launchers route through `SwitchyardRecipes` — every chain decision lives there or in the YAML route-bundle parser.
+### `switchyard launch openclaw` — diffs only
+
+`switchyard/cli/launchers/openclaw_launcher.py` is closer to codex than to claude — the transient-config approach — but the override mechanism is a **file**, not `-c` flags:
+
+- OpenClaw talks `POST /v1/chat/completions` to the proxy via its `api: "openai-completions"` provider, so the single-tier chain pins `BackendFormat.OPENAI` (same as codex). No native-Anthropic probe.
+- OpenClaw has **no** per-invocation `--model` / `--base-url` / `--api-key` / `-c key=value` overrides. Endpoint and credential selection live exclusively in `~/.openclaw/openclaw.json` (JSON5). The launcher writes a transient `openclaw.json` to `tempfile.mkdtemp(prefix="switchyard-openclaw-")` declaring a `models.providers.switchyard` block (`baseUrl` → proxy, `apiKey: "${SWITCHYARD_API_KEY}"`, `api: "openai-completions"`, `models[]` catalog) and pins `agents.defaults.model.primary` to `switchyard/<model>`. Builders: `_build_openclaw_config` + `_write_openclaw_workspace`.
+- Three env vars point openclaw at the transient workspace (`_openclaw_env`): `OPENCLAW_STATE_DIR` (relocates state root — user's `~/.openclaw/` sessions / channels / plugins stay untouched), `OPENCLAW_HOME` (same precedence as `$HOME` inside `openclaw.mjs`), and `OPENCLAW_CONFIG_PATH` (explicit pointer at the transient JSON5). Plus `OPENCLAW_HIDE_BANNER=1` (we render our own banner) and `SWITCHYARD_API_KEY=switchyard` (the placeholder interpolated into the JSON5's `apiKey` template).
+- The launcher spawns `openclaw chat` — alias for `openclaw tui --local`, OpenClaw's interactive local-terminal-UI subcommand bound to the embedded agent runtime that reads our transient `openclaw.json`. Trailing `--` args land after `chat` so users can pass openclaw-native flags (`--message`, `--thinking`, `--session`, etc.) without colliding with our env-var injection. **Do not switch to `openclaw agent`** — that subcommand is a non-interactive one-shot turn (requires `-m/--message` and a session selector) and is reserved for the `launch openclaw --smoke` path (`switchyard/server/verify.py::_run_openclaw_prompt`).
+- Cleanup: the `finally` block in `_run_openclaw_with_switchyard` calls `_remove_openclaw_workspace` (`shutil.rmtree`) on the tempdir, including on Ctrl-C.
+- The `/model` picker is populated by the same JSON5 `models[]` + `agents.defaults.models` aliases — no separate catalog file (codex pattern), no env-var registration (claude pattern). YAML-registered routes from `--routing-profiles` extend `catalog_entries` so they surface in the picker.
+
+All three launchers route through `SwitchyardRecipes` — every chain decision lives there or in the YAML route-bundle parser.
 
 ## Model Registration Map
 
@@ -69,6 +83,7 @@ Which Switchyard surfaces register multiple models (and how a client picks one v
 | `switchyard launch claude --model X --routing-profiles FILE` | `_build_claude_switchyard` + `MiddlewareRegistry` wrap + merge | `MiddlewareRegistry` | `X` (launcher chain) + every route from FILE (YAML wins on id conflict) |
 | `switchyard launch claude --routing-profiles FILE` (no `--model`) | first YAML route id becomes the launcher's `--model`; then same as the row above | `MiddlewareRegistry` | every route from FILE |
 | `switchyard launch codex --model X` / `--routing-profiles` | mirrors the claude rows above via `_build_codex_switchyard` | `Switchyard` or `MiddlewareRegistry` | same shape as claude |
+| `switchyard launch openclaw --model X` / `--routing-profiles` | mirrors the claude rows above via `_build_switchyard` in `openclaw_launcher.py` | `Switchyard` or `MiddlewareRegistry` | same shape as claude / codex |
 | `switchyard serve --routing-profiles X.yaml` | `load_route_bundle_registry(path)` → `build_registry_from_bundle` | `MiddlewareRegistry` | one entry per YAML route key, plus tier passthroughs for `random_routing` routes, plus catalog entries when `discover: true`. `type: noop` routes use `SwitchyardRecipes.noop_recipe` under the hood. |
 
 **Single shared path for model-dispatch surfaces.** `switchyard launch claude/codex --routing-profiles` and `switchyard serve --routing-profiles` all converge on `load_route_bundle_registry` → `build_registry_from_bundle(bundle: RouteBundle)` in `switchyard/cli/route_bundle.py`. The differences are upstream of that call:
@@ -129,16 +144,19 @@ Defer to [`switchyard-testing-ci`](../switchyard-testing-ci/SKILL.md) for the br
 
 ```bash
 uv run pytest tests/test_launch_claude.py tests/test_launch_codex.py \
+  tests/test_launch_openclaw.py tests/test_launch_openclaw_deterministic.py \
   tests/test_launch_route_builder.py tests/test_user_config.py \
   tests/test_model_discovery.py tests/test_verify.py \
   tests/test_route_bundle.py -v --no-x
 ```
 
-When a change touches `uv pip install .` deps or anything imported at module top of `switchyard/cli/`, run the slim-install smoke gate. The decisive assertion is that the trimmed launcher help still works on a bare install:
+When a change touches `uv pip install .` deps or anything imported at module top of `switchyard/cli/`, run the slim-install smoke gate. The decisive assertion is that the trimmed launcher help still works on a bare install — check **all three** launchers since they each pull in their own private import graph:
 
 ```bash
-/tmp/switchyard-slim-smoke/bin/switchyard launch claude --help >/dev/null \
-  || { echo 'FAIL: launch claude --help broken on slim install'; exit 1; }
+for harness in claude codex openclaw; do
+  /tmp/switchyard-slim-smoke/bin/switchyard launch "$harness" --help >/dev/null \
+    || { echo "FAIL: launch $harness --help broken on slim install"; exit 1; }
+done
 ```
 
 See [`switchyard-testing-ci`](../switchyard-testing-ci/SKILL.md#slim-install-smoke-gate) for the full script.

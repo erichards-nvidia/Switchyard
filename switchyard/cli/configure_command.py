@@ -308,13 +308,16 @@ def cmd_configure(args: argparse.Namespace) -> None:
     target_scope = getattr(args, "target", "all")
     configure_claude = target_scope in ("all", "claude")
     configure_codex = target_scope in ("all", "codex")
+    configure_openclaw = target_scope in ("all", "openclaw")
     existing_config = load_user_config()
     existing_credentials = load_user_credentials()
     existing_provider = existing_config.provider(provider)
     existing_claude = existing_config.launch_target("claude")
     existing_codex = existing_config.launch_target("codex")
+    existing_openclaw = existing_config.launch_target("openclaw")
     existing_claude_credentials = existing_credentials.launch_target("claude")
     existing_codex_credentials = existing_credentials.launch_target("codex")
+    existing_openclaw_credentials = existing_credentials.launch_target("openclaw")
     reuse_existing_provider = bool(getattr(args, "reuse_existing_provider", False))
     interactive = is_interactive_terminal()
     wizard = build_launch_config_wizard(args) if interactive else None
@@ -438,6 +441,49 @@ def cmd_configure(args: argparse.Namespace) -> None:
         else:
             codex_model = codex_default
 
+    existing_openclaw_route = existing_openclaw.effective_route()
+    openclaw_model = existing_openclaw_route.model
+    openclaw_primary_endpoint: _LaunchEndpointSelection | None = None
+    if configure_openclaw:
+        openclaw_primary_endpoint = _select_launch_endpoint(
+            wizard=wizard,
+            interactive=interactive,
+            label="OpenClaw",
+            cli_base_url=args.openclaw_base_url,
+            cli_api_key=args.openclaw_api_key,
+            existing_endpoint=existing_openclaw_route.endpoint(PRIMARY_TIER),
+            existing_api_key=existing_openclaw_credentials.api_key(PRIMARY_TIER),
+            default_base_url=base_url,
+            default_api_key=api_key,
+        )
+        openclaw_model_ids = _models_for(openclaw_primary_endpoint)
+        # OpenClaw and Codex both speak OpenAI Chat Completions to the
+        # backend, so the Codex preference ranking is a reasonable default
+        # until OpenClaw-specific signals emerge.
+        discovered_openclaw = choose_default_codex_model(openclaw_model_ids)
+        openclaw_default = (
+            args.openclaw_model
+            or existing_openclaw_route.model
+            or discovered_openclaw
+        )
+        if not openclaw_default and not interactive:
+            raise SystemExit(
+                "No OpenClaw model configured or discovered. Pass "
+                "--openclaw-model or run interactively."
+            )
+
+        if args.openclaw_model:
+            openclaw_model = args.openclaw_model
+        elif interactive and wizard:
+            openclaw_model = wizard.select_model(
+                "OpenClaw",
+                preferred_model_ids=codex_model_candidates(openclaw_model_ids),
+                all_model_ids=openclaw_model_ids,
+                default=openclaw_default,
+            )
+        else:
+            openclaw_model = openclaw_default
+
     routing_profiles = existing_config.routing_profiles
     if args.routing_profiles is not None:
         # Empty string clears, any other value is a path whose YAML we
@@ -479,6 +525,17 @@ def cmd_configure(args: argparse.Namespace) -> None:
                 endpoints=_route_endpoints(primary=codex_primary_endpoint),
             ),
         )
+    if configure_openclaw:
+        if openclaw_primary_endpoint is None:
+            raise AssertionError("OpenClaw endpoint selection was not resolved")
+        launch["openclaw"] = LaunchConfig(
+            model=openclaw_model,
+            route=LaunchRouteConfig(
+                type="single",
+                model=openclaw_model,
+                endpoints=_route_endpoints(primary=openclaw_primary_endpoint),
+            ),
+        )
     save_user_config(
         UserConfig(
             default_provider=provider,
@@ -499,6 +556,10 @@ def cmd_configure(args: argparse.Namespace) -> None:
         if codex_primary_endpoint is None:
             raise AssertionError("Codex endpoint selection was not resolved")
         launch_credentials["codex"] = _launch_credentials(codex_primary_endpoint)
+    if configure_openclaw:
+        if openclaw_primary_endpoint is None:
+            raise AssertionError("OpenClaw endpoint selection was not resolved")
+        launch_credentials["openclaw"] = _launch_credentials(openclaw_primary_endpoint)
     save_user_credentials(
         UserCredentials(api_keys=api_keys, launch=launch_credentials),
     )

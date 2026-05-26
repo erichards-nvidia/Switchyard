@@ -3,9 +3,9 @@
 
 """End-to-end installation verifier for the launchers.
 
-Mirrors the ``launch_claude`` / ``launch_codex`` flow but, instead of
-dropping the user into an interactive TUI, runs a sequenced checklist
-and reports pass/fail for each step.  Three modes:
+Mirrors the ``launch_claude`` / ``launch_codex`` / ``launch_openclaw``
+flow but, instead of dropping the user into an interactive TUI, runs a
+sequenced checklist and reports pass/fail for each step.  Four modes:
 
 * :func:`verify_proxy` — backend + chain only.  No harness binary
   needed.  Catches credential / network / translation drift in seconds.
@@ -14,6 +14,12 @@ and reports pass/fail for each step.  Three modes:
 * :func:`verify_codex` — proxy + spawn ``codex exec "..."``.  Full
   end-to-end through Codex's CLI (with the same ``-c`` provider
   overrides ``launch_codex`` uses, so this validates the wire shape too).
+* :func:`verify_openclaw` — proxy + spawn ``openclaw agent --local
+  --message ... --json`` against a transient OpenClaw workspace
+  identical to ``launch_openclaw``'s, so any drift in the JSON5
+  config schema surfaces here.  Note ``verify_openclaw`` uses the
+  one-shot ``agent`` subcommand because it has to exit cleanly without
+  a TTY; ``launch_openclaw`` uses the interactive ``chat`` subcommand.
 
 Designed to double as our offline e2e production gate: a pytest test
 that shells out to ``switchyard verify <mode>`` and asserts
@@ -37,6 +43,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Any
 
 import httpx
 import uvicorn
@@ -51,6 +58,16 @@ from switchyard.cli.launchers.codex_cli_launcher import (
 from switchyard.cli.launchers.codex_cli_launcher import (
     _find_codex_binary,
     _provider_overrides,
+)
+from switchyard.cli.launchers.openclaw_launcher import (
+    _build_switchyard as _build_openclaw_switchyard,
+)
+from switchyard.cli.launchers.openclaw_launcher import (
+    _find_openclaw_binary,
+    _openclaw_env,
+    _openclaw_model_display_name,
+    _remove_openclaw_workspace,
+    _write_openclaw_workspace,
 )
 from switchyard.lib.backends.backend_format_resolver import (
     probe_anthropic_messages_support,
@@ -114,6 +131,8 @@ class _VerifyState:
     port: int | None = None
     claude_bin: str | None = None
     codex_bin: str | None = None
+    openclaw_bin: str | None = None
+    openclaw_workspace: str | None = None
 
 
 @dataclass
@@ -554,6 +573,23 @@ def _locate_codex() -> str:
     return bin_path
 
 
+def _locate_openclaw() -> str:
+    """Step body: find the ``openclaw`` binary or raise.
+
+    Sibling of :func:`_locate_codex` for the openclaw path — same
+    "search paths must match the launcher" argument.
+    """
+    bin_path = _find_openclaw_binary()
+    if bin_path is None:
+        raise RuntimeError(
+            "openclaw binary not found on PATH or in known fallback "
+            "locations (~/.npm-global/bin/openclaw, ~/.local/bin/openclaw, "
+            "~/.nvm/versions/node/*/bin/openclaw). "
+            "Install with `npm install -g openclaw@latest`"
+        )
+    return bin_path
+
+
 def _run_claude_prompt(claude_bin: str, port: int, model: str) -> str:
     """Step body: spawn ``claude -p "..."`` against the proxy, capture output.
 
@@ -678,6 +714,136 @@ def _run_claude_prompt(claude_bin: str, port: int, model: str) -> str:
         f"no visible reply (num_turns={num_turns}, stop_reason={stop_reason}, "
         f"reasoning-only), {elapsed_ms:.0f}ms"
     )
+
+
+def _run_openclaw_prompt(
+    openclaw_bin: str,
+    workspace: str,
+    model: str,
+) -> str:
+    """Step body: spawn ``openclaw agent`` against the proxy with a smoke prompt.
+
+    Uses the same env-injection contract as ``launch_openclaw`` —
+    ``OPENCLAW_STATE_DIR`` / ``OPENCLAW_HOME`` / ``OPENCLAW_CONFIG_PATH``
+    point openclaw at a transient workspace with a ``models.providers.
+    switchyard`` block declaring the proxy as a custom provider, and
+    ``SWITCHYARD_API_KEY`` is set to the opaque placeholder the JSON5
+    config references.
+
+    ``openclaw agent`` is a non-interactive one-shot turn (``--local``
+    binds it to the embedded agent runtime that reads our transient
+    ``openclaw.json``).  Flags:
+
+    * ``--message`` — the smoke prompt.  Required: ``openclaw agent``
+      refuses to read from stdin.
+    * ``--session-key`` — required session selector.  We use a
+      per-PID smoke key so concurrent verifies don't collide.
+    * ``--json`` — emit a structured envelope to stdout so we can pull
+      ``finalAssistantVisibleText`` deterministically.
+
+    Outcome handling matches :func:`_run_codex_prompt`:
+
+    * exit non-zero → real failure (openclaw or the chain blew up);
+      include stderr snippet
+    * exit 0 + non-empty visible reply → success with reply preview
+    * exit 0 + empty ``finalAssistantVisibleText`` → reasoning-only
+      truncation (same forgiveness as the codex / proxy-roundtrip
+      steps).
+    """
+    env = _openclaw_env(workspace=workspace)
+    session_key = f"smoke-{os.getpid()}-{int(time.time())}"
+    cmd = [
+        openclaw_bin,
+        "agent",
+        "--local",
+        "--session-key", session_key,
+        "--message", _SMOKE_PROMPT,
+        "--json",
+    ]
+
+    start = time.monotonic()
+    try:
+        proc = subprocess.run(
+            cmd, env=env, capture_output=True, text=True,
+            timeout=_HARNESS_TIMEOUT_S, check=False,
+        )
+    except subprocess.TimeoutExpired as e:
+        raise RuntimeError(
+            f"openclaw did not exit within {_HARNESS_TIMEOUT_S:.0f}s"
+        ) from e
+    elapsed_ms = (time.monotonic() - start) * 1000.0
+
+    if proc.returncode != 0:
+        stderr_snippet = (proc.stderr or "").strip()[:200].replace("\n", " ")
+        raise RuntimeError(
+            f"openclaw exited {proc.returncode}: {stderr_snippet}"
+        )
+
+    reply = _extract_openclaw_visible_text(proc.stdout or "")
+    if reply:
+        preview = reply[:40].replace("\n", " ")
+        return (
+            f"reply={preview!r}, model={_openclaw_model_display_name(model)}, "
+            f"{elapsed_ms:.0f}ms"
+        )
+
+    # Reasoning-only / no visible-text reply.
+    return (
+        f"no visible reply (openclaw exited 0 with empty "
+        f"finalAssistantVisibleText, reasoning-only), {elapsed_ms:.0f}ms"
+    )
+
+
+def _extract_openclaw_visible_text(stdout: str) -> str:
+    """Pull the assistant's user-visible reply out of ``openclaw agent --json``.
+
+    The envelope schema has shifted between openclaw releases — the
+    visible reply has lived at the top level and nested under wrapper
+    keys like ``data`` / ``result`` in different versions.  We walk the
+    JSON depth-first for the first ``finalAssistantVisibleText`` key,
+    then fall back to ``finalAssistantRawText`` if the visible text was
+    suppressed (for instance, when openclaw stripped a thinking tag).
+
+    Returns ``""`` when JSON parsing fails, when the key isn't found,
+    or when the matched value is whitespace-only.  Callers map ``""``
+    to the reasoning-only / empty-reply branch.
+    """
+    text = stdout.strip()
+    if not text:
+        return ""
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError:
+        # Plain-text fallback for an openclaw release that prints
+        # something non-JSON under --json (or an error preamble before
+        # the envelope).  Treat the whole stdout as the preview so we
+        # still surface something.
+        return text
+    for key in ("finalAssistantVisibleText", "finalAssistantRawText"):
+        found = _find_first_key(payload, key)
+        if isinstance(found, str) and found.strip():
+            return found.strip()
+    return ""
+
+
+def _find_first_key(payload: Any, target: str) -> Any:
+    """Depth-first lookup of ``target`` in nested dicts and lists.
+
+    Returns the first match's value, or ``None`` if not found.
+    """
+    if isinstance(payload, dict):
+        if target in payload:
+            return payload[target]
+        for value in payload.values():
+            found = _find_first_key(value, target)
+            if found is not None:
+                return found
+    elif isinstance(payload, list):
+        for item in payload:
+            found = _find_first_key(item, target)
+            if found is not None:
+                return found
+    return None
 
 
 def _run_codex_prompt(codex_bin: str, port: int, model: str) -> str:
@@ -1065,8 +1231,110 @@ def verify_codex(
     return checklist.summarize("codex", model, total_ms)
 
 
+def verify_openclaw(
+    *,
+    model: str,
+    base_url: str,
+    api_key: str,
+    port: int | None = None,
+    timeout: float | None = None,
+    key_source: str | None = None,
+) -> int:
+    """Run the full ``openclaw`` e2e verify checklist; return exit code.
+
+    Eight steps — the proxy-only five plus harness-specific three
+    (locate binary + write transient workspace + spawn-and-validate).
+
+    See :func:`verify_proxy` for the ``key_source`` contract.
+    """
+    _silence_chatty_loggers()
+    overall_start = time.monotonic()
+    checklist = _Checklist(title="verify openclaw", total=8)
+
+    checklist.run(
+        "Resolving credentials",
+        lambda: _check_credentials(api_key, base_url, key_source),
+    )
+    checklist.run(
+        "Reaching backend",
+        lambda: _check_backend_reachable(base_url, api_key, key_source),
+    )
+
+    state = _VerifyState()
+
+    def _start() -> str:
+        # OpenClaw always speaks OpenAI Chat Completions to the proxy,
+        # so we always build the OpenAI translation chain — no probe
+        # required (matches launch_openclaw).
+        switchyard = _build_openclaw_switchyard(
+            model, api_key, base_url, timeout, StatsAccumulator(),
+        )
+        server, thread, resolved_port = _start_proxy(switchyard, port)
+        state.server = server
+        state.thread = thread
+        state.port = resolved_port
+        return f"127.0.0.1:{resolved_port}"
+
+    checklist.run("Starting proxy", _start)
+
+    def _locate() -> str:
+        bin_path = _locate_openclaw()
+        state.openclaw_bin = bin_path
+        return bin_path
+
+    checklist.run("Locating openclaw binary", _locate)
+
+    def _workspace() -> str:
+        assert state.port is not None
+        # Build a single-model catalog matching the one launch_openclaw
+        # would emit, so the verify path exercises the same JSON5
+        # schema.
+        entries = [(
+            model,
+            f"{_openclaw_model_display_name(model)} (Switchyard)",
+            f"Routed through Switchyard to {model}.",
+        )]
+        workspace = _write_openclaw_workspace(
+            port=state.port,
+            entries=entries,
+            primary_model_id=f"switchyard/{model.lstrip('/')}",
+        )
+        state.openclaw_workspace = workspace
+        return workspace
+
+    checklist.run("Writing transient openclaw workspace", _workspace)
+
+    def _roundtrip() -> str:
+        assert state.port is not None
+        return _proxy_roundtrip(state.port, model)
+
+    checklist.run("Round-tripping chat completion", _roundtrip)
+
+    def _spawn() -> str:
+        assert state.openclaw_bin is not None
+        assert state.openclaw_workspace is not None
+        return _run_openclaw_prompt(
+            state.openclaw_bin, state.openclaw_workspace, model,
+        )
+
+    checklist.run("Spawning openclaw with proxy workspace", _spawn)
+
+    def _shutdown() -> str:
+        if state.server is None or state.thread is None:
+            return "(no proxy started)"
+        result = _teardown(state.server, state.thread)
+        _remove_openclaw_workspace(state.openclaw_workspace)
+        return result
+
+    checklist.run("Tearing down proxy", _shutdown)
+
+    total_ms = (time.monotonic() - overall_start) * 1000.0
+    return checklist.summarize("openclaw", model, total_ms)
+
+
 __all__ = [
     "verify_proxy",
     "verify_claude",
     "verify_codex",
+    "verify_openclaw",
 ]

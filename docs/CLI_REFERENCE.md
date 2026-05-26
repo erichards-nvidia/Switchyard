@@ -9,8 +9,9 @@ This page is the canonical reference for every `switchyard` subcommand. It mirro
 | [`serve`](#switchyard-serve) | Ops | Long-running proxy server. Loads a YAML routing bundle and exposes all three inbound formats (OpenAI Chat Completions, Anthropic Messages, OpenAI Responses) on one port. |
 | [`launch claude`](#switchyard-launch-claude) | Dev | Spawns Claude Code against a local proxy. Auto-picks a free port, sets `ANTHROPIC_*` env vars, tears the proxy down when Claude exits. `--smoke` runs a one-shot harness round-trip and exits. |
 | [`launch codex`](#switchyard-launch-codex) | Dev | Same shape for OpenAI Codex CLI; injects a transient `switchyard` provider via repeated `-c` flags. `--smoke` is also supported. |
+| [`launch openclaw`](#switchyard-launch-openclaw) | Dev | Same shape for OpenClaw; writes a transient `openclaw.json` and points OpenClaw at it via `OPENCLAW_STATE_DIR` / `OPENCLAW_CONFIG_PATH`. `--smoke` is also supported. |
 | [`configure`](#switchyard-configure) | Both | Persists user-level defaults under `~/.config/switchyard/` (provider credentials, per-launcher model defaults, saved routing-profile path). With `--show`, also prints resolved provider, API-key source, and harness binary paths (and optional `GET /models` probe via `--check`). With `--list-models`, also prints a ranked / searchable list of the backend's models. |
-| [`verify`](#switchyard-verify) | Ops | Sequenced pass/fail checklist for proxy + backend only. K8s readiness probe / CI install gate. No harness binary required. For harness-driven smoke tests, see `launch {claude,codex} --smoke`. |
+| [`verify`](#switchyard-verify) | Ops | Sequenced pass/fail checklist for proxy + backend only. K8s readiness probe / CI install gate. No harness binary required. For harness-driven smoke tests, see `launch {claude,codex,openclaw} --smoke`. |
 
 ## Cross-cutting flag families
 
@@ -255,6 +256,40 @@ switchyard launch codex --smoke --model nvidia/moonshotai/kimi-k2.5
 switchyard launch codex --model openai/openai/gpt-5.2 -- exec "explain this file"
 ```
 
+## `switchyard launch openclaw`
+
+Same shape as `launch claude` / `launch codex`, for [OpenClaw](https://github.com/openclaw/openclaw). OpenClaw talks to the proxy via OpenAI Chat Completions (`/v1/chat/completions`); the chain translates as needed for the upstream backend.
+
+**Synopsis**
+
+```text
+switchyard launch openclaw (--model ID | --routing-profiles PATH)
+                           [--base-url URL] [--api-key VALUE]
+                           [--port PORT] [--timeout SECONDS]
+                           [--deterministic [DETERMINISTIC OVERRIDES]]
+                           [--enable-intake [INTAKE OVERRIDES]]
+                           [--reconfigure] [--dry-run] [--smoke]
+                           [--no-tui] [--no-model-discovery]
+                           [-- OPENCLAW_ARGS...]
+```
+
+The flag set is identical to [`launch claude`](#switchyard-launch-claude), including `--smoke` for one-shot harness round-trips. The launcher spawns `openclaw chat` (alias for `openclaw tui --local`) — OpenClaw's interactive local terminal UI bound to the embedded agent runtime. `OPENCLAW_ARGS` are forwarded after `chat`, so pass `chat`-compatible flags (`--message`, `--thinking`, `--session`, etc.). `openclaw agent` is a non-interactive one-shot turn and is used only by the `--smoke` path.
+
+**Provider override on the spawned `openclaw` process**
+
+`launch openclaw` writes a transient `openclaw.json` to a temporary directory and points OpenClaw at it via `OPENCLAW_STATE_DIR` / `OPENCLAW_HOME` / `OPENCLAW_CONFIG_PATH`. The transient config declares a `models.providers.switchyard` block with `api: "openai-completions"`, `baseUrl` pointing at the proxy, and `apiKey: "${SWITCHYARD_API_KEY}"` (the launcher sets `SWITCHYARD_API_KEY=switchyard` — opaque placeholder, the proxy ignores inbound auth). The user's real `~/.openclaw/` (sessions, channels, plugins) is **untouched** for the duration of the launch.
+
+The tempdir is removed when `openclaw` exits, including on Ctrl-C.
+
+**Examples**
+
+```bash
+switchyard launch openclaw --model openai/openai/gpt-5.2
+switchyard launch openclaw --deterministic
+switchyard launch openclaw --smoke --model nvidia/moonshotai/kimi-k2.5
+switchyard launch openclaw --model openai/openai/gpt-5.2 -- --message "Hello"
+```
+
 ## `switchyard configure`
 
 Persist user-level Switchyard defaults under `~/.config/switchyard/`. Credentials are stored separately from non-secret config, with owner-only file permissions.
@@ -263,12 +298,13 @@ Persist user-level Switchyard defaults under `~/.config/switchyard/`. Credential
 
 ```text
 switchyard configure [--show [--check] [--json] | --reset | --list-models]
-                     [--target {all,provider,claude,codex}]
+                     [--target {all,provider,claude,codex,openclaw}]
                      [--query SUBSTRING] [--limit N]
                      [--provider ID]
                      [--base-url URL] [--api-key VALUE]
-                     [--claude-model ID] [--claude-base-url URL] [--claude-api-key VALUE]
-                     [--codex-model ID]  [--codex-base-url URL]  [--codex-api-key VALUE]
+                     [--claude-model ID]   [--claude-base-url URL]   [--claude-api-key VALUE]
+                     [--codex-model ID]    [--codex-base-url URL]    [--codex-api-key VALUE]
+                     [--openclaw-model ID] [--openclaw-base-url URL] [--openclaw-api-key VALUE]
                      [--routing-profiles PATH]
                      [--no-model-discovery] [--no-tui]
 ```
@@ -286,9 +322,9 @@ switchyard configure [--show [--check] [--json] | --reset | --list-models]
 
 | Flag | Purpose |
 |---|---|
-| `--target` | For setup: which defaults to write (`all` (default), `provider`, `claude`, or `codex`). For `--list-models`: ranking target (`all`, `claude`, or `codex`; `provider` is accepted and treated as `all`). |
+| `--target` | For setup: which defaults to write (`all` (default), `provider`, `claude`, `codex`, or `openclaw`). For `--list-models`: ranking target (`all`, `claude`, `codex`, or `openclaw`; `provider` is accepted and treated as `all`). |
 | `--provider`, `--base-url`, `--api-key` | Provider-level defaults applied to every launcher. Also act as one-off overrides for `--show` (changes the row that's used to resolve "base URL source" and "API key source") and for the `--list-models` discovery call. |
-| `--claude-*` / `--codex-*` | Per-launcher overrides on top of the provider defaults. |
+| `--claude-*` / `--codex-*` / `--openclaw-*` | Per-launcher overrides on top of the provider defaults. |
 | `--routing-profiles PATH` | Parse the YAML at `PATH` and store the parsed bundle inline in `~/.config/switchyard/config.json`. Subsequent `serve` and `launch` runs use this when no `--routing-profiles` is on the CLI. Pass an empty string to clear. |
 | `--query` / `-q SUBSTRING` | With `--list-models`, case-insensitive substring filter. |
 | `--limit N` | With `--list-models`, cap on the number of models printed (default: 50; pass `0` for unlimited). |
@@ -332,7 +368,7 @@ switchyard configure --reset
 
 Sequenced pass/fail checklist that confirms a Switchyard install works end-to-end against a real backend, without spawning a harness binary. Fast (~1–3s on a healthy stack); suitable for K8s readiness probes and pre-deployment smoke tests.
 
-For harness-driven smoke tests (proxy + spawn `claude` / `codex` once with a fixed prompt), use [`launch claude --smoke`](#switchyard-launch-claude) / [`launch codex --smoke`](#switchyard-launch-codex) instead.
+For harness-driven smoke tests (proxy + spawn `claude` / `codex` / `openclaw` once with a fixed prompt), use [`launch claude --smoke`](#switchyard-launch-claude) / [`launch codex --smoke`](#switchyard-launch-codex) / [`launch openclaw --smoke`](#switchyard-launch-openclaw) instead.
 
 **Synopsis**
 

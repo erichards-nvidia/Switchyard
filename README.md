@@ -16,7 +16,7 @@ Typed, composable LLM routing and format translation for Python. Route traffic b
 - **Multi-Backend Routing** — random routing, deterministic LLM-classifier routing, RouteLLM cost-optimized routing, or custom routers
 - **Strong Types** — typed request/response containers for OpenAI, Anthropic, and Responses APIs
 - **Composable Chain** — RequestProcessor → LLMBackend → ResponseProcessor → TranslationEngine architecture
-- **One-Command Launchers** — `switchyard launch claude` and `switchyard launch codex` spin up a local proxy and drop you into the target CLI
+- **One-Command Launchers** — `switchyard launch claude`, `switchyard launch codex`, and `switchyard launch openclaw` spin up a local proxy and drop you into the target CLI
 - **Statistics & Telemetry** — collect per-request stats (latency, tokens, cost) and export to observability backends
 - **Health-Aware Routing** — multi-endpoint routing with automatic fallback on failed backends
 
@@ -28,12 +28,13 @@ Install from PyPI:
 pip install switchyard
 ```
 
-### 1. Launch Claude Code or Codex through Switchyard
+### 1. Launch Claude Code, Codex, or OpenClaw through Switchyard
 
 ```bash
 export OPENAI_API_KEY="your-openai-key"
 switchyard launch claude --base-url https://api.openai.com/v1
 switchyard launch codex --base-url https://api.openai.com/v1
+switchyard launch openclaw --base-url https://api.openai.com/v1
 ```
 
 For zero-config **LLM-classifier strong/weak routing** (content-aware, not a coin flip — each turn is rated and dispatched to the right tier):
@@ -42,6 +43,7 @@ For zero-config **LLM-classifier strong/weak routing** (content-aware, not a coi
 export NVIDIA_API_KEY="your-nvidia-key"
 switchyard launch claude --deterministic
 switchyard launch codex --deterministic
+switchyard launch openclaw --deterministic
 ```
 
 `--deterministic` wires the launcher to the [LLM-classifier routing chain](docs/claude_code_routing.md#deterministic-llm-classifier-routing) with a validated coding-agent trio (Opus 4.7 strong + DeepSeek V4 Pro weak + DeepSeek V4 Flash classifier) — no model flags required. Override any tier with `--model` / `--weak-model` / `--classifier-model` / `--profile`.
@@ -126,7 +128,7 @@ curl http://localhost:4000/v1/models    # lists every registered route
 
 #### Save once, serve / launch without re-passing the path
 
-`switchyard configure --routing-profiles routes.yaml` parses the YAML and stores the bundle inline in `~/.config/switchyard/config.json`. Once saved, `switchyard serve` (and `switchyard launch claude/codex`) fall back to it whenever no `--routing-profiles` CLI flag is passed. Env-var references like `${NVIDIA_API_KEY}` inside the bundle are kept verbatim and re-expanded on each load.
+`switchyard configure --routing-profiles routes.yaml` parses the YAML and stores the bundle inline in `~/.config/switchyard/config.json`. Once saved, `switchyard serve` (and `switchyard launch claude/codex/openclaw`) fall back to it whenever no `--routing-profiles` CLI flag is passed. Env-var references like `${NVIDIA_API_KEY}` inside the bundle are kept verbatim and re-expanded on each load.
 
 ```bash
 switchyard configure --routing-profiles routes.yaml   # snapshots the bundle
@@ -136,7 +138,7 @@ switchyard launch claude                              # also uses the saved bund
 
 #### Layer the bundle onto a launcher
 
-`--routing-profiles` works with `switchyard launch claude` and `switchyard launch codex`. The launcher registers its own `--model` chain, then merges the YAML entries on top (YAML wins on id conflict):
+`--routing-profiles` works with `switchyard launch claude`, `switchyard launch codex`, and `switchyard launch openclaw`. The launcher registers its own `--model` chain, then merges the YAML entries on top (YAML wins on id conflict):
 
 ```bash
 # Bundle only — no --model needed; initial agent model is the first YAML route.
