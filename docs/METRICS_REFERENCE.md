@@ -1,7 +1,7 @@
 # Switchyard Metrics Reference
 
 Operational reference for the Prometheus exposition served by a Switchyard
-deployment. Pair with [`examples/prometheus/`](../examples/prometheus/) for
+deployment. Pair with [`examples/prometheus/`](https://github.com/NVIDIA-dev/switchyard/tree/main/examples/prometheus) for
 a drop-in scrape config and starter alert rules.
 
 ## Endpoint
@@ -119,7 +119,7 @@ sum by (model) (rate(switchyard_requests_total[5m]))
 ```
 
 The ready-to-deploy alert rules implementing these expressions live in
-[`examples/prometheus/switchyard.rules.yaml`](../examples/prometheus/switchyard.rules.yaml).
+[`examples/prometheus/switchyard.rules.yaml`](https://github.com/NVIDIA-dev/switchyard/blob/main/examples/prometheus/switchyard.rules.yaml).
 
 ## Cardinality
 

@@ -14,12 +14,6 @@ This guide walks you through setting up Switchyard and running your first reques
 pip install switchyard
 ```
 
-Optional: install with RouteLLM support for intelligent cost-optimized routing:
-
-```bash
-pip install "switchyard[gpu]"
-```
-
 ## Step 2: Set your API key
 
 Choose one of these:
@@ -53,11 +47,23 @@ For compatibility with older environments, `NEMO_SWITCHYARD_TELEMETRY_OPT_OUT=1`
 
 ## Step 3: Start a proxy server
 
-The simplest way to try Switchyard is to run a passthrough proxy that accepts OpenAI and/or Anthropic requests and forwards them to your backend:
+Create a minimal routing-profile YAML file, then start the server:
 
 ```bash
+cat > routes.yaml <<'EOF'
+defaults:
+  api_key: ${OPENAI_API_KEY}
+  base_url: https://api.openai.com/v1
+  format: openai
+
+routes:
+  gpt-4o:
+    type: model
+    target: gpt-4o
+EOF
+
 # Start proxy on port 4000
-switchyard passthrough --port 4000 --inbound both
+switchyard serve --routing-profiles routes.yaml --port 4000
 ```
 
 You should see:
@@ -99,43 +105,61 @@ No manual proxy management needed!
 
 ### Deterministic (LLM-classifier) routing for coding agents
 
-For content-aware strong/weak routing — a per-request LLM classifier picks the tier instead of a coin flip — pass `--deterministic`:
+For content-aware strong/weak routing, declare a `type: deterministic` route in your YAML and pass it via `--routing-profiles`:
 
-```bash
-export NVIDIA_API_KEY="your-nvidia-key"
-switchyard launch claude --deterministic   # zero other flags
-switchyard launch codex --deterministic
+```yaml
+# routes.yaml
+defaults:
+  api_key: ${NVIDIA_API_KEY}
+  base_url: https://inference-api.nvidia.com/v1
+  format: openai
+
+routes:
+  smart:
+    type: deterministic
+    profile: coding_agent
+    classifier:
+      model: nvidia/deepseek-ai/deepseek-v4-flash
+      api_key: ${NVIDIA_API_KEY}
+      base_url: https://inference-api.nvidia.com/v1
+      min_confidence: 0.0
+      fail_open: true
+    strong:
+      model: nvidia/moonshotai/kimi-k2.5
+    weak:
+      model: nvidia/nvidia/nemotron-nano-9b-v2
 ```
 
-The flag wires the launcher to the validated TB-Lite coding-agent trio (Opus 4.7 strong + DeepSeek V4 Pro weak + DeepSeek V4 Flash classifier). Override any tier with `--model` / `--weak-model` / `--classifier-model` / `--profile`. See [Claude Code routing → Deterministic routing](claude_code_routing.md#deterministic-llm-classifier-routing).
+```bash
+switchyard launch claude --routing-profiles routes.yaml
+```
+
+See [Claude Code routing → Deterministic routing](claude_code_routing.md#deterministic-llm-classifier-routing) for profile options and classifier tuning.
 
 ## Common Patterns
 
 ### Random Routing Between Models
 
-Route 50/50 between two models:
+Route 50/50 between two models using a routing-profile YAML:
 
-```bash
-switchyard random-routing \
-  --strong-model gpt-4o \
-  --weak-model gpt-4o-mini \
-  --strong-probability 0.5 \
-  --port 4000
+```yaml
+# routes.yaml
+defaults:
+  api_key: ${OPENAI_API_KEY}
+  base_url: https://api.openai.com/v1
+  format: openai
+
+routes:
+  smart-cascade:
+    type: random_routing
+    strong: gpt-4o
+    weak: gpt-4o-mini
+    strong_probability: 0.5
 ```
 
-### RouteLLM Cost-Optimized Routing
-
-Use BERT-based routing to intelligently choose between a strong and weak model:
-
 ```bash
-switchyard routellm \
-  --strong-model gpt-4o \
-  --weak-model gpt-4o-mini \
-  --threshold 0.5 \
-  --port 4000
+switchyard serve --routing-profiles routes.yaml --port 4000
 ```
-
-(Requires `pip install "switchyard[gpu]"`)
 
 ### Use as a Python Library
 
@@ -172,10 +196,10 @@ Ensure your API key is set:
 echo $OPENAI_API_KEY  # Should print your key
 ```
 
-Or use the `--api-key` flag:
+Or pass the key via the `--api-key` flag to `switchyard serve`:
 
 ```bash
-switchyard passthrough --api-key sk-... --port 4000
+switchyard serve --routing-profiles routes.yaml --api-key sk-... --port 4000
 ```
 
 ### "Connection refused"
