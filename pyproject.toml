@@ -98,6 +98,7 @@ dev = [
     # users still do not see it in published metadata.
     "harbor @ git+https://github.com/harbor-framework/harbor.git@v0.6.4",
     "switchyard[server]",
+    "pytest-markdown-docs>=0.9.2",
 ]
 docs = [
     "mkdocs>=1.6.0,<2.0",

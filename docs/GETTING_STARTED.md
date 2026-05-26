@@ -179,8 +179,8 @@ async def chat(user_message: str) -> str:
         "messages": [{"role": "user", "content": user_message}],
     })
     response = await switchyard.call(request)
-    # response is a Rust-backed ChatResponse with a JSON-compatible body.
-    return response.body.get("choices", [{}])[0].get("message", {}).get("content", "")
+    # response is a JSON-compatible dict matching the OpenAI Chat Completions shape.
+    return response.get("choices", [{}])[0].get("message", {}).get("content", "")
 
 result = asyncio.run(chat("What is the capital of France?"))
 print(result)
