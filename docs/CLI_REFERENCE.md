@@ -9,8 +9,7 @@ This page is the canonical reference for every `switchyard` subcommand. It mirro
 | [`serve`](#switchyard-serve) | Ops | Long-running proxy server. Loads a YAML routing bundle and exposes all three inbound formats (OpenAI Chat Completions, Anthropic Messages, OpenAI Responses) on one port. |
 | [`launch claude`](#switchyard-launch-claude) | Dev | Spawns Claude Code against a local proxy. Auto-picks a free port, sets `ANTHROPIC_*` env vars, tears the proxy down when Claude exits. `--smoke` runs a one-shot harness round-trip and exits. |
 | [`launch codex`](#switchyard-launch-codex) | Dev | Same shape for OpenAI Codex CLI; injects a transient `switchyard` provider via repeated `-c` flags. `--smoke` is also supported. |
-| [`configure`](#switchyard-configure) | Both | Persists user-level defaults under `~/.config/switchyard/` (provider credentials, per-launcher model defaults, saved routing-profile path). With `--list-models`, also prints a ranked / searchable list of the backend's models. |
-| [`status`](#switchyard-status) | Both | Prints saved defaults, resolved provider, API-key source, and harness binary paths. Optional live `GET /models` probe. |
+| [`configure`](#switchyard-configure) | Both | Persists user-level defaults under `~/.config/switchyard/` (provider credentials, per-launcher model defaults, saved routing-profile path). With `--show`, also prints resolved provider, API-key source, and harness binary paths (and optional `GET /models` probe via `--check`). With `--list-models`, also prints a ranked / searchable list of the backend's models. |
 | [`verify`](#switchyard-verify) | Ops | Sequenced pass/fail checklist for proxy + backend only. K8s readiness probe / CI install gate. No harness binary required. For harness-driven smoke tests, see `launch {claude,codex} --smoke`. |
 | [`noop`](#switchyard-noop) | Ops | Proxy with a fixed-response backend (no real LLM call). For benchmarking proxy overhead in isolation. |
 
@@ -24,7 +23,7 @@ Most flags appear on more than one verb. Definitions live here so the per-verb s
 |---|---|
 | `--api-key VALUE` | API key for the backend. Resolves through the [API-key waterfall](#api-key-resolution). |
 | `--base-url URL` | Backend base URL. Resolves through the [base-URL waterfall](#base-url-resolution). |
-| `--provider ID` | Provider id for saved configuration (default: `nvidia`). Used by `configure` (setup, `--show`, and `--list-models`) and `status`. |
+| `--provider ID` | Provider id for saved configuration (default: `nvidia`). Used by `configure` (setup, `--show`, and `--list-models`). |
 
 ### Routing
 
@@ -247,7 +246,7 @@ Persist user-level Switchyard defaults under `~/.config/switchyard/`. Credential
 **Synopsis**
 
 ```text
-switchyard configure [--show | --reset | --list-models]
+switchyard configure [--show [--check] [--json] | --reset | --list-models]
                      [--target {all,provider,claude,codex}]
                      [--query SUBSTRING] [--limit N]
                      [--provider ID]
@@ -255,7 +254,7 @@ switchyard configure [--show | --reset | --list-models]
                      [--claude-model ID] [--claude-base-url URL] [--claude-api-key VALUE]
                      [--codex-model ID]  [--codex-base-url URL]  [--codex-api-key VALUE]
                      [--routing-profiles PATH]
-                     [--no-model-discovery] [--no-tui] [--json]
+                     [--no-model-discovery] [--no-tui]
 ```
 
 **Modes (mutually exclusive)**
@@ -263,7 +262,7 @@ switchyard configure [--show | --reset | --list-models]
 | Flag | What it does |
 |---|---|
 | _(none)_ | Interactive setup. Prompts for any missing default; runs the model-discovery TUI unless `--no-model-discovery`. |
-| `--show` | Print the current config with API keys redacted. Pair with `--json` for raw JSON output. |
+| `--show` | Print the redacted saved config plus a resolution snapshot: resolved provider, base URL, API-key source, saved Claude / Codex defaults, routing-profile summary, and paths to the `claude` and `codex` harness binaries. Pair with `--check` for a live `GET /models` probe, or `--json` to emit only the raw redacted JSON snapshot. |
 | `--reset` | Delete persisted user config and credentials. |
 | `--list-models` | Fetch `GET /models` from the resolved provider and print a ranked, searchable list. Pair with `--target {claude,codex}` for launcher-targeted ranking, `--query` to filter by substring, `--limit` to cap results. |
 
@@ -272,13 +271,14 @@ switchyard configure [--show | --reset | --list-models]
 | Flag | Purpose |
 |---|---|
 | `--target` | For setup: which defaults to write (`all` (default), `provider`, `claude`, or `codex`). For `--list-models`: ranking target (`all`, `claude`, or `codex`; `provider` is accepted and treated as `all`). |
-| `--provider`, `--base-url`, `--api-key` | Provider-level defaults applied to every launcher. With `--list-models`, also act as one-off overrides for the discovery call. |
+| `--provider`, `--base-url`, `--api-key` | Provider-level defaults applied to every launcher. Also act as one-off overrides for `--show` (changes the row that's used to resolve "base URL source" and "API key source") and for the `--list-models` discovery call. |
 | `--claude-*` / `--codex-*` | Per-launcher overrides on top of the provider defaults. |
 | `--routing-profiles PATH` | Parse the YAML at `PATH` and store the parsed bundle inline in `~/.config/switchyard/config.json`. Subsequent `serve` and `launch` runs use this when no `--routing-profiles` is on the CLI. Pass an empty string to clear. |
 | `--query` / `-q SUBSTRING` | With `--list-models`, case-insensitive substring filter. |
 | `--limit N` | With `--list-models`, cap on the number of models printed (default: 50; pass `0` for unlimited). |
 | `--no-model-discovery` | Skip `GET /models` and rely on explicit or existing model values during interactive setup. |
 | `--no-tui` | Use plain text prompts instead of the TUI selector. |
+| `--check` | With `--show`, call `GET /models` against the resolved provider and report pass/fail in the output. |
 
 **Examples**
 
@@ -289,9 +289,17 @@ switchyard configure
 # Save a routing bundle as the default for serve + launchers
 switchyard configure --routing-profiles routes.yaml
 
-# Inspect what's stored
+# Inspect what's stored — plus resolved provider / key source / harness paths
 switchyard configure --show
+
+# Inspect plus live GET /models probe
+switchyard configure --show --check
+
+# Raw redacted JSON, e.g. for tooling
 switchyard configure --show --json
+
+# One-off override for a probe (without persisting anything)
+switchyard configure --show --provider openai --base-url https://api.openai.com/v1 --check
 
 # Browse the backend's models
 switchyard configure --list-models --target claude --query kimi
@@ -302,38 +310,6 @@ switchyard configure --target claude --claude-model nvidia/moonshotai/kimi-k2.5 
 
 # Wipe everything
 switchyard configure --reset
-```
-
-## `switchyard status`
-
-Print a snapshot of the current launcher configuration without writing anything.
-
-**Synopsis**
-
-```text
-switchyard status [--provider ID] [--base-url URL] [--api-key VALUE] [--check]
-```
-
-**Flags**
-
-| Flag | Purpose |
-|---|---|
-| `--provider`, `--base-url`, `--api-key` | One-off overrides applied before resolution. |
-| `--check` | Also call `GET /models` against the resolved provider and report pass/fail. |
-
-**Output includes**
-
-- Resolved provider id, base URL, and the source of the API key (CLI / env var / secrets section).
-- Saved Claude / Codex model defaults (with endpoint and key overrides if set).
-- Saved routing-profiles bundle summary (or "none").
-- Paths to the `claude` and `codex` binaries on `PATH` or known fallback locations.
-
-**Examples**
-
-```bash
-switchyard status
-switchyard status --check
-switchyard status --provider openai --base-url https://api.openai.com/v1
 ```
 
 ## `switchyard verify`

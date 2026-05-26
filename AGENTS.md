@@ -116,7 +116,7 @@ switchyard/
 │   ├── switchyard_cli.py           # `switchyard` entry point
 │   ├── launch_command.py           # `switchyard launch claude/codex`
 │   ├── configure_command.py        # `switchyard configure`
-│   ├── status.py                   # `switchyard status`
+│   ├── status.py                   # render_status helper used by `configure --show`
 │   ├── command_utils.py
 │   ├── output.py
 │   ├── launchers/                  # claude_code_launcher, codex_cli_launcher
@@ -183,7 +183,7 @@ switchyard launch codex --model nvidia/moonshotai/kimi-k2.5
 
 # Verification and status
 switchyard verify --model openai/openai/gpt-5.2
-switchyard status
+switchyard configure --show
 ```
 
 ### Testing

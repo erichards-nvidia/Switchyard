@@ -15,10 +15,10 @@ Subcommands:
     launch codex    Spawn OpenAI Codex CLI against a proxy. Same shape as
                     ``launch claude``, including ``--smoke``.
     verify          Run the proxy + backend e2e checklist (no harness binary).
-    status          Show saved defaults, binary paths, and optional backend check.
-    configure       Interactive setup wizard for saved defaults. ``--show``,
-                    ``--reset``, and ``--list-models`` are mutually-exclusive
-                    introspection modes.
+    configure       Interactive setup wizard for saved defaults. ``--show``
+                    (optionally with ``--check`` for a live ``GET /models``
+                    probe), ``--reset``, and ``--list-models`` are mutually-
+                    exclusive introspection modes.
     noop            Debug backend (fixed response, no LLM call).
 
 Examples::
@@ -64,7 +64,6 @@ from switchyard.cli.launch_command import (
     cmd_launch_codex,
 )
 from switchyard.cli.route_bundle import load_route_bundle_registry
-from switchyard.cli.status import StatusRequest, render_status
 from switchyard.lib.factories.intake_sink import (
     IntakeSinkConfig,
     IntakeSinkFactory,
@@ -343,25 +342,6 @@ def _cmd_noop(args: argparse.Namespace) -> None:
     app = build_switchyard_app(switchyard)
     port = args.port if isinstance(args.port, int) else resolve_port()
     uvicorn.run(app, host=args.host, port=port, reload=args.reload)
-
-
-# ---------------------------------------------------------------------------
-# Subcommand: status
-# ---------------------------------------------------------------------------
-
-
-def _cmd_status(args: argparse.Namespace) -> None:
-    """Show saved launch defaults and local harness readiness."""
-
-    print(render_status(
-        StatusRequest(
-            cli_api_key=args.api_key,
-            cli_base_url=args.base_url,
-            provider=args.provider,
-            check=args.check,
-            secrets=load_secrets(),
-        ),
-    ))
 
 
 # ---------------------------------------------------------------------------
@@ -687,7 +667,11 @@ def _build_parser() -> argparse.ArgumentParser:
     cfg_mode = cfg.add_mutually_exclusive_group()
     cfg_mode.add_argument(
         "--show", action="store_true",
-        help="Print current user config with API keys redacted",
+        help=(
+            "Print the redacted user config plus resolved provider, API-key "
+            "source, and harness binary paths. Pair with --check for a live "
+            "GET /models probe."
+        ),
     )
     cfg_mode.add_argument(
         "--reset", action="store_true",
@@ -783,6 +767,13 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "With --list-models, cap on the number of models printed "
             "(default: 50; pass 0 for unlimited)."
+        ),
+    )
+    cfg.add_argument(
+        "--check", action="store_true",
+        help=(
+            "With --show, also call GET /models on the resolved provider "
+            "and report pass/fail."
         ),
     )
     cfg.set_defaults(func=_cmd_configure)
@@ -1001,35 +992,6 @@ def _build_parser() -> argparse.ArgumentParser:
         launch.print_help()
         raise SystemExit(1)
     launch.set_defaults(func=_launch_help)
-
-    # -- status --
-    status = subparsers.add_parser(
-        "status",
-        help="Show saved defaults, resolved provider, and harness readiness",
-        description=(
-            "Print a docs-free snapshot of Switchyard's current launcher "
-            "configuration: provider/base URL, API key source, Claude/Codex "
-            "route defaults, local harness binary paths, and optionally a "
-            "live GET /models provider check."
-        ),
-    )
-    status.add_argument(
-        "--provider", type=str, default=None,
-        help="Provider id to inspect (default: configured default provider)",
-    )
-    status.add_argument(
-        "--base-url", type=str, default=None,
-        help="One-off backend base URL override for status resolution",
-    )
-    status.add_argument(
-        "--api-key", type=str, default=None,
-        help="One-off API key override for status resolution",
-    )
-    status.add_argument(
-        "--check", action="store_true",
-        help="Also call GET /models on the resolved provider",
-    )
-    status.set_defaults(func=_cmd_status)
 
     # -- verify --
     verify = subparsers.add_parser(

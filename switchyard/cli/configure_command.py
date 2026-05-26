@@ -46,7 +46,9 @@ from switchyard.cli.model_catalog.model_discovery import (
 )
 from switchyard.cli.models import ModelListRequest, ModelListTarget, render_models
 from switchyard.cli.output import format_config_snapshot
+from switchyard.cli.status import StatusRequest, render_status
 from switchyard.cli.tui.launch_config_wizard import LaunchConfigWizard
+from switchyard.server.server_util import load_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -278,8 +280,18 @@ def cmd_configure(args: argparse.Namespace) -> None:
         snapshot = build_redacted_snapshot()
         if bool(getattr(args, "json", False)):
             print(json.dumps(snapshot, indent=2, sort_keys=True))
-        else:
-            print(format_config_snapshot(snapshot))
+            return
+        print(format_config_snapshot(snapshot))
+        print()
+        print(render_status(
+            StatusRequest(
+                cli_api_key=getattr(args, "api_key", None),
+                cli_base_url=getattr(args, "base_url", None),
+                provider=getattr(args, "provider", None),
+                check=bool(getattr(args, "check", False)),
+                secrets=load_secrets(),
+            ),
+        ))
         return
 
     if args.reset:
