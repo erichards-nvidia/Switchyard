@@ -69,8 +69,7 @@ Which Switchyard surfaces register multiple models (and how a client picks one v
 | `switchyard launch claude --model X --routing-profiles FILE` | `_build_claude_switchyard` + `MiddlewareRegistry` wrap + merge | `MiddlewareRegistry` | `X` (launcher chain) + every route from FILE (YAML wins on id conflict) |
 | `switchyard launch claude --routing-profiles FILE` (no `--model`) | first YAML route id becomes the launcher's `--model`; then same as the row above | `MiddlewareRegistry` | every route from FILE |
 | `switchyard launch codex --model X` / `--routing-profiles` | mirrors the claude rows above via `_build_codex_switchyard` | `Switchyard` or `MiddlewareRegistry` | same shape as claude |
-| `switchyard serve --routing-profiles X.yaml` | `load_route_bundle_registry(path)` → `build_registry_from_bundle` | `MiddlewareRegistry` | one entry per YAML route key, plus tier passthroughs for `random_routing` routes, plus catalog entries when `discover: true` |
-| `switchyard noop` | `_cmd_noop` → `SwitchyardRecipes.noop_recipe` | `Switchyard` | n/a — fixed response, used for proxy benchmarking |
+| `switchyard serve --routing-profiles X.yaml` | `load_route_bundle_registry(path)` → `build_registry_from_bundle` | `MiddlewareRegistry` | one entry per YAML route key, plus tier passthroughs for `random_routing` routes, plus catalog entries when `discover: true`. `type: noop` routes use `SwitchyardRecipes.noop_recipe` under the hood. |
 
 **Single shared path for model-dispatch surfaces.** `switchyard launch claude/codex --routing-profiles` and `switchyard serve --routing-profiles` all converge on `load_route_bundle_registry` → `build_registry_from_bundle(bundle: RouteBundle)` in `switchyard/cli/route_bundle.py`. The differences are upstream of that call:
 

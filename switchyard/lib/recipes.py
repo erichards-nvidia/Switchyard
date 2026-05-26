@@ -641,9 +641,10 @@ class SwitchyardRecipes:
             switchyard = SwitchyardRecipes.noop_recipe()
             uvicorn.run(build_switchyard_app(switchyard), port=4000)
 
-        Or via the CLI::
+        Or via the CLI by serving a routing-profiles YAML with a
+        ``type: noop`` route::
 
-            switchyard noop --port 4000
+            switchyard serve --routing-profiles bench.yaml --port 4000
         """
         from switchyard.lib.backends.noop_llm_backend import NoOpLLMBackend
         from switchyard_rust.translation import TranslationEngine

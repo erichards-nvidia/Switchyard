@@ -12,10 +12,16 @@ Typical usage::
     switchyard = SwitchyardRecipes.noop_recipe()
     uvicorn.run(build_switchyard_app(switchyard), port=4000)
 
-Or via the CLI::
+Or via a routing-profiles YAML with a ``type: noop`` route, served by
+``switchyard serve``::
 
-    switchyard noop --port 4000
-    aiperf profile --model noop --url http://localhost:4000 --endpoint-type chat ...
+    # bench.yaml
+    routes:
+      bench:
+        type: noop
+
+    switchyard serve --routing-profiles bench.yaml --port 4000
+    aiperf profile --model bench --url http://localhost:4000 --endpoint-type chat ...
 """
 
 from __future__ import annotations
@@ -99,9 +105,9 @@ class NoOpLLMBackend(LLMBackend):
     accepted — non-OpenAI requests are translated to OpenAI Chat format
     first so the streaming flag can be read.
 
-    Intended use: proxy overhead benchmarking. Wire it up with::
-
-        switchyard noop --port 4000
+    Intended use: proxy overhead benchmarking. Wire it up with a
+    ``type: noop`` route in a routing-profiles YAML served via
+    ``switchyard serve --routing-profiles bench.yaml``.
     """
 
     def __init__(self) -> None:

@@ -19,7 +19,6 @@ Subcommands:
                     (optionally with ``--check`` for a live ``GET /models``
                     probe), ``--reset``, and ``--list-models`` are mutually-
                     exclusive introspection modes.
-    noop            Debug backend (fixed response, no LLM call).
 
 Examples::
 
@@ -68,16 +67,13 @@ from switchyard.lib.factories.intake_sink import (
     IntakeSinkConfig,
     IntakeSinkFactory,
 )
-from switchyard.lib.recipes import SwitchyardRecipes
 from switchyard.lib.roles import RequestProcessor, ResponseProcessor
 from switchyard.server.server_util import (
     DEFAULT_SECRETS_FILE,
-    add_common_args,
     add_transport_args,
     build_and_serve,
     load_secrets,
     resolve_config_with_secrets,
-    resolve_port,
 )
 
 logger = logging.getLogger(__name__)
@@ -323,25 +319,6 @@ def _cmd_serve(args: argparse.Namespace) -> None:
         source,
     )
     build_and_serve(args, registry, inbound_default="both")
-
-
-# ---------------------------------------------------------------------------
-# Subcommand: noop
-# ---------------------------------------------------------------------------
-
-
-def _cmd_noop(args: argparse.Namespace) -> None:
-    """No-Op backend — fixed response, no LLM call. For proxy benchmarking."""
-    switchyard = SwitchyardRecipes.noop_recipe()
-    logger.info("Switchyard noop: all requests answered with a fixed response")
-
-    import uvicorn
-
-    from switchyard.server.switchyard_app import build_switchyard_app
-
-    app = build_switchyard_app(switchyard)
-    port = args.port if isinstance(args.port, int) else resolve_port()
-    uvicorn.run(app, host=args.host, port=port, reload=args.reload)
 
 
 # ---------------------------------------------------------------------------
@@ -601,26 +578,6 @@ def _build_parser() -> argparse.ArgumentParser:
         description="Switchyard — chain-based LLM proxy server CLI",
     )
     subparsers = parser.add_subparsers(dest="command", help="Server mode")
-
-    # -- noop --
-    noop = subparsers.add_parser(
-        "noop",
-        help="No-Op backend — fixed response, no LLM call (proxy benchmarking)",
-        description=(
-            "Start the proxy with a No-Op LLM backend that returns a fixed "
-            "minimal response for every request without making any real LLM "
-            "call. Use this to measure the proxy's own overhead (latency, "
-            "throughput) in isolation from backend variability. Serves "
-            "OpenAI Chat Completions, OpenAI Responses, and Anthropic Messages "
-            "inbound formats simultaneously.\n\n"
-            "Benchmark example:\n"
-            "  switchyard noop --port 4000\n"
-            "  aiperf profile --model noop --url http://localhost:4000 "
-            "--endpoint-type chat --streaming --concurrency 10"
-        ),
-    )
-    add_common_args(noop, include_model=False)
-    noop.set_defaults(func=_cmd_noop)
 
     # -- serve --
     serve = subparsers.add_parser(

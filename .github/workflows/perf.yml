@@ -56,7 +56,12 @@ jobs:
       # ------------------------------------------------------------------
       - name: Start switchyard noop proxy
         run: |
-          uv run switchyard noop --port $PROXY_PORT &
+          cat > bench.yaml <<'YAML'
+          routes:
+            noop:
+              type: noop
+          YAML
+          uv run switchyard serve --routing-profiles bench.yaml --port $PROXY_PORT &
           echo "PROXY_PID=$!" >> "$GITHUB_ENV"
 
       - name: Wait for proxy to be ready

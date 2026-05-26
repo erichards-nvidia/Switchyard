@@ -11,7 +11,6 @@ This page is the canonical reference for every `switchyard` subcommand. It mirro
 | [`launch codex`](#switchyard-launch-codex) | Dev | Same shape for OpenAI Codex CLI; injects a transient `switchyard` provider via repeated `-c` flags. `--smoke` is also supported. |
 | [`configure`](#switchyard-configure) | Both | Persists user-level defaults under `~/.config/switchyard/` (provider credentials, per-launcher model defaults, saved routing-profile path). With `--show`, also prints resolved provider, API-key source, and harness binary paths (and optional `GET /models` probe via `--check`). With `--list-models`, also prints a ranked / searchable list of the backend's models. |
 | [`verify`](#switchyard-verify) | Ops | Sequenced pass/fail checklist for proxy + backend only. K8s readiness probe / CI install gate. No harness binary required. For harness-driven smoke tests, see `launch {claude,codex} --smoke`. |
-| [`noop`](#switchyard-noop) | Ops | Proxy with a fixed-response backend (no real LLM call). For benchmarking proxy overhead in isolation. |
 
 ## Cross-cutting flag families
 
@@ -146,6 +145,23 @@ switchyard serve --port 4000
 
 # Multi-worker uvicorn
 SWITCHYARD_WORKERS=4 switchyard serve --routing-profiles routes.yaml
+```
+
+**Benchmarking proxy overhead**
+
+For proxy-overhead measurements with no upstream LLM call, use a `type: noop` route in the bundle:
+
+```yaml
+# bench.yaml
+routes:
+  bench:
+    type: noop
+```
+
+```bash
+switchyard serve --routing-profiles bench.yaml --port 4000
+aiperf profile --model bench --url http://localhost:4000 \
+  --endpoint-type chat --streaming --concurrency 10
 ```
 
 ## `switchyard launch claude`
@@ -349,30 +365,6 @@ switchyard verify [--model ID] [--base-url URL] [--api-key VALUE]
 switchyard verify
 switchyard verify --model openai/openai/gpt-5.2
 switchyard verify --api-key sk-... --base-url https://api.openai.com/v1
-```
-
-## `switchyard noop`
-
-Run the proxy with a fixed-response backend that returns a minimal payload for every request without making any real LLM call. Use this to measure the proxy's own overhead (latency, throughput) in isolation from backend variability.
-
-**Synopsis**
-
-```text
-switchyard noop [--host HOST] [--port PORT] [--workers N] [--reload]
-```
-
-**Flags**
-
-Only the [Transport](#transport-server-verbs) family. All three inbound formats are registered.
-
-**Example**
-
-```bash
-switchyard noop --port 4000
-
-# Bench against it with aiperf
-aiperf profile --model noop --url http://localhost:4000 \
-  --endpoint-type chat --streaming --concurrency 10
 ```
 
 ## Environment variables
