@@ -220,7 +220,7 @@ def _add_launch_intake_args(parser: argparse.ArgumentParser) -> None:
         help=(
             "Wire intake into both the in-process proxy and the spawned "
             "client. Uses the NMP SDK's configured credentials by default "
-            "(run `nmp auth login --base-url https://nmp.dev.aire.nvidia.com` "
+            "(run `nmp auth login --base-url {INTAKE_BASE_URL}` "
             "once). Override with --intake-base-url / --intake-api-key for "
             "headless or CI use."
         ),

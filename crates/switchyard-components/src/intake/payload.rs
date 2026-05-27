@@ -18,7 +18,7 @@ use crate::backends::BackendSelection;
 use crate::intake::config::IntakeSinkConfig;
 use crate::intake::context::{IntakeRequestState, RequestMetadata};
 use crate::recipes::RandomRoutingDecision;
-use crate::stats::{estimate_model_cost, has_model_price, StatsRouteLabel};
+use crate::stats::{estimate_model_cost, usage_from_body, StatsRouteLabel};
 use crate::telemetry::switchyard_version;
 
 /// Placeholder model label used when no backend selected model is available.
@@ -81,7 +81,7 @@ pub struct IntakeRoutingMetadata {
     pub routed_to: String,
 }
 
-/// Builds Python-compatible intake payloads from normalized request/response data.
+/// Builds Intake chat-completions payloads from normalized request/response data.
 #[derive(Clone)]
 pub struct IntakePayloadBuilder {
     /// Sink config values needed in the payload context block.
@@ -147,49 +147,37 @@ impl IntakePayloadBuilder {
         openai_response: Value,
         stream: bool,
     ) -> Result<Value> {
-        let started_at_ms = ctx.started_at_ms;
-        let ended_at_ms = ctx.ended_at_ms;
-        let latency_ms = started_at_ms
-            .zip(ended_at_ms)
-            .map(|(started, ended)| ended - started);
         let mut request_entry = object_from_value(openai_request, "OpenAI intake request")?;
+        normalize_logged_stream_request(&mut request_entry, stream);
         request_entry.insert(
             "switchyard".to_string(),
             Value::Object(self.switchyard_request_metadata(ctx, stream)),
         );
-        let response_entry = object_from_value(openai_response, "OpenAI intake response")?;
-        let usage_entry = self.usage(ctx, &response_entry, started_at_ms, ended_at_ms, latency_ms);
-        let external_id = response_external_id(&response_entry);
+        let mut response_entry = object_from_value(openai_response, "OpenAI intake response")?;
+        strip_synthetic_response_id(&mut response_entry);
 
         let session_id = ctx
             .session_id
             .clone()
             .filter(|session_id| !session_id.is_empty());
-        let created_at = created_at_iso(started_at_ms, ended_at_ms);
 
         let mut payload = Map::new();
-        payload.insert(
-            "data".to_string(),
-            json!({
-                "request": Value::Object(request_entry),
-                "response": Value::Object(response_entry),
-            }),
-        );
-        payload.insert(
-            "context".to_string(),
-            json!({
-                "app": self.context_app(ctx),
-                "task": self.task_name(ctx),
-                "thread_id": session_id,
-                "user_id": self.config.user_id,
-                "session_id": session_id,
-                "created_at": created_at,
-            }),
-        );
-        payload.insert("usage".to_string(), Value::Object(usage_entry));
-        if let Some(external_id) = external_id {
-            payload.insert("external_id".to_string(), Value::String(external_id));
+        payload.insert("request".to_string(), Value::Object(request_entry));
+        payload.insert("response".to_string(), Value::Object(response_entry));
+        add_cost_fields(&mut payload);
+        if let Some(evaluation_context) = self.evaluation_context(ctx) {
+            payload.insert(
+                "evaluation_context".to_string(),
+                Value::Object(evaluation_context),
+            );
         }
+        if let Some(session_id) = session_id {
+            payload.insert("session_id".to_string(), Value::String(session_id));
+        }
+        payload.insert(
+            "provider".to_string(),
+            Value::String("switchyard".to_string()),
+        );
         Ok(Value::Object(payload))
     }
 
@@ -274,6 +262,31 @@ impl IntakePayloadBuilder {
                 .unwrap_or(Value::Null),
         );
         metadata.insert("stream".to_string(), Value::Bool(stream));
+        metadata.insert(
+            "user_id".to_string(),
+            Value::String(self.config.user_id.clone()),
+        );
+        if let Some(session_id) = ctx
+            .session_id
+            .as_deref()
+            .filter(|session_id| !session_id.is_empty())
+        {
+            metadata.insert(
+                "session_id".to_string(),
+                Value::String(session_id.to_string()),
+            );
+        }
+        metadata.insert(
+            "created_at".to_string(),
+            Value::String(created_at_iso(ctx.started_at_ms, ctx.ended_at_ms)),
+        );
+        if let Some(latency_ms) = ctx
+            .started_at_ms
+            .zip(ctx.ended_at_ms)
+            .map(|(started, ended)| ended - started)
+        {
+            metadata.insert("latency_ms".to_string(), Value::from(latency_ms));
+        }
         if let Some(routing) = &ctx.routing {
             metadata.insert(
                 "routing".to_string(),
@@ -284,74 +297,6 @@ impl IntakePayloadBuilder {
             );
         }
         metadata
-    }
-
-    /// Builds the usage block expected by the intake service.
-    fn usage(
-        &self,
-        ctx: &IntakePayloadContext,
-        openai_response: &Map<String, Value>,
-        started_at_ms: Option<i64>,
-        ended_at_ms: Option<i64>,
-        latency_ms: Option<i64>,
-    ) -> Map<String, Value> {
-        let usage = openai_response.get("usage").and_then(Value::as_object);
-        let input_tokens = usage.and_then(|usage| coerce_i64(usage.get("prompt_tokens")));
-        let output_tokens = usage.and_then(|usage| coerce_i64(usage.get("completion_tokens")));
-        let prompt_details = usage
-            .and_then(|usage| usage.get("prompt_tokens_details"))
-            .and_then(Value::as_object);
-        let cached_tokens =
-            prompt_details.and_then(|details| coerce_i64(details.get("cached_tokens")));
-        let cache_creation_tokens = prompt_details
-            .and_then(|details| coerce_i64(details.get("cache_creation_tokens")))
-            .unwrap_or(0);
-
-        let served_model = ctx.served_model.as_deref().unwrap_or(UNKNOWN_MODEL);
-        let has_token_usage = input_tokens.is_some() || output_tokens.is_some();
-        let cost =
-            (served_model != UNKNOWN_MODEL && has_model_price(served_model) && has_token_usage)
-                .then(|| {
-                    estimate_model_cost(
-                        served_model,
-                        input_tokens.unwrap_or(0).max(0) as u64,
-                        output_tokens.unwrap_or(0).max(0) as u64,
-                        cached_tokens.unwrap_or(0).max(0) as u64,
-                        cache_creation_tokens.max(0) as u64,
-                    )
-                });
-
-        let mut block = Map::new();
-        block.insert(
-            "model".to_string(),
-            if served_model == UNKNOWN_MODEL {
-                Value::Null
-            } else {
-                Value::String(served_model.to_string())
-            },
-        );
-        block.insert("started_at".to_string(), iso_value(started_at_ms));
-        block.insert("ended_at".to_string(), iso_value(ended_at_ms));
-        block.insert("latency_ms".to_string(), i64_value(latency_ms));
-        block.insert(
-            "cost_usd".to_string(),
-            cost.map(|cost| json!(cost.total_cost))
-                .unwrap_or(Value::Null),
-        );
-        block.insert(
-            "cost_input_usd".to_string(),
-            cost.map(|cost| json!(cost.input_cost))
-                .unwrap_or(Value::Null),
-        );
-        block.insert(
-            "cost_output_usd".to_string(),
-            cost.map(|cost| json!(cost.output_cost))
-                .unwrap_or(Value::Null),
-        );
-        block.insert("input_tokens".to_string(), i64_value(input_tokens));
-        block.insert("output_tokens".to_string(), i64_value(output_tokens));
-        block.insert("cached_tokens".to_string(), i64_value(cached_tokens));
-        block
     }
 
     /// Returns the fully-qualified intake app label.
@@ -376,6 +321,26 @@ impl IntakePayloadBuilder {
             .task
             .clone()
             .unwrap_or_else(|| "chat".to_string())
+    }
+
+    /// Builds top-level Intake evaluation context from request labels.
+    fn evaluation_context(&self, ctx: &IntakePayloadContext) -> Option<Map<String, Value>> {
+        let session_id = ctx
+            .session_id
+            .as_deref()
+            .filter(|session_id| !session_id.is_empty())?;
+        let dataset_id = self.context_app(ctx);
+        let dataset_name = dataset_id.clone();
+        let test_case_id = self.task_name(ctx);
+        let mut evaluation_context = Map::new();
+        evaluation_context.insert(
+            "evaluation_run_id".to_string(),
+            Value::String(session_id.to_string()),
+        );
+        evaluation_context.insert("dataset_id".to_string(), Value::String(dataset_id));
+        evaluation_context.insert("dataset_name".to_string(), Value::String(dataset_name));
+        evaluation_context.insert("test_case_id".to_string(), Value::String(test_case_id));
+        Some(evaluation_context)
     }
 }
 
@@ -721,13 +686,55 @@ fn object_from_value(value: Value, label: &str) -> Result<Map<String, Value>> {
     }
 }
 
-/// Returns a response ID that is safe to use as an external intake ID.
-fn response_external_id(openai_response: &Map<String, Value>) -> Option<String> {
-    let response_id = openai_response.get("id").and_then(Value::as_str)?;
-    if response_id.is_empty() || SYNTHETIC_STREAM_RESPONSE_IDS.contains(&response_id) {
-        None
-    } else {
-        Some(response_id.to_string())
+/// Adds queryable cost fields for models with known Switchyard pricing.
+fn add_cost_fields(payload: &mut Map<String, Value>) {
+    let Some(response) = payload.get("response") else {
+        return;
+    };
+    let Some(model) = response.get("model").and_then(Value::as_str) else {
+        return;
+    };
+    let usage = usage_from_body(response);
+    if usage.is_zero() {
+        return;
+    }
+    let breakdown = estimate_model_cost(
+        model,
+        usage.prompt_tokens,
+        usage.completion_tokens,
+        usage.cached_tokens,
+        usage.cache_creation_tokens,
+    );
+    if breakdown.total_cost <= 0.0 {
+        return;
+    }
+    payload.insert("cost_usd".to_string(), json!(breakdown.total_cost));
+    payload.insert("cost_input_usd".to_string(), json!(breakdown.input_cost));
+    payload.insert("cost_output_usd".to_string(), json!(breakdown.output_cost));
+    payload.insert(
+        "cost_details".to_string(),
+        json!({
+            "base_input": breakdown.base_input_cost,
+            "cached_input": breakdown.cached_input_cost,
+            "cache_write": breakdown.cache_write_cost,
+        }),
+    );
+}
+
+/// Logs completed stream responses as non-streaming chat-completion captures.
+fn normalize_logged_stream_request(request_entry: &mut Map<String, Value>, stream: bool) {
+    if stream || matches!(request_entry.get("stream"), Some(Value::Bool(true))) {
+        request_entry.insert("stream".to_string(), Value::Bool(false));
+    }
+}
+
+/// Synthetic stream response IDs would collide in Intake's span ID field.
+fn strip_synthetic_response_id(response_entry: &mut Map<String, Value>) {
+    let Some(response_id) = response_entry.get("id").and_then(Value::as_str) else {
+        return;
+    };
+    if SYNTHETIC_STREAM_RESPONSE_IDS.contains(&response_id) {
+        response_entry.remove("id");
     }
 }
 
@@ -825,19 +832,6 @@ fn anthropic_stop_reason_to_openai(reason: Value) -> Value {
         }
         .to_string(),
     )
-}
-
-/// Serializes optional integer values as JSON null when absent.
-fn i64_value(value: Option<i64>) -> Value {
-    value.map(Value::from).unwrap_or(Value::Null)
-}
-
-/// Serializes optional millisecond timestamps as ISO strings.
-fn iso_value(value_ms: Option<i64>) -> Value {
-    value_ms
-        .map(ms_to_iso)
-        .map(Value::String)
-        .unwrap_or(Value::Null)
 }
 
 /// Chooses the best timestamp for the intake context creation time.

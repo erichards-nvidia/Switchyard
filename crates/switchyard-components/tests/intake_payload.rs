@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Intake payload tests for Python-compatible payload shape and metadata.
+//! Intake payload tests for chat-completions ingest payload shape and metadata.
 
 mod support;
 
@@ -25,9 +25,21 @@ fn expected_switchyard_version() -> String {
         .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
 }
 
+fn assert_chat_completions_ingest_shape(payload: &Value) {
+    assert!(payload.get("request").is_some());
+    assert!(payload.get("response").is_some());
+    assert_eq!(payload["provider"], "switchyard");
+
+    // The nemo-platform chat-completions ingest schema is strict. These legacy
+    // entry-envelope fields do not belong on chat-completions ingest payloads.
+    for key in ["data", "context", "external_id", "usage"] {
+        assert!(payload.get(key).is_none(), "unexpected top-level key {key}");
+    }
+}
+
 // Responses requests are normalized to Chat payloads and synthetic stream IDs are hidden.
 #[test]
-fn payload_builder_normalizes_responses_request_and_omits_synthetic_external_id() -> Result<()> {
+fn payload_builder_normalizes_responses_request_and_strips_synthetic_response_id() -> Result<()> {
     let builder = IntakePayloadBuilder::new(IntakeSinkConfig {
         workspace: Some("default".to_string()),
         ..IntakeSinkConfig::default()
@@ -49,7 +61,7 @@ fn payload_builder_normalizes_responses_request_and_omits_synthetic_external_id(
     ctx.insert(IntakeRequestState {
         started_at_ms: 1_700_000_000_000,
         inbound_format: ChatRequestType::OpenAiResponses,
-        session_id: None,
+        session_id: Some("session-123".to_string()),
         skip: false,
         request_snapshot: Some(request.clone()),
     });
@@ -65,27 +77,38 @@ fn payload_builder_normalizes_responses_request_and_omits_synthetic_external_id(
         true,
     )?;
 
+    assert_eq!(payload["request"]["messages"][0]["content"], "say hi");
     assert_eq!(
-        payload["data"]["request"]["messages"][0]["content"],
-        "say hi"
-    );
-    assert_eq!(
-        payload["data"]["request"]["switchyard"]["inbound_format"],
+        payload["request"]["switchyard"]["inbound_format"],
         "openai_responses"
     );
-    assert_eq!(payload["data"]["request"]["switchyard"]["stream"], true);
-    assert_eq!(payload["context"]["app"], "default/codex");
-    assert_eq!(payload["context"]["task"], "developer-session");
-    assert_eq!(payload["usage"]["model"], "gpt-4o");
-    assert_eq!(payload["usage"]["latency_ms"], 1840);
-    assert!(payload.get("external_id").is_none());
-    assert!(payload["data"]["response"].get("switchyard").is_none());
+    assert_eq!(payload["request"]["stream"], false);
+    assert_eq!(payload["request"]["switchyard"]["stream"], true);
+    assert!(payload["request"]["switchyard"].get("app").is_none());
+    assert!(payload["request"]["switchyard"].get("task").is_none());
+    assert_eq!(
+        payload["evaluation_context"]["evaluation_run_id"],
+        "session-123"
+    );
+    assert_eq!(payload["evaluation_context"]["dataset_id"], "default/codex");
+    assert_eq!(
+        payload["evaluation_context"]["dataset_name"],
+        "default/codex"
+    );
+    assert_eq!(
+        payload["evaluation_context"]["test_case_id"],
+        "developer-session"
+    );
+    assert_eq!(payload["request"]["switchyard"]["latency_ms"], 1840);
+    assert!(payload["response"].get("id").is_none());
+    assert_eq!(payload["provider"], "switchyard");
+    assert!(payload["response"].get("switchyard").is_none());
     Ok(())
 }
 
-// Usage payloads should include timing, token counts, and known-model costs.
+// Response payloads carry token usage; Switchyard timing stays under request metadata.
 #[test]
-fn payload_usage_block_carries_timing_tokens_and_known_model_cost() -> Result<()> {
+fn payload_carries_response_usage_and_switchyard_timing() -> Result<()> {
     let builder = IntakePayloadBuilder::new(IntakeSinkConfig {
         workspace: Some("default".to_string()),
         ..IntakeSinkConfig::default()
@@ -117,27 +140,26 @@ fn payload_usage_block_carries_timing_tokens_and_known_model_cost() -> Result<()
         false,
     )?;
 
-    assert_eq!(payload["usage"]["model"], "openai/openai/gpt-5.2");
-    assert_eq!(payload["usage"]["started_at"], "2023-11-14T22:13:20+00:00");
-    assert_eq!(
-        payload["usage"]["ended_at"],
-        "2023-11-14T22:13:21.840000+00:00"
-    );
-    assert_eq!(payload["usage"]["latency_ms"], 1840);
-    assert_eq!(payload["usage"]["input_tokens"], 10);
-    assert_eq!(payload["usage"]["output_tokens"], 5);
-    assert_eq!(payload["usage"]["cost_input_usd"], json!(0.000018));
-    assert_eq!(payload["usage"]["cost_output_usd"], json!(0.00007));
-    assert_eq!(payload["usage"]["cost_usd"], json!(0.000088));
-    let request_switchyard = &payload["data"]["request"]["switchyard"];
+    assert_eq!(payload["response"]["model"], "openai/openai/gpt-5.2");
+    assert_eq!(payload["response"]["usage"]["prompt_tokens"], 10);
+    assert_eq!(payload["response"]["usage"]["completion_tokens"], 5);
+    assert_eq!(payload["cost_usd"], 0.000088);
+    assert_eq!(payload["cost_input_usd"], 0.000018);
+    assert_eq!(payload["cost_output_usd"], 0.00007);
+    assert_eq!(payload["cost_details"]["base_input"], 0.000018);
+    assert_eq!(payload["cost_details"]["cached_input"], 0.0);
+    assert_eq!(payload["cost_details"]["cache_write"], 0.0);
+    assert_chat_completions_ingest_shape(&payload);
+    let request_switchyard = &payload["request"]["switchyard"];
     assert!(request_switchyard.get("served_model").is_none());
     assert!(request_switchyard.get("started_at_ms").is_none());
     assert!(request_switchyard.get("ended_at_ms").is_none());
     assert!(request_switchyard.get("duration_ms").is_none());
+    assert_eq!(request_switchyard["latency_ms"], 1840);
     assert_eq!(request_switchyard["stream"], false);
     assert_eq!(request_switchyard["inbound_format"], "openai_chat");
     assert_eq!(request_switchyard["version"], expected_switchyard_version());
-    assert!(payload["data"]["response"].get("switchyard").is_none());
+    assert!(payload["response"].get("switchyard").is_none());
     Ok(())
 }
 
@@ -173,7 +195,7 @@ fn payload_carries_random_routing_metadata_from_typed_context() -> Result<()> {
         false,
     )?;
 
-    let routing = &payload["data"]["request"]["switchyard"]["routing"];
+    let routing = &payload["request"]["switchyard"]["routing"];
     assert_eq!(routing["router_type"], "random");
     assert_eq!(routing["routed_to"], "weak");
     Ok(())
@@ -203,13 +225,13 @@ fn payload_carries_custom_route_label_when_no_random_decision_exists() -> Result
         false,
     )?;
 
-    let routing = &payload["data"]["request"]["switchyard"]["routing"];
+    let routing = &payload["request"]["switchyard"]["routing"];
     assert_eq!(routing["router_type"], "custom");
     assert_eq!(routing["routed_to"], "plugin-tier");
     Ok(())
 }
 
-// Unknown models still report token usage but do not invent prices.
+// Unknown models still report token usage but do not invent chat-completions cost fields.
 #[test]
 fn payload_usage_omits_cost_for_unknown_model_even_with_tokens() -> Result<()> {
     let builder = IntakePayloadBuilder::new(IntakeSinkConfig {
@@ -241,16 +263,18 @@ fn payload_usage_omits_cost_for_unknown_model_even_with_tokens() -> Result<()> {
         false,
     )?;
 
-    assert_eq!(payload["usage"]["model"], "made-up-model");
-    assert_eq!(payload["usage"]["input_tokens"], 10);
-    assert_eq!(payload["usage"]["output_tokens"], 5);
-    assert_eq!(payload["usage"]["cost_usd"], Value::Null);
-    assert_eq!(payload["usage"]["cost_input_usd"], Value::Null);
-    assert_eq!(payload["usage"]["cost_output_usd"], Value::Null);
+    assert_eq!(payload["response"]["model"], "made-up-model");
+    assert_eq!(payload["response"]["usage"]["prompt_tokens"], 10);
+    assert_eq!(payload["response"]["usage"]["completion_tokens"], 5);
+    assert!(payload.get("cost_usd").is_none());
+    assert!(payload.get("cost_input_usd").is_none());
+    assert!(payload.get("cost_output_usd").is_none());
+    assert!(payload.get("cost_details").is_none());
+    assert_chat_completions_ingest_shape(&payload);
     Ok(())
 }
 
-// Known models without token usage should not produce partial cost estimates.
+// Known models without token usage should not produce partial chat-completions cost fields.
 #[test]
 fn payload_usage_omits_cost_when_tokens_are_missing_for_known_model() -> Result<()> {
     let builder = IntakePayloadBuilder::new(IntakeSinkConfig {
@@ -277,12 +301,9 @@ fn payload_usage_omits_cost_when_tokens_are_missing_for_known_model() -> Result<
         false,
     )?;
 
-    assert_eq!(payload["usage"]["model"], "openai/openai/gpt-5.2");
-    assert_eq!(payload["usage"]["input_tokens"], Value::Null);
-    assert_eq!(payload["usage"]["output_tokens"], Value::Null);
-    assert_eq!(payload["usage"]["cost_usd"], Value::Null);
-    assert_eq!(payload["usage"]["cost_input_usd"], Value::Null);
-    assert_eq!(payload["usage"]["cost_output_usd"], Value::Null);
+    assert_eq!(payload["response"]["model"], "openai/openai/gpt-5.2");
+    assert!(payload["response"].get("usage").is_none());
+    assert_chat_completions_ingest_shape(&payload);
     Ok(())
 }
 
@@ -317,8 +338,7 @@ fn payload_usage_uses_null_model_when_served_model_is_missing() -> Result<()> {
         false,
     )?;
 
-    assert_eq!(payload["usage"]["model"], Value::Null);
-    assert!(payload["data"]["request"]["switchyard"]
+    assert!(payload["request"]["switchyard"]
         .get("served_model")
         .is_none());
     Ok(())

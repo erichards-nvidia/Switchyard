@@ -41,7 +41,7 @@ async fn response_processor_skip_metadata_leaves_response_untouched() -> Result<
     Ok(())
 }
 
-// Buffered responses should enqueue a single Python-compatible intake payload.
+// Buffered responses should enqueue a single chat-completions ingest payload.
 #[tokio::test]
 async fn response_processor_enqueues_non_streaming_payload() -> Result<()> {
     let sink = Arc::new(RecordingSink::default());
@@ -62,12 +62,12 @@ async fn response_processor_enqueues_non_streaming_payload() -> Result<()> {
     let payloads = sink.payloads()?;
     assert_eq!(payloads.len(), 1);
     assert_eq!(
-        payloads[0]["data"]["response"]["choices"][0]["message"]["content"],
+        payloads[0]["response"]["choices"][0]["message"]["content"],
         "world"
     );
-    assert_eq!(payloads[0]["context"]["app"], "default/codex");
-    assert_eq!(payloads[0]["context"]["thread_id"], "session-123");
-    assert_eq!(payloads[0]["external_id"], "chatcmpl-test");
+    assert!(payloads[0]["request"]["switchyard"].get("app").is_none());
+    assert_eq!(payloads[0]["session_id"], "session-123");
+    assert_eq!(payloads[0]["response"]["id"], "chatcmpl-test");
     Ok(())
 }
 
@@ -139,10 +139,10 @@ async fn response_processor_wraps_openai_stream_and_enqueues_after_stream_end() 
     let payloads = sink.payloads()?;
     assert_eq!(payloads.len(), 1);
     assert_eq!(
-        payloads[0]["data"]["response"]["choices"][0]["message"]["content"],
+        payloads[0]["response"]["choices"][0]["message"]["content"],
         "hello"
     );
-    assert_eq!(payloads[0]["data"]["response"]["usage"]["total_tokens"], 15);
+    assert_eq!(payloads[0]["response"]["usage"]["total_tokens"], 15);
     Ok(())
 }
 
@@ -183,10 +183,10 @@ async fn response_processor_wraps_openai_stream_without_usage() -> Result<()> {
     let payloads = sink.payloads()?;
     assert_eq!(payloads.len(), 1);
     assert_eq!(
-        payloads[0]["data"]["response"]["choices"][0]["message"]["content"],
+        payloads[0]["response"]["choices"][0]["message"]["content"],
         "hello"
     );
-    assert!(payloads[0]["data"]["response"].get("usage").is_none());
+    assert!(payloads[0]["response"].get("usage").is_none());
     Ok(())
 }
 
@@ -239,7 +239,7 @@ async fn response_processor_wraps_openai_stream_tool_calls_and_reasoning() -> Re
 
     assert_eq!(drained, events);
     let payloads = sink.payloads()?;
-    let message = &payloads[0]["data"]["response"]["choices"][0]["message"];
+    let message = &payloads[0]["response"]["choices"][0]["message"];
     assert_eq!(message["reasoning_content"], "private reasoning");
     assert_eq!(message["tool_calls"][0]["id"], "call_1");
     assert_eq!(
@@ -247,7 +247,7 @@ async fn response_processor_wraps_openai_stream_tool_calls_and_reasoning() -> Re
         "{\"q\":\"x\"}"
     );
     assert_eq!(
-        payloads[0]["data"]["response"]["choices"][0]["finish_reason"],
+        payloads[0]["response"]["choices"][0]["finish_reason"],
         "tool_calls"
     );
     Ok(())
@@ -291,14 +291,11 @@ async fn response_processor_wraps_anthropic_stream_usage() -> Result<()> {
     assert_eq!(drained, events);
     let payloads = sink.payloads()?;
     assert_eq!(
-        payloads[0]["data"]["response"]["choices"][0]["message"]["content"],
+        payloads[0]["response"]["choices"][0]["message"]["content"],
         "hello"
     );
-    assert_eq!(payloads[0]["data"]["response"]["usage"]["prompt_tokens"], 7);
-    assert_eq!(
-        payloads[0]["data"]["response"]["usage"]["completion_tokens"],
-        3
-    );
+    assert_eq!(payloads[0]["response"]["usage"]["prompt_tokens"], 7);
+    assert_eq!(payloads[0]["response"]["usage"]["completion_tokens"], 3);
     Ok(())
 }
 
@@ -338,7 +335,7 @@ async fn response_processor_wraps_anthropic_stream_tool_use() -> Result<()> {
     drain_stream(returned).await?;
 
     let payloads = sink.payloads()?;
-    let response = &payloads[0]["data"]["response"];
+    let response = &payloads[0]["response"];
     assert_eq!(response["choices"][0]["finish_reason"], "tool_calls");
     assert_eq!(
         response["choices"][0]["message"]["tool_calls"][0]["function"]["name"],
@@ -407,17 +404,11 @@ async fn response_processor_wraps_responses_stream_completed_response() -> Resul
     assert_eq!(drained, events);
     let payloads = sink.payloads()?;
     assert_eq!(
-        payloads[0]["data"]["response"]["choices"][0]["message"]["content"],
+        payloads[0]["response"]["choices"][0]["message"]["content"],
         "hello"
     );
-    assert_eq!(
-        payloads[0]["data"]["response"]["usage"]["prompt_tokens"],
-        11
-    );
-    assert_eq!(
-        payloads[0]["data"]["response"]["usage"]["completion_tokens"],
-        4
-    );
+    assert_eq!(payloads[0]["response"]["usage"]["prompt_tokens"], 11);
+    assert_eq!(payloads[0]["response"]["usage"]["completion_tokens"], 4);
     Ok(())
 }
 
@@ -458,7 +449,7 @@ async fn response_processor_wraps_responses_stream_function_call_without_complet
     drain_stream(returned).await?;
 
     let payloads = sink.payloads()?;
-    let message = &payloads[0]["data"]["response"]["choices"][0]["message"];
+    let message = &payloads[0]["response"]["choices"][0]["message"];
     assert_eq!(message["tool_calls"][0]["id"], "call_1");
     assert_eq!(message["tool_calls"][0]["function"]["name"], "search");
     assert_eq!(

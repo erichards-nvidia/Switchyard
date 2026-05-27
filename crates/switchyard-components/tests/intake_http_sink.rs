@@ -10,7 +10,8 @@ use switchyard_core::{Result, SwitchyardError};
 use support::{OneShotServer, SequenceServer};
 
 #[tokio::test]
-async fn http_intake_sink_posts_to_workspace_entries_path_with_bearer_auth() -> Result<()> {
+async fn http_intake_sink_posts_to_workspace_chat_completions_path_with_bearer_auth() -> Result<()>
+{
     let server = OneShotServer::json(200, json!({"ok": true}))?;
     let sink = HttpIntakeSink::new(IntakeSinkConfig {
         intake_base_url: Some(server.base_url().to_string()),
@@ -19,17 +20,18 @@ async fn http_intake_sink_posts_to_workspace_entries_path_with_bearer_auth() -> 
         ..IntakeSinkConfig::default()
     })?;
 
-    sink.enqueue(json!({"data": {"ok": true}})).await?;
+    sink.enqueue(json!({"request": {"ok": true}, "response": {"choices": []}}))
+        .await?;
     sink.shutdown().await?;
     let request = server.captured()?;
 
     assert_eq!(request.method, "POST");
     assert_eq!(
         request.path,
-        "/apis/intake/v2/workspaces/team%20space/entries"
+        "/apis/intake/v2/workspaces/team%20space/ingest/chat-completions"
     );
     assert_eq!(request.header("authorization"), Some("Bearer secret-token"));
-    assert_eq!(request.body["data"]["ok"], true);
+    assert_eq!(request.body["request"]["ok"], true);
     Ok(())
 }
 
@@ -75,12 +77,13 @@ async fn http_intake_sink_error_status_is_fail_open() -> Result<()> {
         ..IntakeSinkConfig::default()
     })?;
 
-    sink.enqueue(json!({"data": {"ok": true}})).await?;
+    sink.enqueue(json!({"request": {"ok": true}, "response": {"choices": []}}))
+        .await?;
     sink.shutdown().await?;
     let request = server.captured()?;
 
     assert_eq!(request.method, "POST");
-    assert_eq!(request.body["data"]["ok"], true);
+    assert_eq!(request.body["request"]["ok"], true);
     Ok(())
 }
 
@@ -96,13 +99,14 @@ async fn http_intake_sink_retries_transient_status_failures() -> Result<()> {
         ..IntakeSinkConfig::default()
     })?;
 
-    sink.enqueue(json!({"data": {"retry": true}})).await?;
+    sink.enqueue(json!({"request": {"retry": true}, "response": {"choices": []}}))
+        .await?;
     sink.shutdown().await?;
     let requests = server.captured()?;
 
     assert_eq!(requests.len(), 2);
-    assert_eq!(requests[0].body["data"]["retry"], true);
-    assert_eq!(requests[1].body["data"]["retry"], true);
+    assert_eq!(requests[0].body["request"]["retry"], true);
+    assert_eq!(requests[1].body["request"]["retry"], true);
     Ok(())
 }
 

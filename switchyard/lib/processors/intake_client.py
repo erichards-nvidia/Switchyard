@@ -46,7 +46,7 @@ _SDK_INSTALL_HINT = (
 )
 
 _SDK_LOGIN_HINT = (
-    "Run `uv run nmp auth login --base-url https://nmp.dev.aire.nvidia.com`, "
+    "Run `uv run nmp auth login --base-url {INTAKE_BASE_URL}`, "
     "or pass --intake-base-url and --intake-api-key."
 )
 
@@ -177,7 +177,7 @@ class IntakeClient:
     async def _post_payload(self, payload: JsonObject) -> None:
         try:
             await self._client.post(
-                _entries_path(self._config.workspace or "default"),
+                _chat_completions_ingest_path(self._config.workspace or "default"),
                 cast_to=object,
                 body=payload,
             )
@@ -226,5 +226,5 @@ def _sdk_workspace(client: AsyncNeMoPlatform) -> str | None:
     return workspace if isinstance(workspace, str) else None
 
 
-def _entries_path(workspace: str) -> str:
-    return f"/apis/intake/v2/workspaces/{quote(workspace, safe='')}/entries"
+def _chat_completions_ingest_path(workspace: str) -> str:
+    return f"/apis/intake/v2/workspaces/{quote(workspace, safe='')}/ingest/chat-completions"

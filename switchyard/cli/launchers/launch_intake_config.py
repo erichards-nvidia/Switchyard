@@ -57,7 +57,8 @@ class LaunchIntakeConfig:
 
     The auth-side fields (``base_url``, ``workspace``, ``api_key``) are
     optional because the path of least resistance is the docs' recommended
-    one: leave them all unset, run ``uv run nmp auth login --base-url https://nmp.dev.aire.nvidia.com`` once, and the SDK
+    one: leave them all unset, run
+    ``uv run nmp auth login --base-url {INTAKE_BASE_URL}`` once, and the SDK
     reads everything (including a refresh-token-backed access token) from
     ``~/.config/nmp/config.yaml``. Set any of them to override that
     bootstrap (e.g. for CI/CD).

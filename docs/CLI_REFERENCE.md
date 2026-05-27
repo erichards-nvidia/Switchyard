@@ -56,11 +56,22 @@ Wire intake logging into both the in-process proxy and the spawned client.
 |---|---|
 | `--enable-intake` | Enable the Intake sink. Defaults to NMP SDK credentials (`nmp auth login` once). |
 | `--intake-base-url URL` | Override intake base URL. |
-| `--intake-workspace NAME` | Override workspace for intake entries. |
+| `--intake-workspace NAME` | Override workspace for Intake records. |
 | `--intake-api-key VALUE` | Override bearer token. Disables the SDK's transparent refresh. |
-| `--intake-app NAME` | App name for entry context. |
-| `--intake-task NAME` | Task name for entry context (default: `developer-session`). |
-| `--intake-session-id ID` | Session id stamped on every entry. |
+| `--intake-app NAME` | App name stamped into the chat-completions ingest metadata. |
+| `--intake-task NAME` | Task name stamped into the chat-completions ingest metadata (default: `developer-session`). |
+| `--intake-session-id ID` | Session id stamped on every ingested request. |
+
+The Intake sink posts live model-call captures to nemo-platform
+`/apis/intake/v2/workspaces/{workspace}/ingest/chat-completions`. That endpoint
+derives queryable token fields from `response.usage` and queryable cost fields
+from top-level `cost_usd`, `cost_input_usd`, `cost_output_usd`, and
+`cost_details`. Switchyard emits cost fields only when the served model has a
+known pricing entry; `routing_stats_final.json` remains the run-level source
+for aggregate routing/model cost estimates. When a session ID is present,
+Switchyard also maps the Intake app/task labels into top-level
+`evaluation_context.dataset_*` and `evaluation_context.test_case_id` for span
+queries while keeping the original labels under `request.switchyard`.
 
 ### Transport (server verbs)
 

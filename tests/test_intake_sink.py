@@ -30,6 +30,7 @@ from switchyard.lib.processors import (
 from switchyard.lib.processors.intake_payload_builder import (
     INTAKE_ENDED_AT_MS_KEY,
     INTAKE_INBOUND_FORMAT_KEY,
+    INTAKE_SESSION_ID_KEY,
     INTAKE_STARTED_AT_MS_KEY,
 )
 from switchyard.lib.proxy_context import ProxyContext
@@ -47,6 +48,21 @@ from switchyard_rust.core import (
     ChatResponse,
 )
 from switchyard_rust.translation import TranslationEngine
+
+
+def _assert_chat_completions_ingest_shape(payload: dict[str, Any]) -> None:
+    assert "request" in payload
+    assert "response" in payload
+    assert payload["provider"] == "switchyard"
+
+    # nemo-platform chat-completions ingest forbids legacy entry-envelope fields.
+    for key in (
+        "data",
+        "context",
+        "external_id",
+        "usage",
+    ):
+        assert key not in payload
 
 
 def _completion(
@@ -285,14 +301,15 @@ class TestIntakePayloadBuilder:
             stream=False,
         )
 
-        assert payload["data"]["request"]["messages"][0]["content"] == "say hi"
-        assert payload["context"]["app"] == "default/codex"
-        assert payload["context"]["task"] == "developer-session"
-        assert payload["external_id"] == "chatcmpl-test"
-        assert "switchyard" not in payload["data"]["response"]
-        assert payload["usage"]["model"] == "openai/openai/gpt-5.2"
+        assert payload["request"]["messages"][0]["content"] == "say hi"
+        assert "app" not in payload["request"]["switchyard"]
+        assert "task" not in payload["request"]["switchyard"]
+        assert payload["response"]["id"] == "chatcmpl-test"
+        assert payload["provider"] == "switchyard"
+        assert "switchyard" not in payload["response"]
+        _assert_chat_completions_ingest_shape(payload)
 
-    def test_synthetic_stream_id_is_not_used_as_external_id(self):
+    def test_synthetic_stream_id_is_stripped_before_ingest(self):
         builder = IntakePayloadBuilder(
             IntakeSinkConfig(
                 intake_base_url="http://localhost:8080",
@@ -317,7 +334,7 @@ class TestIntakePayloadBuilder:
             stream=True,
         )
 
-        assert "external_id" not in payload
+        assert "id" not in payload["response"]
 
     def test_missing_served_model_yields_null_usage_model(self):
         builder = IntakePayloadBuilder(
@@ -341,11 +358,10 @@ class TestIntakePayloadBuilder:
             stream=False,
         )
 
-        assert payload["usage"]["model"] is None
-        assert "served_model" not in payload["data"]["request"]["switchyard"]
-        assert "switchyard" not in payload["data"]["response"]
+        assert "served_model" not in payload["request"]["switchyard"]
+        assert "switchyard" not in payload["response"]
 
-    def test_usage_block_carries_timing_and_tokens(self):
+    def test_response_usage_carries_tokens_and_request_metadata_carries_timing(self):
         builder = IntakePayloadBuilder(
             IntakeSinkConfig(
                 intake_base_url="http://localhost:8080",
@@ -361,6 +377,13 @@ class TestIntakePayloadBuilder:
             "_proxy_actual_model": "gpt-4o",
             INTAKE_STARTED_AT_MS_KEY: 1_700_000_000_000,
             INTAKE_ENDED_AT_MS_KEY: 1_700_000_001_840,
+            INTAKE_SESSION_ID_KEY: "session-123",
+            CTX_REQUEST_METADATA: RequestMetadata(
+                intake=IntakeRequestMetadata(
+                    app="codex",
+                    task="developer-session",
+                ),
+            ),
         })
 
         payload = builder.build(
@@ -370,28 +393,35 @@ class TestIntakePayloadBuilder:
             stream=False,
         )
 
-        usage = payload["usage"]
-        assert usage["model"] == "gpt-4o"
-        assert usage["latency_ms"] == 1840
-        assert usage["started_at"] is not None
-        assert usage["ended_at"] is not None
-        assert usage["input_tokens"] == 10
-        assert usage["output_tokens"] == 5
+        assert payload["response"]["usage"]["prompt_tokens"] == 10
+        assert payload["response"]["usage"]["completion_tokens"] == 5
+        assert payload["cost_usd"] == pytest.approx(0.000088)
+        assert payload["cost_input_usd"] == pytest.approx(0.000018)
+        assert payload["cost_output_usd"] == pytest.approx(0.00007)
+        assert payload["cost_details"]["base_input"] == pytest.approx(0.000018)
+        assert payload["cost_details"]["cached_input"] == pytest.approx(0.0)
+        assert payload["cost_details"]["cache_write"] == pytest.approx(0.0)
 
-        # Switchyard request metadata is now lighter — no served_model / timing duplication.
-        request_switchyard = payload["data"]["request"]["switchyard"]
+        request_switchyard = payload["request"]["switchyard"]
+        assert payload["evaluation_context"] == {
+            "evaluation_run_id": "session-123",
+            "dataset_id": "default/codex",
+            "dataset_name": "default/codex",
+            "test_case_id": "developer-session",
+        }
         assert "served_model" not in request_switchyard
         assert "started_at_ms" not in request_switchyard
         assert "ended_at_ms" not in request_switchyard
         assert "duration_ms" not in request_switchyard
+        assert request_switchyard["latency_ms"] == 1840
         assert request_switchyard["stream"] is False
         assert request_switchyard["inbound_format"] == request.request_type
 
-        # Response no longer carries a switchyard cost block — cost moved to top-level usage.
-        assert "switchyard" not in payload["data"]["response"]
+        assert "switchyard" not in payload["response"]
+        _assert_chat_completions_ingest_shape(payload)
 
-    def test_usage_omits_cost_for_unknown_model(self):
-        """When the served model isn't in MODEL_PRICING, cost fields are None (not zeros)."""
+    def test_chat_completions_payload_omits_cost_for_unknown_model(self):
+        """Unknown model aliases do not invent chat-completions cost fields."""
         builder = IntakePayloadBuilder(
             IntakeSinkConfig(
                 intake_base_url="http://localhost:8080",
@@ -414,13 +444,16 @@ class TestIntakePayloadBuilder:
             stream=False,
         )
 
-        usage = payload["usage"]
-        assert usage["model"] == "made-up-model"
-        assert usage["cost_usd"] is None
-        assert usage["cost_input_usd"] is None
-        assert usage["cost_output_usd"] is None
+        assert payload["response"]["model"] == "made-up-model"
+        assert payload["response"]["usage"]["prompt_tokens"] == 10
+        assert payload["response"]["usage"]["completion_tokens"] == 5
+        assert "cost_usd" not in payload
+        assert "cost_input_usd" not in payload
+        assert "cost_output_usd" not in payload
+        assert "cost_details" not in payload
+        _assert_chat_completions_ingest_shape(payload)
 
-    def test_usage_omits_cost_when_tokens_are_missing_for_known_model(self):
+    def test_chat_completions_payload_omits_cost_when_tokens_are_missing_for_known_model(self):
         builder = IntakePayloadBuilder(
             IntakeSinkConfig(
                 intake_base_url="http://localhost:8080",
@@ -443,13 +476,9 @@ class TestIntakePayloadBuilder:
             stream=False,
         )
 
-        usage = payload["usage"]
-        assert usage["model"] == "openai/openai/gpt-5.2"
-        assert usage["input_tokens"] is None
-        assert usage["output_tokens"] is None
-        assert usage["cost_usd"] is None
-        assert usage["cost_input_usd"] is None
-        assert usage["cost_output_usd"] is None
+        assert payload["response"]["model"] == "openai/openai/gpt-5.2"
+        assert "usage" not in payload["response"] or payload["response"]["usage"] is None
+        _assert_chat_completions_ingest_shape(payload)
 
 
 class TestIntakeRequestProcessor:
@@ -560,9 +589,9 @@ class TestIntakeRequestProcessor:
 
         assert len(server.requests) == 1
         payload = server.requests[0]["body"]
-        assert payload["context"]["app"] == "default/codex"
-        assert payload["context"]["task"] == "developer-session"
-        assert payload["context"]["session_id"] == "session-123"
+        assert "app" not in payload["request"]["switchyard"]
+        assert "task" not in payload["request"]["switchyard"]
+        assert payload["session_id"] == "session-123"
 
     async def test_header_opt_out_overrides_store_true_in_rust_context(self):
         request_processor = IntakeRequestProcessor()
@@ -632,8 +661,8 @@ class TestIntakeRequestProcessor:
         assert response.status_code == 200, response.text
         assert len(server.requests) == 1
         payload = server.requests[0]["body"]
-        assert payload["context"]["app"] == "default/codex"
-        assert payload["data"]["request"]["messages"][0]["content"] == "hi"
+        assert "app" not in payload["request"]["switchyard"]
+        assert payload["request"]["messages"][0]["content"] == "hi"
 
 
 class TestIntakeResponseProcessor:
@@ -685,12 +714,12 @@ class TestIntakeClient:
                 workspace="team space",
             )
         )
-        payload = {"data": {"ok": True}}
+        payload = {"request": {"model": "m", "messages": []}, "response": {"choices": []}}
 
         await client._post_payload(payload)
 
         sdk_client.post.assert_awaited_once_with(
-            "/apis/intake/v2/workspaces/team%20space/entries",
+            "/apis/intake/v2/workspaces/team%20space/ingest/chat-completions",
             cast_to=object,
             body=payload,
         )

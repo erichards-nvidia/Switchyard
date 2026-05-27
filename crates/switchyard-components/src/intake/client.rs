@@ -231,7 +231,9 @@ async fn post_once(
     client: &reqwest::Client,
     payload: &Value,
 ) -> Result<()> {
-    let mut request = client.post(entries_url(config)).json(payload);
+    let mut request = client
+        .post(chat_completions_ingest_url(config))
+        .json(payload);
     if let Some(api_key) = config.api_key.as_deref() {
         request = request.bearer_auth(api_key);
     }
@@ -272,15 +274,15 @@ fn validate_config(config: &IntakeSinkConfig) -> Result<()> {
     Ok(())
 }
 
-/// Builds the intake entries URL from base URL and workspace.
-fn entries_url(config: &IntakeSinkConfig) -> String {
+/// Builds the chat-completions ingest URL from base URL and workspace.
+fn chat_completions_ingest_url(config: &IntakeSinkConfig) -> String {
     let base_url = config
         .intake_base_url
         .as_deref()
         .unwrap_or_default()
         .trim_end_matches('/');
     format!(
-        "{base_url}/apis/intake/v2/workspaces/{}/entries",
+        "{base_url}/apis/intake/v2/workspaces/{}/ingest/chat-completions",
         percent_encode_path_segment(config.workspace_or_default()),
     )
 }
