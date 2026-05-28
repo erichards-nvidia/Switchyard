@@ -18,6 +18,14 @@ TIER_BREAKDOWN_ROWS = 3
 CLASSIFIER_BREAKDOWN_ROWS = 4
 """Footer height for deterministic-routing sessions: aggregate + strong + weak + classifier."""
 
+PLANNER_BREAKDOWN_ROWS = 3
+"""Footer height for plan-execute sessions: aggregate + executor + planner.
+
+Composes via the ``planner_breakdown`` kwarg, which adds one row to
+whichever base layout is selected (per-model, tier, or single). For the
+launcher path this resolves to per-model + planner = 3 rows total.
+"""
+
 
 class LiveStatsFooter:
     """Render live Switchyard request/token stats for ``ShellTUI``.
@@ -36,6 +44,7 @@ class LiveStatsFooter:
         *,
         tier_breakdown: bool = False,
         classifier_breakdown: bool = False,
+        planner_breakdown: bool = False,
         per_model_rows: int = 0,
         registry: MiddlewareRegistry | None = None,
     ) -> None:
@@ -44,6 +53,13 @@ class LiveStatsFooter:
         self._health = health
         self._tier_breakdown = tier_breakdown or classifier_breakdown
         self._classifier_breakdown = classifier_breakdown
+        # ``planner_breakdown`` adds one row reading ``snapshot["planner"]
+        # ["models"]`` — the bucket :class:`PlanningRequestProcessor` writes
+        # via ``record_planner_usage``. Used by the plan-execute launchers
+        # (`launch_*_plan_execute`) so the user sees both the cheap
+        # executor's spend (per-model row) and the strong planner's spend
+        # (planner row) side by side, confirming the cost-asymmetry.
+        self._planner_breakdown = planner_breakdown
         # When ``per_model_rows > 0`` the footer renders an aggregate row
         # (no model name) plus one indented row for the currently-active
         # OUTBOUND model — identified by which model in the snapshot's
@@ -73,14 +89,20 @@ class LiveStatsFooter:
         are set: per-model is the more general layout (every chain the
         client picked surfaces on its own line), tier breakdown only
         applies to a single random-routing chain's strong/weak split.
+        ``planner_breakdown`` is additive — it appends one row on top of
+        whichever base layout is selected.
         """
         if self._per_model_rows > 0:
-            return 1 + self._per_model_rows
-        if self._classifier_breakdown:
-            return CLASSIFIER_BREAKDOWN_ROWS
-        if self._tier_breakdown:
-            return TIER_BREAKDOWN_ROWS
-        return 1
+            base = 1 + self._per_model_rows
+        elif self._classifier_breakdown:
+            base = CLASSIFIER_BREAKDOWN_ROWS
+        elif self._tier_breakdown:
+            base = TIER_BREAKDOWN_ROWS
+        else:
+            base = 1
+        if self._planner_breakdown:
+            base += 1
+        return base
 
     def as_footer_fn(self) -> Callable[[int], list[tuple[str, int]]]:
         """Return the callable shape expected by ``ShellTUI``."""
@@ -158,6 +180,8 @@ class LiveStatsFooter:
             self._append_tier_rows(rows, snapshot)
         if self._classifier_breakdown:
             self._append_classifier_row(rows, snapshot)
+        if self._planner_breakdown:
+            self._append_planner_row(rows, snapshot)
         return rows
 
     def _append_per_model_rows(
@@ -280,6 +304,34 @@ class LiveStatsFooter:
         model_stats = _mapping_value(models, first_model_id)
         rows.append(_format_breakdown_row(
             label="classif",
+            model=first_model_id,
+            calls=_int_value(model_stats, "calls"),
+            prompt_tokens=_int_value(model_stats, "prompt_tokens"),
+            completion_tokens=_int_value(model_stats, "completion_tokens"),
+        ))
+
+    def _append_planner_row(
+        self,
+        rows: list[tuple[str, int]],
+        snapshot: Mapping[str, object],
+    ) -> None:
+        """Render the planner model's spend from ``snapshot["planner"]["models"]``.
+
+        Mirrors :meth:`_append_classifier_row`. The planner uses a separate
+        HTTP client inside :class:`PlanningRequestProcessor`, so its token
+        spend never lands in ``snapshot["models"]`` — that's the executor
+        bucket. Reading ``snapshot["planner"]["models"]`` is the only way
+        to surface planner usage on the live footer.
+        """
+        planner = _mapping_value(snapshot, "planner")
+        models = _mapping_value(planner, "models")
+        first_model_id = next(iter(models), None)
+        if first_model_id is None:
+            rows.append(("", 0))
+            return
+        model_stats = _mapping_value(models, first_model_id)
+        rows.append(_format_breakdown_row(
+            label="planner",
             model=first_model_id,
             calls=_int_value(model_stats, "calls"),
             prompt_tokens=_int_value(model_stats, "prompt_tokens"),

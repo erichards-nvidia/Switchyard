@@ -1,0 +1,165 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Unit tests for ``SwitchyardRecipes.plan_execute_recipe``."""
+
+from __future__ import annotations
+
+from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
+from switchyard.lib.factories.plan_execute import (
+    PlanExecuteConfig,
+    PlanExecutePresets,
+)
+from switchyard.lib.processors.stats_request_processor import StatsRequestProcessor
+from switchyard.lib.processors.stats_response_processor_accumulator import (
+    StatsResponseProcessor,
+)
+from switchyard.lib.proxy_context import ProxyContext
+from switchyard.lib.recipes import SwitchyardRecipes
+from switchyard.lib.roles import RequestProcessor, ResponseProcessor
+from switchyard.lib.switchyard import Switchyard
+from switchyard.router.plan_executor import PlanningRequestProcessor
+from switchyard_rust.core import ChatRequest, ChatResponse
+from switchyard_rust.translation import TranslationEngine
+
+
+def _config(*, enable_stats: bool = True) -> PlanExecuteConfig:
+    return PlanExecuteConfig(
+        planner=LlmTarget(
+            id="planner",
+            model="azure/anthropic/claude-opus-4-6",
+            format=BackendFormat.OPENAI,
+            api_key="sk-test",
+            base_url="https://example.invalid/v1",
+        ),
+        executor=LlmTarget(
+            id="executor",
+            model="nvidia/nvidia/nemotron-3-super-v3",
+            format=BackendFormat.OPENAI,
+            api_key="sk-test",
+            base_url="https://example.invalid/v1",
+        ),
+        cadence_n=2,
+        enable_stats=enable_stats,
+    )
+
+
+class _NoopRequestProcessor(RequestProcessor):
+    async def process(self, _ctx: ProxyContext, request: ChatRequest) -> ChatRequest:
+        return request
+
+
+class _NoopResponseProcessor(ResponseProcessor):
+    async def process(self, _ctx: ProxyContext, response: ChatResponse) -> ChatResponse:
+        return response
+
+
+class TestRecipeStructure:
+    def test_returns_switchyard(self) -> None:
+        switchyard = SwitchyardRecipes.plan_execute_recipe(_config())
+        assert isinstance(switchyard, Switchyard)
+
+    def test_planner_processor_present(self) -> None:
+        switchyard = SwitchyardRecipes.plan_execute_recipe(_config())
+        planners = [
+            c for c in switchyard.iter_components()
+            if isinstance(c, PlanningRequestProcessor)
+        ]
+        assert len(planners) == 1
+
+    def test_translator_present(self) -> None:
+        switchyard = SwitchyardRecipes.plan_execute_recipe(_config())
+        translators = [
+            c for c in switchyard.iter_components()
+            if isinstance(c, TranslationEngine)
+        ]
+        assert len(translators) == 1
+
+    def test_planner_runs_after_stats(self) -> None:
+        switchyard = SwitchyardRecipes.plan_execute_recipe(_config())
+        components = list(switchyard.iter_components())
+        stats_idx = next(
+            idx for idx, c in enumerate(components)
+            if isinstance(c, StatsRequestProcessor)
+        )
+        planner_idx = next(
+            idx for idx, c in enumerate(components)
+            if isinstance(c, PlanningRequestProcessor)
+        )
+        assert stats_idx < planner_idx
+
+    def test_stats_processors_wired_when_enabled(self) -> None:
+        switchyard = SwitchyardRecipes.plan_execute_recipe(_config())
+        components = list(switchyard.iter_components())
+        assert any(isinstance(c, StatsRequestProcessor) for c in components)
+        assert any(isinstance(c, StatsResponseProcessor) for c in components)
+
+    def test_stats_processors_absent_when_disabled(self) -> None:
+        switchyard = SwitchyardRecipes.plan_execute_recipe(
+            _config(enable_stats=False),
+        )
+        components = list(switchyard.iter_components())
+        assert not any(isinstance(c, StatsRequestProcessor) for c in components)
+        assert not any(isinstance(c, StatsResponseProcessor) for c in components)
+
+    def test_extra_processors_are_wired(self) -> None:
+        request_processor = _NoopRequestProcessor()
+        response_processor = _NoopResponseProcessor()
+        switchyard = SwitchyardRecipes.plan_execute_recipe(
+            _config(),
+            extra_request_processors=[request_processor],
+            extra_response_processors=[response_processor],
+        )
+        components = list(switchyard.iter_components())
+        assert request_processor in components
+        assert response_processor in components
+
+    def test_pre_routing_runs_before_planner(self) -> None:
+        pre = _NoopRequestProcessor()
+        switchyard = SwitchyardRecipes.plan_execute_recipe(
+            _config(),
+            pre_routing_request_processors=[pre],
+        )
+        components = list(switchyard.iter_components())
+        pre_idx = components.index(pre)
+        planner_idx = next(
+            idx for idx, c in enumerate(components)
+            if isinstance(c, PlanningRequestProcessor)
+        )
+        assert pre_idx < planner_idx
+
+
+class TestCodingAgentDefaultPreset:
+    """Pins the validated planner+executor pairing on the shipping default."""
+
+    def test_planner_is_strong_model(self) -> None:
+        preset = PlanExecutePresets.coding_agent_default(api_key="sk-test")
+        # Strong planner per commit ca5fcd8a — Azure Opus (not Bedrock to
+        # avoid MCP tool-name-cap collisions through the launcher).
+        assert preset.planner.model == "azure/anthropic/claude-opus-4-6"
+
+    def test_executor_is_weak_model(self) -> None:
+        preset = PlanExecutePresets.coding_agent_default(api_key="sk-test")
+        # Weak executor — Nemotron, the model commit ce3316d8 added
+        # tool/assistant content normalization for in the plan_executor.
+        assert preset.executor.model == "nvidia/nvidia/nemotron-3-super-v3"
+
+    def test_cadence_n_validated_default(self) -> None:
+        preset = PlanExecutePresets.coding_agent_default(api_key="sk-test")
+        # Validated cadence per commit c9339748: 2 beat both 1 (too noisy)
+        # and 4 (too sparse) on the TB-Lite Nemotron-Nano sweep.
+        assert preset.cadence_n == 2
+
+    def test_preset_label_stamped(self) -> None:
+        preset = PlanExecutePresets.coding_agent_default(api_key="sk-test")
+        assert preset.preset == "coding_agent_default"
+
+    def test_credentials_propagate_to_both_tiers(self) -> None:
+        preset = PlanExecutePresets.coding_agent_default(
+            api_key="sk-secret",
+            base_url="https://custom.invalid/v1",
+        )
+        assert preset.planner.endpoint.api_key == "sk-secret"
+        assert preset.executor.endpoint.api_key == "sk-secret"
+        assert preset.planner.endpoint.base_url == "https://custom.invalid/v1"
+        assert preset.executor.endpoint.base_url == "https://custom.invalid/v1"

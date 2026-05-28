@@ -39,6 +39,7 @@ if TYPE_CHECKING:
         LatencyServiceEndpoint,
     )
     from switchyard.lib.factories.oss_router import OSSRouterConfig
+    from switchyard.lib.factories.plan_execute import PlanExecuteConfig
     from switchyard.lib.factories.random_routing import (
         RandomRoutingConfig,
     )
@@ -610,6 +611,88 @@ class SwitchyardRecipes:
         return _bundle_to_switchyard(
             MiddlewareBundle.from_factory(
                 DeterministicRoutingFactory(
+                    stats_accumulator=stats_accumulator,
+                    pre_routing_request_processors=pre_routing_request_processors,
+                ),
+                config,
+            ),
+            extra_request_processors=extra_request_processors,
+            extra_response_processors=extra_response_processors,
+        )
+
+    # ------------------------------------------------------------------
+    # Plan-Execute — strong planner + weak executor pairing
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def plan_execute_recipe(
+        config: PlanExecuteConfig,
+        *,
+        stats_accumulator: StatsAccumulator | None = None,
+        pre_routing_request_processors: Sequence[RequestProcessor] = (),
+        extra_request_processors: Sequence[RequestProcessor] = (),
+        extra_response_processors: Sequence[ResponseProcessor] = (),
+    ) -> Switchyard:
+        """Strong-planner + weak-executor pairing.
+
+        Chain:
+        ``[Stats, ReasoningEffortNormalizer, *pre_routing,
+        PlanningRequestProcessor] → executor backend → [StatsResponseProcessor]
+        → TranslationEngine``.
+
+        The planner LLM call is a separate HTTP round-trip inside
+        :class:`PlanningRequestProcessor` — it consumes the inbound
+        conversation, emits a :class:`PlannerDecision`, and (when
+        ``plan_needed=True``) prefills a ``<plan>...</plan>`` block as
+        an ``assistant`` turn at the end of the executor's request
+        body. The executor then continues from the plan rather than
+        replanning. Cadence throttles the planner call to every
+        ``cadence_n`` assistant turns (default 2).
+
+        The cost-asymmetry is the whole point: planning is the
+        high-leverage cognitive task — a bad plan poisons the run and
+        no executor can recover from "step 1: do the impossible". The
+        planner runs once every few turns on a strong model; the
+        executor runs every turn on a cheap model. For multi-step
+        agent tasks the executor cost dominates, so paying for strong
+        planning + cheap execution is the right trade.
+
+        Example — the validated coding-agent default pairing::
+
+            from switchyard import PlanExecutePresets, SwitchyardRecipes
+
+            config = PlanExecutePresets.coding_agent_default(
+                api_key=nvidia_api_key,
+            )
+            switchyard = SwitchyardRecipes.plan_execute_recipe(config)
+
+        Args:
+            config: Full plan-execute configuration (planner / executor
+                targets, cadence, fail-open). Build via
+                :class:`PlanExecutePresets` for the shipping bundle, or
+                :class:`PlanExecuteConfig` for full control.
+            stats_accumulator: Optional shared accumulator so an
+                external stats endpoint and the chain land in the same
+                bucket.
+            pre_routing_request_processors: Processors that run after
+                stats start-time stamping and ``ReasoningEffortNormalizer``
+                but before the planner call.
+            extra_request_processors: Processors appended after the
+                planner (rare — most callers want pre-routing
+                processors).
+            extra_response_processors: Processors appended after the
+                stats response processor.
+        """
+        # Local import: pulls in the factory (and transitively the
+        # planner primitives) only when this recipe is actually called.
+        # Mirrors ``deterministic_routing_recipe``.
+        from switchyard.lib.factories.plan_execute.factory import (
+            PlanExecuteFactory,
+        )
+
+        return _bundle_to_switchyard(
+            MiddlewareBundle.from_factory(
+                PlanExecuteFactory(
                     stats_accumulator=stats_accumulator,
                     pre_routing_request_processors=pre_routing_request_processors,
                 ),

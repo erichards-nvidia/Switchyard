@@ -33,6 +33,7 @@ from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
 from switchyard.lib.factories.deterministic_routing import (
     DeterministicRoutingConfig,
 )
+from switchyard.lib.factories.plan_execute import PlanExecuteConfig
 from switchyard.lib.factories.random_routing import RandomRoutingConfig
 from switchyard.lib.middleware_registry import MiddlewareRegistry
 from switchyard.lib.recipes import SwitchyardRecipes
@@ -361,16 +362,121 @@ def build_deterministic_routing_registry(
     return registry
 
 
+def plan_execute_virtual_model_id(config: PlanExecuteConfig) -> str:
+    """Stable model id representing this plan-execute bundle.
+
+    Mirrors :func:`deterministic_routing_virtual_model_id` — fingerprints
+    the planner + executor models so a launcher with multiple plan-execute
+    bundles per process still produces a unique virtual id per bundle.
+    """
+    fingerprint = hashlib.sha1(
+        "\0".join((
+            config.planner.model,
+            config.executor.model,
+            str(config.cadence_n),
+        )).encode("utf-8"),
+    ).hexdigest()[:8]
+    return f"switchyard-plan-execute-{fingerprint}"
+
+
+def build_plan_execute_switchyard(
+    config: PlanExecuteConfig,
+    stats: StatsAccumulator,
+    *,
+    pre_routing_request_processors: Sequence[RequestProcessor] = (),
+    extra_response_processors: Sequence[ResponseProcessor] = (),
+) -> Switchyard:
+    """Build the plan-execute chain used by the launcher."""
+    return SwitchyardRecipes.plan_execute_recipe(
+        config,
+        stats_accumulator=stats,
+        pre_routing_request_processors=pre_routing_request_processors,
+        extra_response_processors=extra_response_processors,
+    )
+
+
+def register_plan_execute_policy(
+    registry: MiddlewareRegistry,
+    config: PlanExecuteConfig,
+    *,
+    plan_execute_switchyard: Switchyard,
+    routing_model: str | None = None,
+) -> str:
+    """Layer a plan-execute policy on top of a passthrough registry.
+
+    The executor model is registered separately by
+    :func:`build_passthrough_registry`; the planner is not user-selectable
+    (it's the routing logic, not a destination).
+    """
+    virtual_model = routing_model or plan_execute_virtual_model_id(config)
+    registry.register(
+        virtual_model,
+        plan_execute_switchyard,
+        metadata={
+            "display_name": "Switchyard plan-execute",
+            "description": (
+                f"Strong planner ({config.planner.model}) drafts a plan "
+                f"every {config.cadence_n} turn(s); cheap executor "
+                f"({config.executor.model}) continues from the plan."
+            ),
+            "switchyard": {
+                "recipe": "plan_execute",
+                "planner_model": config.planner.model,
+                "executor_model": config.executor.model,
+                "cadence_n": config.cadence_n,
+            },
+        },
+    )
+    return virtual_model
+
+
+def build_plan_execute_registry(
+    config: PlanExecuteConfig,
+    stats: StatsAccumulator,
+    *,
+    plan_execute_switchyard: Switchyard,
+    routing_model: str | None = None,
+    discovery_fn: DiscoveryFn | None = None,
+    extra_response_processors: Sequence[ResponseProcessor] = (),
+    pre_routing_request_processors: Sequence[RequestProcessor] = (),
+) -> MiddlewareRegistry:
+    """Compose discovery + plan-execute-policy layers.
+
+    Only the executor tier is registered as a direct passthrough — the
+    planner is internal to the chain and never user-selectable from the
+    client's ``/model`` picker.
+    """
+    registry = build_passthrough_registry(
+        (config.executor,),
+        stats,
+        enable_stats=config.enable_stats,
+        discovery_fn=discovery_fn,
+        pre_routing_request_processors=pre_routing_request_processors,
+        extra_response_processors=extra_response_processors,
+    )
+    register_plan_execute_policy(
+        registry,
+        config,
+        plan_execute_switchyard=plan_execute_switchyard,
+        routing_model=routing_model,
+    )
+    return registry
+
+
 __all__ = [
     "DiscoveryFn",
     "build_deterministic_routing_registry",
     "build_deterministic_routing_switchyard",
     "build_passthrough_registry",
+    "build_plan_execute_registry",
+    "build_plan_execute_switchyard",
     "build_random_routing_registry",
     "build_random_routing_switchyard",
     "build_tier_passthrough_switchyard",
     "deterministic_routing_virtual_model_id",
+    "plan_execute_virtual_model_id",
     "random_routing_virtual_model_id",
     "register_deterministic_routing_policy",
+    "register_plan_execute_policy",
     "register_random_routing_policy",
 ]

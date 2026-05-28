@@ -144,6 +144,14 @@ def render_status(request: StatusRequest) -> str:
     else:
         summary = "<not configured>"
     lines.append(f"routing profiles: {summary}")
+    # Surface built-in routing strategies that don't require a saved
+    # bundle. Both ship validated defaults; both are opt-in flags on
+    # `switchyard launch {claude,codex,openclaw}`.
+    if not isinstance(saved_bundle, dict):
+        lines.append(
+            "built-in strategies: --deterministic (LLM-classifier strong/weak), "
+            "--plan-execute (strong-planner + weak-executor)",
+        )
     lines += [
         "",
         "Launch defaults",

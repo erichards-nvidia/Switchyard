@@ -7,12 +7,14 @@ description: Use when editing `switchyard launch claude` / `switchyard launch co
 
 ## Overview
 
-CLI launchers are **thin shells over `SwitchyardRecipes`**. The launcher surface is intentionally minimal — exactly two shapes:
+CLI launchers are **thin shells over `SwitchyardRecipes`**. The launcher surface is intentionally minimal:
 
 - `switchyard launch {claude,codex,openclaw} --model X` (single-model passthrough)
 - `switchyard launch {claude,codex,openclaw} --routing-profiles FILE` (YAML bundle layered on the launcher)
+- `switchyard launch {claude,codex,openclaw} --deterministic` (built-in LLM-classifier strong/weak chain)
+- `switchyard launch {claude,codex,openclaw} --plan-execute` (built-in strong-planner / weak-executor chain)
 
-`--model` and `--routing-profiles` compose: when both are given, the launcher registers `--model` as its own chain and merges the YAML routes on top (YAML wins on id conflict). Every routing policy (random, RouteLLM, latency-aware, passthrough, noop) lives **only** in routing-profile YAML — there are no per-policy launcher flags or top-level `switchyard` subcommands for them.
+`--model` and `--routing-profiles` compose: when both are given, the launcher registers `--model` as its own chain and merges the YAML routes on top (YAML wins on id conflict). The two built-in routing-strategy flags (`--deterministic` and `--plan-execute`) are mutually exclusive with each other and with `--routing-profiles` — each is shorthand for a chain that's also expressible as a YAML route, and shipping both as overlays would multiply the policy matrix. Pure routing policies that *don't* have a CLI shorthand (random, RouteLLM, latency-aware, passthrough, noop) live **only** in routing-profile YAML.
 
 Chain assembly, stats wiring, routing backends, translators, and endpoint URLs all live under `switchyard/lib/`. See [Anti-Patterns](#anti-patterns) for what `cli/` does not own.
 
@@ -29,17 +31,20 @@ Pair with [`switchyard-codebase-exploration`](../switchyard-codebase-exploration
 | Launch openclaw with a single model | `switchyard launch openclaw --model nvidia/moonshotai/kimi-k2.5` (spawns `openclaw chat` — alias for `openclaw tui --local` — against a transient `OPENCLAW_STATE_DIR`) |
 | Launch openclaw single-model + YAML extras | `switchyard launch openclaw --model gpt-5.2 --routing-profiles profiles.yaml` |
 | Launch with LLM-classifier deterministic routing | `switchyard launch {claude,codex,openclaw} --deterministic` (zero flags; baked TB-Lite trio) — override with `--model` / `--weak-model` / `--classifier-model` / `--profile` / `--classifier-min-confidence` |
+| Launch with plan-execute (strong planner + weak executor) | `switchyard launch {claude,codex,openclaw} --plan-execute` (zero flags; baked Azure Opus 4.6 planner + Nemotron 3 Super v3 executor, cadence_n=2) — override executor with `--model`; planner overrides require a YAML route |
 | Standalone proxy server (no agent) | `switchyard serve --routing-profiles routes.yaml --port 4000` |
-| Add a CLI flag that affects routing | Almost always wrong — push the change into the YAML schema (`switchyard/cli/route_bundle.py`) instead. The launcher CLI is frozen at `--model` / `--routing-profiles` / `--deterministic`. |
+| Add a CLI flag that affects routing | Almost always wrong — push the change into the YAML schema (`switchyard/cli/route_bundle.py`) instead. The launcher CLI is frozen at `--model` / `--routing-profiles` / `--deterministic` / `--plan-execute`. |
+| Add a plan-execute preset (planner/executor pair) | Edit `switchyard/lib/factories/plan_execute/plan_execute_presets.py` — add a `@staticmethod` on `PlanExecutePresets` that returns a fully-specified `PlanExecuteConfig`. The launcher's `--plan-execute` is bound to `coding_agent_default` today (strong planner + weak executor per commit `ca5fcd8a`). Future presets can land beside it. |
 | Add a deterministic-routing trio | Edit `switchyard/lib/factories/deterministic_routing/deterministic_routing_presets.py` — add a `@staticmethod` on `DeterministicRoutingPresets` that returns a fully-specified `DeterministicRoutingConfig`. The launcher's `--deterministic` is bound to `coding_agent_default` today; future presets can land beside it. |
-| Modify the codex launcher | Edit `switchyard/cli/launchers/codex_cli_launcher.py`; shared Codex model-catalog helpers live in `switchyard/cli/launchers/codex_model_catalog.py`. Keep chain assembly inside `_build_codex_switchyard` / `launch_codex_deterministic_routing`, both of which delegate to `SwitchyardRecipes` |
-| Modify the openclaw launcher | Edit `switchyard/cli/launchers/openclaw_launcher.py` — keep chain assembly inside `_build_switchyard` / `launch_openclaw_deterministic_routing`, both of which delegate to `SwitchyardRecipes`. Configuration is a transient `openclaw.json` written before spawn (`_build_openclaw_config` + `_write_openclaw_workspace`), pointed at via `OPENCLAW_STATE_DIR` / `OPENCLAW_HOME` / `OPENCLAW_CONFIG_PATH` env vars (`_openclaw_env`). |
+| Modify the codex launcher | Edit `switchyard/cli/launchers/codex_cli_launcher.py`; shared Codex model-catalog helpers live in `switchyard/cli/launchers/codex_model_catalog.py`. Keep chain assembly inside `_build_codex_switchyard` / `launch_codex_deterministic_routing` / `launch_codex_plan_execute`, all of which delegate to `SwitchyardRecipes` |
+| Modify the openclaw launcher | Edit `switchyard/cli/launchers/openclaw_launcher.py` — keep chain assembly inside `_build_switchyard` / `launch_openclaw_deterministic_routing` / `launch_openclaw_plan_execute`, all of which delegate to `SwitchyardRecipes`. Configuration is a transient `openclaw.json` written before spawn (`_build_openclaw_config` + `_write_openclaw_workspace`), pointed at via `OPENCLAW_STATE_DIR` / `OPENCLAW_HOME` / `OPENCLAW_CONFIG_PATH` env vars (`_openclaw_env`). |
 | Look up which model goes where | Read `switchyard/cli/model_catalog/model_discovery.py` (`fetch_model_ids`), `switchyard/cli/route_bundle.py` (`build_registry_from_bundle`), and `switchyard/lib/registry_builders.py` — also see [Model Registration Map](#model-registration-map) |
 | Inspect saved defaults | Run `switchyard configure --show` (reads `switchyard/cli/config/user_config.py`; renders via `render_status` in `switchyard/cli/status.py`) |
 | Persist a routing-profile YAML bundle | `switchyard configure --routing-profiles PATH` — parses YAML and stores the dict under `UserConfig.routing_profiles`. Used by `switchyard serve` (when `--routing-profiles` is omitted) and `switchyard launch claude/codex` (when neither `--model` nor `--routing-profiles` is on the CLI). |
 | Serve from saved bundle | `switchyard serve --port 4000` — no `--routing-profiles` needed if `switchyard configure --routing-profiles PATH` ran earlier. CLI flag wins when present. |
 | Add an LLM-classifier deterministic route to YAML | `type: deterministic` (alias `llm_classifier`). Wires `LLMClassifierRequestProcessor → SignalTierSelectorRequestProcessor → DeterministicRoutingLLMBackend`. Profiles: `general`, `coding_agent`, `openclaw`. Builder lives in `_deterministic_switchyard` in `switchyard/cli/route_bundle.py`. |
 | Dry-run a launch (no proxy spawn) | Run `switchyard launch claude --dry-run --model X` |
+| Dry-run plan-execute on each launcher | `switchyard launch {claude,codex,openclaw} --plan-execute --dry-run` prints `route: plan_execute` + `model:` (executor) + `planner model:` + `cadence_n:` lines |
 
 ## The Launcher Pattern
 
@@ -115,6 +120,18 @@ class RouteBundle:
 - **A user wants single-model launch** → `switchyard launch claude/codex --model X`.
 - **A user wants the launcher *plus* extra routes from YAML** → pass `--routing-profiles PATH`. The launcher's `--model` chain registers under the model id; YAML entries merge on top (YAML wins on id conflict). `--model` is optional when `--routing-profiles` is given; the first YAML route becomes the initial agent model.
 
+### `switchyard launch {claude,codex,openclaw} --plan-execute` — diffs only
+
+`--plan-execute` opts the launcher into the strong-planner / weak-executor chain. Structural differences from the passthrough path:
+
+- One new flag added in `_add_launch_plan_execute_args` (`switchyard/cli/switchyard_cli.py`): `--plan-execute` (boolean opt-in). Override the **executor** via the existing `--model` flag; planner overrides require a YAML route (intentional — the CLI surface is frozen at one new flag).
+- Dispatch branch in `cmd_launch_{claude,codex,openclaw}` (`switchyard/cli/launch_command.py`): when `_plan_execute_mode_requested(args)` is true, the launcher calls `build_plan_execute_config` (in `switchyard/cli/routing/route_builder.py`) which starts from `PlanExecutePresets.coding_agent_default(...)` and overrides only `executor.model` when the user supplied `--model`, then invokes `launch_{claude,codex,openclaw}_plan_execute` (`switchyard/cli/launchers/{claude_code,codex_cli,openclaw}_launcher.py`).
+- Recipe + factory live under `switchyard/lib/factories/plan_execute/`. The factory mirrors `deterministic_routing/` (`config.py`, `factory.py`, `plan_execute_presets.py`). The chain shape is `[StatsRequestProcessor, ReasoningEffortNormalizer, PlanningRequestProcessor] → executor LLMBackend (+ StatsLlmBackend) → [StatsResponseProcessor] → TranslationEngine`. The planner LLM call lives **inside** `PlanningRequestProcessor` (separate HTTP client wired to `config.planner`), not as a separate backend tier.
+- Mutual exclusion: `--plan-execute` rejects both `--deterministic` (they're separate built-in strategies; pick one) and `--routing-profiles` (the YAML bundle is the alternative way to compose a plan-execute or any chain). Checks live in `cmd_launch_{claude,codex,openclaw}` so the error can quote the user's flag combo.
+- Banner / dry-run: `print_ready_banner` gained an optional `strategy_summary` kwarg; the plan-execute launchers pass `"plan-execute: planner=…, executor=…, cadence=…"`. Dry-run emits a `route: plan_execute` block with `model:` (executor), `planner model:`, and `cadence_n:` rows via `format_dry_run`'s `planner_model` / `cadence_n` kwargs.
+- Persistence: ephemeral flag only in v1. `LaunchRouteType` accepts `"plan_execute"` defensively but `switchyard configure` doesn't ask about it and the launcher never writes it to `~/.config/switchyard/`. The `configure --show` view appends a hint listing both built-in strategies when no saved bundle exists (`switchyard/cli/status.py::render_status`).
+- The planner is *not* registered as a user-selectable tier (it's the routing logic, not a destination). Only the executor model is surfaced in the `/model` picker as a direct passthrough alongside the virtual `switchyard-plan-execute-<hash>` routing id (`build_plan_execute_registry` in `switchyard/lib/registry_builders.py`).
+
 ### `switchyard launch claude --deterministic` — diffs only
 
 `--deterministic` opts the launcher into the LLM-classifier deterministic routing chain. Structural differences from the random path:
@@ -145,6 +162,10 @@ Defer to [`switchyard-testing-ci`](../switchyard-testing-ci/SKILL.md) for the br
 ```bash
 uv run pytest tests/test_launch_claude.py tests/test_launch_codex.py \
   tests/test_launch_openclaw.py tests/test_launch_openclaw_deterministic.py \
+  tests/test_launch_claude_plan_execute.py \
+  tests/test_launch_codex_plan_execute.py \
+  tests/test_launch_openclaw_plan_execute.py \
+  tests/test_plan_execute_recipe.py \
   tests/test_launch_route_builder.py tests/test_user_config.py \
   tests/test_model_discovery.py tests/test_verify.py \
   tests/test_route_bundle.py -v --no-x

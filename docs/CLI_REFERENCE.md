@@ -42,11 +42,35 @@ Opt the launcher into LLM-classifier deterministic routing — a per-request cla
 
 | Flag | Purpose |
 |---|---|
-| `--deterministic` | Enable the LLM-classifier router. Defaults to the validated TB-Lite coding-agent trio. Mutually exclusive with `--routing-profiles`. |
+| `--deterministic` | Enable the LLM-classifier router. Defaults to the validated TB-Lite coding-agent trio. Mutually exclusive with `--routing-profiles` and `--plan-execute`. |
 | `--weak-model ID` | Override the weak-tier model id (default: `nvidia/deepseek-ai/evals-deepseek-v4-pro`). |
 | `--classifier-model ID` | Override the classifier LLM (default: `nvidia/deepseek-ai/deepseek-v4-flash`). |
 | `--profile NAME` | Classifier profile: `general`, `coding_agent` (default), or `openclaw`. |
 | `--classifier-min-confidence FLOAT` | Tier-selector confidence floor in `[0.0, 1.0]`. Below this, fall back to the strong tier. Default `0.0`. |
+
+### Plan-execute (launchers only)
+
+Opt the launcher into the strong-planner / weak-executor chain. Each turn a strong planner emits a decomposition (cadence 2 by default); the plan is prefilled as an `assistant` turn so a cheap executor continues from it. The rationale (paraphrased from commit `ca5fcd8a`): planning is the high-leverage cognitive task and a bad plan poisons the run, so it's worth paying a strong model for, while well-decomposed steps are mechanical enough for a cheap executor — and for multi-step tasks the executor cost dominates, so cheap execution is where the savings come from.
+
+| Flag | Purpose |
+|---|---|
+| `--plan-execute` | Enable plan-execute. Defaults bake a validated planner+executor pairing: planner = `azure/anthropic/claude-opus-4-6`, executor = `nvidia/nvidia/nemotron-3-super-v3`, cadence_n = 2. Mutually exclusive with `--routing-profiles` and `--deterministic`. |
+| `--model ID` | Override the **executor** model (the model the user is talking to). The planner is held on the preset. To vary the planner, author a YAML route bundle and pass `--routing-profiles`. |
+
+Example dry-run:
+
+```text
+$ switchyard launch codex --plan-execute --dry-run
+Switchyard launch dry run: codex
+base URL: https://inference-api.nvidia.com/v1
+API key: set
+port: auto
+timeout: default
+route: plan_execute
+model: nvidia/nvidia/nemotron-3-super-v3
+planner model: azure/anthropic/claude-opus-4-6
+cadence_n: 2
+```
 
 ### Intake sink (launchers only)
 
@@ -187,6 +211,7 @@ switchyard launch claude (--model ID | --routing-profiles PATH)
                          [--base-url URL] [--api-key VALUE]
                          [--port PORT] [--timeout SECONDS]
                          [--deterministic [DETERMINISTIC OVERRIDES]]
+                         [--plan-execute]
                          [--enable-intake [INTAKE OVERRIDES]]
                          [--reconfigure] [--dry-run] [--smoke]
                          [--no-tui] [--no-model-discovery]
@@ -200,6 +225,7 @@ switchyard launch claude (--model ID | --routing-profiles PATH)
 | `--model`, `--routing-profiles` | [Routing](#routing). One of the two is required (model falls back to the value persisted by `configure`). |
 | `--api-key`, `--base-url` | [Credentials](#credentials-and-endpoint). |
 | `--deterministic` and overrides | [Deterministic routing](#deterministic-routing-launchers-only). |
+| `--plan-execute` | [Plan-execute](#plan-execute-launchers-only). |
 | `--enable-intake` and overrides | [Intake sink](#intake-sink-launchers-only). |
 | `--port PORT` | Proxy port (default: auto-pick free port). |
 | `--timeout SECONDS` | Request timeout for the backend LLM client. |
@@ -228,6 +254,9 @@ switchyard launch claude --routing-profiles ~/.config/switchyard/profiles.yaml
 # Deterministic strong/weak routing for coding tasks
 switchyard launch claude --deterministic
 
+# Plan-execute: strong planner + weak executor
+switchyard launch claude --plan-execute
+
 # One-shot smoke test (replaces the old `switchyard verify claude`)
 switchyard launch claude --smoke --model nvidia/moonshotai/kimi-k2.5
 
@@ -246,6 +275,7 @@ switchyard launch codex (--model ID | --routing-profiles PATH)
                         [--base-url URL] [--api-key VALUE]
                         [--port PORT] [--timeout SECONDS]
                         [--deterministic [DETERMINISTIC OVERRIDES]]
+                        [--plan-execute]
                         [--enable-intake [INTAKE OVERRIDES]]
                         [--reconfigure] [--dry-run] [--smoke]
                         [--no-tui] [--no-model-discovery]
@@ -263,6 +293,8 @@ The flag set is identical to [`launch claude`](#switchyard-launch-claude), inclu
 ```bash
 switchyard launch codex --model openai/openai/gpt-5.2
 switchyard launch codex --deterministic
+switchyard launch codex --plan-execute
+switchyard launch codex --plan-execute --model my/custom-executor
 switchyard launch codex --smoke --model nvidia/moonshotai/kimi-k2.5
 switchyard launch codex --model openai/openai/gpt-5.2 -- exec "explain this file"
 ```
@@ -278,6 +310,7 @@ switchyard launch openclaw (--model ID | --routing-profiles PATH)
                            [--base-url URL] [--api-key VALUE]
                            [--port PORT] [--timeout SECONDS]
                            [--deterministic [DETERMINISTIC OVERRIDES]]
+                           [--plan-execute]
                            [--enable-intake [INTAKE OVERRIDES]]
                            [--reconfigure] [--dry-run] [--smoke]
                            [--no-tui] [--no-model-discovery]
@@ -297,6 +330,7 @@ The tempdir is removed when `openclaw` exits, including on Ctrl-C.
 ```bash
 switchyard launch openclaw --model openai/openai/gpt-5.2
 switchyard launch openclaw --deterministic
+switchyard launch openclaw --plan-execute
 switchyard launch openclaw --smoke --model nvidia/moonshotai/kimi-k2.5
 switchyard launch openclaw --model openai/openai/gpt-5.2 -- --message "Hello"
 ```

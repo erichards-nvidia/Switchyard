@@ -109,6 +109,7 @@ switchyard/
 │   │   ├── routellm/               # RouteLLMFactory, RouteLLMConfig
 │   │   ├── random_routing/         # RandomRoutingConfig, RandomRoutingPresets, LlmTarget
 │   │   ├── latency_service/        # LatencyServiceBackendConfig, LatencyServiceEndpoint
+│   │   ├── plan_execute/           # PlanExecuteFactory, PlanExecuteConfig, PlanExecutePresets
 │   │   └── intake_sink/            # IntakeSinkFactory, IntakeSinkConfig
 │   └── config/
 │       └── latency_service_backend_config.py
@@ -180,6 +181,10 @@ switchyard random-routing \
 switchyard launch claude --model nvidia/moonshotai/kimi-k2.5
 switchyard launch claude --preset opus_kimi --strong-probability 0.5
 switchyard launch codex --model nvidia/moonshotai/kimi-k2.5
+
+# Built-in routing strategies (zero-config)
+switchyard launch codex --deterministic       # LLM-classifier strong/weak
+switchyard launch codex --plan-execute        # strong planner + weak executor
 
 # Verification and status
 switchyard verify --model openai/openai/gpt-5.2

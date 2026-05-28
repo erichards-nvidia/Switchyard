@@ -62,6 +62,11 @@ from switchyard.lib.factories.passthrough import (
     PassthroughConfig,
     PassthroughFactory,
 )
+from switchyard.lib.factories.plan_execute import (
+    PlanExecuteConfig,
+    PlanExecuteFactory,
+    PlanExecutePresets,
+)
 from switchyard.lib.factories.random_routing import (
     BackendFormat,
     LlmTarget,
@@ -200,6 +205,10 @@ __all__ = [
     "DeterministicRoutingConfig",
     "DeterministicRoutingFactory",
     "DeterministicRoutingPresets",
+    # Plan-execute (strong planner + weak executor) usage case
+    "PlanExecuteConfig",
+    "PlanExecuteFactory",
+    "PlanExecutePresets",
     # RouteLLM
     "CTX_ROUTELLM_TIER",
     "RouteLLMConfig",

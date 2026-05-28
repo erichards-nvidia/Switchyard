@@ -1,0 +1,145 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Tests for ``switchyard launch claude --plan-execute`` dispatch + overrides."""
+
+from __future__ import annotations
+
+import pytest
+
+
+class TestArgparse:
+    def test_plan_execute_flag_parses(self) -> None:
+        from switchyard.cli.switchyard_cli import _build_parser
+
+        parser = _build_parser()
+        args = parser.parse_args(["launch", "claude", "--plan-execute"])
+        assert args.plan_execute is True
+
+
+class TestMutualExclusion:
+    def test_plan_execute_with_routing_profiles_errors(
+        self, monkeypatch, tmp_path,
+    ) -> None:
+        from switchyard.cli.switchyard_cli import _build_parser, _cmd_launch_claude
+
+        yaml_path = tmp_path / "routes.yaml"
+        yaml_path.write_text("routes: []\n")
+        parser = _build_parser()
+        args = parser.parse_args([
+            "launch", "claude", "--plan-execute",
+            "--routing-profiles", str(yaml_path),
+        ])
+        monkeypatch.setenv("SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        with pytest.raises(SystemExit, match="mutually exclusive"):
+            _cmd_launch_claude(args)
+
+    def test_plan_execute_with_deterministic_errors(
+        self, monkeypatch, tmp_path,
+    ) -> None:
+        from switchyard.cli.switchyard_cli import _build_parser, _cmd_launch_claude
+
+        parser = _build_parser()
+        args = parser.parse_args([
+            "launch", "claude", "--plan-execute", "--deterministic",
+        ])
+        monkeypatch.setenv("SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        with pytest.raises(SystemExit, match="mutually exclusive"):
+            _cmd_launch_claude(args)
+
+
+class TestDispatch:
+    def test_dispatch_calls_plan_execute_launcher(
+        self, monkeypatch, tmp_path,
+    ) -> None:
+        from switchyard.cli.switchyard_cli import _build_parser, _cmd_launch_claude
+
+        parser = _build_parser()
+        args = parser.parse_args([
+            "launch", "claude", "--plan-execute", "--api-key", "sk-test",
+        ])
+
+        captured: dict = {}
+
+        def fake_launch(**kwargs):
+            captured.update(kwargs)
+            raise SystemExit(0)
+
+        monkeypatch.setenv("SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        monkeypatch.setattr(
+            "switchyard.cli.launch_command.resolve_launch_connectivity",
+            lambda args, **_kw: ("sk-test", "https://inference-api.nvidia.com/v1"),
+        )
+        monkeypatch.setattr(
+            "switchyard.cli.launchers.claude_code_launcher."
+            "launch_claude_plan_execute",
+            fake_launch,
+        )
+
+        with pytest.raises(SystemExit):
+            _cmd_launch_claude(args)
+
+        config = captured["config"]
+        assert config.planner.model == "azure/anthropic/claude-opus-4-6"
+        assert config.executor.model == "nvidia/nvidia/nemotron-3-super-v3"
+        assert config.cadence_n == 2
+
+    def test_dispatch_honors_executor_override(
+        self, monkeypatch, tmp_path,
+    ) -> None:
+        from switchyard.cli.switchyard_cli import _build_parser, _cmd_launch_claude
+
+        parser = _build_parser()
+        args = parser.parse_args([
+            "launch", "claude", "--plan-execute", "--api-key", "sk-test",
+            "--model", "my/custom-executor",
+        ])
+
+        captured: dict = {}
+
+        def fake_launch(**kwargs):
+            captured.update(kwargs)
+            raise SystemExit(0)
+
+        monkeypatch.setenv("SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        monkeypatch.setattr(
+            "switchyard.cli.launch_command.resolve_launch_connectivity",
+            lambda args, **_kw: ("sk-test", "https://inference-api.nvidia.com/v1"),
+        )
+        monkeypatch.setattr(
+            "switchyard.cli.launchers.claude_code_launcher."
+            "launch_claude_plan_execute",
+            fake_launch,
+        )
+
+        with pytest.raises(SystemExit):
+            _cmd_launch_claude(args)
+
+        config = captured["config"]
+        assert config.executor.model == "my/custom-executor"
+        assert config.planner.model == "azure/anthropic/claude-opus-4-6"
+
+    def test_dry_run_does_not_invoke_launcher(self, monkeypatch, tmp_path) -> None:
+        from switchyard.cli.switchyard_cli import _build_parser, _cmd_launch_claude
+
+        parser = _build_parser()
+        args = parser.parse_args([
+            "launch", "claude", "--plan-execute", "--api-key", "sk-test",
+            "--dry-run",
+        ])
+
+        def fake_launch(**_kwargs):
+            raise AssertionError("dry-run must not invoke the launcher")
+
+        monkeypatch.setenv("SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        monkeypatch.setattr(
+            "switchyard.cli.launch_command.resolve_launch_connectivity",
+            lambda args, **_kw: ("sk-test", "https://inference-api.nvidia.com/v1"),
+        )
+        monkeypatch.setattr(
+            "switchyard.cli.launchers.claude_code_launcher."
+            "launch_claude_plan_execute",
+            fake_launch,
+        )
+
+        _cmd_launch_claude(args)

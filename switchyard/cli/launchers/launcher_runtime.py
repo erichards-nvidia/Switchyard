@@ -221,15 +221,26 @@ def print_ready_banner(
     port: int,
     display_model: str,
     log_path: Path | None = None,
+    strategy_summary: str | None = None,
 ) -> None:
-    """Write proxy/stats details to stderr before the child takes over."""
+    """Write proxy/stats details to stderr before the child takes over.
+
+    ``strategy_summary`` (e.g. ``"plan-execute: planner=Opus, executor=Nemotron,
+    cadence=2"``) renders as an extra line under the ready row when the
+    launcher selected a non-passthrough routing strategy. Omit for the
+    single-model passthrough path.
+    """
     base = f"http://127.0.0.1:{port}"
     lines = [
         "",
         f"  switchyard ready → {display_model}",
+    ]
+    if strategy_summary:
+        lines.append(f"    strategy: {strategy_summary}")
+    lines.extend([
         f"    proxy:  {base}",
         f"    stats:  curl -s {base}/v1/routing/stats | python3 -m json.tool",
-    ]
+    ])
     if log_path is not None:
         lines.append(f"    debug:  {log_path}")
     lines.append("")
