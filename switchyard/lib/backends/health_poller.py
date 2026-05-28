@@ -104,6 +104,7 @@ class HealthPoller(threading.Thread):
         # poll-health gauges; tracked here because the poll loop is the
         # single point where outcomes are observable.
         self._poll_failures = 0
+        self._last_poll_ok = False
         self._last_success_at: float | None = None
 
     def run(self) -> None:
@@ -123,6 +124,7 @@ class HealthPoller(threading.Thread):
                                 last_latency_ms=info.get("last_latency_ms"),
                             )
                 self._poll_count += 1
+                self._last_poll_ok = True
                 self._last_success_at = time.monotonic()
             except Exception:
                 logger.warning(
@@ -135,6 +137,7 @@ class HealthPoller(threading.Thread):
                             status=EndpointHealthStatus.UNKNOWN,
                         )
                 self._poll_failures += 1
+                self._last_poll_ok = False
             self._stop_event.wait(timeout=self._poll_interval_s)
 
     @property
@@ -156,6 +159,11 @@ class HealthPoller(threading.Thread):
         stale health data.
         """
         return self._poll_failures
+
+    @property
+    def last_poll_ok(self) -> bool:
+        """True iff the most recent poll attempt succeeded."""
+        return self._last_poll_ok
 
     @property
     def seconds_since_last_success(self) -> float | None:

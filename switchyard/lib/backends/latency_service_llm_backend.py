@@ -365,11 +365,10 @@ class LatencyServiceLLMBackend(LLMBackend):
         )
         lines.append("# TYPE switchyard_latency_service_poll_ok gauge")
         last_age = self._poller.seconds_since_last_success
-        # ``poll_ok`` flips to 0 the instant a poll fails or before any poll
-        # has run. Combined with ``poll_age_seconds``, scrapers can tell
-        # "never polled" (no age line) from "polled, but last attempt
-        # failed" (age present, ok=0).
-        poll_ok = 1 if last_age is not None and self._poller.poll_failures == 0 else 0
+        # ``poll_ok`` reflects the latest poll attempt. Combined with
+        # ``poll_age_seconds``, scrapers can tell "never polled" (no age line)
+        # from "polled, but the latest attempt failed" (age present, ok=0).
+        poll_ok = 1 if self._poller.last_poll_ok else 0
         lines.append(f"switchyard_latency_service_poll_ok {poll_ok}")
 
         lines.append(

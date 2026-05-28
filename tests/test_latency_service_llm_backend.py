@@ -623,6 +623,7 @@ class TestHealthPoller:
 
         assert poller.poll_successes == 1
         assert poller.poll_failures == 0
+        assert poller.last_poll_ok is True
         assert poller.seconds_since_last_success is not None
         assert poller.seconds_since_last_success >= 0
 
@@ -638,6 +639,7 @@ class TestHealthPoller:
 
         assert poller.poll_successes == 0
         assert poller.poll_failures == 1
+        assert poller.last_poll_ok is False
         assert poller.seconds_since_last_success is None
 
     def test_stop_event_terminates_poller(self):

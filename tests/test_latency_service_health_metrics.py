@@ -132,6 +132,7 @@ class TestPollHealthGauges:
     def test_after_successful_poll_emits_age_and_ok(self) -> None:
         backend = _make_backend(_config("model-A"))
         backend._poller._poll_count = 3
+        backend._poller._last_poll_ok = True
         backend._poller._last_success_at = __import__("time").monotonic() - 1.0
 
         out = _emit(backend)
@@ -153,9 +154,22 @@ class TestPollHealthGauges:
         backend._poller._poll_count = 5
         backend._poller._last_success_at = __import__("time").monotonic() - 1.0
         backend._poller._poll_failures = 1
+        backend._poller._last_poll_ok = False
 
         out = _emit(backend)
         assert "switchyard_latency_service_poll_ok 0" in out
+        assert "switchyard_latency_service_poll_failures_total 1" in out
+
+    def test_success_after_prior_failure_emits_ok(self) -> None:
+        """Prior failures are historical counters; poll_ok tracks latest outcome."""
+        backend = _make_backend(_config("model-A"))
+        backend._poller._poll_count = 5
+        backend._poller._poll_failures = 1
+        backend._poller._last_poll_ok = True
+        backend._poller._last_success_at = __import__("time").monotonic() - 1.0
+
+        out = _emit(backend)
+        assert "switchyard_latency_service_poll_ok 1" in out
         assert "switchyard_latency_service_poll_failures_total 1" in out
 
 
