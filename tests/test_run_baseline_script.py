@@ -536,6 +536,7 @@ def test_dry_run_opencode_closed_book_disables_webfetch(tmp_path: Path) -> None:
 
     assert result.returncode == 0, result.stderr
     harbor = _line_argv(result.stdout, "HARBOR_CMD: ")
+    assert _option_value(harbor, "--model") == "nvidia/tb-lite-random-routing"
     assert "version=1.14.31" in _option_values(harbor, "--ak")
     assert "OPENCODE_DISABLE_WEBFETCH=1" in _option_values(harbor, "--ae")
 

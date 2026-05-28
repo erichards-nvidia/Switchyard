@@ -89,7 +89,9 @@ Main options:
                                Defaults to the Dockerized Switchyard service.
   --routing-profiles PATH      Route bundle YAML for switchyard serve.
   --route-model MODEL          Route key Harbor should request when using serve.
-                               Defaults --harbor-model to openai/MODEL.
+                               Defaults --harbor-model to nvidia/MODEL for
+                               opencode, openai/MODEL for other OpenAI-style
+                               agents, and MODEL for claude-code/codex.
   --agent NAME                 Harbor agent (default: terminus-2)
   --harbor-model MODEL         Harbor model label (default: openai/gpt-5.2)
   --harbor-path PATH           Local Harbor dataset path; runner passes --path.
@@ -335,6 +337,7 @@ fi
 if [[ "${HARBOR_MODEL_SET}" -eq 0 ]]; then
     case "${AGENT}" in
         claude-code|codex) HARBOR_MODEL="${ROUTE_MODEL}" ;;
+        opencode) HARBOR_MODEL="nvidia/${ROUTE_MODEL}" ;;
         *) HARBOR_MODEL="openai/${ROUTE_MODEL}" ;;
     esac
 fi
