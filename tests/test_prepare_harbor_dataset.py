@@ -112,8 +112,14 @@ def test_generated_compose_contains_closed_book_proxy_topology(tmp_path: Path) -
     assert "ALLOWED_HOSTS=" in proxy_env
     assert "VERIFIER_PROXY_TOKEN=${SWITCHYARD_VERIFIER_PROXY_TOKEN:-}" in proxy_env
     assert "SWITCHYARD_HOST_SOCKET" not in proxy_env
-    assert (output / "compose-task" / "environment" / "proxy" / "rewriter.py").is_file()
-    assert (output / "compose-task" / "environment" / "proxy" / "verifier_proxy.py").is_file()
+    proxy_assets = output / "compose-task" / "environment" / "proxy"
+    assert (proxy_assets / "Dockerfile").is_file()
+    assert (proxy_assets / "entrypoint.sh").is_file()
+    assert (proxy_assets / "rewriter.py").is_file()
+    assert not (proxy_assets / "verifier_proxy.py").exists()
+    healthcheck = "\n".join(compose["services"]["proxy"]["healthcheck"]["test"])
+    assert "3128" in healthcheck
+    assert "3129" in healthcheck
 
 
 def test_generated_dataset_manifest_records_pins_tasks_and_digests(tmp_path: Path) -> None:

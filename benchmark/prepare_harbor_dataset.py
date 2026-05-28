@@ -303,7 +303,12 @@ def _merge_compose(task_dir: Path) -> dict[str, Any]:
                 "CMD",
                 "python",
                 "-c",
-                "import socket;s=socket.create_connection(('127.0.0.1',3128),2);s.close()",
+                (
+                    "import socket\n"
+                    "for port in (3128, 3129):\n"
+                    "    s=socket.create_connection(('127.0.0.1', port), 2)\n"
+                    "    s.close()\n"
+                ),
             ],
             "interval": "2s",
             "timeout": "2s",

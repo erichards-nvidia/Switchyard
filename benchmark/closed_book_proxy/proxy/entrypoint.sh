@@ -8,8 +8,9 @@ STATE_DIR="${SWITCHYARD_PROXY_STATE_DIR:-/etc/closed-book-proxy}"
 PUBLIC_DIR="${SWITCHYARD_PROXY_PUBLIC_DIR:-/etc/proxy-public}"
 ALLOWLIST_PATH="${SWITCHYARD_PROXY_ALLOWLIST:-${PUBLIC_DIR}/allowed_domains.txt}"
 STRIP_LOG_PATH="${SWITCHYARD_PROXY_STRIP_LOG:-${PUBLIC_DIR}/strip.jsonl}"
+VERIFIER_STATE_DIR="${STATE_DIR}/verifier"
 
-mkdir -p "${STATE_DIR}" "${PUBLIC_DIR}"
+mkdir -p "${STATE_DIR}" "${VERIFIER_STATE_DIR}" "${PUBLIC_DIR}"
 touch "${STRIP_LOG_PATH}"
 
 python - "${ALLOWLIST_PATH}" <<'PY'
@@ -66,11 +67,36 @@ export SWITCHYARD_PROXY_ALLOWLIST="${ALLOWLIST_PATH}"
 export SWITCHYARD_PROXY_STRIP_LOG="${STRIP_LOG_PATH}"
 export VERIFIER_PROXY_TOKEN="${VERIFIER_PROXY_TOKEN:-}"
 
-python /opt/closed-book-proxy/verifier_proxy.py &
+if [[ -z "${VERIFIER_PROXY_TOKEN}" ]]; then
+    VERIFIER_PROXY_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+    export VERIFIER_PROXY_TOKEN
+    echo "VERIFIER_PROXY_TOKEN was not set; generated an unshared verifier proxy token." >&2
+fi
 
-exec mitmdump \
+mitmdump \
+    --mode regular \
+    --listen-host 0.0.0.0 \
+    --listen-port 3129 \
+    --set "confdir=${VERIFIER_STATE_DIR}" \
+    --proxyauth "verifier:${VERIFIER_PROXY_TOKEN}" \
+    --ignore-hosts ".*" &
+verifier_proxy_pid=$!
+
+mitmdump \
     --mode regular \
     --listen-host 0.0.0.0 \
     --listen-port 3128 \
     --set "confdir=${STATE_DIR}" \
-    -s /opt/closed-book-proxy/rewriter.py
+    -s /opt/closed-book-proxy/rewriter.py &
+agent_proxy_pid=$!
+
+terminate() {
+    kill "${verifier_proxy_pid}" "${agent_proxy_pid}" 2>/dev/null || true
+    wait "${verifier_proxy_pid}" "${agent_proxy_pid}" 2>/dev/null || true
+}
+
+trap terminate INT TERM
+wait -n "${verifier_proxy_pid}" "${agent_proxy_pid}"
+status=$?
+terminate
+exit "${status}"
