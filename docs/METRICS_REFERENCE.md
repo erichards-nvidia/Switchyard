@@ -91,8 +91,26 @@ The `outcome` label takes exactly three values:
 | Metric | Type | Meaning |
 |---|---|---|
 | `switchyard_client_responses_total{outcome}` | counter | HTTP responses returned to clients on the LLM-serving routes (`/v1/chat/completions`, `/v1/messages`, `/v1/responses`). The denominator for the **router-served** error rate. |
-| `switchyard_upstream_attempts_total{outcome}` | counter | Individual upstream call attempts. One client request can produce N attempts via retry. The denominator for the **direct-to-endpoint** baseline error rate. |
+| `switchyard_upstream_attempts_total{outcome,code}` | counter | Individual upstream call attempts. One client request can produce N attempts via retry. The denominator for the **direct-to-endpoint** baseline error rate. The `code` label carries the raw upstream HTTP status for plotting the error-code distribution (see below). |
 | `switchyard_router_retry_recovered_total` | counter | Requests whose first upstream attempt failed but a subsequent attempt succeeded — direct evidence the routing logic rescued the request. |
+
+### The `code` label on `switchyard_upstream_attempts_total`
+
+`code` is the raw upstream HTTP status as a string — `"200"`, `"429"`,
+`"500"`, `"504"`, etc. Two special values:
+
+* `code="none"` — a non-HTTP failure (network error, connection reset,
+  pre-status timeout). The attempt never received a status line, so there
+  is no code. These also count as `outcome="retryable_error"`.
+* `code="4xx"` / `code="5xx"` / `code="1xx"` / `code="3xx"` / `code="other"`
+  — an HTTP code outside the known-codes allowlist, clamped to its class so
+  a misbehaving upstream cannot blow up label cardinality.
+
+`outcome` is fully determined by `code`, so adding the label does not
+multiply series — you get one series per distinct code either way. The
+canonical codes (`200`, `429`, `500`, `504`, `none`) are seeded at `0` so
+their time series exist from process start (a `rate()` over a never-seen
+counter reads as "no data", not zero).
 
 ## Computing the success-criterion ratios
 
@@ -116,7 +134,20 @@ rate(switchyard_router_retry_recovered_total[5m])
 # Traffic share per endpoint (sanity-check inverse-latency weighting)
 sum by (model) (rate(switchyard_requests_total[5m]))
   / ignoring(model) group_left sum(rate(switchyard_requests_total[5m]))
+
+# Error-code distribution over time (stack the series in a Grafana time-series panel)
+sum by (code) (rate(switchyard_upstream_attempts_total{code!="200"}[5m]))
+
+# Same, as a 100%-stacked share rather than absolute rates
+sum by (code) (rate(switchyard_upstream_attempts_total{code!="200"}[5m]))
+  / ignoring(code) group_left
+sum      (rate(switchyard_upstream_attempts_total{code!="200"}[5m]))
 ```
+
+> **Note:** because `switchyard_upstream_attempts_total` now carries the
+> `code` label, always wrap a bare selector in `sum()` (as the ratio
+> queries above do) when you want a layer total — otherwise the selector
+> returns one series per code.
 
 The ready-to-deploy alert rules implementing these expressions live in
 [`examples/prometheus/switchyard.rules.yaml`](https://github.com/NVIDIA-dev/switchyard/blob/main/examples/prometheus/switchyard.rules.yaml).
@@ -131,12 +162,14 @@ into label space.
 | `model` | One per configured endpoint, typically 2–6 per deployment. | All per-endpoint metrics. |
 | `status` | Exactly 3: `healthy`, `degraded`, `unknown`. | `switchyard_endpoint_status` |
 | `outcome` | Exactly 3: `success`, `retryable_error`, `other_error`. | Outcome counters |
+| `code` | Bounded: the known-code allowlist (`200`, `400`, `401`, `403`, `404`, `408`, `409`, `422`, `429`, `500`, `502`, `503`, `504`), plus `none` and the per-class buckets `1xx`/`2xx`/`3xx`/`4xx`/`5xx`/`other` — ~20 values max. | `switchyard_upstream_attempts_total` |
 | `quantile` | Exactly 2: `0.5`, `0.99`. | All summaries |
 | `tier` | Small enumerated set, optional. Not emitted by latency-service chains. | Per-endpoint counters/summaries on routing chains that supply it |
 
 For a latency-service deployment with `N` endpoints, expect roughly
-`11N + 15` series — about 37 series for two endpoints. Well within
-single-Prometheus capacity.
+`11N + 17` series at startup (five `code` series are seeded), growing by at
+most a dozen more as additional upstream status codes appear — about 39
+series for two endpoints. Well within single-Prometheus capacity.
 
 ## Triage cheatsheet
 

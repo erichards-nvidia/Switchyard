@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import json
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import openai
@@ -55,6 +57,34 @@ class TestClassify:
 
 
 # ---------------------------------------------------------------------------
+# Code label (the per-status dimension for the distribution dashboard)
+# ---------------------------------------------------------------------------
+
+
+class TestCodeLabel:
+    def test_none_is_the_no_status_sentinel(self) -> None:
+        """Non-HTTP failures have no status line → the ``none`` sentinel."""
+        assert outcome_metrics.code_label(None) == outcome_metrics.NO_STATUS_CODE
+        assert outcome_metrics.code_label(None) == "none"
+
+    @pytest.mark.parametrize("code", sorted(outcome_metrics.KNOWN_STATUS_CODES))
+    def test_known_codes_emitted_verbatim(self, code: int) -> None:
+        assert outcome_metrics.code_label(code) == str(code)
+
+    @pytest.mark.parametrize(
+        ("code", "expected"),
+        [(418, "4xx"), (451, "4xx"), (599, "5xx"), (100, "1xx"), (302, "3xx")],
+    )
+    def test_unknown_codes_clamp_to_class(self, code: int, expected: str) -> None:
+        """An oddball upstream code collapses to its class, bounding cardinality."""
+        assert outcome_metrics.code_label(code) == expected
+
+    @pytest.mark.parametrize("code", [0, 99, 600, 700])
+    def test_out_of_range_codes_clamp_to_other(self, code: int) -> None:
+        assert outcome_metrics.code_label(code) == "other"
+
+
+# ---------------------------------------------------------------------------
 # Render shape
 # ---------------------------------------------------------------------------
 
@@ -65,7 +95,17 @@ class TestRender:
         assert 'switchyard_client_responses_total{outcome="success"} 0' in out
         assert 'switchyard_client_responses_total{outcome="retryable_error"} 0' in out
         assert 'switchyard_client_responses_total{outcome="other_error"} 0' in out
-        assert 'switchyard_upstream_attempts_total{outcome="success"} 0' in out
+        # Upstream attempts carry a code label; the canonical codes are
+        # seeded at 0 so their series exist before the first matching attempt.
+        assert 'switchyard_upstream_attempts_total{outcome="success",code="200"} 0' in out
+        assert (
+            'switchyard_upstream_attempts_total{outcome="retryable_error",code="429"} 0'
+            in out
+        )
+        assert (
+            'switchyard_upstream_attempts_total{outcome="retryable_error",code="none"} 0'
+            in out
+        )
         assert "switchyard_router_retry_recovered_total 0" in out
 
     def test_render_includes_help_and_type_lines(self) -> None:
@@ -91,8 +131,44 @@ class TestRender:
         assert 'switchyard_client_responses_total{outcome="success"} 1' in out
         assert 'switchyard_client_responses_total{outcome="retryable_error"} 1' in out
         assert 'switchyard_client_responses_total{outcome="other_error"} 1' in out
-        assert 'switchyard_upstream_attempts_total{outcome="retryable_error"} 2' in out
+        # The two retryable attempts split across their codes — the whole
+        # point of the new label — rather than collapsing into one bucket.
+        assert (
+            'switchyard_upstream_attempts_total{outcome="retryable_error",code="500"} 1'
+            in out
+        )
+        assert (
+            'switchyard_upstream_attempts_total{outcome="retryable_error",code="none"} 1'
+            in out
+        )
         assert "switchyard_router_retry_recovered_total 1" in out
+
+    def test_distinct_codes_get_distinct_series(self) -> None:
+        """429 / 500 / 504 must be separately countable, not merged."""
+        for _ in range(3):
+            outcome_metrics.record_upstream_attempt(429)
+        outcome_metrics.record_upstream_attempt(500)
+        outcome_metrics.record_upstream_attempt(504)
+        # An unknown 4xx clamps to its class rather than spawning a new series.
+        outcome_metrics.record_upstream_attempt(418)
+
+        out = "\n".join(outcome_metrics.render_lines())
+        assert (
+            'switchyard_upstream_attempts_total{outcome="retryable_error",code="429"} 3'
+            in out
+        )
+        assert (
+            'switchyard_upstream_attempts_total{outcome="retryable_error",code="500"} 1'
+            in out
+        )
+        assert (
+            'switchyard_upstream_attempts_total{outcome="retryable_error",code="504"} 1'
+            in out
+        )
+        assert (
+            'switchyard_upstream_attempts_total{outcome="other_error",code="4xx"} 1'
+            in out
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -175,8 +251,11 @@ class TestBackendCounters:
         }))
 
         out = "\n".join(outcome_metrics.render_lines())
-        assert 'switchyard_upstream_attempts_total{outcome="success"} 1' in out
-        assert 'switchyard_upstream_attempts_total{outcome="retryable_error"} 0' in out
+        assert 'switchyard_upstream_attempts_total{outcome="success",code="200"} 1' in out
+        assert (
+            'switchyard_upstream_attempts_total{outcome="retryable_error",code="429"} 0'
+            in out
+        )
         assert "switchyard_router_retry_recovered_total 0" in out
 
     async def test_429_then_success_increments_recovered(self) -> None:
@@ -195,8 +274,11 @@ class TestBackendCounters:
         }))
 
         out = "\n".join(outcome_metrics.render_lines())
-        assert 'switchyard_upstream_attempts_total{outcome="retryable_error"} 1' in out
-        assert 'switchyard_upstream_attempts_total{outcome="success"} 1' in out
+        assert (
+            'switchyard_upstream_attempts_total{outcome="retryable_error",code="429"} 1'
+            in out
+        )
+        assert 'switchyard_upstream_attempts_total{outcome="success",code="200"} 1' in out
         assert "switchyard_router_retry_recovered_total 1" in out
 
     async def test_401_does_not_count_as_retryable(self) -> None:
@@ -214,9 +296,15 @@ class TestBackendCounters:
             }))
 
         out = "\n".join(outcome_metrics.render_lines())
-        # 3 attempts (1 + max_retries=2), all 401 → all other_error.
-        assert 'switchyard_upstream_attempts_total{outcome="other_error"} 3' in out
-        assert 'switchyard_upstream_attempts_total{outcome="retryable_error"} 0' in out
+        # 3 attempts (1 + max_retries=2), all 401 → all other_error, code 401.
+        assert (
+            'switchyard_upstream_attempts_total{outcome="other_error",code="401"} 3'
+            in out
+        )
+        assert (
+            'switchyard_upstream_attempts_total{outcome="retryable_error",code="429"} 0'
+            in out
+        )
         assert "switchyard_router_retry_recovered_total 0" in out
 
     async def test_network_error_counts_as_retryable(self) -> None:
@@ -234,7 +322,43 @@ class TestBackendCounters:
             }))
 
         out = "\n".join(outcome_metrics.render_lines())
-        assert 'switchyard_upstream_attempts_total{outcome="retryable_error"} 3' in out
+        assert (
+            'switchyard_upstream_attempts_total{outcome="retryable_error",code="none"} 3'
+            in out
+        )
+
+    async def test_failure_emits_structured_error_log(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Every failed attempt emits one per-event structured log for Loki.
+
+        Single endpoint that always 429s — deterministic, unlike a
+        multi-endpoint setup whose first pick is a random choice.
+        """
+        backend = _build_backend(_config("model-A"))
+        backend._clients["model-A"].acompletion = AsyncMock(
+            side_effect=_api_status_error(429),
+        )
+
+        with caplog.at_level(logging.WARNING, logger="switchyard.upstream_errors"):
+            with pytest.raises(openai.APIStatusError):
+                await backend.call(ProxyContext(), ChatRequest.openai_chat({
+                    "model": "x",
+                    "messages": [{"role": "user", "content": "hi"}],
+                }))
+
+        records = [
+            json.loads(r.getMessage())
+            for r in caplog.records
+            if r.name == "switchyard.upstream_errors"
+        ]
+        # 3 attempts (1 + max_retries=2), all 429 → 3 structured records,
+        # attempt numbers 1-based and increasing.
+        assert len(records) == 3
+        assert all(r["event"] == "upstream_attempt_failed" for r in records)
+        assert all(r["status_code"] == 429 and r["code"] == "429" for r in records)
+        assert all(r["model"] == "model-A" for r in records)
+        assert [r["attempt"] for r in records] == [1, 2, 3]
 
 
 # ---------------------------------------------------------------------------

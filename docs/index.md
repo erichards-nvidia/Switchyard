@@ -7,7 +7,9 @@ Switchyard is a typed, composable control plane for LLM traffic. It routes reque
 - [Getting Started](GETTING_STARTED.md) — install Switchyard, run a proxy, and make your first request.
 - [CLI Reference](CLI_REFERENCE.md) — every `switchyard` subcommand and flag in one place.
 - [Architecture](ARCHITECTURE.md) — understand the four-role chain and how to extend it.
+- [Latency Service Routing](latency_service_routing_design.md) — how the latency-aware router picks the lowest-latency healthy endpoint, with config and observability.
 - [Metrics Reference](METRICS_REFERENCE.md) — every Prometheus metric on `/metrics`, label semantics, PromQL recipes, triage cheatsheet.
+- [Error Events to Loki](error_events_loki.md) — ship per-event upstream failures to Loki/Grafana: the JSON contract, the timestamp pipeline, and LogQL panels.
 - [Claude Code Routing](claude_code_routing.md) — route Claude Code traffic through Switchyard for cost-aware model selection.
 
 ## Build the docs locally

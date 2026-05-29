@@ -40,6 +40,7 @@ from switchyard.lib.config.latency_service_backend_config import (
     LatencyServiceBackendConfig,
 )
 from switchyard.lib.endpoints import outcome_metrics, prometheus_emitter
+from switchyard.lib.endpoints.upstream_error_log import log_upstream_attempt_failure
 from switchyard.lib.llm_client import OpenAILLMClient
 from switchyard.lib.proxy_context import (
     CTX_CALLER_API_KEY,
@@ -236,20 +237,20 @@ class LatencyServiceLLMBackend(LLMBackend):
                     api_key=caller_api_key, **body,
                 )
             except APIStatusError as exc:
-                log.warning(
-                    "Model %s failed (attempt %d): %s",
-                    model_id, attempt + 1, exc,
-                )
                 if self._stats is not None:
                     await self._stats.record_error(model_id)
                 outcome_metrics.record_upstream_attempt(exc.status_code)
+                # Per-event structured log (Loki) — the timestamped complement
+                # to the aggregate outcome counter recorded above.
+                log_upstream_attempt_failure(
+                    model=model_id,
+                    attempt=attempt + 1,
+                    status_code=exc.status_code,
+                    error=exc,
+                )
                 last_exc = exc
                 continue
             except Exception as exc:
-                log.warning(
-                    "Model %s failed (attempt %d): %s",
-                    model_id, attempt + 1, exc,
-                )
                 if self._stats is not None:
                     await self._stats.record_error(model_id)
                 # Non-HTTP failure (network, pre-status timeout, SDK error) —
@@ -257,6 +258,13 @@ class LatencyServiceLLMBackend(LLMBackend):
                 # are exactly the faults a health-aware router should absorb
                 # by selecting a different endpoint on the next attempt.
                 outcome_metrics.record_upstream_attempt(None)
+                # status_code=None → logged as code="none" (no HTTP status).
+                log_upstream_attempt_failure(
+                    model=model_id,
+                    attempt=attempt + 1,
+                    status_code=None,
+                    error=exc,
+                )
                 last_exc = exc
                 continue
 

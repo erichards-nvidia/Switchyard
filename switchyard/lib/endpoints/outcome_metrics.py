@@ -8,9 +8,14 @@ Three process-wide counters published on ``/metrics``:
 * ``switchyard_client_responses_total{outcome}`` — every HTTP response
   returned to a client on an LLM-serving route. The denominator for the
   router-served error rate.
-* ``switchyard_upstream_attempts_total{outcome}`` — every individual
+* ``switchyard_upstream_attempts_total{outcome, code}`` — every individual
   upstream call attempt (including ones absorbed by retry). The
-  denominator for the direct-to-endpoint baseline error rate.
+  denominator for the direct-to-endpoint baseline error rate. The ``code``
+  label carries the raw upstream HTTP status (``"429"``, ``"500"`` …) so a
+  dashboard can plot the error-code distribution over time;
+  ``code="none"`` marks a non-HTTP failure (network error, pre-status
+  timeout) that has no status code. Unknown codes are clamped to their
+  class (``"4xx"`` / ``"5xx"`` / …) to keep label cardinality bounded.
 * ``switchyard_router_retry_recovered_total`` — global counter
   incremented whenever a request's first upstream attempt failed and a
   subsequent attempt succeeded — direct evidence the steering logic
@@ -30,10 +35,15 @@ Computing the ratios from these::
     router_error_rate = client_responses{outcome="retryable_error"}
                       / sum(client_responses)
 
-    direct_error_rate = upstream_attempts{outcome="retryable_error"}
+    direct_error_rate = sum(upstream_attempts{outcome="retryable_error"})
                       / sum(upstream_attempts)
 
     error_rate_reduction = direct_error_rate - router_error_rate
+
+Because ``upstream_attempts`` now carries the ``code`` label, a bare
+selector returns one series per code — always aggregate it with ``sum()``
+when you want the layer total. The error-code distribution itself is just
+``sum by (code) (rate(upstream_attempts{code!="200"}[5m]))``.
 
 The two layers have different denominators by design: one client request
 can produce N upstream attempts (retry fan-out), and that asymmetry is
@@ -52,17 +62,47 @@ OutcomeBucket = Literal["success", "retryable_error", "other_error"]
 #: errors. 429 (rate limit), 500 (server error), 504 (gateway timeout).
 RETRYABLE_STATUSES: frozenset[int] = frozenset({429, 500, 504})
 
+#: Status codes emitted verbatim as the ``code`` label. Anything else seen
+#: on the wire is clamped to its class (``"4xx"`` / ``"5xx"`` / …) so a
+#: misbehaving upstream returning oddball codes cannot inflate label
+#: cardinality. Covers the common success / client-error / server-error
+#: codes an LLM endpoint actually returns.
+KNOWN_STATUS_CODES: frozenset[int] = frozenset(
+    {200, 400, 401, 403, 404, 408, 409, 422, 429, 500, 502, 503, 504}
+)
+
+#: ``code`` label value for a non-HTTP failure (network error, pre-status
+#: timeout) — the request never received a status line, so there is no code.
+NO_STATUS_CODE: str = "none"
+
 _lock = Lock()
 _client_responses: dict[str, int] = {
     "success": 0,
     "retryable_error": 0,
     "other_error": 0,
 }
-_upstream_attempts: dict[str, int] = {
-    "success": 0,
-    "retryable_error": 0,
-    "other_error": 0,
-}
+
+
+def _seed_upstream() -> dict[tuple[str, str], int]:
+    """Fresh upstream-attempt counter with canonical ``(outcome, code)`` series at 0.
+
+    Seeding the codes a dashboard plots means their time series exist from
+    process start, so a Grafana ``rate()`` renders a flat zero line rather
+    than "no data" before the first matching attempt. Non-seeded codes (a
+    one-off 403, say) are created lazily on first occurrence.
+    """
+    return {
+        ("success", "200"): 0,
+        ("retryable_error", "429"): 0,
+        ("retryable_error", "500"): 0,
+        ("retryable_error", "504"): 0,
+        ("retryable_error", NO_STATUS_CODE): 0,
+    }
+
+
+#: Keyed by ``(outcome, code)``: ``code`` is the upstream HTTP status as a
+#: string, ``"none"`` for a non-HTTP failure, or a clamped ``"Nxx"`` class.
+_upstream_attempts: dict[tuple[str, str], int] = _seed_upstream()
 _retry_recovered: int = 0
 
 
@@ -78,6 +118,24 @@ def classify(status_code: int) -> OutcomeBucket:
     if status_code in RETRYABLE_STATUSES:
         return "retryable_error"
     return "other_error"
+
+
+def code_label(status_code: int | None) -> str:
+    """Render the ``code`` label for one upstream attempt.
+
+    ``None`` (non-HTTP failure) → :data:`NO_STATUS_CODE`. A code in
+    :data:`KNOWN_STATUS_CODES` is emitted verbatim (``"429"``). Any other
+    HTTP code is clamped to its class (``"4xx"``, ``"5xx"``, …), and an
+    out-of-range value to ``"other"``, so label cardinality stays bounded
+    no matter what an upstream returns.
+    """
+    if status_code is None:
+        return NO_STATUS_CODE
+    if status_code in KNOWN_STATUS_CODES:
+        return str(status_code)
+    if 100 <= status_code < 600:
+        return f"{status_code // 100}xx"
+    return "other"
 
 
 def record_client_response(status_code: int) -> None:
@@ -100,8 +158,9 @@ def record_upstream_attempt(status_code: int | None) -> None:
         bucket = "retryable_error"
     else:
         bucket = classify(status_code)
+    key = (bucket, code_label(status_code))
     with _lock:
-        _upstream_attempts[bucket] += 1
+        _upstream_attempts[key] = _upstream_attempts.get(key, 0) + 1
 
 
 def record_retry_recovered() -> None:
@@ -141,14 +200,16 @@ def render_lines() -> list[str]:
 
     lines.append(
         "# HELP switchyard_upstream_attempts_total "
-        "Individual upstream call attempts, bucketed by outcome. "
-        "One client request can produce multiple attempts via retry."
+        "Individual upstream call attempts, bucketed by outcome and labelled "
+        "with the upstream HTTP status code (code=\"none\" for non-HTTP "
+        "failures). One client request can produce multiple attempts via retry."
     )
     lines.append("# TYPE switchyard_upstream_attempts_total counter")
-    for outcome in ("success", "retryable_error", "other_error"):
+    # Sorted for deterministic exposition order across scrapes.
+    for outcome, code in sorted(upstream):
         lines.append(
-            f'switchyard_upstream_attempts_total{{outcome="{outcome}"}} '
-            f"{upstream[outcome]}"
+            f'switchyard_upstream_attempts_total{{outcome="{outcome}",code="{code}"}} '
+            f"{upstream[(outcome, code)]}"
         )
 
     lines.append(
@@ -164,19 +225,23 @@ def render_lines() -> list[str]:
 
 def _reset_for_tests() -> None:
     """Zero every counter — tests only."""
-    global _retry_recovered
+    global _retry_recovered, _upstream_attempts
     with _lock:
         for key in _client_responses:
             _client_responses[key] = 0
-        for key in _upstream_attempts:
-            _upstream_attempts[key] = 0
+        # Rebuild rather than zero in place: drops any lazily-added codes so
+        # each test starts from the same canonical seed.
+        _upstream_attempts = _seed_upstream()
         _retry_recovered = 0
 
 
 __all__ = [
+    "KNOWN_STATUS_CODES",
+    "NO_STATUS_CODE",
     "RETRYABLE_STATUSES",
     "OutcomeBucket",
     "classify",
+    "code_label",
     "record_client_response",
     "record_retry_recovered",
     "record_upstream_attempt",
