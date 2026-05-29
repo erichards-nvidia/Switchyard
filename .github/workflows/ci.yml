@@ -187,3 +187,15 @@ jobs:
           uv run --isolated --no-project --python 3.12 \
             --with "${SWITCHYARD_EXTRAS_PACKAGE}" \
             switchyard serve --help > /dev/null
+
+  # Single required check for branch protection. Gates on every job above so
+  # the ruleset never needs editing when jobs are added or renamed.
+  ci-success:
+    name: CI Success
+    if: always()
+    needs: [lint, spdx-headers, rust, typecheck, test, slim-install-smoke]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify all jobs succeeded
+        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: exit 1
