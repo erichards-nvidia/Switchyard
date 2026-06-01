@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Minimal profile config for the Python FastAPI server's SwitchyardTable path.
+#
+# Run:
+#   export NVIDIA_API_KEY="nvapi-..."
+#   switchyard serve --config crates/switchyard-server/examples/profiles.yaml
+
+endpoints:
+  nvidia:
+    base_url: "https://inference-api.nvidia.com/v1"
+    timeout_secs: 30.0
+    api_key: "${NVIDIA_API_KEY}"
+
+targets:
+  strong:
+    model: "azure/openai/gpt-5.5"
+    format: openai
+    endpoint: nvidia
+
+  weak:
+    model: "gcp/google/gemini-3.1-flash-lite-preview"
+    format: openai
+    endpoint: nvidia
+
+profiles:
+  direct-strong:
+    type: passthrough
+    target: strong
+
+  smart-cascade:
+    type: random-routing
+    strong: strong
+    weak: weak
+    strong_probability: 0.3
+    rng_seed: 42

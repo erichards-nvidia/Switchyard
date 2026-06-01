@@ -7,6 +7,7 @@ use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
+use pyo3::types::PyList;
 use switchyard_components::SwitchyardTable;
 use switchyard_core::{ChatRequest, ModelId, ProxyContext, Switchyard, SwitchyardError};
 
@@ -14,6 +15,7 @@ use super::context::PyProxyContext;
 use super::request::PyChatRequest;
 use super::response::PyChatResponse;
 use super::switchyard::PySwitchyard;
+use crate::component_bindings::stats::PyStatsAccumulator;
 use crate::errors::py_core_error;
 
 /// Python-visible control-plane wrapper around `SwitchyardTable`.
@@ -26,6 +28,15 @@ impl Default for PySwitchyardTable {
     fn default() -> Self {
         Self {
             inner: Arc::new(RwLock::new(SwitchyardTable::new())),
+        }
+    }
+}
+
+impl PySwitchyardTable {
+    /// Wraps a Rust-built table for Python server and control-plane use.
+    pub(crate) fn from_core(inner: SwitchyardTable) -> Self {
+        Self {
+            inner: Arc::new(RwLock::new(inner)),
         }
     }
 }
@@ -50,6 +61,23 @@ impl PySwitchyardTable {
     fn contains(&self, model_id: &str) -> PyResult<bool> {
         let model_id = model_id_from_str(model_id)?;
         Ok(self.read_table()?.contains(&model_id))
+    }
+
+    /// Returns generic `(route_id, display_name)` pairs for host integrations.
+    fn model_entries(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let entries = PyList::empty(py);
+        for (id, display_name) in self.read_table()?.model_entries() {
+            entries.append((id.as_str(), display_name.as_str()))?;
+        }
+        Ok(entries.unbind().into_any())
+    }
+
+    /// Returns the shared stats accumulator when this table was built with stats.
+    fn stats_accumulator(&self) -> PyResult<Option<PyStatsAccumulator>> {
+        Ok(self
+            .read_table()?
+            .stats_accumulator()
+            .map(PyStatsAccumulator::from_core))
     }
 
     /// Starts each unique runtime object referenced by the table.

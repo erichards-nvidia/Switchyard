@@ -3,16 +3,20 @@
 
 //! Python bindings for component configuration values.
 
+use std::path::PathBuf;
+
 use pyo3::class::basic::CompareOp;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::PyBool;
+use pyo3::types::{PyBool, PyType};
 use serde::Serialize;
 use switchyard_components::{
-    IntakeQueueFullPolicy, IntakeSinkConfig, RandomRoutingProcessorConfig,
+    ConfigFormat, IntakeQueueFullPolicy, IntakeSinkConfig, RandomRoutingProcessorConfig,
+    SwitchyardConfig,
 };
 use switchyard_core::{BackendFormat, EndpointConfig, LlmTarget, LlmTargetId, ModelId};
 
+use crate::core_bindings::table::PySwitchyardTable;
 use crate::errors::py_core_error;
 use crate::py_serde::{value_from_python, value_to_python};
 
@@ -459,6 +463,47 @@ impl PyRandomRoutingProcessorConfig {
     }
 }
 
+#[pyclass(name = "SwitchyardConfig", frozen, skip_from_py_object)]
+#[derive(Clone, Debug)]
+pub(crate) struct PySwitchyardConfig {
+    inner: SwitchyardConfig,
+}
+
+impl PySwitchyardConfig {
+    /// Wraps a decoded Rust Switchyard config for Python control-plane use.
+    pub(crate) fn from_core(inner: SwitchyardConfig) -> Self {
+        Self { inner }
+    }
+}
+
+#[pymethods]
+impl PySwitchyardConfig {
+    /// Reads, interpolates, and decodes a config file.
+    #[classmethod]
+    #[pyo3(signature = (path, format="auto"))]
+    fn from_path(_cls: &Bound<'_, PyType>, path: PathBuf, format: &str) -> PyResult<Self> {
+        SwitchyardConfig::from_path(&path, config_format_from_str(format)?)
+            .map(Self::from_core)
+            .map_err(py_core_error)
+    }
+
+    /// Builds a Rust-owned route table from this config.
+    fn build(&self) -> PyResult<PySwitchyardTable> {
+        self.inner
+            .build()
+            .map(PySwitchyardTable::from_core)
+            .map_err(py_core_error)
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "SwitchyardConfig(targets={}, profiles={})",
+            self.inner.targets.len(),
+            self.inner.profiles.len(),
+        )
+    }
+}
+
 #[pyclass(name = "IntakeQueueFullPolicy", frozen, eq, skip_from_py_object)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct PyIntakeQueueFullPolicy {
@@ -670,6 +715,18 @@ fn backend_format_from_str(value: &str) -> PyResult<BackendFormat> {
     }
 }
 
+fn config_format_from_str(value: &str) -> PyResult<ConfigFormat> {
+    match value {
+        "auto" => Ok(ConfigFormat::Auto),
+        "json" => Ok(ConfigFormat::Json),
+        "toml" => Ok(ConfigFormat::Toml),
+        "yaml" | "yml" => Ok(ConfigFormat::Yaml),
+        _ => Err(PyValueError::new_err(format!(
+            "Unknown config format: {value:?}"
+        ))),
+    }
+}
+
 fn backend_format_name(format: BackendFormat) -> &'static str {
     match format {
         BackendFormat::Auto => "auto",
@@ -766,6 +823,7 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyEndpointConfig>()?;
     module.add_class::<PyLlmTarget>()?;
     module.add_class::<PyRandomRoutingProcessorConfig>()?;
+    module.add_class::<PySwitchyardConfig>()?;
     module.add_class::<PyIntakeQueueFullPolicy>()?;
     module.add_class::<PyIntakeSinkConfig>()?;
     Ok(())

@@ -29,6 +29,7 @@ from switchyard.lib.switchyard import Switchyard
 
 if TYPE_CHECKING:
     from switchyard.lib.middleware_registry import MiddlewareRegistry
+    from switchyard_rust.core import SwitchyardTable
 
 
 class InboundFormat(Enum):
@@ -333,13 +334,13 @@ def resolve_port(default: int = 4000) -> int:
 
 def build_and_serve(
     args: argparse.Namespace,
-    switchyard: Switchyard | MiddlewareRegistry,
+    switchyard: Switchyard | MiddlewareRegistry | SwitchyardTable,
     *,
     inbound_default: str = "openai",
     disable_backend_streaming: bool = False,
     extra_endpoints: list[NemoSwitchyardEndpoint] | None = None,
 ) -> None:
-    """Wire a :class:`~switchyard.lib.switchyard.Switchyard` into a FastAPI app and serve it.
+    """Wire a Switchyard runtime object into a FastAPI app and serve it.
 
     Builds the app via :func:`~switchyard.server.switchyard_app.build_switchyard_app`
     (which registers all three inbound formats — OpenAI Chat, Anthropic Messages, and
@@ -351,12 +352,14 @@ def build_and_serve(
 
     Args:
         args: Parsed CLI namespace.
-        switchyard: Already-built switchyard instance to serve.
+        switchyard: Already-built chain, registry, or Rust route table to serve.
         inbound_default: Unused — always registers all inbound formats.
         disable_backend_streaming: Unused — kept for signature compatibility.
         extra_endpoints: Additional endpoint modules to register after the defaults.
     """
     del inbound_default, disable_backend_streaming
+    # TODO(SWITCH-464): make this SwitchyardTable-only after legacy
+    # single-chain and MiddlewareRegistry serving migrate to profile configs.
 
     import uvicorn
 

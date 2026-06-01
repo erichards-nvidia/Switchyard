@@ -12,7 +12,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from switchyard.lib.endpoints.base import Endpoint as NemoSwitchyardEndpoint
-from switchyard.lib.middleware_registry import MiddlewareRegistry
+from switchyard.lib.endpoints.dispatch import model_entries
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -30,15 +30,12 @@ class ModelsEndpoint(NemoSwitchyardEndpoint):
         @router.get("/v1/models", response_model=None)
         async def models(request: Request) -> JSONResponse:
             obj = request.app.state.switchyard
-            model_entries = (
-                obj.registered_model_entries()
-                if isinstance(obj, MiddlewareRegistry) else []
-            )
-            model_ids = [entry["id"] for entry in model_entries]
+            entries = model_entries(obj)
+            model_ids = [entry["id"] for entry in entries]
             log.debug("GET /v1/models returned %d model(s)", len(model_ids))
             return JSONResponse(content={
                 "object": "list",
-                "data": model_entries,
+                "data": entries,
                 "first_id": model_ids[0] if model_ids else None,
                 "last_id": model_ids[-1] if model_ids else None,
                 "has_more": False,

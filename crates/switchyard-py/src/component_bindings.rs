@@ -11,7 +11,7 @@ mod dimension_collector;
 pub(crate) mod intake;
 mod request_processors;
 mod response_processors;
-mod stats;
+pub(crate) mod stats;
 
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     config::register(module)?;

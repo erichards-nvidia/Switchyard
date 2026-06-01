@@ -100,8 +100,14 @@ from switchyard.lib.roles import (
     ResponseProcessor,
 )
 from switchyard.lib.switchyard import Switchyard
-from switchyard_rust.components import RandomRoutingProcessorConfig
-from switchyard_rust.core import ChatRequest, ChatRequestType, ChatResponse, ChatResponseType
+from switchyard_rust.components import RandomRoutingProcessorConfig, SwitchyardConfig
+from switchyard_rust.core import (
+    ChatRequest,
+    ChatRequestType,
+    ChatResponse,
+    ChatResponseType,
+    SwitchyardTable,
+)
 from switchyard_rust.translation import TranslationEngine
 
 if TYPE_CHECKING:
@@ -154,6 +160,8 @@ __all__ = [
     "ResponsesChatRequest",
     # Chain infrastructure
     "Switchyard",
+    "SwitchyardConfig",
+    "SwitchyardTable",
     "SwitchyardRecipes",
     "RequestProcessor",
     "LLMBackend",

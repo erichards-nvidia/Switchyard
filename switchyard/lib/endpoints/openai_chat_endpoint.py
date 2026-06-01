@@ -29,9 +29,9 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from openai.types.chat.completion_create_params import CompletionCreateParamsBase
 
 from switchyard.lib.endpoints.base import Endpoint as NemoSwitchyardEndpoint
+from switchyard.lib.endpoints.dispatch import dispatch_chat_request
 from switchyard.lib.endpoints.sse_helpers import iter_chat_completion_sse
 from switchyard.lib.endpoints.upstream_error import upstream_response_from_ctx
-from switchyard.lib.middleware_registry import MiddlewareRegistry
 from switchyard.lib.proxy_context import CTX_CALLER_API_KEY, ProxyContext
 from switchyard.lib.request_metadata import (
     RequestMetadata,
@@ -68,22 +68,6 @@ class OpenAIChatEndpoint(NemoSwitchyardEndpoint):
         async def chat_completions(request: Request) -> Response:
             obj = request.app.state.switchyard
             body: CompletionCreateParamsBase = await request.json()
-            switchyard: Any
-            if isinstance(obj, MiddlewareRegistry):
-                model = str(body.get("model", ""))
-                try:
-                    switchyard = obj.lookup_switchyard(model)
-                except KeyError:
-                    return JSONResponse(
-                        status_code=404,
-                        content={"error": {
-                            "message": f"No chain registered for model {model!r}",
-                            "type": "model_not_found",
-                            "code": "model_not_found",
-                        }},
-                    )
-            else:
-                switchyard = obj
             chat_request = ChatRequest.openai_chat(body)
             ctx = ProxyContext()
             attach_request_metadata(ctx, RequestMetadata.from_headers(request.headers))
@@ -91,12 +75,15 @@ class OpenAIChatEndpoint(NemoSwitchyardEndpoint):
             if caller_key is not None:
                 ctx.metadata[CTX_CALLER_API_KEY] = caller_key
             try:
-                result = await switchyard.call(chat_request, ctx=ctx)
+                result: Any = await dispatch_chat_request(obj, chat_request, ctx)
             except Exception:
                 upstream = upstream_response_from_ctx(ctx)
                 if upstream is not None:
                     return upstream
                 raise
+
+            if isinstance(result, Response):
+                return result
 
             if body.get("stream"):
                 return StreamingResponse(

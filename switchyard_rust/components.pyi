@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from os import PathLike
 from typing import Any, ClassVar
 
 from switchyard_rust.core import (
@@ -12,6 +13,7 @@ from switchyard_rust.core import (
     ProxyContext,
     RequestProcessor,
     ResponseProcessor,
+    SwitchyardTable,
 )
 
 class BackendFormat:
@@ -82,6 +84,12 @@ class RandomRoutingProcessorConfig:
         rng_seed: int | None = None,
     ) -> None: ...
     def to_dict(self) -> dict[str, Any]: ...
+
+
+class SwitchyardConfig:
+    @classmethod
+    def from_path(cls, path: str | PathLike[str], format: str = "auto") -> SwitchyardConfig: ...
+    def build(self) -> SwitchyardTable: ...
 
 
 class IntakeQueueFullPolicy:

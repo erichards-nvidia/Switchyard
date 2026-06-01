@@ -37,6 +37,7 @@ if TYPE_CHECKING:
     from switchyard_rust.components import StatsLlmBackend as StatsLlmBackend
     from switchyard_rust.components import StatsRequestProcessor as StatsRequestProcessor
     from switchyard_rust.components import StatsResponseProcessor as StatsResponseProcessor
+    from switchyard_rust.components import SwitchyardConfig as SwitchyardConfig
     from switchyard_rust.core import ChatRequest as ChatRequest
     from switchyard_rust.core import ChatRequestType as ChatRequestType
     from switchyard_rust.core import ChatResponse as ChatResponse
@@ -85,6 +86,7 @@ def __getattr__(name: str) -> object:
         "StatsLlmBackend",
         "StatsRequestProcessor",
         "StatsResponseProcessor",
+        "SwitchyardConfig",
     }:
         from switchyard_rust import components
 
@@ -181,6 +183,7 @@ __all__ = [
     "StatsLlmBackend",
     "StatsRequestProcessor",
     "StatsResponseProcessor",
+    "SwitchyardConfig",
     "SwitchyardBackendError",
     "SwitchyardConfigError",
     "SwitchyardDuplicateRegistrationError",

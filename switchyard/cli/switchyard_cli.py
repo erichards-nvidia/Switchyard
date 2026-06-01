@@ -331,18 +331,39 @@ def _cmd_launch_openclaw(args: argparse.Namespace) -> None:
 
 
 def _cmd_serve(args: argparse.Namespace) -> None:
-    """Serve a YAML route bundle as model-keyed Switchyard chains."""
+    """Serve a profile config or legacy YAML route bundle."""
     from switchyard.cli.config.user_config import load_user_config
     from switchyard.cli.route_bundle import build_route_bundle_registry
+    from switchyard_rust.components import SwitchyardConfig
+
+    profile_config = getattr(args, "config", None)
+    routing_profiles = getattr(args, "routing_profiles", None)
+    if profile_config and routing_profiles:
+        raise SystemExit("serve: pass either --config or --routing-profiles, not both")
+
+    if profile_config:
+        if _resolve_intake_config(args) is not None:
+            raise SystemExit(
+                "serve: --intake-enabled is only supported with legacy "
+                "--routing-profiles in this PR"
+            )
+        table = SwitchyardConfig.from_path(profile_config).build()
+        logger.info(
+            "Switchyard profile config loaded %d route(s) from %s",
+            len(table),
+            profile_config,
+        )
+        build_and_serve(args, table, inbound_default="both")
+        return
 
     request_processors, response_processors = _resolve_intake_processors(args)
-    if args.routing_profiles:
+    if routing_profiles:
         registry = load_route_bundle_registry(
-            args.routing_profiles,
+            routing_profiles,
             pre_routing_request_processors=request_processors,
             extra_response_processors=response_processors,
         )
-        source = args.routing_profiles
+        source = routing_profiles
     else:
         saved = load_user_config().routing_profiles
         if not saved:
@@ -630,16 +651,22 @@ def _build_parser() -> argparse.ArgumentParser:
     # -- serve --
     serve = subparsers.add_parser(
         "serve",
-        help="Serve a YAML bundle of model-keyed routes",
+        help="Serve a profile config or legacy YAML route bundle",
         description=(
-            "Serve a YAML route bundle. Each key under routes is an inbound "
-            "model id, and each value builds its own Switchyard chain "
-            "(model, passthrough, random_routing, routellm, latency_service, "
-            "or noop)."
+            "Serve a profile config through Rust SwitchyardTable. The legacy "
+            "--routing-profiles route-bundle path remains available while the "
+            "profile migration is staged."
         ),
     )
     add_transport_args(serve)
     _add_intake_args(serve)
+    serve.add_argument(
+        "--config",
+        dest="config",
+        default=None,
+        metavar="PATH",
+        help="Path to a Switchyard profile config file (YAML, JSON, or TOML).",
+    )
     serve.add_argument(
         "--routing-profiles",
         "-c",

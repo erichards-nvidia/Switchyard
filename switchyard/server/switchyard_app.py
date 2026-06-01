@@ -1,12 +1,13 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Convenience factory — one-liner FastAPI app for a ``Switchyard``.
+"""Convenience factory for serving a ``Switchyard`` or ``SwitchyardTable``.
 
 The default setup registers all three inbound endpoints so the app
 can serve OpenAI Chat Completions, Anthropic Messages, and OpenAI
 Responses API clients simultaneously — the chain handles format
-translation internally.
+translation internally. Table-backed apps use endpoint-owned translation after
+the selected profile returns a Rust ``ChatResponse``.
 """
 
 from __future__ import annotations
@@ -30,6 +31,8 @@ from switchyard.lib.endpoints.openai_chat_endpoint import (
 from switchyard.lib.endpoints.responses_endpoint import (
     ResponsesEndpoint,
 )
+from switchyard.lib.endpoints.stats_endpoint import StatsEndpoint
+from switchyard_rust.core import SwitchyardTable
 
 #: Inbound LLM-serving paths whose response status codes feed the
 #: client-side outcome counter. Other routes (/v1/models, /v1/stats,
@@ -60,7 +63,7 @@ async def _shutdown_components(components: Iterable[object]) -> None:
         await _run_lifecycle_method(component, "shutdown")
 
 
-def build_switchyard_app(switchyard: Switchyard | MiddlewareRegistry) -> FastAPI:
+def build_switchyard_app(switchyard: Switchyard | MiddlewareRegistry | SwitchyardTable) -> FastAPI:
     """Create a FastAPI app serving *switchyard* over all inbound formats.
 
     Registers three LLM endpoints plus a liveness probe:
@@ -140,6 +143,11 @@ def build_switchyard_app(switchyard: Switchyard | MiddlewareRegistry) -> FastAPI
         if contributed is not None:
             contributed.register(app)
 
+    if isinstance(switchyard, SwitchyardTable):
+        stats = switchyard.stats_accumulator()
+        if stats is not None:
+            StatsEndpoint(stats).register(app)
+
     @app.get("/health", include_in_schema=False)
     async def _health() -> dict[str, str]:
         return {"status": "ok"}
@@ -147,9 +155,15 @@ def build_switchyard_app(switchyard: Switchyard | MiddlewareRegistry) -> FastAPI
     return app
 
 
-def _switchyard_components(switchyard: Switchyard | MiddlewareRegistry) -> list[object]:
+def _switchyard_components(
+    switchyard: Switchyard | MiddlewareRegistry | SwitchyardTable,
+) -> list[object]:
     iter_components = getattr(switchyard, "iter_components", None)
     if not callable(iter_components):
+        if callable(getattr(switchyard, "startup", None)) or callable(
+            getattr(switchyard, "shutdown", None)
+        ):
+            return [switchyard]
         return []
     component_iter = cast(Callable[[], Iterable[object]], iter_components)
     return list(component_iter())

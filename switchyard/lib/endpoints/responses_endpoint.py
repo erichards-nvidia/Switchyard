@@ -27,9 +27,9 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from openai.types.responses.response_create_params import ResponseCreateParamsBase
 
 from switchyard.lib.endpoints.base import Endpoint as NemoSwitchyardEndpoint
+from switchyard.lib.endpoints.dispatch import dispatch_chat_request
 from switchyard.lib.endpoints.sse_helpers import iter_preframed_sse
 from switchyard.lib.endpoints.upstream_error import upstream_response_from_ctx
-from switchyard.lib.middleware_registry import MiddlewareRegistry
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.request_metadata import (
     RequestMetadata,
@@ -61,36 +61,20 @@ class ResponsesEndpoint(NemoSwitchyardEndpoint):
                 model, stream, list(body.keys()),
             )
 
-            switchyard: Any
-            if isinstance(obj, MiddlewareRegistry):
-                try:
-                    switchyard = obj.lookup_switchyard(model)
-                except KeyError:
-                    return JSONResponse(
-                        status_code=404,
-                        content={
-                            "error": {
-                                "message": (
-                                    f"No chain registered for model {model!r}"
-                                ),
-                                "type": "model_not_found",
-                                "code": "model_not_found",
-                            }
-                        },
-                    )
-            else:
-                switchyard = obj
             chat_request = ChatRequest.openai_responses(body)
             ctx = ProxyContext()
             attach_request_metadata(ctx, RequestMetadata.from_headers(request.headers))
             try:
-                result = await switchyard.call(chat_request, ctx=ctx)
+                result: Any = await dispatch_chat_request(obj, chat_request, ctx)
             except Exception:
                 upstream = upstream_response_from_ctx(ctx)
                 if upstream is not None:
                     return upstream
                 log.exception("POST /v1/responses chain raised model=%s", model)
                 raise
+
+            if isinstance(result, Response):
+                return result
 
             log.debug(
                 "POST /v1/responses chain returned model=%s stream=%s result=%s",
