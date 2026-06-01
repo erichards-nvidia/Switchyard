@@ -1,0 +1,160 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Internal-only release pipeline for the GitLab mirror.
+#
+# Public releases remain owned by `.github/workflows/publish.yml` and use root
+# tags like `v0.1.0`. This pipeline deliberately runs only for protected
+# GitLab-side tags in the `internal/v...` namespace so internal Artifactory
+# credentials never need to exist in GitHub.
+workflow:
+  rules:
+    - if: '$CI_COMMIT_TAG =~ /^internal\/v\d+\.\d+\.\d+(-(alpha|beta|rc)\.\d+)?$/'
+    - when: never
+
+stages:
+  - validate
+  - build
+  - publish
+  - verify
+
+variables:
+  SWITCHYARD_CI_DEBIAN_VERSION: "bookworm"
+  SWITCHYARD_CI_PYTHON_VERSION: "3.12"
+  SWITCHYARD_CI_RUST_VERSION: "1.94"
+  UV_CACHE_DIR: "$CI_PROJECT_DIR/.uv-cache"
+
+.release-base:
+  image:
+    name: rust:${SWITCHYARD_CI_RUST_VERSION}-${SWITCHYARD_CI_DEBIAN_VERSION}
+    pull_policy: if-not-present
+  before_script:
+    - apt-get update -qq
+    - apt-get install -y --no-install-recommends ca-certificates curl git python3
+    - rm -rf /var/lib/apt/lists/*
+    - curl -LsSf https://astral.sh/uv/install.sh | sh
+    - export PATH="${HOME}/.local/bin:${HOME}/.cargo/bin:${PATH}"
+    - rustc --version
+    - cargo --version
+    - uv --version
+
+.internal-release-rules:
+  rules:
+    - if: '$CI_COMMIT_TAG =~ /^internal\/v\d+\.\d+\.\d+(-(alpha|beta|rc)\.\d+)?$/'
+    - when: never
+
+validate:internal-release:
+  extends:
+    - .release-base
+    - .internal-release-rules
+  stage: validate
+  script:
+    - uv python install "${SWITCHYARD_CI_PYTHON_VERSION}"
+    - uv sync --locked
+    - uv run ruff check .
+    - uv run pytest tests/ -v
+    - cargo fmt --all --check
+    - cargo clippy --workspace --all-targets -- -D warnings
+    - cargo test --workspace
+
+build:python:
+  extends:
+    - .release-base
+    - .internal-release-rules
+  stage: build
+  needs:
+    - validate:internal-release
+  script:
+    - uv python install "${SWITCHYARD_CI_PYTHON_VERSION}"
+    - python3 scripts/release/set_internal_version.py "${CI_COMMIT_TAG}"
+    - python3 scripts/release/set_internal_version.py "${CI_COMMIT_TAG}" --print-python-version > dist-python-version.txt
+    - uv build
+  artifacts:
+    name: switchyard-python-${CI_COMMIT_REF_SLUG}
+    expire_in: 7 days
+    paths:
+      - dist/*
+      - dist-python-version.txt
+
+publish:python:
+  extends:
+    - .release-base
+    - .internal-release-rules
+  stage: publish
+  needs:
+    - job: build:python
+      artifacts: true
+  script:
+    - test -n "${SWITCHYARD_CI_ARTIFACTORY_PYPI_URL:-}" || (echo "SWITCHYARD_CI_ARTIFACTORY_PYPI_URL is required" >&2; exit 1)
+    - test -n "${SWITCHYARD_CI_ARTIFACTORY_USER:-}" || (echo "SWITCHYARD_CI_ARTIFACTORY_USER is required" >&2; exit 1)
+    - test -n "${SWITCHYARD_CI_ARTIFACTORY_KEY:-}" || (echo "SWITCHYARD_CI_ARTIFACTORY_KEY is required" >&2; exit 1)
+    - UV_PUBLISH_USERNAME="${SWITCHYARD_CI_ARTIFACTORY_USER}" UV_PUBLISH_PASSWORD="${SWITCHYARD_CI_ARTIFACTORY_KEY}" UV_PUBLISH_URL="${SWITCHYARD_CI_ARTIFACTORY_PYPI_URL}" uv publish --no-progress dist/*
+
+verify:python-install:
+  extends:
+    - .release-base
+    - .internal-release-rules
+  stage: verify
+  needs:
+    - job: publish:python
+    - job: build:python
+      artifacts: true
+  script:
+    - uv python install "${SWITCHYARD_CI_PYTHON_VERSION}"
+    - test -n "${SWITCHYARD_CI_ARTIFACTORY_PYPI_SIMPLE_URL:-}" || (echo "SWITCHYARD_CI_ARTIFACTORY_PYPI_SIMPLE_URL is required" >&2; exit 1)
+    - python_version="$(cat dist-python-version.txt)"
+    - |
+      uv run --isolated --no-project \
+        --python "${SWITCHYARD_CI_PYTHON_VERSION}" \
+        --index-url "${SWITCHYARD_CI_ARTIFACTORY_PYPI_SIMPLE_URL}" \
+        --with "switchyard==${python_version}" \
+        python -c "import switchyard; print('installed switchyard', switchyard.__version__)"
+
+# Cargo publishing is intentionally opt-in. The Python wheel is the primary
+# internal release artifact today; this job starts publishing Rust crates only
+# after a Cargo Artifactory registry URL and token are configured.
+publish:cargo:
+  extends:
+    - .release-base
+  stage: publish
+  needs:
+    - validate:internal-release
+  rules:
+    - if: '$CI_COMMIT_TAG =~ /^internal\/v\d+\.\d+\.\d+(-(alpha|beta|rc)\.\d+)?$/ && $SWITCHYARD_CI_ARTIFACTORY_CARGO_URL && $SWITCHYARD_CI_ARTIFACTORY_KEY'
+    - when: never
+  script:
+    - mkdir -p "${HOME}/.cargo"
+    - |
+      cat > "${HOME}/.cargo/config.toml" <<EOF
+      [registry]
+      global-credential-providers = ["cargo:token"]
+      [registries]
+      artifactory = { index = "sparse+${SWITCHYARD_CI_ARTIFACTORY_CARGO_URL}" }
+      EOF
+    - export CARGO_REGISTRIES_ARTIFACTORY_TOKEN="Bearer ${SWITCHYARD_CI_ARTIFACTORY_KEY}"
+    - python3 scripts/release/set_internal_version.py "${CI_COMMIT_TAG}" --cargo-artifactory
+    - cargo publish --package switchyard-core --registry artifactory --allow-dirty
+    - cargo publish --package switchyard-translation --registry artifactory --allow-dirty
+    - cargo publish --package switchyard-components --registry artifactory --allow-dirty
+    - cargo publish --package switchyard-server --registry artifactory --allow-dirty
+
+verify:cargo:
+  extends:
+    - .release-base
+  stage: verify
+  needs:
+    - publish:cargo
+  rules:
+    - if: '$CI_COMMIT_TAG =~ /^internal\/v\d+\.\d+\.\d+(-(alpha|beta|rc)\.\d+)?$/ && $SWITCHYARD_CI_ARTIFACTORY_CARGO_URL && $SWITCHYARD_CI_ARTIFACTORY_KEY'
+    - when: never
+  script:
+    - mkdir -p "${HOME}/.cargo"
+    - |
+      cat > "${HOME}/.cargo/config.toml" <<EOF
+      [registry]
+      global-credential-providers = ["cargo:token"]
+      [registries]
+      artifactory = { index = "sparse+${SWITCHYARD_CI_ARTIFACTORY_CARGO_URL}" }
+      EOF
+    - export CARGO_REGISTRIES_ARTIFACTORY_TOKEN="Bearer ${SWITCHYARD_CI_ARTIFACTORY_KEY}"
+    - cargo search switchyard-core --registry artifactory

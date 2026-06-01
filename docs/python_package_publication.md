@@ -1,89 +1,149 @@
 # Python Package Publication
 
-How `switchyard` gets built into a wheel and published to PyPI.
+Switchyard has two release channels with separate tag namespaces:
 
-The pipeline is tag-driven: bump the version, push a tag, GitHub Actions builds and publishes the wheel to PyPI.
+- **Public**: GitHub Actions publishes public releases from root `v*` tags.
+- **Internal**: GitLab CI publishes internal-only releases from protected `internal/v*` tags.
 
-## How to publish a release
+Do not mix the channels. Internal releases must not create GitHub Releases, publish to public
+PyPI, or expose Artifactory credentials to GitHub.
 
-There are exactly four steps. Do them in order.
+## Public Release Channel
 
-### 1. Bump the version
+The public path is owned by `.github/workflows/publish.yml`.
 
-Update both files — they must agree:
-
-- `pyproject.toml`:
-  ```toml
-  [project]
-  version = "X.Y.Z"
-  ```
-- `switchyard/__init__.py`:
-  ```python
-  __version__ = "X.Y.Z"
-  ```
-
-For pre-release builds use PEP 440 dev/rc suffixes (e.g. `0.3.0.dev1`, `0.3.0rc1`). Do not reuse a version that has already been published — PyPI rejects duplicate uploads.
-
-### 2. Run the local pre-flight
-
-```bash
-uv sync
-uv run ruff check .   # must be zero
-uv run pytest tests/ -v
-uv build              # sanity build into dist/
-```
-
-`uv run ruff check .` is the pre-commit gate — CI runs the same command and fails noisily.
-
-### 3. Commit and push the bump
-
-```bash
-git add pyproject.toml switchyard/__init__.py
-git commit -m "chore: bump version to X.Y.Z"
-git push
-```
-
-Wait for the `main` branch CI to pass.
-
-### 4. Tag and push
-
-```bash
+```text
 git tag vX.Y.Z
 git push origin vX.Y.Z
 ```
 
-The tag push triggers the GitHub Actions publish workflow. Watch the progress at the [Actions tab](https://github.com/NVIDIA-dev/switchyard/actions).
+That workflow:
 
-When the workflow finishes green, the wheel is live on [PyPI](https://pypi.org/project/switchyard/).
+1. Runs lint and tests.
+2. Builds the Python distribution.
+3. Publishes to public PyPI.
+4. Creates a public GitHub Release with `dist/*`.
 
-## Tag and version conventions
+Use this path only when the release is intended to be public.
 
-- Tag format is `vX.Y.Z` (the leading `v` is what the publish workflow matches on).
-- The version inside `pyproject.toml` is the bare PEP 440 string (`X.Y.Z`, no `v`).
-- Pre-releases follow PEP 440: `X.Y.Z.devN`, `X.Y.ZrcN`, `X.Y.ZaN`, `X.Y.ZbN`. Tag them the same way (`v0.3.0.dev1`).
-- Once a version has been published, **do not re-tag it** — bump the version instead. PyPI rejects duplicate uploads.
+## Internal Release Channel
 
-## Installing the published package
+The internal path is owned by `.gitlab-ci.yml` in the GitLab mirror. It runs only for tags matching:
 
-Once a release tag has shipped, downstream users install with plain `pip`:
-
-```bash
-pip install switchyard
+```text
+internal/vX.Y.Z
+internal/vX.Y.Z-alpha.N
+internal/vX.Y.Z-beta.N
+internal/vX.Y.Z-rc.N
 ```
 
-Pin a specific version:
+The GitLab project should be a pull mirror of the GitHub repository, with internal release tags
+created on GitLab only. This keeps internal release metadata out of the GitHub public release path.
 
-```bash
-pip install switchyard==X.Y.Z
+### Version Mapping
+
+The CI helper `scripts/release/set_internal_version.py` derives package versions from the tag:
+
+| Tag | Python version | Cargo version |
+|---|---|---|
+| `internal/v0.1.1` | `0.1.1` | `0.1.1` |
+| `internal/v0.1.1-alpha.20260601` | `0.1.1a20260601` | `0.1.1-alpha.20260601` |
+| `internal/v0.1.1-beta.2` | `0.1.1b2` | `0.1.1-beta.2` |
+| `internal/v0.1.1-rc.3` | `0.1.1rc3` | `0.1.1-rc.3` |
+
+For internal releases, CI rewrites package metadata before building the artifacts. A committed
+version bump is not required for every internal candidate.
+
+### Required GitLab Setup
+
+Configure the GitLab mirror project with:
+
+- Pull mirror from `ssh://git@github.com/NVIDIA-dev/switchyard.git`.
+- Protected tag pattern: `internal/v*`.
+- Artifactory variables marked protected and masked:
+  - `SWITCHYARD_CI_ARTIFACTORY_PYPI_URL`
+  - `SWITCHYARD_CI_ARTIFACTORY_PYPI_SIMPLE_URL`
+  - `SWITCHYARD_CI_ARTIFACTORY_USER`
+  - `SWITCHYARD_CI_ARTIFACTORY_KEY`
+- Optional Cargo variables, only if Rust crate publishing is enabled:
+  - `SWITCHYARD_CI_ARTIFACTORY_CARGO_URL`
+
+Do not store these Artifactory credentials in GitHub.
+
+### GitLab Pipeline
+
+For `internal/v*` tags, `.gitlab-ci.yml` runs:
+
+```text
+validate:internal-release
+  -> build:python
+  -> publish:python
+  -> verify:python-install
 ```
 
-### Optional extras
+The validation job runs:
 
-The default install is intentionally slim (no `torch`, no `routellm`). Heavier feature sets live behind extras:
+```bash
+uv sync --locked
+uv run ruff check .
+uv run pytest tests/ -v
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+The Python build job runs the internal version helper and then `uv build`. The publish job uploads
+`dist/*` to the configured Artifactory PyPI endpoint with `uv publish`. The verify job installs the
+published version from the Artifactory simple index and imports `switchyard`.
+
+Cargo publishing is opt-in. `publish:cargo` and `verify:cargo` run only when
+`SWITCHYARD_CI_ARTIFACTORY_CARGO_URL` is configured alongside
+`SWITCHYARD_CI_ARTIFACTORY_KEY`.
+
+## Internal Release Procedure
+
+1. Merge the release candidate code to GitHub `main`.
+2. Wait for the GitLab mirror to sync the target commit.
+3. Confirm the target SHA exists in GitLab:
+
+   ```bash
+   git fetch gitlab main
+   git merge-base --is-ancestor <sha> gitlab/main
+   ```
+
+4. Create and push a GitLab-only internal tag:
+
+   ```bash
+   git tag internal/v0.1.1-alpha.20260601 <sha>
+   git push gitlab refs/tags/internal/v0.1.1-alpha.20260601
+   ```
+
+5. Watch the GitLab tag pipeline.
+6. Verify the install from Artifactory:
+
+   ```bash
+   pip install switchyard==0.1.1a20260601 \
+     --index-url https://urm.nvidia.com/artifactory/api/pypi/<repo>/simple
+   python -c "import switchyard; print(switchyard.__version__)"
+   ```
+
+## Guardrails
+
+- Never push an internal release as a root `v*` tag.
+- Never force-push or retag an already published version.
+- Never publish internal artifacts from GitHub Actions.
+- Never put Artifactory credentials in GitHub.
+- Keep `internal/v*` protected in GitLab.
+- Keep public `v*` protected in GitHub.
+- Do not make release publish or verify jobs `allow_failure`.
+
+## Optional Extras
+
+The default install is intentionally slim. Heavier feature sets live behind extras:
 
 ```bash
 pip install "switchyard[server]"   # FastAPI / Uvicorn endpoints
 pip install "switchyard[cli]"      # Interactive CLI / launchers
-pip install "switchyard[gpu]"      # RouteLLM support (drags torch + transformers)
+pip install "switchyard[gpu]"      # RouteLLM support
 pip install "switchyard[all]"      # Everything above
 ```
