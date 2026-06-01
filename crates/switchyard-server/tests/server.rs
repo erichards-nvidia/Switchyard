@@ -15,8 +15,8 @@ use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use switchyard_components::{BuildResources, StatsAccumulator, SwitchyardTable};
 use switchyard_core::{
-    ChatRequest, ChatRequestType, ChatResponse, LlmBackend, ModelId, ProxyContext, Result,
-    StreamEvent, Switchyard, SwitchyardError,
+    ChatRequest, ChatRequestType, ChatResponse, LlmBackend, ModelId, Profile, ProxyContext, Result,
+    StreamEvent, SwitchyardError,
 };
 use switchyard_server::{build_switchyard_router, ServerState};
 use tower::ServiceExt;
@@ -257,7 +257,7 @@ async fn models_endpoint_matches_python_shape() -> TestResult {
     let mut table = SwitchyardTable::new();
     table.insert(
         ModelId::from_static("served-model"),
-        switchyard_with_backend(backend),
+        profile_with_backend(backend),
     )?;
     let app = build_switchyard_router(ServerState::from_table(table));
 
@@ -302,11 +302,11 @@ async fn table_state_dispatches_by_request_model_and_advertises_routes() -> Test
     let mut table = SwitchyardTable::new();
     table.insert(
         ModelId::from_static("alpha-profile"),
-        switchyard_with_backend(alpha_backend),
+        profile_with_backend(alpha_backend),
     )?;
     table.insert(
         ModelId::from_static("beta-profile"),
-        switchyard_with_backend(Arc::clone(&beta_backend)),
+        profile_with_backend(Arc::clone(&beta_backend)),
     )?;
     let app = build_switchyard_router(ServerState::from_table(table));
 
@@ -345,7 +345,7 @@ async fn table_state_rejects_missing_and_unknown_request_models() -> TestResult 
     let mut table = SwitchyardTable::new();
     table.insert(
         ModelId::from_static("known-profile"),
-        switchyard_with_backend(backend),
+        profile_with_backend(backend),
     )?;
     let app = build_switchyard_router(ServerState::from_table(table));
 
@@ -574,13 +574,13 @@ async fn unknown_routes_match_fastapi_not_found_shape() -> TestResult {
     Ok(())
 }
 
-// Builds a minimal Switchyard chain around a test backend.
-fn switchyard_with_backend<B>(backend: Arc<B>) -> Switchyard
+// Builds a minimal executable profile around a test backend.
+fn profile_with_backend<B>(backend: Arc<B>) -> Profile
 where
     B: LlmBackend + 'static,
 {
     let backend: Arc<dyn LlmBackend> = backend;
-    Switchyard::new([], backend, [])
+    Profile::new([], backend, [])
 }
 
 // Builds server state containing one routable model.
@@ -591,7 +591,7 @@ where
     let mut table = SwitchyardTable::new();
     table.insert(
         ModelId::from_static(model_id),
-        switchyard_with_backend(backend),
+        profile_with_backend(backend),
     )?;
     Ok(ServerState::new(table))
 }
@@ -609,7 +609,7 @@ where
     let mut table = SwitchyardTable::with_resources(resources).with_stats_enabled(true);
     table.insert(
         ModelId::from_static(model_id),
-        switchyard_with_backend(backend),
+        profile_with_backend(backend),
     )?;
     Ok(ServerState::new(table))
 }

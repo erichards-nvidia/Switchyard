@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Core async role traits that compose a Switchyard execution chain.
+//! Core async role traits that compose a profile execution chain.
 
 use async_trait::async_trait;
 
@@ -9,7 +9,7 @@ use crate::context::ProxyContext;
 use crate::error::Result;
 use crate::types::{ChatRequest, ChatRequestType, ChatResponse};
 
-/// Pre-backend middleware that may mutate the request and context.
+/// Pre-backend processor that may mutate the request and context.
 #[async_trait]
 pub trait RequestProcessor: Send + Sync {
     /// Processes a request before it reaches the backend.
@@ -46,7 +46,7 @@ pub trait LlmBackend: Send + Sync {
     }
 }
 
-/// Post-backend middleware that may inspect or mutate the response.
+/// Post-backend processor that may inspect or mutate the response.
 #[async_trait]
 pub trait ResponseProcessor: Send + Sync {
     /// Processes a response after the backend returns it.

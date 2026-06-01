@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Shared component catalog for route, middleware, and backend config builders.
+//! Shared component catalog for route and backend config builders.
 //!
 //! The catalog lets config files define targets and processors once, then refer
 //! to them by ID from routes and backend wrappers.
@@ -11,11 +11,10 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use switchyard_core::{
-    ComponentId, EndpointConfig, EndpointId, LlmTarget, LlmTargetId, RequestPipeline,
-    RequestProcessor, ResponsePipeline, ResponseProcessor, Result, SwitchyardError,
+    ComponentId, EndpointConfig, EndpointId, LlmTarget, LlmTargetId, RequestProcessor,
+    ResponseProcessor, Result, SwitchyardError,
 };
 
-use super::pipeline::{BuiltPipelines, PipelineConfig};
 use super::resources::BuildResources;
 use super::target::TargetConfig;
 use crate::request_processors::RequestProcessorConfig;
@@ -148,38 +147,6 @@ impl ComponentCatalog {
             .collect()
     }
 
-    /// Builds request/response pipeline objects from ordered processor IDs.
-    pub(super) fn build_pipelines(
-        &self,
-        pipeline: &PipelineConfig,
-        resources: &BuildResources,
-        owner: &str,
-    ) -> Result<BuiltPipelines> {
-        pipeline.validate_with_owner(self, owner)?;
-
-        // Preserve configured processor order exactly; processors can depend on
-        // earlier processors stamping context.
-        let resolved_targets = self.resolved_targets()?;
-        let mut request_processors = Vec::with_capacity(pipeline.request_pipeline.len());
-        for id in &pipeline.request_pipeline {
-            let config = self.request_processor(id)?;
-            request_processors.push(config.build(self, &resolved_targets)?);
-        }
-
-        // Response processors run after the backend and share the same resource
-        // handles, such as the stats accumulator.
-        let mut response_processors = Vec::with_capacity(pipeline.response_pipeline.len());
-        for id in &pipeline.response_pipeline {
-            let config = self.response_processor(id)?;
-            response_processors.push(config.build(self, resources)?);
-        }
-
-        Ok(BuiltPipelines::new(
-            RequestPipeline::new(request_processors),
-            ResponsePipeline::new(response_processors),
-        ))
-    }
-
     /// Validates target endpoint references and rejects unused shared endpoints.
     fn validate_target_keys(&self) -> Result<()> {
         let mut referenced_endpoints = BTreeSet::new();
@@ -217,19 +184,5 @@ impl ComponentCatalog {
             config.validate(self)?;
         }
         Ok(())
-    }
-
-    /// Looks up one request processor config by ID.
-    fn request_processor(&self, id: &ComponentId) -> Result<&RequestProcessorConfig> {
-        self.request_processors.get(id).ok_or_else(|| {
-            SwitchyardError::InvalidConfig(format!("request processor {id} is not configured"))
-        })
-    }
-
-    /// Looks up one response processor config by ID.
-    fn response_processor(&self, id: &ComponentId) -> Result<&ResponseProcessorConfig> {
-        self.response_processors.get(id).ok_or_else(|| {
-            SwitchyardError::InvalidConfig(format!("response processor {id} is not configured"))
-        })
     }
 }

@@ -269,8 +269,8 @@ def _stub_spawn_proxy(server: MagicMock):
 
 
 @pytest.fixture(autouse=True)
-def _mock_ready_and_tty(monkeypatch):
-    """Launcher tests use fake servers, so bypass real HTTP readiness checks."""
+def _mock_ready_and_tty(monkeypatch, tmp_path):
+    """Launcher tests use fake servers, so bypass external runtime side effects."""
     monkeypatch.setattr(
         "switchyard.cli.launchers.codex_cli_launcher._wait_ready",
         lambda port, timeout_s=10.0: True,
@@ -278,6 +278,10 @@ def _mock_ready_and_tty(monkeypatch):
     monkeypatch.setattr(
         "switchyard.cli.launchers.codex_cli_launcher.stdin_is_tty",
         lambda: False,
+    )
+    monkeypatch.setattr(
+        "switchyard.cli.launchers.codex_cli_launcher.configure_debug_file_logging",
+        lambda *, display_model: tmp_path / "switchyard.log",
     )
     monkeypatch.setattr(
         "switchyard.cli.launchers.codex_model_catalog._load_codex_model_template",

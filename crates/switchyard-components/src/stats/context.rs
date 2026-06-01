@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use switchyard_core::ProxyContext;
 
 use crate::backends::BackendSelection;
-use crate::recipes::RandomRoutingDecision;
+use crate::request_processors::RandomRoutingDecision;
 
 /// Request start time captured by `StatsRequestProcessor`.
 #[derive(Clone, Copy, Debug)]

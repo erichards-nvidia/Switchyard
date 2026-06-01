@@ -8,7 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Value};
 use switchyard_components::{
-    BackendConfig, ComponentCatalog, OpenAiNativeBackendConfig, RouteConfig, SwitchyardConfig,
+    BackendConfig, ComponentCatalog, GraphConfig, OpenAiNativeBackendConfig, RouteConfig,
     TargetConfig,
 };
 use switchyard_core::{
@@ -19,11 +19,11 @@ use switchyard_core::{
 pub type TestResult = std::result::Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
 /// Builds the smallest valid config used by validation tests.
-pub fn minimal_openai_config() -> Result<SwitchyardConfig> {
+pub fn minimal_openai_config() -> Result<GraphConfig> {
     let target = openai_target("primary", "primary-model", "https://example.test/v1")?;
     let target_id = target.id.clone();
     let backend_id = BackendId::from_static("primary-backend");
-    Ok(SwitchyardConfig {
+    Ok(GraphConfig {
         components: ComponentCatalog {
             targets: target_map([target]),
             ..ComponentCatalog::default()
@@ -70,7 +70,7 @@ pub fn minimal_openai_config_json() -> Value {
 }
 
 /// Returns the primary route for tests that mutate config references.
-pub fn primary_route_mut(config: &mut SwitchyardConfig) -> Result<&mut RouteConfig> {
+pub fn primary_route_mut(config: &mut GraphConfig) -> Result<&mut RouteConfig> {
     config
         .routes
         .get_mut(&ModelId::from_static("primary-profile"))
@@ -78,7 +78,7 @@ pub fn primary_route_mut(config: &mut SwitchyardConfig) -> Result<&mut RouteConf
 }
 
 /// Marks a target as directly public in tests that cover exposed targets.
-pub fn expose_target(config: &mut SwitchyardConfig, target_id: &'static str) -> Result<()> {
+pub fn expose_target(config: &mut GraphConfig, target_id: &'static str) -> Result<()> {
     config
         .components
         .targets

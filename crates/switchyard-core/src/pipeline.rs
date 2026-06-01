@@ -12,7 +12,7 @@ use crate::error::Result;
 use crate::roles::{RequestProcessor, ResponseProcessor};
 use crate::types::{ChatRequest, ChatResponse};
 
-/// Ordered request middleware chain with lifecycle handling.
+/// Ordered request processor chain with lifecycle handling.
 #[derive(Clone, Default)]
 pub struct RequestPipeline {
     processors: Vec<Arc<dyn RequestProcessor>>,
@@ -99,7 +99,7 @@ impl RequestProcessor for RequestPipeline {
     }
 }
 
-/// Ordered response middleware chain with lifecycle handling.
+/// Ordered response processor chain with lifecycle handling.
 #[derive(Clone, Default)]
 pub struct ResponsePipeline {
     processors: Vec<Arc<dyn ResponseProcessor>>,

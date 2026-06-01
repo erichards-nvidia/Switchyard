@@ -5,17 +5,24 @@
 //!
 //! `switchyard-core` owns traits, wire wrappers, and chain execution.
 //! This crate owns built-in implementations: backends, request processors,
-//! response processors, and recipes.
+//! response processors, and profile configs.
 
 pub mod backends;
 pub mod config;
 pub mod dimension_collector;
 pub mod intake;
-pub mod recipes;
+pub mod profiles;
 pub mod request_processors;
 pub mod response_processors;
 pub mod stats;
 mod telemetry;
+
+#[doc(hidden)]
+pub mod __private {
+    //! Hidden support items used by exported macros.
+
+    pub use crate::config::__private::ProfilePipelineBuilder;
+}
 
 pub use backends::{
     AnthropicNativeBackend, AnthropicNativeBackendConfig, BackendConfig, BackendSelection,
@@ -25,21 +32,20 @@ pub use backends::{
     OpenAiPassthroughBackend, StatsLlmBackend, StatsLlmBackendConfig,
 };
 pub use config::{
-    BuildResources, BuiltPipelines, ComponentCatalog, MiddlewareConfig, PipelineConfig,
-    RouteConfig, ServedModel, SwitchyardConfig, SwitchyardTable, TargetConfig,
+    AdvancedProfileConfig, BuildResources, ComponentCatalog, ConfigFormat, GraphConfig,
+    PassthroughProfileConfig, ProfileConfig, ProfileConfigSpec, ProfileContext,
+    RandomRoutingProfileConfig, RouteConfig, SwitchyardConfig, SwitchyardTable, TargetConfig,
 };
 pub use dimension_collector::{ContextSignals, DimensionScore, Keywords, ScoringConfig};
 pub use intake::{
     HttpIntakeSink, IntakePayloadBuilder, IntakeQueueFullPolicy, IntakeRequestMetadata,
     IntakeRequestState, IntakeSink, IntakeSinkConfig, RequestMetadata,
 };
-pub use recipes::{
-    RandomRoutingDecision, RandomRoutingEngine, RandomRoutingProcessorConfig, RandomRoutingTier,
-};
 pub use request_processors::{
-    DimensionCollector, IntakeRequestProcessor, RandomRoutingRequestProcessor,
-    RandomRoutingRequestProcessorConfig, RequestProcessorConfig, StatsRequestProcessor,
-    StatsRequestProcessorConfig,
+    DimensionCollector, IntakeRequestProcessor, RandomRoutingDecision, RandomRoutingEngine,
+    RandomRoutingProcessorConfig, RandomRoutingRequestProcessor,
+    RandomRoutingRequestProcessorConfig, RandomRoutingTier, RequestProcessorConfig,
+    StatsRequestProcessor, StatsRequestProcessorConfig,
 };
 pub use response_processors::{
     IntakeResponseProcessor, ResponseProcessorConfig, StatsResponseProcessor,

@@ -3,17 +3,17 @@
 
 //! CLI entrypoint for running the Rust Axum server from typed config files.
 //!
-//! This module owns config loading, environment interpolation, startup logging,
-//! and the small amount of socket configuration needed before serving.
+//! This module owns CLI parsing, startup logging, and the small amount of
+//! socket configuration needed before serving.
 
-use std::env;
-use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use clap::{Parser, ValueEnum};
-use switchyard_components::{SwitchyardConfig, SwitchyardTable};
-use switchyard_core::{Result, SwitchyardError};
+use switchyard_components::{
+    ConfigFormat as ComponentConfigFormat, SwitchyardConfig, SwitchyardTable,
+};
+use switchyard_core::Result;
 use switchyard_server::{serve_addr_with_backlog, ServerState, DEFAULT_LISTEN_BACKLOG};
 
 const DEFAULT_HOST: IpAddr = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
@@ -44,8 +44,8 @@ pub(crate) struct ServerArgs {
     pub(crate) backlog: u32,
 
     /// Explicit config format, or `auto` to infer it from the file extension.
-    #[arg(long, value_enum, default_value_t = ConfigFormat::Auto)]
-    pub(crate) config_format: ConfigFormat,
+    #[arg(long, value_enum, default_value_t = CliConfigFormat::Auto)]
+    pub(crate) config_format: CliConfigFormat,
 
     /// Validate and build the config without starting the HTTP listener.
     #[arg(long)]
@@ -65,25 +65,39 @@ impl ServerArgs {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
-pub(crate) enum ConfigFormat {
+pub(crate) enum CliConfigFormat {
     /// Infer format from the config file extension.
     Auto,
     /// Decode config as JSON.
     Json,
     /// Decode config as TOML.
     Toml,
+    /// Decode config as YAML.
+    Yaml,
+}
+
+impl From<CliConfigFormat> for ComponentConfigFormat {
+    /// Converts clap-facing values into the reusable config-loader format enum.
+    fn from(format: CliConfigFormat) -> Self {
+        match format {
+            CliConfigFormat::Auto => Self::Auto,
+            CliConfigFormat::Json => Self::Json,
+            CliConfigFormat::Toml => Self::Toml,
+            CliConfigFormat::Yaml => Self::Yaml,
+        }
+    }
 }
 
 /// Loads config, optionally validates it, then starts the Rust server.
 pub(crate) async fn run(args: ServerArgs) -> Result<()> {
-    let config = load_switchyard_config(&args.config, args.config_format)?;
-    let configured_routes = config.routes.len();
+    let config = SwitchyardConfig::from_path(&args.config, args.config_format.into())?;
+    let configured_profiles = config.profiles.len();
     let table = config.build()?;
     let expose_stats = table.stats_enabled();
     if args.dry_run {
         println!(
-            "config OK: configured_routes={}, routable_models={}",
-            configured_routes,
+            "config OK: configured_profiles={}, routable_models={}",
+            configured_profiles,
             table.len()
         );
         return Ok(());
@@ -125,14 +139,14 @@ fn startup_banner(args: &ServerArgs, table: &SwitchyardTable, expose_stats: bool
     }
     push_line(&mut output, "");
     push_line(&mut output, "  available models:");
-    let served_models = table.served_models();
-    for entry in &served_models {
-        if entry.display_name == entry.id.as_str() {
-            push_line(&mut output, format!("    - {}", entry.id.as_str()));
+    let model_entries = table.model_entries();
+    for (model_id, display_name) in &model_entries {
+        if display_name == model_id.as_str() {
+            push_line(&mut output, format!("    - {}", model_id.as_str()));
         } else {
             push_line(
                 &mut output,
-                format!("    - {} ({})", entry.id.as_str(), entry.display_name),
+                format!("    - {} ({})", model_id.as_str(), display_name),
             );
         }
     }
@@ -140,9 +154,9 @@ fn startup_banner(args: &ServerArgs, table: &SwitchyardTable, expose_stats: bool
     push_line(&mut output, "  try:");
     push_line(&mut output, format!("    curl -s {local_url}/health"));
     push_line(&mut output, format!("    curl -s {local_url}/v1/models"));
-    if let Some(entry) = served_models.first() {
+    if let Some((model_id, _display_name)) = model_entries.first() {
         let payload = serde_json::json!({
-            "model": entry.id.as_str(),
+            "model": model_id.as_str(),
             "messages": [{"role": "user", "content": "Say ok"}],
             "max_tokens": 8,
         });
@@ -189,194 +203,11 @@ fn host_for_url(ip: IpAddr) -> String {
     }
 }
 
-/// Reads and decodes the requested config file.
-fn load_switchyard_config(path: &Path, format: ConfigFormat) -> Result<SwitchyardConfig> {
-    let raw = fs::read_to_string(path).map_err(|error| {
-        SwitchyardError::InvalidConfig(format!(
-            "failed to read config file {}: {error}",
-            path.display()
-        ))
-    })?;
-    parse_switchyard_config(&raw, resolve_config_format(path, format)?)
-}
-
-/// Resolves `auto` config format from the file extension.
-fn resolve_config_format(path: &Path, format: ConfigFormat) -> Result<ConfigFormat> {
-    if format != ConfigFormat::Auto {
-        return Ok(format);
-    }
-
-    match path.extension().and_then(|extension| extension.to_str()) {
-        Some("json") => Ok(ConfigFormat::Json),
-        Some("toml") => Ok(ConfigFormat::Toml),
-        Some(extension) => Err(SwitchyardError::InvalidConfig(format!(
-            "cannot infer config format from extension {extension:?}; pass --config-format"
-        ))),
-        None => Err(SwitchyardError::InvalidConfig(
-            "cannot infer config format without a file extension; pass --config-format".to_string(),
-        )),
-    }
-}
-
-/// Parses config using the real process environment for interpolation.
-fn parse_switchyard_config(raw: &str, format: ConfigFormat) -> Result<SwitchyardConfig> {
-    let env_lookup = |name: &str| env::var(name);
-    parse_switchyard_config_with_env(raw, format, &env_lookup)
-}
-
-/// Parses config with an injectable environment lookup for deterministic tests.
-fn parse_switchyard_config_with_env(
-    raw: &str,
-    format: ConfigFormat,
-    env_lookup: &dyn Fn(&str) -> std::result::Result<String, env::VarError>,
-) -> Result<SwitchyardConfig> {
-    match format {
-        ConfigFormat::Json => parse_json_config(raw, env_lookup),
-        ConfigFormat::Toml => parse_toml_config(raw, env_lookup),
-        ConfigFormat::Auto => Err(SwitchyardError::InvalidConfig(
-            "config format must be resolved before parsing".to_string(),
-        )),
-    }
-}
-
-/// Parses JSON config after applying recursive environment interpolation.
-fn parse_json_config(
-    raw: &str,
-    env_lookup: &dyn Fn(&str) -> std::result::Result<String, env::VarError>,
-) -> Result<SwitchyardConfig> {
-    let mut value = serde_json::from_str::<serde_json::Value>(raw).map_err(|error| {
-        SwitchyardError::InvalidConfig(format!("failed to parse JSON config: {error}"))
-    })?;
-    interpolate_json_env(&mut value, env_lookup)?;
-    serde_json::from_value(value).map_err(|error| {
-        SwitchyardError::InvalidConfig(format!("failed to decode JSON config: {error}"))
-    })
-}
-
-/// Parses TOML config after applying recursive environment interpolation.
-fn parse_toml_config(
-    raw: &str,
-    env_lookup: &dyn Fn(&str) -> std::result::Result<String, env::VarError>,
-) -> Result<SwitchyardConfig> {
-    let mut value = toml::from_str::<toml::Value>(raw).map_err(|error| {
-        SwitchyardError::InvalidConfig(format!("failed to parse TOML config: {error}"))
-    })?;
-    interpolate_toml_env(&mut value, env_lookup)?;
-    value.try_into().map_err(|error| {
-        SwitchyardError::InvalidConfig(format!("failed to decode TOML config: {error}"))
-    })
-}
-
-/// Recursively replaces `${VAR}` placeholders in JSON string values.
-fn interpolate_json_env(
-    value: &mut serde_json::Value,
-    env_lookup: &dyn Fn(&str) -> std::result::Result<String, env::VarError>,
-) -> Result<()> {
-    match value {
-        serde_json::Value::String(text) => interpolate_env_string_in_place(text, env_lookup),
-        serde_json::Value::Array(values) => values
-            .iter_mut()
-            .try_for_each(|value| interpolate_json_env(value, env_lookup)),
-        serde_json::Value::Object(values) => values
-            .values_mut()
-            .try_for_each(|value| interpolate_json_env(value, env_lookup)),
-        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
-            Ok(())
-        }
-    }
-}
-
-/// Recursively replaces `${VAR}` placeholders in TOML string values.
-fn interpolate_toml_env(
-    value: &mut toml::Value,
-    env_lookup: &dyn Fn(&str) -> std::result::Result<String, env::VarError>,
-) -> Result<()> {
-    match value {
-        toml::Value::String(text) => interpolate_env_string_in_place(text, env_lookup),
-        toml::Value::Array(values) => values
-            .iter_mut()
-            .try_for_each(|value| interpolate_toml_env(value, env_lookup)),
-        toml::Value::Table(values) => values
-            .iter_mut()
-            .try_for_each(|(_, value)| interpolate_toml_env(value, env_lookup)),
-        toml::Value::Integer(_)
-        | toml::Value::Float(_)
-        | toml::Value::Boolean(_)
-        | toml::Value::Datetime(_) => Ok(()),
-    }
-}
-
-/// Replaces placeholders inside one mutable string value.
-fn interpolate_env_string_in_place(
-    text: &mut String,
-    env_lookup: &dyn Fn(&str) -> std::result::Result<String, env::VarError>,
-) -> Result<()> {
-    *text = interpolate_env_string(text, env_lookup)?;
-    Ok(())
-}
-
-/// Expands every `${VAR}` placeholder in one string.
-fn interpolate_env_string(
-    input: &str,
-    env_lookup: &dyn Fn(&str) -> std::result::Result<String, env::VarError>,
-) -> Result<String> {
-    let mut output = String::new();
-    let mut remaining = input;
-
-    while let Some(start) = remaining.find("${") {
-        output.push_str(&remaining[..start]);
-        let after_start = &remaining[start + 2..];
-        let Some(end) = after_start.find('}') else {
-            return Err(SwitchyardError::InvalidConfig(format!(
-                "unterminated environment placeholder in {input:?}"
-            )));
-        };
-        let name = &after_start[..end];
-        validate_env_name(name)?;
-        // Keep interpolation string-only so TOML/JSON types remain owned by
-        // serde and config structs rather than by ad hoc string parsing.
-        let value = env_lookup(name).map_err(|error| {
-            SwitchyardError::InvalidConfig(format!(
-                "failed to resolve environment placeholder ${{{name}}}: {error}"
-            ))
-        })?;
-        if value.trim().is_empty() {
-            return Err(SwitchyardError::InvalidConfig(format!(
-                "environment variable {name} is empty"
-            )));
-        }
-        output.push_str(&value);
-        remaining = &after_start[end + 1..];
-    }
-
-    output.push_str(remaining);
-    Ok(output)
-}
-
-/// Restricts placeholder names to shell-style environment identifiers.
-fn validate_env_name(name: &str) -> Result<()> {
-    let mut chars = name.chars();
-    let Some(first) = chars.next() else {
-        return Err(SwitchyardError::InvalidConfig(
-            "environment placeholder name must not be empty".to_string(),
-        ));
-    };
-    if !(first == '_' || first.is_ascii_alphabetic()) {
-        return Err(SwitchyardError::InvalidConfig(format!(
-            "invalid environment placeholder name {name:?}"
-        )));
-    }
-    if chars.any(|ch| !(ch == '_' || ch.is_ascii_alphanumeric())) {
-        return Err(SwitchyardError::InvalidConfig(format!(
-            "invalid environment placeholder name {name:?}"
-        )));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::env;
+    use switchyard_core::ModelId;
 
     // Verifies clap wiring for every server flag we expose.
     #[test]
@@ -400,335 +231,47 @@ mod tests {
         assert_eq!(args.host, IpAddr::from([127, 0, 0, 1]));
         assert_eq!(args.port, 4100);
         assert_eq!(args.backlog, 256);
-        assert_eq!(args.config_format, ConfigFormat::Toml);
+        assert_eq!(args.config_format, CliConfigFormat::Toml);
         assert!(args.dry_run);
         Ok(())
     }
 
-    // Keeps auto-detection strict so unsupported formats fail with guidance.
+    // YAML is accepted by the binary because config parsing is shared with components.
     #[test]
-    fn rejects_unknown_config_extension_in_auto_mode() -> TestResult {
-        let error = match resolve_config_format(Path::new("switchyard.yaml"), ConfigFormat::Auto) {
-            Ok(_) => {
-                return Err(SwitchyardError::Other(
-                    "yaml extension should be rejected until yaml parsing is supported".to_string(),
-                )
-                .into());
-            }
-            Err(error) => error,
-        };
+    fn parses_yaml_config_format_flag() -> TestResult {
+        let args = ServerArgs::try_parse_from([
+            "switchyard-server",
+            "--config",
+            "config.yaml",
+            "--config-format",
+            "yaml",
+        ])?;
 
-        assert!(error.to_string().contains("pass --config-format"));
-        Ok(())
-    }
-
-    // Covers the smallest valid TOML config that builds a route table.
-    #[test]
-    fn parses_toml_switchyard_config() -> TestResult {
-        let config = parse_switchyard_config(
-            r#"
-                [route.primary-profile]
-                backend = "primary-backend"
-
-                [target.primary]
-                model = "primary-model"
-                format = "openai"
-                base_url = "https://example.test/v1"
-                api_key = "test-key"
-                timeout_secs = 5.0
-
-                [backends.primary-backend]
-                type = "openai_native"
-                target = "primary"
-            "#,
-            ConfigFormat::Toml,
-        )?;
-
-        assert_eq!(config.routes.len(), 1);
-        assert!(config
-            .components
-            .targets
-            .contains_key(&switchyard_core::LlmTargetId::from_static("primary")));
-        assert!(!config.build()?.stats_enabled());
-        Ok(())
-    }
-
-    // Ensures endpoint-level env placeholders are resolved before serde decode.
-    #[test]
-    fn interpolates_environment_placeholders_before_decoding_config() -> TestResult {
-        let config = parse_switchyard_config_with_test_env(
-            r#"
-                [endpoint.shared]
-                base_url = "https://example.test/v1"
-                api_key = "${SWITCHYARD_TEST_ENDPOINT_API_KEY}"
-                timeout_secs = 5.0
-
-                [route.primary-profile]
-                backend = "primary-backend"
-
-                [target.primary]
-                model = "primary-model"
-                format = "openai"
-                endpoint = "shared"
-
-                [backends.primary-backend]
-                type = "openai_native"
-                target = "primary"
-            "#,
-            ConfigFormat::Toml,
-            &[("SWITCHYARD_TEST_ENDPOINT_API_KEY", "resolved-key")],
-        )?;
-
-        let endpoint = config
-            .components
-            .endpoints
-            .get(&switchyard_core::EndpointId::from_static("shared"))
-            .ok_or_else(|| SwitchyardError::Other("shared endpoint missing".to_string()))?;
-        assert_eq!(endpoint.api_key.as_deref(), Some("resolved-key"));
+        assert_eq!(args.config_format, CliConfigFormat::Yaml);
         assert_eq!(
-            endpoint.base_url.as_deref(),
-            Some("https://example.test/v1")
+            ComponentConfigFormat::from(args.config_format),
+            ComponentConfigFormat::Yaml
         );
-        Ok(())
-    }
-
-    // Ensures nested JSON strings are interpolated wherever users can place data.
-    #[test]
-    fn interpolates_json_environment_placeholders_recursively() -> TestResult {
-        let config = parse_switchyard_config_with_test_env(
-            r#"
-            {
-              "route": {
-                "primary-profile": {
-                  "backend": "primary-backend"
-                }
-              },
-              "target": {
-                "primary": {
-                  "model": "primary-model",
-                  "format": "openai",
-                  "base_url": "https://${SWITCHYARD_TEST_JSON_HOST}/v1",
-                  "api_key": "${SWITCHYARD_TEST_JSON_SECRET}",
-                  "extra_headers": {
-                    "x-test-secret": "Bearer ${SWITCHYARD_TEST_JSON_SECRET}"
-                  },
-                  "extra_body": {
-                    "metadata": [
-                      "${SWITCHYARD_TEST_JSON_SECRET}",
-                      {"nested": "value-${SWITCHYARD_TEST_JSON_SECRET}"}
-                    ]
-                  }
-                }
-              },
-              "backends": {
-                "primary-backend": {
-                  "type": "openai_native",
-                  "target": "primary"
-                }
-              }
-            }
-            "#,
-            ConfigFormat::Json,
-            &[
-                ("SWITCHYARD_TEST_JSON_HOST", "example.test"),
-                ("SWITCHYARD_TEST_JSON_SECRET", "resolved-json"),
-            ],
-        )?;
-
-        let target = config
-            .components
-            .targets
-            .get(&switchyard_core::LlmTargetId::from_static("primary"))
-            .ok_or_else(|| SwitchyardError::Other("primary target missing".to_string()))?;
-        assert_eq!(target.base_url.as_deref(), Some("https://example.test/v1"));
-        assert_eq!(target.api_key.as_deref(), Some("resolved-json"));
-        assert_eq!(
-            target
-                .extra_headers
-                .get("x-test-secret")
-                .map(String::as_str),
-            Some("Bearer resolved-json")
-        );
-
-        let extra_body = target
-            .extra_body
-            .as_ref()
-            .ok_or_else(|| SwitchyardError::Other("extra body missing".to_string()))?;
-        assert_eq!(
-            extra_body
-                .pointer("/metadata/0")
-                .and_then(serde_json::Value::as_str),
-            Some("resolved-json")
-        );
-        assert_eq!(
-            extra_body
-                .pointer("/metadata/1/nested")
-                .and_then(serde_json::Value::as_str),
-            Some("value-resolved-json")
-        );
-        Ok(())
-    }
-
-    // Missing placeholders should fail at config load instead of reaching runtime.
-    #[test]
-    fn rejects_missing_environment_placeholders() -> TestResult {
-        let error = match parse_switchyard_config_with_test_env(
-            r#"
-                [route.primary-profile]
-                backend = "primary-backend"
-
-                [target.primary]
-                model = "primary-model"
-                format = "openai"
-                api_key = "${SWITCHYARD_TEST_MISSING_API_KEY}"
-
-                [backends.primary-backend]
-                type = "openai_native"
-                target = "primary"
-            "#,
-            ConfigFormat::Toml,
-            &[],
-        ) {
-            Ok(_) => {
-                return Err(SwitchyardError::Other(
-                    "missing environment placeholder should fail".to_string(),
-                )
-                .into());
-            }
-            Err(error) => error,
-        };
-
-        assert!(error
-            .to_string()
-            .contains("SWITCHYARD_TEST_MISSING_API_KEY"));
-        Ok(())
-    }
-
-    // Placeholder names must stay compatible with shell environment names.
-    #[test]
-    fn rejects_invalid_json_environment_placeholder_names() -> TestResult {
-        let error = match parse_switchyard_config(
-            r#"
-            {
-              "route": {
-                "primary-profile": {
-                  "backend": "${1INVALID}"
-                }
-              }
-            }
-            "#,
-            ConfigFormat::Json,
-        ) {
-            Ok(_) => {
-                return Err(SwitchyardError::Other(
-                    "invalid environment placeholder name should fail".to_string(),
-                )
-                .into());
-            }
-            Err(error) => error,
-        };
-
-        assert!(error
-            .to_string()
-            .contains("invalid environment placeholder name"));
-        Ok(())
-    }
-
-    // Unterminated placeholders should produce a precise config error.
-    #[test]
-    fn rejects_unterminated_json_environment_placeholders() -> TestResult {
-        let error = match parse_switchyard_config(
-            r#"
-            {
-              "route": {
-                "primary-profile": {
-                  "backend": "${SWITCHYARD_TEST_UNTERMINATED"
-                }
-              }
-            }
-            "#,
-            ConfigFormat::Json,
-        ) {
-            Ok(_) => {
-                return Err(SwitchyardError::Other(
-                    "unterminated environment placeholder should fail".to_string(),
-                )
-                .into());
-            }
-            Err(error) => error,
-        };
-
-        assert!(error
-            .to_string()
-            .contains("unterminated environment placeholder"));
-        Ok(())
-    }
-
-    // Stats routes become public only when the config includes stats components.
-    #[test]
-    fn detects_configured_stats_components() -> TestResult {
-        let config = parse_switchyard_config(
-            r#"
-                [route.primary-profile]
-                backend = "primary-backend"
-                request_pipeline = ["stats_in"]
-                response_pipeline = ["stats_out"]
-
-                [target.primary]
-                model = "primary-model"
-                format = "openai"
-                base_url = "https://example.test/v1"
-                api_key = "test-key"
-
-                [request_processors.stats_in]
-                type = "stats"
-
-                [response_processors.stats_out]
-                type = "stats"
-
-                [backends.primary-backend]
-                type = "openai_native"
-                target = "primary"
-            "#,
-            ConfigFormat::Toml,
-        )?;
-
-        assert!(config.build()?.stats_enabled());
         Ok(())
     }
 
     // The startup banner should give enough routes and curl examples to smoke test.
     #[test]
     fn startup_banner_lists_runtime_routes_and_models() -> TestResult {
-        let config = parse_switchyard_config(
+        let config = SwitchyardConfig::from_str(
             r#"
-                [route.primary-profile]
-                backend = "primary-stats"
-                request_pipeline = ["stats_in"]
-                response_pipeline = ["stats_out"]
-
-                [target.primary]
+                [targets.primary]
                 expose = true
                 model = "primary-model"
                 format = "openai"
                 base_url = "https://example.test/v1"
                 api_key = "test-key"
 
-                [request_processors.stats_in]
-                type = "stats"
-
-                [response_processors.stats_out]
-                type = "stats"
-
-                [backends.primary-backend]
-                type = "openai_native"
+                [profiles.primary-profile]
+                type = "passthrough"
                 target = "primary"
-
-                [backends.primary-stats]
-                type = "stats"
-                inner = "primary-backend"
             "#,
-            ConfigFormat::Toml,
+            ComponentConfigFormat::Toml,
         )?;
         let table = config.build()?;
         let args = ServerArgs {
@@ -736,7 +279,7 @@ mod tests {
             host: IpAddr::from([0, 0, 0, 0]),
             port: 4242,
             backlog: 256,
-            config_format: ConfigFormat::Toml,
+            config_format: CliConfigFormat::Toml,
             dry_run: false,
         };
 
@@ -758,19 +301,32 @@ mod tests {
         Ok(())
     }
 
-    // Test-only parser path that avoids process-global environment mutation.
-    fn parse_switchyard_config_with_test_env(
-        raw: &str,
-        format: ConfigFormat,
-        variables: &[(&str, &str)],
-    ) -> Result<SwitchyardConfig> {
-        let env_lookup = |name: &str| {
-            variables
-                .iter()
-                .find_map(|(key, value)| (*key == name).then(|| (*value).to_string()))
-                .ok_or(std::env::VarError::NotPresent)
-        };
-        parse_switchyard_config_with_env(raw, format, &env_lookup)
+    // The checked-in live smoke config should stay on the profile-facing schema.
+    #[test]
+    fn smoke_example_uses_profile_config_and_builds_table() -> TestResult {
+        let config = SwitchyardConfig::from_str_with_env_lookup(
+            include_str!("../examples/smoke.toml"),
+            ComponentConfigFormat::Toml,
+            &|name| match name {
+                "NVIDIA_API_KEY" => Ok("test-key".to_string()),
+                _ => Err(env::VarError::NotPresent),
+            },
+        )?;
+
+        assert_eq!(config.profiles.len(), 2);
+        let table = config.build()?;
+        assert_eq!(table.len(), 6);
+        for model_id in [
+            "random-profile",
+            "direct-strong",
+            "strong",
+            "weak",
+            "azure/openai/gpt-5.5",
+            "gcp/google/gemini-3.1-flash-lite-preview",
+        ] {
+            assert!(table.contains(&ModelId::new(model_id.to_string())?));
+        }
+        Ok(())
     }
 
     type TestResult = std::result::Result<(), Box<dyn std::error::Error + Send + Sync>>;

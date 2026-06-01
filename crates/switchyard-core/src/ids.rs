@@ -111,4 +111,5 @@ string_id!(ComponentId);
 string_id!(EndpointId);
 string_id!(LlmTargetId);
 string_id!(ModelId);
+string_id!(ProfileId);
 string_id!(RequestId);

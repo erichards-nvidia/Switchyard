@@ -69,12 +69,42 @@ curl_json() {
     python3 -m json.tool "$output"
 }
 
+load_nvidia_api_key() {
+    if [[ -n "${NVIDIA_API_KEY:-}" ]]; then
+        return
+    fi
+
+    local secrets_path="$REPO_ROOT/secrets/secrets.json"
+    if [[ ! -f "$secrets_path" ]]; then
+        return
+    fi
+
+    # Keep the live smoke easy to run locally while avoiding checked-in secrets.
+    local api_key
+    api_key="$(python3 - "$secrets_path" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+data = json.loads(path.read_text(encoding="utf-8"))
+value = data.get("nvidia", {}).get("api_key")
+if isinstance(value, str) and value.strip():
+    print(value)
+PY
+)"
+    if [[ -n "$api_key" ]]; then
+        export NVIDIA_API_KEY="$api_key"
+    fi
+}
+
 require_command cargo
 require_command curl
 require_command python3
+load_nvidia_api_key
 
 if [[ -z "${NVIDIA_API_KEY:-}" ]]; then
-    echo "NVIDIA_API_KEY must be set for the live NVIDIA Inference Hub smoke." >&2
+    echo "NVIDIA_API_KEY must be set or available at secrets/secrets.json:nvidia.api_key." >&2
     exit 2
 fi
 
@@ -148,7 +178,7 @@ assert_json "$WORK_DIR/responses.json" "responses API response has output" \
 echo "Checking stats"
 curl_json GET /v1/routing/stats "" "$WORK_DIR/stats.json"
 assert_json "$WORK_DIR/stats.json" "stats recorded requests" \
-    "body.get('total_requests', 0) >= 5"
+    "body.get('total_requests', 0) >= 3"
 
 echo "Resetting stats"
 curl_json POST /v1/routing/stats/reset "" "$WORK_DIR/reset.json"

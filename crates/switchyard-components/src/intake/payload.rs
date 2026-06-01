@@ -17,7 +17,7 @@ use switchyard_translation::{TranslationEngine, TranslationPolicy, WireFormat};
 use crate::backends::BackendSelection;
 use crate::intake::config::IntakeSinkConfig;
 use crate::intake::context::{IntakeRequestState, RequestMetadata};
-use crate::recipes::RandomRoutingDecision;
+use crate::request_processors::RandomRoutingDecision;
 use crate::stats::{estimate_model_cost, usage_from_body, StatsRouteLabel};
 use crate::telemetry::switchyard_version;
 

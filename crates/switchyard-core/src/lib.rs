@@ -10,7 +10,7 @@
 //! ```
 //!
 //! Provider-specific SDK clients, HTTP endpoints, CLI launchers, translation,
-//! and concrete recipes should live in sibling crates. This crate owns only the
+//! and concrete profiles should live in sibling crates. This crate owns only the
 //! stable types and traits those crates compose around.
 
 pub mod backend;

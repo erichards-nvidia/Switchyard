@@ -166,8 +166,8 @@ def _stub_spawn_proxy(server: MagicMock):
 
 
 @pytest.fixture(autouse=True)
-def _mock_probe(monkeypatch):
-    """Mock sync probe and _wait_ready to avoid real HTTP calls in all tests."""
+def _mock_probe(monkeypatch, tmp_path):
+    """Mock external launcher side effects in all tests."""
     monkeypatch.setattr(
         "switchyard.lib.backends.backend_format_resolver."
         "probe_anthropic_messages_support_sync",
@@ -176,6 +176,10 @@ def _mock_probe(monkeypatch):
     monkeypatch.setattr(
         "switchyard.cli.launchers.claude_code_launcher._wait_ready",
         lambda port, timeout_s=10.0: True,
+    )
+    monkeypatch.setattr(
+        "switchyard.cli.launchers.claude_code_launcher.configure_debug_file_logging",
+        lambda *, display_model: tmp_path / "switchyard.log",
     )
     # pytest redirects stdin to a pseudofile with no real fd;
     # isatty would raise UnsupportedOperation — force non-TTY mode.

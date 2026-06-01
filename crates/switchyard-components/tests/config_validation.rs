@@ -8,10 +8,10 @@ mod support;
 use std::collections::BTreeMap;
 
 use switchyard_components::{
-    AnthropicNativeBackendConfig, BackendConfig, ComponentCatalog, MultiLlmBackendConfig,
-    OpenAiNativeBackendConfig, PipelineConfig, RandomRoutingRequestProcessorConfig,
+    AnthropicNativeBackendConfig, BackendConfig, ComponentCatalog, GraphConfig,
+    MultiLlmBackendConfig, OpenAiNativeBackendConfig, RandomRoutingRequestProcessorConfig,
     RequestProcessorConfig, ResponseProcessorConfig, RouteConfig, StatsLlmBackendConfig,
-    StatsRequestProcessorConfig, StatsResponseProcessorConfig, SwitchyardConfig, TargetConfig,
+    StatsRequestProcessorConfig, StatsResponseProcessorConfig, TargetConfig,
 };
 use switchyard_core::{
     BackendFormat, BackendId, ComponentId, EndpointConfig, EndpointId, LlmTargetId, ModelId,
@@ -35,7 +35,6 @@ fn config_validation_rejects_bad_route_references_and_unused_components() -> Tes
 
     let mut missing = minimal_openai_config()?;
     primary_route_mut(&mut missing)?
-        .pipeline
         .request_pipeline
         .push(ComponentId::from_static("missing"));
     assert_invalid(
@@ -88,8 +87,7 @@ fn config_validation_rejects_bad_route_references_and_unused_components() -> Tes
 
     let mut duplicate = minimal_openai_config()?;
     let stats_id = ComponentId::from_static("stats");
-    primary_route_mut(&mut duplicate)?.pipeline.request_pipeline =
-        vec![stats_id.clone(), stats_id.clone()];
+    primary_route_mut(&mut duplicate)?.request_pipeline = vec![stats_id.clone(), stats_id.clone()];
     duplicate.components.request_processors.insert(
         stats_id,
         RequestProcessorConfig::Stats(StatsRequestProcessorConfig::default()),
@@ -102,7 +100,6 @@ fn config_validation_rejects_bad_route_references_and_unused_components() -> Tes
 
     let mut missing_response = minimal_openai_config()?;
     primary_route_mut(&mut missing_response)?
-        .pipeline
         .response_pipeline
         .push(ComponentId::from_static("missing-response"));
     assert_invalid(
@@ -124,9 +121,8 @@ fn config_validation_rejects_bad_route_references_and_unused_components() -> Tes
 
     let mut duplicate_response = minimal_openai_config()?;
     let stats_out_id = ComponentId::from_static("stats_out");
-    primary_route_mut(&mut duplicate_response)?
-        .pipeline
-        .response_pipeline = vec![stats_out_id.clone(), stats_out_id.clone()];
+    primary_route_mut(&mut duplicate_response)?.response_pipeline =
+        vec![stats_out_id.clone(), stats_out_id.clone()];
     duplicate_response.components.response_processors.insert(
         stats_out_id,
         ResponseProcessorConfig::Stats(StatsResponseProcessorConfig::default()),
@@ -151,9 +147,9 @@ fn config_validation_allows_components_reused_across_multiple_routes() -> TestRe
     );
     config.routes.insert(
         ModelId::from_static("secondary-profile"),
-        RouteConfig::with_pipeline(backend_id, PipelineConfig::new([stats_id.clone()], [])),
+        RouteConfig::with_pipeline(backend_id, [stats_id.clone()], []),
     );
-    primary_route_mut(&mut config)?.pipeline.request_pipeline = vec![stats_id];
+    primary_route_mut(&mut config)?.request_pipeline = vec![stats_id];
 
     config.validate()?;
     Ok(())
@@ -206,34 +202,6 @@ fn config_validation_rejects_ambiguous_direct_target_exports() -> TestResult {
         "target secondary public model primary-model conflicts with target primary",
     )?;
     Ok(())
-}
-
-// Pipeline-only configs validate independently from server route tables.
-#[test]
-fn middleware_config_rejects_unused_components_independently_of_server_routes() -> TestResult {
-    let mut config = switchyard_components::MiddlewareConfig::new(
-        ComponentCatalog::new(
-            BTreeMap::new(),
-            BTreeMap::from([(
-                ComponentId::from_static("unused"),
-                RequestProcessorConfig::Stats(StatsRequestProcessorConfig::default()),
-            )]),
-            BTreeMap::new(),
-        ),
-        PipelineConfig::default(),
-    );
-    assert_invalid(
-        config.validate(),
-        "middleware unused processor should fail",
-        "request processor unused is configured but not referenced by the middleware pipeline",
-    )?;
-
-    config.pipeline.request_pipeline = vec![ComponentId::from_static("missing")];
-    assert_invalid(
-        config.validate(),
-        "middleware missing processor should fail",
-        "unknown request processor missing",
-    )
 }
 
 // Backend target lists and backend formats must be concrete before build.
@@ -305,7 +273,7 @@ fn config_validation_rejects_selected_targets_that_backend_cannot_serve() -> Tes
     let route_id = ComponentId::from_static("route");
     let router_id = BackendId::from_static("router");
 
-    let config = SwitchyardConfig {
+    let config = GraphConfig {
         components: ComponentCatalog::new(
             target_map([strong.clone(), weak.clone()]),
             BTreeMap::from([(
@@ -325,7 +293,7 @@ fn config_validation_rejects_selected_targets_that_backend_cannot_serve() -> Tes
         )]),
         routes: BTreeMap::from([(
             ModelId::from_static("random-profile"),
-            RouteConfig::with_pipeline(router_id, PipelineConfig::new([route_id], [])),
+            RouteConfig::with_pipeline(router_id, [route_id], []),
         )]),
     };
     assert_invalid(
@@ -337,7 +305,7 @@ fn config_validation_rejects_selected_targets_that_backend_cannot_serve() -> Tes
     let route_id = ComponentId::from_static("route");
     let raw_router_id = BackendId::from_static("raw-router");
     let stats_router_id = BackendId::from_static("stats-router");
-    let wrapped = SwitchyardConfig {
+    let wrapped = GraphConfig {
         components: ComponentCatalog::new(
             target_map([strong.clone(), weak.clone()]),
             BTreeMap::from([(
@@ -363,7 +331,7 @@ fn config_validation_rejects_selected_targets_that_backend_cannot_serve() -> Tes
         ]),
         routes: BTreeMap::from([(
             ModelId::from_static("random-profile"),
-            RouteConfig::with_pipeline(stats_router_id, PipelineConfig::new([route_id], [])),
+            RouteConfig::with_pipeline(stats_router_id, [route_id], []),
         )]),
     };
     assert_invalid(
@@ -374,7 +342,7 @@ fn config_validation_rejects_selected_targets_that_backend_cannot_serve() -> Tes
 
     let route_id = ComponentId::from_static("route");
     let native_backend_id = BackendId::from_static("native");
-    let native = SwitchyardConfig {
+    let native = GraphConfig {
         components: ComponentCatalog::new(
             target_map([strong.clone(), weak.clone()]),
             BTreeMap::from([(
@@ -396,7 +364,7 @@ fn config_validation_rejects_selected_targets_that_backend_cannot_serve() -> Tes
         )]),
         routes: BTreeMap::from([(
             ModelId::from_static("random-profile"),
-            RouteConfig::with_pipeline(native_backend_id, PipelineConfig::new([route_id], [])),
+            RouteConfig::with_pipeline(native_backend_id, [route_id], []),
         )]),
     };
     assert_invalid(
@@ -411,9 +379,7 @@ fn config_validation_rejects_selected_targets_that_backend_cannot_serve() -> Tes
 fn config_validation_delegates_to_request_processor_subconfigs() -> TestResult {
     let mut missing_target = minimal_openai_config()?;
     let route_id = ComponentId::from_static("route");
-    primary_route_mut(&mut missing_target)?
-        .pipeline
-        .request_pipeline = vec![route_id.clone()];
+    primary_route_mut(&mut missing_target)?.request_pipeline = vec![route_id.clone()];
     missing_target.components.request_processors.insert(
         route_id,
         RequestProcessorConfig::RandomRouting(RandomRoutingRequestProcessorConfig {
@@ -431,9 +397,7 @@ fn config_validation_delegates_to_request_processor_subconfigs() -> TestResult {
 
     let mut invalid_probability = minimal_openai_config()?;
     let route_id = ComponentId::from_static("route");
-    primary_route_mut(&mut invalid_probability)?
-        .pipeline
-        .request_pipeline = vec![route_id.clone()];
+    primary_route_mut(&mut invalid_probability)?.request_pipeline = vec![route_id.clone()];
     invalid_probability.components.request_processors.insert(
         route_id,
         RequestProcessorConfig::RandomRouting(RandomRoutingRequestProcessorConfig {
@@ -566,7 +530,7 @@ fn config_builds_multi_llm_for_declared_native_backend_formats() -> TestResult {
         "https://anthropic.example.test",
     )?;
     let router_id = BackendId::from_static("router");
-    let config = SwitchyardConfig {
+    let config = GraphConfig {
         components: ComponentCatalog {
             targets: target_map([openai.clone(), anthropic.clone()]),
             ..ComponentCatalog::default()

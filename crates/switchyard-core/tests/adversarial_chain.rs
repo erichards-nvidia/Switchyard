@@ -13,7 +13,7 @@ use support::{
     TestBackend, TestRequestProcessor, TestResponseProcessor,
 };
 use switchyard_core::{
-    ChatRequest, ChatResponse, ProxyContext, RequestId, Result, Switchyard, SwitchyardError,
+    ChatRequest, ChatResponse, Profile, ProxyContext, RequestId, Result, SwitchyardError,
 };
 
 // Builds the minimal OpenAI Chat request used by chain tests.
@@ -28,7 +28,7 @@ fn openai_request(model: &str) -> ChatRequest {
 #[tokio::test]
 async fn request_processor_failure_short_circuits_the_rest_of_the_chain() {
     let log = EventLog::default();
-    let switchyard = Switchyard::builder()
+    let profile = Profile::builder()
         .request_processor(request_processor("request-a", log.clone(), Some("after-a")))
         .request_processor(Arc::new(TestRequestProcessor {
             name: "request-b",
@@ -43,7 +43,7 @@ async fn request_processor_failure_short_circuits_the_rest_of_the_chain() {
         .response_processor(response_processor("response", log.clone()))
         .build();
 
-    let error = match switchyard.call(openai_request("client-model")).await {
+    let error = match profile.call(openai_request("client-model")).await {
         Ok(_) => panic!("request processor failure should abort the chain"),
         Err(error) => error,
     };
@@ -56,7 +56,7 @@ async fn request_processor_failure_short_circuits_the_rest_of_the_chain() {
 #[tokio::test]
 async fn response_processor_failure_short_circuits_the_chain() {
     let log = EventLog::default();
-    let switchyard = Switchyard::builder()
+    let profile = Profile::builder()
         .request_processor(request_processor(
             "request",
             log.clone(),
@@ -73,7 +73,7 @@ async fn response_processor_failure_short_circuits_the_chain() {
         }))
         .build();
 
-    let error = match switchyard.call(openai_request("client-model")).await {
+    let error = match profile.call(openai_request("client-model")).await {
         Ok(_) => panic!("response processor failure should abort the chain"),
         Err(error) => error,
     };
@@ -89,7 +89,7 @@ async fn response_processor_failure_short_circuits_the_chain() {
 #[tokio::test]
 async fn backend_borrows_the_processed_request_and_context_survives_the_call() -> Result<()> {
     let log = EventLog::default();
-    let switchyard = Switchyard::builder()
+    let profile = Profile::builder()
         .request_processor(request_processor(
             "request",
             log.clone(),
@@ -99,7 +99,7 @@ async fn backend_borrows_the_processed_request_and_context_survives_the_call() -
         .build();
     let mut ctx = ProxyContext::with_request_id(RequestId::from_static("req-1"));
 
-    let response = switchyard
+    let response = profile
         .call_with_context(&mut ctx, openai_request("client-model"))
         .await?;
 
@@ -122,7 +122,7 @@ async fn backend_borrows_the_processed_request_and_context_survives_the_call() -
 #[tokio::test]
 async fn startup_failure_in_response_pipeline_rolls_back_started_components() {
     let log = EventLog::default();
-    let switchyard = Switchyard::builder()
+    let profile = Profile::builder()
         .request_processor(request_processor("request-a", log.clone(), None))
         .request_processor(request_processor("request-b", log.clone(), None))
         .backend(backend("backend", log.clone()))
@@ -136,7 +136,7 @@ async fn startup_failure_in_response_pipeline_rolls_back_started_components() {
         }))
         .build();
 
-    let error = match switchyard.startup().await {
+    let error = match profile.startup().await {
         Ok(_) => panic!("response startup failure should abort startup"),
         Err(error) => error,
     };
@@ -160,7 +160,7 @@ async fn startup_failure_in_response_pipeline_rolls_back_started_components() {
 #[tokio::test]
 async fn backend_startup_failure_rolls_back_the_request_pipeline() {
     let log = EventLog::default();
-    let switchyard = Switchyard::builder()
+    let profile = Profile::builder()
         .request_processor(request_processor("request-a", log.clone(), None))
         .request_processor(request_processor("request-b", log.clone(), None))
         .backend(Arc::new(TestBackend {
@@ -174,7 +174,7 @@ async fn backend_startup_failure_rolls_back_the_request_pipeline() {
         .response_processor(response_processor("response", log.clone()))
         .build();
 
-    let error = match switchyard.startup().await {
+    let error = match profile.startup().await {
         Ok(_) => panic!("backend startup failure should abort startup"),
         Err(error) => error,
     };
@@ -196,7 +196,7 @@ async fn backend_startup_failure_rolls_back_the_request_pipeline() {
 #[tokio::test]
 async fn shutdown_runs_every_component_even_when_earlier_shutdowns_fail() {
     let log = EventLog::default();
-    let switchyard = Switchyard::builder()
+    let profile = Profile::builder()
         .request_processor(Arc::new(TestRequestProcessor {
             name: "request",
             log: log.clone(),
@@ -224,7 +224,7 @@ async fn shutdown_runs_every_component_even_when_earlier_shutdowns_fail() {
         }))
         .build();
 
-    let error = match switchyard.shutdown().await {
+    let error = match profile.shutdown().await {
         Ok(_) => panic!("shutdown should surface the first failure"),
         Err(error) => error,
     };

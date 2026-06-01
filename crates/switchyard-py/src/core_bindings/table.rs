@@ -7,7 +7,6 @@ use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
 use switchyard_components::SwitchyardTable;
 use switchyard_core::{ChatRequest, ModelId, ProxyContext, Switchyard, SwitchyardError};
 
@@ -101,20 +100,6 @@ impl PySwitchyardTable {
                 (Ok(_), Err(error)) => Err(error),
             }
         })
-    }
-
-    /// Returns the public model IDs and labels advertised by this table.
-    fn served_models(&self, py: Python<'_>) -> PyResult<Vec<Py<PyDict>>> {
-        self.read_table()?
-            .served_models()
-            .into_iter()
-            .map(|model| {
-                let dict = PyDict::new(py);
-                dict.set_item("id", model.id.to_string())?;
-                dict.set_item("display_name", model.display_name)?;
-                Ok(dict.unbind())
-            })
-            .collect()
     }
 
     /// Returns the number of registered public model IDs.

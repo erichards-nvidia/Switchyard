@@ -22,7 +22,6 @@ switchyard-components = { path = "../switchyard-components" }
 switchyard-core = { path = "../switchyard-core" }
 switchyard-translation = { path = "../switchyard-translation" }
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }
-toml = "0.8"
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 
 [dev-dependencies]

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Runtime lookup table for serving multiple Switchyard routes.
+//! Runtime lookup table for serving multiple profiles.
 //!
 //! Config builds this table once; the server then dispatches requests by the
 //! public model/profile ID in each inbound request.
@@ -11,15 +11,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use switchyard_core::{
-    ChatRequest, ChatResponse, LlmBackend, ModelId, ProxyContext, RequestProcessor,
-    ResponseProcessor, Result, Switchyard, SwitchyardError,
+    ChatRequest, ChatResponse, LlmBackend, ModelId, Profile, ProxyContext, RequestProcessor,
+    ResponseProcessor, Result, SwitchyardError,
 };
 
 use super::resources::BuildResources;
-use super::served_model::ServedModel;
 use crate::stats::StatsAccumulator;
 
-/// Runnable table of Switchyard routes keyed by public model/profile ID.
+/// Runnable table of profiles keyed by public model/profile ID.
 #[derive(Clone, Default)]
 pub struct SwitchyardTable {
     entries: BTreeMap<ModelId, SwitchyardTableEntry>,
@@ -30,7 +29,7 @@ pub struct SwitchyardTable {
 #[derive(Clone)]
 struct SwitchyardTableEntry {
     // Chain used to serve this public model/profile entry.
-    switchyard: Arc<Switchyard>,
+    profile: Arc<Profile>,
     // Human label advertised through `/v1/models`.
     display_name: String,
 }
@@ -57,48 +56,45 @@ impl SwitchyardTable {
     }
 
     /// Registers one runnable route under a public model/profile ID.
-    pub fn insert(&mut self, model_id: ModelId, switchyard: Switchyard) -> Result<()> {
-        self.insert_shared(model_id, Arc::new(switchyard))
+    pub fn insert(&mut self, model_id: ModelId, profile: Profile) -> Result<()> {
+        self.insert_shared(model_id, Arc::new(profile))
     }
 
     /// Registers one shared runnable route under a public model/profile ID.
-    pub(crate) fn insert_shared(
-        &mut self,
-        model_id: ModelId,
-        switchyard: Arc<Switchyard>,
-    ) -> Result<()> {
-        let entry = ServedModel::new(model_id.clone(), model_id.as_str());
-        self.insert_served_model(entry, switchyard)
+    pub(crate) fn insert_shared(&mut self, model_id: ModelId, profile: Arc<Profile>) -> Result<()> {
+        let display_name = model_id.as_str().to_string();
+        self.insert_shared_with_display_name(model_id, display_name, profile)
     }
 
-    /// Registers one runnable route with caller-provided model metadata.
-    pub(crate) fn insert_served_model(
+    /// Registers one runnable route with caller-provided display metadata.
+    pub(crate) fn insert_shared_with_display_name(
         &mut self,
-        model: ServedModel,
-        switchyard: Arc<Switchyard>,
+        model_id: ModelId,
+        display_name: impl Into<String>,
+        profile: Arc<Profile>,
     ) -> Result<()> {
-        if self.entries.contains_key(&model.id) {
+        if self.entries.contains_key(&model_id) {
             return Err(SwitchyardError::DuplicateRegistration {
                 kind: "route",
-                id: model.id.to_string(),
+                id: model_id.to_string(),
             });
         }
 
         self.entries.insert(
-            model.id,
+            model_id,
             SwitchyardTableEntry {
-                switchyard,
-                display_name: model.display_name,
+                profile,
+                display_name: display_name.into(),
             },
         );
         Ok(())
     }
 
     /// Looks up a route by public model/profile ID.
-    pub fn get(&self, model_id: &ModelId) -> Result<&Switchyard> {
+    pub fn get(&self, model_id: &ModelId) -> Result<&Profile> {
         self.entries
             .get(model_id)
-            .map(|entry| entry.switchyard.as_ref())
+            .map(|entry| entry.profile.as_ref())
             .ok_or_else(|| SwitchyardError::ModelNotFound {
                 model: model_id.clone(),
             })
@@ -109,11 +105,11 @@ impl SwitchyardTable {
         self.entries.contains_key(model_id)
     }
 
-    /// Returns advertised model/profile entries.
-    pub fn served_models(&self) -> Vec<ServedModel> {
+    /// Returns routable model/profile IDs with display labels for host integrations.
+    pub fn model_entries(&self) -> Vec<(ModelId, String)> {
         self.entries
             .iter()
-            .map(|(id, entry)| ServedModel::new(id.clone(), entry.display_name.clone()))
+            .map(|(id, entry)| (id.clone(), entry.display_name.clone()))
             .collect()
     }
 
@@ -173,12 +169,12 @@ impl SwitchyardTable {
     fn lifecycle_objects(&self) -> LifecycleObjects {
         let mut objects = LifecycleObjects::default();
         for entry in self.entries.values() {
-            let switchyard = &entry.switchyard;
-            for processor in switchyard.request_pipeline().processors() {
+            let profile = &entry.profile;
+            for processor in profile.request_pipeline().processors() {
                 objects.push_request_processor(Arc::clone(processor));
             }
-            objects.push_backend(Arc::clone(switchyard.backend()));
-            for processor in switchyard.response_pipeline().processors() {
+            objects.push_backend(Arc::clone(profile.backend()));
+            for processor in profile.response_pipeline().processors() {
                 objects.push_response_processor(Arc::clone(processor));
             }
         }

@@ -6,6 +6,7 @@
 //! The MVP mirrors the Python FastAPI app's public routes while reusing the
 //! existing Rust route and translation contracts.
 
+mod model_listing;
 mod response;
 mod sse;
 
@@ -18,11 +19,12 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
-use switchyard_components::{ServedModel, SwitchyardTable};
+use switchyard_components::SwitchyardTable;
 use switchyard_core::{ChatRequest, ProxyContext, Result, SwitchyardError};
 use switchyard_translation::{TranslationEngine, TranslationPolicy, WireFormat};
 use tokio::net::{TcpListener, TcpSocket};
 
+use crate::model_listing::{model_listings, ServedModel};
 use crate::response::{translate_chain_response, TranslatedResponse};
 
 /// Default TCP listen backlog used by the Rust server.
@@ -223,7 +225,7 @@ fn llm_error(error: SwitchyardError) -> Response {
             StatusCode::NOT_FOUND,
             Json(json!({
                 "error": {
-                    "message": format!("No route registered for model {model:?}"),
+                    "message": format!("No route registered for model {}", model.as_str()),
                     "type": "model_not_found",
                     "code": "model_not_found",
                 }
@@ -247,9 +249,7 @@ fn llm_error(error: SwitchyardError) -> Response {
 
 /// Returns the OpenAI-compatible model list from the route table.
 async fn models(State(state): State<ServerState>) -> Json<Value> {
-    let entries = state
-        .table
-        .served_models()
+    let entries = model_listings(state.table.as_ref())
         .into_iter()
         .map(|entry| model_entry_json(&entry))
         .collect::<Vec<_>>();

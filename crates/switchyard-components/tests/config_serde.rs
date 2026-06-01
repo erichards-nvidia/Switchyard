@@ -7,11 +7,10 @@ mod support;
 
 use serde_json::json;
 use switchyard_components::{
-    AnthropicNativeBackendConfig, BackendConfig, ComponentCatalog, MiddlewareConfig,
-    MultiLlmBackendConfig, OpenAiNativeBackendConfig, PipelineConfig,
-    RandomRoutingRequestProcessorConfig, RequestProcessorConfig, ResponseProcessorConfig,
-    StatsLlmBackendConfig, StatsRequestProcessorConfig, StatsResponseProcessorConfig,
-    SwitchyardConfig,
+    AnthropicNativeBackendConfig, BackendConfig, ComponentCatalog, GraphConfig,
+    MultiLlmBackendConfig, OpenAiNativeBackendConfig, RandomRoutingRequestProcessorConfig,
+    RequestProcessorConfig, ResponseProcessorConfig, StatsLlmBackendConfig,
+    StatsRequestProcessorConfig, StatsResponseProcessorConfig,
 };
 use switchyard_core::{BackendId, LlmTargetId, ModelId, SwitchyardError};
 
@@ -133,62 +132,48 @@ fn component_config_enums_are_strict_and_report_stable_types() -> TestResult {
 fn central_config_deserialization_rejects_typos_and_invalid_ids() -> TestResult {
     let mut top_level_typo = minimal_openai_config_json();
     top_level_typo["extra"] = json!(true);
-    assert_deserialize_fails::<SwitchyardConfig>(
+    assert_deserialize_fails::<GraphConfig>(
         top_level_typo,
         "top-level unknown fields should fail",
     )?;
 
     let mut route_typo = minimal_openai_config_json();
     route_typo["route"]["primary-profile"]["backend_id"] = json!("primary-backend");
-    assert_deserialize_fails::<SwitchyardConfig>(route_typo, "route unknown fields should fail")?;
+    assert_deserialize_fails::<GraphConfig>(route_typo, "route unknown fields should fail")?;
 
     let mut pipeline_typo = minimal_openai_config_json();
     pipeline_typo["route"]["primary-profile"]["request_processor"] = json!([]);
-    assert_deserialize_fails::<SwitchyardConfig>(
-        pipeline_typo,
-        "pipeline unknown fields should fail",
-    )?;
+    assert_deserialize_fails::<GraphConfig>(pipeline_typo, "pipeline unknown fields should fail")?;
 
     let mut omitted_pipeline = minimal_openai_config_json();
     object_mut(&mut omitted_pipeline["route"]["primary-profile"])?.remove("request_pipeline");
     object_mut(&mut omitted_pipeline["route"]["primary-profile"])?.remove("response_pipeline");
-    let decoded: SwitchyardConfig = serde_json::from_value(omitted_pipeline)?;
+    let decoded: GraphConfig = serde_json::from_value(omitted_pipeline)?;
     let route = decoded
         .routes
         .get(&ModelId::from_static("primary-profile"))
         .ok_or_else(|| SwitchyardError::Other("primary profile should decode".to_string()))?;
-    assert!(route.pipeline.request_pipeline.is_empty());
-    assert!(route.pipeline.response_pipeline.is_empty());
+    assert!(route.request_pipeline.is_empty());
+    assert!(route.response_pipeline.is_empty());
     assert_eq!(
         decoded.components.targets.keys().collect::<Vec<_>>(),
         vec![&LlmTargetId::from_static("primary")]
     );
-
-    let empty_pipeline: PipelineConfig = serde_json::from_value(json!({}))?;
-    assert!(empty_pipeline.request_pipeline.is_empty());
-    assert!(empty_pipeline.response_pipeline.is_empty());
 
     let empty_components: ComponentCatalog = serde_json::from_value(json!({}))?;
     assert!(empty_components.targets.is_empty());
     assert!(empty_components.request_processors.is_empty());
     assert!(empty_components.response_processors.is_empty());
 
-    let empty_middleware: MiddlewareConfig = serde_json::from_value(json!({}))?;
-    assert!(empty_middleware.components.targets.is_empty());
-    assert!(empty_middleware.pipeline.request_pipeline.is_empty());
-
     let mut endpoint_typo = minimal_openai_config_json();
     endpoint_typo["target"]["primary"]["timeout_sec"] = json!(5.0);
-    assert_deserialize_fails::<SwitchyardConfig>(
-        endpoint_typo,
-        "endpoint unknown fields should fail",
-    )?;
+    assert_deserialize_fails::<GraphConfig>(endpoint_typo, "endpoint unknown fields should fail")?;
 
     let mut target_typo = minimal_openai_config_json();
     target_typo["target"]["primary"]["extra_target_field"] = json!(true);
-    assert_deserialize_fails::<SwitchyardConfig>(target_typo, "target unknown fields should fail")?;
+    assert_deserialize_fails::<GraphConfig>(target_typo, "target unknown fields should fail")?;
 
-    assert_deserialize_fails::<SwitchyardConfig>(
+    assert_deserialize_fails::<GraphConfig>(
         json!({
             "route": {
                 "": {
@@ -203,7 +188,7 @@ fn central_config_deserialization_rejects_typos_and_invalid_ids() -> TestResult 
         "empty route id should fail",
     )?;
 
-    assert_deserialize_fails::<SwitchyardConfig>(
+    assert_deserialize_fails::<GraphConfig>(
         json!({
             "route": {
                 "primary-profile": {
@@ -218,7 +203,7 @@ fn central_config_deserialization_rejects_typos_and_invalid_ids() -> TestResult 
         "empty route backend id should fail",
     )?;
 
-    assert_deserialize_fails::<SwitchyardConfig>(
+    assert_deserialize_fails::<GraphConfig>(
         json!({
             "route": {
                 "primary-profile": {

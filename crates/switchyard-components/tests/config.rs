@@ -13,15 +13,14 @@ use async_trait::async_trait;
 use parking_lot::Mutex;
 use serde_json::json;
 use switchyard_components::{
-    BackendConfig, BuildResources, ComponentCatalog, MiddlewareConfig, MultiLlmBackendConfig,
-    PipelineConfig, RandomRoutingDecision, RandomRoutingRequestProcessorConfig,
-    RequestProcessorConfig, ResponseProcessorConfig, RouteConfig, StatsLlmBackendConfig,
-    StatsRequestProcessorConfig, StatsResponseProcessorConfig, SwitchyardConfig, SwitchyardTable,
+    BackendConfig, BuildResources, ComponentCatalog, GraphConfig, MultiLlmBackendConfig,
+    RandomRoutingRequestProcessorConfig, RequestProcessorConfig, ResponseProcessorConfig,
+    RouteConfig, StatsLlmBackendConfig, StatsRequestProcessorConfig, StatsResponseProcessorConfig,
+    SwitchyardTable,
 };
 use switchyard_core::{
-    BackendId, ChatRequest, ChatRequestType, ChatResponse, ComponentId, LlmBackend, LlmTargetId,
-    ModelId, ProxyContext, RequestProcessor, ResponseProcessor, Result, Switchyard,
-    SwitchyardError,
+    BackendId, ChatRequest, ChatRequestType, ChatResponse, ComponentId, LlmBackend, ModelId,
+    Profile, ProxyContext, RequestProcessor, ResponseProcessor, Result, SwitchyardError,
 };
 
 use support::config::{
@@ -58,11 +57,11 @@ fn config_build_reuses_shared_processors_and_backends_across_routes() -> TestRes
         stats_out_id.clone(),
         ResponseProcessorConfig::Stats(StatsResponseProcessorConfig::default()),
     );
-    let pipeline = PipelineConfig::new([stats_in_id.clone()], [stats_out_id.clone()]);
-    primary_route_mut(&mut config)?.pipeline = pipeline.clone();
+    primary_route_mut(&mut config)?.request_pipeline = vec![stats_in_id.clone()];
+    primary_route_mut(&mut config)?.response_pipeline = vec![stats_out_id.clone()];
     config.routes.insert(
         ModelId::from_static("secondary-profile"),
-        RouteConfig::with_pipeline(backend_id, pipeline),
+        RouteConfig::with_pipeline(backend_id, [stats_in_id], [stats_out_id]),
     );
 
     let table = config.build()?;
@@ -172,7 +171,7 @@ async fn config_builds_runnable_table_with_shared_components() -> TestResult {
         target.expose = true;
     }
 
-    let config = SwitchyardConfig {
+    let config = GraphConfig {
         components: ComponentCatalog::new(
             targets,
             BTreeMap::from([
@@ -213,15 +212,13 @@ async fn config_builds_runnable_table_with_shared_components() -> TestResult {
                 random_route.clone(),
                 RouteConfig::with_pipeline(
                     router_id.clone(),
-                    PipelineConfig::new([stats_in_id.clone(), route_id], [stats_out_id.clone()]),
+                    [stats_in_id.clone(), route_id],
+                    [stats_out_id.clone()],
                 ),
             ),
             (
                 direct_route.clone(),
-                RouteConfig::with_pipeline(
-                    router_id,
-                    PipelineConfig::new([stats_in_id], [stats_out_id]),
-                ),
+                RouteConfig::with_pipeline(router_id, [stats_in_id], [stats_out_id]),
             ),
         ]),
     };
@@ -237,9 +234,9 @@ async fn config_builds_runnable_table_with_shared_components() -> TestResult {
     assert!(table.contains(&ModelId::from_static("weak-model")));
     assert_eq!(
         table
-            .served_models()
+            .model_entries()
             .into_iter()
-            .map(|entry| entry.id)
+            .map(|(id, _display_name)| id)
             .collect::<Vec<_>>(),
         vec![
             direct_route.clone(),
@@ -373,7 +370,7 @@ async fn structured_config_deserializes_and_runs_multi_route_table() -> TestResu
     ])?;
     let base_url = format!("{}/v1", server.base_url());
 
-    let config: SwitchyardConfig = serde_json::from_value(json!({
+    let config: GraphConfig = serde_json::from_value(json!({
         "route": {
             "direct-default": {
                 "backend": "router",
@@ -485,7 +482,7 @@ async fn shared_endpoint_definitions_are_reused_and_can_be_overridden_per_target
     ])?;
     let base_url = format!("{}/v1", server.base_url());
 
-    let config: SwitchyardConfig = serde_json::from_value(json!({
+    let config: GraphConfig = serde_json::from_value(json!({
         "route": {
             "direct-strong": {"backend": "strong-backend"},
             "direct-weak": {"backend": "weak-backend"}
@@ -542,93 +539,6 @@ async fn shared_endpoint_definitions_are_reused_and_can_be_overridden_per_target
     assert_eq!(captured[1].path, "/v1/chat/completions");
     assert_eq!(captured[1].body["model"], json!("weak-model"));
     assert_eq!(captured[1].header("authorization"), Some("Bearer weak-key"));
-    Ok(())
-}
-
-// Builds pipelines without a backend so pipeline-only config remains useful.
-#[tokio::test]
-async fn middleware_config_builds_pipelines_without_backend() -> TestResult {
-    let strong = openai_target("strong", "strong-model", "https://example.test/v1")?;
-    let weak = openai_target("weak", "weak-model", "https://example.test/v1")?;
-    let route_id = ComponentId::from_static("route");
-    let stats_in_id = ComponentId::from_static("stats_in");
-    let stats_out_id = ComponentId::from_static("stats_out");
-
-    let config = MiddlewareConfig::new(
-        ComponentCatalog::new(
-            target_map([strong.clone(), weak.clone()]),
-            BTreeMap::from([
-                (
-                    stats_in_id.clone(),
-                    RequestProcessorConfig::Stats(StatsRequestProcessorConfig::default()),
-                ),
-                (
-                    route_id.clone(),
-                    RequestProcessorConfig::RandomRouting(RandomRoutingRequestProcessorConfig {
-                        strong_target: strong.id.clone(),
-                        weak_target: weak.id.clone(),
-                        strong_probability: 0.0,
-                        rng_seed: Some(99),
-                    }),
-                ),
-            ]),
-            BTreeMap::from([(
-                stats_out_id.clone(),
-                ResponseProcessorConfig::Stats(StatsResponseProcessorConfig::default()),
-            )]),
-        ),
-        PipelineConfig::new([stats_in_id, route_id], [stats_out_id]),
-    );
-
-    let resources = BuildResources::new();
-    let pipelines = config.build_with_resources(&resources)?;
-
-    assert_eq!(pipelines.request_pipeline.processors().len(), 2);
-    assert_eq!(pipelines.response_pipeline.processors().len(), 1);
-
-    let mut ctx = ProxyContext::default();
-    let routed: ChatRequest = pipelines
-        .request_pipeline
-        .process(
-            &mut ctx,
-            ChatRequest::openai_chat(json!({
-                "model": "client-model",
-                "messages": [],
-                "stream": false
-            })),
-        )
-        .await?;
-
-    assert_eq!(routed.model(), Some("weak-model"));
-    assert_eq!(
-        ctx.selected_target(),
-        Some(&LlmTargetId::from_static("weak"))
-    );
-    let decision = ctx
-        .get::<RandomRoutingDecision>()
-        .ok_or_else(|| SwitchyardError::Other("random routing decision missing".to_string()))?;
-    assert_eq!(decision.original_model.as_deref(), Some("client-model"));
-
-    let processed = pipelines
-        .response_pipeline
-        .process(
-            &mut ctx,
-            ChatResponse::openai_completion(json!({
-                "id": "chatcmpl-test",
-                "choices": [],
-                "usage": {
-                    "prompt_tokens": 5,
-                    "completion_tokens": 8,
-                    "total_tokens": 13
-                }
-            })),
-        )
-        .await?;
-    assert!(matches!(processed, ChatResponse::OpenAiCompletion(_)));
-
-    let snapshot = resources.stats_accumulator().snapshot()?;
-    assert_eq!(snapshot.total_tokens.prompt, 5);
-    assert_eq!(snapshot.total_tokens.completion, 8);
     Ok(())
 }
 
@@ -733,7 +643,7 @@ async fn switchyard_table_lifecycle_deduplicates_shared_runtime_objects() -> Tes
     let mut table = SwitchyardTable::new();
     table.insert(
         ModelId::from_static("first"),
-        Switchyard::new(
+        Profile::new(
             [request_processor.clone()],
             backend.clone(),
             [response_processor.clone()],
@@ -741,7 +651,7 @@ async fn switchyard_table_lifecycle_deduplicates_shared_runtime_objects() -> Tes
     )?;
     table.insert(
         ModelId::from_static("second"),
-        Switchyard::new([request_processor], backend, [response_processor]),
+        Profile::new([request_processor], backend, [response_processor]),
     )?;
 
     table.startup().await?;
@@ -776,7 +686,7 @@ async fn switchyard_table_lifecycle_rolls_back_shared_objects_once_on_failure() 
     let mut table = SwitchyardTable::new();
     table.insert(
         ModelId::from_static("first"),
-        Switchyard::new(
+        Profile::new(
             [request_processor.clone()],
             backend.clone(),
             [response_processor.clone()],
@@ -784,7 +694,7 @@ async fn switchyard_table_lifecycle_rolls_back_shared_objects_once_on_failure() 
     )?;
     table.insert(
         ModelId::from_static("second"),
-        Switchyard::new([request_processor], backend, [response_processor]),
+        Profile::new([request_processor], backend, [response_processor]),
     )?;
 
     let error = error_from(table.startup().await, "shared response startup should fail");
@@ -804,14 +714,14 @@ fn lifecycle_chain(
     log: Arc<Mutex<Vec<String>>>,
     fail_startup: bool,
     fail_shutdown: bool,
-) -> Switchyard {
+) -> Profile {
     let backend: Arc<dyn LlmBackend> = Arc::new(LifecycleBackend {
         name,
         log,
         fail_startup,
         fail_shutdown,
     });
-    Switchyard::builder().backend(backend).build()
+    Profile::builder().backend(backend).build()
 }
 
 // Backend stub used to observe startup and shutdown ordering.

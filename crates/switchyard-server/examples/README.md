@@ -6,7 +6,8 @@ SPDX-License-Identifier: Apache-2.0
 # Rust Server Smoke
 
 This directory contains a minimal live smoke for the Rust Axum server backed by
-a typed `SwitchyardConfig`.
+the user-facing `SwitchyardConfig` shape: shared endpoints, shared targets, and
+named profiles.
 
 Run from the repository root:
 
@@ -26,16 +27,20 @@ The script:
 - checks `/v1/routing/stats`
 - resets stats
 
-The example uses a shared endpoint and loader-time environment interpolation:
+The example uses a shared endpoint, loader-time environment interpolation, and
+profile-owned pipeline/backend expansion:
 
 ```toml
-[endpoint.nvidia]
+[endpoints.nvidia]
 base_url = "https://inference-api.nvidia.com/v1"
 api_key = "${NVIDIA_API_KEY}"
 
-[target.strong]
+[targets.strong]
 expose = true
 endpoint = "nvidia"
+
+[profiles.random-profile]
+type = "random-routing"
 ```
 
 Use another OpenAI-compatible endpoint by copying `smoke.toml`, changing the

@@ -24,27 +24,6 @@ where
     Ok(())
 }
 
-/// Rejects configured components that are absent from one ordered pipeline.
-pub(super) fn reject_unused_components<K, C>(
-    kind: &str,
-    configured: &BTreeMap<K, C>,
-    ordered: &[K],
-    owner: &str,
-) -> Result<()>
-where
-    K: Ord + fmt::Display,
-{
-    let ordered = ordered.iter().collect::<BTreeSet<_>>();
-    for id in configured.keys() {
-        if !ordered.contains(id) {
-            return Err(SwitchyardError::InvalidConfig(format!(
-                "{kind} {id} is configured but not referenced by the {owner}"
-            )));
-        }
-    }
-    Ok(())
-}
-
 /// Rejects configured components that are absent from a precomputed reference set.
 pub(super) fn reject_unused_components_in_set<K, C>(
     kind: &str,

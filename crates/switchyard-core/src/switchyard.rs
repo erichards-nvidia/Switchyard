@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Executable Switchyard chain and its type-state builder.
+//! Executable routing profile and its type-state builder.
 
 use std::sync::Arc;
 
@@ -13,16 +13,19 @@ use crate::types::{ChatRequest, ChatResponse};
 
 /// Runs request processors, one backend, and response processors for each call.
 #[derive(Clone)]
-pub struct Switchyard {
+pub struct Profile {
     request_pipeline: RequestPipeline,
     backend: Arc<dyn LlmBackend>,
     response_pipeline: ResponsePipeline,
 }
 
-impl Switchyard {
+/// Compatibility alias for callers that still use the old chain name.
+pub type Switchyard = Profile;
+
+impl Profile {
     /// Starts a builder that requires a backend before it can build.
-    pub fn builder() -> SwitchyardBuilder<MissingBackend> {
-        SwitchyardBuilder::new()
+    pub fn builder() -> ProfileBuilder<MissingBackend> {
+        ProfileBuilder::new()
     }
 
     /// Creates a chain from explicit processor lists and a backend.
@@ -113,14 +116,17 @@ impl Switchyard {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MissingBackend;
 
-/// Type-state builder for a Switchyard chain.
-pub struct SwitchyardBuilder<B> {
+/// Compatibility alias for callers that still use the old builder name.
+pub type SwitchyardBuilder<B> = ProfileBuilder<B>;
+
+/// Type-state builder for a runnable profile chain.
+pub struct ProfileBuilder<B> {
     request_processors: Vec<Arc<dyn RequestProcessor>>,
     backend: B,
     response_processors: Vec<Arc<dyn ResponseProcessor>>,
 }
 
-impl SwitchyardBuilder<MissingBackend> {
+impl ProfileBuilder<MissingBackend> {
     // Private constructor keeps callers on the type-state builder path.
     fn new() -> Self {
         Self {
@@ -131,8 +137,8 @@ impl SwitchyardBuilder<MissingBackend> {
     }
 
     /// Sets the backend and unlocks `build`.
-    pub fn backend(self, backend: Arc<dyn LlmBackend>) -> SwitchyardBuilder<Arc<dyn LlmBackend>> {
-        SwitchyardBuilder {
+    pub fn backend(self, backend: Arc<dyn LlmBackend>) -> ProfileBuilder<Arc<dyn LlmBackend>> {
+        ProfileBuilder {
             request_processors: self.request_processors,
             backend,
             response_processors: self.response_processors,
@@ -140,7 +146,7 @@ impl SwitchyardBuilder<MissingBackend> {
     }
 }
 
-impl<B> SwitchyardBuilder<B> {
+impl<B> ProfileBuilder<B> {
     /// Appends a request processor.
     pub fn request_processor(mut self, processor: Arc<dyn RequestProcessor>) -> Self {
         self.request_processors.push(processor);
@@ -168,10 +174,10 @@ impl<B> SwitchyardBuilder<B> {
     }
 }
 
-impl SwitchyardBuilder<Arc<dyn LlmBackend>> {
+impl ProfileBuilder<Arc<dyn LlmBackend>> {
     /// Builds the executable chain once a backend is present.
-    pub fn build(self) -> Switchyard {
-        Switchyard::new(
+    pub fn build(self) -> Profile {
+        Profile::new(
             self.request_processors,
             self.backend,
             self.response_processors,
@@ -191,7 +197,7 @@ mod tests {
     use crate::context::ProxyContext;
     use crate::error::{Result, SwitchyardError};
     use crate::roles::{LlmBackend, RequestProcessor, ResponseProcessor};
-    use crate::switchyard::Switchyard;
+    use crate::switchyard::Profile;
     use crate::types::{ChatRequest, ChatRequestType, ChatResponse};
 
     static OPENAI_CHAT_ONLY: [ChatRequestType; 1] = [ChatRequestType::OpenAiChat];
@@ -285,7 +291,7 @@ mod tests {
     #[tokio::test]
     async fn switchyard_runs_chain_in_order() -> Result<()> {
         let log = EventLog::new();
-        let switchyard = Switchyard::builder()
+        let profile = Profile::builder()
             .request_processor(Arc::new(RecordingRequestProcessor {
                 name: "request_a",
                 log: log.clone(),
@@ -300,7 +306,7 @@ mod tests {
 
         let mut ctx =
             ProxyContext::with_request_id(crate::ids::RequestId::from_static("test-request"));
-        let result = switchyard
+        let result = profile
             .call_with_context(
                 &mut ctx,
                 ChatRequest::openai_chat(json!({
@@ -331,7 +337,7 @@ mod tests {
     #[tokio::test]
     async fn switchyard_can_return_processed_request_with_response() -> Result<()> {
         let log = EventLog::new();
-        let switchyard = Switchyard::builder()
+        let profile = Profile::builder()
             .request_processor(Arc::new(RecordingRequestProcessor {
                 name: "translated",
                 log: log.clone(),
@@ -340,7 +346,7 @@ mod tests {
             .build();
 
         let mut ctx = ProxyContext::default();
-        let (processed_request, response) = switchyard
+        let (processed_request, response) = profile
             .call_with_context_parts(
                 &mut ctx,
                 ChatRequest::openai_chat(json!({

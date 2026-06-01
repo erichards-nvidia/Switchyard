@@ -74,6 +74,14 @@ macro_rules! define_request_processor_configs {
                 }
             }
         }
+
+        $(
+            impl From<$config> for $name {
+                fn from(config: $config) -> Self {
+                    Self::$variant(config)
+                }
+            }
+        )+
     };
 }
 

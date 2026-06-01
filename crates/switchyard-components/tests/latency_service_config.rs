@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 use switchyard_components::{
-    BackendConfig, ComponentCatalog, LatencyServiceBackend, LatencyServiceBackendConfig,
-    LlmTargetBackend, PipelineConfig, RouteConfig, SwitchyardConfig,
+    BackendConfig, ComponentCatalog, GraphConfig, LatencyServiceBackend,
+    LatencyServiceBackendConfig, LlmTargetBackend, RouteConfig,
 };
 use switchyard_core::{BackendId, LlmTargetId, ModelId};
 
@@ -82,7 +82,7 @@ fn switchyard_config_validates_latency_service_backend_references() -> TestResul
     let fast = target("fast", "upstream-fast");
     let slow = target("slow", "upstream-slow");
     let backend_id = BackendId::from_static("latency-router");
-    let valid = SwitchyardConfig {
+    let valid = GraphConfig {
         components: ComponentCatalog {
             targets: target_map([fast.clone(), slow.clone()]),
             ..ComponentCatalog::default()
@@ -97,7 +97,7 @@ fn switchyard_config_validates_latency_service_backend_references() -> TestResul
         )]),
         routes: BTreeMap::from([(
             ModelId::from_static("latency-profile"),
-            RouteConfig::with_pipeline(backend_id.clone(), PipelineConfig::default()),
+            RouteConfig::new(backend_id.clone()),
         )]),
     };
 

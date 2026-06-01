@@ -446,13 +446,12 @@ def test_switchyard_table_is_exported_from_lazy_surfaces() -> None:
     assert repr(SwitchyardTable()) == "SwitchyardTable(routes=0)"
 
 
-def test_switchyard_table_insert_advertises_models_and_rejects_duplicates() -> None:
+def test_switchyard_table_insert_registers_routes_and_rejects_duplicates() -> None:
     table = SwitchyardTable()
     chain = _table_chain()
 
     assert len(table) == 0
     assert not table
-    assert table.served_models() == []
 
     table.insert("profile-a", chain)
 
@@ -460,7 +459,6 @@ def test_switchyard_table_insert_advertises_models_and_rejects_duplicates() -> N
     assert table
     assert "profile-a" in table
     assert table.contains("profile-a") is True
-    assert table.served_models() == [{"id": "profile-a", "display_name": "profile-a"}]
 
     with pytest.raises(SwitchyardDuplicateRegistrationError, match="already registered"):
         table.insert("profile-a", chain)

@@ -63,6 +63,14 @@ macro_rules! define_response_processor_configs {
                 }
             }
         }
+
+        $(
+            impl From<$config> for $name {
+                fn from(config: $config) -> Self {
+                    Self::$variant(config)
+                }
+            }
+        )+
     };
 }
 
