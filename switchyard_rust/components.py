@@ -30,12 +30,19 @@ _COMPONENT_EXPORTS = frozenset(
         "RandomRoutingProcessorConfig",
         "RandomRoutingRequestProcessor",
         "RequestMetadata",
+        "ResponseFlag",
+        "ResponseSignalCollector",
+        "ResponseSignals",
         "ScoringConfig",
         "StatsAccumulator",
         "StatsLlmBackend",
         "StatsRequestProcessor",
         "StatsResponseProcessor",
+        "ToolResultSignal",
+        "extract_response_signals",
         "get_context_signals",
+        "get_response_signals",
+        "get_tool_result_signal",
         "set_stats_route_label",
     }
 )
@@ -60,12 +67,19 @@ if TYPE_CHECKING:
     RandomRoutingProcessorConfig: type[Any]
     RandomRoutingRequestProcessor: type[Any]
     RequestMetadata: type[Any]
+    ResponseFlag: type[Any]
+    ResponseSignalCollector: type[Any]
+    ResponseSignals: type[Any]
     ScoringConfig: type[Any]
     StatsAccumulator: type[Any]
     StatsLlmBackend: type[Any]
     StatsRequestProcessor: type[Any]
     StatsResponseProcessor: type[Any]
+    ToolResultSignal: type[Any]
+    extract_response_signals: Any
     get_context_signals: Any
+    get_response_signals: Any
+    get_tool_result_signal: Any
     set_stats_route_label: Any
 
 

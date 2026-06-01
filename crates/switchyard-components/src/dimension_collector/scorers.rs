@@ -171,18 +171,21 @@ pub fn score_simple_indicators(lower_text: &str, lower_keywords: &[String]) -> D
     )
 }
 
-/// Score `imperativeVerbs` (build, create, implement, …).
+/// Score `imperativeVerbs` (implement, design, refactor, …).
 ///
-/// Thresholds `(low=1, high=2)`, scores `(0.3, 0.5)` — mild signal;
+/// Thresholds `(low=2, high=3)`, scores `(0.3, 0.5)` — mild signal;
 /// imperative verbs are common across all tiers so weights are low.
+/// **Phase B retune**: thresholds raised from `(1, 2)` to `(2, 3)` after
+/// SWITCH-493 calibration showed a 97% baseline fire rate. Multiple
+/// strong verbs now required before the signal fires.
 pub fn score_imperative_verbs(lower_text: &str, lower_keywords: &[String]) -> DimensionScore {
     score_keyword_match(
         lower_text,
         lower_keywords,
         "imperativeVerbs",
         "imperative",
-        1,
         2,
+        3,
         0.3,
         0.5,
     )
@@ -311,11 +314,19 @@ fn has_step_digit(lower_text: &str) -> bool {
         .any(|window| &window[..5] == b"step " && window[5].is_ascii_digit())
 }
 
-// Match the regex `\d\.\s`: ASCII digit, '.', whitespace.
+// Match a tightened numbered-list pattern: ASCII digit, '.', whitespace,
+// then an ASCII letter. Phase C retune — the original `\d\.\s` window
+// matched version strings ("python 3.11 install"), floating-point
+// numbers ("0.5 "), and shell prompts, firing on ~85% of calibration
+// prompts. Requiring an ASCII letter after the whitespace catches actual
+// list items ("1. Install ...") while ignoring numeric contexts.
 fn has_numbered_list(lower_text: &str) -> bool {
     let bytes = lower_text.as_bytes();
-    bytes.windows(3).any(|window| {
-        window[0].is_ascii_digit() && window[1] == b'.' && window[2].is_ascii_whitespace()
+    bytes.windows(4).any(|window| {
+        window[0].is_ascii_digit()
+            && window[1] == b'.'
+            && window[2].is_ascii_whitespace()
+            && window[3].is_ascii_alphabetic()
     })
 }
 
@@ -336,59 +347,16 @@ pub fn score_question_complexity(prompt: &str) -> DimensionScore {
     DimensionScore::zero("questionComplexity")
 }
 
-/// Score the agentic-task dimension AND emit a separate `agentic_score`.
-///
-/// Unlike other scorers this returns `(DimensionScore, agentic_score)`:
-/// the dimension feeds the weighted-sum classifier; the
-/// `agentic_score` is a separate control-flow signal the strategy
-/// uses to switch profile (auto → agentic) when `>= 0.5`. Mirrors
-/// `scoreAgenticTask` in `rules.ts`:
-///
-/// * `>= 4` matches → score 1.0, agentic_score 1.0
-/// * `3` matches    → score 0.6, agentic_score 0.6
-/// * `1-2` matches  → score 0.2, agentic_score 0.2
-/// * `0` matches    → score 0.0, agentic_score 0.0
-pub fn score_agentic_task(lower_text: &str, lower_keywords: &[String]) -> (DimensionScore, f32) {
-    let matches: Vec<&str> = lower_keywords
-        .iter()
-        .filter_map(|kw| lower_text.contains(kw.as_str()).then_some(kw.as_str()))
-        .collect();
-    let count = matches.len();
-    let head = preview_matches(&matches);
+// Phase D (SWITCH-493): the `score_agentic_task` scorer and the
+// `agentic_score` scalar were removed entirely after calibration showed
+// the dimension saturating at ~72% even after retuning the keyword list
+// to irreversibility markers. No keyword choice discriminated agentic
+// turns from "request running inside an agent harness" on real TBLite
+// traffic. Downstream estimators that needed an explicit agentic
+// signal must rely on context (request shape, tool-call counts) instead.
 
-    if count >= 4 {
-        return (
-            DimensionScore {
-                name: "agenticTask",
-                score: 1.0,
-                signal: Some(format!("agentic ({head})")),
-            },
-            1.0,
-        );
-    }
-    if count >= 3 {
-        return (
-            DimensionScore {
-                name: "agenticTask",
-                score: 0.6,
-                signal: Some(format!("agentic ({head})")),
-            },
-            0.6,
-        );
-    }
-    if count >= 1 {
-        return (
-            DimensionScore {
-                name: "agenticTask",
-                score: 0.2,
-                signal: Some(format!("agentic-light ({head})")),
-            },
-            0.2,
-        );
-    }
-    (DimensionScore::zero("agenticTask"), 0.0)
-}
-
+/// Inputs to the architecture-settled scorer.
+///
 fn preview_matches(matches: &[&str]) -> String {
     matches
         .iter()
@@ -530,10 +498,15 @@ mod tests {
 
     #[test]
     fn imperative_verbs_are_mild_signal() {
-        let kws = lowered(&["build", "create", "implement"]);
-        assert_eq!(score_imperative_verbs("build me a tree", &kws).score, 0.3);
+        let kws = lowered(&["implement", "design", "refactor", "architect"]);
+        // Phase B thresholds: (low=2, high=3). One match no longer fires.
+        assert_eq!(score_imperative_verbs("implement a tree", &kws).score, 0.0);
         assert_eq!(
-            score_imperative_verbs("build and create things", &kws).score,
+            score_imperative_verbs("implement and design things", &kws).score,
+            0.3
+        );
+        assert_eq!(
+            score_imperative_verbs("implement, design, refactor", &kws).score,
             0.5
         );
     }
@@ -625,22 +598,5 @@ mod tests {
     fn question_complexity_fires_above_three_questions() {
         assert_eq!(score_question_complexity("Is this fast?").score, 0.0);
         assert_eq!(score_question_complexity("A? B? C? D? E?").score, 0.5);
-    }
-
-    #[test]
-    fn agentic_task_bands_match_clawrouter_curve() {
-        let kws = lowered(&["plan", "step", "tool", "execute"]);
-        let (none_dim, none_scalar) = score_agentic_task("nothing", &kws);
-        assert_eq!((none_dim.score, none_scalar), (0.0, 0.0));
-
-        let (one_dim, one_scalar) = score_agentic_task("just plan a bit", &kws);
-        assert_eq!((one_dim.score, one_scalar), (0.2, 0.2));
-
-        let (three_dim, three_scalar) = score_agentic_task("plan a step and pick a tool", &kws);
-        assert_eq!((three_dim.score, three_scalar), (0.6, 0.6));
-
-        let (four_dim, four_scalar) =
-            score_agentic_task("plan a step pick a tool then execute", &kws);
-        assert_eq!((four_dim.score, four_scalar), (1.0, 1.0));
     }
 }

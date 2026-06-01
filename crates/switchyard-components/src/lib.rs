@@ -36,7 +36,10 @@ pub use config::{
     PassthroughProfileConfig, ProfileConfig, ProfileConfigSpec, ProfileContext,
     RandomRoutingProfileConfig, RouteConfig, SwitchyardConfig, SwitchyardTable, TargetConfig,
 };
-pub use dimension_collector::{ContextSignals, DimensionScore, Keywords, ScoringConfig};
+pub use dimension_collector::{
+    extract_tool_signals, ContextSignals, DimensionScore, Keywords, ResponseFlag, ResponseSignals,
+    ScoringConfig, ToolResultSignal,
+};
 pub use intake::{
     HttpIntakeSink, IntakePayloadBuilder, IntakeQueueFullPolicy, IntakeRequestMetadata,
     IntakeRequestState, IntakeSink, IntakeSinkConfig, RequestMetadata,
@@ -48,8 +51,8 @@ pub use request_processors::{
     StatsRequestProcessor, StatsRequestProcessorConfig,
 };
 pub use response_processors::{
-    IntakeResponseProcessor, ResponseProcessorConfig, StatsResponseProcessor,
-    StatsResponseProcessorConfig,
+    IntakeResponseProcessor, ResponseProcessorConfig, ResponseSignalCollector,
+    StatsResponseProcessor, StatsResponseProcessorConfig,
 };
 pub use stats::{
     ClassifierStatsSnapshot, CostBreakdown, CostEstimate, LatencyHistogramSnapshot,

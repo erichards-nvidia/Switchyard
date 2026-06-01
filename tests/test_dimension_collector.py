@@ -48,7 +48,6 @@ def _default_config() -> ScoringConfig:
         reference_keywords=["the code above", "the api docs"],
         negation_keywords=["not", "never", "except", "unless"],
         domain_specific_keywords=["quantum", "fpga", "genomics"],
-        agentic_task_keywords=["plan", "step", "tool", "execute"],
     )
 
 
@@ -61,7 +60,7 @@ async def test_dimension_collector_stamps_context_signals_into_proxy_context() -
 
     signals = get_context_signals(ctx)
     assert isinstance(signals, ContextSignals)
-    assert len(signals.dimensions) == 15
+    assert len(signals.dimensions) == 14
     code_presence = next(d for d in signals.dimensions if d.name == "codePresence")
     assert isinstance(code_presence, DimensionScore)
     assert code_presence.score == 1.0
@@ -91,7 +90,6 @@ async def test_dimensions_are_emitted_in_canonical_order() -> None:
         "domainSpecificity",
         "multiStepPatterns",
         "questionComplexity",
-        "agenticTask",
     ]
 
 
@@ -120,23 +118,6 @@ async def test_simple_indicators_pull_negative_for_chitchat() -> None:
     assert simple_dim.score == -1.0
 
 
-async def test_agentic_score_scalar_tracks_keyword_count() -> None:
-    collector = DimensionCollector(_default_config())
-    ctx = ProxyContext()
-
-    await collector.process(
-        ctx,
-        _request("Plan the steps, pick a tool, then execute each step in order."),
-    )
-
-    signals = get_context_signals(ctx)
-    assert signals is not None
-    # 4+ agentic keywords → both the dimension and the scalar saturate at 1.0.
-    assert signals.agentic_score == 1.0
-    agentic_dim = next(d for d in signals.dimensions if d.name == "agenticTask")
-    assert agentic_dim.score == 1.0
-
-
 async def test_multi_step_patterns_detect_first_then_chain() -> None:
     collector = DimensionCollector(_default_config())
     ctx = ProxyContext()
@@ -161,8 +142,14 @@ async def test_question_complexity_fires_above_three_questions() -> None:
     assert questions.score == 0.5
 
 
-async def test_collector_without_keywords_uses_default_empty_config() -> None:
-    """Constructor without args should still run (empty keyword sets, defaults)."""
+async def test_collector_without_args_uses_populated_rust_defaults() -> None:
+    """No-arg `DimensionCollector()` picks up `ScoringConfig::default()`.
+
+    The Rust-side `Default` ships populated keyword lists tuned by
+    SWITCH-493. A bland prompt like ``"just some text"`` should still
+    emit the full 14-dimension vector with sensible zeros for
+    non-matching scorers.
+    """
     collector = DimensionCollector()
     ctx = ProxyContext()
 
@@ -170,11 +157,19 @@ async def test_collector_without_keywords_uses_default_empty_config() -> None:
 
     signals = get_context_signals(ctx)
     assert signals is not None
-    assert len(signals.dimensions) == 15
-    # With no keywords configured, only the token-count and multi-step
-    # scorers can fire; everything else is 0.
-    non_zero = {d.name: d.score for d in signals.dimensions if d.score != 0.0}
-    assert set(non_zero.keys()).issubset({"tokenCount", "multiStepPatterns", "questionComplexity"})
+    assert len(signals.dimensions) == 14
+    # `"just some text"` is short (< 50 token estimate) so `tokenCount`
+    # fires negative; no keyword scorer should hit on this prompt.
+    by_name = {d.name: d.score for d in signals.dimensions}
+    assert by_name["tokenCount"] == -1.0
+    keyword_dims = {
+        "codePresence", "reasoningMarkers", "technicalTerms",
+        "creativeMarkers", "simpleIndicators", "imperativeVerbs",
+        "constraintCount", "outputFormat", "referenceComplexity",
+        "negationComplexity", "domainSpecificity",
+    }
+    for name in keyword_dims:
+        assert by_name[name] == 0.0, f"{name} unexpectedly fired"
 
 
 async def test_get_context_signals_returns_none_when_not_stamped() -> None:

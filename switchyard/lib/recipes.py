@@ -31,6 +31,8 @@ from switchyard.lib.roles import RequestProcessor, ResponseProcessor
 from switchyard.lib.switchyard import Switchyard
 
 if TYPE_CHECKING:
+    from typing import Any
+
     from switchyard.lib.backends.llm_target import LlmTarget
     from switchyard.lib.factories.deterministic_routing import (
         DeterministicRoutingConfig,
@@ -698,6 +700,52 @@ class SwitchyardRecipes:
                 ),
                 config,
             ),
+            extra_request_processors=extra_request_processors,
+            extra_response_processors=extra_response_processors,
+        )
+
+    # ------------------------------------------------------------------
+    # Cascade — signal-driven tier picker over a strong/weak pair
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def cascade_recipe(
+        config: Any,
+        *,
+        stats_accumulator: StatsAccumulator | None = None,
+        pre_routing_request_processors: Sequence[RequestProcessor] = (),
+        extra_request_processors: Sequence[RequestProcessor] = (),
+        extra_response_processors: Sequence[ResponseProcessor] = (),
+    ) -> Switchyard:
+        """Signal-driven cascade routing between a strong and a weak tier.
+
+        Chain: ``DimensionCollector → CascadeRequestProcessor →
+        MultiLlmBackend(weak, strong) → TranslationEngine``.
+
+        ``DimensionCollector`` stamps a ``ToolResultSignal`` onto the
+        ``ProxyContext``; ``CascadeRequestProcessor`` runs the configured
+        :class:`TierPicker` against it and sets ``ctx.selected_target`` to
+        either ``"weak"`` or ``"strong"``. ``MultiLlmBackend`` dispatches on
+        that, and the standard ``StatsResponseProcessor`` buckets tokens +
+        cost per target — no cascade-specific stats plumbing is required.
+
+        Args:
+            config: A :class:`CascadeConfig` (or dict that validates into one).
+            stats_accumulator: Optional shared accumulator. When ``None``,
+                the factory keeps a per-config accumulator.
+            pre_routing_request_processors: Extra request processors run
+                before ``DimensionCollector`` / ``CascadeRequestProcessor``.
+            extra_request_processors / extra_response_processors: Tacked
+                onto the head / tail of the chain.
+        """
+        from switchyard.lib.factories.cascade.factory import CascadeFactory
+
+        factory = CascadeFactory(
+            stats_accumulator=stats_accumulator,
+            pre_routing_request_processors=pre_routing_request_processors,
+        )
+        return _bundle_to_switchyard(
+            MiddlewareBundle.from_factory(factory, factory.validate(config)),
             extra_request_processors=extra_request_processors,
             extra_response_processors=extra_response_processors,
         )

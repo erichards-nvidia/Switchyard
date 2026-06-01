@@ -35,6 +35,7 @@ from typing import Any, Protocol, cast, overload
 from switchyard.cli.command_utils import discover_models
 from switchyard.lib.backends.llm_target import LlmTarget, coerce_llm_target
 from switchyard.lib.config import LatencyServiceBackendConfig, LatencyServiceEndpoint
+from switchyard.lib.factories.cascade import CascadeConfig
 from switchyard.lib.factories.random_routing import RandomRoutingConfig
 from switchyard.lib.factories.routellm import RouteLLMConfig
 from switchyard.lib.middleware_registry import MiddlewareRegistry
@@ -197,6 +198,19 @@ _DETERMINISTIC_ROUTE_KEYS = (
         "enable_stats",
     })
 )
+_CASCADE_ROUTE_KEYS = (
+    _ROUTE_METADATA_KEYS
+    | _TARGET_DEFAULT_ROUTE_KEYS
+    | frozenset({
+        "strong",
+        "weak",
+        "picker",
+        "confidence_threshold",
+        "signal_recent_window",
+        "classifier",
+        "enable_stats",
+    })
+)
 _DETERMINISTIC_CLASSIFIER_KEYS = frozenset({
     "model",
     "api_key",
@@ -215,6 +229,7 @@ _ROUTE_KEYS_BY_TYPE: Mapping[str, frozenset[str]] = {
     "noop": _NOOP_ROUTE_KEYS,
     "passthrough": _PASSTHROUGH_ROUTE_KEYS,
     "deterministic": _DETERMINISTIC_ROUTE_KEYS,
+    "cascade": _CASCADE_ROUTE_KEYS,
 }
 _DEFAULT_KEYS_BY_TYPE: Mapping[str, frozenset[str]] = {
     "model": _TARGET_DEFAULT_KEYS,
@@ -224,6 +239,7 @@ _DEFAULT_KEYS_BY_TYPE: Mapping[str, frozenset[str]] = {
     "passthrough": _PASSTHROUGH_SETTING_KEYS,
     "noop": frozenset(),
     "deterministic": _TARGET_DEFAULT_KEYS,
+    "cascade": _TARGET_DEFAULT_KEYS,
 }
 
 
@@ -547,6 +563,16 @@ def _build_switchyard_for_route(
             extra_response_processors=extra_response_processors,
         )
 
+    if route_type == "cascade":
+        return _cascade_switchyard(
+            model_id,
+            route,
+            target_defaults=target_defaults,
+            stats=stats,
+            pre_routing_request_processors=pre_routing_request_processors,
+            extra_response_processors=extra_response_processors,
+        )
+
     raise RouteBundleConfigError(f"unsupported route type {route_type!r}")
 
 
@@ -690,6 +716,54 @@ def _deterministic_switchyard(
         backend=backend,
         response_processors=response_processors,
         translator=TranslationEngine(),
+    )
+
+
+def _cascade_switchyard(
+    model_id: str,
+    route: Mapping[str, object],
+    *,
+    target_defaults: Mapping[str, object],
+    stats: StatsAccumulator,
+    pre_routing_request_processors: Sequence[RequestProcessor] = (),
+    extra_response_processors: Sequence[ResponseProcessor] = (),
+) -> Switchyard:
+    """Build a cascade-routing Switchyard from a YAML ``type: cascade`` route.
+
+    Schema (mapped onto :class:`CascadeConfig`)::
+
+        route:
+          type: cascade
+          picker: cascade_strong_default       # or cascade_weak_default
+          confidence_threshold: 0.7            # default; range [0.0, 1.0]
+          signal_recent_window: 3              # Rust sliding-window size
+          strong: <target spec>                # e.g. { id: strong, model: ..., api_key: ..., format: anthropic }
+          weak:   <target spec>                # e.g. { id: weak,   model: ..., api_key: ..., format: openai }
+          classifier:                          # optional; omit to skip the LLM fallback
+            model: nvidia/deepseek-ai/deepseek-v4-flash
+            api_key: ${SWITCHYARD_CLASSIFIER_API_KEY}
+            base_url: https://inference-api.nvidia.com/v1
+            timeout_secs: 30.0
+            recent_turn_window: 3
+          enable_stats: true
+
+    Each tier spec accepts the same shapes as other route types
+    (``{ id, model, api_key, base_url, ... }`` or a model-id string);
+    per-target tuning fields are honoured via :func:`_target_value`.
+    """
+    if route.get("strong") is None or route.get("weak") is None:
+        raise RouteBundleConfigError(
+            f"route {model_id!r}: cascade route requires both 'strong' and "
+            f"'weak' target specs",
+        )
+    cascade_config = CascadeConfig.model_validate(
+        _route_config(route, target_defaults, ("strong", "weak"))
+    )
+    return SwitchyardRecipes.cascade_recipe(
+        cascade_config,
+        stats_accumulator=stats,
+        extra_request_processors=pre_routing_request_processors,
+        extra_response_processors=extra_response_processors,
     )
 
 
@@ -897,6 +971,8 @@ def _route_type(model_id: str, route: Mapping[str, object]) -> str:
         "deterministic": "deterministic",
         "llm_classifier": "deterministic",
         "llm_classifier_routing": "deterministic",
+        "cascade": "cascade",
+        "cascade_routing": "cascade",
     }
     try:
         return aliases[normalized]

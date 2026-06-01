@@ -13,9 +13,15 @@
 //! vs estimated-signal taxonomy this layer fits into.
 
 pub mod config;
+pub mod response;
 pub mod scorers;
+pub mod tool_signals;
 
 pub use config::{DimensionScore, Keywords, ScoringConfig, TokenCountThresholds};
+pub use response::{extract_response_signals, ResponseFlag, ResponseSignals};
+pub use tool_signals::{
+    extract_tool_signals, extract_tool_signals_with_window, ToolResultSignal, DEFAULT_RECENT_WINDOW,
+};
 
 /// Token-per-character heuristic from ClawRouter (`strategy.ts`):
 /// `estimatedTokens = ceil(fullText.length / 4)`. Cheap and good enough
@@ -34,31 +40,31 @@ pub fn estimate_token_count(text: &str) -> u32 {
 /// Stamped into `ProxyContext` by the request-processor adapter so
 /// downstream estimators (LLM classifier, rules estimator, …) can read
 /// dimension scores without re-extracting them.
+///
+/// Phase D removed the previously-emitted `agentic_score` scalar after
+/// SWITCH-493 calibration showed the underlying signal could not be
+/// stably extracted from real TBLite traffic. Downstream consumers that
+/// previously read `agentic_score` should use a context-level signal
+/// (tool-call count, scope-aware routing input) instead.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ContextSignals {
     pub dimensions: Vec<DimensionScore>,
     pub token_count_estimate: u32,
-    pub agentic_score: f32,
 }
 
-/// Run all 15 dimension scorers against a prompt.
+/// Run all 14 dimension scorers against a prompt.
 ///
-/// `lower_text` MUST be the lowercased version of the prompt. The
-/// raw `prompt` is also accepted so `score_question_complexity` can
-/// count `?` against the case-insensitive original (case doesn't matter
-/// for `?`, but the unfolded text avoids re-walking the lower_text).
+/// `lower_text` MUST be the lowercased version of the prompt. The raw
+/// `prompt` is also accepted so `score_question_complexity` can count
+/// `?` against the case-insensitive original (case doesn't matter for
+/// `?`, but the unfolded text avoids re-walking the lower_text).
 ///
 /// Emits a `ContextSignals` carrying:
 ///
-/// * the 15 dimension scores in the canonical order documented below,
-/// * a `chars/4` token-count estimate,
-/// * the standalone agentic scalar from `score_agentic_task` (`[0.0, 1.0]`,
-///   used by upstream strategy code to switch between `auto` and
-///   `agentic` profile configs — separate from the dimension's score).
+/// * the 14 dimension scores in the canonical order documented below,
+/// * a `chars/4` token-count estimate.
 pub fn extract_signals(prompt: &str, lower_text: &str, config: &ScoringConfig) -> ContextSignals {
     let token_count_estimate = estimate_token_count(lower_text);
-    let (agentic_dim, agentic_score) =
-        scorers::score_agentic_task(lower_text, config.agentic_task_keywords.as_slice());
 
     let dimensions = vec![
         scorers::score_token_count(
@@ -79,13 +85,11 @@ pub fn extract_signals(prompt: &str, lower_text: &str, config: &ScoringConfig) -
         scorers::score_domain_specificity(lower_text, config.domain_specific_keywords.as_slice()),
         scorers::score_multi_step_patterns(lower_text),
         scorers::score_question_complexity(prompt),
-        agentic_dim,
     ];
 
     ContextSignals {
         dimensions,
         token_count_estimate,
-        agentic_score,
     }
 }
 
@@ -102,7 +106,7 @@ mod tests {
     }
 
     #[test]
-    fn extract_signals_runs_all_fifteen_scorers_in_canonical_order() {
+    fn extract_signals_runs_all_fourteen_scorers_in_canonical_order() {
         let config = ScoringConfig::default();
         let prompt = "Hello world.";
         let signals = extract_signals(prompt, &prompt.to_lowercase(), &config);
@@ -125,28 +129,7 @@ mod tests {
                 "domainSpecificity",
                 "multiStepPatterns",
                 "questionComplexity",
-                "agenticTask",
             ],
         );
-    }
-
-    #[test]
-    fn extract_signals_emits_agentic_scalar_when_keywords_hit() {
-        let config = ScoringConfig {
-            agentic_task_keywords: Keywords::new(["plan", "step", "tool", "execute"]),
-            ..ScoringConfig::default()
-        };
-        let prompt = "Plan the steps, pick a tool, then execute each step.";
-        let signals = extract_signals(prompt, &prompt.to_lowercase(), &config);
-
-        // 4 keyword hits → agentic_score 1.0; the agenticTask dimension
-        // mirrors the scalar.
-        assert_eq!(signals.agentic_score, 1.0);
-        let agentic_dim = signals
-            .dimensions
-            .iter()
-            .find(|dim| dim.name == "agenticTask")
-            .expect("agenticTask dimension present");
-        assert_eq!(agentic_dim.score, 1.0);
     }
 }

@@ -122,7 +122,7 @@ where = ["."]
 include = ["switchyard*"]
 
 [tool.setuptools.package-data]
-switchyard = ["py.typed"]
+switchyard = ["py.typed", "lib/processors/cascade/prompts/*.md"]
 switchyard_rust = ["py.typed"]
 
 [tool.maturin]

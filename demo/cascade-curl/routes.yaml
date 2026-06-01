@@ -1,0 +1,33 @@
+# Cascade routing demo against NVIDIA Inference Hub.
+#
+# Three tiers: Nemotron-3-Super → Nemotron-3-Super with thinking on →
+# Opus 4.7. Escalation triggers on response-side quality flags
+# (malformed_tool_call_json / empty_response / truncated_completion /
+# missing_required_args).
+
+routes:
+  cascade-router:
+    type: cascade
+    flavor: thinking-escalation
+    attempts:
+      - label: weak
+        target:
+          id: weak-nemotron
+          model: "nvidia/nvidia/nemotron-3-super-v3"
+          api_key: "${OPENAI_API_KEY}"
+          base_url: "https://inference-api.nvidia.com/v1"
+      - label: weak_thinking
+        target:
+          id: weak-thinking-nemotron
+          model: "nvidia/nvidia/nemotron-3-super-v3"
+          api_key: "${OPENAI_API_KEY}"
+          base_url: "https://inference-api.nvidia.com/v1"
+      - label: strong
+        target:
+          id: strong-opus
+          model: "aws/anthropic/bedrock-claude-opus-4-7"
+          format: anthropic
+          api_key: "${OPENAI_API_KEY}"
+          base_url: "https://inference-api.nvidia.com/v1"
+    max_attempts: 3
+    annotate_on_escalation: true

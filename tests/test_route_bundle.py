@@ -486,3 +486,118 @@ class TestDeterministicRouteType:
         with pytest.raises(RouteBundleConfigError) as exc:
             build_route_bundle_registry(bundle)
         assert "bogus" in str(exc.value)
+
+
+class TestCascadeRouteType:
+    """`type: cascade` wires the cascade-routing chain via YAML."""
+
+    def _bundle(self) -> dict:
+        return {
+            "routes": {
+                "myrouter/cascade": {
+                    "type": "cascade",
+                    "picker": "cascade_strong_default",
+                    "strong": {
+                        "id": "strong",
+                        "model": "anthropic/claude-opus-4-7",
+                        "api_key": "sk-strong",
+                        "base_url": "https://strong.invalid/v1",
+                        "format": "anthropic",
+                    },
+                    "weak": {
+                        "id": "weak",
+                        "model": "nvidia/nemotron-3-super",
+                        "api_key": "sk-weak",
+                        "base_url": "https://weak.invalid/v1",
+                        "format": "openai",
+                    },
+                    "confidence_threshold": 0.7,
+                },
+            },
+        }
+
+    def test_registers_under_route_key(self):
+        from switchyard.cli.route_bundle import build_route_bundle_registry
+        registry = build_route_bundle_registry(self._bundle())
+        assert registry.registered_models() == ["myrouter/cascade"]
+
+    def test_rejects_missing_strong(self):
+        from switchyard.cli.route_bundle import (
+            RouteBundleConfigError,
+            build_route_bundle_registry,
+        )
+        bundle = self._bundle()
+        del bundle["routes"]["myrouter/cascade"]["strong"]
+        with pytest.raises(RouteBundleConfigError) as exc:
+            build_route_bundle_registry(bundle)
+        assert "strong" in str(exc.value)
+
+    def test_rejects_missing_weak(self):
+        from switchyard.cli.route_bundle import (
+            RouteBundleConfigError,
+            build_route_bundle_registry,
+        )
+        bundle = self._bundle()
+        del bundle["routes"]["myrouter/cascade"]["weak"]
+        with pytest.raises(RouteBundleConfigError) as exc:
+            build_route_bundle_registry(bundle)
+        assert "weak" in str(exc.value)
+
+    def test_rejects_unknown_picker(self):
+        from switchyard.cli.route_bundle import (
+            RouteBundleConfigError,
+            build_route_bundle_registry,
+        )
+        bundle = self._bundle()
+        bundle["routes"]["myrouter/cascade"]["picker"] = "no-such-picker"
+        with pytest.raises((RouteBundleConfigError, ValueError)) as exc:
+            build_route_bundle_registry(bundle)
+        assert "picker" in str(exc.value).lower()
+
+    def test_rejects_unknown_route_key(self):
+        from switchyard.cli.route_bundle import (
+            RouteBundleConfigError,
+            build_route_bundle_registry,
+        )
+        bundle = self._bundle()
+        bundle["routes"]["myrouter/cascade"]["bogus_field"] = 1
+        with pytest.raises(RouteBundleConfigError) as exc:
+            build_route_bundle_registry(bundle)
+        assert "bogus_field" in str(exc.value)
+
+    def test_accepts_both_pickers(self):
+        from switchyard.cli.route_bundle import build_route_bundle_registry
+        for picker in ("cascade_strong_default", "cascade_weak_default"):
+            bundle = self._bundle()
+            bundle["routes"]["myrouter/cascade"]["picker"] = picker
+            registry = build_route_bundle_registry(bundle)
+            assert "myrouter/cascade" in registry.registered_models()
+
+    def test_rejects_removed_legacy_knobs(self):
+        from switchyard.cli.route_bundle import (
+            RouteBundleConfigError,
+            build_route_bundle_registry,
+        )
+        bundle = self._bundle()
+        bundle["routes"]["myrouter/cascade"]["escalate_at"] = 0.5
+        with pytest.raises(RouteBundleConfigError) as exc:
+            build_route_bundle_registry(bundle)
+        assert "escalate_at" in str(exc.value)
+
+    def test_classifier_block_is_optional(self):
+        from switchyard.cli.route_bundle import build_route_bundle_registry
+        bundle = self._bundle()
+        bundle["routes"]["myrouter/cascade"]["classifier"] = {
+            "model": "nvidia/deepseek-ai/deepseek-v4-flash",
+            "api_key": "sk-classifier",
+            "base_url": "https://classifier.invalid/v1",
+        }
+        registry = build_route_bundle_registry(bundle)
+        assert "myrouter/cascade" in registry.registered_models()
+
+    def test_signal_recent_window_accepted(self):
+        from switchyard.cli.route_bundle import build_route_bundle_registry
+        bundle = self._bundle()
+        bundle["routes"]["myrouter/cascade"]["signal_recent_window"] = 5
+        registry = build_route_bundle_registry(bundle)
+        assert "myrouter/cascade" in registry.registered_models()

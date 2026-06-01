@@ -14,36 +14,70 @@ use async_trait::async_trait;
 use serde_json::Value;
 use switchyard_core::{ChatRequest, ProxyContext, RequestProcessor, Result};
 
-use crate::dimension_collector::{extract_signals, ContextSignals, ScoringConfig};
+use crate::dimension_collector::{
+    extract_signals, extract_tool_signals_with_window, ContextSignals, ScoringConfig,
+    ToolResultSignal, DEFAULT_RECENT_WINDOW,
+};
 
 /// Populates `ProxyContext` with scored dimensions extracted from the prompt.
 ///
 /// Read by downstream estimators (LLM classifier, future rules
 /// estimator) via `ctx.get::<ContextSignals>()`.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct DimensionCollector {
     config: ScoringConfig,
+    recent_window: usize,
+}
+
+impl Default for DimensionCollector {
+    fn default() -> Self {
+        Self {
+            config: ScoringConfig::default(),
+            recent_window: DEFAULT_RECENT_WINDOW,
+        }
+    }
 }
 
 impl DimensionCollector {
-    /// Construct a collector with an explicit scoring config.
+    /// Construct a collector with an explicit scoring config and the default
+    /// `recent_*` window size ([`DEFAULT_RECENT_WINDOW`]).
     pub fn new(config: ScoringConfig) -> Self {
-        Self { config }
+        Self::with_recent_window(config, DEFAULT_RECENT_WINDOW)
+    }
+
+    /// Construct a collector with a caller-supplied sliding-window size for
+    /// `recent_*` signal counts. Smaller windows make the picker more
+    /// reactive to the very last tool call; larger windows smooth over
+    /// noisy turn-by-turn fluctuations.
+    pub fn with_recent_window(config: ScoringConfig, recent_window: usize) -> Self {
+        Self {
+            config,
+            recent_window,
+        }
     }
 
     /// Returns the underlying scoring config (for tests / introspection).
     pub fn config(&self) -> &ScoringConfig {
         &self.config
     }
+
+    /// Returns the configured `recent_*` sliding-window size.
+    pub fn recent_window(&self) -> usize {
+        self.recent_window
+    }
 }
 
 #[async_trait]
 impl RequestProcessor for DimensionCollector {
     async fn process(&self, ctx: &mut ProxyContext, request: ChatRequest) -> Result<ChatRequest> {
+        // Text-dimension pass (existing 15 scorers).
         let prompt = extract_user_prompt(&request).unwrap_or_default();
         let lower = prompt.to_lowercase();
         let signals = extract_signals(&prompt, &lower, &self.config);
         ctx.insert::<ContextSignals>(signals);
+        // Tool-signal pass: walk the messages array for tool results and call names.
+        let tool_signal = extract_tool_signals_with_window(&request, self.recent_window);
+        ctx.insert::<ToolResultSignal>(tool_signal);
         Ok(request)
     }
 }
@@ -141,7 +175,7 @@ mod tests {
         let signals = ctx
             .get::<ContextSignals>()
             .expect("ContextSignals stamped into context");
-        assert_eq!(signals.dimensions.len(), 15);
+        assert_eq!(signals.dimensions.len(), 14);
         let code_presence = signals
             .dimensions
             .iter()

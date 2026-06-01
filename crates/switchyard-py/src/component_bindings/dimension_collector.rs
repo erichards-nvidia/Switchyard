@@ -20,13 +20,19 @@ use std::sync::Arc;
 use pyo3::prelude::*;
 use pyo3::types::PyList;
 use switchyard_components::{
-    dimension_collector::{ContextSignals, DimensionScore, Keywords, ScoringConfig},
-    DimensionCollector,
+    dimension_collector::{
+        extract_response_signals as core_extract_response_signals, ContextSignals, DimensionScore,
+        Keywords, ResponseFlag, ResponseSignals, ScoringConfig, ToolResultSignal,
+        DEFAULT_RECENT_WINDOW,
+    },
+    DimensionCollector, ResponseSignalCollector,
 };
-use switchyard_core::RequestProcessor;
+use switchyard_core::{ChatResponse, RequestProcessor, ResponseProcessor};
+
+use crate::py_serde::value_from_python;
 
 use crate::core_bindings::context::PyProxyContext;
-use crate::core_bindings::roles::PyRequestProcessor;
+use crate::core_bindings::roles::{PyRequestProcessor, PyResponseProcessor};
 
 /// One scorer's output as a Python-visible record.
 #[pyclass(name = "DimensionScore", frozen, skip_from_py_object)]
@@ -93,18 +99,11 @@ impl PyContextSignals {
         self.inner.token_count_estimate
     }
 
-    /// Standalone agentic scalar `[0.0, 1.0]` from `score_agentic_task`.
-    #[getter]
-    fn agentic_score(&self) -> f32 {
-        self.inner.agentic_score
-    }
-
     fn __repr__(&self) -> String {
         format!(
-            "ContextSignals(dimensions=<{} items>, token_count_estimate={}, agentic_score={})",
+            "ContextSignals(dimensions=<{} items>, token_count_estimate={})",
             self.inner.dimensions.len(),
             self.inner.token_count_estimate,
-            self.inner.agentic_score,
         )
     }
 }
@@ -139,7 +138,6 @@ impl PyScoringConfig {
         reference_keywords = vec![],
         negation_keywords = vec![],
         domain_specific_keywords = vec![],
-        agentic_task_keywords = vec![],
     ))]
     #[allow(clippy::too_many_arguments)]
     fn py_new(
@@ -156,7 +154,6 @@ impl PyScoringConfig {
         reference_keywords: Vec<String>,
         negation_keywords: Vec<String>,
         domain_specific_keywords: Vec<String>,
-        agentic_task_keywords: Vec<String>,
     ) -> Self {
         let inner = ScoringConfig {
             token_count: switchyard_components::dimension_collector::TokenCountThresholds {
@@ -174,7 +171,6 @@ impl PyScoringConfig {
             reference_keywords: Keywords::new(reference_keywords),
             negation_keywords: Keywords::new(negation_keywords),
             domain_specific_keywords: Keywords::new(domain_specific_keywords),
-            agentic_task_keywords: Keywords::new(agentic_task_keywords),
         };
         Self { inner }
     }
@@ -205,10 +201,15 @@ pub(crate) struct PyDimensionCollector;
 #[pymethods]
 impl PyDimensionCollector {
     #[new]
-    #[pyo3(signature = (config = None))]
-    fn py_new(config: Option<PyRef<'_, PyScoringConfig>>) -> PyClassInitializer<Self> {
+    #[pyo3(signature = (config = None, *, recent_window = None))]
+    fn py_new(
+        config: Option<PyRef<'_, PyScoringConfig>>,
+        recent_window: Option<usize>,
+    ) -> PyClassInitializer<Self> {
         let scoring = config.map(|cfg| cfg.clone_core()).unwrap_or_default();
-        let processor: Arc<dyn RequestProcessor> = Arc::new(DimensionCollector::new(scoring));
+        let window = recent_window.unwrap_or(DEFAULT_RECENT_WINDOW);
+        let processor: Arc<dyn RequestProcessor> =
+            Arc::new(DimensionCollector::with_recent_window(scoring, window));
         PyClassInitializer::from(PyRequestProcessor::from_native(processor)).add_subclass(Self)
     }
 
@@ -229,11 +230,310 @@ fn get_context_signals(ctx: PyRef<'_, PyProxyContext>) -> PyResult<Option<PyCont
         .map(PyContextSignals::from_core))
 }
 
+/// Closed set of response-side quality flags emitted by the response
+/// signal collector. Mirrors Rust's
+/// [`switchyard_components::dimension_collector::ResponseFlag`] enum.
+///
+/// Python sees these as a class with attribute-style variants
+/// (`ResponseFlag.MALFORMED_TOOL_CALL_JSON`, etc.) plus an `__eq__`
+/// implementation so set / list membership checks work naturally.
+#[pyclass(name = "ResponseFlag", eq, frozen, from_py_object)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PyResponseFlag {
+    MalformedToolCallJson,
+    EmptyResponse,
+    TruncatedCompletion,
+    MissingRequiredArgs,
+}
+
+impl PyResponseFlag {
+    fn from_core(flag: ResponseFlag) -> Self {
+        match flag {
+            ResponseFlag::MalformedToolCallJson => Self::MalformedToolCallJson,
+            ResponseFlag::EmptyResponse => Self::EmptyResponse,
+            ResponseFlag::TruncatedCompletion => Self::TruncatedCompletion,
+            ResponseFlag::MissingRequiredArgs => Self::MissingRequiredArgs,
+        }
+    }
+}
+
+#[pymethods]
+impl PyResponseFlag {
+    fn __repr__(&self) -> &'static str {
+        match self {
+            Self::MalformedToolCallJson => "ResponseFlag.MALFORMED_TOOL_CALL_JSON",
+            Self::EmptyResponse => "ResponseFlag.EMPTY_RESPONSE",
+            Self::TruncatedCompletion => "ResponseFlag.TRUNCATED_COMPLETION",
+            Self::MissingRequiredArgs => "ResponseFlag.MISSING_REQUIRED_ARGS",
+        }
+    }
+
+    fn __hash__(&self) -> u64 {
+        *self as u64
+    }
+}
+
+/// Aggregate response-side signals stamped by [`PyResponseSignalCollector`].
+#[pyclass(name = "ResponseSignals", frozen, skip_from_py_object)]
+#[derive(Clone, Debug)]
+pub(crate) struct PyResponseSignals {
+    inner: ResponseSignals,
+}
+
+#[pymethods]
+impl PyResponseSignals {
+    /// Failing flags, in the order the checker ran them.
+    #[getter]
+    fn flags(&self, py: Python<'_>) -> PyResult<Py<PyList>> {
+        let items: Vec<Py<PyResponseFlag>> = self
+            .inner
+            .flags
+            .iter()
+            .map(|flag| Py::new(py, PyResponseFlag::from_core(*flag)))
+            .collect::<PyResult<Vec<_>>>()?;
+        Ok(PyList::new(py, items)?.unbind())
+    }
+
+    /// True when at least one check failed; cascade routers use this as
+    /// the per-attempt acceptability gate.
+    fn has_failures(&self) -> bool {
+        self.inner.has_failures()
+    }
+
+    /// Python-friendly membership check; equivalent to
+    /// `flag in signals.flags`.
+    fn contains(&self, flag: PyResponseFlag) -> bool {
+        self.inner
+            .flags
+            .iter()
+            .any(|inner| PyResponseFlag::from_core(*inner) == flag)
+    }
+
+    fn __repr__(&self) -> String {
+        format!("ResponseSignals(flags=<{} items>)", self.inner.flags.len())
+    }
+}
+
+impl PyResponseSignals {
+    fn from_core(inner: ResponseSignals) -> Self {
+        Self { inner }
+    }
+}
+
+/// `ResponseProcessor` subclass that runs response-side signal extraction.
+#[pyclass(
+    name = "ResponseSignalCollector",
+    extends = PyResponseProcessor,
+    skip_from_py_object
+)]
+#[derive(Clone, Debug)]
+pub(crate) struct PyResponseSignalCollector;
+
+#[pymethods]
+impl PyResponseSignalCollector {
+    #[new]
+    fn py_new() -> PyClassInitializer<Self> {
+        let processor: Arc<dyn ResponseProcessor> = Arc::new(ResponseSignalCollector);
+        PyClassInitializer::from(PyResponseProcessor::from_native(processor)).add_subclass(Self)
+    }
+
+    fn __repr__(&self) -> &'static str {
+        "ResponseSignalCollector()"
+    }
+}
+
+/// Returns the `ResponseSignals` stamped by a `ResponseSignalCollector` run.
+///
+/// `None` either means the collector hasn't run yet on this `ctx` or the
+/// response was a streaming response (which the buffered-body checks
+/// can't introspect).
+#[pyfunction]
+fn get_response_signals(ctx: PyRef<'_, PyProxyContext>) -> PyResult<Option<PyResponseSignals>> {
+    Ok(ctx
+        .get_cloned::<ResponseSignals>()?
+        .map(PyResponseSignals::from_core))
+}
+
+/// Runs the response-side checks against an inline response body dict.
+///
+/// Intended for the cascade router, which needs to evaluate
+/// `ResponseSignals` between attempts without going through a full
+/// `ResponseProcessor` pass. Accepts the response's `.body` Python
+/// dict directly; works for any wire shape because the checks are
+/// structure-based, not variant-based (`choices[...]` vs `content[...]`
+/// dispatch happens inside the Rust checks themselves).
+///
+/// Returns an empty `ResponseSignals` (no failures) if the body is
+/// `None` or not a dict — same fail-safe posture as the
+/// `ResponseSignalCollector` adapter.
+#[pyfunction]
+fn extract_response_signals(body: Option<&Bound<'_, PyAny>>) -> PyResult<PyResponseSignals> {
+    let Some(body) = body else {
+        return Ok(PyResponseSignals::from_core(ResponseSignals::default()));
+    };
+    if body.is_none() {
+        return Ok(PyResponseSignals::from_core(ResponseSignals::default()));
+    }
+    let value = value_from_python(body)?;
+    // The four checks dispatch on body structure, not on the
+    // `ChatResponse` variant. Wrap in OpenAI-completion just to satisfy
+    // the type; Anthropic-shaped bodies still get their dedicated
+    // checks via the `content[]` walk.
+    let response = ChatResponse::openai_completion(value);
+    Ok(PyResponseSignals::from_core(core_extract_response_signals(
+        &response,
+    )))
+}
+
+/// Tool-result context signals stamped by [`PyDimensionCollector`].
+///
+/// Read via :func:`get_tool_result_signal`. All fields default to neutral
+/// values (0.0 / False) when no tool results are present in the request.
+#[pyclass(name = "ToolResultSignal", frozen, skip_from_py_object)]
+#[derive(Clone, Debug)]
+pub(crate) struct PyToolResultSignal {
+    inner: ToolResultSignal,
+}
+
+#[pymethods]
+impl PyToolResultSignal {
+    /// Max error severity across all matched patterns in the last tool result.
+    /// ``0.0`` = clean; ``0.3`` = soft; ``0.7`` = hard; ``1.0`` = critical.
+    #[getter]
+    fn severity(&self) -> f32 {
+        self.inner.severity
+    }
+
+    /// Pattern names that fired in the most recent tool result.
+    #[getter]
+    fn patterns(&self, py: Python<'_>) -> PyResult<Py<PyList>> {
+        let items: Vec<Py<pyo3::types::PyString>> = self
+            .inner
+            .patterns
+            .iter()
+            .map(|p| Ok(pyo3::types::PyString::new(py, p).unbind()))
+            .collect::<PyResult<_>>()?;
+        Ok(PyList::new(py, items)?.unbind())
+    }
+
+    /// Consecutive clean tool results at the end of history (``0`` if last failed).
+    #[getter]
+    fn no_error_streak(&self) -> u32 {
+        self.inner.no_error_streak
+    }
+
+    /// Edit-type tool calls in the conversation (refinement work).
+    #[getter]
+    fn edit_count(&self) -> u32 {
+        self.inner.edit_count
+    }
+
+    /// Write/create-type tool calls in the conversation (scaffolding work).
+    #[getter]
+    fn write_count(&self) -> u32 {
+        self.inner.write_count
+    }
+
+    /// Read-type tool calls (Read tool + read-like Bash inspections).
+    #[getter]
+    fn read_count(&self) -> u32 {
+        self.inner.read_count
+    }
+
+    /// TodoWrite calls — Opus struggle signal used by the strong-default drop gate.
+    #[getter]
+    fn todowrite_count(&self) -> u32 {
+        self.inner.todowrite_count
+    }
+
+    /// Edit-type tool calls in the most recent 3 tool calls (sliding window).
+    #[getter]
+    fn recent_edit_count(&self) -> u32 {
+        self.inner.recent_edit_count
+    }
+
+    /// Write/create-type tool calls in the most recent 3 tool calls (sliding window).
+    #[getter]
+    fn recent_write_count(&self) -> u32 {
+        self.inner.recent_write_count
+    }
+
+    /// Read-type tool calls in the most recent 3 tool calls (sliding window).
+    #[getter]
+    fn recent_read_count(&self) -> u32 {
+        self.inner.recent_read_count
+    }
+
+    /// TodoWrite calls in the most recent 3 tool calls (sliding window).
+    #[getter]
+    fn recent_todowrite_count(&self) -> u32 {
+        self.inner.recent_todowrite_count
+    }
+
+    /// Consecutive trailing `Other`-category tool calls (build-pit proxy).
+    #[getter]
+    fn pure_bash_streak(&self) -> u32 {
+        self.inner.pure_bash_streak
+    }
+
+    /// ``True`` when a recent tool result contained passing test output.
+    #[getter]
+    fn tests_passed(&self) -> bool {
+        self.inner.tests_passed
+    }
+
+    /// Total messages in the conversation (turn-depth proxy).
+    #[getter]
+    fn turn_depth(&self) -> u32 {
+        self.inner.turn_depth
+    }
+
+    /// Character count of the last user message (current-ask size).
+    #[getter]
+    fn prompt_char_count(&self) -> u32 {
+        self.inner.prompt_char_count
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "ToolResultSignal(severity={:.2}, streak={}, edit={}, write={}, tests_passed={})",
+            self.inner.severity,
+            self.inner.no_error_streak,
+            self.inner.edit_count,
+            self.inner.write_count,
+            self.inner.tests_passed,
+        )
+    }
+}
+
+impl PyToolResultSignal {
+    fn from_core(inner: ToolResultSignal) -> Self {
+        Self { inner }
+    }
+}
+
+/// Returns the :class:`ToolResultSignal` stamped by a :class:`DimensionCollector` run.
+///
+/// Returns ``None`` when the collector has not run on this context yet.
+#[pyfunction]
+fn get_tool_result_signal(ctx: PyRef<'_, PyProxyContext>) -> PyResult<Option<PyToolResultSignal>> {
+    Ok(ctx
+        .get_cloned::<ToolResultSignal>()?
+        .map(PyToolResultSignal::from_core))
+}
+
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyDimensionScore>()?;
     module.add_class::<PyContextSignals>()?;
     module.add_class::<PyScoringConfig>()?;
     module.add_class::<PyDimensionCollector>()?;
+    module.add_class::<PyResponseFlag>()?;
+    module.add_class::<PyResponseSignals>()?;
+    module.add_class::<PyResponseSignalCollector>()?;
+    module.add_class::<PyToolResultSignal>()?;
     module.add_function(wrap_pyfunction!(get_context_signals, module)?)?;
+    module.add_function(wrap_pyfunction!(get_response_signals, module)?)?;
+    module.add_function(wrap_pyfunction!(extract_response_signals, module)?)?;
+    module.add_function(wrap_pyfunction!(get_tool_result_signal, module)?)?;
     Ok(())
 }

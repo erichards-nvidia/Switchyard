@@ -283,7 +283,6 @@ class DimensionScore:
 class ContextSignals:
     dimensions: list[DimensionScore]
     token_count_estimate: int
-    agentic_score: float
 
 
 class ScoringConfig:
@@ -302,15 +301,67 @@ class ScoringConfig:
         reference_keywords: Iterable[str] = (),
         negation_keywords: Iterable[str] = (),
         domain_specific_keywords: Iterable[str] = (),
-        agentic_task_keywords: Iterable[str] = (),
     ) -> None: ...
 
 
 class DimensionCollector(RequestProcessor):
-    def __init__(self, config: ScoringConfig | None = None) -> None: ...
+    def __init__(
+        self,
+        config: ScoringConfig | None = None,
+        *,
+        recent_window: int | None = None,
+    ) -> None: ...
 
 
 def get_context_signals(ctx: ProxyContext) -> ContextSignals | None: ...
+
+
+class ToolResultSignal:
+    severity: float
+    patterns: tuple[str, ...]
+    turn_depth: int
+    write_count: int
+    edit_count: int
+    read_count: int
+    todowrite_count: int
+    recent_write_count: int
+    recent_edit_count: int
+    recent_read_count: int
+    recent_todowrite_count: int
+    pure_bash_streak: int
+    no_error_streak: int
+    tests_passed: bool
+    prompt_char_count: int
+
+
+def get_tool_result_signal(ctx: ProxyContext) -> ToolResultSignal | None: ...
+
+
+class ResponseFlag:
+    MALFORMED_TOOL_CALL_JSON: ClassVar[ResponseFlag]
+    EMPTY_RESPONSE: ClassVar[ResponseFlag]
+    TRUNCATED_COMPLETION: ClassVar[ResponseFlag]
+    MISSING_REQUIRED_ARGS: ClassVar[ResponseFlag]
+
+    def __eq__(self, other: object) -> bool: ...
+    def __hash__(self) -> int: ...
+
+
+class ResponseSignals:
+    flags: list[ResponseFlag]
+
+    def has_failures(self) -> bool: ...
+    def contains(self, flag: ResponseFlag) -> bool: ...
+
+
+class ResponseSignalCollector(ResponseProcessor):
+    def __init__(self) -> None: ...
+
+
+def get_response_signals(ctx: ProxyContext) -> ResponseSignals | None: ...
+
+
+def extract_response_signals(body: dict[str, Any] | None) -> ResponseSignals: ...
 
 
 __all__: list[str]

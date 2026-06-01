@@ -152,6 +152,15 @@ Override knobs (all available on claude/codex/openclaw):
 
 The classifier itself is *not* registered as a user-selectable tier — it's the routing logic, not a destination. Claude Code's `/model` picker still surfaces the strong and weak models as direct overrides.
 
+## Advanced: signal-driven cascade
+
+For Claude Code in particular, [cascade routing](cascade_routing.md) tends to
+beat probability-based splits: the picker reads tool-result history to decide
+when the agent has moved from exploration to mechanical implementation, then
+swaps to the cheap tier only for those turns. On TBLite-100 the recommended
+`cascade_weak_default` config (write-heavy gate only) ties all-Opus accuracy
+at 58% of the cost.
+
 ## Advanced: RouteLLM strong/weak routing
 
 For intelligent strong/weak routing instead of pinning to a single model, use the `random_routing_recipe` with RouteLLM. It routes traffic between two models with configurable probabilities — PinchBench shows 90.0% top accuracy vs 88.7% all-strong, essentially free cost savings.
