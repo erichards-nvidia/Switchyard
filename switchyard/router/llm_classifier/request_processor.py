@@ -172,8 +172,8 @@ class LLMClassifierConfig(BaseModel):
     server's stderr is captured to a per-run log file and the lines are
     grepped post-hoc to tally tier-selection distributions. **Disabled
     by callers that share stderr with an interactive TUI** (e.g. the
-    ``switchyard launch claude --deterministic`` /
-    ``launch codex --deterministic`` paths, where the proxy runs in
+    ``switchyard launch claude`` / ``launch codex`` paths (LLM-classifier
+    routing is their default), where the proxy runs in
     the same process as the spawned coding agent and bare stderr writes
     bleed into the agent's terminal rendering). Toggled off in
     :class:`DeterministicRoutingFactory` for that reason."""

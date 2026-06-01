@@ -1,6 +1,6 @@
 # CLI Reference
 
-This page is the canonical reference for every `switchyard` subcommand. It mirrors the output of `switchyard --help` and `switchyard <verb> --help` — if you spot drift, file a docs ticket. Tutorials and recipes live in [Getting Started](GETTING_STARTED.md) and [Claude Code Routing](claude_code_routing.md); this page is reference material only.
+This page is the canonical reference for every `switchyard` subcommand. It mirrors the output of `switchyard --help` and `switchyard <verb> --help` — if you spot drift, file a docs ticket. Tutorials and recipes live in [Getting Started](GETTING_STARTED.md); this page is reference material only.
 
 ## Verbs at a glance
 
@@ -32,15 +32,15 @@ Routing policies that used to be standalone CLI verbs (`passthrough`, `random-ro
 | Flag | Purpose |
 |---|---|
 | `--model ID` | Single-model passthrough. Every request is rewritten to `model=ID` and forwarded to `--base-url`. |
-| `--routing-profiles PATH` | Path to a routing-profile YAML bundle. Each entry under `routes:` builds its own chain (`passthrough`, `random_routing`, `routellm`, `latency_service`, or `noop`). Falls back to the path persisted by `configure --routing-profiles PATH` when omitted. |
+| `--routing-profiles PATH` | Path to a routing-profile YAML bundle. Each entry under `routes:` builds its own chain (`model`, `passthrough`, `random_routing`, `routellm`, `cascade`, `deterministic`, `latency_service`, or `noop`). Falls back to the path persisted by `configure --routing-profiles PATH` when omitted. |
 
 On the launchers, the two flags are alternative entry points: pass `--model` for single-model use, `--routing-profiles` for a YAML bundle. The first YAML route becomes the initial launcher model when `--model` is omitted.
 
-### Deterministic routing (launchers only)
+### LLM-as-classifier routing (launchers only)
 
-LLM-classifier deterministic routing — a per-request classifier picks strong vs. weak instead of a coin flip.
+LLM-as-classifier routing — a per-request classifier picks strong vs. weak instead of a coin flip.
 
-For `launch claude` and `launch codex`, this is the **implicit default** when neither `--model` nor `--routing-profiles` is given. The validated coding-agent trio fills in:
+For `launch claude`, `launch codex`, and `launch openclaw`, this is the **implicit default** when neither `--model` nor `--routing-profiles` is given. The validated coding-agent trio fills in:
 
 - Strong: `aws/anthropic/bedrock-claude-opus-4-7`
 - Weak: `nvidia/nvidia/nemotron-3-super-v3`
@@ -48,25 +48,26 @@ For `launch claude` and `launch codex`, this is the **implicit default** when ne
 
 > **Known issue (Claude Code + MCP):** Bedrock enforces a 64-char `toolSpec.name` cap; Claude Code's MCP bridge injects names like `mcp__plugin_microsoft_docs_microsoft_learn__microsoft_code_sample_search` (72 chars), producing `BedrockException` 400s on tool-bearing requests until a request-side rewriter lands. Swap to `--model azure/anthropic/claude-opus-4-6` or a routing-profile YAML if you hit this.
 
-For `launch openclaw`, deterministic routing is **opt-in** via `--deterministic`.
+The tier overrides tune the default trio without writing a full YAML bundle:
 
 | Flag | Purpose |
 |---|---|
-| `--deterministic` | (openclaw only) Enable the LLM-classifier router. Defaults to the validated coding-agent trio. Mutually exclusive with `--routing-profiles` and `--plan-execute`. |
 | `--weak-model ID` | Override the weak-tier model id (default: `nvidia/nvidia/nemotron-3-super-v3`). |
 | `--classifier-model ID` | Override the classifier LLM (default: `nvidia/deepseek-ai/deepseek-v4-flash`). |
 | `--profile NAME` | Classifier profile: `general`, `coding_agent` (default), or `openclaw`. |
 | `--classifier-min-confidence FLOAT` | Tier-selector confidence floor in `[0.0, 1.0]`. Below this, fall back to the strong tier. Default `0.0`. |
 
-Passing `--model X` or `--routing-profiles FILE` on `launch claude` / `launch codex` opts out of the deterministic default.
+Passing `--model X` or `--routing-profiles FILE` opts out of the LLM-as-classifier default.
 
 ### Plan-execute (launchers only)
+
+> **⚠️ Deprecated.** The `--plan-execute` launcher flag will be removed; plan-execute will be configured through a `--routing-profiles` YAML route bundle instead. It is documented here for the current release but should not be relied on for new setups.
 
 Opt the launcher into the strong-planner / weak-executor chain. Each turn a strong planner emits a decomposition (cadence 2 by default); the plan is prefilled as an `assistant` turn so a cheap executor continues from it. The rationale (paraphrased from commit `ca5fcd8a`): planning is the high-leverage cognitive task and a bad plan poisons the run, so it's worth paying a strong model for, while well-decomposed steps are mechanical enough for a cheap executor — and for multi-step tasks the executor cost dominates, so cheap execution is where the savings come from.
 
 | Flag | Purpose |
 |---|---|
-| `--plan-execute` | Enable plan-execute. Defaults bake a validated planner+executor pairing: planner = `azure/anthropic/claude-opus-4-6`, executor = `nvidia/nvidia/nemotron-3-super-v3`, cadence_n = 2. Mutually exclusive with `--routing-profiles` and `--deterministic`. |
+| `--plan-execute` | **(deprecated — this launcher flag will be removed; use a `--routing-profiles` YAML bundle instead)** Enable plan-execute. Defaults bake a validated planner+executor pairing: planner = `azure/anthropic/claude-opus-4-6`, executor = `nvidia/nvidia/nemotron-3-super-v3`, cadence_n = 2. Opts out of the default LLM-as-classifier routing; mutually exclusive with `--routing-profiles`. |
 | `--model ID` | Override the **executor** model (the model the user is talking to). The planner is held on the preset. To vary the planner, author a YAML route bundle and pass `--routing-profiles`. |
 
 Example dry-run:
@@ -136,7 +137,7 @@ Most verbs resolve the API key in this order, stopping at the first non-empty va
 2. `$NVIDIA_BASE_URL`
 3. `$OPENAI_BASE_URL`
 4. `secrets/secrets.json` → same section traversal as the API key
-5. Default: NVIDIA Inference Hub (`https://integrate.api.nvidia.com/v1`)
+5. Default: NVIDIA Inference Hub (`https://inference-api.nvidia.com/v1`)
 
 ### `secrets.json` format
 
@@ -144,7 +145,7 @@ Most verbs resolve the API key in this order, stopping at the first non-empty va
 {
   "nvidia": {
     "api_key": "nvapi-...",
-    "base_url": "https://integrate.api.nvidia.com/v1"
+    "base_url": "https://inference-api.nvidia.com/v1"
   },
   "openai": {
     "api_key": "sk-..."
@@ -232,22 +233,22 @@ switchyard launch claude [--model ID | --routing-profiles PATH]
                          [-- CLAUDE_ARGS...]
 ```
 
-With no `--model` and no `--routing-profiles`, `launch claude` defaults to **LLM-classifier deterministic routing** with the validated coding-agent trio (Opus 4.7 + Nemotron-3 Super + DeepSeek V4 Flash classifier). See [Deterministic routing](#deterministic-routing-launchers-only).
+With no `--model` and no `--routing-profiles`, `launch claude` defaults to **LLM-as-classifier routing** with the validated coding-agent trio (Opus 4.7 + Nemotron-3 Super + DeepSeek V4 Flash classifier). See [LLM-as-classifier routing](#llm-as-classifier-routing-launchers-only).
 
 **Flags**
 
 | Flag | Source |
 |---|---|
-| `--model`, `--routing-profiles` | [Routing](#routing). Neither is required — omit both for the deterministic default. Either flag opts out of deterministic mode. |
+| `--model`, `--routing-profiles` | [Routing](#routing). Neither is required — omit both for the LLM-as-classifier default. Either flag opts out of LLM-as-classifier mode. |
 | `--api-key`, `--base-url` | [Credentials](#credentials-and-endpoint). |
-| `--weak-model`, `--classifier-model`, `--profile`, `--classifier-min-confidence` | [Deterministic routing](#deterministic-routing-launchers-only) — override individual tiers of the default trio. |
+| `--weak-model`, `--classifier-model`, `--profile`, `--classifier-min-confidence` | [LLM-as-classifier routing](#llm-as-classifier-routing-launchers-only) — override individual tiers of the default trio. |
 | `--plan-execute` | [Plan-execute](#plan-execute-launchers-only). |
 | `--enable-intake` and overrides | [Intake sink](#intake-sink-launchers-only). |
 | `--port PORT` | Proxy port (default: auto-pick free port). |
 | `--timeout SECONDS` | Request timeout for the backend LLM client. |
 | `--reconfigure` | Run Claude setup before launching, even if defaults already exist. |
 | `--dry-run` | Print resolved launch settings without starting the proxy or Claude. |
-| `--smoke` | Smoke-test mode. Start the proxy, run one `claude -p "<smoke>" --max-turns 1` round-trip, assert exit `0`, and exit. Replaces the old `switchyard verify claude` subcommand. Uses the primary tier model; routing-profile / deterministic complexity is ignored for the smoke step. |
+| `--smoke` | Smoke-test mode. Start the proxy, run one `claude -p "<smoke>" --max-turns 1` round-trip, assert exit `0`, and exit. Replaces the old `switchyard verify claude` subcommand. Uses the primary tier model; routing-profile / LLM-as-classifier complexity is ignored for the smoke step. |
 | `--no-tui` | First-run setup: use plain prompts instead of the TUI selector. |
 | `--no-model-discovery` | First-run setup: skip `GET /models` and type the model manually. |
 | `CLAUDE_ARGS` | Anything after `--` is forwarded verbatim to `claude`. |
@@ -261,16 +262,16 @@ With no `--model` and no `--routing-profiles`, `launch claude` defaults to **LLM
 **Examples**
 
 ```bash
-# Default — LLM-classifier deterministic routing with the validated coding-agent trio
+# Default — LLM-as-classifier routing with the validated coding-agent trio
 switchyard launch claude
 
-# Single-model passthrough (opts out of deterministic)
+# Single-model passthrough (opts out of LLM-as-classifier routing)
 switchyard launch claude --model nvidia/moonshotai/kimi-k2.5
 
-# Use a routing bundle (opts out of deterministic)
+# Use a routing bundle (opts out of LLM-as-classifier routing)
 switchyard launch claude --routing-profiles ~/.config/switchyard/profiles.yaml
 
-# Override the weak tier of the deterministic default
+# Override the weak tier of the LLM-as-classifier default
 switchyard launch claude --weak-model nvidia/moonshotai/kimi-k2.5
 
 # Plan-execute: strong planner + weak executor
@@ -303,7 +304,7 @@ switchyard launch codex [--model ID | --routing-profiles PATH]
                         [-- CODEX_ARGS...]
 ```
 
-The flag set is identical to [`launch claude`](#switchyard-launch-claude), including the deterministic default when no `--model` or `--routing-profiles` is given. `CODEX_ARGS` are forwarded verbatim to `codex`.
+The flag set is identical to [`launch claude`](#switchyard-launch-claude), including the LLM-as-classifier default when no `--model` or `--routing-profiles` is given. `CODEX_ARGS` are forwarded verbatim to `codex`.
 
 **Provider override on the spawned `codex` process**
 
@@ -312,7 +313,7 @@ The flag set is identical to [`launch claude`](#switchyard-launch-claude), inclu
 **Examples**
 
 ```bash
-switchyard launch codex                                         # deterministic default
+switchyard launch codex                                         # LLM-as-classifier default
 switchyard launch codex --model openai/openai/gpt-5.2
 switchyard launch codex --plan-execute
 switchyard launch codex --plan-execute --model my/custom-executor
@@ -322,15 +323,17 @@ switchyard launch codex --model openai/openai/gpt-5.2 -- exec "explain this file
 
 ## `switchyard launch openclaw`
 
-For [OpenClaw](https://github.com/openclaw/openclaw). OpenClaw talks to the proxy via OpenAI Chat Completions (`/v1/chat/completions`); the chain translates as needed for the upstream backend. Unlike `launch claude` / `launch codex`, deterministic routing is **opt-in** here via `--deterministic`; without it `--model` or `--routing-profiles` is required.
+For [OpenClaw](https://github.com/openclaw/openclaw). OpenClaw talks to the proxy via OpenAI Chat Completions (`/v1/chat/completions`); the chain translates as needed for the upstream backend. Like `launch claude` / `launch codex`, `launch openclaw` defaults to LLM-as-classifier routing when no `--model` or `--routing-profiles` is given; either flag opts out.
 
 **Synopsis**
 
 ```text
-switchyard launch openclaw (--model ID | --routing-profiles PATH | --deterministic)
+switchyard launch openclaw [--model ID | --routing-profiles PATH]
                            [--base-url URL] [--api-key VALUE]
                            [--port PORT] [--timeout SECONDS]
-                           [--deterministic [DETERMINISTIC OVERRIDES]]
+                           [--weak-model ID] [--classifier-model ID]
+                           [--profile {general,coding_agent,openclaw}]
+                           [--classifier-min-confidence FLOAT]
                            [--plan-execute]
                            [--enable-intake [INTAKE OVERRIDES]]
                            [--reconfigure] [--dry-run] [--smoke]
@@ -349,8 +352,8 @@ The tempdir is removed when `openclaw` exits, including on Ctrl-C.
 **Examples**
 
 ```bash
+switchyard launch openclaw                                      # LLM-as-classifier default
 switchyard launch openclaw --model openai/openai/gpt-5.2
-switchyard launch openclaw --deterministic
 switchyard launch openclaw --plan-execute
 switchyard launch openclaw --smoke --model nvidia/moonshotai/kimi-k2.5
 switchyard launch openclaw --model openai/openai/gpt-5.2 -- --message "Hello"
@@ -483,5 +486,4 @@ switchyard verify --api-key sk-... --base-url https://api.openai.com/v1
 ## See also
 
 - [Getting Started](GETTING_STARTED.md) — install Switchyard and run your first request.
-- [Claude Code Routing](claude_code_routing.md) — deep dive on routing Claude Code traffic, including the deterministic LLM-classifier router.
 - [Architecture](ARCHITECTURE.md) — the four-role chain and how protocol translation works internally.

@@ -93,7 +93,7 @@ class CustomResponseProcessor(ResponseProcessor):
 
 ### 4. TranslationEngine
 
-**Method:** `async translate(ctx: ProxyContext, request: ChatRequest, response: ChatResponse) -> Any`
+**Method:** `async translate(ctx: ProxyContext, request: ChatRequest, response: ChatResponse) -> TranslatedResponse`
 
 Converts the backend `ChatResponse` to the client's original request format. The Python object is a thin wrapper over the Rust translation engine from `crates/switchyard-translation`.
 
@@ -219,14 +219,14 @@ switchyard = SwitchyardRecipes.passthrough_recipe(
     base_url="https://api.openai.com/v1",
 )
 
-# Random routing: 50/50 between two models
-switchyard = SwitchyardRecipes.random_routing_recipe(
-    api_key="sk-...",
-    base_url="https://api.openai.com/v1",
-    strong_model="gpt-4o",
-    weak_model="gpt-4o-mini",
-    strong_probability=0.5,
-)
+# Random routing: weighted strong/weak coin
+switchyard = SwitchyardRecipes.random_routing_recipe(random_config)        # RandomRoutingConfig
+
+# Cascade: signal-driven weak/strong escalation per request
+switchyard = SwitchyardRecipes.cascade_recipe(cascade_config)              # CascadeConfig
+
+# LLM-as-classifier: a classifier LLM picks the tier per request
+switchyard = SwitchyardRecipes.deterministic_routing_recipe(routing_config)  # DeterministicRoutingConfig
 ```
 
 See `switchyard/lib/recipes.py` for all available recipes.

@@ -95,14 +95,14 @@ def build_deterministic_routing_config(
     backend_format: BackendFormat,
     timeout: float | None,
 ) -> DeterministicRoutingConfig:
-    """Layer ``--deterministic`` CLI overrides on top of the shipping preset.
+    """Layer LLM-as-classifier CLI overrides on top of the shipping preset.
 
     The shipping preset (``DeterministicRoutingPresets.coding_agent_default``)
     is the validated TB-Lite trio. We start from it and override only the
-    fields the user explicitly supplied so ``switchyard launch claude
-    --deterministic`` works with zero flags, while ``--model`` /
-    ``--weak-model`` / ``--classifier-model`` / ``--profile`` /
-    ``--classifier-min-confidence`` each replace one piece.
+    fields the user explicitly supplied so ``switchyard launch claude``
+    works with zero flags, while ``--model`` / ``--weak-model`` /
+    ``--classifier-model`` / ``--profile`` / ``--classifier-min-confidence``
+    each replace one piece.
 
     Args:
         route: Resolved :class:`LaunchRouteConfig`. ``route.model`` and

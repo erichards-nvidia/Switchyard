@@ -77,17 +77,6 @@ def resolve_launch_connectivity(
     return connectivity.api_key, connectivity.base_url
 
 
-def _deterministic_mode_requested(args: argparse.Namespace) -> bool:
-    """Return ``True`` when openclaw explicitly opted into deterministic routing.
-
-    This only applies to ``launch openclaw``, which keeps ``--deterministic``
-    as an opt-in flag. For ``launch claude`` / ``launch codex``, deterministic
-    routing is the implicit default — use :func:`_is_deterministic_launch`
-    instead, which considers configured model and routing-profiles state.
-    """
-    return bool(getattr(args, "deterministic", False))
-
-
 def _plan_execute_mode_requested(args: argparse.Namespace) -> bool:
     """Return ``True`` when the launcher should use the plan-execute chain."""
     return bool(getattr(args, "plan_execute", False))
@@ -110,11 +99,10 @@ def _is_deterministic_launch(
     :func:`launch_requirements_satisfied`); the resolver inspects
     ``args.model`` and the saved single-model config directly.
 
-    For ``openclaw``: deterministic remains opt-in via ``--deterministic``.
+    For ``openclaw``: same implicit default as claude/codex (the legacy
+    ``--deterministic`` opt-in flag was removed).
     """
-    if target == "openclaw":
-        return _deterministic_mode_requested(args)
-    if target not in ("claude", "codex"):
+    if target not in ("claude", "codex", "openclaw"):
         return False
     if routing_profiles:
         return False
@@ -195,9 +183,8 @@ def launch_requirements_satisfied(
     routing_profiles = getattr(args, "routing_profiles", None)
     # --plan-execute is self-sufficient: the preset bundle supplies all
     # model ids — only the primary API key has to come from the user.
-    # Deterministic launches are handled below via _is_deterministic_launch
-    # (it covers both openclaw's explicit --deterministic and the implicit
-    # claude/codex default).
+    # LLM-classifier launches are handled below via _is_deterministic_launch
+    # (the implicit default for claude/codex/openclaw).
     if _plan_execute_mode_requested(args):
         launch_credentials = load_user_credentials().launch_target(
             cast(LaunchTarget, target),
@@ -208,12 +195,10 @@ def launch_requirements_satisfied(
     configured_launch = user_config.launch_target(target_key)
     configured_route = configured_launch.effective_route()
     launch_credentials = load_user_credentials().launch_target(target_key)
-    # Deterministic is self-sufficient: the preset bundle supplies models,
-    # profile, classifier — only the primary API key has to come from the
-    # user. Two ways to land here:
-    #   * openclaw: user passed --deterministic (explicit opt-in).
-    #   * claude/codex: no --model and no routing-profiles configured at
-    #     all — deterministic is the implicit default.
+    # LLM-classifier routing is self-sufficient: the preset bundle supplies
+    # models, profile, classifier — only the primary API key has to come from
+    # the user. We land here for claude/codex/openclaw when no --model and no
+    # routing-profiles are configured — the implicit default.
     if _is_deterministic_launch(
         target=target, args=args, route=None, routing_profiles=routing_profiles,
     ):
@@ -954,8 +939,8 @@ def cmd_launch_openclaw(args: argparse.Namespace) -> None:
     """Start a proxy and spawn ``openclaw chat`` against it.
 
     Same shape as :func:`cmd_launch_claude` / :func:`cmd_launch_codex`:
-    single ``--model``, ``--routing-profiles FILE``, or
-    ``--deterministic``. The launcher writes a transient
+    LLM-classifier routing by default, or single ``--model`` /
+    ``--routing-profiles FILE`` to opt out. The launcher writes a transient
     ``openclaw.json`` in a tempdir and points OpenClaw at it via
     ``OPENCLAW_STATE_DIR`` / ``OPENCLAW_HOME`` / ``OPENCLAW_CONFIG_PATH``
     — the user's real ``~/.openclaw/`` (sessions, channels, plugins)
@@ -973,27 +958,21 @@ def cmd_launch_openclaw(args: argparse.Namespace) -> None:
 
     ensure_system_ssl_trust()
 
-    deterministic = _deterministic_mode_requested(args)
     plan_execute = _plan_execute_mode_requested(args)
-    if deterministic and plan_execute:
-        raise SystemExit(
-            "launch openclaw: --deterministic and --plan-execute are "
-            "mutually exclusive."
-        )
+    # CLI --routing-profiles wins; the saved bundle is consulted only when no
+    # --model is on the CLI. --plan-execute skips the saved-bundle fallback so
+    # the mutex below fires only on an explicit --routing-profiles CLI flag.
     routing_profiles = (
         getattr(args, "routing_profiles", None)
-        if (deterministic or plan_execute)
+        if plan_execute
         else _resolve_routing_profiles(args)
     )
-    if deterministic and routing_profiles:
-        raise SystemExit(
-            "launch openclaw: --deterministic and --routing-profiles are "
-            "mutually exclusive."
-        )
     if plan_execute and routing_profiles:
         raise SystemExit(
             "launch openclaw: --plan-execute and --routing-profiles are "
-            "mutually exclusive."
+            "mutually exclusive. --plan-execute is shorthand for a built-in "
+            "strong-planner/weak-executor chain; --routing-profiles loads a "
+            "user YAML bundle."
         )
     if not args.dry_run and not getattr(args, "smoke", False):
         maybe_bootstrap_launch_config(
@@ -1007,6 +986,12 @@ def cmd_launch_openclaw(args: argparse.Namespace) -> None:
     configured_route = configured_launch.effective_route()
     _warn_if_legacy_random_config(configured_route, target="openclaw")
     route = route_from_launch_args(args, configured_route)
+    # LLM-classifier routing is the implicit default for ``launch openclaw``
+    # when neither single-model passthrough, a routing-profiles bundle, nor
+    # --plan-execute is in play.
+    deterministic = not plan_execute and _is_deterministic_launch(
+        target="openclaw", args=args, route=route, routing_profiles=routing_profiles,
+    )
     if (
         not deterministic
         and not plan_execute

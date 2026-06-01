@@ -87,9 +87,8 @@ cost on the 100-task `openthoughts-tblite@2.0` sweep at 2026-05). Concrete shipp
   (`DeterministicRoutingPresets.coding_agent_default` returns the validated trio).
 - **Recipe** — `SwitchyardRecipes.deterministic_routing_recipe(config)` in
   `switchyard/lib/recipes.py`.
-- **Launcher CLI** — `switchyard launch claude --deterministic` and
-  `switchyard launch codex --deterministic` (see
-  `docs/claude_code_routing.md`).
+- **Launcher CLI** — `switchyard launch claude` and
+  `switchyard launch codex` (LLM-classifier routing is their default).
 
 Benchmark runs now go through `benchmark/run-baseline.sh` with a checked-in
 `switchyard serve --routing-profiles ...` profile so each run captures a manifest and

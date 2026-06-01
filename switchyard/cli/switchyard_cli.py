@@ -148,12 +148,12 @@ _DETERMINISTIC_PROFILE_CHOICES = ("general", "coding_agent", "openclaw")
 def _add_launch_deterministic_override_args(parser: argparse.ArgumentParser) -> None:
     """Attach the deterministic-trio override knobs to a ``launch`` subparser.
 
-    Used by ``launch claude`` and ``launch codex``, where deterministic
-    LLM-classifier routing is the implicit default — these flags let
+    Used by ``launch claude``, ``launch codex``, and ``launch openclaw``,
+    where LLM-classifier routing is the implicit default — these flags let
     users tune the validated TB-Lite trio without writing a full
     routing-profiles YAML. They have no effect when ``--model X`` or
-    ``--routing-profiles FILE`` opts the launcher out of deterministic
-    mode.
+    ``--routing-profiles FILE`` opts the launcher out of LLM-classifier
+    routing.
     """
     parser.add_argument(
         "--weak-model",
@@ -198,52 +198,35 @@ def _add_launch_deterministic_override_args(parser: argparse.ArgumentParser) -> 
     )
 
 
-def _add_launch_deterministic_args(parser: argparse.ArgumentParser) -> None:
-    """Attach ``--deterministic`` and its override knobs to a ``launch`` subparser.
-
-    Used by ``launch openclaw`` only, where deterministic routing is
-    still opt-in via ``--deterministic``. Claude and Codex launchers
-    default to deterministic and use :func:`_add_launch_deterministic_override_args`
-    instead.
-    """
-    parser.add_argument(
-        "--deterministic",
-        action="store_true",
-        help=(
-            "Route via the LLM-classifier deterministic router. The "
-            "classifier (DeepSeek V4 Flash by default) inspects each "
-            "request and picks strong or weak per the coding-agent "
-            "profile — content-aware, not a coin flip. Zero other flags "
-            "needed: strong/weak/classifier default to the validated "
-            "TB-Lite trio. Mutually exclusive with --routing-profiles."
-        ),
-    )
-    _add_launch_deterministic_override_args(parser)
-
-
 def _add_launch_plan_execute_args(parser: argparse.ArgumentParser) -> None:
     """Attach ``--plan-execute`` to a ``launch`` subparser.
+
+    .. deprecated::
+        The ``--plan-execute`` launcher flag will be removed; plan-execute
+        will be configured through a ``--routing-profiles`` YAML bundle.
 
     Opt-in flag for the strong-planner + weak-executor chain. Zero other
     knobs needed — the planner / executor models default to
     :meth:`PlanExecutePresets.coding_agent_default` (Azure Opus 4.6 as
     planner, NVIDIA Nemotron 3 Super v3 as executor, cadence 2). The
     existing ``--model`` flag overrides the executor when supplied —
-    planner overrides go in a YAML route bundle. Mutually exclusive with
-    ``--deterministic`` and ``--routing-profiles``.
+    planner overrides go in a YAML route bundle. Opts out of the default
+    LLM-classifier routing; mutually exclusive with ``--routing-profiles``.
     """
     parser.add_argument(
         "--plan-execute",
         action="store_true",
         help=(
+            "[DEPRECATED — this launcher flag will be removed; configure "
+            "plan-execute via a --routing-profiles YAML bundle] "
             "Route via the plan-execute chain: a strong planner emits a "
             "decomposition each turn (cadence 2 by default), which is "
             "prefilled as an assistant turn so a cheap executor "
             "continues from there. Defaults are baked: Azure Opus 4.6 "
             "(planner) + NVIDIA Nemotron 3 Super v3 (executor). Use "
             "--model to override the executor; planner overrides go in "
-            "a YAML route bundle. Mutually exclusive with --deterministic "
-            "and --routing-profiles."
+            "a YAML route bundle. Opts out of the default LLM-classifier "
+            "routing; mutually exclusive with --routing-profiles."
         ),
     )
 
@@ -1068,14 +1051,18 @@ def _build_parser() -> argparse.ArgumentParser:
             "(/v1/chat/completions); the proxy translates as needed for "
             "the upstream backend. Proxy and the transient workspace "
             "are torn down when openclaw exits.\n\n"
-            "Two modes:\n"
+            "Routing:\n"
+            "  (no flags)                 LLM-classifier routing — a "
+            "classifier rates each request and dispatches to a strong or "
+            "weak tier (validated coding-agent trio by default). This is "
+            "the implicit default.\n"
             "  --model X                  single-model passthrough — every "
             "request is rewritten to model=X and forwarded to --base-url. "
-            "Falls back to the configured OpenClaw model when omitted.\n"
+            "Opts out of LLM-classifier routing.\n"
             "  --routing-profiles PATH    serve a YAML bundle of routes "
-            "(random, RouteLLM, latency-service, passthrough, …) on top of "
-            "the launcher. --model becomes optional — the first YAML route "
-            "is used as the initial OpenClaw model."
+            "(random, RouteLLM, cascade, latency-service, passthrough, …) on "
+            "top of the launcher. --model becomes optional — the first YAML "
+            "route is used as the initial OpenClaw model."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -1145,7 +1132,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "uses the primary tier model for the smoke check."
         ),
     )
-    _add_launch_deterministic_args(ow)
+    _add_launch_deterministic_override_args(ow)
     _add_launch_plan_execute_args(ow)
     _add_launch_intake_args(ow)
     ow.add_argument(

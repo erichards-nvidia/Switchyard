@@ -575,19 +575,44 @@ class TestLaunchOpenclaw:
 
         assert captured["openclaw_args"] == ["--verbose"]
 
-    def test_missing_model_raises_systemexit(self, monkeypatch, tmp_path):
-        """A configured model or ``--model`` is required."""
+    def test_no_model_defaults_to_classifier(self, monkeypatch, tmp_path):
+        """No ``--model`` no longer errors — it defaults to LLM-classifier
+        routing, the same implicit default as ``launch claude`` / ``codex``.
+        """
         from switchyard.cli.switchyard_cli import (
             _build_parser,
             _cmd_launch_openclaw,
         )
 
         monkeypatch.setenv("SWITCHYARD_CONFIG_DIR", str(tmp_path))
+
+        def fake_passthrough(**_kwargs):
+            raise AssertionError(
+                "no --model should default to the classifier launcher, "
+                "not single-model passthrough",
+            )
+
+        def fake_classifier(**_kwargs):
+            raise SystemExit(0)
+
+        monkeypatch.setattr(
+            "switchyard.cli.launch_command.resolve_launch_connectivity",
+            lambda args, **_kw: ("sk-test", "https://inference-api.nvidia.com/v1"),
+        )
+        monkeypatch.setattr(
+            "switchyard.cli.launchers.openclaw_launcher.launch_openclaw",
+            fake_passthrough,
+        )
+        monkeypatch.setattr(
+            "switchyard.cli.launchers.openclaw_launcher."
+            "launch_openclaw_deterministic_routing",
+            fake_classifier,
+        )
         parser = _build_parser()
         args = parser.parse_args([
             "launch", "openclaw", "--api-key", "sk-test",
         ])
-        with pytest.raises(SystemExit, match="pass --model"):
+        with pytest.raises(SystemExit):
             _cmd_launch_openclaw(args)
 
     def test_proxy_never_ready_returns_error(self, monkeypatch, tmp_path):

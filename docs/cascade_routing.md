@@ -231,7 +231,5 @@ jq -s '.[0] + {cascade: .[1]}' \
 
 - [Architecture](ARCHITECTURE.md) — the four-role chain and where
   `CascadeRequestProcessor` slots in.
-- [Claude Code Routing](claude_code_routing.md) — the agent workload
-  cascade was calibrated against.
 - [Metrics Reference](METRICS_REFERENCE.md) — Prometheus labels for
   per-tier request and token rates.

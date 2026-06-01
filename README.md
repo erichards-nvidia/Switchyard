@@ -13,7 +13,7 @@ Typed, composable LLM routing and format translation for Python. Route traffic b
 ## Features
 
 - **Protocol Translation** — convert between OpenAI Chat, Anthropic Messages, and OpenAI Responses formats
-- **Multi-Backend Routing** — random routing, deterministic LLM-classifier routing, RouteLLM cost-optimized routing, or custom routers
+- **Multi-Backend Routing** — random routing, LLM-as-classifier routing, signal-driven cascade, RouteLLM cost-optimized routing, or custom routers
 - **Strong Types** — typed request/response containers for OpenAI, Anthropic, and Responses APIs
 - **Composable Chain** — RequestProcessor → LLMBackend → ResponseProcessor → TranslationEngine architecture
 - **One-Command Launchers** — `switchyard launch claude`, `switchyard launch codex`, and `switchyard launch openclaw` spin up a local proxy and drop you into the target CLI
@@ -28,21 +28,22 @@ Install from PyPI:
 pip install switchyard
 ```
 
-### 1. Launch Claude Code or Codex through Switchyard
+### 1. Launch Claude Code, Codex, or OpenClaw through Switchyard
 
 ```bash
 export NVIDIA_API_KEY="your-nvidia-key"
 switchyard launch claude
 switchyard launch codex
+switchyard launch openclaw
 ```
 
-With **zero flags**, `launch claude` and `launch codex` default to **LLM-classifier deterministic routing** (content-aware, not a coin flip — each turn is rated and dispatched to the right tier) using the validated coding-agent trio:
+With **zero flags**, `launch claude`, `launch codex`, and `launch openclaw` default to **LLM-as-classifier routing** (content-aware, not a coin flip — each turn is rated and dispatched to the right tier) using the validated coding-agent trio:
 
 - **Strong:** Claude Opus 4.7 (`aws/anthropic/bedrock-claude-opus-4-7`)
 - **Weak:** Nemotron-3 Super v3 (`nvidia/nvidia/nemotron-3-super-v3`)
 - **Classifier:** DeepSeek V4 Flash (`nvidia/deepseek-ai/deepseek-v4-flash`)
 
-Override any tier with `--weak-model` / `--classifier-model` / `--profile` / `--classifier-min-confidence`. To opt out of deterministic routing entirely, use one of:
+Override any tier with `--weak-model` / `--classifier-model` / `--profile` / `--classifier-min-confidence`. To opt out of LLM-as-classifier routing entirely, pass `--model` (single-model passthrough) or `--routing-profiles` (a YAML route bundle):
 
 ```bash
 switchyard launch claude --model nvidia/moonshotai/kimi-k2.5 --base-url https://api.openai.com/v1  # single-model passthrough
@@ -51,22 +52,15 @@ switchyard launch claude --routing-profiles routes.yaml                         
 
 > **Known issue (Claude Code + MCP):** the default strong tier uses Bedrock, which enforces a 64-character `toolSpec.name` cap. Claude Code's MCP bridge auto-injects tool names like `mcp__plugin_microsoft_docs_microsoft_learn__microsoft_code_sample_search` (72 chars), producing `BedrockException` 400s on tool-bearing requests until a request-side tool-name rewriter lands in the chain. If you hit this, swap to a Claude-Code-safe strong tier with `--model azure/anthropic/claude-opus-4-6` or a routing-profile YAML.
 
-For OpenClaw, deterministic routing remains opt-in:
-
-```bash
-switchyard launch openclaw --deterministic
-switchyard launch openclaw --model nvidia/moonshotai/kimi-k2.5
-```
-
 Each `launch` starts a local proxy on an auto-picked port, injects the right env vars into the target CLI, and drops you into the interactive shell. Interactive Claude Code and Codex launches show live request/token totals in the status footer. Exit the CLI → proxy shuts down automatically.
 
 #### Supported coding harnesses
 
 | Harness | Status | Entrypoint | Notes |
 |---------|--------|------------|-------|
-| **Claude Code** | Supported | `switchyard launch claude` | Defaults to deterministic routing. See MCP cap caveat above. |
-| **OpenAI Codex CLI** | Supported | `switchyard launch codex` | Defaults to deterministic routing. Inbound: OpenAI Responses API. |
-| **OpenClaw** | Experimental | `switchyard launch openclaw` | Deterministic routing is opt-in via `--deterministic`. Inbound: OpenAI Chat Completions. |
+| **Claude Code** | Supported | `switchyard launch claude` | Defaults to LLM-as-classifier routing. See MCP cap caveat above. |
+| **OpenAI Codex CLI** | Supported | `switchyard launch codex` | Defaults to LLM-as-classifier routing. Inbound: OpenAI Responses API. |
+| **OpenClaw** | Experimental | `switchyard launch openclaw` | Defaults to LLM-as-classifier routing. Inbound: OpenAI Chat Completions. |
 
 Other agent harnesses (Cursor, Aider, etc.) can point at the `switchyard serve --routing-profiles` standalone proxy but do not have dedicated launchers today.
 
@@ -97,7 +91,7 @@ routes:
   smart-cascade:
     type: random_routing
     strong: nvidia/moonshotai/kimi-k2.5
-    weak: nvidia/nvidia/nemotron-nano-9b-v2
+    weak: nvidia/nvidia/nemotron-3-super-v3
     strong_probability: 0.3
     rng_seed: 42                    # optional — makes routing reproducible
 
@@ -105,9 +99,22 @@ routes:
   routellm-cascade:
     type: routellm
     strong: openai/openai/gpt-5.2
-    weak: nvidia/nvidia/nemotron-nano-9b-v2
+    weak: nvidia/nvidia/nemotron-3-super-v3
     router_type: causal_llm
     threshold: 0.5
+
+  # type: cascade — signal-driven weak/strong escalation per request.
+  # Tool-result history is scored; an optional LLM classifier breaks ties.
+  signal-cascade:
+    type: cascade
+    picker: cascade_strong_default     # or cascade_weak_default
+    confidence_threshold: 0.7
+    strong:
+      model: nvidia/moonshotai/kimi-k2.5
+    weak:
+      model: nvidia/nvidia/nemotron-3-super-v3
+    classifier:                        # optional — omit to use signals only
+      model: nvidia/deepseek-ai/deepseek-v4-flash
 
   # type: latency_service — picks the lowest-latency healthy endpoint from a pool.
   latency-aware:
@@ -132,7 +139,7 @@ routes:
     strong:
       model: nvidia/moonshotai/kimi-k2.5
     weak:
-      model: nvidia/nvidia/nemotron-nano-9b-v2
+      model: nvidia/nvidia/nemotron-3-super-v3
 
   # type: noop — fixed canned response, no LLM call. Useful for proxy benchmarking.
   bench:
@@ -225,7 +232,7 @@ routes:
   smart-cascade:
     type: random_routing
     strong: nvidia/moonshotai/kimi-k2.5
-    weak: nvidia/nvidia/nemotron-nano-9b-v2
+    weak: nvidia/nvidia/nemotron-3-super-v3
     strong_probability: 0.3
     rng_seed: 42                 # optional — reproducible decisions
 ```
@@ -245,7 +252,7 @@ routes:
   routellm-cascade:
     type: routellm
     strong: openai/openai/gpt-5.2
-    weak: nvidia/nvidia/nemotron-nano-9b-v2
+    weak: nvidia/nvidia/nemotron-3-super-v3
     router_type: causal_llm
     threshold: 0.5
 ```
@@ -255,6 +262,30 @@ curl -X POST http://localhost:4000/v1/chat/completions \
   -d '{"model":"routellm-cascade","messages":[{"role":"user","content":"What is 2+2?"}]}'
 ```
 Use when you want RouteLLM's trained classifier (rather than a coin flip) to decide strong vs weak.
+</details>
+
+<details>
+<summary><b><code>type: cascade</code></b> — signal-driven weak/strong escalation per request</summary>
+
+```yaml
+routes:
+  signal-cascade:
+    type: cascade
+    picker: cascade_strong_default     # or cascade_weak_default
+    confidence_threshold: 0.7
+    strong:
+      model: nvidia/moonshotai/kimi-k2.5
+    weak:
+      model: nvidia/nvidia/nemotron-3-super-v3
+    classifier:                        # optional — omit to use signals only
+      model: nvidia/deepseek-ai/deepseek-v4-flash
+```
+```bash
+curl -X POST http://localhost:4000/v1/chat/completions \
+  -H "Authorization: Bearer dummy" -H "Content-Type: application/json" \
+  -d '{"model":"signal-cascade","messages":[{"role":"user","content":"fix the failing test"}]}'
+```
+Use when the strong tier should handle exploration / error recovery and the weak tier the mechanical implementation phase. See [cascade_routing.md](docs/cascade_routing.md) for picker layers, signal dimensions, and calibration.
 </details>
 
 <details>
@@ -294,7 +325,7 @@ routes:
     strong:
       model: nvidia/moonshotai/kimi-k2.5
     weak:
-      model: nvidia/nvidia/nemotron-nano-9b-v2
+      model: nvidia/nvidia/nemotron-3-super-v3
 ```
 ```bash
 # Coding task → classifier picks strong (kimi-k2.5)
@@ -302,7 +333,7 @@ curl -X POST http://localhost:4000/v1/chat/completions \
   -H "Authorization: Bearer dummy" -H "Content-Type: application/json" \
   -d '{"model":"llm-classifier","messages":[{"role":"user","content":"Write a Python function to compute fibonacci(n) iteratively."}],"max_tokens":200}'
 
-# Simple math → classifier picks weak (nemotron-nano-9b-v2)
+# Simple math → classifier picks weak (nemotron-3-super-v3)
 curl -X POST http://localhost:4000/v1/chat/completions \
   -H "Authorization: Bearer dummy" -H "Content-Type: application/json" \
   -d '{"model":"llm-classifier","messages":[{"role":"user","content":"What is 2+2? Reply with just the number."}],"max_tokens":50}'
@@ -346,7 +377,8 @@ async def main():
         "messages": [{"role": "user", "content": "What is 2+2?"}],
     })
     response = await switchyard.call(request)
-    print(response.body)
+    # call() returns a JSON-compatible dict in the OpenAI Chat Completions shape.
+    print(response["choices"][0]["message"]["content"])
 
 asyncio.run(main())
 ```
@@ -398,6 +430,7 @@ See [INSTALLATION.md](INSTALLATION.md) for a full breakdown of what each extra a
 - **[GETTING_STARTED.md](docs/GETTING_STARTED.md)** — step-by-step setup, first request, troubleshooting
 - **[CLI_REFERENCE.md](docs/CLI_REFERENCE.md)** — canonical reference for every `switchyard` subcommand and flag
 - **[ARCHITECTURE.md](docs/ARCHITECTURE.md)** — chain internals, custom processors, extending Switchyard
+- **[cascade_routing.md](docs/cascade_routing.md)** — signal-driven weak/strong cascade routing: picker layers, signal dimensions, calibration data, and the `/v1/cascade/decisions` endpoint.
 - **[METRICS_REFERENCE.md](docs/METRICS_REFERENCE.md)** — every Prometheus metric on `/metrics`, with PromQL recipes and triage cheatsheet. Pairs with [`examples/prometheus/`](examples/prometheus/) for drop-in scrape config + alert rules.
 - **[CONTRIBUTING.md](CONTRIBUTING.md)** — dev setup, testing, CI gates, PR process
 - **[DEVELOPMENT.md](DEVELOPMENT.md)** — project structure, benchmarks, conventions

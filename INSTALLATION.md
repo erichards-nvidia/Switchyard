@@ -49,8 +49,7 @@ pip install switchyard[cli]
 ```
 
 **Adds:**
-- prompt-toolkit (terminal UI framework)
-- ShellTUI for interactive rendering
+- prompt-toolkit (terminal UI framework for the interactive launch TUI)
 
 **Use case:** Running Claude Code with Switchyard routing.
 
@@ -63,8 +62,7 @@ pip install switchyard[gpu]
 ```
 
 **Adds:**
-- routellm (semantic classifier)
-- torch, transformers, scikit-learn, scipy, tokenizers, datasets, pandas (~800 MB)
+- routellm[serve] and transformers — these pull in torch and the rest of the ML stack transitively (hundreds of MB)
 
 **Use case:** Using `RouteLLMFactory` for strong/weak model routing based on request complexity.
 
@@ -107,10 +105,10 @@ pip install switchyard[all]
 
 ### Core (Always Installed)
 ```
-- openai>=2.30.0
-- anthropic>=0.94.1
-- httpx>=0.28.0
-- pydantic>=2.0.0
+- openai>=2.34.0,<3.0
+- anthropic>=0.99.0,<1.0
+- httpx>=0.28.1,<1.0
+- pydantic>=2.13.3,<3.0
 ```
 
 ### Optional Dependencies

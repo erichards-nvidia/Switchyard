@@ -103,7 +103,7 @@ This:
 
 No manual proxy management needed!
 
-### Deterministic (LLM-classifier) routing for coding agents
+### LLM-as-classifier routing for coding agents
 
 For content-aware strong/weak routing, declare a `type: deterministic` route in your YAML and pass it via `--routing-profiles`:
 
@@ -127,14 +127,14 @@ routes:
     strong:
       model: nvidia/moonshotai/kimi-k2.5
     weak:
-      model: nvidia/nvidia/nemotron-nano-9b-v2
+      model: nvidia/nvidia/nemotron-3-super-v3
 ```
 
 ```bash
 switchyard launch claude --routing-profiles routes.yaml
 ```
 
-See [Claude Code routing → Deterministic routing](claude_code_routing.md#deterministic-llm-classifier-routing) for profile options and classifier tuning.
+See [CLI Reference → LLM-as-classifier routing](CLI_REFERENCE.md#llm-as-classifier-routing-launchers-only) for profile options and classifier tuning.
 
 ## Common Patterns
 
@@ -150,7 +150,7 @@ defaults:
   format: openai
 
 routes:
-  smart-cascade:
+  ab-split:
     type: random_routing
     strong: gpt-4o
     weak: gpt-4o-mini
@@ -160,6 +160,42 @@ routes:
 ```bash
 switchyard serve --routing-profiles routes.yaml --port 4000
 ```
+
+### Cascade Routing (signal-driven escalation)
+
+Cascade picks the weak or strong tier per request from tool-result-history
+signals — the strong tier handles exploration and error recovery, the weak
+tier handles mechanical implementation. An optional LLM classifier breaks
+ties when the signal scorer is unsure:
+
+```yaml
+# routes.yaml
+defaults:
+  api_key: ${NVIDIA_API_KEY}
+  base_url: https://inference-api.nvidia.com/v1
+  format: openai
+
+routes:
+  cascade:
+    type: cascade
+    picker: cascade_strong_default     # or cascade_weak_default
+    confidence_threshold: 0.7
+    strong:
+      model: nvidia/moonshotai/kimi-k2.5
+    weak:
+      model: nvidia/nvidia/nemotron-3-super-v3
+    classifier:                        # optional — omit to use signals only
+      model: nvidia/deepseek-ai/deepseek-v4-flash
+      api_key: ${NVIDIA_API_KEY}
+      base_url: https://inference-api.nvidia.com/v1
+```
+
+```bash
+switchyard serve --routing-profiles routes.yaml --port 4000
+```
+
+See [Cascade Routing](cascade_routing.md) for the picker layers, signal
+dimensions, calibration data, and the `GET /v1/cascade/decisions` endpoint.
 
 ### Use as a Python Library
 
