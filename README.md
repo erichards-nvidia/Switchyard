@@ -28,27 +28,47 @@ Install from PyPI:
 pip install switchyard
 ```
 
-### 1. Launch Claude Code, Codex, or OpenClaw through Switchyard
-
-```bash
-export OPENAI_API_KEY="your-openai-key"
-switchyard launch claude --base-url https://api.openai.com/v1
-switchyard launch codex --base-url https://api.openai.com/v1
-switchyard launch openclaw --base-url https://api.openai.com/v1
-```
-
-For zero-config **LLM-classifier strong/weak routing** (content-aware, not a coin flip — each turn is rated and dispatched to the right tier):
+### 1. Launch Claude Code or Codex through Switchyard
 
 ```bash
 export NVIDIA_API_KEY="your-nvidia-key"
-switchyard launch claude --deterministic
-switchyard launch codex --deterministic
-switchyard launch openclaw --deterministic
+switchyard launch claude
+switchyard launch codex
 ```
 
-`--deterministic` wires the launcher to the [LLM-classifier routing chain](docs/claude_code_routing.md#deterministic-llm-classifier-routing) with a validated coding-agent trio (Opus 4.7 strong + DeepSeek V4 Pro weak + DeepSeek V4 Flash classifier) — no model flags required. Override any tier with `--model` / `--weak-model` / `--classifier-model` / `--profile`.
+With **zero flags**, `launch claude` and `launch codex` default to **LLM-classifier deterministic routing** (content-aware, not a coin flip — each turn is rated and dispatched to the right tier) using the validated coding-agent trio:
 
-This starts a local proxy on an auto-picked port, injects the right env vars into the target CLI, and drops you into the interactive shell. Interactive Claude Code and Codex launches show live request/token totals in the status footer. Exit the CLI → proxy shuts down automatically.
+- **Strong:** Claude Opus 4.7 (`aws/anthropic/bedrock-claude-opus-4-7`)
+- **Weak:** Nemotron-3 Super v3 (`nvidia/nvidia/nemotron-3-super-v3`)
+- **Classifier:** DeepSeek V4 Flash (`nvidia/deepseek-ai/deepseek-v4-flash`)
+
+Override any tier with `--weak-model` / `--classifier-model` / `--profile` / `--classifier-min-confidence`. To opt out of deterministic routing entirely, use one of:
+
+```bash
+switchyard launch claude --model nvidia/moonshotai/kimi-k2.5 --base-url https://api.openai.com/v1  # single-model passthrough
+switchyard launch claude --routing-profiles routes.yaml                                            # YAML route bundle
+```
+
+> **Known issue (Claude Code + MCP):** the default strong tier uses Bedrock, which enforces a 64-character `toolSpec.name` cap. Claude Code's MCP bridge auto-injects tool names like `mcp__plugin_microsoft_docs_microsoft_learn__microsoft_code_sample_search` (72 chars), producing `BedrockException` 400s on tool-bearing requests until a request-side tool-name rewriter lands in the chain. If you hit this, swap to a Claude-Code-safe strong tier with `--model azure/anthropic/claude-opus-4-6` or a routing-profile YAML.
+
+For OpenClaw, deterministic routing remains opt-in:
+
+```bash
+switchyard launch openclaw --deterministic
+switchyard launch openclaw --model nvidia/moonshotai/kimi-k2.5
+```
+
+Each `launch` starts a local proxy on an auto-picked port, injects the right env vars into the target CLI, and drops you into the interactive shell. Interactive Claude Code and Codex launches show live request/token totals in the status footer. Exit the CLI → proxy shuts down automatically.
+
+#### Supported coding harnesses
+
+| Harness | Status | Entrypoint | Notes |
+|---------|--------|------------|-------|
+| **Claude Code** | Supported | `switchyard launch claude` | Defaults to deterministic routing. See MCP cap caveat above. |
+| **OpenAI Codex CLI** | Supported | `switchyard launch codex` | Defaults to deterministic routing. Inbound: OpenAI Responses API. |
+| **OpenClaw** | Experimental | `switchyard launch openclaw` | Deterministic routing is opt-in via `--deterministic`. Inbound: OpenAI Chat Completions. |
+
+Other agent harnesses (Cursor, Aider, etc.) can point at the `switchyard serve --routing-profiles` standalone proxy but do not have dedicated launchers today.
 
 ### 2. Declare a whole bundle of routes in YAML
 

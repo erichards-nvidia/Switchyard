@@ -38,15 +38,27 @@ On the launchers, the two flags are alternative entry points: pass `--model` for
 
 ### Deterministic routing (launchers only)
 
-Opt the launcher into LLM-classifier deterministic routing — a per-request classifier picks strong vs. weak instead of a coin flip.
+LLM-classifier deterministic routing — a per-request classifier picks strong vs. weak instead of a coin flip.
+
+For `launch claude` and `launch codex`, this is the **implicit default** when neither `--model` nor `--routing-profiles` is given. The validated coding-agent trio fills in:
+
+- Strong: `aws/anthropic/bedrock-claude-opus-4-7`
+- Weak: `nvidia/nvidia/nemotron-3-super-v3`
+- Classifier: `nvidia/deepseek-ai/deepseek-v4-flash`
+
+> **Known issue (Claude Code + MCP):** Bedrock enforces a 64-char `toolSpec.name` cap; Claude Code's MCP bridge injects names like `mcp__plugin_microsoft_docs_microsoft_learn__microsoft_code_sample_search` (72 chars), producing `BedrockException` 400s on tool-bearing requests until a request-side rewriter lands. Swap to `--model azure/anthropic/claude-opus-4-6` or a routing-profile YAML if you hit this.
+
+For `launch openclaw`, deterministic routing is **opt-in** via `--deterministic`.
 
 | Flag | Purpose |
 |---|---|
-| `--deterministic` | Enable the LLM-classifier router. Defaults to the validated TB-Lite coding-agent trio. Mutually exclusive with `--routing-profiles` and `--plan-execute`. |
-| `--weak-model ID` | Override the weak-tier model id (default: `nvidia/deepseek-ai/evals-deepseek-v4-pro`). |
+| `--deterministic` | (openclaw only) Enable the LLM-classifier router. Defaults to the validated coding-agent trio. Mutually exclusive with `--routing-profiles` and `--plan-execute`. |
+| `--weak-model ID` | Override the weak-tier model id (default: `nvidia/nvidia/nemotron-3-super-v3`). |
 | `--classifier-model ID` | Override the classifier LLM (default: `nvidia/deepseek-ai/deepseek-v4-flash`). |
 | `--profile NAME` | Classifier profile: `general`, `coding_agent` (default), or `openclaw`. |
 | `--classifier-min-confidence FLOAT` | Tier-selector confidence floor in `[0.0, 1.0]`. Below this, fall back to the strong tier. Default `0.0`. |
+
+Passing `--model X` or `--routing-profiles FILE` on `launch claude` / `launch codex` opts out of the deterministic default.
 
 ### Plan-execute (launchers only)
 
@@ -207,10 +219,12 @@ Start a proxy on a free local port, spawn `claude` against it, and tear the prox
 **Synopsis**
 
 ```text
-switchyard launch claude (--model ID | --routing-profiles PATH)
+switchyard launch claude [--model ID | --routing-profiles PATH]
                          [--base-url URL] [--api-key VALUE]
                          [--port PORT] [--timeout SECONDS]
-                         [--deterministic [DETERMINISTIC OVERRIDES]]
+                         [--weak-model ID] [--classifier-model ID]
+                         [--profile {general,coding_agent,openclaw}]
+                         [--classifier-min-confidence FLOAT]
                          [--plan-execute]
                          [--enable-intake [INTAKE OVERRIDES]]
                          [--reconfigure] [--dry-run] [--smoke]
@@ -218,13 +232,15 @@ switchyard launch claude (--model ID | --routing-profiles PATH)
                          [-- CLAUDE_ARGS...]
 ```
 
+With no `--model` and no `--routing-profiles`, `launch claude` defaults to **LLM-classifier deterministic routing** with the validated coding-agent trio (Opus 4.7 + Nemotron-3 Super + DeepSeek V4 Flash classifier). See [Deterministic routing](#deterministic-routing-launchers-only).
+
 **Flags**
 
 | Flag | Source |
 |---|---|
-| `--model`, `--routing-profiles` | [Routing](#routing). One of the two is required (model falls back to the value persisted by `configure`). |
+| `--model`, `--routing-profiles` | [Routing](#routing). Neither is required — omit both for the deterministic default. Either flag opts out of deterministic mode. |
 | `--api-key`, `--base-url` | [Credentials](#credentials-and-endpoint). |
-| `--deterministic` and overrides | [Deterministic routing](#deterministic-routing-launchers-only). |
+| `--weak-model`, `--classifier-model`, `--profile`, `--classifier-min-confidence` | [Deterministic routing](#deterministic-routing-launchers-only) — override individual tiers of the default trio. |
 | `--plan-execute` | [Plan-execute](#plan-execute-launchers-only). |
 | `--enable-intake` and overrides | [Intake sink](#intake-sink-launchers-only). |
 | `--port PORT` | Proxy port (default: auto-pick free port). |
@@ -245,14 +261,17 @@ switchyard launch claude (--model ID | --routing-profiles PATH)
 **Examples**
 
 ```bash
-# Single-model passthrough
+# Default — LLM-classifier deterministic routing with the validated coding-agent trio
+switchyard launch claude
+
+# Single-model passthrough (opts out of deterministic)
 switchyard launch claude --model nvidia/moonshotai/kimi-k2.5
 
-# Use a routing bundle
+# Use a routing bundle (opts out of deterministic)
 switchyard launch claude --routing-profiles ~/.config/switchyard/profiles.yaml
 
-# Deterministic strong/weak routing for coding tasks
-switchyard launch claude --deterministic
+# Override the weak tier of the deterministic default
+switchyard launch claude --weak-model nvidia/moonshotai/kimi-k2.5
 
 # Plan-execute: strong planner + weak executor
 switchyard launch claude --plan-execute
@@ -271,10 +290,12 @@ Same shape as `launch claude`, for OpenAI Codex CLI. Codex talks to the proxy vi
 **Synopsis**
 
 ```text
-switchyard launch codex (--model ID | --routing-profiles PATH)
+switchyard launch codex [--model ID | --routing-profiles PATH]
                         [--base-url URL] [--api-key VALUE]
                         [--port PORT] [--timeout SECONDS]
-                        [--deterministic [DETERMINISTIC OVERRIDES]]
+                        [--weak-model ID] [--classifier-model ID]
+                        [--profile {general,coding_agent,openclaw}]
+                        [--classifier-min-confidence FLOAT]
                         [--plan-execute]
                         [--enable-intake [INTAKE OVERRIDES]]
                         [--reconfigure] [--dry-run] [--smoke]
@@ -282,7 +303,7 @@ switchyard launch codex (--model ID | --routing-profiles PATH)
                         [-- CODEX_ARGS...]
 ```
 
-The flag set is identical to [`launch claude`](#switchyard-launch-claude), including `--smoke` for one-shot harness round-trips. `CODEX_ARGS` are forwarded verbatim to `codex`.
+The flag set is identical to [`launch claude`](#switchyard-launch-claude), including the deterministic default when no `--model` or `--routing-profiles` is given. `CODEX_ARGS` are forwarded verbatim to `codex`.
 
 **Provider override on the spawned `codex` process**
 
@@ -291,8 +312,8 @@ The flag set is identical to [`launch claude`](#switchyard-launch-claude), inclu
 **Examples**
 
 ```bash
+switchyard launch codex                                         # deterministic default
 switchyard launch codex --model openai/openai/gpt-5.2
-switchyard launch codex --deterministic
 switchyard launch codex --plan-execute
 switchyard launch codex --plan-execute --model my/custom-executor
 switchyard launch codex --smoke --model nvidia/moonshotai/kimi-k2.5
@@ -301,12 +322,12 @@ switchyard launch codex --model openai/openai/gpt-5.2 -- exec "explain this file
 
 ## `switchyard launch openclaw`
 
-Same shape as `launch claude` / `launch codex`, for [OpenClaw](https://github.com/openclaw/openclaw). OpenClaw talks to the proxy via OpenAI Chat Completions (`/v1/chat/completions`); the chain translates as needed for the upstream backend.
+For [OpenClaw](https://github.com/openclaw/openclaw). OpenClaw talks to the proxy via OpenAI Chat Completions (`/v1/chat/completions`); the chain translates as needed for the upstream backend. Unlike `launch claude` / `launch codex`, deterministic routing is **opt-in** here via `--deterministic`; without it `--model` or `--routing-profiles` is required.
 
 **Synopsis**
 
 ```text
-switchyard launch openclaw (--model ID | --routing-profiles PATH)
+switchyard launch openclaw (--model ID | --routing-profiles PATH | --deterministic)
                            [--base-url URL] [--api-key VALUE]
                            [--port PORT] [--timeout SECONDS]
                            [--deterministic [DETERMINISTIC OVERRIDES]]
@@ -317,7 +338,7 @@ switchyard launch openclaw (--model ID | --routing-profiles PATH)
                            [-- OPENCLAW_ARGS...]
 ```
 
-The flag set is identical to [`launch claude`](#switchyard-launch-claude), including `--smoke` for one-shot harness round-trips. The launcher spawns `openclaw chat` (alias for `openclaw tui --local`) — OpenClaw's interactive local terminal UI bound to the embedded agent runtime. `OPENCLAW_ARGS` are forwarded after `chat`, so pass `chat`-compatible flags (`--message`, `--thinking`, `--session`, etc.). `openclaw agent` is a non-interactive one-shot turn and is used only by the `--smoke` path.
+The launcher spawns `openclaw chat` (alias for `openclaw tui --local`) — OpenClaw's interactive local terminal UI bound to the embedded agent runtime. `OPENCLAW_ARGS` are forwarded after `chat`, so pass `chat`-compatible flags (`--message`, `--thinking`, `--session`, etc.). `openclaw agent` is a non-interactive one-shot turn and is used only by the `--smoke` path.
 
 **Provider override on the spawned `openclaw` process**
 

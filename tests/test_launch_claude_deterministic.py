@@ -1,7 +1,14 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for ``switchyard launch claude --deterministic`` dispatch + overrides."""
+"""Tests for the deterministic default of ``switchyard launch claude``.
+
+``launch claude`` defaults to LLM-classifier deterministic routing when
+no ``--model`` or ``--routing-profiles`` is given. The legacy
+``--deterministic`` flag has been removed from this subparser; tier
+overrides (``--weak-model``, ``--classifier-model``, ``--profile``,
+``--classifier-min-confidence``) still tune the default trio.
+"""
 
 from __future__ import annotations
 
@@ -9,28 +16,38 @@ import pytest
 
 
 class TestArgparse:
-    def test_deterministic_flag_parses(self) -> None:
+    def test_deterministic_flag_removed(self) -> None:
         from switchyard.cli.switchyard_cli import _build_parser
 
         parser = _build_parser()
-        args = parser.parse_args(["launch", "claude", "--deterministic"])
-        assert args.deterministic is True
-        # All four optional overrides land with None when omitted.
+        with pytest.raises(SystemExit):
+            parser.parse_args(["launch", "claude", "--deterministic"])
+
+    def test_default_no_flags_parses(self) -> None:
+        from switchyard.cli.switchyard_cli import _build_parser
+
+        parser = _build_parser()
+        # No --deterministic, no --model: the launcher will dispatch to
+        # deterministic routing as the implicit default.
+        args = parser.parse_args(["launch", "claude"])
+        assert args.model is None
+        assert args.routing_profiles is None
+        # Override knobs default to None — preset values fill them in.
+        assert args.weak_model is None
         assert args.classifier_model is None
         assert args.profile is None
         assert args.classifier_min_confidence is None
 
-    def test_deterministic_overrides_parse(self) -> None:
+    def test_overrides_parse(self) -> None:
         from switchyard.cli.switchyard_cli import _build_parser
 
         parser = _build_parser()
         args = parser.parse_args([
-            "launch", "claude", "--deterministic",
+            "launch", "claude",
             "--classifier-model", "nvidia/nvidia/nemotron-3-super-v3",
             "--profile", "general",
             "--classifier-min-confidence", "0.55",
         ])
-        assert args.deterministic is True
         assert args.classifier_model == "nvidia/nvidia/nemotron-3-super-v3"
         assert args.profile == "general"
         assert args.classifier_min_confidence == 0.55
@@ -41,40 +58,21 @@ class TestArgparse:
         parser = _build_parser()
         with pytest.raises(SystemExit):
             parser.parse_args([
-                "launch", "claude", "--deterministic",
+                "launch", "claude",
                 "--profile", "invented",
             ])
 
 
-class TestMutualExclusion:
-    def test_deterministic_with_routing_profiles_errors(
-        self, monkeypatch, tmp_path,
-    ) -> None:
-        from switchyard.cli.switchyard_cli import _build_parser, _cmd_launch_claude
-
-        # Write a minimal YAML so the file argument resolves; we just need
-        # cmd_launch_claude to enter and hit the mutual-exclusion check.
-        yaml_path = tmp_path / "routes.yaml"
-        yaml_path.write_text("routes: []\n")
-        parser = _build_parser()
-        args = parser.parse_args([
-            "launch", "claude", "--deterministic",
-            "--routing-profiles", str(yaml_path),
-        ])
-        monkeypatch.setenv("SWITCHYARD_CONFIG_DIR", str(tmp_path))
-        with pytest.raises(SystemExit, match="mutually exclusive"):
-            _cmd_launch_claude(args)
-
-
 class TestDispatch:
-    def test_dispatch_calls_deterministic_launcher(
+    def test_default_dispatches_to_deterministic_launcher(
         self, monkeypatch, tmp_path,
     ) -> None:
         from switchyard.cli.switchyard_cli import _build_parser, _cmd_launch_claude
 
         parser = _build_parser()
+        # Zero flags beyond credentials — deterministic should fire.
         args = parser.parse_args([
-            "launch", "claude", "--deterministic", "--api-key", "sk-test",
+            "launch", "claude", "--api-key", "sk-test",
         ])
 
         captured: dict = {}
@@ -98,18 +96,62 @@ class TestDispatch:
             _cmd_launch_claude(args)
 
         config = captured["config"]
-        assert config.strong.model == "azure/anthropic/claude-opus-4-6"
-        assert config.weak.model == "nvidia/deepseek-ai/evals-deepseek-v4-pro"
+        assert config.strong.model == "aws/anthropic/bedrock-claude-opus-4-7"
+        assert config.weak.model == "nvidia/nvidia/nemotron-3-super-v3"
         assert config.classifier.model == "nvidia/deepseek-ai/deepseek-v4-flash"
         assert config.profile_name == "coding_agent"
         assert config.preset == "coding_agent_default"
+
+    def test_model_flag_opts_out_of_deterministic(
+        self, monkeypatch, tmp_path,
+    ) -> None:
+        """Passing --model X falls through to single-model passthrough."""
+        from switchyard.cli.switchyard_cli import _build_parser, _cmd_launch_claude
+
+        parser = _build_parser()
+        args = parser.parse_args([
+            "launch", "claude",
+            "--api-key", "sk-test",
+            "--model", "nvidia/moonshotai/kimi-k2.5",
+        ])
+
+        captured_passthrough: dict = {}
+
+        def fake_passthrough(**kwargs):
+            captured_passthrough.update(kwargs)
+            raise SystemExit(0)
+
+        def fake_deterministic(**_kwargs):
+            raise AssertionError(
+                "--model X should not dispatch to deterministic launcher",
+            )
+
+        monkeypatch.setenv("SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        monkeypatch.setattr(
+            "switchyard.cli.launch_command.resolve_launch_connectivity",
+            lambda args, **_kw: ("sk-test", "https://inference-api.nvidia.com/v1"),
+        )
+        monkeypatch.setattr(
+            "switchyard.cli.launchers.claude_code_launcher.launch_claude",
+            fake_passthrough,
+        )
+        monkeypatch.setattr(
+            "switchyard.cli.launchers.claude_code_launcher."
+            "launch_claude_deterministic_routing",
+            fake_deterministic,
+        )
+
+        with pytest.raises(SystemExit):
+            _cmd_launch_claude(args)
+
+        assert captured_passthrough["model"] == "nvidia/moonshotai/kimi-k2.5"
 
     def test_dispatch_honors_user_overrides(self, monkeypatch, tmp_path) -> None:
         from switchyard.cli.switchyard_cli import _build_parser, _cmd_launch_claude
 
         parser = _build_parser()
         args = parser.parse_args([
-            "launch", "claude", "--deterministic", "--api-key", "sk-test",
+            "launch", "claude", "--api-key", "sk-test",
             "--weak-model", "nvidia/moonshotai/kimi-k2.5",
             "--profile", "general",
             "--classifier-min-confidence", "0.55",
@@ -140,7 +182,7 @@ class TestDispatch:
         assert config.profile_name == "general"
         assert config.classifier_min_confidence == 0.55
         # Strong + classifier still come from the preset
-        assert config.strong.model == "azure/anthropic/claude-opus-4-6"
+        assert config.strong.model == "aws/anthropic/bedrock-claude-opus-4-7"
         assert config.classifier.model == "nvidia/deepseek-ai/deepseek-v4-flash"
         # Preset blanked because user overrode at least one model
         assert config.preset is None
@@ -150,7 +192,7 @@ class TestDispatch:
 
         parser = _build_parser()
         args = parser.parse_args([
-            "launch", "claude", "--deterministic", "--api-key", "sk-test",
+            "launch", "claude", "--api-key", "sk-test",
             "--dry-run",
         ])
 

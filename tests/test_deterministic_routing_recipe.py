@@ -296,6 +296,6 @@ class TestPresetIntegration:
         config = DeterministicRoutingPresets.coding_agent_default(api_key="nvapi-test")
         assert config.preset == "coding_agent_default"
         assert config.profile_name == "coding_agent"
-        assert config.strong.model == "azure/anthropic/claude-opus-4-6"
-        assert config.weak.model == "nvidia/deepseek-ai/evals-deepseek-v4-pro"
+        assert config.strong.model == "aws/anthropic/bedrock-claude-opus-4-7"
+        assert config.weak.model == "nvidia/nvidia/nemotron-3-super-v3"
         assert config.classifier.model == "nvidia/deepseek-ai/deepseek-v4-flash"

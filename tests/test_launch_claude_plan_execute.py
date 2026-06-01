@@ -34,18 +34,20 @@ class TestMutualExclusion:
         with pytest.raises(SystemExit, match="mutually exclusive"):
             _cmd_launch_claude(args)
 
-    def test_plan_execute_with_deterministic_errors(
-        self, monkeypatch, tmp_path,
-    ) -> None:
-        from switchyard.cli.switchyard_cli import _build_parser, _cmd_launch_claude
+    def test_deterministic_flag_removed(self) -> None:
+        """``launch claude`` dropped ``--deterministic``.
+
+        Deterministic LLM-classifier routing is now the implicit default,
+        so there is no ``--deterministic`` flag for ``--plan-execute`` to be
+        mutually exclusive *with* — argparse rejects it as unrecognized.
+        """
+        from switchyard.cli.switchyard_cli import _build_parser
 
         parser = _build_parser()
-        args = parser.parse_args([
-            "launch", "claude", "--plan-execute", "--deterministic",
-        ])
-        monkeypatch.setenv("SWITCHYARD_CONFIG_DIR", str(tmp_path))
-        with pytest.raises(SystemExit, match="mutually exclusive"):
-            _cmd_launch_claude(args)
+        with pytest.raises(SystemExit):
+            parser.parse_args([
+                "launch", "claude", "--plan-execute", "--deterministic",
+            ])
 
 
 class TestDispatch:

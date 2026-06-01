@@ -117,33 +117,35 @@ switchyard launch claude [OPTIONS] [-- CLAUDE_ARGS...]
 
 ## Deterministic (LLM-classifier) routing
 
-`switchyard launch claude --deterministic` (and `switchyard launch codex --deterministic` / `switchyard launch openclaw --deterministic`) wires the launcher to the **LLM-classifier deterministic routing chain**. For each request a cheap classifier LLM inspects the recent turns and routes to strong or weak based on the classifier's read of difficulty / tool-planning / scope — **content-aware, not a coin flip**. There is no `--strong-probability` knob; the actual split is a function of the traffic mix.
+For `switchyard launch claude` and `switchyard launch codex`, **LLM-classifier deterministic routing is the implicit default** when no `--model` and no `--routing-profiles` is given. For `switchyard launch openclaw`, the same chain is opt-in via `--deterministic`. For each request a cheap classifier LLM inspects the recent turns and routes to strong or weak based on the classifier's read of difficulty / tool-planning / scope — **content-aware, not a coin flip**. There is no `--strong-probability` knob; the actual split is a function of the traffic mix.
 
 ```bash
 export NVIDIA_API_KEY="your-nvidia-key"
-switchyard launch claude --deterministic    # zero other flags
-switchyard launch codex --deterministic     # zero other flags
-switchyard launch openclaw --deterministic  # zero other flags
+switchyard launch claude                    # deterministic default — zero flags
+switchyard launch codex                     # deterministic default — zero flags
+switchyard launch openclaw --deterministic  # still opt-in for openclaw
 ```
 
-The flag opts in to the validated TB-Lite coding-agent trio (no model flags required):
+The default trio (no model flags required):
 
 | Tier | Default model |
 |---|---|
-| Strong | `azure/anthropic/claude-opus-4-6` (Azure, not Bedrock — AWS Bedrock caps `toolSpec.name` at 64 chars and Claude Code's MCP plugin tool names routinely exceed that. Azure has no cap.) |
-| Weak | `nvidia/deepseek-ai/evals-deepseek-v4-pro` |
+| Strong | `aws/anthropic/bedrock-claude-opus-4-7` (Inference Hub ships Opus 4.7 only on Bedrock today) |
+| Weak | `nvidia/nvidia/nemotron-3-super-v3` |
 | Classifier | `nvidia/deepseek-ai/deepseek-v4-flash` |
 | Profile | `coding_agent` (SIMPLE+MEDIUM→weak, COMPLEX/REASONING→strong, with tool-planning escalation) |
 
-Validated on the 100-task `openthoughts-tblite@2.0` Terminal-Bench sweep at 2026-05: **88.0% classifier vs 84.9% force-strong at ~−25% cost vs all-strong**. Current Harbor baselines should use `benchmark/run-baseline.sh` with a checked-in routing profile so the run manifest captures the exact server configuration.
+> **Known issue (Claude Code + MCP):** AWS Bedrock caps `toolSpec.name` at 64 characters, and Claude Code's MCP bridge auto-injects names like `mcp__plugin_microsoft_docs_microsoft_learn__microsoft_code_sample_search` (72 chars) — producing `BedrockException` 400s on every tool-bearing request until a request-side tool-name rewriter lands in the chain. If you hit this in real Claude Code MCP sessions, swap to `--model azure/anthropic/claude-opus-4-6` (Azure passthrough doesn't enforce the cap) or write a routing-profile YAML with a Claude-Code-safe strong tier.
 
-`--deterministic` options:
+Validated on the 100-task `openthoughts-tblite@2.0` Terminal-Bench sweep at 2026-05: **88.0% classifier vs 84.9% force-strong at ~−25% cost vs all-strong**. (Benchmarks ran without MCP tools, so the Bedrock cap doesn't affect those numbers.) Current Harbor baselines should use `benchmark/run-baseline.sh` with a checked-in routing profile so the run manifest captures the exact server configuration.
+
+Override knobs (all available on claude/codex/openclaw):
 
 | Flag | Default | Description |
 |---|---|---|
-| `--deterministic` | — | Opt in to the LLM-classifier chain. Mutually exclusive with `--preset` and `--routing random`. |
-| `--model` | `azure/anthropic/claude-opus-4-6` | Override the strong tier model id. |
-| `--weak-model` | `nvidia/deepseek-ai/evals-deepseek-v4-pro` | Override the weak tier model id. |
+| `--deterministic` | — | (openclaw only) Opt in to the LLM-classifier chain. Mutually exclusive with `--routing-profiles`. On claude/codex this flag has been removed — passing `--model X` or `--routing-profiles FILE` is the opt-out path. |
+| `--model` | `aws/anthropic/bedrock-claude-opus-4-7` | On openclaw `--deterministic`: overrides the strong tier model id. On claude/codex: **opts out of deterministic mode entirely** (passthrough to model X). |
+| `--weak-model` | `nvidia/nvidia/nemotron-3-super-v3` | Override the weak tier model id. |
 | `--classifier-model` | `nvidia/deepseek-ai/deepseek-v4-flash` | Override the classifier LLM. Should be cheap + fast + long-context (every inbound request burns one classifier call). |
 | `--profile` | `coding_agent` | Classifier profile (`general` / `coding_agent` / `openclaw`). Each profile bundles a system prompt + JSON schema + tier mapping. |
 | `--classifier-min-confidence` | `0.0` | Below this floor the tier selector falls back to strong ("fail safer, not cheaper"). |

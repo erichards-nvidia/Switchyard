@@ -36,28 +36,25 @@ from switchyard.lib.factories.deterministic_routing.config import (
 # ``base_url=`` when pointing at a different gateway.
 _INFERENCE_HUB_BASE_URL = "https://inference-api.nvidia.com/v1"
 
-# Strong tier — Claude Opus 4.6 on **Azure** (not Bedrock).
+# Strong tier — Claude Opus 4.7 on AWS Bedrock.
 #
-# Why Azure rather than the newer 4.7 on Bedrock:
-# AWS Bedrock caps ``toolSpec.name`` at 64 characters. Claude Code's MCP
-# bridge auto-injects tool names shaped like ``mcp__<server>__<tool>``
-# that routinely exceed that limit (e.g.
+# Inference Hub only ships Opus 4.7 via Bedrock today; no
+# ``azure/anthropic/claude-opus-4-7`` route exists. Bedrock enforces a
+# 64-character ``toolSpec.name`` cap, and Claude Code's MCP bridge
+# auto-injects tool names like
 # ``mcp__plugin_microsoft_docs_microsoft_learn__microsoft_code_sample_search``
-# at 72 chars), producing ``BedrockException`` 400s on every tool-bearing
-# request. Azure's passthrough doesn't enforce the cap, so this is the
-# only safe strong tier for the launcher path where Claude Code is the
-# client. This mirrors what ``RandomRoutingPresets.opus_kimi`` does for
-# exactly the same reason. **No Azure 4.7 exists on Inference Hub today**
-# — it ships only via Bedrock — so we stay on 4.6 Azure for the launcher
-# default and accept that TB-Lite benchmark numbers were measured against
-# 4.7 Bedrock (benchmark has no MCP tools, so it's unaffected by the cap).
-_MODEL_OPUS_4_6_AZURE = "azure/anthropic/claude-opus-4-6"
+# (72 chars) which exceed that limit and produce ``BedrockException``
+# 400s on tool-bearing requests. **Known issue**: real Claude Code
+# sessions with long MCP tool names will hit this until a request-side
+# tool-name rewriter lands in the chain. If you need a strong tier that
+# is safe for Claude Code + MCP today, swap back to
+# ``azure/anthropic/claude-opus-4-6`` via ``--model`` or a
+# routing-profile YAML.
+_MODEL_OPUS_4_7_BEDROCK = "aws/anthropic/bedrock-claude-opus-4-7"
 
-# Weak tier — DeepSeek V4 Pro benchmarking-gateway variant. The ``evals-``
-# prefix routes through Hub's benchmarking gateway which bypasses the
-# 6-min proxy timeout; same per-token pricing and same weights as the
-# non-evals variant.
-_MODEL_DEEPSEEK_V4_PRO_EVALS = "nvidia/deepseek-ai/evals-deepseek-v4-pro"
+# Weak tier — Nemotron-3 Super v3. The validated coding-agent pair on
+# Inference Hub (matches ``RandomRoutingPresets.opus_nemotron_super``).
+_MODEL_NEMOTRON_3_SUPER_V3 = "nvidia/nvidia/nemotron-3-super-v3"
 
 # Classifier — cheap fast LLM (1M context, ~98% cache-hit discount).
 _MODEL_DEEPSEEK_V4_FLASH = "nvidia/deepseek-ai/deepseek-v4-flash"
@@ -75,9 +72,10 @@ class DeterministicRoutingPresets:
     ) -> DeterministicRoutingConfig:
         """The coding-agent-launcher default trio.
 
-        Strong: Claude Opus 4.6 on Azure (not Bedrock — see comment on
-        ``_MODEL_OPUS_4_6_AZURE`` for the MCP-tool-name-cap rationale).
-        Weak: DeepSeek V4 Pro (benchmarking-gateway variant).
+        Strong: Claude Opus 4.7 on AWS Bedrock (see
+        ``_MODEL_OPUS_4_7_BEDROCK`` for the known MCP-tool-name-cap risk
+        on Claude Code sessions with long MCP tool names).
+        Weak: Nemotron-3 Super v3.
         Classifier: DeepSeek V4 Flash.
         Profile: ``coding_agent`` (SIMPLE+MEDIUM→weak, COMPLEX/REASONING→strong,
         with tool-planning escalation and high-confidence LLM alignment).
@@ -87,7 +85,7 @@ class DeterministicRoutingPresets:
         return DeterministicRoutingConfig(
             strong=LlmTarget(
                 id="strong",
-                model=_MODEL_OPUS_4_6_AZURE,
+                model=_MODEL_OPUS_4_7_BEDROCK,
                 format=BackendFormat.OPENAI,
                 api_key=api_key,
                 base_url=base_url,
@@ -95,7 +93,7 @@ class DeterministicRoutingPresets:
             ),
             weak=LlmTarget(
                 id="weak",
-                model=_MODEL_DEEPSEEK_V4_PRO_EVALS,
+                model=_MODEL_NEMOTRON_3_SUPER_V3,
                 format=BackendFormat.OPENAI,
                 api_key=api_key,
                 base_url=base_url,

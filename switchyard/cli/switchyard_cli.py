@@ -145,14 +145,66 @@ def _add_intake_args(parser: argparse.ArgumentParser) -> None:
 _DETERMINISTIC_PROFILE_CHOICES = ("general", "coding_agent", "openclaw")
 
 
+def _add_launch_deterministic_override_args(parser: argparse.ArgumentParser) -> None:
+    """Attach the deterministic-trio override knobs to a ``launch`` subparser.
+
+    Used by ``launch claude`` and ``launch codex``, where deterministic
+    LLM-classifier routing is the implicit default — these flags let
+    users tune the validated TB-Lite trio without writing a full
+    routing-profiles YAML. They have no effect when ``--model X`` or
+    ``--routing-profiles FILE`` opts the launcher out of deterministic
+    mode.
+    """
+    parser.add_argument(
+        "--weak-model",
+        type=str,
+        default=None,
+        help=(
+            "Override the weak-tier model id of the default deterministic "
+            "trio. Defaults to nvidia/nvidia/nemotron-3-super-v3."
+        ),
+    )
+    parser.add_argument(
+        "--classifier-model",
+        type=str,
+        default=None,
+        help=(
+            "Override the classifier LLM. Defaults to "
+            "nvidia/deepseek-ai/deepseek-v4-flash (cheap + fast + 1M "
+            "context)."
+        ),
+    )
+    parser.add_argument(
+        "--profile",
+        type=str,
+        default=None,
+        choices=_DETERMINISTIC_PROFILE_CHOICES,
+        help=(
+            "Classifier profile. Defaults to coding_agent "
+            "(SIMPLE+MEDIUM→weak, COMPLEX/REASONING→strong, "
+            "tool-planning escalation, high-confidence LLM alignment)."
+        ),
+    )
+    parser.add_argument(
+        "--classifier-min-confidence",
+        type=float,
+        default=None,
+        help=(
+            "Tier-selector confidence floor in [0.0, 1.0]. Below this "
+            "the classifier's decision falls back to the strong tier "
+            "(fail safer, not cheaper). Defaults to 0.0 — honor every "
+            "non-abstain classification."
+        ),
+    )
+
+
 def _add_launch_deterministic_args(parser: argparse.ArgumentParser) -> None:
     """Attach ``--deterministic`` and its override knobs to a ``launch`` subparser.
 
-    These knobs opt the launcher into the LLM-classifier deterministic
-    routing chain. ``--deterministic`` is the opt-in flag; the other
-    three flags are optional overrides — when omitted, the validated
-    TB-Lite trio from
-    :class:`DeterministicRoutingPresets.coding_agent_default` fills in.
+    Used by ``launch openclaw`` only, where deterministic routing is
+    still opt-in via ``--deterministic``. Claude and Codex launchers
+    default to deterministic and use :func:`_add_launch_deterministic_override_args`
+    instead.
     """
     parser.add_argument(
         "--deterministic",
@@ -166,48 +218,7 @@ def _add_launch_deterministic_args(parser: argparse.ArgumentParser) -> None:
             "TB-Lite trio. Mutually exclusive with --routing-profiles."
         ),
     )
-    parser.add_argument(
-        "--weak-model",
-        type=str,
-        default=None,
-        help=(
-            "Override the weak-tier model id for --deterministic. "
-            "Defaults to nvidia/deepseek-ai/evals-deepseek-v4-pro."
-        ),
-    )
-    parser.add_argument(
-        "--classifier-model",
-        type=str,
-        default=None,
-        help=(
-            "Override the classifier LLM. Defaults to "
-            "nvidia/deepseek-ai/deepseek-v4-flash (cheap + fast + 1M "
-            "context). Only relevant with --deterministic."
-        ),
-    )
-    parser.add_argument(
-        "--profile",
-        type=str,
-        default=None,
-        choices=_DETERMINISTIC_PROFILE_CHOICES,
-        help=(
-            "Classifier profile. Defaults to coding_agent for both "
-            "launchers (SIMPLE+MEDIUM→weak, COMPLEX/REASONING→strong, "
-            "tool-planning escalation, high-confidence LLM alignment). "
-            "Only relevant with --deterministic."
-        ),
-    )
-    parser.add_argument(
-        "--classifier-min-confidence",
-        type=float,
-        default=None,
-        help=(
-            "Tier-selector confidence floor in [0.0, 1.0]. Below this "
-            "the classifier's decision falls back to the strong tier "
-            "(fail safer, not cheaper). Defaults to 0.0 — honor every "
-            "non-abstain classification. Only relevant with --deterministic."
-        ),
-    )
+    _add_launch_deterministic_override_args(parser)
 
 
 def _add_launch_plan_execute_args(parser: argparse.ArgumentParser) -> None:
@@ -804,7 +815,16 @@ def _build_parser() -> argparse.ArgumentParser:
             "spawns `claude` with ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN, "
             "and ANTHROPIC_MODEL preset (ollama-style).  Proxy shuts down "
             "when claude exits.\n\n"
-            "Two modes:\n"
+            "Default routing (no flags): LLM-classifier deterministic "
+            "routing using the validated coding-agent trio (Claude Opus "
+            "4.7 strong + Nemotron-3 Super weak + DeepSeek V4 Flash "
+            "classifier). Opt out by passing --model X or "
+            "--routing-profiles FILE.\n\n"
+            "Modes:\n"
+            "  (no flags)                 LLM-classifier deterministic "
+            "routing — each turn is rated and dispatched to the right "
+            "tier. Override tiers with --weak-model / --classifier-model "
+            "/ --profile.\n"
             "  --model X                  single-model passthrough — every "
             "request is rewritten to model=X and forwarded to --base-url. "
             "Falls back to the configured Claude model when omitted.\n"
@@ -885,7 +905,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--timeout", type=float, default=None,
         help="Request timeout in seconds for the backend LLM client",
     )
-    _add_launch_deterministic_args(lc)
+    _add_launch_deterministic_override_args(lc)
     _add_launch_plan_execute_args(lc)
     _add_launch_intake_args(lc)
     lc.add_argument(
@@ -906,7 +926,16 @@ def _build_parser() -> argparse.ArgumentParser:
             "(/v1/responses); the chain translates that to OpenAI Chat "
             "Completions for the upstream backend.  Proxy shuts down when "
             "codex exits.\n\n"
-            "Two modes:\n"
+            "Default routing (no flags): LLM-classifier deterministic "
+            "routing using the validated coding-agent trio (Claude Opus "
+            "4.7 strong + Nemotron-3 Super weak + DeepSeek V4 Flash "
+            "classifier). Opt out by passing --model X or "
+            "--routing-profiles FILE.\n\n"
+            "Modes:\n"
+            "  (no flags)                 LLM-classifier deterministic "
+            "routing — each turn is rated and dispatched to the right "
+            "tier. Override tiers with --weak-model / --classifier-model "
+            "/ --profile.\n"
             "  --model X                  single-model passthrough — every "
             "request is rewritten to model=X and forwarded to --base-url. "
             "Falls back to the configured Codex model when omitted.\n"
@@ -987,7 +1016,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--timeout", type=float, default=None,
         help="Request timeout in seconds for the backend LLM client",
     )
-    _add_launch_deterministic_args(cx)
+    _add_launch_deterministic_override_args(cx)
     _add_launch_plan_execute_args(cx)
     _add_launch_intake_args(cx)
     cx.add_argument(

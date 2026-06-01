@@ -480,20 +480,43 @@ class TestLaunchCodex:
         # Handler stripped the '--' before forwarding.
         assert captured["codex_args"] == ["exec", "hi"]
 
-    def test_missing_model_raises_systemexit(self, monkeypatch, tmp_path):
-        """A configured model or ``--model`` is required."""
+    def test_no_flags_dispatches_to_deterministic(self, monkeypatch, tmp_path):
+        """No ``--model``, no ``--routing-profiles`` → deterministic default.
+
+        Previously ``launch codex`` errored asking for ``--model``; the
+        zero-flag default now resolves to the LLM-classifier
+        deterministic chain.
+        """
         from switchyard.cli.switchyard_cli import (
             _build_parser,
             _cmd_launch_codex,
         )
 
         monkeypatch.setenv("SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        monkeypatch.setattr(
+            "switchyard.cli.launch_command.resolve_launch_connectivity",
+            lambda args, **_kw: ("sk-test", "https://inference-api.nvidia.com/v1"),
+        )
+
+        captured: dict = {}
+
+        def fake_launch(**kwargs):
+            captured.update(kwargs)
+            raise SystemExit(0)
+
+        monkeypatch.setattr(
+            "switchyard.cli.launchers.codex_cli_launcher."
+            "launch_codex_deterministic_routing",
+            fake_launch,
+        )
+
         parser = _build_parser()
         args = parser.parse_args([
             "launch", "codex", "--api-key", "sk-test",
         ])
-        with pytest.raises(SystemExit, match="pass --model"):
+        with pytest.raises(SystemExit):
             _cmd_launch_codex(args)
+        assert captured["config"].preset == "coding_agent_default"
 
     def test_proxy_never_ready_returns_error(self, monkeypatch):
         fake_server = _make_fake_server(started=False)  # never flips to True

@@ -86,9 +86,9 @@ class TestDispatch:
 
         config = captured["config"]
         # The launcher inherits the coding_agent_default trio by default
-        # (same defaults as claude/codex --deterministic).
-        assert config.strong.model == "azure/anthropic/claude-opus-4-6"
-        assert config.weak.model == "nvidia/deepseek-ai/evals-deepseek-v4-pro"
+        # (same defaults as claude/codex implicit deterministic mode).
+        assert config.strong.model == "aws/anthropic/bedrock-claude-opus-4-7"
+        assert config.weak.model == "nvidia/nvidia/nemotron-3-super-v3"
         assert config.classifier.model == "nvidia/deepseek-ai/deepseek-v4-flash"
         assert config.profile_name == "coding_agent"
         assert config.preset == "coding_agent_default"

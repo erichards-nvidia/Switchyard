@@ -78,13 +78,56 @@ def resolve_launch_connectivity(
 
 
 def _deterministic_mode_requested(args: argparse.Namespace) -> bool:
-    """Return ``True`` when the launcher should use the LLM-classifier router."""
+    """Return ``True`` when openclaw explicitly opted into deterministic routing.
+
+    This only applies to ``launch openclaw``, which keeps ``--deterministic``
+    as an opt-in flag. For ``launch claude`` / ``launch codex``, deterministic
+    routing is the implicit default — use :func:`_is_deterministic_launch`
+    instead, which considers configured model and routing-profiles state.
+    """
     return bool(getattr(args, "deterministic", False))
 
 
 def _plan_execute_mode_requested(args: argparse.Namespace) -> bool:
     """Return ``True`` when the launcher should use the plan-execute chain."""
     return bool(getattr(args, "plan_execute", False))
+
+
+def _is_deterministic_launch(
+    *,
+    target: str,
+    args: argparse.Namespace,
+    route: LaunchRouteConfig | None,
+    routing_profiles: str | None,
+) -> bool:
+    """Return ``True`` when the resolved launch will use deterministic routing.
+
+    For ``claude`` / ``codex``: deterministic is the implicit default when
+    no single-model passthrough (CLI ``--model`` or saved
+    ``configured_route.model``) and no routing-profiles bundle (CLI
+    ``--routing-profiles`` or saved bundle) is in play. Pass
+    ``route=None`` to check before the route is resolved (e.g. inside
+    :func:`launch_requirements_satisfied`); the resolver inspects
+    ``args.model`` and the saved single-model config directly.
+
+    For ``openclaw``: deterministic remains opt-in via ``--deterministic``.
+    """
+    if target == "openclaw":
+        return _deterministic_mode_requested(args)
+    if target not in ("claude", "codex"):
+        return False
+    if routing_profiles:
+        return False
+    if route is not None:
+        return not route.model
+    # Pre-resolution check: replicate route_from_launch_args' "args.model
+    # wins, else configured_route.model" lookup without re-running the merge.
+    if getattr(args, "model", None):
+        return False
+    target_key = cast(LaunchTarget, target)
+    configured_launch = load_user_config().launch_target(target_key)
+    configured_route = configured_launch.effective_route()
+    return not configured_route.model
 
 
 _SAVED_BUNDLE_TEMPFILES: list[str] = []
@@ -150,10 +193,12 @@ def launch_requirements_satisfied(
         api_key_env_vars=api_key_env_vars,
     )
     routing_profiles = getattr(args, "routing_profiles", None)
-    # --deterministic and --plan-execute are self-sufficient: the preset
-    # bundle supplies all model ids — only the primary API key has to come
-    # from the user.
-    if _deterministic_mode_requested(args) or _plan_execute_mode_requested(args):
+    # --plan-execute is self-sufficient: the preset bundle supplies all
+    # model ids — only the primary API key has to come from the user.
+    # Deterministic launches are handled below via _is_deterministic_launch
+    # (it covers both openclaw's explicit --deterministic and the implicit
+    # claude/codex default).
+    if _plan_execute_mode_requested(args):
         launch_credentials = load_user_credentials().launch_target(
             cast(LaunchTarget, target),
         )
@@ -163,6 +208,16 @@ def launch_requirements_satisfied(
     configured_launch = user_config.launch_target(target_key)
     configured_route = configured_launch.effective_route()
     launch_credentials = load_user_credentials().launch_target(target_key)
+    # Deterministic is self-sufficient: the preset bundle supplies models,
+    # profile, classifier — only the primary API key has to come from the
+    # user. Two ways to land here:
+    #   * openclaw: user passed --deterministic (explicit opt-in).
+    #   * claude/codex: no --model and no routing-profiles configured at
+    #     all — deterministic is the implicit default.
+    if _is_deterministic_launch(
+        target=target, args=args, route=None, routing_profiles=routing_profiles,
+    ):
+        return bool(api_key or launch_credentials.api_key(PRIMARY_TIER))
     # --routing-profiles (CLI flag or saved top-level bundle) is self-sufficient:
     # the YAML carries every chain's credentials and the first route becomes
     # the initial agent model. The saved bundle is only consulted when no
@@ -416,13 +471,15 @@ def resolve_launch_intake_config(
 def cmd_launch_claude(args: argparse.Namespace) -> None:
     """Start a proxy and spawn ``claude`` against it.
 
-    Three shapes:
+    Three shapes (deterministic is the default when no flags are given):
 
+      * ``(no flags)`` — LLM-classifier strong/weak routing using the
+        validated coding-agent trio (Claude Opus 4.7 + Nemotron-3 Super
+        + DeepSeek V4 Flash classifier). Override individual tiers with
+        ``--weak-model`` / ``--classifier-model`` / ``--profile``.
       * ``--model X`` — single-tier passthrough to X.
       * ``--routing-profiles FILE`` — YAML-driven multi-chain registry.
         ``--model`` is optional; falls back to the first YAML route.
-      * ``--deterministic`` — LLM-classifier strong/weak routing using the
-        validated TB-Lite coding-agent trio. Zero other flags required.
 
     Random / latency-aware routing live in the YAML schema.
     """
@@ -438,31 +495,19 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
     # the intercept CA only lives in the system keystore). No-op elsewhere.
     ensure_system_ssl_trust()
 
-    deterministic = _deterministic_mode_requested(args)
     plan_execute = _plan_execute_mode_requested(args)
-    if deterministic and plan_execute:
-        raise SystemExit(
-            "launch claude: --deterministic and --plan-execute are "
-            "mutually exclusive. Each selects a different built-in "
-            "routing strategy — pick one."
-        )
-    # When --deterministic or --plan-execute is set, skip the saved-bundle
-    # fallback so the mutex check only fires on an *explicit*
-    # --routing-profiles CLI flag. The saved bundle is a configure-time
-    # default; these CLI flags are stronger explicit choices and win
-    # silently.
+    # CLI --routing-profiles wins; the saved bundle in user_config is
+    # consulted only when no --model is on the CLI (passing --model X is an
+    # explicit opt-in to a single-model launch). When --plan-execute is set,
+    # skip the saved-bundle fallback so the mutex check below only fires on
+    # an *explicit* --routing-profiles CLI flag — the saved bundle is a
+    # configure-time default and --plan-execute is the stronger explicit
+    # choice, so it wins silently.
     routing_profiles = (
         getattr(args, "routing_profiles", None)
-        if (deterministic or plan_execute)
+        if plan_execute
         else _resolve_routing_profiles(args)
     )
-    if deterministic and routing_profiles:
-        raise SystemExit(
-            "launch claude: --deterministic and --routing-profiles are "
-            "mutually exclusive. --deterministic is shorthand for a "
-            "built-in classifier-routing chain; --routing-profiles loads "
-            "a user YAML bundle."
-        )
     if plan_execute and routing_profiles:
         raise SystemExit(
             "launch claude: --plan-execute and --routing-profiles are "
@@ -480,6 +525,12 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
     configured_route = configured_launch.effective_route()
     _warn_if_legacy_random_config(configured_route, target="claude")
     route = route_from_launch_args(args, configured_route)
+    # Deterministic LLM-classifier routing is the implicit default for
+    # ``launch claude`` when neither single-model passthrough, a
+    # routing-profiles bundle, nor --plan-execute is in play.
+    deterministic = not plan_execute and _is_deterministic_launch(
+        target="claude", args=args, route=route, routing_profiles=routing_profiles,
+    )
     if (
         not deterministic
         and not plan_execute
@@ -669,8 +720,9 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
 def cmd_launch_codex(args: argparse.Namespace) -> None:
     """Start a proxy and spawn ``codex`` against it.
 
-    Same shape as :func:`cmd_launch_claude`: single ``--model``,
-    ``--routing-profiles FILE``, or ``--deterministic``.
+    Same shape as :func:`cmd_launch_claude`: deterministic is the
+    default when no flags are given; ``--model X`` or
+    ``--routing-profiles FILE`` opts out.
     """
     from switchyard.cli.launchers.codex_cli_launcher import (
         launch_codex,
@@ -681,23 +733,17 @@ def cmd_launch_codex(args: argparse.Namespace) -> None:
 
     ensure_system_ssl_trust()
 
-    deterministic = _deterministic_mode_requested(args)
     plan_execute = _plan_execute_mode_requested(args)
-    if deterministic and plan_execute:
-        raise SystemExit(
-            "launch codex: --deterministic and --plan-execute are "
-            "mutually exclusive."
-        )
+    # CLI --routing-profiles wins; the saved bundle in user_config is
+    # consulted only when no --model is on the CLI (passing --model X is an
+    # explicit opt-in to a single-model launch). When --plan-execute is set,
+    # skip the saved-bundle fallback so the mutex check below only fires on
+    # an *explicit* --routing-profiles CLI flag.
     routing_profiles = (
         getattr(args, "routing_profiles", None)
-        if (deterministic or plan_execute)
+        if plan_execute
         else _resolve_routing_profiles(args)
     )
-    if deterministic and routing_profiles:
-        raise SystemExit(
-            "launch codex: --deterministic and --routing-profiles are "
-            "mutually exclusive."
-        )
     if plan_execute and routing_profiles:
         raise SystemExit(
             "launch codex: --plan-execute and --routing-profiles are "
@@ -713,6 +759,12 @@ def cmd_launch_codex(args: argparse.Namespace) -> None:
     configured_route = configured_launch.effective_route()
     _warn_if_legacy_random_config(configured_route, target="codex")
     route = route_from_launch_args(args, configured_route)
+    # Deterministic LLM-classifier routing is the implicit default for
+    # ``launch codex`` when neither single-model passthrough, a
+    # routing-profiles bundle, nor --plan-execute is in play.
+    deterministic = not plan_execute and _is_deterministic_launch(
+        target="codex", args=args, route=route, routing_profiles=routing_profiles,
+    )
     if (
         not deterministic
         and not plan_execute

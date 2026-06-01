@@ -129,8 +129,8 @@ def test_deterministic_launch_routes_use_preset_defaults() -> None:
         backend_format=BackendFormat.OPENAI,
         timeout=600.0,
     )
-    assert config.strong.model == "azure/anthropic/claude-opus-4-6"
-    assert config.weak.model == "nvidia/deepseek-ai/evals-deepseek-v4-pro"
+    assert config.strong.model == "aws/anthropic/bedrock-claude-opus-4-7"
+    assert config.weak.model == "nvidia/nvidia/nemotron-3-super-v3"
     assert config.classifier.model == "nvidia/deepseek-ai/deepseek-v4-flash"
     assert config.profile_name == "coding_agent"
     assert config.classifier_min_confidence == 0.0
