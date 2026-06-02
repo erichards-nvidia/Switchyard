@@ -774,6 +774,9 @@ export LC_ALL=C.UTF-8
         --env NVIDIA_API_KEY \\
         --env ANTHROPIC_API_KEY \\
         --env ANTHROPIC_AUTH_TOKEN \\
+        --env SWITCHYARD_STRONG_API_KEY \\
+        --env SWITCHYARD_WEAK_API_KEY \\
+        --env SWITCHYARD_CLASSIFIER_API_KEY \\
         --env AWS_ACCESS_KEY_ID \\
         --env AWS_SECRET_ACCESS_KEY \\
         --env AWS_SESSION_TOKEN \\

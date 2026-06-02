@@ -153,6 +153,46 @@ async def test_default_window_omits_recent_messages():
 
 
 @pytest.mark.asyncio
+async def test_disable_reasoning_passes_enable_thinking_false_extra_body():
+    """Reasoning models on the NVIDIA Inference Hub misroute JSON output into
+    `reasoning_content` unless `enable_thinking=False` is hinted via vLLM's
+    `chat_template_kwargs`. The classifier must send this by default."""
+    ctx, signal = await _build_signal()
+    captured: dict[str, object] = {}
+
+    class _Recorder:
+        async def acompletion(self, **kwargs: object) -> _Resp:
+            captured.update(kwargs)
+            return _Resp(content=json.dumps({"tier": "weak"}))
+
+    classifier = TierClassifier(model="m", api_key="k", client=_Recorder())
+    await classifier.classify(ctx, signal)
+    assert captured["extra_body"] == {"chat_template_kwargs": {"enable_thinking": False}}
+    # max_tokens must be wide enough for reasoning_content + JSON when the hint
+    # is ignored upstream; canonical LLM-classifier uses 4096.
+    assert captured["max_tokens"] == 4096
+    assert captured["temperature"] == 0
+
+
+@pytest.mark.asyncio
+async def test_disable_reasoning_false_omits_extra_body():
+    """Opt-out path: `disable_reasoning=False` sends no extra_body."""
+    ctx, signal = await _build_signal()
+    captured: dict[str, object] = {}
+
+    class _Recorder:
+        async def acompletion(self, **kwargs: object) -> _Resp:
+            captured.update(kwargs)
+            return _Resp(content=json.dumps({"tier": "strong"}))
+
+    classifier = TierClassifier(
+        model="m", api_key="k", disable_reasoning=False, client=_Recorder(),
+    )
+    await classifier.classify(ctx, signal)
+    assert captured["extra_body"] is None
+
+
+@pytest.mark.asyncio
 async def test_window_4_appends_last_four_messages():
     """recent_turn_window=4 includes the last four messages, in order."""
     ctx, signal = await _build_signal()

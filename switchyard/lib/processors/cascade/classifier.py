@@ -112,13 +112,21 @@ def _format_message(msg: Any) -> str:
 
 
 def _parse_tier(response: object) -> str | None:
-    """Extract ``"strong"`` / ``"weak"`` from a chat-completion response, or ``None``."""
+    """Extract ``"strong"`` / ``"weak"`` from a chat-completion response, or ``None``.
+
+    Mirrors ``_completion_content`` in
+    :mod:`switchyard.router.llm_classifier.request_processor` — only reads
+    ``message.content``. Empty content is treated as a failure (fall-open);
+    the ``enable_thinking=False`` extra_body in :meth:`TierClassifier.classify`
+    is what keeps reasoning-model output in ``content``.
+    """
     try:
         content = response.choices[0].message.content  # type: ignore[attr-defined]
     except (AttributeError, IndexError):
         log.warning("classifier response missing choices/message/content")
         return None
-    if not isinstance(content, str):
+    if not isinstance(content, str) or not content.strip():
+        log.warning("classifier response had empty content (reasoning model misroute?)")
         return None
     try:
         payload = json.loads(content)
@@ -147,6 +155,7 @@ class TierClassifier:
         base_url: str | None = None,
         timeout_secs: float = 30.0,
         recent_turn_window: int = 3,
+        disable_reasoning: bool = True,
         client: _LLMClient | None = None,
     ) -> None:
         if recent_turn_window < 0:
@@ -154,6 +163,14 @@ class TierClassifier:
         self._model = model
         self._api_key = api_key
         self._recent_turn_window = recent_turn_window
+        # Reasoning models on the NVIDIA Inference Hub (DeepSeek V4 Flash /
+        # V4 Pro, R1-style) misroute strict-`response_format` JSON into
+        # `reasoning_content` while leaving `content` empty. Passing
+        # `enable_thinking=False` via vLLM's `chat_template_kwargs` extra_body
+        # restores `content`. Mirrors `LLMClassifierConfig.disable_reasoning`
+        # from `switchyard/router/llm_classifier/`. Non-reasoning models
+        # ignore the hint as a no-op, so the default is safe.
+        self._disable_reasoning = disable_reasoning
         if client is None:
             client = cast(_LLMClient, OpenAILLMClient(
                 api_key=api_key,
@@ -171,6 +188,19 @@ class TierClassifier:
             if isinstance(stashed, list):
                 recent_messages = stashed[-self._recent_turn_window:]
         user_prompt = _summarise(signal, recent_messages=recent_messages)
+        extra_body: dict[str, Any] | None = None
+        if self._disable_reasoning:
+            # Mirror `OpenAIChatLLMClassifierClient` in
+            # `switchyard/router/llm_classifier/`: vLLM-side hint that
+            # forces reasoning models (DeepSeek V4 Flash / V4 Pro,
+            # R1-style) to emit the JSON tier in `content` rather than
+            # `reasoning_content`. Without this, `content` stays None on
+            # the NVIDIA Inference Hub and every call falls open.
+            extra_body = {"chat_template_kwargs": {"enable_thinking": False}}
+        # 4096 matches the canonical LLM-classifier default — wide
+        # enough to fit reasoning_content + JSON when the
+        # `enable_thinking=False` hint is ignored upstream, but never
+        # binds on non-reasoning models that emit ~10 tokens of JSON.
         try:
             response = await self._client.acompletion(
                 model=self._model,
@@ -178,9 +208,10 @@ class TierClassifier:
                     {"role": "system", "content": _SYSTEM_PROMPT},
                     {"role": "user", "content": user_prompt},
                 ],
-                temperature=0.0,
+                temperature=0,
                 response_format={"type": "json_object"},
-                max_tokens=32,
+                max_tokens=4096,
+                extra_body=extra_body,
             )
         except Exception:
             log.warning("classifier call failed; falling open", exc_info=True)
