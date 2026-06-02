@@ -309,8 +309,9 @@ fn normalize_anthropic_body(body: &mut Value) {
         // https://docs.aws.amazon.com/bedrock/latest/userguide/claude-messages-mid-conversation-system.html
         //
         // Keep the default conservative for older Bedrock/LiteLLM targets by
-        // lifting those turns into top-level `system`; see
-        // `todo_anthropic_dialect_capabilities` for explicit opt-in support.
+        // lifting those turns into top-level `system`.
+        // TODO(SWITCH-581): add target-level Anthropic dialect support so
+        // Opus 4.8 can opt into mid-conversation system messages explicitly.
         let (messages, system_text) = lift_message_level_system(messages);
         append_lifted_system_text(object, system_text);
         let messages = normalize_anthropic_tool_use_ids(messages);
@@ -319,16 +320,6 @@ fn normalize_anthropic_body(body: &mut Value) {
             strip_unsigned_thinking_blocks(messages),
         );
     }
-}
-
-// Captures the explicit follow-up without putting a panic on the request path.
-#[allow(dead_code, clippy::todo)]
-fn todo_anthropic_dialect_capabilities() -> ! {
-    todo!(
-        "SWITCH-581: add target-level Anthropic dialect/capability support so Opus 4.8 can opt \
-         into mid-conversation system messages while legacy Bedrock/LiteLLM models keep the \
-         top-level system downgrade"
-    )
 }
 
 // Moves Anthropic Opus-4.8-style message-level system turns out of the
