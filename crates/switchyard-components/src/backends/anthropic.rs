@@ -12,7 +12,7 @@ use async_stream::try_stream;
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Map, Value};
 use switchyard_core::{
     merge_target_extra_body, BackendFormat, BoxResponseStream, ChatRequest, ChatRequestType,
     ChatResponse, LlmBackend, LlmTarget, LlmTargetId, ProxyContext, Result, StreamEvent,
@@ -304,11 +304,137 @@ fn normalize_anthropic_body(body: &mut Value) {
         return;
     };
     if let Some(messages) = object.remove("messages") {
+        // AWS documents message-level `role: "system"` as an Opus 4.8-only
+        // Anthropic dialect:
+        // https://docs.aws.amazon.com/bedrock/latest/userguide/claude-messages-mid-conversation-system.html
+        //
+        // Keep the default conservative for older Bedrock/LiteLLM targets by
+        // lifting those turns into top-level `system`; see
+        // `todo_anthropic_dialect_capabilities` for explicit opt-in support.
+        let (messages, system_text) = lift_message_level_system(messages);
+        append_lifted_system_text(object, system_text);
         let messages = normalize_anthropic_tool_use_ids(messages);
         object.insert(
             "messages".to_string(),
             strip_unsigned_thinking_blocks(messages),
         );
+    }
+}
+
+// Captures the explicit follow-up without putting a panic on the request path.
+#[allow(dead_code, clippy::todo)]
+fn todo_anthropic_dialect_capabilities() -> ! {
+    todo!(
+        "SWITCH-581: add target-level Anthropic dialect/capability support so Opus 4.8 can opt \
+         into mid-conversation system messages while legacy Bedrock/LiteLLM models keep the \
+         top-level system downgrade"
+    )
+}
+
+// Moves Anthropic Opus-4.8-style message-level system turns out of the
+// conversation so legacy Anthropic-compatible backends do not reject them.
+fn lift_message_level_system(messages: Value) -> (Value, Vec<String>) {
+    let Value::Array(messages) = messages else {
+        return (messages, Vec::new());
+    };
+
+    let mut kept_messages = Vec::with_capacity(messages.len());
+    let mut system_text = Vec::new();
+    for message in messages {
+        if is_message_level_system(&message) {
+            if let Some(text) = system_text_from_message(&message) {
+                system_text.push(text);
+            }
+        } else {
+            kept_messages.push(message);
+        }
+    }
+
+    (Value::Array(kept_messages), system_text)
+}
+
+// Treats `system` and OpenAI/Codex `developer` roles as instruction-like
+// turns. `developer` is not an Anthropic Opus 4.8 role; lifting it matches the
+// existing OpenAI-to-Anthropic translator behavior and prevents malformed
+// Anthropic-bound traffic from leaking an invalid role upstream.
+fn is_message_level_system(message: &Value) -> bool {
+    matches!(
+        message.get("role").and_then(Value::as_str),
+        Some("system") | Some("developer")
+    )
+}
+
+// Extracts text from an invalid message-level system/developer turn.
+fn system_text_from_message(message: &Value) -> Option<String> {
+    message.get("content").and_then(system_text_from_content)
+}
+
+// Converts Anthropic text-ish content into top-level system text.
+fn system_text_from_content(content: &Value) -> Option<String> {
+    match content {
+        Value::String(text) if !text.is_empty() => Some(text.clone()),
+        Value::String(_) | Value::Null => None,
+        Value::Array(blocks) => {
+            let parts = blocks
+                .iter()
+                .filter_map(system_text_from_content_block)
+                .collect::<Vec<_>>();
+            (!parts.is_empty()).then(|| parts.join("\n\n"))
+        }
+        other => Some(other.to_string()),
+    }
+}
+
+// Extracts the supported text shape from one structured content block.
+fn system_text_from_content_block(block: &Value) -> Option<String> {
+    match block {
+        Value::String(text) if !text.is_empty() => Some(text.clone()),
+        Value::Object(object) => match object.get("type").and_then(Value::as_str) {
+            Some("text") | Some("input_text") => object
+                .get("text")
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
+                .map(ToOwned::to_owned),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+// Appends lifted message-level system text onto any existing Anthropic system field.
+fn append_lifted_system_text(object: &mut Map<String, Value>, system_text: Vec<String>) {
+    if system_text.is_empty() {
+        return;
+    }
+
+    let joined = system_text.join("\n\n");
+    match object.remove("system") {
+        None | Some(Value::Null) => {
+            object.insert("system".to_string(), Value::String(joined));
+        }
+        Some(Value::String(existing)) if existing.is_empty() => {
+            object.insert("system".to_string(), Value::String(joined));
+        }
+        Some(Value::String(existing)) => {
+            object.insert(
+                "system".to_string(),
+                Value::String(format!("{existing}\n\n{joined}")),
+            );
+        }
+        Some(Value::Array(mut blocks)) => {
+            blocks.extend(
+                system_text
+                    .into_iter()
+                    .map(|text| json!({"type": "text", "text": text})),
+            );
+            object.insert("system".to_string(), Value::Array(blocks));
+        }
+        Some(other) => {
+            object.insert(
+                "system".to_string(),
+                Value::String(format!("{other}\n\n{joined}")),
+            );
+        }
     }
 }
 

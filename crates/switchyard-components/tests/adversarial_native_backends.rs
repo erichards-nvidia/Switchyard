@@ -570,6 +570,140 @@ async fn anthropic_non_streaming_strips_incompatible_fields_and_records_context(
     Ok(())
 }
 
+// Anthropic-native calls should downgrade Opus-4.8-style system turns for legacy targets.
+#[tokio::test]
+async fn anthropic_lifts_message_level_system_roles_before_native_call() -> Result<()> {
+    let server = OneShotServer::json(200, json!({"id": "msg-test", "content": []}))?;
+    let backend = AnthropicNativeBackend::new(anthropic_target(server.base_url().to_string())?)?;
+    let mut ctx = ProxyContext::new();
+
+    backend
+        .call(
+            &mut ctx,
+            &ChatRequest::anthropic(json!({
+                "model": "client-claude",
+                "max_tokens": 128,
+                "messages": [
+                    {"role": "system", "content": "System rules."},
+                    {"role": "user", "content": "hello"},
+                    {
+                        "role": "developer",
+                        "content": [
+                            {"type": "text", "text": "Developer rules."}
+                        ]
+                    },
+                    {"role": "assistant", "content": "ready"}
+                ]
+            })),
+        )
+        .await?;
+    let request = server.captured()?;
+
+    assert_eq!(request.body["system"], "System rules.\n\nDeveloper rules.");
+    let messages = request.body["messages"]
+        .as_array()
+        .ok_or_else(|| SwitchyardError::Other("messages should be an array".to_string()))?;
+    let roles = messages
+        .iter()
+        .map(|message| {
+            message
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or("<missing>")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(roles, vec!["user", "assistant"]);
+    assert_eq!(messages[0]["content"], "hello");
+    assert_eq!(messages[1]["content"], "ready");
+    Ok(())
+}
+
+// Interleaved system turns should preserve encounter order after lifting.
+#[tokio::test]
+async fn anthropic_lifts_multiple_interleaved_system_messages_in_order() -> Result<()> {
+    let server = OneShotServer::json(200, json!({"id": "msg-test", "content": []}))?;
+    let backend = AnthropicNativeBackend::new(anthropic_target(server.base_url().to_string())?)?;
+    let mut ctx = ProxyContext::new();
+
+    backend
+        .call(
+            &mut ctx,
+            &ChatRequest::anthropic(json!({
+                "model": "client-claude",
+                "max_tokens": 128,
+                "system": "Top-level rules.",
+                "messages": [
+                    {"role": "system", "content": "First lifted system."},
+                    {"role": "user", "content": "first user"},
+                    {"role": "system", "content": "Second lifted system."},
+                    {"role": "assistant", "content": "assistant reply"},
+                    {"role": "developer", "content": "Developer lifted system."},
+                    {"role": "user", "content": "second user"}
+                ]
+            })),
+        )
+        .await?;
+    let request = server.captured()?;
+
+    assert_eq!(
+        request.body["system"],
+        "Top-level rules.\n\nFirst lifted system.\n\nSecond lifted system.\n\nDeveloper lifted system."
+    );
+    assert_eq!(
+        request.body["messages"],
+        json!([
+            {"role": "user", "content": "first user"},
+            {"role": "assistant", "content": "assistant reply"},
+            {"role": "user", "content": "second user"}
+        ])
+    );
+    Ok(())
+}
+
+// Existing structured Anthropic system prompts should keep their shape when lifted text is added.
+#[tokio::test]
+async fn anthropic_lifts_message_level_system_into_existing_system_blocks() -> Result<()> {
+    let server = OneShotServer::json(200, json!({"id": "msg-test", "content": []}))?;
+    let backend = AnthropicNativeBackend::new(anthropic_target(server.base_url().to_string())?)?;
+    let mut ctx = ProxyContext::new();
+
+    backend
+        .call(
+            &mut ctx,
+            &ChatRequest::anthropic(json!({
+                "model": "client-claude",
+                "max_tokens": 128,
+                "system": [{"type": "text", "text": "Existing system."}],
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": [
+                            {"type": "text", "text": "Lifted system."},
+                            {"type": "image", "source": {"type": "url", "url": "https://example.test/a.png"}},
+                            {"type": "input_text", "text": "Lifted input text."}
+                        ]
+                    },
+                    {"role": "user", "content": "hello"}
+                ]
+            })),
+        )
+        .await?;
+    let request = server.captured()?;
+
+    assert_eq!(
+        request.body["system"],
+        json!([
+            {"type": "text", "text": "Existing system."},
+            {"type": "text", "text": "Lifted system.\n\nLifted input text."}
+        ])
+    );
+    assert_eq!(
+        request.body["messages"],
+        json!([{"role": "user", "content": "hello"}])
+    );
+    Ok(())
+}
+
 // Responses requests should translate into Anthropic Messages with default max_tokens.
 #[tokio::test]
 async fn anthropic_translates_responses_requests_with_default_max_tokens() -> Result<()> {
