@@ -68,7 +68,7 @@ def discover_models(base_url: str, api_key: str, *, disabled: bool) -> list[str]
     if disabled:
         return []
     try:
-        return fetch_model_ids(base_url=base_url, api_key=api_key)
+        return fetch_model_ids(base_url, api_key)
     except ModelDiscoveryError as exc:
         logger.warning("Could not fetch model catalog from %s: %s", base_url, exc)
         return []

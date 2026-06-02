@@ -169,10 +169,7 @@ def render_status(request: StatusRequest) -> str:
             lines.append("models: skipped (missing API key)")
         else:
             try:
-                model_ids = fetch_model_ids(
-                    base_url=connectivity.base_url,
-                    api_key=connectivity.api_key,
-                )
+                model_ids = fetch_model_ids(connectivity.base_url, connectivity.api_key)
             except ModelDiscoveryError as exc:
                 lines.append(f"models: failed ({exc})")
             else:

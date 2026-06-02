@@ -180,8 +180,14 @@ print(json.dumps(out, sort_keys=True))
 PY
 }
 
+lower_ascii() {
+    printf '%s' "$1" | tr '[:upper:]' '[:lower:]'
+}
+
 default_reasoning_effort_for() {
-    local agent="${1,,}" model="${2,,}"
+    local agent model
+    agent="$(lower_ascii "$1")"
+    model="$(lower_ascii "$2")"
     case "${agent}:${model}" in
         claude-code:*opus*|claude-code:*sonnet*|claude-code:*haiku*) echo "high" ;;
         codex:*gpt-5*|codex:*o3*|codex:*o4*) echo "high" ;;
@@ -219,7 +225,10 @@ merge_claude_closed_book_tools() {
         merged+=("${token}")
         i=$((i + 1))
     done
-    HARBOR_EXTRA=("${merged[@]}")
+    HARBOR_EXTRA=()
+    if [[ "${#merged[@]}" -gt 0 ]]; then
+        HARBOR_EXTRA=("${merged[@]}")
+    fi
     if [[ "${found}" -eq 0 ]]; then
         HARBOR_CMD+=(--ak "disallowed_tools=WebFetch,WebSearch")
     fi
@@ -364,9 +373,11 @@ SERVER_DOCKER_CMD=(serve
     --port "${PORT}")
 SERVER_CONFIG_JSON="$(json_object_from_pairs \
     mode "${MODE}" routing_profiles "${ROUTING_PROFILES}" route_model "${ROUTE_MODEL}")"
-SERVER_CMD+=("${SERVER_EXTRA[@]}")
-if [[ "${#SERVER_DOCKER_CMD[@]}" -gt 0 ]]; then
-    SERVER_DOCKER_CMD+=("${SERVER_EXTRA[@]}")
+if [[ "${#SERVER_EXTRA[@]}" -gt 0 ]]; then
+    SERVER_CMD+=("${SERVER_EXTRA[@]}")
+    if [[ "${#SERVER_DOCKER_CMD[@]}" -gt 0 ]]; then
+        SERVER_DOCKER_CMD+=("${SERVER_EXTRA[@]}")
+    fi
 fi
 
 if [[ -n "${HARBOR_PATH}" ]]; then
@@ -498,7 +509,9 @@ if [[ -n "${TASK_LIST_FILE}" ]]; then
         [[ -n "${task}" ]] && HARBOR_CMD+=(--include-task-name "${task}")
     done < "${TASK_LIST_FILE}"
 fi
-HARBOR_CMD+=("${HARBOR_EXTRA[@]}")
+if [[ "${#HARBOR_EXTRA[@]}" -gt 0 ]]; then
+    HARBOR_CMD+=("${HARBOR_EXTRA[@]}")
+fi
 
 check_harbor_patch() {
     local py_display site patch_root verify_method verify_status verify_error
@@ -640,6 +653,10 @@ fi
 AGENT_VERSIONS_JSON="$(json_object_from_pairs \
     claude_code "${CLAUDE_CODE_VERSION}" codex "${CODEX_VERSION}" \
     opencode "${OPENCODE_VERSION}" node "${NODE_VERSION}")"
+HARBOR_EXTRA_JSON="$(json_array)"
+if [[ "${#HARBOR_EXTRA[@]}" -gt 0 ]]; then
+    HARBOR_EXTRA_JSON="$(json_array "${HARBOR_EXTRA[@]}")"
+fi
 
 MANIFEST_CMD=(python3 "${MANIFEST_HELPER}" write
     --output "${MANIFEST_PATH}"
@@ -663,7 +680,7 @@ MANIFEST_CMD=(python3 "${MANIFEST_HELPER}" write
     --agent-timeout-multiplier "${AGENT_TIMEOUT_MULTIPLIER}"
     --n-tasks "${N_TASKS:--1}"
     --task-id "${TASK_ID}"
-    --harbor-extra-json "$(json_array "${HARBOR_EXTRA[@]}")"
+    --harbor-extra-json "${HARBOR_EXTRA_JSON}"
     --closed-book-mode "${BOOK_MODE}"
     --closed-book-gateway-enforced "1"
     --closed-book-hosted-tools-disabled "$([[ "${BOOK_MODE}" == "closed" ]] && echo 1 || echo 0)"

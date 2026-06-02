@@ -3,10 +3,7 @@
 
 """Model discovery and default model selection for launcher configuration."""
 
-from __future__ import annotations
-
-import re
-from collections.abc import Callable
+from typing import Literal
 
 import httpx
 
@@ -16,16 +13,24 @@ class ModelDiscoveryError(RuntimeError):
 
 
 def _models_url(base_url: str) -> str:
+    """Input: a provider base URL. Output: the normalized ``/models`` URL."""
+
     return f"{base_url.rstrip('/')}/models"
 
 
 def fetch_model_ids(
-    *,
     base_url: str,
     api_key: str,
     timeout_s: float = 10.0,
 ) -> list[str]:
-    """Fetch model ids from an OpenAI-compatible ``GET /models`` endpoint."""
+    """Input: endpoint credentials. Output: sorted unique model IDs.
+
+    Accepts OpenAI-compatible ``GET /models`` responses where the body is
+    either a list or a dict with ``data``. Rows may be raw strings or dicts
+    carrying an ``id``, ``model``, or ``name`` string. Fetch/shape failures
+    raise ``ModelDiscoveryError`` so command callers can decide whether to
+    fail, warn, or fall back to manual model entry.
+    """
 
     headers = {"Authorization": f"Bearer {api_key}"}
     try:
@@ -61,112 +66,168 @@ def fetch_model_ids(
     return sorted(set(model_ids))
 
 
-def _has_version(model_id: str, major: int, minor: int) -> bool:
-    pattern = rf"(?<!\d){major}[-_.]?{minor}(?!\d)"
-    return re.search(pattern, model_id) is not None
+def _ranked_model_candidates(
+    model_ids: list[str],
+    target: Literal["claude", "codex"],
+) -> list[str]:
+    """Input: discovered model IDs. Output: target candidates, best first.
 
+    Model IDs are normalized into lowercase separator-delimited segments without
+    regex. This keeps ``gpt`` distinct from ``egpt`` while still understanding
+    provider paths and versions such as ``gpt-5.10`` or
+    ``claude-sonnet-4-5@20251001``.
 
-def _claude_score(model_id: str) -> int:
-    lowered = model_id.lower()
-    if "claude" not in lowered:
-        return 0
+    Ranking policy:
+    - Skip tool-only/non-chat model families such as embeddings and audio.
+    - Prefer stable IDs over previews, nightlies, and other prereleases.
+    - Claude defaults rank family first (Opus > Sonnet > Haiku), then version.
+    - Codex defaults rank exact ``gpt`` models by version, then Codex/size tiers.
+    - Snapshot dates are ignored as versions, so pinned dates do not outrank a
+      newer actual model release.
+    """
 
-    score = 10
-    if "opus" in lowered:
-        score += 80
-        if _has_version(lowered, 4, 7):
-            score += 100
-        elif _has_version(lowered, 4, 6):
-            score += 80
-    elif "sonnet" in lowered:
-        score += 50
-    elif "haiku" in lowered:
-        score += 20
+    separators = str.maketrans(dict.fromkeys("-_./:@", " "))
+    denied_segments = {
+        "audio",
+        "classifier",
+        "embedding",
+        "embeddings",
+        "embed",
+        "guardrail",
+        "image",
+        "images",
+        "moderation",
+        "realtime",
+        "rerank",
+        "reranker",
+        "stt",
+        "test",
+        "transcribe",
+        "transcription",
+        "tts",
+    }
+    unstable_segments = {
+        "alpha",
+        "beta",
+        "dev",
+        "experimental",
+        "nightly",
+        "preview",
+    }
+    claude_family_rank = {"opus": 3, "sonnet": 2, "haiku": 1}
+    gpt_size_rank = {"max": 4, "pro": 4, "mini": 1, "nano": 0}
 
-    if "anthropic" in lowered:
-        score += 5
-    if "azure" in lowered:
-        score += 3
-    return score
-
-
-def _gpt_score(model_id: str) -> int:
-    lowered = model_id.lower()
-    if "gpt" not in lowered:
-        return 0
-
-    score = 10
-    version_scores = [
-        ((5, 5), 120),
-        ((5, 4), 110),
-        ((5, 3), 100),
-        ((5, 2), 90),
-        ((5, 1), 80),
-        ((5, 0), 70),
-    ]
-    matched_version = False
-    for (major, minor), version_score in version_scores:
-        if _has_version(lowered, major, minor):
-            score += version_score
-            matched_version = True
-            break
-    if not matched_version and re.search(r"gpt[-_]?5(?!\d)", lowered):
-        score += 60
-
-    if "openai" in lowered:
-        score += 5
-    if "codex" in lowered:
-        score += 3
-    return score
-
-
-def _choose_by_score(model_ids: list[str], scorer: Callable[[str], int]) -> str | None:
-    scored: list[tuple[int, str]] = []
+    scored: list[tuple[tuple[int, ...], str]] = []
     for model_id in model_ids:
-        score = scorer(model_id)
-        if score > 0:
-            scored.append((score, model_id))
-    if not scored:
-        return None
-    scored.sort(key=lambda item: (-item[0], item[1]))
-    return scored[0][1]
+        segments = tuple(model_id.strip().lower().translate(separators).split())
+        segment_set = set(segments)
+        if denied_segments & segment_set:
+            continue
+
+        stable_rank = int(not (unstable_segments & segment_set))
+        alias_rank = int("latest" not in segment_set)
+
+        if target == "claude":
+            if "claude" not in segment_set:
+                continue
+
+            family_index = next(
+                (
+                    index
+                    for index, segment in enumerate(segments)
+                    if segment in claude_family_rank
+                ),
+                None,
+            )
+            family = segments[family_index] if family_index is not None else ""
+            family_rank = claude_family_rank.get(family, 0)
+
+            claude_index = segments.index("claude")
+            version_starts = (
+                [family_index + 1, claude_index + 1]
+                if family_index is not None
+                else [claude_index + 1]
+            )
+            provider_rank = int("anthropic" in segment_set) + int("azure" in segment_set)
+        else:
+            if "gpt" not in segment_set:
+                continue
+
+            version_starts = [segments.index("gpt") + 1]
+            size_rank = 3
+            for size_segment, rank in gpt_size_rank.items():
+                if size_segment in segment_set:
+                    size_rank = rank
+                    break
+            provider_rank = int("openai" in segment_set) + int("azure" in segment_set)
+
+        version: list[int] = []
+        for version_start in version_starts:
+            version = []
+            for segment in segments[version_start:]:
+                if segment.isdigit():
+                    if len(segment) == 8 or len(segment) > 3:
+                        break
+                    version.append(int(segment))
+                elif segment.endswith("o") and segment[:-1].isdigit():
+                    version.append(int(segment[:-1]))
+                else:
+                    break
+                if len(version) == 3:
+                    break
+            if version:
+                break
+        version += [0] * (3 - len(version))
+
+        rank_key: tuple[int, ...]
+        if target == "claude":
+            rank_key = (
+                stable_rank,
+                family_rank,
+                version[0],
+                version[1],
+                version[2],
+                provider_rank,
+                alias_rank,
+            )
+        else:
+            rank_key = (
+                stable_rank,
+                version[0],
+                version[1],
+                version[2],
+                int("codex" in segment_set),
+                size_rank,
+                provider_rank,
+                alias_rank,
+            )
+        scored.append((rank_key, model_id))
+
+    scored.sort(key=lambda item: tuple(-part for part in item[0]) + (item[1],))
+    return [model_id for _, model_id in scored]
 
 
 def choose_default_claude_model(model_ids: list[str]) -> str | None:
-    """Pick the best Claude Code default from discovered models."""
+    """Input: discovered model IDs. Output: best Claude default or ``None``."""
 
-    return _choose_by_score(model_ids, _claude_score)
+    candidates = claude_model_candidates(model_ids)
+    return candidates[0] if candidates else None
 
 
 def choose_default_codex_model(model_ids: list[str]) -> str | None:
-    """Pick the best Codex default from discovered models."""
+    """Input: discovered model IDs. Output: best GPT/Codex default or ``None``."""
 
-    return _choose_by_score(model_ids, _gpt_score)
+    candidates = codex_model_candidates(model_ids)
+    return candidates[0] if candidates else None
 
 
 def claude_model_candidates(model_ids: list[str]) -> list[str]:
-    """Return Claude-like models, best candidates first."""
+    """Input: discovered model IDs. Output: Claude candidates, best first."""
 
-    scored: list[tuple[int, str]] = []
-    for model_id in model_ids:
-        score = _claude_score(model_id)
-        if score > 0:
-            scored.append((score, model_id))
-    return [
-        model_id
-        for _, model_id in sorted(scored, key=lambda item: (-item[0], item[1]))
-    ]
+    return _ranked_model_candidates(model_ids, "claude")
 
 
 def codex_model_candidates(model_ids: list[str]) -> list[str]:
-    """Return GPT-like models, best candidates first."""
+    """Input: discovered model IDs. Output: GPT candidates, best first."""
 
-    scored: list[tuple[int, str]] = []
-    for model_id in model_ids:
-        score = _gpt_score(model_id)
-        if score > 0:
-            scored.append((score, model_id))
-    return [
-        model_id
-        for _, model_id in sorted(scored, key=lambda item: (-item[0], item[1]))
-    ]
+    return _ranked_model_candidates(model_ids, "codex")

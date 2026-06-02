@@ -3,8 +3,6 @@
 
 """Implementation of ``switchyard configure``."""
 
-from __future__ import annotations
-
 import argparse
 import json
 import logging
@@ -198,7 +196,7 @@ def _read_routing_profiles_file(path: str) -> dict[str, object]:
             f"configure --routing-profiles: cannot read {resolved}: {exc}"
         ) from exc
 
-    import yaml  # type: ignore[import-untyped]
+    import yaml  # type: ignore[import-untyped,unused-ignore]
     try:
         parsed = yaml.safe_load(raw) or {}
     except yaml.YAMLError as exc:
@@ -244,10 +242,7 @@ def _list_models(args: argparse.Namespace) -> None:
             "configure --list-models: no API key resolved. Run "
             "`switchyard configure`, set NVIDIA_API_KEY, or pass --api-key."
         )
-    model_ids = fetch_model_ids(
-        base_url=connectivity.base_url,
-        api_key=connectivity.api_key,
-    )
+    model_ids = fetch_model_ids(connectivity.base_url, connectivity.api_key)
     # `--target provider` is meaningful for `configure` setup but not for
     # model ranking; collapse it to `all` so the renderer treats the
     # ranking target as the launcher-neutral default.
