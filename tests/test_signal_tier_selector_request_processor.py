@@ -9,13 +9,11 @@ from typing import Any, cast
 
 import pytest
 
-from switchyard.lib.proxy_context import ProxyContext
-from switchyard.lib.roles import LLMBackend
-from switchyard.router import (
+from switchyard.lib.backends.deterministic_routing_llm_backend import (
     CTX_DETERMINISTIC_ROUTING_TIER,
     DeterministicRoutingLLMBackend,
 )
-from switchyard.router.llm_classifier import (
+from switchyard.lib.processors.llm_classifier import (
     CTX_DETERMINISTIC_ROUTE_SIGNALS,
     CTX_DETERMINISTIC_TIER_DECISION,
     ChannelKind,
@@ -37,6 +35,8 @@ from switchyard.router.llm_classifier import (
     SignalTierSelectorRequestProcessor,
     TierSelectionDecision,
 )
+from switchyard.lib.proxy_context import ProxyContext
+from switchyard.lib.roles import LLMBackend
 from switchyard_rust.core import ChatRequest, ChatRequestType, ChatResponse
 
 
@@ -525,7 +525,7 @@ async def test_tool_planning_escalation_for_openclaw() -> None:
 
 async def test_requires_tool_planning_base_returns_false() -> None:
     """Bare RouteDecision returns False; the override is a no-op for it."""
-    from switchyard.router.llm_classifier.signals import (
+    from switchyard.lib.processors.llm_classifier.signals import (
         RouteDecision,
     )
 
@@ -535,7 +535,7 @@ async def test_requires_tool_planning_base_returns_false() -> None:
 
 async def test_coding_agent_preset_has_escalation_enabled() -> None:
     """Sanity check: coding_agent_2_tier and openclaw_2_tier opt in by default."""
-    from switchyard.router import LLMClassifierPresets
+    from switchyard.lib.processors.llm_classifier import LLMClassifierPresets
 
     coding = LLMClassifierPresets.coding_agent_2_tier(weak="weak", strong="strong")
     assert coding.escalate_on_tool_planning is True
@@ -711,7 +711,7 @@ async def test_escalate_target_tier_validates_against_tier_mapping() -> None:
 
 async def test_coding_agent_preset_enables_alignment_bump() -> None:
     """coding_agent and openclaw opt into LLM alignment; general stays off."""
-    from switchyard.router import LLMClassifierPresets
+    from switchyard.lib.processors.llm_classifier import LLMClassifierPresets
 
     coding = LLMClassifierPresets.coding_agent_2_tier(weak="weak", strong="strong")
     assert coding.align_with_llm_recommendation is True

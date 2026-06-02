@@ -10,8 +10,7 @@ from typing import Any, cast
 
 import pytest
 
-from switchyard.lib.proxy_context import ProxyContext
-from switchyard.router.llm_classifier import (
+from switchyard.lib.processors.llm_classifier import (
     CTX_DETERMINISTIC_ROUTE_SIGNALS,
     ClassifierCompletion,
     LLMClassifierConfig,
@@ -23,6 +22,7 @@ from switchyard.router.llm_classifier import (
     TaskType,
     parse_route_signals,
 )
+from switchyard.lib.proxy_context import ProxyContext
 from switchyard_rust.core import ChatRequest
 
 
@@ -153,10 +153,10 @@ async def test_request_processor_fail_closed_raises() -> None:
 
 
 async def test_openai_client_sends_strict_json_schema_response_format() -> None:
-    from switchyard.router.llm_classifier.request_processor import (
+    from switchyard.lib.processors.llm_classifier.request_processor import (
         OpenAIChatLLMClassifierClient,
     )
-    from switchyard.router.llm_classifier.signals import (
+    from switchyard.lib.processors.llm_classifier.signals import (
         CodingAgentRouteDecision,
     )
 
@@ -207,7 +207,7 @@ async def test_openai_client_sends_strict_json_schema_response_format() -> None:
 
 
 async def test_openai_client_json_object_mode_skips_schema() -> None:
-    from switchyard.router.llm_classifier.request_processor import (
+    from switchyard.lib.processors.llm_classifier.request_processor import (
         OpenAIChatLLMClassifierClient,
     )
 

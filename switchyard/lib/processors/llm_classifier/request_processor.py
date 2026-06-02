@@ -15,16 +15,16 @@ from typing import Any, Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from switchyard.lib.llm_client import OpenAILLMClient
-from switchyard.lib.proxy_context import ProxyContext
-from switchyard.lib.roles import RequestProcessor
-from switchyard.lib.stats_accumulator import StatsAccumulator
-from switchyard.router._structured_output import build_response_format
-from switchyard.router.llm_classifier.signals import (
+from switchyard.lib.processors._structured_output import build_response_format
+from switchyard.lib.processors.llm_classifier.signals import (
     CTX_DETERMINISTIC_ROUTE_SIGNALS,
     RouteDecision,
     RouteSignals,
     RouteTier,
 )
+from switchyard.lib.proxy_context import ProxyContext
+from switchyard.lib.roles import RequestProcessor
+from switchyard.lib.stats_accumulator import StatsAccumulator
 from switchyard_rust.core import ChatRequest
 
 log = logging.getLogger(__name__)

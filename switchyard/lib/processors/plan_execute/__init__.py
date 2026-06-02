@@ -20,7 +20,7 @@ broke strict-JSON parsers downstream (terminus-2 reported ``Extra text
 detected before JSON object``) and provided no measurable lift over a
 no-planner baseline.
 
-Independent of :mod:`switchyard.router.llm_classifier`: the planner
+Independent of :mod:`switchyard.lib.processors.llm_classifier`: the planner
 does not read :class:`RouteSignals` or the tier decision, and the
 classifier does not read the plan.  The two are composable —
 typically classifier first to pick a tier, planner after to enrich
@@ -29,7 +29,7 @@ separately.
 
 Import explicitly from this subpackage::
 
-    from switchyard.router.plan_executor import (
+    from switchyard.lib.processors.plan_execute import (
         PlanningRequestProcessor,
         PlanningConfig,
         PlannerDecision,
@@ -37,11 +37,11 @@ Import explicitly from this subpackage::
     )
 """
 
-from switchyard.router.plan_executor.plan import (
+from switchyard.lib.processors.plan_execute.plan import (
     CTX_PLANNER_DECISION,
     PlannerDecision,
 )
-from switchyard.router.plan_executor.request_processor import (
+from switchyard.lib.processors.plan_execute.request_processor import (
     DEFAULT_INITIAL_PLANNER_SYSTEM_PROMPT,
     DEFAULT_REVISION_PLANNER_SYSTEM_PROMPT,
     OpenAIChatPlannerClient,

@@ -4,7 +4,7 @@
 """Anthropic ephemeral prompt-caching wrapper backend.
 
 When wired into a tier slot of
-:class:`switchyard.router.DeterministicRoutingLLMBackend` (or any
+:class:`switchyard.lib.backends.deterministic_routing_llm_backend.DeterministicRoutingLLMBackend` (or any
 multi-LLM-backend), this wrapper prepares each outbound call to its
 inner :class:`AnthropicNativeBackend` so that Anthropic / Bedrock
 honors prompt caching:
@@ -21,7 +21,7 @@ honors prompt caching:
    markers all the way to the wire).
 
 Why this lives in a wrapper instead of in
-:class:`switchyard.router.TurnBasedRouterRequestProcessor`:
+:class:`switchyard.lib.processors.turn_based_router_request_processor.TurnBasedRouterRequestProcessor`:
 mutating the chain-level :attr:`ChatRequest.request_type` at the
 request-processor layer propagates through the rest of the chain.
 The terminal :class:`TranslationEngine` step then reads the modified

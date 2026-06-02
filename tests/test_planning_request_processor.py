@@ -10,8 +10,7 @@ from typing import Any, cast
 
 import pytest
 
-from switchyard.lib.proxy_context import ProxyContext
-from switchyard.router.plan_executor import (
+from switchyard.lib.processors.plan_execute import (
     CTX_PLANNER_DECISION,
     PlannerCompletion,
     PlannerDecision,
@@ -21,6 +20,7 @@ from switchyard.router.plan_executor import (
     PlanningTriggerMode,
     parse_planner_decision,
 )
+from switchyard.lib.proxy_context import ProxyContext
 from switchyard_rust.core import ChatRequest
 
 _PLAN_TEXT = (

@@ -8,8 +8,7 @@ from __future__ import annotations
 import json
 from typing import Any, cast
 
-from switchyard.lib.proxy_context import ProxyContext
-from switchyard.router.llm_classifier import (
+from switchyard.lib.processors.llm_classifier import (
     CTX_DETERMINISTIC_ROUTE_SIGNALS,
     ChannelKind,
     ClassifierCompletion,
@@ -26,6 +25,7 @@ from switchyard.router.llm_classifier import (
     RouteTier,
     SignalTierSelectorConfig,
 )
+from switchyard.lib.proxy_context import ProxyContext
 from switchyard_rust.core import ChatRequest
 
 WEAK = "weak"

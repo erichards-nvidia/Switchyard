@@ -3,7 +3,7 @@
 
 """Real-backend e2e test for the **full** turn-based router chain.
 
-Sibling to :mod:`tests.e2e.test_plan_executor_chain_e2e` and
+Sibling to :mod:`tests.e2e.test_planning_request_processor_e2e` and
 :mod:`tests.e2e.test_classifier_planner_chain_e2e`.  This file walks
 the turn-based router end-to-end against the live NVIDIA Inference
 Hub::
@@ -52,17 +52,19 @@ from typing import Any
 
 import pytest
 
+from switchyard.lib.backends.deterministic_routing_llm_backend import (
+    CTX_DETERMINISTIC_ROUTING_TIER,
+    DeterministicRoutingLLMBackend,
+)
 from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
 from switchyard.lib.chat_response.base import ChatResponse
-from switchyard.lib.proxy_context import ProxyContext
-from switchyard.lib.roles import LLMBackend, RequestProcessor
-from switchyard.router import (
-    CTX_DETERMINISTIC_ROUTING_TIER,
+from switchyard.lib.processors.turn_based_router_request_processor import (
     CTX_TURN_BASED_TURN,
-    DeterministicRoutingLLMBackend,
     TurnBasedRouterRequestProcessor,
     TurnBasedRoutingConfig,
 )
+from switchyard.lib.proxy_context import ProxyContext
+from switchyard.lib.roles import LLMBackend, RequestProcessor
 from switchyard_rust.core import ChatRequest
 
 from .conftest import get_nvidia_config

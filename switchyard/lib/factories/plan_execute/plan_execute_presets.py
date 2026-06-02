@@ -8,7 +8,7 @@ pairs a **strong planner** with a **weak executor** — the documented
 project stance since commit ``ca5fcd8a`` (April 2026, then on the
 LangGraph orchestrator; the principle migrated forward when the
 orchestrator was deprecated in favour of the
-:class:`switchyard.router.plan_executor.PlanningRequestProcessor`).
+:class:`switchyard.lib.processors.plan_execute.PlanningRequestProcessor`).
 
 Rationale (verbatim from ``ca5fcd8a``):
 
@@ -57,7 +57,7 @@ _MODEL_OPUS_4_6_AZURE_PLANNER = "azure/anthropic/claude-opus-4-6"
 # Executor — NVIDIA Nemotron 3 Super v3. Carry-forward of the
 # LangGraph orchestrator's validated weak-executor choice (commit
 # ``ca5fcd8a``). Commit ``ce3316d8`` added Nemotron-specific tool /
-# assistant content normalization in the plan_executor — confirms this
+# assistant content normalization in the plan_execute — confirms this
 # is the executor the planner output is already tuned to feed.
 _MODEL_NEMOTRON_3_SUPER_V3_EXECUTOR = "nvidia/nvidia/nemotron-3-super-v3"
 

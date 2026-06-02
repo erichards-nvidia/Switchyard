@@ -9,11 +9,13 @@ from typing import Any, cast
 
 import pytest
 
-from switchyard.lib.proxy_context import ProxyContext
-from switchyard.router import (
+from switchyard.lib.backends.deterministic_routing_llm_backend import (
     CTX_DETERMINISTIC_ROUTING_TIER,
+)
+from switchyard.lib.processors.fixed_tier_request_processor import (
     FixedTierRequestProcessor,
 )
+from switchyard.lib.proxy_context import ProxyContext
 from switchyard_rust.core import ChatRequest
 
 

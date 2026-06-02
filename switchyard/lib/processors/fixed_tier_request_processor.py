@@ -20,10 +20,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from switchyard.lib.roles import RequestProcessor
-from switchyard.router.deterministic_routing_llm_backend import (
+from switchyard.lib.backends.deterministic_routing_llm_backend import (
     CTX_DETERMINISTIC_ROUTING_TIER,
 )
+from switchyard.lib.roles import RequestProcessor
 
 if TYPE_CHECKING:
     from switchyard.lib.proxy_context import ProxyContext

@@ -32,11 +32,20 @@ from typing import Any, ClassVar
 
 from pydantic import BaseModel
 
+from switchyard.lib.backends.deterministic_routing_llm_backend import (
+    DeterministicRoutingLLMBackend,
+)
 from switchyard.lib.backends.llm_target import LlmTarget
 from switchyard.lib.factories.deterministic_routing.config import (
     DeterministicRoutingConfig,
 )
 from switchyard.lib.middleware_bundle import MiddlewareBundle
+from switchyard.lib.processors.llm_classifier import (
+    LLMClassifierPresets,
+    LLMClassifierProfile,
+    LLMClassifierRequestProcessor,
+    SignalTierSelectorRequestProcessor,
+)
 from switchyard.lib.processors.reasoning_effort_normalizer import (
     ReasoningEffortNormalizer,
 )
@@ -55,13 +64,6 @@ from switchyard.lib.roles import (
     ResponseProcessor,
 )
 from switchyard.lib.stats_accumulator import StatsAccumulator
-from switchyard.router import (
-    DeterministicRoutingLLMBackend,
-    LLMClassifierPresets,
-    LLMClassifierProfile,
-    LLMClassifierRequestProcessor,
-    SignalTierSelectorRequestProcessor,
-)
 from switchyard_rust.translation import TranslationEngine
 
 # Concrete tier labels exposed by :class:`DeterministicRoutingLLMBackend`.

@@ -3,13 +3,13 @@
 
 """LLM classifier signal types for experimental deterministic routing."""
 
-from switchyard.router.llm_classifier.presets import (
+from switchyard.lib.processors.llm_classifier.presets import (
     CODING_AGENT_CLASSIFIER_SYSTEM_PROMPT,
     OPENCLAW_CLASSIFIER_SYSTEM_PROMPT,
     LLMClassifierPresets,
     LLMClassifierProfile,
 )
-from switchyard.router.llm_classifier.request_processor import (
+from switchyard.lib.processors.llm_classifier.request_processor import (
     DEFAULT_CLASSIFIER_SYSTEM_PROMPT,
     ClassifierCompletion,
     LLMClassifierClient,
@@ -20,7 +20,7 @@ from switchyard.router.llm_classifier.request_processor import (
     parse_route_decision,
     parse_route_signals,
 )
-from switchyard.router.llm_classifier.signals import (
+from switchyard.lib.processors.llm_classifier.signals import (
     CTX_DETERMINISTIC_ROUTE_SIGNALS,
     ChannelKind,
     CodeModificationScope,
@@ -40,7 +40,7 @@ from switchyard.router.llm_classifier.signals import (
     RouteTier,
     TaskType,
 )
-from switchyard.router.llm_classifier.tier_selector_request_processor import (
+from switchyard.lib.processors.llm_classifier.tier_selector_request_processor import (
     CTX_DETERMINISTIC_TIER_DECISION,
     SignalTierSelectorConfig,
     SignalTierSelectorRequestProcessor,

@@ -28,18 +28,18 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from switchyard.router.llm_classifier.request_processor import (
+from switchyard.lib.processors.llm_classifier.request_processor import (
     DEFAULT_CLASSIFIER_SYSTEM_PROMPT,
     LLMClassifierConfig,
 )
-from switchyard.router.llm_classifier.signals import (
+from switchyard.lib.processors.llm_classifier.signals import (
     CodingAgentRouteDecision,
     OpenClawRouteDecision,
     RouteDecision,
     RouteSignals,
     RouteTier,
 )
-from switchyard.router.llm_classifier.tier_selector_request_processor import (
+from switchyard.lib.processors.llm_classifier.tier_selector_request_processor import (
     SignalTierSelectorConfig,
 )
 

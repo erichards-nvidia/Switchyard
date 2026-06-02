@@ -5,8 +5,8 @@
 
 Exercises the chain that pairs LLM-classifier routing with the LLM
 planner / executor pattern.  The two are independent primitives
-(:mod:`switchyard.router.llm_classifier` and
-:mod:`switchyard.router.plan_executor`); this file tests them
+(:mod:`switchyard.lib.processors.llm_classifier` and
+:mod:`switchyard.lib.processors.plan_execute`); this file tests them
 **together** to confirm classifier-stamped signals do not interfere
 with planner injection and vice versa.
 
@@ -41,19 +41,21 @@ import httpx
 import pytest
 import respx
 
-from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
-from switchyard.lib.switchyard import Switchyard
-from switchyard.router import (
+from switchyard.lib.backends.deterministic_routing_llm_backend import (
     DeterministicRoutingLLMBackend,
+)
+from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
+from switchyard.lib.processors.llm_classifier import (
     LLMClassifierConfig,
     LLMClassifierRequestProcessor,
     SignalTierSelectorConfig,
     SignalTierSelectorRequestProcessor,
 )
-from switchyard.router.plan_executor import (
+from switchyard.lib.processors.plan_execute import (
     PlanningConfig,
     PlanningRequestProcessor,
 )
+from switchyard.lib.switchyard import Switchyard
 from switchyard.server.switchyard_app import build_switchyard_app
 from switchyard_rust.translation import TranslationEngine
 from tests._chain_test_helpers import (

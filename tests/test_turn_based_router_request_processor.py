@@ -22,13 +22,15 @@ import json
 import math
 from typing import Any, cast
 
-from switchyard.lib.proxy_context import ProxyContext
-from switchyard.router import (
+from switchyard.lib.backends.deterministic_routing_llm_backend import (
     CTX_DETERMINISTIC_ROUTING_TIER,
+)
+from switchyard.lib.processors.turn_based_router_request_processor import (
     CTX_TURN_BASED_TURN,
     TurnBasedRouterRequestProcessor,
     TurnBasedRoutingConfig,
 )
+from switchyard.lib.proxy_context import ProxyContext
 from switchyard_rust.core import ChatRequest
 
 # ---------------------------------------------------------------------------

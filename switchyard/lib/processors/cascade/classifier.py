@@ -115,7 +115,7 @@ def _parse_tier(response: object) -> str | None:
     """Extract ``"strong"`` / ``"weak"`` from a chat-completion response, or ``None``.
 
     Mirrors ``_completion_content`` in
-    :mod:`switchyard.router.llm_classifier.request_processor` — only reads
+    :mod:`switchyard.lib.processors.llm_classifier.request_processor` — only reads
     ``message.content``. Empty content is treated as a failure (fall-open);
     the ``enable_thinking=False`` extra_body in :meth:`TierClassifier.classify`
     is what keeps reasoning-model output in ``content``.
@@ -168,7 +168,7 @@ class TierClassifier:
         # `reasoning_content` while leaving `content` empty. Passing
         # `enable_thinking=False` via vLLM's `chat_template_kwargs` extra_body
         # restores `content`. Mirrors `LLMClassifierConfig.disable_reasoning`
-        # from `switchyard/router/llm_classifier/`. Non-reasoning models
+        # from `switchyard/lib/processors/llm_classifier/`. Non-reasoning models
         # ignore the hint as a no-op, so the default is safe.
         self._disable_reasoning = disable_reasoning
         if client is None:
@@ -191,7 +191,7 @@ class TierClassifier:
         extra_body: dict[str, Any] | None = None
         if self._disable_reasoning:
             # Mirror `OpenAIChatLLMClassifierClient` in
-            # `switchyard/router/llm_classifier/`: vLLM-side hint that
+            # `switchyard/lib/processors/llm_classifier/`: vLLM-side hint that
             # forces reasoning models (DeepSeek V4 Flash / V4 Pro,
             # R1-style) to emit the JSON tier in `content` rather than
             # `reasoning_content`. Without this, `content` stays None on

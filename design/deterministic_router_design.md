@@ -77,7 +77,7 @@ This gives us a router that is predictable, inspectable, and practical to ship i
 
 ## Production Promotion
 
-The chain graduated from `switchyard.experimental.deterministic_routing` to `switchyard.router.*`
+The chain graduated from `switchyard.experimental.deterministic_routing` to `switchyard.lib.backends.deterministic_routing_llm_backend` + `switchyard.lib.processors.llm_classifier`
 after end-to-end validation on Terminal-Bench Lite (88.0% solve vs 84.9% force-strong at ~−25%
 cost on the 100-task `openthoughts-tblite@2.0` sweep at 2026-05). Concrete shipping artifacts:
 

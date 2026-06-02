@@ -3,8 +3,8 @@
 
 """Deterministic turn-based router — cadenced strong/weak dispatch.
 
-Sibling routing primitive to :mod:`switchyard.router.llm_classifier`
-and :mod:`switchyard.router.plan_executor`.  Where the classifier
+Sibling routing primitive to :mod:`switchyard.lib.processors.llm_classifier`
+and :mod:`switchyard.lib.processors.plan_execute`.  Where the classifier
 inspects the prompt and routes by semantic signals, and the random
 router flips a weighted coin, this router routes by **cadence**: turn
 1 of any task is always strong; subsequent turns are weak by default,
@@ -83,7 +83,7 @@ What gets stamped
   (``"strong"`` or ``"weak"`` by default, configurable via
   :attr:`TurnBasedRoutingConfig.strong_tier` /
   :attr:`TurnBasedRoutingConfig.weak_tier`).  Same key
-  :class:`switchyard.router.DeterministicRoutingLLMBackend` reads, so
+  :class:`switchyard.lib.backends.deterministic_routing_llm_backend.DeterministicRoutingLLMBackend` reads, so
   the existing per-tier backend dispatch plugs in unchanged.
 
 Observability
@@ -114,10 +114,10 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from switchyard.lib.roles import RequestProcessor
-from switchyard.router.deterministic_routing_llm_backend import (
+from switchyard.lib.backends.deterministic_routing_llm_backend import (
     CTX_DETERMINISTIC_ROUTING_TIER,
 )
+from switchyard.lib.roles import RequestProcessor
 
 if TYPE_CHECKING:
     from switchyard.lib.proxy_context import ProxyContext
@@ -145,7 +145,7 @@ class TurnBasedRoutingConfig(BaseModel):
     strong_tier: str = Field(default="strong", min_length=1)
     """Tier label stamped for strong-routed turns.  Must match one of
     the labels the downstream
-    :class:`switchyard.router.DeterministicRoutingLLMBackend` knows
+    :class:`switchyard.lib.backends.deterministic_routing_llm_backend.DeterministicRoutingLLMBackend` knows
     about."""
 
     weak_tier: str = Field(default="weak", min_length=1)

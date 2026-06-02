@@ -33,15 +33,17 @@ import httpx
 import pytest
 import respx
 
-from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
-from switchyard.lib.switchyard import Switchyard
-from switchyard.router import (
+from switchyard.lib.backends.deterministic_routing_llm_backend import (
     DeterministicRoutingLLMBackend,
+)
+from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
+from switchyard.lib.processors.llm_classifier import (
     LLMClassifierConfig,
     LLMClassifierRequestProcessor,
     SignalTierSelectorConfig,
     SignalTierSelectorRequestProcessor,
 )
+from switchyard.lib.switchyard import Switchyard
 from switchyard.server.switchyard_app import build_switchyard_app
 from switchyard_rust.translation import TranslationEngine
 from tests._chain_test_helpers import (

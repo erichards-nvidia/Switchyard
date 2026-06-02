@@ -247,7 +247,7 @@ def _deterministic_profile_factories() -> dict[
     str, Any,
 ]:
     """LLM-classifier presets recognized by ``type: deterministic`` routes."""
-    from switchyard.router import LLMClassifierPresets
+    from switchyard.lib.processors.llm_classifier import LLMClassifierPresets
     return {
         "general": LLMClassifierPresets.general_2_tier,
         "coding_agent": LLMClassifierPresets.coding_agent_2_tier,
@@ -587,7 +587,7 @@ def _deterministic_switchyard(
 ) -> Switchyard:
     """Build the LLM-classifier deterministic-routing chain for a route.
 
-    Wires the chain assembled in :mod:`switchyard.router`:
+    Wires the chain assembled from the LLM-classifier router primitives:
 
         StatsRequestProcessor
           → LLMClassifierRequestProcessor    (real LLM call → RouteSignals)
@@ -616,18 +616,20 @@ def _deterministic_switchyard(
           api_key: ${NVIDIA_API_KEY}
           base_url: https://inference-api.nvidia.com/v1
     """
+    from switchyard.lib.backends.deterministic_routing_llm_backend import (
+        DeterministicRoutingLLMBackend,
+    )
     from switchyard.lib.backends.multi_llm_backend import build_native_backend
     from switchyard.lib.backends.stats_llm_backend import StatsLlmBackend
+    from switchyard.lib.processors.llm_classifier import (
+        LLMClassifierRequestProcessor,
+        SignalTierSelectorRequestProcessor,
+    )
     from switchyard.lib.processors.stats_request_processor import (
         StatsRequestProcessor,
     )
     from switchyard.lib.processors.stats_response_processor_accumulator import (
         StatsResponseProcessor,
-    )
-    from switchyard.router import (
-        DeterministicRoutingLLMBackend,
-        LLMClassifierRequestProcessor,
-        SignalTierSelectorRequestProcessor,
     )
     from switchyard_rust.translation import TranslationEngine
 

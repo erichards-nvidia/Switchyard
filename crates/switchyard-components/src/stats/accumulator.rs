@@ -196,7 +196,7 @@ impl StatsAccumulator {
     /// Records a planner-call failure.
     ///
     /// Mirror of :meth:`record_classifier_error`.  Used by
-    /// :class:`switchyard.router.plan_executor.PlanningRequestProcessor`
+    /// :class:`switchyard.lib.processors.plan_execute.PlanningRequestProcessor`
     /// in its fail-open branch so silent planner failures still count
     /// against the planner bucket on :attr:`StatsSnapshot.planner`.
     pub fn record_planner_error(&self, model: impl Into<String>) -> Result<()> {
@@ -562,7 +562,7 @@ pub struct ClassifierStatsSnapshot {
 
 /// Planner-overhead stats, recorded out-of-band from routed-backend
 /// traffic.  Parallel to :class:`ClassifierStatsSnapshot`; the
-/// :class:`switchyard.router.plan_executor.PlanningRequestProcessor`
+/// :class:`switchyard.lib.processors.plan_execute.PlanningRequestProcessor`
 /// emits one record per planner call (usage on success,
 /// error-only on fail-open) so the planner's spend and failure rate
 /// are first-class on the stats endpoint instead of being inferable

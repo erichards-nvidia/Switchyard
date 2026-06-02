@@ -5,8 +5,8 @@
 
 Exercises the full chain that pairs LLM-classifier routing with the
 LLM planner / executor pattern.  The two are independent primitives
-(:mod:`switchyard.router.llm_classifier` and
-:mod:`switchyard.router.plan_executor`); this file tests them
+(:mod:`switchyard.lib.processors.llm_classifier` and
+:mod:`switchyard.lib.processors.plan_execute`); this file tests them
 **together** to confirm classifier-stamped signals do not interfere
 with planner injection and vice versa, end to end against NVIDIA
 Inference Hub.
@@ -47,15 +47,15 @@ from typing import Any
 
 import pytest
 
+from switchyard.lib.backends.deterministic_routing_llm_backend import (
+    CTX_DETERMINISTIC_ROUTING_TIER,
+    DeterministicRoutingLLMBackend,
+)
 from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
 from switchyard.lib.chat_response.base import ChatResponse
-from switchyard.lib.proxy_context import ProxyContext
-from switchyard.lib.roles import LLMBackend, RequestProcessor
-from switchyard.router import (
+from switchyard.lib.processors.llm_classifier import (
     CTX_DETERMINISTIC_ROUTE_SIGNALS,
-    CTX_DETERMINISTIC_ROUTING_TIER,
     CTX_DETERMINISTIC_TIER_DECISION,
-    DeterministicRoutingLLMBackend,
     LLMClassifierConfig,
     LLMClassifierRequestProcessor,
     RouteSignals,
@@ -63,12 +63,14 @@ from switchyard.router import (
     SignalTierSelectorRequestProcessor,
     TierSelectionDecision,
 )
-from switchyard.router.plan_executor import (
+from switchyard.lib.processors.plan_execute import (
     CTX_PLANNER_DECISION,
     PlannerDecision,
     PlanningConfig,
     PlanningRequestProcessor,
 )
+from switchyard.lib.proxy_context import ProxyContext
+from switchyard.lib.roles import LLMBackend, RequestProcessor
 from switchyard_rust.core import ChatRequest
 
 from .conftest import get_nvidia_config

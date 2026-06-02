@@ -16,13 +16,13 @@ from typing import Any, Protocol
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from switchyard.lib.llm_client import OpenAILLMClient
-from switchyard.lib.proxy_context import ProxyContext
-from switchyard.lib.roles import RequestProcessor
-from switchyard.lib.stats_accumulator import StatsAccumulator
-from switchyard.router.plan_executor.plan import (
+from switchyard.lib.processors.plan_execute.plan import (
     CTX_PLANNER_DECISION,
     PlannerDecision,
 )
+from switchyard.lib.proxy_context import ProxyContext
+from switchyard.lib.roles import RequestProcessor
+from switchyard.lib.stats_accumulator import StatsAccumulator
 from switchyard_rust.core import ChatRequest, ChatRequestType
 
 log = logging.getLogger(__name__)
@@ -309,7 +309,7 @@ class PlanningConfig(BaseModel):
 class PlannerCompletion:
     """Raw planner LLM output paired with token-usage metadata.
 
-    Mirrors :class:`switchyard.router.llm_classifier.ClassifierCompletion`:
+    Mirrors :class:`switchyard.lib.processors.llm_classifier.ClassifierCompletion`:
     a thin wrapper that lets :class:`PlanningRequestProcessor` consume
     both the JSON payload (which it parses into :class:`PlannerDecision`)
     and the upstream's usage report (which it emits in the per-request
@@ -687,7 +687,7 @@ class PlanningRequestProcessor(RequestProcessor):
         + V4-Pro-as-executor for self-planning sweeps).  Latency is
         recorded too so the planner-side latency histogram shows up on
         the snapshot's ``planner.models`` block.  Mirrors
-        :meth:`switchyard.router.llm_classifier.LLMClassifierRequestProcessor._record_classifier_call`.
+        :meth:`switchyard.lib.processors.llm_classifier.LLMClassifierRequestProcessor._record_classifier_call`.
         """
         assert self._stats_accumulator is not None
         prompt = 0

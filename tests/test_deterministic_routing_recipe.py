@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import pytest
 
+from switchyard.lib.backends.deterministic_routing_llm_backend import (
+    DeterministicRoutingLLMBackend,
+)
 from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
 from switchyard.lib.factories.deterministic_routing import (
     DeterministicRoutingConfig,
@@ -14,6 +17,10 @@ from switchyard.lib.factories.deterministic_routing import (
 )
 from switchyard.lib.factories.deterministic_routing.factory import (
     _apply_deepseek_overrides,
+)
+from switchyard.lib.processors.llm_classifier import (
+    LLMClassifierRequestProcessor,
+    SignalTierSelectorRequestProcessor,
 )
 from switchyard.lib.processors.stats_request_processor import StatsRequestProcessor
 from switchyard.lib.processors.stats_response_processor_accumulator import (
@@ -24,11 +31,6 @@ from switchyard.lib.recipes import SwitchyardRecipes
 from switchyard.lib.roles import RequestProcessor, ResponseProcessor
 from switchyard.lib.stats_accumulator import StatsAccumulator
 from switchyard.lib.switchyard import Switchyard
-from switchyard.router import (
-    DeterministicRoutingLLMBackend,
-    LLMClassifierRequestProcessor,
-    SignalTierSelectorRequestProcessor,
-)
 from switchyard_rust.core import ChatRequest, ChatResponse
 from switchyard_rust.translation import TranslationEngine
 

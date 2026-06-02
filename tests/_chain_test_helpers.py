@@ -12,7 +12,7 @@ Owners are the offline e2e tests for:
 * :mod:`tests.test_llm_classifier_e2e` — classifier-only routing chain.
 * :mod:`tests.test_classifier_planner_chain` — classifier + planner
   composition.  The planner-specific stub bodies and URLs live in that
-  file (not here) so this module stays orthogonal to plan_executor.
+  file (not here) so this module stays orthogonal to plan_execute.
 """
 
 from __future__ import annotations

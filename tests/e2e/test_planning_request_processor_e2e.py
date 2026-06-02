@@ -48,15 +48,15 @@ import pytest
 
 from switchyard.lib.backends import OpenAiPassthroughBackend
 from switchyard.lib.chat_response.base import ChatResponse
-from switchyard.lib.proxy_context import ProxyContext
-from switchyard.lib.roles import LLMBackend, RequestProcessor
-from switchyard.router.plan_executor import (
+from switchyard.lib.processors.plan_execute import (
     CTX_PLANNER_DECISION,
     PlannerDecision,
     PlanningConfig,
     PlanningRequestProcessor,
     PlanningTriggerMode,
 )
+from switchyard.lib.proxy_context import ProxyContext
+from switchyard.lib.roles import LLMBackend, RequestProcessor
 from switchyard_rust.core import ChatRequest
 
 from .conftest import get_nvidia_config

@@ -8,7 +8,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from switchyard.router.llm_classifier import (
+from switchyard.lib.processors.llm_classifier import (
     CTX_DETERMINISTIC_ROUTE_SIGNALS,
     Complexity,
     ContextDependency,
@@ -20,14 +20,6 @@ from switchyard.router.llm_classifier import (
     RouteTier,
     TaskType,
 )
-
-
-def test_route_signals_are_exported_from_experimental_package() -> None:
-    from switchyard.router import (
-        RouteSignals as ExperimentalRouteSignals,
-    )
-
-    assert ExperimentalRouteSignals is RouteSignals
 
 
 def test_route_signals_accepts_minimal_mvp_payload() -> None:

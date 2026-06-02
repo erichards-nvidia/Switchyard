@@ -10,6 +10,7 @@ from switchyard.lib.factories.plan_execute import (
     PlanExecuteConfig,
     PlanExecutePresets,
 )
+from switchyard.lib.processors.plan_execute import PlanningRequestProcessor
 from switchyard.lib.processors.stats_request_processor import StatsRequestProcessor
 from switchyard.lib.processors.stats_response_processor_accumulator import (
     StatsResponseProcessor,
@@ -18,7 +19,6 @@ from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.recipes import SwitchyardRecipes
 from switchyard.lib.roles import RequestProcessor, ResponseProcessor
 from switchyard.lib.switchyard import Switchyard
-from switchyard.router.plan_executor import PlanningRequestProcessor
 from switchyard_rust.core import ChatRequest, ChatResponse
 from switchyard_rust.translation import TranslationEngine
 
@@ -141,7 +141,7 @@ class TestCodingAgentDefaultPreset:
     def test_executor_is_weak_model(self) -> None:
         preset = PlanExecutePresets.coding_agent_default(api_key="sk-test")
         # Weak executor — Nemotron, the model commit ce3316d8 added
-        # tool/assistant content normalization for in the plan_executor.
+        # tool/assistant content normalization for in the plan_execute.
         assert preset.executor.model == "nvidia/nvidia/nemotron-3-super-v3"
 
     def test_cadence_n_validated_default(self) -> None:

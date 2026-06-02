@@ -21,9 +21,11 @@ from __future__ import annotations
 
 from typing import Any, cast
 
+from switchyard.lib.backends.anthropic_cache_breakpoint_backend import (
+    AnthropicCacheBreakpointBackend,
+)
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.roles import LLMBackend
-from switchyard.router import AnthropicCacheBreakpointBackend
 from switchyard_rust.core import ChatRequest, ChatResponse
 
 # ---------------------------------------------------------------------------

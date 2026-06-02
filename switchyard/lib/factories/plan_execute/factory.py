@@ -33,6 +33,10 @@ from pydantic import BaseModel
 
 from switchyard.lib.factories.plan_execute.config import PlanExecuteConfig
 from switchyard.lib.middleware_bundle import MiddlewareBundle
+from switchyard.lib.processors.plan_execute import (
+    PlanningConfig,
+    PlanningRequestProcessor,
+)
 from switchyard.lib.processors.reasoning_effort_normalizer import (
     ReasoningEffortNormalizer,
 )
@@ -51,10 +55,6 @@ from switchyard.lib.roles import (
     ResponseProcessor,
 )
 from switchyard.lib.stats_accumulator import StatsAccumulator
-from switchyard.router.plan_executor import (
-    PlanningConfig,
-    PlanningRequestProcessor,
-)
 from switchyard_rust.translation import TranslationEngine
 
 

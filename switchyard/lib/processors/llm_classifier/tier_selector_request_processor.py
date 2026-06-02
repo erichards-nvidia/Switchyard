@@ -11,17 +11,17 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from switchyard.lib.proxy_context import ProxyContext
-from switchyard.lib.roles import RequestProcessor
-from switchyard.router.deterministic_routing_llm_backend import (
+from switchyard.lib.backends.deterministic_routing_llm_backend import (
     CTX_DETERMINISTIC_ROUTING_TIER,
 )
-from switchyard.router.llm_classifier.signals import (
+from switchyard.lib.processors.llm_classifier.signals import (
     CTX_DETERMINISTIC_ROUTE_SIGNALS,
     RouteDecision,
     RouteSignals,
     RouteTier,
 )
+from switchyard.lib.proxy_context import ProxyContext
+from switchyard.lib.roles import RequestProcessor
 from switchyard_rust.core import ChatRequest
 
 log = logging.getLogger(__name__)
