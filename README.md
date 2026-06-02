@@ -8,7 +8,7 @@ Typed, composable LLM routing and format translation for Python. Route traffic b
 
 **Why Switchyard?** Point coding agents like **Claude Code** and **Codex** at any open-source model — Switchyard transparently translates between OpenAI Chat, Anthropic Messages, and OpenAI Responses formats, so each agent keeps speaking its native API while requests are served by vLLM, NVIDIA NIM, Ollama, or any OpenAI-compatible endpoint. The same proxy can also **route across multiple models** — random splits for A/B benchmarking, RouteLLM for cost-optimized strong/weak routing, or a custom router you wire in.
 
-**The CLI is intentionally minimal**: pick a single model (`--model X`) or layer in a YAML bundle of routes (`--routing-profiles FILE`). Every routing policy lives in YAML — no per-policy subcommands or launcher flags.
+**The CLI is intentionally minimal**: pick a single model (`--model X`) or layer in a YAML configuration of routes (`--routing-profiles FILE`). Every routing policy lives in YAML — no per-policy subcommands or launcher flags.
 
 ## Features
 
@@ -22,11 +22,22 @@ Typed, composable LLM routing and format translation for Python. Route traffic b
 
 ## Quick Start
 
-Install from PyPI:
+### Install from PyPI (coming soon):
+
+### Install from source local user (requires uv)
 
 ```bash
-pip install switchyard
+git clone git@github.com/NVIDIA-dev/switchyard.git
+uv tool install --editable '.[server,cli]'
 ```
+
+### Install from source contributors (requires uv)
+```bash
+git clone git@github.com/NVIDIA-dev/switchyard.git
+uv sync
+uv run switchyard ...
+```
+
 
 ### 1. Launch Claude Code, Codex, or OpenClaw through Switchyard
 
@@ -64,9 +75,21 @@ Each `launch` starts a local proxy on an auto-picked port, injects the right env
 
 Other agent harnesses (Cursor, Aider, etc.) can point at the `switchyard serve --routing-profiles` standalone proxy but do not have dedicated launchers today.
 
-### 2. Declare a whole bundle of routes in YAML
+### 2. Declare configuration of routes in YAML
 
-The only standalone proxy surface is `switchyard serve --routing-profiles`. Write a YAML bundle of routes, and Switchyard registers each one as its own chain on the same port. Every routing policy (random, RouteLLM, latency-aware, passthrough, noop) lives in YAML — there are no policy-specific CLI subcommands.
+The only standalone proxy surface is `switchyard serve --routing-profiles`. Write a YAML configuration of routes, and Switchyard registers each one as its own chain on the same port. Every routing policy (random, RouteLLM, latency-aware, passthrough, noop) lives in YAML — there are no policy-specific CLI subcommands.  
+
+The client selects a routing profile by setting the model name in the request to match the name set in the routing profile configuration.
+
+``` bash
+curl http://localhost:4000/v1/chat/completions \
+    -H "Content-Type: application/json" \
+    -d '{
+      "model": "random-route",
+      "messages": [{"role": "user", "content": "hi"}]
+    }'
+
+```
 
 ```yaml
 # routes.yaml — one example per supported route type
@@ -88,7 +111,7 @@ routes:
     discover: true
 
   # type: random_routing — weighted coin between two tiers.
-  smart-cascade:
+  random-route:
     type: random_routing
     strong: nvidia/moonshotai/kimi-k2.5
     weak: nvidia/nvidia/nemotron-3-super-v3
@@ -96,7 +119,7 @@ routes:
     rng_seed: 42                    # optional — makes routing reproducible
 
   # type: routellm — ML-trained binary classifier (RouteLLM).
-  routellm-cascade:
+  routellm:
     type: routellm
     strong: openai/openai/gpt-5.2
     weak: nvidia/nvidia/nemotron-3-super-v3
@@ -146,29 +169,29 @@ routes:
     type: noop
 ```
 
-#### Serve the bundle directly
+#### Serve configured routing profiles:
 
 ```bash
 switchyard serve --routing-profiles routes.yaml --port 4000
 curl http://localhost:4000/v1/models    # lists every registered route
 ```
 
-#### Save once, serve / launch without re-passing the path
+#### Persist default routing configurations
 
-`switchyard configure --routing-profiles routes.yaml` parses the YAML and stores the bundle inline in `~/.config/switchyard/config.json`. Once saved, `switchyard serve` (and `switchyard launch claude/codex/openclaw`) fall back to it whenever no `--routing-profiles` CLI flag is passed. Env-var references like `${NVIDIA_API_KEY}` inside the bundle are kept verbatim and re-expanded on each load.
+Run `switchyard configure --routing-profiles routes.yaml` to parse the YAML and store the routing config in ~/.config/switchyard/config.json. Once saved, `switchyard serve` (and `switchyard launch claude/codex/openclaw`) fall back to the stored configs whenever no `--routing-profiles` CLI flag is passed. Env-var references like `${NVIDIA_API_KEY}` inside the yaml configs are kept verbatim and re-expanded on each load.
 
 ```bash
-switchyard configure --routing-profiles routes.yaml   # snapshots the bundle
-switchyard serve --port 4000                          # uses the saved bundle
-switchyard launch claude                              # also uses the saved bundle
+switchyard configure --routing-profiles routes.yaml   # snapshots the config
+switchyard serve --port 4000                          # uses the saved config
+switchyard launch claude                              # also uses the saved config
 ```
 
-#### Layer the bundle onto a launcher
+#### routing profiles with --model chains
 
 `--routing-profiles` works with `switchyard launch claude`, `switchyard launch codex`, and `switchyard launch openclaw`. The launcher registers its own `--model` chain, then merges the YAML entries on top (YAML wins on id conflict):
 
 ```bash
-# Bundle only — no --model needed; initial agent model is the first YAML route.
+# Configuration only — no --model needed; initial agent model is the first YAML route.
 switchyard launch codex --routing-profiles routes.yaml
 
 # Single-model launcher + YAML extras layered on top.
@@ -187,7 +210,7 @@ switchyard launch codex \
 
 #### Routing types — one example per kind
 
-Each route in the bundle has a `type:` that picks the backend chain. Pick the one that matches the behavior you want:
+Each route in the config has a `type:` that picks the backend chain. Pick the one that matches the behavior you want:
 
 <details>
 <summary><b><code>type: model</code></b> — single-model passthrough under a friendlier id</summary>
@@ -338,7 +361,7 @@ curl -X POST http://localhost:4000/v1/chat/completions \
   -H "Authorization: Bearer dummy" -H "Content-Type: application/json" \
   -d '{"model":"llm-classifier","messages":[{"role":"user","content":"What is 2+2? Reply with just the number."}],"max_tokens":50}'
 ```
-Use when you want input-dependent routing without training a router (the classifier is just an off-the-shelf LLM).
+Use when you want input-dependent routing without training a router (the classifier is an off-the-shelf LLM).
 </details>
 
 <details>
@@ -357,7 +380,7 @@ curl -X POST http://localhost:4000/v1/chat/completions \
 Use for proxy-overhead benchmarking — isolates Switchyard's own latency from upstream LLM time.
 </details>
 
-See the [Route Bundle schema](./switchyard/cli/route_bundle.py) for every supported field on each type.
+See the [Route Configuration schema](./switchyard/cli/route_bundle.py) for every supported field on each type.
 
 ### 3. Use as a Python library
 
