@@ -19,8 +19,10 @@ nav:
   - Cascade Routing: cascade_routing.md
 
 exclude_docs: |
+  internal/internal_package_release.md
+  internal/public_package_release.md
+  internal/python_package_publication.md
   README.md
-  python_package_publication.md
 
 theme:
   name: material

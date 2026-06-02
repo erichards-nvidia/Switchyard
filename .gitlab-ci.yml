@@ -27,15 +27,17 @@ variables:
 .release-base:
   image:
     name: rust:${SWITCHYARD_CI_RUST_VERSION}-${SWITCHYARD_CI_DEBIAN_VERSION}
-    pull_policy: if-not-present
   before_script:
     - apt-get update -qq
     - apt-get install -y --no-install-recommends ca-certificates curl git python3
     - rm -rf /var/lib/apt/lists/*
     - curl -LsSf https://astral.sh/uv/install.sh | sh
     - export PATH="${HOME}/.local/bin:${HOME}/.cargo/bin:${PATH}"
+    - rustup component add rustfmt clippy
     - rustc --version
     - cargo --version
+    - cargo fmt --version
+    - cargo clippy --version
     - uv --version
 
 .internal-release-rules:
@@ -102,11 +104,17 @@ verify:python-install:
   script:
     - uv python install "${SWITCHYARD_CI_PYTHON_VERSION}"
     - test -n "${SWITCHYARD_CI_ARTIFACTORY_PYPI_SIMPLE_URL:-}" || (echo "SWITCHYARD_CI_ARTIFACTORY_PYPI_SIMPLE_URL is required" >&2; exit 1)
+    - test -n "${SWITCHYARD_CI_ARTIFACTORY_USER:-}" || (echo "SWITCHYARD_CI_ARTIFACTORY_USER is required" >&2; exit 1)
+    - test -n "${SWITCHYARD_CI_ARTIFACTORY_KEY:-}" || (echo "SWITCHYARD_CI_ARTIFACTORY_KEY is required" >&2; exit 1)
+    - export UV_INDEX_SWITCHYARD_INTERNAL_USERNAME="${SWITCHYARD_CI_ARTIFACTORY_USER}"
+    - export UV_INDEX_SWITCHYARD_INTERNAL_PASSWORD="${SWITCHYARD_CI_ARTIFACTORY_KEY}"
     - python_version="$(cat dist-python-version.txt)"
+    - verify_dir="$(mktemp -d)"
+    - cd "${verify_dir}"
     - |
       uv run --isolated --no-project \
         --python "${SWITCHYARD_CI_PYTHON_VERSION}" \
-        --index-url "${SWITCHYARD_CI_ARTIFACTORY_PYPI_SIMPLE_URL}" \
+        --index "switchyard-internal=${SWITCHYARD_CI_ARTIFACTORY_PYPI_SIMPLE_URL}" \
         --with "switchyard==${python_version}" \
         python -c "import switchyard; print('installed switchyard', switchyard.__version__)"
 
