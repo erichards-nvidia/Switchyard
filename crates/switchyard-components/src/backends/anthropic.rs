@@ -395,6 +395,9 @@ fn system_text_from_content_block(block: &Value) -> Option<String> {
                 .and_then(Value::as_str)
                 .filter(|text| !text.is_empty())
                 .map(ToOwned::to_owned),
+            // Message-level system/developer turns are downgraded for legacy Anthropic
+            // compatibility. Only text-like instruction content is replayed; images and
+            // other non-text blocks are intentionally not promoted into top-level system.
             _ => None,
         },
         _ => None,
