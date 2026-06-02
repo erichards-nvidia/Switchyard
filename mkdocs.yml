@@ -13,6 +13,7 @@ strict: true
 nav:
   - Home: index.md
   - Getting Started: GETTING_STARTED.md
+  - Agent Harness Support: agent_harness_support.md
   - CLI Reference: CLI_REFERENCE.md
   - Architecture: ARCHITECTURE.md
   - Latency Service Routing: latency_service_routing_design.md
