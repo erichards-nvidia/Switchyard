@@ -21,8 +21,7 @@ want Switchyard to:
 - retry on a different endpoint when one fails — without the client ever seeing it.
 
 If you only have a single backend, use `passthrough`. If you want a fixed weighted
-strong/weak split for benchmarking, use `random_routing`. If you want ML-based
-strong/weak classification, use `routellm`.
+strong/weak split for benchmarking, use `random_routing`.
 
 ## Architecture
 

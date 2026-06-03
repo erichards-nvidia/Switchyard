@@ -27,12 +27,12 @@ Most flags appear on more than one verb. Definitions live here so the per-verb s
 
 ### Routing
 
-Routing policies that used to be standalone CLI verbs (`passthrough`, `random-routing`, `routellm`, `latency-service`) live in routing-profile YAML files. Two flags drive routing on `serve` and the launchers:
+Routing policies that used to be standalone CLI verbs (`passthrough`, `random-routing`, `latency-service`) live in routing-profile YAML files. Two flags drive routing on `serve` and the launchers:
 
 | Flag | Purpose |
 |---|---|
 | `--model ID` | Single-model passthrough. Every request is rewritten to `model=ID` and forwarded to `--base-url`. |
-| `--routing-profiles PATH` | Path to a routing-profile YAML bundle. Each entry under `routes:` builds its own chain (`model`, `passthrough`, `random_routing`, `routellm`, `cascade`, `deterministic`, `latency_service`, or `noop`). Falls back to the path persisted by `configure --routing-profiles PATH` when omitted. |
+| `--routing-profiles PATH` | Path to a routing-profile YAML bundle. Each entry under `routes:` builds its own chain (`model`, `passthrough`, `random_routing`, `cascade`, `deterministic`, `latency_service`, or `noop`). Falls back to the path persisted by `configure --routing-profiles PATH` when omitted. |
 
 On the launchers, the two flags are alternative entry points: pass `--model` for single-model use, `--routing-profiles` for a YAML bundle. The first YAML route becomes the initial launcher model when `--model` is omitted.
 

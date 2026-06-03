@@ -12,14 +12,13 @@ pip install switchyard
 
 **Includes:**
 - Core routing logic
-- All recipe factories (Passthrough, RandomRouting, RouteLLM, etc.)
+- All recipe factories (Passthrough, RandomRouting, etc.)
 - Format translation engine (Anthropic ↔ OpenAI)
 - Request/response processors
 
 **Does NOT include:**
 - FastAPI / Uvicorn (server)
 - prompt-toolkit (CLI launcher)
-- routellm (GPU/ML stack for intelligent routing)
 
 **Use case:** Library users, middleware plugins, embedded integrations.
 
@@ -53,19 +52,6 @@ pip install switchyard[cli]
 
 **Use case:** Running Claude Code with Switchyard routing.
 
-### `[gpu]` — Intelligent Routing with RouteLLM
-
-Add GPU/ML stack for cost-optimized routing based on semantic classification:
-
-```bash
-pip install switchyard[gpu]
-```
-
-**Adds:**
-- routellm[serve] and transformers — these pull in torch and the rest of the ML stack transitively (hundreds of MB)
-
-**Use case:** Using `RouteLLMFactory` for strong/weak model routing based on request complexity.
-
 ## Combined Extras
 
 ### Full Installation
@@ -76,14 +62,13 @@ All optional dependencies for complete feature set:
 pip install switchyard[all]
 ```
 
-Equivalent to: `switchyard[server,cli,gpu]`
+Equivalent to: `switchyard[server,cli]`
 
 ### Common Combinations
 
-**Middleware plugin (no server/CLI, may want routing):**
+**Middleware plugin (no server/CLI):**
 ```bash
-pip install switchyard                  # Core only (no RouteLLM)
-pip install switchyard[gpu]             # With RouteLLM support
+pip install switchyard                  # Core only
 ```
 
 **Proxy server without launcher:**
@@ -116,7 +101,6 @@ pip install switchyard[all]
 |-------|------|---------|
 | `[server]` | ~50 MB | HTTP proxy (FastAPI + Uvicorn) |
 | `[cli]` | ~5 MB | Terminal UI (prompt-toolkit) |
-| `[gpu]` | ~800 MB | Intelligent routing (routellm + torch + transformers) |
 
 ## Embedding in Your Own Application
 
@@ -148,20 +132,6 @@ pip install switchyard[server]
 ```python
 from switchyard import Switchyard                                       # OK (core)
 from switchyard.server.switchyard_app import build_switchyard_app   # needs [server]
-```
-
-### Import Error: "No module named 'routellm'"
-
-You're trying to use `RouteLLMFactory` without the `[gpu]` extra:
-
-```bash
-# Install with GPU/ML stack
-pip install switchyard[gpu]
-```
-
-```python
-from switchyard.lib.factories.random_routing import RandomRoutingPresets  # OK (core)
-from switchyard.lib.factories.routellm import RouteLLMFactory             # needs [gpu]
 ```
 
 ### Import Error: "No module named 'prompt_toolkit'"

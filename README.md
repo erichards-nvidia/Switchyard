@@ -6,14 +6,14 @@
 
 Typed, composable LLM routing and format translation for Python. Route traffic between multiple LLM providers, translate between OpenAI and Anthropic APIs, collect usage statistics, and build complex request/response pipelines — all with strong typing and minimal boilerplate.
 
-**Why Switchyard?** Point coding agents like **Claude Code** and **Codex** at any open-source model — Switchyard transparently translates between OpenAI Chat, Anthropic Messages, and OpenAI Responses formats, so each agent keeps speaking its native API while requests are served by vLLM, NVIDIA NIM, Ollama, or any OpenAI-compatible endpoint. The same proxy can also **route across multiple models** — random splits for A/B benchmarking, RouteLLM for cost-optimized strong/weak routing, or a custom router you wire in.
+**Why Switchyard?** Point coding agents like **Claude Code** and **Codex** at any open-source model — Switchyard transparently translates between OpenAI Chat, Anthropic Messages, and OpenAI Responses formats, so each agent keeps speaking its native API while requests are served by vLLM, NVIDIA NIM, Ollama, or any OpenAI-compatible endpoint. The same proxy can also **route across multiple models** — random splits for A/B benchmarking, signal-driven cascade escalation, or a custom router you wire in.
 
 **The CLI is intentionally minimal**: pick a single model (`--model X`) or layer in a YAML configuration of routes (`--routing-profiles FILE`). Every routing policy lives in YAML — no per-policy subcommands or launcher flags.
 
 ## Features
 
 - **Protocol Translation** — convert between OpenAI Chat, Anthropic Messages, and OpenAI Responses formats
-- **Multi-Backend Routing** — random routing, LLM-as-classifier routing, signal-driven cascade, RouteLLM cost-optimized routing, or custom routers
+- **Multi-Backend Routing** — random routing, LLM-as-classifier routing, signal-driven cascade, or custom routers
 - **Strong Types** — typed request/response containers for OpenAI, Anthropic, and Responses APIs
 - **Composable Chain** — RequestProcessor → LLMBackend → ResponseProcessor → TranslationEngine architecture
 - **One-Command Launchers** — `switchyard launch claude`, `switchyard launch codex`, and `switchyard launch openclaw` spin up a local proxy and drop you into the target CLI
@@ -77,7 +77,7 @@ Other agent harnesses (Cursor, Aider, etc.) can point at the `switchyard serve -
 
 ### 2. Declare configuration of routes in YAML
 
-The only standalone proxy surface is `switchyard serve --routing-profiles`. Write a YAML configuration of routes, and Switchyard registers each one as its own chain on the same port. Every routing policy (random, RouteLLM, latency-aware, passthrough, noop) lives in YAML — there are no policy-specific CLI subcommands.  
+The only standalone proxy surface is `switchyard serve --routing-profiles`. Write a YAML configuration of routes, and Switchyard registers each one as its own chain on the same port. Every routing policy (random, latency-aware, passthrough, noop) lives in YAML — there are no policy-specific CLI subcommands.  
 
 The client selects a routing profile by setting the model name in the request to match the name set in the routing profile configuration.
 
@@ -122,19 +122,6 @@ routes:
       model: nvidia/nvidia/nemotron-3-super-v3
     strong_probability: 0.3
     rng_seed: 42                    # optional — makes routing reproducible
-
-  # type: routellm — ML-trained binary classifier (RouteLLM).
-  routellm:
-    type: routellm
-    fallback_target_on_evict: strong   # required; reroutes on context-window overflow
-    strong:
-      id: strong
-      model: openai/openai/gpt-5.2
-    weak:
-      id: weak
-      model: nvidia/nvidia/nemotron-3-super-v3
-    router_type: causal_llm
-    threshold: 0.5
 
   # type: cascade — signal-driven weak/strong escalation per request.
   # Tool-result history is scored; an optional LLM classifier breaks ties.
@@ -286,31 +273,6 @@ curl -X POST http://localhost:4000/v1/chat/completions \
   -d '{"model":"smart-cascade","messages":[{"role":"user","content":"explain entropy"}]}'
 ```
 Use for A/B traffic splits or strong/weak cost-vs-quality sweeps in benchmarks.
-</details>
-
-<details>
-<summary><b><code>type: routellm</code></b> — ML-trained binary router</summary>
-
-```yaml
-routes:
-  routellm-cascade:
-    type: routellm
-    fallback_target_on_evict: strong   # required; reroutes on context-window overflow
-    strong:
-      id: strong
-      model: openai/openai/gpt-5.2
-    weak:
-      id: weak
-      model: nvidia/nvidia/nemotron-3-super-v3
-    router_type: causal_llm
-    threshold: 0.5
-```
-```bash
-curl -X POST http://localhost:4000/v1/chat/completions \
-  -H "Authorization: Bearer dummy" -H "Content-Type: application/json" \
-  -d '{"model":"routellm-cascade","messages":[{"role":"user","content":"What is 2+2?"}]}'
-```
-Use when you want RouteLLM's trained classifier (rather than a coin flip) to decide strong vs weak.
 </details>
 
 <details>
@@ -474,7 +436,6 @@ Optional extras:
 ```bash
 pip install "switchyard[server]"   # FastAPI / Uvicorn HTTP endpoints
 pip install "switchyard[cli]"      # Interactive CLI launchers (Claude / Codex)
-pip install "switchyard[gpu]"      # RouteLLM cost-optimized routing (drags torch + transformers)
 pip install "switchyard[all]"      # Everything above
 ```
 

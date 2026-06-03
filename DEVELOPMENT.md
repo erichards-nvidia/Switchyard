@@ -31,7 +31,6 @@ To pull in optional user-facing features as well:
 
 ```bash
 uv sync --extra cli      # add prompt-toolkit
-uv sync --extra gpu      # add routellm + torch + transformers
 uv sync --all-extras     # everything (dev group is still included by default)
 ```
 
@@ -47,7 +46,7 @@ switchyard/
 │   ├── lib/                       # Core library
 │   │   ├── roles.py               # RequestProcessor, LLMBackend, ResponseProcessor ABCs
 │   │   ├── switchyard.py          # Switchyard chain executor
-│   │   ├── recipes.py             # SwitchyardRecipes (passthrough, random_routing, routellm, …)
+│   │   ├── recipes.py             # SwitchyardRecipes (passthrough, random_routing, …)
 │   │   ├── proxy_context.py       # ProxyContext — per-request state
 │   │   ├── chat_request/          # Typed request hierarchy
 │   │   ├── chat_response/         # Typed response hierarchy

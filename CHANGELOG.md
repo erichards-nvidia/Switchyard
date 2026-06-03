@@ -19,12 +19,12 @@ traffic that sits between client applications and LLM backends.
   native API regardless of the upstream backend.
 - **YAML route bundles** (`switchyard serve --routing-profiles`) — one bundle,
   many named routes, each its own chain. Supported route `type`s: `model`,
-  `passthrough`, `random_routing`, `routellm`, `cascade`, `deterministic`
+  `passthrough`, `random_routing`, `cascade`, `deterministic`
   (LLM-as-classifier), `latency_service`, and `noop`.
-- **Routing strategies** — weighted random split, RouteLLM cost-optimized
-  routing, signal-driven **cascade** escalation (see
-  [docs/cascade_routing.md](docs/cascade_routing.md)), LLM-as-classifier
-  strong/weak routing, and latency-aware multi-endpoint failover.
+- **Routing strategies** — weighted random split, signal-driven **cascade**
+  escalation (see [docs/cascade_routing.md](docs/cascade_routing.md)),
+  LLM-as-classifier strong/weak routing, and latency-aware multi-endpoint
+  failover.
 - **One-command launchers** — `switchyard launch claude`, `launch codex`, and
   `launch openclaw` spin up a local proxy and drop you into the target CLI.
   All three **default to LLM-as-classifier routing** (validated coding-agent

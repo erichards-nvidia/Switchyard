@@ -6,7 +6,7 @@ reroutes to the configured fallback target, and retries once. If the fallback
 also overflows, the request fails with a 400 in the client's inbound wire
 format.
 
-Any multi-target route (cascade, random_routing, routellm, deterministic,
+Any multi-target route (cascade, random_routing, deterministic,
 plan_execute, oss_router) supports this — set `fallback_target_on_evict` on the
 route. Single-target routes (`type: passthrough`, `type: model`) have no
 alternative target, so the original overflow propagates unchanged.
