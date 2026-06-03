@@ -85,7 +85,6 @@ if TYPE_CHECKING:
     from switchyard.lib.factories.deterministic_routing import (
         DeterministicRoutingConfig,
     )
-    from switchyard.lib.factories.plan_execute import PlanExecuteConfig
     from switchyard.lib.roles import RequestProcessor, ResponseProcessor
 
 logger = logging.getLogger(__name__)
@@ -654,115 +653,5 @@ def launch_codex_deterministic_routing(
             f"deterministic: classifier={config.classifier.model}, "
             f"strong={config.strong.model}, weak={config.weak.model}, "
             f"profile={config.profile_name}"
-        ),
-    )
-
-
-def _codex_catalog_entry_for_plan_execute_model(
-    *,
-    model_id: str,
-    config: PlanExecuteConfig,
-) -> CodexModelCatalogEntry:
-    """Build a Codex picker entry tailored to a plan-execute config."""
-    from switchyard.lib.registry_builders import (
-        plan_execute_virtual_model_id,
-    )
-
-    routing_model = plan_execute_virtual_model_id(config)
-    if model_id == routing_model:
-        return (
-            model_id,
-            "Switchyard plan-execute",
-            (
-                f"Strong planner ({config.planner.model}) drafts a plan "
-                f"every {config.cadence_n} turn(s); cheap executor "
-                f"({config.executor.model}) continues from the plan."
-            ),
-        )
-    if model_id == config.executor.model:
-        return (
-            model_id,
-            f"{_codex_model_display_name(model_id)} (Switchyard executor)",
-            f"Direct Switchyard route to {model_id}.",
-        )
-    return (
-        model_id,
-        f"{_codex_model_display_name(model_id)} (Switchyard)",
-        f"Direct Switchyard passthrough to discovered model {model_id}.",
-    )
-
-
-def launch_codex_plan_execute(
-    *,
-    config: PlanExecuteConfig,
-    port: int | None,
-    codex_args: list[str],
-    intake: LaunchIntakeConfig | None = None,
-    discovery_disabled: bool = False,
-) -> int:
-    """Start a plan-execute proxy and run ``codex`` against it."""
-    from switchyard.cli.command_utils import discover_models
-    from switchyard.lib.registry_builders import (
-        build_plan_execute_registry,
-        build_plan_execute_switchyard,
-        plan_execute_virtual_model_id,
-    )
-
-    def _discovery_fn(base_url: str, api_key: str) -> list[str]:
-        return discover_models(base_url, api_key, disabled=False)
-
-    stats = StatsAccumulator()
-    intake_request, intake_response = build_intake_processors(intake)
-    switchyard = build_plan_execute_switchyard(
-        config,
-        stats,
-        pre_routing_request_processors=intake_request,
-        extra_response_processors=intake_response,
-    )
-    routing_model = plan_execute_virtual_model_id(config)
-    discovery_fn = None if discovery_disabled else _discovery_fn
-    model_registry = build_plan_execute_registry(
-        config,
-        stats,
-        plan_execute_switchyard=switchyard,
-        routing_model=routing_model,
-        discovery_fn=discovery_fn,
-        pre_routing_request_processors=intake_request,
-        extra_response_processors=intake_response,
-    )
-    codex_model_catalog: list[CodexModelCatalogEntry] = [
-        _codex_catalog_entry_for_plan_execute_model(
-            model_id=routing_model,
-            config=config,
-        ),
-        _codex_catalog_entry_for_plan_execute_model(
-            model_id=config.executor.model,
-            config=config,
-        ),
-    ]
-    catalog_models = {entry[0] for entry in codex_model_catalog}
-    for model_id in model_registry.registered_models():
-        if model_id in catalog_models:
-            continue
-        codex_model_catalog.append(_codex_catalog_entry_for_plan_execute_model(
-            model_id=model_id,
-            config=config,
-        ))
-        catalog_models.add(model_id)
-    return _run_codex_with_switchyard(
-        model_registry,
-        display_model=config.executor.model,
-        port=port,
-        codex_args=codex_args,
-        stats=stats,
-        tier_breakdown=False,
-        classifier_breakdown=False,
-        planner_breakdown=True,
-        intake=intake,
-        codex_model_catalog=codex_model_catalog,
-        strategy_summary=(
-            f"plan-execute: planner={config.planner.model}, "
-            f"executor={config.executor.model}, "
-            f"cadence={config.cadence_n}"
         ),
     )

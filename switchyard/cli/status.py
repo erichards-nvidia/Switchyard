@@ -149,7 +149,8 @@ def render_status(request: StatusRequest) -> str:
     if not isinstance(saved_bundle, dict):
         lines.append(
             "built-in strategies: LLM-as-classifier routing (default, "
-            "strong/weak), --plan-execute (strong-planner + weak-executor)",
+            "strong/weak); plan-execute (strong-planner + weak-executor) via a "
+            "type: plan_execute route in a --routing-profiles bundle",
         )
     lines += [
         "",

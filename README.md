@@ -13,7 +13,7 @@ Typed, composable LLM routing and format translation for Python. Route traffic b
 ## Features
 
 - **Protocol Translation** — convert between OpenAI Chat, Anthropic Messages, and OpenAI Responses formats
-- **Multi-Backend Routing** — random routing, LLM-as-classifier routing, signal-driven cascade, or custom routers
+- **Multi-Backend Routing** — random routing, LLM-as-classifier routing, signal-driven cascade, RouteLLM cost-optimized routing, plan-execute (strong planner + weak executor), or custom routers
 - **Strong Types** — typed request/response containers for OpenAI, Anthropic, and Responses APIs
 - **Composable Chain** — RequestProcessor → LLMBackend → ResponseProcessor → TranslationEngine architecture
 - **One-Command Launchers** — `switchyard launch claude`, `switchyard launch codex`, and `switchyard launch openclaw` spin up a local proxy and drop you into the target CLI
@@ -165,6 +165,15 @@ routes:
       model: nvidia/moonshotai/kimi-k2.5
     weak:
       id: weak
+      model: nvidia/nvidia/nemotron-3-super-v3
+
+  # type: plan_execute — strong planner decomposes, weak executor continues.
+  plan-execute:
+    type: plan_execute
+    cadence_n: 2                    # plan every N assistant turns
+    planner:
+      model: azure/anthropic/claude-opus-4-6
+    executor:
       model: nvidia/nvidia/nemotron-3-super-v3
 
   # type: noop — fixed canned response, no LLM call. Useful for proxy benchmarking.
@@ -356,6 +365,32 @@ curl -X POST http://localhost:4000/v1/chat/completions \
   -d '{"model":"llm-classifier","messages":[{"role":"user","content":"What is 2+2? Reply with just the number."}],"max_tokens":50}'
 ```
 Use when you want input-dependent routing without training a router (the classifier is an off-the-shelf LLM).
+</details>
+
+<details>
+<summary><b><code>type: plan_execute</code></b> — strong planner decomposes, weak executor continues</summary>
+
+```yaml
+routes:
+  plan-execute:
+    type: plan_execute
+    cadence_n: 2                 # plan every N assistant turns
+    disable_reasoning: false     # planner extra_body thinking toggle (optional)
+    fail_open: true              # planner errors fall through to the executor (optional)
+    planner:                     # defaults to azure/anthropic/claude-opus-4-6
+      model: azure/anthropic/claude-opus-4-6
+      api_key: ${OPENAI_API_KEY}
+      base_url: https://api.openai.com/v1
+    executor:                    # defaults to nvidia/nvidia/nemotron-3-super-v3
+      model: nvidia/nvidia/nemotron-3-super-v3
+      api_key: ${NVIDIA_API_KEY}
+      base_url: https://inference-api.nvidia.com/v1
+```
+```bash
+# Serve the bundle, or pass it to a launcher:
+switchyard launch codex --routing-profiles routes.yaml
+```
+Use when planning is the high-leverage step worth a strong model and the decomposed steps are mechanical enough for a cheap executor. Omit `planner`/`executor` to fall back to the shipping preset (planner `azure/anthropic/claude-opus-4-6`, executor `nvidia/nvidia/nemotron-3-super-v3`, cadence 2).
 </details>
 
 <details>

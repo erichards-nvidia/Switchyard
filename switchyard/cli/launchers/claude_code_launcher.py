@@ -86,7 +86,6 @@ if TYPE_CHECKING:
     from switchyard.lib.factories.deterministic_routing import (
         DeterministicRoutingConfig,
     )
-    from switchyard.lib.factories.plan_execute import PlanExecuteConfig
     from switchyard.lib.roles import RequestProcessor, ResponseProcessor
 
 logger = logging.getLogger(__name__)
@@ -595,77 +594,5 @@ def launch_claude_deterministic_routing(
             f"deterministic: classifier={config.classifier.model}, "
             f"strong={config.strong.model}, weak={config.weak.model}, "
             f"profile={config.profile_name}"
-        ),
-    )
-
-
-def launch_claude_plan_execute(
-    *,
-    config: PlanExecuteConfig,
-    port: int | None,
-    claude_args: list[str],
-    intake: LaunchIntakeConfig | None = None,
-    discovery_disabled: bool = False,
-) -> int:
-    """Start a plan-execute proxy and run ``claude`` against it.
-
-    The plan-execute chain (planner request-processor → executor backend)
-    is wrapped in a :class:`MiddlewareRegistry` whose virtual model is
-    the plan-execute target. The executor model registers as a direct
-    passthrough so the Claude Code ``/model`` picker can override the
-    routing policy. The planner is *not* user-selectable — it's the
-    routing logic, not a destination.
-    """
-    from switchyard.cli.command_utils import discover_models
-    from switchyard.lib.registry_builders import (
-        build_plan_execute_registry,
-        build_plan_execute_switchyard,
-        plan_execute_virtual_model_id,
-    )
-
-    def _discovery_fn(base_url: str, api_key: str) -> list[str]:
-        return discover_models(base_url, api_key, disabled=False)
-
-    _quiet_launch_loggers()
-    stats = StatsAccumulator()
-    intake_request, intake_response = build_intake_processors(intake)
-    switchyard = build_plan_execute_switchyard(
-        config,
-        stats,
-        pre_routing_request_processors=intake_request,
-        extra_response_processors=intake_response,
-    )
-    routing_model = plan_execute_virtual_model_id(config)
-    discovery_fn = None if discovery_disabled else _discovery_fn
-    model_registry = build_plan_execute_registry(
-        config,
-        stats,
-        plan_execute_switchyard=switchyard,
-        routing_model=routing_model,
-        discovery_fn=discovery_fn,
-        pre_routing_request_processors=intake_request,
-        extra_response_processors=intake_response,
-    )
-    return _run_claude_with_switchyard(
-        model_registry,
-        display_model=routing_model,
-        port=port,
-        claude_args=claude_args,
-        stats=stats,
-        tier_breakdown=False,
-        classifier_breakdown=False,
-        planner_breakdown=True,
-        intake=intake,
-        custom_model_name="Switchyard plan-execute",
-        custom_model_description=(
-            f"Strong planner ({config.planner.model}) drafts a plan "
-            f"every {config.cadence_n} turn(s); cheap executor "
-            f"({config.executor.model}) continues from the plan."
-        ),
-        custom_model_supported_capabilities="",
-        strategy_summary=(
-            f"plan-execute: planner={config.planner.model}, "
-            f"executor={config.executor.model}, "
-            f"cadence={config.cadence_n}"
         ),
     )

@@ -634,3 +634,87 @@ class TestCascadeRouteType:
         bundle["routes"]["myrouter/cascade"]["signal_recent_window"] = 5
         registry = build_route_bundle_registry(bundle)
         assert "myrouter/cascade" in registry.registered_models()
+
+
+class TestPlanExecuteRouteType:
+    """`type: plan_execute` wires the strong-planner / weak-executor chain via YAML."""
+
+    def _bundle(self) -> dict:
+        return {
+            "routes": {
+                "myrouter/plan-execute": {
+                    "type": "plan_execute",
+                    "cadence_n": 3,
+                    "planner": {
+                        "model": "azure/anthropic/claude-opus-4-6",
+                        "api_key": "sk-planner",
+                        "base_url": "https://planner.invalid/v1",
+                    },
+                    "executor": {
+                        "model": "nvidia/nvidia/nemotron-3-super-v3",
+                        "api_key": "sk-executor",
+                        "base_url": "https://executor.invalid/v1",
+                    },
+                },
+            },
+        }
+
+    def test_registers_under_route_key(self):
+        registry = build_route_bundle_registry(self._bundle())
+        assert registry.registered_models() == ["myrouter/plan-execute"]
+
+    def test_metadata_records_plan_execute_recipe(self):
+        registry = build_route_bundle_registry(self._bundle())
+        _, _, metadata = next(iter(registry.items()))
+        assert metadata["switchyard"]["recipe"] == "plan_execute"
+
+    def test_plan_alias_registers_plan_execute_route(self):
+        bundle = self._bundle()
+        bundle["routes"]["myrouter/plan-execute"]["type"] = "plan"
+        registry = build_route_bundle_registry(bundle)
+        _, _, metadata = next(iter(registry.items()))
+        assert metadata["switchyard"]["recipe"] == "plan_execute"
+
+    def test_tiers_default_to_shipping_preset(self):
+        # A minimal route (no planner/executor) reproduces the retired
+        # --plan-execute flag: tiers fall back to the coding-agent preset.
+        bundle = {
+            "defaults": {"api_key": "sk-x", "base_url": "https://x.invalid/v1"},
+            "routes": {"router/pe": {"type": "plan_execute"}},
+        }
+        registry = build_route_bundle_registry(bundle)
+        assert registry.registered_models() == ["router/pe"]
+
+    def test_rejects_unknown_route_key(self):
+        bundle = self._bundle()
+        bundle["routes"]["myrouter/plan-execute"]["bogus_field"] = 1
+        with pytest.raises(RouteBundleConfigError) as exc:
+            build_route_bundle_registry(bundle)
+        assert "bogus_field" in str(exc.value)
+
+    def test_rejects_invalid_cadence(self):
+        bundle = self._bundle()
+        bundle["routes"]["myrouter/plan-execute"]["cadence_n"] = 0
+        with pytest.raises((RouteBundleConfigError, ValueError)):
+            build_route_bundle_registry(bundle)
+
+    def test_string_tier_shorthand_accepted(self):
+        bundle = self._bundle()
+        bundle["routes"]["myrouter/plan-execute"]["executor"] = "nvidia/nvidia/nemotron-3-super-v3"
+        registry = build_route_bundle_registry(bundle)
+        assert "myrouter/plan-execute" in registry.registered_models()
+
+    def test_enable_stats_false_disables_stats_processors(self):
+        from switchyard.lib.processors.stats_request_processor import (
+            StatsRequestProcessor,
+        )
+        from switchyard.lib.processors.stats_response_processor_accumulator import (
+            StatsResponseProcessor,
+        )
+
+        bundle = self._bundle()
+        bundle["routes"]["myrouter/plan-execute"]["enable_stats"] = False
+        registry = build_route_bundle_registry(bundle)
+        components = list(registry.iter_components())
+        assert not any(isinstance(c, StatsRequestProcessor) for c in components)
+        assert not any(isinstance(c, StatsResponseProcessor) for c in components)

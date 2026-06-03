@@ -135,16 +135,12 @@ def format_dry_run(
     classifier_model: str | None = None,
     profile: str | None = None,
     classifier_min_confidence: float | None = None,
-    planner_model: str | None = None,
-    cadence_n: int | None = None,
 ) -> str:
     """Render resolved launch settings without exposing secrets.
 
-    The optional ``classifier_*`` / ``profile`` kwargs are populated by
-    the deterministic-routing dispatch path; ``planner_model`` /
-    ``cadence_n`` are populated by the plan-execute dispatch path. Both
-    sets report the routing-policy fields that aren't carried on
-    :class:`LaunchRouteConfig`.
+    The optional ``classifier_*`` / ``profile`` kwargs are populated by the
+    deterministic-routing dispatch path — the routing-policy fields that
+    aren't carried on :class:`LaunchRouteConfig`.
     """
 
     lines = [
@@ -163,11 +159,6 @@ def format_dry_run(
             lines.append(f"profile: {profile}")
         if classifier_min_confidence is not None:
             lines.append(f"min confidence: {classifier_min_confidence:.2f}")
-    elif route.type == "plan_execute":
-        if planner_model:
-            lines.append(f"planner model: {planner_model}")
-        if cadence_n is not None:
-            lines.append(f"cadence_n: {cadence_n}")
     if forwarded_args:
         lines.append(f"forwarded args: {' '.join(forwarded_args)}")
     return "\n".join(lines)

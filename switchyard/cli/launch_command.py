@@ -33,7 +33,6 @@ from switchyard.cli.output import format_dry_run
 from switchyard.cli.routing import (
     LaunchTierConnectivity,
     build_deterministic_routing_config,
-    build_plan_execute_config,
     require_route_model,
 )
 from switchyard.lib.backends.llm_target import BackendFormat
@@ -75,11 +74,6 @@ def resolve_launch_connectivity(
         secrets_section_priority=(DEFAULT_PROVIDER,),
     )
     return connectivity.api_key, connectivity.base_url
-
-
-def _plan_execute_mode_requested(args: argparse.Namespace) -> bool:
-    """Return ``True`` when the launcher should use the plan-execute chain."""
-    return bool(getattr(args, "plan_execute", False))
 
 
 def _is_deterministic_launch(
@@ -181,15 +175,6 @@ def launch_requirements_satisfied(
         api_key_env_vars=api_key_env_vars,
     )
     routing_profiles = getattr(args, "routing_profiles", None)
-    # --plan-execute is self-sufficient: the preset bundle supplies all
-    # model ids — only the primary API key has to come from the user.
-    # LLM-classifier launches are handled below via _is_deterministic_launch
-    # (the implicit default for claude/codex/openclaw).
-    if _plan_execute_mode_requested(args):
-        launch_credentials = load_user_credentials().launch_target(
-            cast(LaunchTarget, target),
-        )
-        return bool(api_key or launch_credentials.api_key(PRIMARY_TIER))
     target_key = cast(LaunchTarget, target)
     user_config = load_user_config()
     configured_launch = user_config.launch_target(target_key)
@@ -471,7 +456,6 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
     from switchyard.cli.launchers.claude_code_launcher import (
         launch_claude,
         launch_claude_deterministic_routing,
-        launch_claude_plan_execute,
     )
     from switchyard.cli.launchers.launcher_runtime import ensure_system_ssl_trust
 
@@ -480,26 +464,10 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
     # the intercept CA only lives in the system keystore). No-op elsewhere.
     ensure_system_ssl_trust()
 
-    plan_execute = _plan_execute_mode_requested(args)
     # CLI --routing-profiles wins; the saved bundle in user_config is
     # consulted only when no --model is on the CLI (passing --model X is an
-    # explicit opt-in to a single-model launch). When --plan-execute is set,
-    # skip the saved-bundle fallback so the mutex check below only fires on
-    # an *explicit* --routing-profiles CLI flag — the saved bundle is a
-    # configure-time default and --plan-execute is the stronger explicit
-    # choice, so it wins silently.
-    routing_profiles = (
-        getattr(args, "routing_profiles", None)
-        if plan_execute
-        else _resolve_routing_profiles(args)
-    )
-    if plan_execute and routing_profiles:
-        raise SystemExit(
-            "launch claude: --plan-execute and --routing-profiles are "
-            "mutually exclusive. --plan-execute is shorthand for a "
-            "built-in strong-planner/weak-executor chain; "
-            "--routing-profiles loads a user YAML bundle."
-        )
+    # explicit opt-in to a single-model launch).
+    routing_profiles = _resolve_routing_profiles(args)
     if not args.dry_run and not getattr(args, "smoke", False):
         maybe_bootstrap_launch_config(
             args,
@@ -511,16 +479,12 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
     _warn_if_legacy_random_config(configured_route, target="claude")
     route = route_from_launch_args(args, configured_route)
     # Deterministic LLM-classifier routing is the implicit default for
-    # ``launch claude`` when neither single-model passthrough, a
-    # routing-profiles bundle, nor --plan-execute is in play.
-    deterministic = not plan_execute and _is_deterministic_launch(
+    # ``launch claude`` when neither single-model passthrough nor a
+    # routing-profiles bundle is in play.
+    deterministic = _is_deterministic_launch(
         target="claude", args=args, route=route, routing_profiles=routing_profiles,
     )
-    if (
-        not deterministic
-        and not plan_execute
-        and not (routing_profiles and not route.model)
-    ):
+    if not deterministic and not (routing_profiles and not route.model):
         require_route_model(route, target="claude")
 
     api_key, base_url = resolve_launch_connectivity(
@@ -556,8 +520,6 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
         dry_run_classifier_model: str | None = None
         dry_run_profile: str | None = None
         dry_run_min_confidence: float | None = None
-        dry_run_planner_model: str | None = None
-        dry_run_cadence_n: int | None = None
         dry_run_route = route
         if deterministic:
             deterministic_config = build_deterministic_routing_config(
@@ -584,22 +546,6 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
             dry_run_classifier_model = deterministic_config.classifier.model
             dry_run_profile = deterministic_config.profile_name
             dry_run_min_confidence = deterministic_config.classifier_min_confidence
-        elif plan_execute:
-            plan_execute_config = build_plan_execute_config(
-                LaunchRouteConfig(
-                    type="plan_execute",
-                    model=getattr(args, "model", None),
-                ),
-                primary=placeholder_launch_tier_key(primary_connectivity),
-                backend_format=BackendFormat.OPENAI,
-                timeout=args.timeout,
-            )
-            dry_run_route = LaunchRouteConfig(
-                type="plan_execute",
-                model=plan_execute_config.executor.model,
-            )
-            dry_run_planner_model = plan_execute_config.planner.model
-            dry_run_cadence_n = plan_execute_config.cadence_n
         print(format_dry_run(
             target="claude",
             route=dry_run_route,
@@ -611,37 +557,12 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
             classifier_model=dry_run_classifier_model,
             profile=dry_run_profile,
             classifier_min_confidence=dry_run_min_confidence,
-            planner_model=dry_run_planner_model,
-            cadence_n=dry_run_cadence_n,
         ))
         return
 
     intake = resolve_launch_intake_config(
         args, target="claude", default_app="claude-code-switchyard",
     )
-
-    if plan_execute:
-        primary_connectivity = require_launch_tier_key(
-            target="claude",
-            tier=PRIMARY_TIER,
-            connectivity=primary_connectivity,
-        )
-        plan_execute_config = build_plan_execute_config(
-            LaunchRouteConfig(
-                type="plan_execute",
-                model=getattr(args, "model", None),
-            ),
-            primary=primary_connectivity,
-            backend_format=BackendFormat.OPENAI,
-            timeout=args.timeout,
-        )
-        raise SystemExit(launch_claude_plan_execute(
-            config=plan_execute_config,
-            port=args.port,
-            claude_args=claude_args,
-            intake=intake,
-            discovery_disabled=bool(getattr(args, "no_model_discovery", False)),
-        ))
 
     if deterministic:
         primary_connectivity = require_launch_tier_key(
@@ -712,28 +633,15 @@ def cmd_launch_codex(args: argparse.Namespace) -> None:
     from switchyard.cli.launchers.codex_cli_launcher import (
         launch_codex,
         launch_codex_deterministic_routing,
-        launch_codex_plan_execute,
     )
     from switchyard.cli.launchers.launcher_runtime import ensure_system_ssl_trust
 
     ensure_system_ssl_trust()
 
-    plan_execute = _plan_execute_mode_requested(args)
     # CLI --routing-profiles wins; the saved bundle in user_config is
     # consulted only when no --model is on the CLI (passing --model X is an
-    # explicit opt-in to a single-model launch). When --plan-execute is set,
-    # skip the saved-bundle fallback so the mutex check below only fires on
-    # an *explicit* --routing-profiles CLI flag.
-    routing_profiles = (
-        getattr(args, "routing_profiles", None)
-        if plan_execute
-        else _resolve_routing_profiles(args)
-    )
-    if plan_execute and routing_profiles:
-        raise SystemExit(
-            "launch codex: --plan-execute and --routing-profiles are "
-            "mutually exclusive."
-        )
+    # explicit opt-in to a single-model launch).
+    routing_profiles = _resolve_routing_profiles(args)
     if not args.dry_run and not getattr(args, "smoke", False):
         maybe_bootstrap_launch_config(
             args,
@@ -745,16 +653,12 @@ def cmd_launch_codex(args: argparse.Namespace) -> None:
     _warn_if_legacy_random_config(configured_route, target="codex")
     route = route_from_launch_args(args, configured_route)
     # Deterministic LLM-classifier routing is the implicit default for
-    # ``launch codex`` when neither single-model passthrough, a
-    # routing-profiles bundle, nor --plan-execute is in play.
-    deterministic = not plan_execute and _is_deterministic_launch(
+    # ``launch codex`` when neither single-model passthrough nor a
+    # routing-profiles bundle is in play.
+    deterministic = _is_deterministic_launch(
         target="codex", args=args, route=route, routing_profiles=routing_profiles,
     )
-    if (
-        not deterministic
-        and not plan_execute
-        and not (routing_profiles and not route.model)
-    ):
+    if not deterministic and not (routing_profiles and not route.model):
         require_route_model(route, target="codex")
 
     api_key, base_url = resolve_launch_connectivity(
@@ -789,8 +693,6 @@ def cmd_launch_codex(args: argparse.Namespace) -> None:
         dry_run_classifier_model: str | None = None
         dry_run_profile: str | None = None
         dry_run_min_confidence: float | None = None
-        dry_run_planner_model: str | None = None
-        dry_run_cadence_n: int | None = None
         dry_run_route = route
         if deterministic:
             deterministic_config = build_deterministic_routing_config(
@@ -817,22 +719,6 @@ def cmd_launch_codex(args: argparse.Namespace) -> None:
             dry_run_classifier_model = deterministic_config.classifier.model
             dry_run_profile = deterministic_config.profile_name
             dry_run_min_confidence = deterministic_config.classifier_min_confidence
-        elif plan_execute:
-            plan_execute_config = build_plan_execute_config(
-                LaunchRouteConfig(
-                    type="plan_execute",
-                    model=getattr(args, "model", None),
-                ),
-                primary=placeholder_launch_tier_key(primary_connectivity),
-                backend_format=BackendFormat.OPENAI,
-                timeout=args.timeout,
-            )
-            dry_run_route = LaunchRouteConfig(
-                type="plan_execute",
-                model=plan_execute_config.executor.model,
-            )
-            dry_run_planner_model = plan_execute_config.planner.model
-            dry_run_cadence_n = plan_execute_config.cadence_n
         print(format_dry_run(
             target="codex",
             route=dry_run_route,
@@ -844,37 +730,12 @@ def cmd_launch_codex(args: argparse.Namespace) -> None:
             classifier_model=dry_run_classifier_model,
             profile=dry_run_profile,
             classifier_min_confidence=dry_run_min_confidence,
-            planner_model=dry_run_planner_model,
-            cadence_n=dry_run_cadence_n,
         ))
         return
 
     intake = resolve_launch_intake_config(
         args, target="codex", default_app="codex-switchyard",
     )
-
-    if plan_execute:
-        primary_connectivity = require_launch_tier_key(
-            target="codex",
-            tier=PRIMARY_TIER,
-            connectivity=primary_connectivity,
-        )
-        plan_execute_config = build_plan_execute_config(
-            LaunchRouteConfig(
-                type="plan_execute",
-                model=getattr(args, "model", None),
-            ),
-            primary=primary_connectivity,
-            backend_format=BackendFormat.OPENAI,
-            timeout=args.timeout,
-        )
-        raise SystemExit(launch_codex_plan_execute(
-            config=plan_execute_config,
-            port=args.port,
-            codex_args=codex_args,
-            intake=intake,
-            discovery_disabled=bool(getattr(args, "no_model_discovery", False)),
-        ))
 
     if deterministic:
         primary_connectivity = require_launch_tier_key(
@@ -953,27 +814,13 @@ def cmd_launch_openclaw(args: argparse.Namespace) -> None:
     from switchyard.cli.launchers.openclaw_launcher import (
         launch_openclaw,
         launch_openclaw_deterministic_routing,
-        launch_openclaw_plan_execute,
     )
 
     ensure_system_ssl_trust()
 
-    plan_execute = _plan_execute_mode_requested(args)
     # CLI --routing-profiles wins; the saved bundle is consulted only when no
-    # --model is on the CLI. --plan-execute skips the saved-bundle fallback so
-    # the mutex below fires only on an explicit --routing-profiles CLI flag.
-    routing_profiles = (
-        getattr(args, "routing_profiles", None)
-        if plan_execute
-        else _resolve_routing_profiles(args)
-    )
-    if plan_execute and routing_profiles:
-        raise SystemExit(
-            "launch openclaw: --plan-execute and --routing-profiles are "
-            "mutually exclusive. --plan-execute is shorthand for a built-in "
-            "strong-planner/weak-executor chain; --routing-profiles loads a "
-            "user YAML bundle."
-        )
+    # --model is on the CLI.
+    routing_profiles = _resolve_routing_profiles(args)
     if not args.dry_run and not getattr(args, "smoke", False):
         maybe_bootstrap_launch_config(
             args,
@@ -987,16 +834,12 @@ def cmd_launch_openclaw(args: argparse.Namespace) -> None:
     _warn_if_legacy_random_config(configured_route, target="openclaw")
     route = route_from_launch_args(args, configured_route)
     # LLM-classifier routing is the implicit default for ``launch openclaw``
-    # when neither single-model passthrough, a routing-profiles bundle, nor
-    # --plan-execute is in play.
-    deterministic = not plan_execute and _is_deterministic_launch(
+    # when neither single-model passthrough nor a routing-profiles bundle is
+    # in play.
+    deterministic = _is_deterministic_launch(
         target="openclaw", args=args, route=route, routing_profiles=routing_profiles,
     )
-    if (
-        not deterministic
-        and not plan_execute
-        and not (routing_profiles and not route.model)
-    ):
+    if not deterministic and not (routing_profiles and not route.model):
         require_route_model(route, target="openclaw")
 
     api_key, base_url = resolve_launch_connectivity(
@@ -1033,8 +876,6 @@ def cmd_launch_openclaw(args: argparse.Namespace) -> None:
         dry_run_classifier_model: str | None = None
         dry_run_profile: str | None = None
         dry_run_min_confidence: float | None = None
-        dry_run_planner_model: str | None = None
-        dry_run_cadence_n: int | None = None
         dry_run_route = route
         if deterministic:
             deterministic_config = build_deterministic_routing_config(
@@ -1061,22 +902,6 @@ def cmd_launch_openclaw(args: argparse.Namespace) -> None:
             dry_run_classifier_model = deterministic_config.classifier.model
             dry_run_profile = deterministic_config.profile_name
             dry_run_min_confidence = deterministic_config.classifier_min_confidence
-        elif plan_execute:
-            plan_execute_config = build_plan_execute_config(
-                LaunchRouteConfig(
-                    type="plan_execute",
-                    model=getattr(args, "model", None),
-                ),
-                primary=placeholder_launch_tier_key(primary_connectivity),
-                backend_format=BackendFormat.OPENAI,
-                timeout=args.timeout,
-            )
-            dry_run_route = LaunchRouteConfig(
-                type="plan_execute",
-                model=plan_execute_config.executor.model,
-            )
-            dry_run_planner_model = plan_execute_config.planner.model
-            dry_run_cadence_n = plan_execute_config.cadence_n
         print(format_dry_run(
             target="openclaw",
             route=dry_run_route,
@@ -1088,37 +913,12 @@ def cmd_launch_openclaw(args: argparse.Namespace) -> None:
             classifier_model=dry_run_classifier_model,
             profile=dry_run_profile,
             classifier_min_confidence=dry_run_min_confidence,
-            planner_model=dry_run_planner_model,
-            cadence_n=dry_run_cadence_n,
         ))
         return
 
     intake = resolve_launch_intake_config(
         args, target="openclaw", default_app="openclaw-switchyard",
     )
-
-    if plan_execute:
-        primary_connectivity = require_launch_tier_key(
-            target="openclaw",
-            tier=PRIMARY_TIER,
-            connectivity=primary_connectivity,
-        )
-        plan_execute_config = build_plan_execute_config(
-            LaunchRouteConfig(
-                type="plan_execute",
-                model=getattr(args, "model", None),
-            ),
-            primary=primary_connectivity,
-            backend_format=BackendFormat.OPENAI,
-            timeout=args.timeout,
-        )
-        raise SystemExit(launch_openclaw_plan_execute(
-            config=plan_execute_config,
-            port=args.port,
-            openclaw_args=openclaw_args,
-            intake=intake,
-            discovery_disabled=bool(getattr(args, "no_model_discovery", False)),
-        ))
 
     if deterministic:
         primary_connectivity = require_launch_tier_key(

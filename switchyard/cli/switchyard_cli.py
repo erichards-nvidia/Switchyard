@@ -198,39 +198,6 @@ def _add_launch_deterministic_override_args(parser: argparse.ArgumentParser) -> 
     )
 
 
-def _add_launch_plan_execute_args(parser: argparse.ArgumentParser) -> None:
-    """Attach ``--plan-execute`` to a ``launch`` subparser.
-
-    .. deprecated::
-        The ``--plan-execute`` launcher flag will be removed; plan-execute
-        will be configured through a ``--routing-profiles`` YAML bundle.
-
-    Opt-in flag for the strong-planner + weak-executor chain. Zero other
-    knobs needed — the planner / executor models default to
-    :meth:`PlanExecutePresets.coding_agent_default` (Azure Opus 4.6 as
-    planner, NVIDIA Nemotron 3 Super v3 as executor, cadence 2). The
-    existing ``--model`` flag overrides the executor when supplied —
-    planner overrides go in a YAML route bundle. Opts out of the default
-    LLM-classifier routing; mutually exclusive with ``--routing-profiles``.
-    """
-    parser.add_argument(
-        "--plan-execute",
-        action="store_true",
-        help=(
-            "[DEPRECATED — this launcher flag will be removed; configure "
-            "plan-execute via a --routing-profiles YAML bundle] "
-            "Route via the plan-execute chain: a strong planner emits a "
-            "decomposition each turn (cadence 2 by default), which is "
-            "prefilled as an assistant turn so a cheap executor "
-            "continues from there. Defaults are baked: Azure Opus 4.6 "
-            "(planner) + NVIDIA Nemotron 3 Super v3 (executor). Use "
-            "--model to override the executor; planner overrides go in "
-            "a YAML route bundle. Opts out of the default LLM-classifier "
-            "routing; mutually exclusive with --routing-profiles."
-        ),
-    )
-
-
 def _add_launch_intake_args(parser: argparse.ArgumentParser) -> None:
     """
     Attach ``--enable-intake`` + companion args to a ``launch`` subparser.
@@ -916,7 +883,6 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Request timeout in seconds for the backend LLM client",
     )
     _add_launch_deterministic_override_args(lc)
-    _add_launch_plan_execute_args(lc)
     _add_launch_intake_args(lc)
     lc.add_argument(
         "claude_args", nargs=argparse.REMAINDER,
@@ -1027,7 +993,6 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Request timeout in seconds for the backend LLM client",
     )
     _add_launch_deterministic_override_args(cx)
-    _add_launch_plan_execute_args(cx)
     _add_launch_intake_args(cx)
     cx.add_argument(
         "codex_args", nargs=argparse.REMAINDER,
@@ -1133,7 +1098,6 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     _add_launch_deterministic_override_args(ow)
-    _add_launch_plan_execute_args(ow)
     _add_launch_intake_args(ow)
     ow.add_argument(
         "openclaw_args", nargs=argparse.REMAINDER,

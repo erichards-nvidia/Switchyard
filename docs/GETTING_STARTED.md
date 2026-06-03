@@ -208,6 +208,36 @@ switchyard serve --routing-profiles routes.yaml --port 4000
 See [Cascade Routing](cascade_routing.md) for the picker layers, signal
 dimensions, calibration data, and the `GET /v1/cascade/decisions` endpoint.
 
+### Plan-Execute (strong planner + weak executor)
+
+A strong planner decomposes each turn (cadence 2 by default) and the plan is
+prefilled so a cheap executor continues from it. Declare a `type: plan_execute`
+route and serve it directly or via a launcher:
+
+```yaml
+# routes.yaml
+routes:
+  plan-execute:
+    type: plan_execute
+    cadence_n: 2                 # plan every N assistant turns
+    planner:
+      model: azure/anthropic/claude-opus-4-6
+      api_key: ${OPENAI_API_KEY}
+      base_url: https://api.openai.com/v1
+    executor:
+      model: nvidia/nvidia/nemotron-3-super-v3
+      api_key: ${NVIDIA_API_KEY}
+      base_url: https://inference-api.nvidia.com/v1
+```
+
+```bash
+switchyard launch codex --routing-profiles routes.yaml
+```
+
+Omit `planner`/`executor` to fall back to the shipping preset (planner
+`azure/anthropic/claude-opus-4-6`, executor `nvidia/nvidia/nemotron-3-super-v3`,
+cadence 2). See [CLI Reference → Plan-execute](CLI_REFERENCE.md#plan-execute-type-plan_execute-route).
+
 ### Use as a Python Library
 
 ```python

@@ -36,6 +36,7 @@ from switchyard.cli.command_utils import discover_models
 from switchyard.lib.backends.llm_target import LlmTarget, coerce_llm_target
 from switchyard.lib.config import LatencyServiceBackendConfig, LatencyServiceEndpoint
 from switchyard.lib.factories.cascade import CascadeConfig
+from switchyard.lib.factories.plan_execute import PlanExecuteConfig, PlanExecutePresets
 from switchyard.lib.factories.random_routing import RandomRoutingConfig
 from switchyard.lib.factories.routellm import RouteLLMConfig
 from switchyard.lib.middleware_registry import MiddlewareRegistry
@@ -215,6 +216,19 @@ _CASCADE_ROUTE_KEYS = (
         "fallback_target_on_evict",
     })
 )
+_PLAN_EXECUTE_ROUTE_KEYS = (
+    _ROUTE_METADATA_KEYS
+    | _TARGET_DEFAULT_ROUTE_KEYS
+    | frozenset({
+        "planner",
+        "executor",
+        "cadence_n",
+        "disable_reasoning",
+        "fail_open",
+        "enable_stats",
+        "fallback_target_on_evict",
+    })
+)
 _DETERMINISTIC_CLASSIFIER_KEYS = frozenset({
     "model",
     "api_key",
@@ -234,6 +248,7 @@ _ROUTE_KEYS_BY_TYPE: Mapping[str, frozenset[str]] = {
     "passthrough": _PASSTHROUGH_ROUTE_KEYS,
     "deterministic": _DETERMINISTIC_ROUTE_KEYS,
     "cascade": _CASCADE_ROUTE_KEYS,
+    "plan_execute": _PLAN_EXECUTE_ROUTE_KEYS,
 }
 _DEFAULT_KEYS_BY_TYPE: Mapping[str, frozenset[str]] = {
     "model": _TARGET_DEFAULT_KEYS,
@@ -244,7 +259,14 @@ _DEFAULT_KEYS_BY_TYPE: Mapping[str, frozenset[str]] = {
     "noop": frozenset(),
     "deterministic": _TARGET_DEFAULT_KEYS,
     "cascade": _TARGET_DEFAULT_KEYS,
+    "plan_execute": _TARGET_DEFAULT_KEYS,
 }
+
+# Shipping planner/executor model ids for `type: plan_execute` routes, so an
+# omitted tier reproduces the retired `--plan-execute` flag. ``api_key=""`` is a
+# placeholder — only the tier `.model` strings are read; credentials cascade
+# from the route defaults.
+_PLAN_EXECUTE_DEFAULTS = PlanExecutePresets.coding_agent_default(api_key="")
 
 
 def _deterministic_profile_factories() -> dict[
@@ -577,6 +599,16 @@ def _build_switchyard_for_route(
             extra_response_processors=extra_response_processors,
         )
 
+    if route_type == "plan_execute":
+        return _plan_execute_switchyard(
+            model_id,
+            route,
+            target_defaults=target_defaults,
+            stats=stats,
+            pre_routing_request_processors=pre_routing_request_processors,
+            extra_response_processors=extra_response_processors,
+        )
+
     raise RouteBundleConfigError(f"unsupported route type {route_type!r}")
 
 
@@ -782,6 +814,43 @@ def _cascade_switchyard(
         cascade_config,
         stats_accumulator=stats,
         extra_request_processors=pre_routing_request_processors,
+        extra_response_processors=extra_response_processors,
+    )
+
+
+def _plan_execute_switchyard(
+    model_id: str,
+    route: Mapping[str, object],
+    *,
+    target_defaults: Mapping[str, object],
+    stats: StatsAccumulator,
+    pre_routing_request_processors: Sequence[RequestProcessor] = (),
+    extra_response_processors: Sequence[ResponseProcessor] = (),
+) -> Switchyard:
+    """Build a strong-planner / weak-executor chain from a ``type: plan_execute`` route.
+
+    Mirrors :func:`_cascade_switchyard`: tiers and scalar fields go through the
+    shared ``_route_config`` → :meth:`PlanExecuteConfig.model_validate` path. An
+    omitted ``planner`` / ``executor`` defaults to the shipping preset model so a
+    minimal route reproduces the retired ``--plan-execute`` flag; every other
+    field falls back to ``PlanExecuteConfig``'s own defaults.
+    """
+    # Seed omitted tiers with the preset model before the shared coercion path
+    # (`_route_config` would otherwise reject a missing tier).
+    route = dict(route)
+    if route.get("planner") is None:
+        route["planner"] = _PLAN_EXECUTE_DEFAULTS.planner.model
+    if route.get("executor") is None:
+        route["executor"] = _PLAN_EXECUTE_DEFAULTS.executor.model
+    config_data = _route_config(route, target_defaults, ("planner", "executor"))
+    config_data.setdefault(
+        "fallback_target_on_evict", cast(LlmTarget, config_data["planner"]).id,
+    )
+    config = PlanExecuteConfig.model_validate(config_data)
+    return SwitchyardRecipes.plan_execute_recipe(
+        config,
+        stats_accumulator=stats,
+        pre_routing_request_processors=pre_routing_request_processors,
         extra_response_processors=extra_response_processors,
     )
 
@@ -992,6 +1061,8 @@ def _route_type(model_id: str, route: Mapping[str, object]) -> str:
         "llm_classifier_routing": "deterministic",
         "cascade": "cascade",
         "cascade_routing": "cascade",
+        "plan": "plan_execute",
+        "plan_execute": "plan_execute",
     }
     try:
         return aliases[normalized]

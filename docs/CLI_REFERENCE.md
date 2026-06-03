@@ -32,7 +32,7 @@ Routing policies that used to be standalone CLI verbs (`passthrough`, `random-ro
 | Flag | Purpose |
 |---|---|
 | `--model ID` | Single-model passthrough. Every request is rewritten to `model=ID` and forwarded to `--base-url`. |
-| `--routing-profiles PATH` | Path to a routing-profile YAML bundle. Each entry under `routes:` builds its own chain (`model`, `passthrough`, `random_routing`, `cascade`, `deterministic`, `latency_service`, or `noop`). Falls back to the path persisted by `configure --routing-profiles PATH` when omitted. |
+| `--routing-profiles PATH` | Path to a routing-profile YAML bundle. Each entry under `routes:` builds its own chain (`model`, `passthrough`, `random_routing`, `routellm`, `cascade`, `deterministic`, `plan_execute`, `latency_service`, or `noop`). Falls back to the path persisted by `configure --routing-profiles PATH` when omitted. |
 
 On the launchers, the two flags are alternative entry points: pass `--model` for single-model use, `--routing-profiles` for a YAML bundle. The first YAML route becomes the initial launcher model when `--model` is omitted.
 
@@ -59,30 +59,44 @@ The tier overrides tune the default trio without writing a full YAML bundle:
 
 Passing `--model X` or `--routing-profiles FILE` opts out of the LLM-as-classifier default.
 
-### Plan-execute (launchers only)
+### Plan-execute (`type: plan_execute` route)
 
-> **⚠️ Deprecated.** The `--plan-execute` launcher flag will be removed; plan-execute will be configured through a `--routing-profiles` YAML route bundle instead. It is documented here for the current release but should not be relied on for new setups.
+> **Migration note.** Plan-execute is now configured via a `type: plan_execute` route in a `--routing-profiles` YAML bundle. The previous `--plan-execute` launcher flag has been removed.
 
-Opt the launcher into the strong-planner / weak-executor chain. Each turn a strong planner emits a decomposition (cadence 2 by default); the plan is prefilled as an `assistant` turn so a cheap executor continues from it. The rationale (paraphrased from commit `ca5fcd8a`): planning is the high-leverage cognitive task and a bad plan poisons the run, so it's worth paying a strong model for, while well-decomposed steps are mechanical enough for a cheap executor — and for multi-step tasks the executor cost dominates, so cheap execution is where the savings come from.
+A strong-planner / weak-executor chain. Each turn a strong planner emits a decomposition (cadence 2 by default); the plan is prefilled as an `assistant` turn so a cheap executor continues from it. The rationale (paraphrased from commit `ca5fcd8a`): planning is the high-leverage cognitive task and a bad plan poisons the run, so it's worth paying a strong model for, while well-decomposed steps are mechanical enough for a cheap executor — and for multi-step tasks the executor cost dominates, so cheap execution is where the savings come from.
 
-| Flag | Purpose |
-|---|---|
-| `--plan-execute` | **(deprecated — this launcher flag will be removed; use a `--routing-profiles` YAML bundle instead)** Enable plan-execute. Defaults bake a validated planner+executor pairing: planner = `azure/anthropic/claude-opus-4-6`, executor = `nvidia/nvidia/nemotron-3-super-v3`, cadence_n = 2. Opts out of the default LLM-as-classifier routing; mutually exclusive with `--routing-profiles`. |
-| `--model ID` | Override the **executor** model (the model the user is talking to). The planner is held on the preset. To vary the planner, author a YAML route bundle and pass `--routing-profiles`. |
+Add a `type: plan_execute` (alias `plan`) route to a routing-profiles bundle and serve it with `switchyard serve --routing-profiles FILE` or `switchyard launch <agent> --routing-profiles FILE`:
 
-Example dry-run:
+```yaml
+# plan-execute.yaml
+routes:
+  plan-execute:
+    type: plan_execute
+    cadence_n: 2                 # plan every N assistant turns
+    disable_reasoning: false     # planner extra_body thinking toggle (optional)
+    fail_open: true              # planner errors fall through to the executor (optional)
+    enable_stats: true           # optional
+    planner:
+      model: azure/anthropic/claude-opus-4-6
+      api_key: ${OPENAI_API_KEY}
+      base_url: https://api.openai.com/v1
+    executor:
+      model: nvidia/nvidia/nemotron-3-super-v3
+      api_key: ${NVIDIA_API_KEY}
+      base_url: https://inference-api.nvidia.com/v1
+```
 
-```text
-$ switchyard launch codex --plan-execute --dry-run
-Switchyard launch dry run: codex
-base URL: https://inference-api.nvidia.com/v1
-API key: set
-port: auto
-timeout: default
-route: plan_execute
-model: nvidia/nvidia/nemotron-3-super-v3
-planner model: azure/anthropic/claude-opus-4-6
-cadence_n: 2
+```bash
+switchyard launch codex --routing-profiles plan-execute.yaml
+```
+
+`planner` and `executor` each accept either a model-id string or a mapping (`model`, `api_key`, `base_url`, `format`, `timeout_secs`); scalar options include `cadence_n`, `disable_reasoning`, `fail_open`, `enable_stats`, and `fallback_target_on_evict`. Per-tier credentials cascade from the bundle and route `defaults` when omitted. Omitting `planner`/`executor` entirely falls back to the shipping preset — planner `azure/anthropic/claude-opus-4-6`, executor `nvidia/nvidia/nemotron-3-super-v3`, cadence 2 — so a minimal route reproduces the retired `--plan-execute` flag:
+
+```yaml
+# plan-execute-minimal.yaml
+routes:
+  plan-execute:
+    type: plan_execute
 ```
 
 ### Intake sink (launchers only)
@@ -226,7 +240,6 @@ switchyard launch claude [--model ID | --routing-profiles PATH]
                          [--weak-model ID] [--classifier-model ID]
                          [--profile {general,coding_agent,openclaw}]
                          [--classifier-min-confidence FLOAT]
-                         [--plan-execute]
                          [--enable-intake [INTAKE OVERRIDES]]
                          [--reconfigure] [--dry-run] [--smoke]
                          [--no-tui] [--no-model-discovery]
@@ -242,7 +255,6 @@ With no `--model` and no `--routing-profiles`, `launch claude` defaults to **LLM
 | `--model`, `--routing-profiles` | [Routing](#routing). Neither is required — omit both for the LLM-as-classifier default. Either flag opts out of LLM-as-classifier mode. |
 | `--api-key`, `--base-url` | [Credentials](#credentials-and-endpoint). |
 | `--weak-model`, `--classifier-model`, `--profile`, `--classifier-min-confidence` | [LLM-as-classifier routing](#llm-as-classifier-routing-launchers-only) — override individual tiers of the default trio. |
-| `--plan-execute` | [Plan-execute](#plan-execute-launchers-only). |
 | `--enable-intake` and overrides | [Intake sink](#intake-sink-launchers-only). |
 | `--port PORT` | Proxy port (default: auto-pick free port). |
 | `--timeout SECONDS` | Request timeout for the backend LLM client. |
@@ -274,8 +286,8 @@ switchyard launch claude --routing-profiles ~/.config/switchyard/profiles.yaml
 # Override the weak tier of the LLM-as-classifier default
 switchyard launch claude --weak-model nvidia/moonshotai/kimi-k2.5
 
-# Plan-execute: strong planner + weak executor
-switchyard launch claude --plan-execute
+# Plan-execute: strong planner + weak executor (via a YAML bundle)
+switchyard launch claude --routing-profiles plan-execute.yaml
 
 # One-shot smoke test (replaces the old `switchyard verify claude`)
 switchyard launch claude --smoke --model nvidia/moonshotai/kimi-k2.5
@@ -297,7 +309,6 @@ switchyard launch codex [--model ID | --routing-profiles PATH]
                         [--weak-model ID] [--classifier-model ID]
                         [--profile {general,coding_agent,openclaw}]
                         [--classifier-min-confidence FLOAT]
-                        [--plan-execute]
                         [--enable-intake [INTAKE OVERRIDES]]
                         [--reconfigure] [--dry-run] [--smoke]
                         [--no-tui] [--no-model-discovery]
@@ -315,8 +326,7 @@ The flag set is identical to [`launch claude`](#switchyard-launch-claude), inclu
 ```bash
 switchyard launch codex                                         # LLM-as-classifier default
 switchyard launch codex --model openai/openai/gpt-5.2
-switchyard launch codex --plan-execute
-switchyard launch codex --plan-execute --model my/custom-executor
+switchyard launch codex --routing-profiles plan-execute.yaml    # plan-execute via YAML bundle
 switchyard launch codex --smoke --model nvidia/moonshotai/kimi-k2.5
 switchyard launch codex --model openai/openai/gpt-5.2 -- exec "explain this file"
 ```
@@ -334,7 +344,6 @@ switchyard launch openclaw [--model ID | --routing-profiles PATH]
                            [--weak-model ID] [--classifier-model ID]
                            [--profile {general,coding_agent,openclaw}]
                            [--classifier-min-confidence FLOAT]
-                           [--plan-execute]
                            [--enable-intake [INTAKE OVERRIDES]]
                            [--reconfigure] [--dry-run] [--smoke]
                            [--no-tui] [--no-model-discovery]
@@ -354,7 +363,7 @@ The tempdir is removed when `openclaw` exits, including on Ctrl-C.
 ```bash
 switchyard launch openclaw                                      # LLM-as-classifier default
 switchyard launch openclaw --model openai/openai/gpt-5.2
-switchyard launch openclaw --plan-execute
+switchyard launch openclaw --routing-profiles plan-execute.yaml # plan-execute via YAML bundle
 switchyard launch openclaw --smoke --model nvidia/moonshotai/kimi-k2.5
 switchyard launch openclaw --model openai/openai/gpt-5.2 -- --message "Hello"
 ```
