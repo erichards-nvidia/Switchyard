@@ -6,7 +6,7 @@
 #   benchmark/run-baseline.sh \
 #     --harbor-path benchmark/datasets/openthoughts-tblite-closed-book \
 #     --routing-profiles benchmark/routing-profiles/tb-lite-single-gpt-5-5.yaml \
-#     --route-model tb-lite-single-gpt-5-5
+#     --model tb-lite-single-gpt-5-5
 # Harbor uses openai/tb-lite-single-gpt-5-5; LiteLLM strips the provider
 # prefix and sends this route key to Switchyard.
 

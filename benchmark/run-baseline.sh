@@ -35,6 +35,7 @@ PORT=4000
 SERVER_URL=""
 HARBOR_SERVER_URL=""
 ROUTING_PROFILES=""
+MODEL=""
 ROUTE_MODEL=""
 AGENT="terminus-2"
 HARBOR_MODEL="${DEFAULT_HARBOR_MODEL}"
@@ -51,6 +52,8 @@ SWITCHYARD_DOCKER_SERVICE_NAME="${SWITCHYARD_DOCKER_SERVICE_NAME:-switchyard}"
 SWITCHYARD_DOCKER_BUILD="${SWITCHYARD_DOCKER_BUILD:-1}"
 SWITCHYARD_DOCKER_NETWORK="${SWITCHYARD_DOCKER_NETWORK:-}"
 SWITCHYARD_DOCKER_CONTAINER="${SWITCHYARD_DOCKER_CONTAINER:-}"
+UPSTREAM_BASE_URL="${UPSTREAM_BASE_URL:-${NVIDIA_BASE_URL:-https://inference-api.nvidia.com/v1}}"
+UPSTREAM_API_KEY_ENV="${UPSTREAM_API_KEY_ENV:-NVIDIA_API_KEY}"
 REASONING_EFFORT=""
 N_CONCURRENT=8
 MAX_RETRIES=2
@@ -63,6 +66,7 @@ FOREGROUND=0
 SKIP_HEALTH_CHECK=0
 HARBOR_MODEL_SET=0
 REASONING_EFFORT_SET=0
+SWITCHYARD_ENABLED=1
 
 HARBOR_EXTRA=()
 HARBOR_CMD_PREFIX=()
@@ -87,13 +91,21 @@ Main options:
   --server-url URL             Host URL used for health and stats checks.
   --harbor-server-url URL      Server URL as seen from Harbor task containers.
                                Defaults to the Dockerized Switchyard service.
-  --routing-profiles PATH      Route bundle YAML for switchyard serve.
-  --route-model MODEL          Route key Harbor should request when using serve.
+  --routing-profiles PATH      Route bundle YAML for switchyard serve. When
+                               omitted, Harbor connects directly upstream.
+  --model MODEL                Model Harbor should request. With
+                               --routing-profiles this is a Switchyard route
+                               key; without it, this is the upstream model.
                                Defaults --harbor-model to nvidia/MODEL for
                                opencode, openai/MODEL for other OpenAI-style
                                agents, and MODEL for claude-code/codex.
+  --route-model MODEL          Deprecated alias for --model in Switchyard mode.
   --agent NAME                 Harbor agent (default: terminus-2)
-  --harbor-model MODEL         Harbor model label (default: openai/gpt-5.2)
+  --harbor-model MODEL         Explicit Harbor model label override.
+  --upstream-base-url URL      Direct-upstream OpenAI-compatible base URL
+                               (default: NVIDIA_BASE_URL or NVIDIA endpoint).
+  --upstream-api-key-env NAME  Env var containing the direct upstream API key
+                               (default: NVIDIA_API_KEY).
   --harbor-path PATH           Local Harbor dataset path; runner passes --path.
   --book-mode MODE             closed or open (default: closed). Both modes use
                                the generated dataset proxy topology; open mode
@@ -281,9 +293,12 @@ while [[ $# -gt 0 ]]; do
         --server-url) SERVER_URL="$2"; shift 2 ;;
         --harbor-server-url) HARBOR_SERVER_URL="$2"; shift 2 ;;
         --routing-profiles) ROUTING_PROFILES="$2"; shift 2 ;;
+        --model) MODEL="$2"; shift 2 ;;
         --route-model) ROUTE_MODEL="$2"; shift 2 ;;
         --agent) AGENT="$2"; shift 2 ;;
         --harbor-model) HARBOR_MODEL="$2"; HARBOR_MODEL_SET=1; shift 2 ;;
+        --upstream-base-url) UPSTREAM_BASE_URL="$2"; shift 2 ;;
+        --upstream-api-key-env) UPSTREAM_API_KEY_ENV="$2"; shift 2 ;;
         --harbor-path) HARBOR_PATH="$2"; shift 2 ;;
         --book-mode) BOOK_MODE="$2"; shift 2 ;;
         --harbor-bin) HARBOR_BIN="$2"; shift 2 ;;
@@ -339,16 +354,41 @@ if [[ -n "${ROUTING_PROFILES}" ]]; then
     ROUTING_PROFILES="$(cd "$(dirname "${ROUTING_PROFILES}")" && pwd)/$(basename "${ROUTING_PROFILES}")"
 fi
 
-[[ -n "${ROUTING_PROFILES}" ]] || die "--routing-profiles is required"
-if [[ -z "${ROUTE_MODEL}" ]]; then
-    die "--route-model is required"
+if [[ -n "${ROUTING_PROFILES}" ]]; then
+    if [[ -n "${MODEL}" && -n "${ROUTE_MODEL}" && "${MODEL}" != "${ROUTE_MODEL}" ]]; then
+        die "--model and --route-model must name the same model when both are provided"
+    fi
+    if [[ -z "${MODEL}" && -n "${ROUTE_MODEL}" ]]; then
+        MODEL="${ROUTE_MODEL}"
+    fi
+    SWITCHYARD_ENABLED=1
+    SERVER_PRESET="serve"
+    [[ -z "${MODE}" ]] && MODE="serve"
+    [[ -n "${MODEL}" ]] || die "--model is required when using --routing-profiles"
+    ROUTE_MODEL="${MODEL}"
+else
+    SWITCHYARD_ENABLED=0
+    SERVER_PRESET="direct"
+    [[ -z "${MODE}" ]] && MODE="direct"
+    [[ -z "${ROUTE_MODEL}" ]] || die "--route-model requires --routing-profiles; use --model for direct upstream"
+    [[ -n "${MODEL}" ]] || die "--model is required when running direct upstream"
+    ROUTE_MODEL=""
+    [[ -z "${SERVER_URL}" ]] || die "--server-url requires --routing-profiles"
+    [[ -z "${HARBOR_SERVER_URL}" ]] || die "--harbor-server-url requires --routing-profiles"
+    [[ "${#SERVER_EXTRA[@]}" -eq 0 ]] || die "--server-extra requires --routing-profiles"
+    [[ "${UPSTREAM_API_KEY_ENV}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || die "--upstream-api-key-env must be a valid environment variable name"
+    [[ -n "${!UPSTREAM_API_KEY_ENV:-}" ]] || die "direct upstream requires \$${UPSTREAM_API_KEY_ENV} to be set"
 fi
 if [[ "${HARBOR_MODEL_SET}" -eq 0 ]]; then
-    case "${AGENT}" in
-        claude-code|codex) HARBOR_MODEL="${ROUTE_MODEL}" ;;
-        opencode) HARBOR_MODEL="nvidia/${ROUTE_MODEL}" ;;
-        *) HARBOR_MODEL="openai/${ROUTE_MODEL}" ;;
-    esac
+    if [[ "${SWITCHYARD_ENABLED}" -eq 1 ]]; then
+        case "${AGENT}" in
+            claude-code|codex) HARBOR_MODEL="${MODEL}" ;;
+            opencode) HARBOR_MODEL="nvidia/${MODEL}" ;;
+            *) HARBOR_MODEL="openai/${MODEL}" ;;
+        esac
+    else
+        HARBOR_MODEL="${MODEL}"
+    fi
 fi
 
 check_harbor_available() {
@@ -362,22 +402,26 @@ check_harbor_available() {
     fi
 }
 
-[[ -z "${MODE}" ]] && MODE="serve"
-SERVER_CMD=(uv run --no-sync switchyard serve
-    --routing-profiles "${ROUTING_PROFILES}"
-    --host 0.0.0.0
-    --port "${PORT}")
-SERVER_DOCKER_CMD=(serve
-    --routing-profiles "${ROUTING_PROFILES}"
-    --host 0.0.0.0
-    --port "${PORT}")
-SERVER_CONFIG_JSON="$(json_object_from_pairs \
-    mode "${MODE}" routing_profiles "${ROUTING_PROFILES}" route_model "${ROUTE_MODEL}")"
-if [[ "${#SERVER_EXTRA[@]}" -gt 0 ]]; then
-    SERVER_CMD+=("${SERVER_EXTRA[@]}")
-    if [[ "${#SERVER_DOCKER_CMD[@]}" -gt 0 ]]; then
+if [[ "${SWITCHYARD_ENABLED}" -eq 1 ]]; then
+    SERVER_CMD=(uv run --no-sync switchyard serve
+        --routing-profiles "${ROUTING_PROFILES}"
+        --host 0.0.0.0
+        --port "${PORT}")
+    SERVER_DOCKER_CMD=(serve
+        --routing-profiles "${ROUTING_PROFILES}"
+        --host 0.0.0.0
+        --port "${PORT}")
+    SERVER_CONFIG_JSON="$(json_object_from_pairs \
+        mode "${MODE}" routing_profiles "${ROUTING_PROFILES}" route_model "${ROUTE_MODEL}")"
+    if [[ "${#SERVER_EXTRA[@]}" -gt 0 ]]; then
+        SERVER_CMD+=("${SERVER_EXTRA[@]}")
         SERVER_DOCKER_CMD+=("${SERVER_EXTRA[@]}")
     fi
+else
+    UPSTREAM_BASE_URL="${UPSTREAM_BASE_URL%/}"
+    SERVER_CONFIG_JSON="$(json_object_from_pairs \
+        mode "${MODE}" upstream_base_url "${UPSTREAM_BASE_URL}" \
+        upstream_api_key_env "${UPSTREAM_API_KEY_ENV}" upstream_model "${MODEL}")"
 fi
 
 if [[ -n "${HARBOR_PATH}" ]]; then
@@ -405,26 +449,38 @@ if [[ -n "${TASK_LIST_FILE}" ]]; then
     TASK_LIST_FILE="$(cd "$(dirname "${TASK_LIST_FILE}")" && pwd)/$(basename "${TASK_LIST_FILE}")"
 fi
 
-SERVER_CONTROL_URL="${SERVER_URL:-http://127.0.0.1:${PORT}}"
-SERVER_CONTROL_URL="${SERVER_CONTROL_URL%/}"
-if [[ "${SERVER_CONTROL_URL}" == */v1 ]]; then
-    SERVER_ROOT_URL="${SERVER_CONTROL_URL%/v1}"
-else
-    SERVER_ROOT_URL="${SERVER_CONTROL_URL}"
-fi
-SERVER_HEALTH_URL="${SERVER_ROOT_URL}/health"
-SERVER_STATS_URL="${SERVER_ROOT_URL}/v1/routing/stats"
+if [[ "${SWITCHYARD_ENABLED}" -eq 1 ]]; then
+    SERVER_CONTROL_URL="${SERVER_URL:-http://127.0.0.1:${PORT}}"
+    SERVER_CONTROL_URL="${SERVER_CONTROL_URL%/}"
+    if [[ "${SERVER_CONTROL_URL}" == */v1 ]]; then
+        SERVER_ROOT_URL="${SERVER_CONTROL_URL%/v1}"
+    else
+        SERVER_ROOT_URL="${SERVER_CONTROL_URL}"
+    fi
+    SERVER_HEALTH_URL="${SERVER_ROOT_URL}/health"
+    SERVER_STATS_URL="${SERVER_ROOT_URL}/v1/routing/stats"
 
-if [[ -z "${HARBOR_SERVER_URL}" ]]; then
-    HARBOR_SERVER_URL="http://${SWITCHYARD_DOCKER_SERVICE_NAME}:${PORT}"
-fi
-HARBOR_SERVER_URL="${HARBOR_SERVER_URL%/}"
-if [[ "${HARBOR_SERVER_URL}" == */v1 ]]; then
-    HARBOR_SERVER_ROOT_URL="${HARBOR_SERVER_URL%/v1}"
-    HARBOR_BASE_URL="${HARBOR_SERVER_URL}"
+    if [[ -z "${HARBOR_SERVER_URL}" ]]; then
+        HARBOR_SERVER_URL="http://${SWITCHYARD_DOCKER_SERVICE_NAME}:${PORT}"
+    fi
+    HARBOR_SERVER_URL="${HARBOR_SERVER_URL%/}"
+    if [[ "${HARBOR_SERVER_URL}" == */v1 ]]; then
+        HARBOR_SERVER_ROOT_URL="${HARBOR_SERVER_URL%/v1}"
+        HARBOR_BASE_URL="${HARBOR_SERVER_URL}"
+    else
+        HARBOR_SERVER_ROOT_URL="${HARBOR_SERVER_URL}"
+        HARBOR_BASE_URL="${HARBOR_SERVER_ROOT_URL}/v1"
+    fi
 else
-    HARBOR_SERVER_ROOT_URL="${HARBOR_SERVER_URL}"
-    HARBOR_BASE_URL="${HARBOR_SERVER_ROOT_URL}/v1"
+    SERVER_ROOT_URL=""
+    SERVER_HEALTH_URL=""
+    SERVER_STATS_URL=""
+    HARBOR_BASE_URL="${UPSTREAM_BASE_URL}"
+    if [[ "${HARBOR_BASE_URL}" == */v1 ]]; then
+        HARBOR_SERVER_ROOT_URL="${HARBOR_BASE_URL%/v1}"
+    else
+        HARBOR_SERVER_ROOT_URL="${HARBOR_BASE_URL}"
+    fi
 fi
 
 TS="$(date -u +%Y-%m-%d_%H-%M-%S)"
@@ -445,11 +501,16 @@ if [[ "${AGENT}" == "codex" ]]; then
     CODEX_MODEL_CATALOG_HOST="${RUN_DIR}/codex_model_catalog.json"
 fi
 if [[ "${BOOK_MODE}" == "closed" || "${BOOK_MODE}" == "open" ]]; then
-    SERVER_CONFIG_JSON="$(json_merge_object_pairs "${SERVER_CONFIG_JSON}" \
-        docker_image "${SWITCHYARD_DOCKER_IMAGE}" \
-        docker_network "${SWITCHYARD_DOCKER_NETWORK}" \
-        docker_container "${SWITCHYARD_DOCKER_CONTAINER}" \
-        docker_service "${SWITCHYARD_DOCKER_SERVICE_NAME}")"
+    if [[ "${SWITCHYARD_ENABLED}" -eq 1 ]]; then
+        SERVER_CONFIG_JSON="$(json_merge_object_pairs "${SERVER_CONFIG_JSON}" \
+            docker_image "${SWITCHYARD_DOCKER_IMAGE}" \
+            docker_network "${SWITCHYARD_DOCKER_NETWORK}" \
+            docker_container "${SWITCHYARD_DOCKER_CONTAINER}" \
+            docker_service "${SWITCHYARD_DOCKER_SERVICE_NAME}")"
+    else
+        SERVER_CONFIG_JSON="$(json_merge_object_pairs "${SERVER_CONFIG_JSON}" \
+            docker_network "${SWITCHYARD_DOCKER_NETWORK}")"
+    fi
 fi
 ROUTING_PROFILES_DIR=""
 if [[ -n "${ROUTING_PROFILES}" ]]; then
@@ -595,13 +656,21 @@ print_resolved() {
     echo "  run_dir:       ${RUN_DIR}"
     echo "  manifest:      ${MANIFEST_PATH}"
     echo "  server_preset: ${SERVER_PRESET}"
+    echo "  server_mode:   ${MODE}"
     echo "  book_mode:     ${BOOK_MODE}"
     echo "  harbor_path:   ${HARBOR_PATH}"
-    echo "  server_url:    ${SERVER_ROOT_URL}"
+    if [[ "${SWITCHYARD_ENABLED}" -eq 1 ]]; then
+        echo "  server_url:    ${SERVER_ROOT_URL}"
+    else
+        echo "  upstream_url:  ${HARBOR_BASE_URL}"
+        echo "  api_key_env:   ${UPSTREAM_API_KEY_ENV}"
+    fi
     echo "  harbor_server: ${HARBOR_SERVER_ROOT_URL}"
     echo "  harbor_url:    ${HARBOR_BASE_URL}"
     if [[ "${BOOK_MODE}" == "closed" || "${BOOK_MODE}" == "open" ]]; then
-        echo "  docker_image:  ${SWITCHYARD_DOCKER_IMAGE}"
+        if [[ "${SWITCHYARD_ENABLED}" -eq 1 ]]; then
+            echo "  docker_image:  ${SWITCHYARD_DOCKER_IMAGE}"
+        fi
         echo "  docker_network: ${SWITCHYARD_DOCKER_NETWORK}"
         echo "  proxy_mode:    ${BOOK_MODE}"
     fi
@@ -626,9 +695,13 @@ print_resolved() {
     fi
     echo "  concurrency:   ${N_CONCURRENT}"
     echo
-    printf 'SERVER_CMD: '
-    shell_join "${SERVER_CMD[@]}"
-    echo
+    if [[ "${SWITCHYARD_ENABLED}" -eq 1 ]]; then
+        printf 'SERVER_CMD: '
+        shell_join "${SERVER_CMD[@]}"
+        echo
+    else
+        echo "SERVER_CMD: <direct-upstream>"
+    fi
     printf 'HARBOR_CMD: '
     shell_join "${HARBOR_CMD[@]}"
     echo
@@ -669,6 +742,8 @@ MANIFEST_CMD=(python3 "${MANIFEST_HELPER}" write
     --server-config-json "${SERVER_CONFIG_JSON}"
     --harbor-server-url "${HARBOR_SERVER_ROOT_URL}"
     --harbor-base-url "${HARBOR_BASE_URL}"
+    --upstream-base-url "$([[ "${SWITCHYARD_ENABLED}" -eq 0 ]] && echo "${UPSTREAM_BASE_URL}")"
+    --upstream-api-key-env "$([[ "${SWITCHYARD_ENABLED}" -eq 0 ]] && echo "${UPSTREAM_API_KEY_ENV}")"
     --route-model "${ROUTE_MODEL}"
     --harbor-command-json "$(json_array "${HARBOR_CMD_PREFIX[@]}")"
     --dataset-label "${DATASET}"
@@ -690,7 +765,8 @@ MANIFEST_CMD=(python3 "${MANIFEST_HELPER}" write
     --run-dir "${RUN_DIR}"
     --log-path "${LOG_PATH}"
     --harbor-result-json "${HARBOR_RESULT_JSON}"
-    --routing-stats-json "${ROUTING_STATS_JSON}")
+    --routing-stats-json "${ROUTING_STATS_JSON}"
+    --routing-stats-status "$([[ "${SWITCHYARD_ENABLED}" -eq 1 ]] && echo predicted || echo not-requested)")
 if [[ -n "${HARBOR_PATH}" ]]; then
     MANIFEST_CMD+=(--harbor-path "${HARBOR_PATH}")
 fi
@@ -712,8 +788,10 @@ set -euo pipefail
 cd $(q "${REPO_ROOT}")
 
 SERVER_PRESET=$(q "${SERVER_PRESET}")
+SERVER_ENABLED=$(q "${SWITCHYARD_ENABLED}")
 AGENT=$(q "${AGENT}")
 HARBOR_MODEL=$(q "${HARBOR_MODEL}")
+UPSTREAM_API_KEY_ENV=$(q "${UPSTREAM_API_KEY_ENV}")
 SERVER_ROOT_URL=$(q "${SERVER_ROOT_URL}")
 HARBOR_SERVER_ROOT_URL=$(q "${HARBOR_SERVER_ROOT_URL}")
 SERVER_HEALTH_URL=$(q "${SERVER_HEALTH_URL}")
@@ -747,11 +825,11 @@ cleanup() {
         kill "\${SERVER_LOG_PID}" >/dev/null 2>&1 || true
         wait "\${SERVER_LOG_PID}" >/dev/null 2>&1 || true
     fi
-    if [[ "\${BOOK_MODE}" == "closed" || "\${BOOK_MODE}" == "open" ]]; then
+    if [[ "\${SERVER_ENABLED}" == "1" ]]; then
         docker rm -f "\${SWITCHYARD_DOCKER_CONTAINER}" >/dev/null 2>&1 || true
-        if [[ "\${DOCKER_NETWORK_CREATED}" == "1" ]]; then
-            docker network rm "\${SWITCHYARD_DOCKER_NETWORK}" >/dev/null 2>&1 || true
-        fi
+    fi
+    if [[ "\${DOCKER_NETWORK_CREATED}" == "1" ]]; then
+        docker network rm "\${SWITCHYARD_DOCKER_NETWORK}" >/dev/null 2>&1 || true
     fi
 }
 trap cleanup EXIT
@@ -759,7 +837,8 @@ trap cleanup EXIT
 export PYTHONHASHSEED=0
 export LC_ALL=C.UTF-8
 
-{
+if [[ "\${SERVER_ENABLED}" == "1" ]]; then
+    {
     echo "Starting Dockerized Switchyard service"
     echo "  image:   \${SWITCHYARD_DOCKER_IMAGE}"
     echo "  network: \${SWITCHYARD_DOCKER_NETWORK}"
@@ -800,12 +879,24 @@ export LC_ALL=C.UTF-8
         --env AWS_REGION \\
         --env AWS_DEFAULT_REGION \\
         "\${SWITCHYARD_DOCKER_IMAGE}" "\${SERVER_DOCKER_CMD[@]}"
-} > "\${SERVER_LOG}" 2>&1
-echo "\${SWITCHYARD_DOCKER_CONTAINER}" > "\${RUN_DIR}/server.pid"
-docker logs -f "\${SWITCHYARD_DOCKER_CONTAINER}" >> "\${SERVER_LOG}" 2>&1 &
-SERVER_LOG_PID="\$!"
+    } > "\${SERVER_LOG}" 2>&1
+    echo "\${SWITCHYARD_DOCKER_CONTAINER}" > "\${RUN_DIR}/server.pid"
+    docker logs -f "\${SWITCHYARD_DOCKER_CONTAINER}" >> "\${SERVER_LOG}" 2>&1 &
+    SERVER_LOG_PID="\$!"
+else
+    {
+        echo "Switchyard disabled; using direct upstream"
+        echo "  network: \${SWITCHYARD_DOCKER_NETWORK}"
+        echo "  upstream: \${HARBOR_BASE_URL}"
+        if ! docker network inspect "\${SWITCHYARD_DOCKER_NETWORK}" >/dev/null 2>&1; then
+            docker network create "\${SWITCHYARD_DOCKER_NETWORK}"
+            DOCKER_NETWORK_CREATED=1
+        fi
+    } > "\${SERVER_LOG}" 2>&1
+    echo "\${SWITCHYARD_DOCKER_NETWORK}" > "\${RUN_DIR}/docker_network"
+fi
 
-if [[ "\${SKIP_HEALTH_CHECK}" != "1" ]]; then
+if [[ "\${SERVER_ENABLED}" == "1" && "\${SKIP_HEALTH_CHECK}" != "1" ]]; then
     echo "Waiting for health: \${SERVER_HEALTH_URL}"
     healthy=0
     for _i in {1..240}; do
@@ -826,7 +917,7 @@ if [[ "\${SKIP_HEALTH_CHECK}" != "1" ]]; then
     fi
 fi
 
-if [[ "\${SWITCHYARD_CLOSED_BOOK_PREFLIGHT:-1}" != "0" ]]; then
+if [[ "\${SERVER_ENABLED}" == "1" && "\${SWITCHYARD_CLOSED_BOOK_PREFLIGHT:-1}" != "0" ]]; then
     echo "Checking benchmark Docker network reachability: \${HARBOR_SERVER_ROOT_URL}/health"
     if ! docker run --rm --network "\${SWITCHYARD_DOCKER_NETWORK}" \\
         "\${SWITCHYARD_PREFLIGHT_IMAGE:-python:3.12-slim}" \\
@@ -844,14 +935,30 @@ if [[ "\${SWITCHYARD_CLOSED_BOOK_PREFLIGHT:-1}" != "0" ]]; then
     fi
 fi
 
-export OPENAI_API_KEY="\${OPENAI_API_KEY:-switchyard-local}"
+if [[ "\${SERVER_ENABLED}" == "1" ]]; then
+    export OPENAI_API_KEY="\${OPENAI_API_KEY:-switchyard-local}"
+else
+    if [[ -z "\${!UPSTREAM_API_KEY_ENV:-}" ]]; then
+        echo "ERROR: direct upstream requires \${UPSTREAM_API_KEY_ENV} to be set." >&2
+        python3 benchmark/run_manifest.py finalize \\
+            --manifest "\${MANIFEST_PATH}" \\
+            --harbor-rc 126 \\
+            --harbor-job-dir "\${HARBOR_JOB_DIR}" || true
+        exit 126
+    fi
+    export OPENAI_API_KEY="\${!UPSTREAM_API_KEY_ENV}"
+fi
 export OPENAI_BASE_URL="\${HARBOR_BASE_URL}"
 if [[ "\${BOOK_MODE}" == "closed" ]]; then
     export CLOSED_BOOK_MODE=1
 else
     export CLOSED_BOOK_MODE=0
 fi
-export ALLOWED_HOSTS="\${ALLOWED_HOSTS:-\${SWITCHYARD_DOCKER_SERVICE_NAME}}"
+if [[ "\${SERVER_ENABLED}" == "1" ]]; then
+    export ALLOWED_HOSTS="\${ALLOWED_HOSTS:-\${SWITCHYARD_DOCKER_SERVICE_NAME}}"
+else
+    export ALLOWED_HOSTS="\${ALLOWED_HOSTS:-}"
+fi
 export SWITCHYARD_BASE_URL="\${SWITCHYARD_BASE_URL:-\${HARBOR_SERVER_ROOT_URL}}"
 export SWITCHYARD_DOCKER_NETWORK
 export SWITCHYARD_VERIFIER_PROXY_TOKEN="\${SWITCHYARD_VERIFIER_PROXY_TOKEN:-\$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')}"
@@ -866,14 +973,24 @@ fi
 
 if [[ "\${AGENT}" == "claude-code" ]]; then
     export ANTHROPIC_BASE_URL="\${HARBOR_SERVER_ROOT_URL}"
-    export ANTHROPIC_AUTH_TOKEN="\${ANTHROPIC_AUTH_TOKEN:-switchyard}"
-    export ANTHROPIC_API_KEY="\${ANTHROPIC_API_KEY:-}"
+    if [[ "\${SERVER_ENABLED}" == "1" ]]; then
+        export ANTHROPIC_AUTH_TOKEN="\${ANTHROPIC_AUTH_TOKEN:-switchyard}"
+        export ANTHROPIC_API_KEY="\${ANTHROPIC_API_KEY:-}"
+    else
+        export ANTHROPIC_AUTH_TOKEN="\${ANTHROPIC_AUTH_TOKEN:-\${!UPSTREAM_API_KEY_ENV}}"
+        export ANTHROPIC_API_KEY="\${ANTHROPIC_API_KEY:-\${!UPSTREAM_API_KEY_ENV}}"
+    fi
     export ANTHROPIC_MODEL="\${ANTHROPIC_MODEL:-\${HARBOR_MODEL}}"
     export ANTHROPIC_SMALL_FAST_MODEL="\${ANTHROPIC_SMALL_FAST_MODEL:-\${HARBOR_MODEL}}"
     export ANTHROPIC_CUSTOM_MODEL_OPTION="\${ANTHROPIC_CUSTOM_MODEL_OPTION:-\${HARBOR_MODEL}}"
     export CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY="\${CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY:-1}"
-    export ANTHROPIC_CUSTOM_MODEL_OPTION_NAME="\${ANTHROPIC_CUSTOM_MODEL_OPTION_NAME:-\${HARBOR_MODEL##*/} (Switchyard)}"
-    export ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION="\${ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION:-Routed via switchyard -> \${HARBOR_MODEL}}"
+    if [[ "\${SERVER_ENABLED}" == "1" ]]; then
+        export ANTHROPIC_CUSTOM_MODEL_OPTION_NAME="\${ANTHROPIC_CUSTOM_MODEL_OPTION_NAME:-\${HARBOR_MODEL##*/} (Switchyard)}"
+        export ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION="\${ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION:-Routed via switchyard -> \${HARBOR_MODEL}}"
+    else
+        export ANTHROPIC_CUSTOM_MODEL_OPTION_NAME="\${ANTHROPIC_CUSTOM_MODEL_OPTION_NAME:-\${HARBOR_MODEL##*/} (direct)}"
+        export ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION="\${ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION:-Direct upstream -> \${HARBOR_MODEL}}"
+    fi
 fi
 
 echo "Running Harbor: \${HARBOR_CMD[*]}"
@@ -883,13 +1000,15 @@ HARBOR_RC="\$?"
 set -e
 echo "\${HARBOR_RC}" > "\${RUN_DIR}/harbor_exit"
 
-curl -fsS "\${SERVER_STATS_URL}" -o "\${ROUTING_STATS_JSON}" >/dev/null 2>&1 || true
-
-python3 benchmark/run_manifest.py finalize \\
+FINALIZE_CMD=(python3 benchmark/run_manifest.py finalize \\
     --manifest "\${MANIFEST_PATH}" \\
     --harbor-rc "\${HARBOR_RC}" \\
-    --harbor-job-dir "\${HARBOR_JOB_DIR}" \\
-    --routing-stats "\${ROUTING_STATS_JSON}" || true
+    --harbor-job-dir "\${HARBOR_JOB_DIR}")
+if [[ "\${SERVER_ENABLED}" == "1" ]]; then
+    curl -fsS "\${SERVER_STATS_URL}" -o "\${ROUTING_STATS_JSON}" >/dev/null 2>&1 || true
+    FINALIZE_CMD+=(--routing-stats "\${ROUTING_STATS_JSON}")
+fi
+"\${FINALIZE_CMD[@]}" || true
 
 exit "\${HARBOR_RC}"
 EOF

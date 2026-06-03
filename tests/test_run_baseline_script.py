@@ -189,11 +189,75 @@ def _write_closed_book_dataset(path: Path) -> Path:
     return path
 
 
-def test_routing_profile_is_required(tmp_path: Path) -> None:
+def test_direct_mode_requires_model(tmp_path: Path) -> None:
     result = _run_baseline(tmp_path, "--dry-run")
 
     assert result.returncode != 0
-    assert "--routing-profiles is required" in result.stderr
+    assert "--model is required when running direct upstream" in result.stderr
+
+
+def test_direct_mode_defaults_to_nvidia_upstream_without_switchyard(tmp_path: Path) -> None:
+    result = _run_baseline(
+        tmp_path,
+        "--model",
+        "openai/gpt-5.2",
+        "--agent",
+        "codex",
+        "--dry-run",
+    )
+
+    assert result.returncode == 0, result.stderr
+    harbor = _line_argv(result.stdout, "HARBOR_CMD: ")
+    assert _option_value(harbor, "--model") == "openai/gpt-5.2"
+    agent_env = _option_values(harbor, "--ae")
+    ca_env_prefixes = ("SSL_CERT_FILE=", "REQUESTS_CA_BUNDLE=", "CURL_CA_BUNDLE=", "GIT_SSL_CAINFO=")
+    assert not any(
+        value.startswith(ca_env_prefixes) for value in agent_env
+    )
+    assert "server_preset: direct" in result.stdout
+    assert "server_mode:   direct" in result.stdout
+    assert "upstream_url:  https://inference-api.nvidia.com/v1" in result.stdout
+    assert "api_key_env:   NVIDIA_API_KEY" in result.stdout
+    assert "SERVER_CMD: <direct-upstream>" in result.stdout
+    assert "switchyard serve" not in result.stdout
+    assert "route_profile:" not in result.stdout
+
+
+def test_direct_mode_requires_selected_api_key_env(tmp_path: Path) -> None:
+    result = _run_baseline(
+        tmp_path,
+        "--model",
+        "openai/gpt-5.2",
+        "--dry-run",
+        env={"NVIDIA_API_KEY": ""},
+    )
+
+    assert result.returncode != 0
+    assert "direct upstream requires $NVIDIA_API_KEY to be set" in result.stderr
+
+
+def test_direct_mode_rejects_server_only_options(tmp_path: Path) -> None:
+    result = _run_baseline(
+        tmp_path,
+        "--model",
+        "openai/gpt-5.2",
+        "--server-extra",
+        "--log-level=debug",
+        "--dry-run",
+    )
+
+    assert result.returncode != 0
+    assert "--server-extra requires --routing-profiles" in result.stderr
+
+    result = _run_baseline(
+        tmp_path,
+        "--route-model",
+        "tb-lite-random-routing",
+        "--dry-run",
+    )
+
+    assert result.returncode != 0
+    assert "--route-model requires --routing-profiles" in result.stderr
 
 
 def test_dry_run_claude_code_opus_defaults_high_reasoning(tmp_path: Path) -> None:
@@ -336,7 +400,7 @@ def test_dry_run_routing_profile_uses_switchyard_serve(tmp_path: Path) -> None:
         tmp_path,
         "--routing-profiles",
         str(profile),
-        "--route-model",
+        "--model",
         "tb-lite-random-routing",
         "--dry-run",
     )
@@ -350,6 +414,26 @@ def test_dry_run_routing_profile_uses_switchyard_serve(tmp_path: Path) -> None:
     assert _option_value(server, "--port") == "4000"
     assert _option_value(harbor, "--model") == "openai/tb-lite-random-routing"
     assert "route_profile:" in result.stdout
+    assert "route_model:   tb-lite-random-routing" in result.stdout
+
+
+def test_dry_run_route_model_alias_uses_switchyard_serve(tmp_path: Path) -> None:
+    profile = _write_route_profile(tmp_path / "routes.yaml")
+
+    result = _run_baseline(
+        tmp_path,
+        "--routing-profiles",
+        str(profile),
+        "--route-model",
+        "tb-lite-random-routing",
+        "--dry-run",
+    )
+
+    assert result.returncode == 0, result.stderr
+    server = _line_argv(result.stdout, "SERVER_CMD: ")
+    harbor = _line_argv(result.stdout, "HARBOR_CMD: ")
+    assert server[:5] == ["uv", "run", "--no-sync", "switchyard", "serve"]
+    assert _option_value(harbor, "--model") == "openai/tb-lite-random-routing"
     assert "route_model:   tb-lite-random-routing" in result.stdout
 
 

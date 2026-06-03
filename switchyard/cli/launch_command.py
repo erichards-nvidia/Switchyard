@@ -131,7 +131,7 @@ def _materialize_saved_bundle(bundle: dict[str, object]) -> str:
     """
     import tempfile
 
-    import yaml  # type: ignore[import-untyped]
+    import yaml  # type: ignore[import-untyped,unused-ignore]
 
     fd = tempfile.NamedTemporaryFile(
         mode="w", suffix=".yaml", delete=False, prefix="switchyard-routes-",

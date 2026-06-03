@@ -171,6 +171,71 @@ def test_cli_write_records_routing_profile_digest(tmp_path: Path) -> None:
     assert manifest["server"]["route_model"] == "tb-lite-random-routing"
 
 
+def test_cli_write_records_direct_upstream_mode_without_routing_stats(tmp_path: Path) -> None:
+    module = _load_manifest_module()
+    out = tmp_path / "run_manifest.json"
+    run_dir = tmp_path / "run"
+    dataset = tmp_path / "dataset"
+    dataset.mkdir()
+
+    rc = module._cli_main(
+        [
+            "write",
+            "--output",
+            str(out),
+            "--server-preset",
+            "direct",
+            "--server-mode",
+            "direct",
+            "--server-config-json",
+            '{"mode":"direct","upstream_api_key_env":"NVIDIA_API_KEY"}',
+            "--harbor-base-url",
+            "https://inference-api.nvidia.com/v1",
+            "--upstream-base-url",
+            "https://inference-api.nvidia.com/v1",
+            "--upstream-api-key-env",
+            "NVIDIA_API_KEY",
+            "--harbor-path",
+            str(dataset),
+            "--agent",
+            "codex",
+            "--harbor-model",
+            "openai/gpt-5.2",
+            "--n-concurrent",
+            "1",
+            "--max-retries",
+            "0",
+            "--agent-timeout-multiplier",
+            "1.0",
+            "--run-dir",
+            str(run_dir),
+            "--log-path",
+            str(run_dir / "run.log"),
+            "--harbor-result-json",
+            str(run_dir / "harbor_result.json"),
+            "--routing-stats-json",
+            str(run_dir / "routing_stats_final.json"),
+            "--routing-stats-status",
+            "not-requested",
+        ]
+    )
+
+    assert rc == 0
+    manifest = json.loads(out.read_text())
+    assert manifest["server"]["preset"] == "direct"
+    assert manifest["server"]["mode"] == "direct"
+    assert manifest["server"]["upstream_base_url"] == "https://inference-api.nvidia.com/v1"
+    assert manifest["server"]["upstream_api_key_env"] == "NVIDIA_API_KEY"
+    assert manifest["server"]["routing_profiles"] is None
+    assert manifest["outcomes"]["routing_stats_json_status"] == "not-requested"
+
+    rc = module.finalize_manifest(out, harbor_rc=0, harbor_job_dir=run_dir / "jobs" / "job")
+
+    assert rc == 0
+    manifest = json.loads(out.read_text())
+    assert manifest["outcomes"]["routing_stats_json_status"] == "not-requested"
+
+
 def test_cli_write_records_closed_book_local_dataset_snapshot(tmp_path: Path) -> None:
     module = _load_manifest_module()
     out = tmp_path / "run_manifest.json"

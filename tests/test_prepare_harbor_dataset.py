@@ -91,6 +91,20 @@ def test_generated_compose_contains_closed_book_proxy_topology(tmp_path: Path) -
     )
 
     output = _prepare(tmp_path, source)
+    dockerfile = (output / "compose-task" / "environment" / "Dockerfile").read_text()
+    entrypoint = output / "compose-task" / "environment" / "switchyard-agent-entrypoint.sh"
+
+    assert entrypoint.is_file()
+    entrypoint_text = entrypoint.read_text()
+    assert 'PROXY_CA="/etc/proxy-ca/ca-cert.pem"' in entrypoint_text
+    assert "test -f" in entrypoint_text
+    assert "update-ca-certificates" in entrypoint_text
+    assert "SWITCHYARD_PROXY_CA" not in entrypoint_text
+    assert "update-ca-trust" not in entrypoint_text
+    assert "skipping CA install" not in entrypoint_text
+    assert "COPY switchyard-agent-entrypoint.sh" in dockerfile
+    assert 'ENTRYPOINT ["/usr/local/bin/switchyard-agent-entrypoint.sh"]' in dockerfile
+
     compose = yaml.safe_load(
         (output / "compose-task" / "environment" / "docker-compose.yaml").read_text()
     )
@@ -106,6 +120,12 @@ def test_generated_compose_contains_closed_book_proxy_topology(tmp_path: Path) -
         "name": "${SWITCHYARD_DOCKER_NETWORK:?set SWITCHYARD_DOCKER_NETWORK}",
     }
     assert "proxy-ca-public" in compose["volumes"]
+    main_env = "\n".join(compose["services"]["main"]["environment"])
+    assert "NODE_EXTRA_CA_CERTS=/etc/proxy-ca/ca-cert.pem" in main_env
+    assert "REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt" in main_env
+    assert "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt" in main_env
+    assert "CURL_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt" in main_env
+    assert "GIT_SSL_CAINFO=/etc/ssl/certs/ca-certificates.crt" in main_env
     proxy_env = "\n".join(compose["services"]["proxy"]["environment"])
     assert "OPENAI_BASE_URL=" in proxy_env
     assert "ANTHROPIC_BASE_URL=" in proxy_env

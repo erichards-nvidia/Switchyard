@@ -246,9 +246,10 @@ def finalize_manifest(
     stats_dest = (
         Path(outcomes["routing_stats_json"]) if outcomes.get("routing_stats_json") else None
     )
-    if routing_stats is None and stats_dest is not None:
-        routing_stats = stats_dest
-    outcomes["routing_stats_json_status"] = _copy_if_present(routing_stats, stats_dest)
+    if outcomes.get("routing_stats_json_status") != "not-requested":
+        if routing_stats is None and stats_dest is not None:
+            routing_stats = stats_dest
+        outcomes["routing_stats_json_status"] = _copy_if_present(routing_stats, stats_dest)
 
     closed_book = manifest.setdefault("closed_book", {})
     if isinstance(closed_book, dict) and closed_book.get("proxy_strip_log"):
@@ -303,6 +304,8 @@ def _cli_main(argv: list[str] | None = None) -> int:
     write.add_argument("--server-config-json", default="{}")
     write.add_argument("--harbor-server-url", default="")
     write.add_argument("--harbor-base-url", default="")
+    write.add_argument("--upstream-base-url", default="")
+    write.add_argument("--upstream-api-key-env", default="")
     write.add_argument("--routing-profiles", type=Path, default=None)
     write.add_argument("--route-model", default="")
     write.add_argument("--harbor-command-json", default="[]")
@@ -329,6 +332,7 @@ def _cli_main(argv: list[str] | None = None) -> int:
     write.add_argument("--log-path", type=Path, required=True)
     write.add_argument("--harbor-result-json", type=Path, required=True)
     write.add_argument("--routing-stats-json", type=Path, required=True)
+    write.add_argument("--routing-stats-status", default="predicted")
     write.add_argument("--extra", action="append", default=[])
 
     finalize = sub.add_parser("finalize")
@@ -419,6 +423,8 @@ def _cli_main(argv: list[str] | None = None) -> int:
             "config": _json_arg(ns.server_config_json, {}),
             "harbor_server_url": _opt(ns.harbor_server_url),
             "harbor_base_url": _opt(ns.harbor_base_url),
+            "upstream_base_url": _opt(ns.upstream_base_url),
+            "upstream_api_key_env": _opt(ns.upstream_api_key_env),
             "routing_profiles": str(routing_profiles) if routing_profiles else None,
             "routing_profiles_digest": (
                 path_digest(routing_profiles) if routing_profiles else None
@@ -444,7 +450,7 @@ def _cli_main(argv: list[str] | None = None) -> int:
             "harbor_result_json": str(ns.harbor_result_json.resolve()),
             "harbor_result_json_status": "predicted",
             "routing_stats_json": str(ns.routing_stats_json.resolve()),
-            "routing_stats_json_status": "predicted",
+            "routing_stats_json_status": ns.routing_stats_status,
             "harbor_rc": None,
         },
     }

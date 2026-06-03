@@ -29,6 +29,7 @@ DEFAULT_SOURCE_DATASET = "openthoughts-tblite@2.0"
 DEFAULT_OUTPUT_DIR = SCRIPT_DIR / "datasets" / "openthoughts-tblite-closed-book"
 AGENT_VERSIONS_FILE = SCRIPT_DIR / "agent-versions.env"
 PROXY_ASSET_DIR = SCRIPT_DIR / "closed_book_proxy" / "proxy"
+AGENT_ENTRYPOINT = "switchyard-agent-entrypoint.sh"
 
 
 def _iso_timestamp() -> str:
@@ -165,6 +166,32 @@ RUN set -eux; \\
 """
 
 
+def _agent_entrypoint_script() -> str:
+    return """#!/usr/bin/env bash
+set -euo pipefail
+
+PROXY_CA="/etc/proxy-ca/ca-cert.pem"
+test -f "${PROXY_CA}"
+mkdir -p /usr/local/share/ca-certificates
+cp "${PROXY_CA}" /usr/local/share/ca-certificates/switchyard-closed-book-proxy.crt
+update-ca-certificates >/dev/null
+echo "switchyard-agent-entrypoint: installed proxy CA into system trust store"
+
+exec "$@"
+"""
+
+
+def _entrypoint_layer() -> str:
+    return f"""
+
+# Switchyard benchmark proxy CA trust bootstrap.
+COPY {AGENT_ENTRYPOINT} /usr/local/bin/{AGENT_ENTRYPOINT}
+RUN chmod +x /usr/local/bin/{AGENT_ENTRYPOINT}
+ENTRYPOINT ["/usr/local/bin/{AGENT_ENTRYPOINT}"]
+CMD ["bash", "-lc", "sleep infinity"]
+"""
+
+
 def _load_task_toml(path: Path) -> dict[str, Any]:
     return tomllib.loads(path.read_text())
 
@@ -176,10 +203,16 @@ def _rewrite_task_image(task_dir: Path, pins: dict[str, str]) -> dict[str, Any]:
     docker_image = environment.get("docker_image") if isinstance(environment, dict) else None
     dockerfile = task_dir / "environment" / "Dockerfile"
     dockerfile.parent.mkdir(parents=True, exist_ok=True)
+    entrypoint = dockerfile.parent / AGENT_ENTRYPOINT
+    entrypoint.write_text(_agent_entrypoint_script())
+    entrypoint.chmod(0o755)
     layer = _install_layer(pins)
+    entrypoint_layer = _entrypoint_layer()
 
     if docker_image:
-        dockerfile.write_text(f"FROM {docker_image}\nUSER root\n{layer.lstrip()}")
+        dockerfile.write_text(
+            f"FROM {docker_image}\nUSER root\n{layer.lstrip()}{entrypoint_layer}"
+        )
         task_toml.write_text(
             _remove_toml_key_from_table(task_toml.read_text(), "environment", "docker_image")
         )
@@ -188,7 +221,7 @@ def _rewrite_task_image(task_dir: Path, pins: dict[str, str]) -> dict[str, Any]:
     else:
         if not dockerfile.is_file():
             dockerfile.write_text("FROM ubuntu:22.04\n")
-        dockerfile.write_text(dockerfile.read_text().rstrip() + "\n" + layer)
+        dockerfile.write_text(dockerfile.read_text().rstrip() + "\n" + layer + entrypoint_layer)
         image_source = None
         removed = False
 
@@ -273,6 +306,10 @@ def _merge_compose(task_dir: Path) -> dict[str, Any]:
             "HTTPS_PROXY": "http://proxy:3128",
             "NO_PROXY": "localhost,127.0.0.1,proxy",
             "NODE_EXTRA_CA_CERTS": "/etc/proxy-ca/ca-cert.pem",
+            "REQUESTS_CA_BUNDLE": "/etc/ssl/certs/ca-certificates.crt",
+            "SSL_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt",
+            "CURL_CA_BUNDLE": "/etc/ssl/certs/ca-certificates.crt",
+            "GIT_SSL_CAINFO": "/etc/ssl/certs/ca-certificates.crt",
             "http_proxy": "http://proxy:3128",
             "https_proxy": "http://proxy:3128",
             "no_proxy": "localhost,127.0.0.1,proxy",
