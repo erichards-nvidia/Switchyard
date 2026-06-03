@@ -66,7 +66,7 @@ def test_passthrough_registry_dedupes_endpoints_and_registers_discovered_models(
             api_key="weak-key",
             base_url="https://weak.example/v1",
         ),
-    )
+    fallback_target_on_evict="strong")
 
     registry = build_passthrough_registry(
         (config.strong, config.weak),
@@ -104,7 +104,7 @@ def test_passthrough_registry_skips_discovery_when_fn_is_none() -> None:
             api_key="weak-key",
             base_url="https://weak.example/v1",
         ),
-    )
+    fallback_target_on_evict="strong")
 
     registry = build_passthrough_registry(
         (config.strong, config.weak),

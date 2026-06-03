@@ -72,6 +72,10 @@ class RouteLLMConfig(BaseModel):
 
     strong: LlmTarget
     weak: LlmTarget
+    #: Target id the chain executor reroutes to when the picked target is
+    #: evicted (e.g. context-window overflow). Must match either
+    #: ``strong.id`` or ``weak.id``.
+    fallback_target_on_evict: str
     threshold: float = 0.5
     router_type: str = "mf"
     classifier_model: str | None = None
@@ -95,6 +99,17 @@ class RouteLLMConfig(BaseModel):
         if not 0.0 <= v <= 1.0:
             raise ValueError(f"threshold must be in [0.0, 1.0], got {v!r}")
         return v
+
+    @field_validator("fallback_target_on_evict")
+    @classmethod
+    def _fallback_matches_existing_target(cls, value: str, info: ValidationInfo) -> str:
+        valid_ids = {info.data[key].id for key in ("strong", "weak") if key in info.data}
+        if value not in valid_ids:
+            raise ValueError(
+                f"fallback_target_on_evict={value!r} must match one of "
+                f"{sorted(valid_ids)} (the configured target ids)"
+            )
+        return value
 
     @model_validator(mode="before")
     @classmethod

@@ -360,6 +360,19 @@ impl OpenAiTransport for ReqwestOpenAiTransport {
                 status = %status,
                 "OpenAI chat completions returned error status"
             );
+            if status == reqwest::StatusCode::BAD_REQUEST && is_context_overflow(&body) {
+                let model = request
+                    .body
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                return Err(SwitchyardError::ContextWindowExceeded {
+                    target_id: target_id.to_string(),
+                    model,
+                    message: body,
+                });
+            }
             return Err(SwitchyardError::Upstream(format!(
                 "OpenAI chat completions returned HTTP {status}: {body}"
             )));
@@ -435,6 +448,36 @@ fn openai_api_key(configured: Option<&str>) -> Option<String> {
         .map(str::to_string)
         .or_else(|| env::var(OPENAI_API_KEY_ENV).ok())
         .filter(|value| !value.trim().is_empty())
+}
+
+// Best-effort match for OpenAI-shape context-window-overflow error bodies.
+// Canonical signal is `error.code == "context_length_exceeded"`; NVIDIA and
+// other proxies sometimes only set the human-readable message, so we fall back
+// to substring matching. Only reached for upstream 400s, and a false positive
+// triggers a single bounded evict-and-retry (never an infinite loop), so erring
+// toward matching the message is safe.
+// OpenAI canonical phrase + NVIDIA/LiteLLM wrap variants. Adding a new
+// provider-wrap is a one-line entry here, not a fork of the parsing logic.
+const OPENAI_OVERFLOW_PHRASES: &[&str] = &[
+    "maximum context length",
+    "context length exceeded",
+    "context window",
+    "context length is only",
+    "please reduce the length of the input",
+];
+
+fn is_context_overflow(body: &str) -> bool {
+    super::context_overflow::is_overflow_body(
+        body,
+        |value| {
+            value
+                .get("error")
+                .and_then(|err| err.get("code"))
+                .and_then(Value::as_str)
+                == Some("context_length_exceeded")
+        },
+        OPENAI_OVERFLOW_PHRASES,
+    )
 }
 
 fn openai_sse_stream(response: reqwest::Response) -> BoxResponseStream {
@@ -644,5 +687,31 @@ mod tests {
             return Err(SwitchyardError::Other("DONE frame should stop".to_string()));
         };
         Ok(())
+    }
+
+    #[test]
+    fn context_overflow_canonical_code_matches() {
+        let body = r#"{"error":{"code":"context_length_exceeded","message":"x","type":"invalid_request_error"}}"#;
+        assert!(is_context_overflow(body));
+    }
+
+    #[test]
+    fn context_overflow_nvidia_message_matches() {
+        let body = r#"{"error":{"message":"This model's maximum context length is 131072 tokens, however you requested ..."}}"#;
+        assert!(is_context_overflow(body));
+    }
+
+    #[test]
+    fn context_overflow_unrelated_400_does_not_match() {
+        let body = r#"{"error":{"code":"invalid_api_key","message":"bad key"}}"#;
+        assert!(!is_context_overflow(body));
+    }
+
+    #[test]
+    fn context_overflow_nvidia_litellm_wrap_matches() {
+        // Body shape observed from inference-api.nvidia.com's LiteLLM proxy
+        // wrapping a Nemotron context-window overflow.
+        let body = r#"{"error":{"message":"litellm.BadRequestError: OpenAIException - {\"error\":{\"message\":\"You passed 131041 input tokens and requested 32 output tokens. However, the model's context length is only 131072 tokens, resulting in a maximum input length of 131040 tokens. Please reduce the length of the input prompt. (parameter=input_tokens, value=131041)\",\"type\":\"BadRequestError\",\"param\":\"input_tokens\",\"code\":400}}","type":null,"param":null,"code":"400"}}"#;
+        assert!(is_context_overflow(body));
     }
 }

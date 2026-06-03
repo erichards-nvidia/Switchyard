@@ -43,7 +43,7 @@ def _config(*, enable_stats: bool = False) -> RouteLLMConfig:
         threshold=0.5,
         router_type="bert",
         enable_stats=enable_stats,
-    )
+    fallback_target_on_evict="strong")
 
 
 def _request(model: str = "client-model") -> ChatRequest:

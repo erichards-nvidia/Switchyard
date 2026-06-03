@@ -37,18 +37,21 @@ def _config(tier_label: str) -> OSSRouterConfig:
         plugin_command=[sys.executable, "-u", str(ECHO_ROUTER), "--tier", tier_label],
         tiers=(
             OSSRouterTier(label="strong", tier=LlmTarget(
+                id="strong",
                 model="strong/model",
                 format=BackendFormat.OPENAI,
                 api_key="k",
                 base_url="https://example/v1",
             )),
             OSSRouterTier(label="weak", tier=LlmTarget(
+                id="weak",
                 model="weak/model",
                 format=BackendFormat.OPENAI,
                 api_key="k",
                 base_url="https://example/v1",
             )),
         ),
+        fallback_target_on_evict="strong",
     )
 
 

@@ -4,7 +4,7 @@
 //! Per-request context and typed extension storage for chain components.
 
 use std::any::{Any, TypeId};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use crate::ids::{LlmTargetId, RequestId};
@@ -183,5 +183,31 @@ impl fmt::Debug for Extensions {
         f.debug_struct("Extensions")
             .field("len", &self.values.len())
             .finish()
+    }
+}
+
+/// Targets the chain executor has evicted from the routing pool after a
+/// `ContextWindowExceeded` failure. Stored in `ProxyContext` so the chain's
+/// `rewrite_evicted_pick` can detect when the picker re-selected an
+/// already-evicted target on the retry.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EvictedTargets(HashSet<LlmTargetId>);
+
+impl EvictedTargets {
+    pub fn contains(&self, target_id: &LlmTargetId) -> bool {
+        self.0.contains(target_id)
+    }
+
+    pub fn insert(&mut self, target_id: LlmTargetId) -> bool {
+        self.0.insert(target_id)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Iterate the evicted target ids in arbitrary order.
+    pub fn iter(&self) -> impl Iterator<Item = &LlmTargetId> {
+        self.0.iter()
     }
 }

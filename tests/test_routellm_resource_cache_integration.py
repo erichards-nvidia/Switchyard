@@ -71,7 +71,7 @@ def _config(classifier_model: str = "tiny-cpu", router_type: str = "fake") -> Ro
         threshold=0.5,
         router_type=router_type,
         classifier_model=classifier_model,
-    )
+    fallback_target_on_evict="strong")
 
 
 def _request(text: str) -> ChatRequest:

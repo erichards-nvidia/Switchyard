@@ -166,9 +166,12 @@ routes:
     type: random_routing
     strong_probability: 0.5
     rng_seed: 444
+    fallback_target_on_evict: strong
     strong:
+      id: strong
       model: strong-model
     weak:
+      id: weak
       model: weak-model
 """.lstrip()
     )

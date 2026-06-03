@@ -22,7 +22,7 @@ the status code is embedded in a string and not yet plumbed through
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from fastapi.responses import JSONResponse
 
@@ -33,6 +33,8 @@ from switchyard.lib.proxy_context import (
 
 if TYPE_CHECKING:
     from switchyard.lib.proxy_context import ProxyContext
+
+Inbound = Literal["anthropic", "openai", "openai-responses"]
 
 
 def upstream_response_from_ctx(ctx: ProxyContext) -> JSONResponse | None:
@@ -58,3 +60,25 @@ def upstream_response_from_ctx(ctx: ProxyContext) -> JSONResponse | None:
             },
         }
     return JSONResponse(status_code=status, content=content)
+
+
+def context_exhausted_response(exc: BaseException, inbound: Inbound) -> JSONResponse:
+    """Translate :class:`SwitchyardContextPoolExhaustedError` into a 400 in the
+    client's wire format.
+
+    Raised by the chain executor when every routing target has been evicted
+    after consecutive context-window overflows; FastAPI endpoints catch it
+    and call this helper to produce the correct envelope shape.
+    """
+    error: dict[str, object] = {
+        "type": "invalid_request_error",
+        "message": str(exc),
+    }
+    if inbound == "anthropic":
+        body: dict[str, object] = {"type": "error", "error": error}
+    else:
+        # OpenAI Chat Completions and Responses share the same envelope but
+        # surface an explicit ``code`` so clients can branch on it.
+        error["code"] = "context_length_exceeded"
+        body = {"error": error}
+    return JSONResponse(status_code=400, content=body)

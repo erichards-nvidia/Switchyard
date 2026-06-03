@@ -66,7 +66,7 @@ def _config(
         profile_name=profile_name,  # type: ignore[arg-type]
         classifier_min_confidence=classifier_min_confidence,
         enable_stats=enable_stats,
-    )
+    fallback_target_on_evict="strong")
 
 
 class _NoopRequestProcessor(RequestProcessor):
@@ -228,7 +228,7 @@ class TestProfileSelection:
                 weak={"model": "w"},
                 classifier={"model": "c"},
                 profile_name="invented_profile",  # type: ignore[arg-type]
-            )
+            fallback_target_on_evict="strong")
 
 
 class TestDeepSeekOverrides:

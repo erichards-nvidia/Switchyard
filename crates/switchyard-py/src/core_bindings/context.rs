@@ -13,7 +13,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict};
 use std::time::Duration;
 use switchyard_components::{BackendSelection, BackendSelectionReason, StatsBackendLatency};
-use switchyard_core::{LlmTargetId, ModelId, ProxyContext, RequestId};
+use switchyard_core::{EvictedTargets, LlmTargetId, ModelId, ProxyContext, RequestId};
 
 use crate::component_bindings::intake::request_metadata_from_mapping;
 
@@ -571,6 +571,18 @@ impl PyProxyContext {
             .lock()?
             .selected_target()
             .map(|target| target.as_str().to_string()))
+    }
+
+    /// Returns the set of target IDs the chain executor has evicted from the
+    /// routing pool after a context-window overflow on the current request.
+    /// `None` when no evictions have happened yet.
+    #[getter]
+    fn evicted_targets(&self) -> PyResult<Option<Vec<String>>> {
+        Ok(self.lock()?.get::<EvictedTargets>().map(|evicted| {
+            let mut ids: Vec<String> = evicted.iter().map(|id| id.as_str().to_string()).collect();
+            ids.sort();
+            ids
+        }))
     }
 
     /// Returns the measured backend-call latency in ms, if any backend recorded one.

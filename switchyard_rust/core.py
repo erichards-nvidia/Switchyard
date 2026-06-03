@@ -128,6 +128,7 @@ class _ProxyContext(Protocol):
     selected_model: str | None
     selected_target: str | None
     backend_call_latency_ms: float | None
+    evicted_targets: list[str] | None
 
 
 class _RequestProcessor(Protocol):
@@ -253,6 +254,8 @@ class _NativeModule(Protocol):
     SwitchyardProcessorError: type[RuntimeError]
     SwitchyardBackendError: type[RuntimeError]
     SwitchyardUpstreamError: type[RuntimeError]
+    SwitchyardContextWindowExceededError: type[RuntimeError]
+    SwitchyardContextPoolExhaustedError: type[RuntimeError]
 
 
 def _ensure_switchyard_version_env() -> None:
@@ -439,6 +442,7 @@ if TYPE_CHECKING:
             backend: LLMBackend,
             response_processors: Iterable[ResponseProcessor] | None = None,
             translator: Any,
+            fallback_target_on_evict: str | None = None,
         ) -> None: ...
         def iter_components(self) -> list[Any]: ...
         async def call(
@@ -495,6 +499,12 @@ if TYPE_CHECKING:
     class SwitchyardUpstreamError(SwitchyardRuntimeError):
         """Raised when a Rust Switchyard upstream call fails."""
 
+    class SwitchyardContextWindowExceededError(SwitchyardBackendError):
+        """Raised by an LLMBackend on an upstream context-window overflow."""
+
+    class SwitchyardContextPoolExhaustedError(SwitchyardBackendError):
+        """Raised by the chain executor when every target was evicted."""
+
 
 def __getattr__(name: str) -> object:
     if name == "ChatRequest":
@@ -535,6 +545,8 @@ def __getattr__(name: str) -> object:
         "SwitchyardProcessorError",
         "SwitchyardBackendError",
         "SwitchyardUpstreamError",
+        "SwitchyardContextWindowExceededError",
+        "SwitchyardContextPoolExhaustedError",
     }:
         return getattr(_load_native(), name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
@@ -712,6 +724,8 @@ __all__ = [
     "SwitchyardTable",
     "SwitchyardBackendError",
     "SwitchyardConfigError",
+    "SwitchyardContextPoolExhaustedError",
+    "SwitchyardContextWindowExceededError",
     "SwitchyardDuplicateRegistrationError",
     "SwitchyardInvalidIdError",
     "SwitchyardModelNotFoundError",

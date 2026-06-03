@@ -41,7 +41,7 @@ def _config(*, enable_stats: bool = True) -> PlanExecuteConfig:
         ),
         cadence_n=2,
         enable_stats=enable_stats,
-    )
+    fallback_target_on_evict="planner")
 
 
 class _NoopRequestProcessor(RequestProcessor):

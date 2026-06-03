@@ -140,7 +140,7 @@ def routellm_config(nvidia_config: dict[str, Any]) -> RouteLLMConfig:
         router_type=ROUTER_TYPE,
         classifier_model=CLASSIFIER_MODEL,
         enable_stats=True,
-    )
+    fallback_target_on_evict="strong")
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -371,7 +371,7 @@ class TestEndToEndCompletion:
             router_type=ROUTER_TYPE,
             classifier_model=CLASSIFIER_MODEL,
             enable_stats=True,
-        )
+        fallback_target_on_evict="strong")
 
     async def test_force_strong_returns_completion(
         self, nvidia_config: dict[str, Any],

@@ -130,7 +130,7 @@ def _openai_config(
         ),
         strong_probability=strong_probability,
         enable_stats=enable_stats,
-    )
+    fallback_target_on_evict="strong")
 
 
 class _NoopRequestProcessor(RequestProcessor):
@@ -349,7 +349,7 @@ class TestRecipeValidation:
             RandomRoutingConfig(
                 strong={"model": ""},
                 weak={"model": "w"},
-            )
+            fallback_target_on_evict="strong")
 
 
 # ---------------------------------------------------------------------------

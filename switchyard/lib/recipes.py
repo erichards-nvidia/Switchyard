@@ -54,6 +54,7 @@ def _bundle_to_switchyard(
     *,
     extra_request_processors: Sequence[RequestProcessor] = (),
     extra_response_processors: Sequence[ResponseProcessor] = (),
+    fallback_target_on_evict: str | None = None,
 ) -> Switchyard:
     """Convert a full bundle to Switchyard, appending processor middleware."""
     if bundle.backend is None or bundle.translator is None:
@@ -80,6 +81,7 @@ def _bundle_to_switchyard(
         backend=bundle.backend,
         response_processors=response_processors or None,
         translator=bundle.translator,
+        fallback_target_on_evict=fallback_target_on_evict,
     )
 
 
@@ -426,6 +428,7 @@ class SwitchyardRecipes:
             ),
             extra_request_processors=extra_request_processors,
             extra_response_processors=extra_response_processors,
+            fallback_target_on_evict=config.fallback_target_on_evict,
         )
 
     @staticmethod
@@ -451,6 +454,7 @@ class SwitchyardRecipes:
             ),
             extra_request_processors=extra_request_processors,
             extra_response_processors=extra_response_processors,
+            fallback_target_on_evict=config.fallback_target_on_evict,
         )
 
     @staticmethod
@@ -541,6 +545,7 @@ class SwitchyardRecipes:
             ),
             extra_request_processors=extra_request_processors,
             extra_response_processors=extra_response_processors,
+            fallback_target_on_evict=config.fallback_target_on_evict,
         )
 
     # ------------------------------------------------------------------
@@ -620,6 +625,7 @@ class SwitchyardRecipes:
             ),
             extra_request_processors=extra_request_processors,
             extra_response_processors=extra_response_processors,
+            fallback_target_on_evict=config.fallback_target_on_evict,
         )
 
     # ------------------------------------------------------------------
@@ -702,6 +708,7 @@ class SwitchyardRecipes:
             ),
             extra_request_processors=extra_request_processors,
             extra_response_processors=extra_response_processors,
+            fallback_target_on_evict=config.fallback_target_on_evict,
         )
 
     # ------------------------------------------------------------------
@@ -744,10 +751,12 @@ class SwitchyardRecipes:
             stats_accumulator=stats_accumulator,
             pre_routing_request_processors=pre_routing_request_processors,
         )
+        validated = factory.validate(config)
         return _bundle_to_switchyard(
-            MiddlewareBundle.from_factory(factory, factory.validate(config)),
+            MiddlewareBundle.from_factory(factory, validated),
             extra_request_processors=extra_request_processors,
             extra_response_processors=extra_response_processors,
+            fallback_target_on_evict=validated.fallback_target_on_evict,
         )
 
     # ------------------------------------------------------------------

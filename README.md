@@ -113,16 +113,26 @@ routes:
   # type: random_routing — weighted coin between two tiers.
   random-route:
     type: random_routing
-    strong: nvidia/moonshotai/kimi-k2.5
-    weak: nvidia/nvidia/nemotron-3-super-v3
+    fallback_target_on_evict: strong   # required; reroutes on context-window overflow
+    strong:
+      id: strong
+      model: nvidia/moonshotai/kimi-k2.5
+    weak:
+      id: weak
+      model: nvidia/nvidia/nemotron-3-super-v3
     strong_probability: 0.3
     rng_seed: 42                    # optional — makes routing reproducible
 
   # type: routellm — ML-trained binary classifier (RouteLLM).
   routellm:
     type: routellm
-    strong: openai/openai/gpt-5.2
-    weak: nvidia/nvidia/nemotron-3-super-v3
+    fallback_target_on_evict: strong   # required; reroutes on context-window overflow
+    strong:
+      id: strong
+      model: openai/openai/gpt-5.2
+    weak:
+      id: weak
+      model: nvidia/nvidia/nemotron-3-super-v3
     router_type: causal_llm
     threshold: 0.5
 
@@ -132,9 +142,12 @@ routes:
     type: cascade
     picker: cascade_strong_default     # or cascade_weak_default
     confidence_threshold: 0.7
+    fallback_target_on_evict: strong   # required; rewrites picks landing on an evicted target
     strong:
+      id: strong
       model: nvidia/moonshotai/kimi-k2.5
     weak:
+      id: weak
       model: nvidia/nvidia/nemotron-3-super-v3
     classifier:                        # optional — omit to use signals only
       model: nvidia/deepseek-ai/deepseek-v4-flash
@@ -153,6 +166,7 @@ routes:
   llm-classifier:
     type: deterministic
     profile: coding_agent           # general | coding_agent | openclaw
+    fallback_target_on_evict: strong   # required; reroutes on context-window overflow
     classifier:
       model: nvidia/nvidia/llama-3.3-nemotron-super-49b-v1.5
       timeout_secs: 30.0
@@ -160,8 +174,10 @@ routes:
       fail_open: true               # on classifier error, route to strong
       recent_turn_window: 4
     strong:
+      id: strong
       model: nvidia/moonshotai/kimi-k2.5
     weak:
+      id: weak
       model: nvidia/nvidia/nemotron-3-super-v3
 
   # type: noop — fixed canned response, no LLM call. Useful for proxy benchmarking.
@@ -254,8 +270,13 @@ Use to expose the upstream's whole catalog through Switchyard without listing ea
 routes:
   smart-cascade:
     type: random_routing
-    strong: nvidia/moonshotai/kimi-k2.5
-    weak: nvidia/nvidia/nemotron-3-super-v3
+    fallback_target_on_evict: strong   # required; reroutes on context-window overflow
+    strong:
+      id: strong
+      model: nvidia/moonshotai/kimi-k2.5
+    weak:
+      id: weak
+      model: nvidia/nvidia/nemotron-3-super-v3
     strong_probability: 0.3
     rng_seed: 42                 # optional — reproducible decisions
 ```
@@ -274,8 +295,13 @@ Use for A/B traffic splits or strong/weak cost-vs-quality sweeps in benchmarks.
 routes:
   routellm-cascade:
     type: routellm
-    strong: openai/openai/gpt-5.2
-    weak: nvidia/nvidia/nemotron-3-super-v3
+    fallback_target_on_evict: strong   # required; reroutes on context-window overflow
+    strong:
+      id: strong
+      model: openai/openai/gpt-5.2
+    weak:
+      id: weak
+      model: nvidia/nvidia/nemotron-3-super-v3
     router_type: causal_llm
     threshold: 0.5
 ```
@@ -296,9 +322,12 @@ routes:
     type: cascade
     picker: cascade_strong_default     # or cascade_weak_default
     confidence_threshold: 0.7
+    fallback_target_on_evict: strong   # required; rewrites picks landing on an evicted target
     strong:
+      id: strong
       model: nvidia/moonshotai/kimi-k2.5
     weak:
+      id: weak
       model: nvidia/nvidia/nemotron-3-super-v3
     classifier:                        # optional — omit to use signals only
       model: nvidia/deepseek-ai/deepseek-v4-flash
@@ -339,6 +368,7 @@ routes:
   llm-classifier:
     type: deterministic
     profile: coding_agent        # general | coding_agent | openclaw
+    fallback_target_on_evict: strong   # required; reroutes on context-window overflow
     classifier:
       model: nvidia/nvidia/llama-3.3-nemotron-super-49b-v1.5
       timeout_secs: 30.0
@@ -346,8 +376,10 @@ routes:
       fail_open: true            # on classifier error, route to strong
       recent_turn_window: 4
     strong:
+      id: strong
       model: nvidia/moonshotai/kimi-k2.5
     weak:
+      id: weak
       model: nvidia/nvidia/nemotron-3-super-v3
 ```
 ```bash

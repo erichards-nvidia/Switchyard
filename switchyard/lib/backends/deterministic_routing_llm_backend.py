@@ -120,7 +120,18 @@ class DeterministicRoutingLLMBackend(LLMBackend):
         return await self._backends[tier].call(ctx, request)
 
     def _pick_tier(self, ctx: ProxyContext, request: ChatRequest) -> str:  # noqa: ARG002
-        """Read the tier label stamped upstream; fall back defensively."""
+        """Read the tier label stamped upstream; fall back defensively.
+
+        ``ctx.selected_target`` is the chain executor's source of truth — it
+        gets rewritten to the configured ``fallback_target_on_evict`` after a
+        context-window overflow, so honouring it (over the upstream-stamped
+        metadata key) is what lets evict-and-reroute actually reach this
+        backend's strong tier on the retry.
+        """
+        rerouted = ctx.selected_target
+        if isinstance(rerouted, str) and rerouted in self._backends:
+            return rerouted
+
         picked = ctx.metadata.get(CTX_DETERMINISTIC_ROUTING_TIER)
         if isinstance(picked, str) and picked in self._backends:
             return picked

@@ -123,7 +123,7 @@ class TestConfigConstruction:
     def test_minimal_construction(self):
         cfg = RandomRoutingConfig(
             strong=_tier("s"), weak=_tier("w"),
-        )
+        fallback_target_on_evict="strong")
         assert cfg.strong.model == "s"
         assert cfg.weak.model == "w"
         assert cfg.strong_probability == 0.5  # default
@@ -131,7 +131,7 @@ class TestConfigConstruction:
     def test_custom_probability(self):
         cfg = RandomRoutingConfig(
             strong=_tier("s"), weak=_tier("w"), strong_probability=0.7,
-        )
+        fallback_target_on_evict="strong")
         assert cfg.strong_probability == 0.7
 
 
@@ -141,24 +141,24 @@ class TestConfigValidation:
         with pytest.raises(ValueError, match=r"\[0\.0, 1\.0\]"):
             RandomRoutingConfig(
                 strong=_tier(), weak=_tier(), strong_probability=p,
-            )
+            fallback_target_on_evict="strong")
 
     @pytest.mark.parametrize("p", [0.0, 0.25, 0.5, 0.75, 1.0])
     def test_valid_probability_accepted(self, p: float):
         cfg = RandomRoutingConfig(
             strong=_tier(), weak=_tier(), strong_probability=p,
-        )
+        fallback_target_on_evict="strong")
         assert cfg.strong_probability == p
 
 
 class TestConfigFrozenSemantics:
     def test_strong_is_immutable(self):
-        cfg = RandomRoutingConfig(strong=_tier("a"), weak=_tier("b"))
+        cfg = RandomRoutingConfig(strong=_tier("a"), weak=_tier("b"), fallback_target_on_evict="strong")
         with pytest.raises(ValidationError):
             cfg.strong = _tier("other")  # type: ignore[misc]
 
     def test_strong_probability_is_immutable(self):
-        cfg = RandomRoutingConfig(strong=_tier(), weak=_tier())
+        cfg = RandomRoutingConfig(strong=_tier(), weak=_tier(), fallback_target_on_evict="strong")
         with pytest.raises(ValidationError):
             cfg.strong_probability = 0.9  # type: ignore[misc]
 

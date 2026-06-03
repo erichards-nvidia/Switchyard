@@ -57,6 +57,10 @@ class PlanExecuteConfig(BaseModel):
 
     planner: LlmTarget
     executor: LlmTarget
+    #: Target id the chain executor reroutes to when the picked target is
+    #: evicted (e.g. context-window overflow). Must match either
+    #: ``planner.id`` or ``executor.id``.
+    fallback_target_on_evict: str
     cadence_n: int = Field(default=2, ge=1)
     disable_reasoning: bool = False
     fail_open: bool = True
@@ -74,6 +78,17 @@ class PlanExecuteConfig(BaseModel):
         if not tier.model:
             raise ValueError("target.model must be a non-empty string")
         return tier
+
+    @field_validator("fallback_target_on_evict")
+    @classmethod
+    def _fallback_matches_existing_target(cls, value: str, info: ValidationInfo) -> str:
+        valid_ids = {info.data[key].id for key in ("planner", "executor") if key in info.data}
+        if value not in valid_ids:
+            raise ValueError(
+                f"fallback_target_on_evict={value!r} must match one of "
+                f"{sorted(valid_ids)} (the configured planner/executor target ids)"
+            )
+        return value
 
 
 __all__ = ["PlanExecuteConfig"]

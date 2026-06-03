@@ -89,6 +89,10 @@ class RandomRoutingConfig(BaseModel):
 
     strong: LlmTarget
     weak: LlmTarget
+    #: Target id the chain executor reroutes to when the picked target is
+    #: evicted from the pool (e.g. after a context-window overflow). Must
+    #: match either ``strong.id`` or ``weak.id``.
+    fallback_target_on_evict: str
     strong_probability: float = 0.5
     enable_stats: bool = True
     rng_seed: int | None = None
@@ -114,6 +118,17 @@ class RandomRoutingConfig(BaseModel):
                 f"strong_probability must be in [0.0, 1.0], got {v!r}"
             )
         return v
+
+    @field_validator("fallback_target_on_evict")
+    @classmethod
+    def _fallback_matches_existing_target(cls, value: str, info: ValidationInfo) -> str:
+        valid_ids = {info.data[key].id for key in ("strong", "weak") if key in info.data}
+        if value not in valid_ids:
+            raise ValueError(
+                f"fallback_target_on_evict={value!r} must match one of "
+                f"{sorted(valid_ids)} (the configured target ids)"
+            )
+        return value
 
     @property
     def processor_config(self) -> RandomRoutingProcessorConfig:

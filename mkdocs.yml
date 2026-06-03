@@ -18,6 +18,7 @@ nav:
   - Architecture: ARCHITECTURE.md
   - Latency Service Routing: latency_service_routing_design.md
   - Cascade Routing: cascade_routing.md
+  - Context-Window Handling: context_window.md
 
 exclude_docs: |
   internal/internal_package_release.md

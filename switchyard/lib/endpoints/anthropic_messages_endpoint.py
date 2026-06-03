@@ -31,13 +31,16 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from switchyard.lib.endpoints.base import Endpoint as NemoSwitchyardEndpoint
 from switchyard.lib.endpoints.dispatch import dispatch_chat_request
 from switchyard.lib.endpoints.sse_helpers import iter_anthropic_sse
-from switchyard.lib.endpoints.upstream_error import upstream_response_from_ctx
+from switchyard.lib.endpoints.upstream_error import (
+    context_exhausted_response,
+    upstream_response_from_ctx,
+)
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.request_metadata import (
     RequestMetadata,
     attach_request_metadata,
 )
-from switchyard_rust.core import ChatRequest
+from switchyard_rust.core import ChatRequest, SwitchyardContextPoolExhaustedError
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -68,6 +71,8 @@ class AnthropicMessagesEndpoint(NemoSwitchyardEndpoint):
             try:
                 chat_request = ChatRequest.anthropic(body)
                 result: Any = await dispatch_chat_request(obj, chat_request, ctx)
+            except SwitchyardContextPoolExhaustedError as exc:
+                return context_exhausted_response(exc, inbound="anthropic")
             except Exception:
                 upstream = upstream_response_from_ctx(ctx)
                 if upstream is not None:

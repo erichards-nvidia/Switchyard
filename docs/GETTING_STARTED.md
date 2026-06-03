@@ -118,6 +118,7 @@ routes:
   smart:
     type: deterministic
     profile: coding_agent
+    fallback_target_on_evict: strong
     classifier:
       model: nvidia/deepseek-ai/deepseek-v4-flash
       api_key: ${NVIDIA_API_KEY}
@@ -125,8 +126,10 @@ routes:
       min_confidence: 0.0
       fail_open: true
     strong:
+      id: strong
       model: nvidia/moonshotai/kimi-k2.5
     weak:
+      id: weak
       model: nvidia/nvidia/nemotron-3-super-v3
 ```
 
@@ -152,8 +155,13 @@ defaults:
 routes:
   ab-split:
     type: random_routing
-    strong: gpt-4o
-    weak: gpt-4o-mini
+    fallback_target_on_evict: strong
+    strong:
+      id: strong
+      model: gpt-4o
+    weak:
+      id: weak
+      model: gpt-4o-mini
     strong_probability: 0.5
 ```
 
@@ -180,9 +188,12 @@ routes:
     type: cascade
     picker: cascade_strong_default     # or cascade_weak_default
     confidence_threshold: 0.7
+    fallback_target_on_evict: strong   # target id used when picked target is evicted
     strong:
+      id: strong
       model: nvidia/moonshotai/kimi-k2.5
     weak:
+      id: weak
       model: nvidia/nvidia/nemotron-3-super-v3
     classifier:                        # optional — omit to use signals only
       model: nvidia/deepseek-ai/deepseek-v4-flash

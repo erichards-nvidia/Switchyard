@@ -112,6 +112,7 @@ class DeterministicRoutingPresets:
             classifier_fail_open=True,
             classifier_recent_turn_window=4,
             classifier_timeout_s=30.0,
+            fallback_target_on_evict="strong",
             preset="coding_agent_default",
         )
 

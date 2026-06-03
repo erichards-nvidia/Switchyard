@@ -94,6 +94,10 @@ class OSSRouterConfig(BaseModel):
     plugin_command: list[str] | str
     tiers: tuple[OSSRouterTier, ...]
     fallback_tier: str | None = None
+    #: Target id the chain executor reroutes to when the picked tier is
+    #: evicted (e.g. context-window overflow). Must match the ``id`` of
+    #: one of the configured tier targets (``tier.tier.id``).
+    fallback_target_on_evict: str
     request_timeout_s: float = 5.0
     handshake_timeout_s: float = 10.0
     env: dict[str, str] | None = None
@@ -123,13 +127,18 @@ class OSSRouterConfig(BaseModel):
 
     @model_validator(mode="after")
     def _fallback_tier_known(self) -> OSSRouterConfig:
-        if self.fallback_tier is not None:
-            labels = {t.label for t in self.tiers}
-            if self.fallback_tier not in labels:
-                raise ValueError(
-                    f"fallback_tier {self.fallback_tier!r} is not in "
-                    f"tiers {sorted(labels)}",
-                )
+        labels = {t.label for t in self.tiers}
+        if self.fallback_tier is not None and self.fallback_tier not in labels:
+            raise ValueError(
+                f"fallback_tier {self.fallback_tier!r} is not in "
+                f"tiers {sorted(labels)}",
+            )
+        target_ids = {t.tier.id for t in self.tiers}
+        if self.fallback_target_on_evict not in target_ids:
+            raise ValueError(
+                f"fallback_target_on_evict {self.fallback_target_on_evict!r} "
+                f"is not in tier target ids {sorted(target_ids)}",
+            )
         return self
 
 

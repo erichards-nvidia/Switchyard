@@ -3,8 +3,9 @@
 
 //! Python-facing Rust-owned Switchyard chain binding.
 
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use switchyard_core::{ChatRequest, ChatResponse, ProxyContext, Switchyard};
+use switchyard_core::{ChatRequest, ChatResponse, LlmTargetId, ProxyContext, Switchyard};
 
 use super::context::PyProxyContext;
 use super::executor::backend_from_python;
@@ -37,13 +38,14 @@ impl PySwitchyard {
     }
 
     #[new]
-    #[pyo3(signature = (*, request_processors=None, backend, response_processors=None, translator))]
+    #[pyo3(signature = (*, request_processors=None, backend, response_processors=None, translator, fallback_target_on_evict=None))]
     fn py_new(
         py: Python<'_>,
         request_processors: Option<&Bound<'_, PyAny>>,
         backend: &Bound<'_, PyAny>,
         response_processors: Option<&Bound<'_, PyAny>>,
         translator: &Bound<'_, PyAny>,
+        fallback_target_on_evict: Option<String>,
     ) -> PyResult<Self> {
         let request_pipeline = Py::new(
             py,
@@ -54,12 +56,24 @@ impl PySwitchyard {
             PyResponsePipeline::from_processors(py, response_processors)?,
         )?;
 
-        let request_processors = vec![request_pipeline.bind(py).borrow().native_processor()];
+        let request_processor = request_pipeline.bind(py).borrow().native_processor();
         let backend_arc = backend_from_python(backend)?;
-        let response_processors = vec![response_pipeline.bind(py).borrow().native_processor()];
+        let response_processor = response_pipeline.bind(py).borrow().native_processor();
+
+        let mut builder = Switchyard::builder()
+            .request_processor(request_processor)
+            .backend(backend_arc)
+            .response_processor(response_processor);
+        if let Some(target_id) = fallback_target_on_evict {
+            let target = LlmTargetId::new(target_id).map_err(|error| {
+                PyValueError::new_err(format!("invalid fallback_target_on_evict: {error}"))
+            })?;
+            builder = builder.fallback_target_on_evict(target);
+        }
+        let inner = builder.build();
 
         Ok(Self {
-            inner: Switchyard::new(request_processors, backend_arc, response_processors),
+            inner,
             request_pipeline,
             backend: backend.clone().unbind(),
             response_pipeline,

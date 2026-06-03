@@ -41,6 +41,50 @@ pub enum SwitchyardError {
     #[error("upstream failed: {0}")]
     Upstream(String),
 
+    // Target hit its context window; chain executor may evict + retry once.
+    #[error("context window exceeded on target {target_id} ({model}): {message}")]
+    ContextWindowExceeded {
+        target_id: String,
+        model: String,
+        message: String,
+    },
+
+    // Every target was evicted; no fallback left to satisfy the request.
+    #[error("context pool exhausted (last target {last_target_id}): {reason}")]
+    ContextPoolExhausted {
+        last_target_id: String,
+        reason: String,
+    },
+
     #[error("{0}")]
     Other(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn context_window_exceeded_renders_target_and_model() {
+        let err = SwitchyardError::ContextWindowExceeded {
+            target_id: "weak".into(),
+            model: "nvidia/deepseek-ai/evals-deepseek-v4-pro".into(),
+            message: "prompt is too long".into(),
+        };
+        let rendered = err.to_string();
+        assert!(rendered.contains("weak"));
+        assert!(rendered.contains("evals-deepseek-v4-pro"));
+        assert!(rendered.contains("prompt is too long"));
+    }
+
+    #[test]
+    fn context_pool_exhausted_renders_last_target() {
+        let err = SwitchyardError::ContextPoolExhausted {
+            last_target_id: "strong".into(),
+            reason: "all targets evicted".into(),
+        };
+        let rendered = err.to_string();
+        assert!(rendered.contains("strong"));
+        assert!(rendered.contains("all targets evicted"));
+    }
 }

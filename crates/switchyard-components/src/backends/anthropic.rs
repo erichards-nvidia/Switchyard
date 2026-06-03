@@ -260,6 +260,19 @@ impl AnthropicTransport for ReqwestAnthropicTransport {
                 status = %status,
                 "Anthropic messages returned error status"
             );
+            if status == reqwest::StatusCode::BAD_REQUEST && is_context_overflow(&body) {
+                let model = request
+                    .body
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                return Err(SwitchyardError::ContextWindowExceeded {
+                    target_id: target_id.to_string(),
+                    model,
+                    message: body,
+                });
+            }
             return Err(SwitchyardError::Upstream(format!(
                 "Anthropic messages returned HTTP {status}: {body}"
             )));
@@ -504,6 +517,20 @@ fn anthropic_api_key(configured: Option<&str>) -> Option<String> {
         .filter(|value| !value.trim().is_empty())
 }
 
+// Canonical Anthropic 4xx looks like
+// `{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: ..."}}`.
+// Anthropic has no structured `error.code` field, so detection is phrase-based only.
+const ANTHROPIC_OVERFLOW_PHRASES: &[&str] = &[
+    "prompt is too long",
+    "maximum number of tokens",
+    "context window",
+    "context length",
+];
+
+fn is_context_overflow(body: &str) -> bool {
+    super::context_overflow::is_overflow_body(body, |_| false, ANTHROPIC_OVERFLOW_PHRASES)
+}
+
 fn anthropic_sse_stream(response: reqwest::Response) -> BoxResponseStream {
     Box::pin(try_stream! {
         let mut chunks = response.bytes_stream();
@@ -667,5 +694,23 @@ mod tests {
             ParsedSseFrame::Empty
         ));
         Ok(())
+    }
+
+    #[test]
+    fn anthropic_context_overflow_canonical_shape_matches() {
+        let body = r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 200001 tokens > 200000 maximum"}}"#;
+        assert!(is_context_overflow(body));
+    }
+
+    #[test]
+    fn anthropic_context_overflow_max_tokens_phrase_matches() {
+        let body = r#"{"type":"error","error":{"message":"exceeds the maximum number of tokens for this model"}}"#;
+        assert!(is_context_overflow(body));
+    }
+
+    #[test]
+    fn anthropic_context_overflow_unrelated_400_does_not_match() {
+        let body = r#"{"type":"error","error":{"type":"invalid_request_error","message":"missing system prompt"}}"#;
+        assert!(!is_context_overflow(body));
     }
 }

@@ -103,6 +103,7 @@ class PlanExecutePresets:
             disable_reasoning=False,
             fail_open=True,
             enable_stats=True,
+            fallback_target_on_evict="planner",
             preset="coding_agent_default",
         )
 

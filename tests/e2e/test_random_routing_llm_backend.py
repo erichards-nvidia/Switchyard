@@ -236,7 +236,7 @@ def _openai_compat_config(
             timeout=HTTP_TIMEOUT_S,
         ),
         strong_probability=strong_probability,
-    )
+    fallback_target_on_evict="strong")
 
 
 # ================================================================== #
@@ -513,7 +513,7 @@ class TestRandomRoutingE2EHeterogeneousTiers:
                 timeout=HTTP_TIMEOUT_S,
             ),
             strong_probability=1.0,
-        )
+        fallback_target_on_evict="strong")
         bundle, _ = _build_bundle(config)
 
         # Inbound is OpenAI-chat shaped (like the user's curl), but
@@ -565,7 +565,7 @@ class TestRandomRoutingE2EHeterogeneousTiers:
                 timeout=HTTP_TIMEOUT_S,
             ),
             strong_probability=0.0,
-        )
+        fallback_target_on_evict="strong")
         bundle, _ = _build_bundle(config)
 
         ctx, response = await _call_through_chain(bundle, _chat_request())
@@ -779,7 +779,7 @@ class TestRandomRoutingE2EToolCalls:
                 timeout=HTTP_TIMEOUT_S,
             ),
             strong_probability=1.0,
-        )
+        fallback_target_on_evict="strong")
         bundle, _ = _build_bundle(config)
 
         request = _chat_request(
@@ -1004,7 +1004,7 @@ class TestRandomRoutingE2EStats:
                 timeout=HTTP_TIMEOUT_S,
             ),
             strong_probability=1.0,
-        )
+        fallback_target_on_evict="strong")
         bundle, accumulator = _build_bundle(config)
 
         ctx, response = await _call_through_chain(bundle, _chat_request())

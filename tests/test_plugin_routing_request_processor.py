@@ -308,12 +308,14 @@ def test_oss_router_recipe_builds_full_chain() -> None:
         plugin_command=["python", "-u", "/dev/null"],  # never spawned by build_*
         tiers=(
             OSSRouterTier(label="strong", tier=LlmTarget(
+                id="strong",
                 model="openai/test-strong",
                 format=BackendFormat.OPENAI,
                 api_key="k",
                 base_url="https://example/v1",
             )),
             OSSRouterTier(label="weak", tier=LlmTarget(
+                id="weak",
                 model="openai/test-weak",
                 format=BackendFormat.OPENAI,
                 api_key="k",
@@ -321,6 +323,7 @@ def test_oss_router_recipe_builds_full_chain() -> None:
             )),
         ),
         fallback_tier="weak",
+        fallback_target_on_evict="strong",
     )
     switchyard = SwitchyardRecipes.oss_router_recipe(config)
 
@@ -336,10 +339,14 @@ def test_oss_router_config_rejects_duplicate_tier_labels() -> None:
     from switchyard.lib.factories.oss_router import OSSRouterConfig, OSSRouterTier
 
     tier = OSSRouterTier(label="strong", tier=LlmTarget(
-        model="m", format=BackendFormat.OPENAI, api_key="k", base_url="u",
+        id="strong", model="m", format=BackendFormat.OPENAI, api_key="k", base_url="u",
     ))
     with pytest.raises(ValueError, match="unique"):
-        OSSRouterConfig(plugin_command=["true"], tiers=(tier, tier))
+        OSSRouterConfig(
+            plugin_command=["true"],
+            tiers=(tier, tier),
+            fallback_target_on_evict="strong",
+        )
 
 
 def test_oss_router_config_rejects_unknown_fallback_tier() -> None:
@@ -347,7 +354,12 @@ def test_oss_router_config_rejects_unknown_fallback_tier() -> None:
     from switchyard.lib.factories.oss_router import OSSRouterConfig, OSSRouterTier
 
     tier = OSSRouterTier(label="strong", tier=LlmTarget(
-        model="m", format=BackendFormat.OPENAI, api_key="k", base_url="u",
+        id="strong", model="m", format=BackendFormat.OPENAI, api_key="k", base_url="u",
     ))
     with pytest.raises(ValueError, match="fallback"):
-        OSSRouterConfig(plugin_command=["true"], tiers=(tier,), fallback_tier="weak")
+        OSSRouterConfig(
+            plugin_command=["true"],
+            tiers=(tier,),
+            fallback_tier="weak",
+            fallback_target_on_evict="strong",
+        )

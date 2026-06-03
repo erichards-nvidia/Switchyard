@@ -105,8 +105,9 @@ impl LlmBackend for PythonLlmBackendAdapter {
         let result = match future {
             Ok(future) => future.await,
             Err(error) => {
+                let selected = ctx.selected_target().map(|id| id.as_str().to_string());
                 restore_context(&py_ctx, ctx, "backend")?;
-                return Err(backend_error(error));
+                return Err(backend_error_with_ctx(error, selected));
             }
         };
         let response = match result {
@@ -114,7 +115,8 @@ impl LlmBackend for PythonLlmBackendAdapter {
             Err(error) => Err(error),
         };
         let restore_result = restore_context(&py_ctx, ctx, "backend");
-        let response = response.map_err(backend_error)?;
+        let selected = ctx.selected_target().map(|id| id.as_str().to_string());
+        let response = response.map_err(|err| backend_error_with_ctx(err, selected))?;
         restore_result?;
         Ok(response)
     }
@@ -353,5 +355,44 @@ fn processor_error(error: PyErr) -> SwitchyardError {
 }
 
 fn backend_error(error: PyErr) -> SwitchyardError {
-    SwitchyardError::Backend(error.to_string())
+    backend_error_with_ctx(error, None)
+}
+
+/// Convert a Python backend exception into a typed Switchyard error.
+///
+/// Preserves the `ContextWindowExceeded` variant across the Python boundary so
+/// the Rust chain executor's evict-and-reroute logic still fires when an inner
+/// native backend's overflow propagates through a Python `LLMBackend` wrapper
+/// (e.g. `DeterministicRoutingLLMBackend` dispatching to a Rust
+/// `StatsLlmBackend`).
+///
+/// `target_id` / `model` are read from the Python exception's attributes
+/// (attached by `py_core_error` when the inner Rust error was already typed),
+/// falling back to `selected_target` when a user-raised exception didn't set
+/// them. The bridge only stamps `"unknown"` for `model` as a last resort.
+fn backend_error_with_ctx(error: PyErr, selected_target: Option<String>) -> SwitchyardError {
+    Python::attach(|py| {
+        let is_context_overflow =
+            error.is_instance_of::<crate::errors::SwitchyardContextWindowExceededError>(py);
+        if !is_context_overflow {
+            return SwitchyardError::Backend(error.to_string());
+        }
+        let bound = error.value(py);
+        let target_id = bound
+            .getattr("target_id")
+            .ok()
+            .and_then(|attr| attr.extract::<String>().ok())
+            .or(selected_target)
+            .unwrap_or_else(|| "unknown".to_string());
+        let model = bound
+            .getattr("model")
+            .ok()
+            .and_then(|attr| attr.extract::<String>().ok())
+            .unwrap_or_else(|| "unknown".to_string());
+        SwitchyardError::ContextWindowExceeded {
+            target_id,
+            model,
+            message: error.to_string(),
+        }
+    })
 }

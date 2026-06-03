@@ -170,3 +170,11 @@ async def test_reset_clears_classifier_bucket():
     assert snapshot["classifier"]["total_requests"] == 0
     assert snapshot["classifier"]["models"] == {}
     assert snapshot["cost_estimate"]["classifier_cost"] == 0.0
+
+
+# Per-target attribution after evict-and-reroute is covered by
+# `evict_and_reroute_attributes_error_to_weak_and_success_to_strong` in
+# crates/switchyard-components/tests/stats_processors.rs — that integration
+# test drives the chain executor end-to-end. Re-asserting the same shape here
+# by hand-recording into the accumulator would only verify the accumulator's
+# incrementers (already covered above), not the eviction code path.

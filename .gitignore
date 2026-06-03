@@ -7,6 +7,8 @@ __pycache__/
 *.so
 
 # Distribution / packaging
+leaderboard/
+report/
 .Python
 build/
 target/
@@ -143,6 +145,7 @@ third party/**/*.*
 
 # Scratch / local working files
 scratch/
+plans/
 
 # Benchmark result directories
 bench_results*/

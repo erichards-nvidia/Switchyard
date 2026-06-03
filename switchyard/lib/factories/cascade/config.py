@@ -41,6 +41,10 @@ class CascadeConfig(BaseModel):
 
     strong: LlmTarget
     weak: LlmTarget
+    #: Target ID the post-routing guard rewrites picks to when the picked
+    #: target has been evicted from the pool (e.g. after a context-window
+    #: overflow). Must match either ``strong.id`` or ``weak.id``.
+    fallback_target_on_evict: str
     picker: CascadePickerMode = "cascade_strong_default"
     #: Scorer confidence in ``[0, 1]`` below which the picker consults the
     #: classifier (if configured) or returns its default tier. ``0.0`` forces
@@ -67,3 +71,14 @@ class CascadeConfig(BaseModel):
         if not tier.model:
             raise ValueError("target.model must be a non-empty string")
         return tier
+
+    @field_validator("fallback_target_on_evict")
+    @classmethod
+    def _fallback_matches_existing_target(cls, value: str, info: ValidationInfo) -> str:
+        valid_ids = {info.data[key].id for key in ("strong", "weak") if key in info.data}
+        if value not in valid_ids:
+            raise ValueError(
+                f"fallback_target_on_evict={value!r} must match one of "
+                f"{sorted(valid_ids)} (the configured target ids)"
+            )
+        return value

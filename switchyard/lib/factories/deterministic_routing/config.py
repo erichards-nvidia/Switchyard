@@ -66,6 +66,11 @@ class DeterministicRoutingConfig(BaseModel):
     strong: LlmTarget
     weak: LlmTarget
     classifier: LlmTarget
+    #: Target id the chain executor reroutes to when the picked target is
+    #: evicted (e.g. context-window overflow). Must match either
+    #: ``strong.id`` or ``weak.id``. The classifier target is not a routing
+    #: candidate, so it cannot be selected as the fallback.
+    fallback_target_on_evict: str
     profile_name: ProfileName = "coding_agent"
     classifier_min_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     classifier_fail_open: bool = True
@@ -85,6 +90,18 @@ class DeterministicRoutingConfig(BaseModel):
         if not tier.model:
             raise ValueError("target.model must be a non-empty string")
         return tier
+
+    @field_validator("fallback_target_on_evict")
+    @classmethod
+    def _fallback_matches_existing_target(cls, value: str, info: ValidationInfo) -> str:
+        valid_ids = {info.data[key].id for key in ("strong", "weak") if key in info.data}
+        if value not in valid_ids:
+            raise ValueError(
+                f"fallback_target_on_evict={value!r} must match one of "
+                f"{sorted(valid_ids)} (the configured strong/weak target ids; "
+                f"the classifier target is not a routing candidate)"
+            )
+        return value
 
 
 __all__ = ["DeterministicRoutingConfig", "ProfileName"]

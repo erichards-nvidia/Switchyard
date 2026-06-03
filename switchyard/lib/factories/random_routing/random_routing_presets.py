@@ -219,6 +219,7 @@ class RandomRoutingPresets:
                 base_url=base_url,
             ),
             strong_probability=strong_probability,
+            fallback_target_on_evict="strong",
         )
 
     @staticmethod
@@ -251,6 +252,7 @@ class RandomRoutingPresets:
                 base_url=base_url,
             ),
             strong_probability=strong_probability,
+            fallback_target_on_evict="strong",
         )
 
     @staticmethod
@@ -296,6 +298,7 @@ class RandomRoutingPresets:
                 base_url=base_url,
             ),
             strong_probability=strong_probability,
+            fallback_target_on_evict="strong",
         )
 
     @staticmethod
@@ -333,6 +336,7 @@ class RandomRoutingPresets:
                 base_url=base_url,
             ),
             strong_probability=strong_probability,
+            fallback_target_on_evict="strong",
         )
 
     # ------------------------------------------------------------------
@@ -386,6 +390,7 @@ class RandomRoutingPresets:
                 base_url=base_url,
             ),
             strong_probability=strong_probability,
+            fallback_target_on_evict="strong",
         )
 
     @staticmethod
@@ -441,6 +446,7 @@ class RandomRoutingPresets:
                 base_url=base_url,
             ),
             strong_probability=strong_probability,
+            fallback_target_on_evict="strong",
         )
 
     @staticmethod
@@ -485,6 +491,7 @@ class RandomRoutingPresets:
                 base_url=base_url,
             ),
             strong_probability=strong_probability,
+            fallback_target_on_evict="strong",
         )
 
     @staticmethod
@@ -533,4 +540,5 @@ class RandomRoutingPresets:
                 base_url=base_url,
             ),
             strong_probability=strong_probability,
+            fallback_target_on_evict="strong",
         )

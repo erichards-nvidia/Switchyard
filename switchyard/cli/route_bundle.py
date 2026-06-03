@@ -149,6 +149,7 @@ _RANDOM_ROUTING_ROUTE_KEYS = _ROUTE_METADATA_KEYS | _TARGET_DEFAULT_ROUTE_KEYS |
     "rng_seed",
     "preset",
     "discover",
+    "fallback_target_on_evict",
 })
 _ROUTELLM_ROUTE_KEYS = _ROUTE_METADATA_KEYS | _TARGET_DEFAULT_ROUTE_KEYS | frozenset({
     "strong",
@@ -157,6 +158,7 @@ _ROUTELLM_ROUTE_KEYS = _ROUTE_METADATA_KEYS | _TARGET_DEFAULT_ROUTE_KEYS | froze
     "router_type",
     "classifier_model",
     "enable_stats",
+    "fallback_target_on_evict",
 })
 _PASSTHROUGH_SETTING_KEYS = frozenset({
     "api_key",
@@ -196,6 +198,7 @@ _DETERMINISTIC_ROUTE_KEYS = (
         "weak",
         "profile",
         "enable_stats",
+        "fallback_target_on_evict",
     })
 )
 _CASCADE_ROUTE_KEYS = (
@@ -209,6 +212,7 @@ _CASCADE_ROUTE_KEYS = (
         "signal_recent_window",
         "classifier",
         "enable_stats",
+        "fallback_target_on_evict",
     })
 )
 _DETERMINISTIC_CLASSIFIER_KEYS = frozenset({
@@ -651,6 +655,18 @@ def _deterministic_switchyard(
         route.get("weak"), target_defaults, default_id="weak", where="weak",
     )
 
+    fallback_target_on_evict = _required_str(
+        route.get("fallback_target_on_evict"),
+        f"{model_id}.fallback_target_on_evict",
+    )
+    valid_ids = {strong.id, weak.id}
+    if fallback_target_on_evict not in valid_ids:
+        raise RouteBundleConfigError(
+            f"route {model_id!r}: fallback_target_on_evict="
+            f"{fallback_target_on_evict!r} must match one of {sorted(valid_ids)} "
+            f"(the configured strong/weak target ids)",
+        )
+
     profile_name = _optional_str(route.get("profile")) or "general"
     profile_factory = _DETERMINISTIC_PROFILE_FACTORIES.get(profile_name)
     if profile_factory is None:
@@ -718,6 +734,7 @@ def _deterministic_switchyard(
         backend=backend,
         response_processors=response_processors,
         translator=TranslationEngine(),
+        fallback_target_on_evict=fallback_target_on_evict,
     )
 
 

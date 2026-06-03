@@ -132,6 +132,7 @@ routes:
     picker: cascade_strong_default        # or cascade_weak_default
     confidence_threshold: 0.7              # default; range [0.0, 1.0]
     signal_recent_window: 3                # Rust sliding-window for recent_* counts
+    fallback_target_on_evict: strong       # required; see Context-Window Handling
     strong:                                # required
       id: strong
       model: aws/anthropic/bedrock-claude-opus-4-7
@@ -156,6 +157,12 @@ routes:
 `weak.id` and `strong.id` must be `"weak"` and `"strong"` so the stats
 accumulator labels tiers consistently. See `cascade_recipe` for embedding
 the same shape into a Python `Switchyard` directly.
+
+`fallback_target_on_evict` is required and must reference one of the
+declared target ids. It feeds the chain executor's
+router-agnostic evict-and-retry behavior — see
+[Context-Window Handling](context_window.md) for the full mechanism,
+exception types, and error envelopes.
 
 ---
 

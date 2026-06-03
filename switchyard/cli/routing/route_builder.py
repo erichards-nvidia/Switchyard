@@ -81,6 +81,7 @@ def build_random_routing_config(
             timeout_secs=timeout,
         ),
         strong_probability=route.strong_probability,
+        fallback_target_on_evict="strong",
     )
 
 
@@ -190,6 +191,7 @@ def build_deterministic_routing_config(
         classifier_recent_turn_window=preset.classifier_recent_turn_window,
         classifier_timeout_s=preset.classifier_timeout_s,
         enable_stats=preset.enable_stats,
+        fallback_target_on_evict=preset.fallback_target_on_evict,
         preset=(
             preset.preset
             if (
@@ -271,6 +273,7 @@ def build_plan_execute_config(
         disable_reasoning=preset.disable_reasoning,
         fail_open=preset.fail_open,
         enable_stats=preset.enable_stats,
+        fallback_target_on_evict=preset.fallback_target_on_evict,
         # Preserve the preset label only when the user did not override
         # the executor — once they pin a custom executor the bundle is
         # no longer the shipping default.

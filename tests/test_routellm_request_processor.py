@@ -40,7 +40,7 @@ def _config(threshold: float = 0.5) -> RouteLLMConfig:
         strong=LlmTarget(model="strong-model"),
         weak=LlmTarget(model="weak-model"),
         threshold=threshold,
-    )
+    fallback_target_on_evict="strong")
 
 
 def _openai_request(messages: list[dict[str, Any]]) -> ChatRequest:

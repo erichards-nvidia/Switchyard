@@ -55,7 +55,7 @@ def test_random_routing_virtual_model_id_is_client_neutral() -> None:
         strong=LlmTarget(model="azure/anthropic/claude-opus-4-7"),
         weak=LlmTarget(model="nvidia/nvidia/nemotron-3-super-120b-long-ctx"),
         strong_probability=0.25,
-    )
+    fallback_target_on_evict="strong")
 
     model = random_routing_virtual_model_id(config)
 

@@ -39,7 +39,7 @@ def _config(*, enable_stats: bool = True) -> RouteLLMConfig:
             api_key="test-weak",
         ),
         enable_stats=enable_stats,
-    )
+    fallback_target_on_evict="strong")
 
 
 class TestRegistryRegistration:
@@ -61,6 +61,7 @@ class TestValidate:
             "strong": {"model": "a"},
             "weak": {"model": "b"},
             "threshold": 0.4,
+            "fallback_target_on_evict": "strong",
         })
         assert isinstance(cfg, RouteLLMConfig)
         assert cfg.threshold == 0.4
@@ -74,7 +75,12 @@ class TestValidate:
     def test_legacy_dict(self):
         factory = RouteLLMFactory()
         cfg = factory.validate(
-            {"strong_model": "x", "weak_model": "y", "threshold": 0.2},
+            {
+                "strong_model": "x",
+                "weak_model": "y",
+                "threshold": 0.2,
+                "fallback_target_on_evict": "strong",
+            },
         )
         assert cfg.strong.model == "x"
         assert cfg.weak.model == "y"

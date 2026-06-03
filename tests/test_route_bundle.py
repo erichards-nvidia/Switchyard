@@ -56,12 +56,14 @@ def test_random_route_bundle_registers_model_keys_and_applies_defaults(
         "routes": {
             "A": {
                 "type": "random-routing",
+                "fallback_target_on_evict": "strong",
                 "strong": "model-1",
                 "weak": {"model": "model-2", "api_key": "sk-weak"},
                 "strong_probability": 0.7,
             },
             "B": {
                 "type": "random_routing",
+                "fallback_target_on_evict": "strong",
                 "strong": "model-3",
                 "weak": "model-4",
                 "strong_probability": 0.2,
@@ -105,6 +107,7 @@ def test_route_bundle_infers_routellm_when_classifier_options_are_present() -> N
                 "threshold": 0.4,
                 "router_type": "mf",
                 "classifier_model": "shared-classifier",
+                "fallback_target_on_evict": "strong",
             },
             "B": {
                 "type": "route-llm",
@@ -113,6 +116,7 @@ def test_route_bundle_infers_routellm_when_classifier_options_are_present() -> N
                 "threshold": 0.6,
                 "router_type": "mf",
                 "classifier_model": "shared-classifier",
+                "fallback_target_on_evict": "strong",
             },
         },
     })
@@ -148,6 +152,7 @@ def test_route_bundle_rejects_missing_environment_variable() -> None:
         (
             {
                 "type": "random-routing",
+                "fallback_target_on_evict": "strong",
                 "strong": "model-1",
                 "weak": "model-2",
                 "strong_probablity": 0.9,
@@ -194,6 +199,7 @@ def test_random_routing_with_discover_hydrates_tier_and_catalog_models(
         "routes": {
             "switchyard-route": {
                 "type": "random_routing",
+                "fallback_target_on_evict": "strong",
                 "discover": True,
                 "strong": {
                     "model": "strong/model",
@@ -298,6 +304,7 @@ def test_random_routing_without_discover_still_registers_tier_passthroughs() -> 
         "routes": {
             "switchyard-route": {
                 "type": "random_routing",
+                "fallback_target_on_evict": "strong",
                 "strong": {
                     "model": "strong/model",
                     "api_key": "k-strong",
@@ -417,6 +424,7 @@ class TestDeterministicRouteType:
             "routes": {
                 "myrouter/llm-classifier": {
                     "type": "deterministic",
+                "fallback_target_on_evict": "strong",
                     "profile": "general",
                     "classifier": {
                         "model": "nvidia/nv-classifier",
@@ -512,6 +520,7 @@ class TestCascadeRouteType:
                         "format": "openai",
                     },
                     "confidence_threshold": 0.7,
+                    "fallback_target_on_evict": "strong",
                 },
             },
         }
@@ -553,6 +562,30 @@ class TestCascadeRouteType:
         with pytest.raises((RouteBundleConfigError, ValueError)) as exc:
             build_route_bundle_registry(bundle)
         assert "picker" in str(exc.value).lower()
+
+    def test_rejects_missing_fallback_target_on_evict(self):
+        from switchyard.cli.route_bundle import (
+            RouteBundleConfigError,
+            build_route_bundle_registry,
+        )
+        bundle = self._bundle()
+        del bundle["routes"]["myrouter/cascade"]["fallback_target_on_evict"]
+        # Pydantic ValidationError extends ValueError; route_bundle does not
+        # additionally wrap it for missing-field cases.
+        with pytest.raises((RouteBundleConfigError, ValueError)) as exc:
+            build_route_bundle_registry(bundle)
+        assert "fallback_target_on_evict" in str(exc.value)
+
+    def test_rejects_fallback_target_id_not_matching(self):
+        from switchyard.cli.route_bundle import (
+            RouteBundleConfigError,
+            build_route_bundle_registry,
+        )
+        bundle = self._bundle()
+        bundle["routes"]["myrouter/cascade"]["fallback_target_on_evict"] = "nope"
+        with pytest.raises((RouteBundleConfigError, ValueError)) as exc:
+            build_route_bundle_registry(bundle)
+        assert "fallback_target_on_evict" in str(exc.value)
 
     def test_rejects_unknown_route_key(self):
         from switchyard.cli.route_bundle import (

@@ -191,7 +191,7 @@ class TestRandomRoutingProcessorContract:
             weak=_target("weak", "weak-model"),
             strong_probability=1.0,
             rng_seed=7,
-        )
+        fallback_target_on_evict="strong")
         processor = RandomRoutingRequestProcessor(config.processor_config)
         ctx = ProxyContext()
 
@@ -211,7 +211,7 @@ class TestRandomRoutingProcessorContract:
             weak=_target("weak", "weak-model"),
             strong_probability=0.0,
             rng_seed=7,
-        )
+        fallback_target_on_evict="strong")
         processor = RandomRoutingRequestProcessor(config.processor_config)
         ctx = ProxyContext()
         request = ChatRequest.openai_chat({
@@ -236,7 +236,7 @@ class TestRandomRoutingProcessorContract:
             strong_probability=0.75,
             rng_seed=99,
             preset="opus_47_minimax",
-        )
+        fallback_target_on_evict="strong")
 
         processor_config = config.processor_config
 
@@ -260,7 +260,7 @@ class TestRandomRoutingProcessorContract:
             weak=_target("weak", "weak-model"),
             strong_probability=0.5,
             enable_stats=True,
-        )
+        fallback_target_on_evict="strong")
         factory = RandomRoutingFactory(stats_accumulator=stats)
         backend = factory.build_backend(config)
         response_pipeline = factory.build_response_pipeline(config)
