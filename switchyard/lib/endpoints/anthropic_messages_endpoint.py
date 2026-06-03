@@ -22,7 +22,7 @@ Streaming contract:
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from anthropic.types.message_create_params import MessageCreateParamsBase
 from fastapi import APIRouter, Request
@@ -48,6 +48,21 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
+def _strip_unsupported_output_config(body: dict[str, Any]) -> None:
+    """Drop ``output_config.format`` from an inbound Anthropic body in place.
+
+    Claude Code 2.1.1x sends ``output_config.format`` (a structured-output
+    schema) that upstream Anthropic model groups reject with HTTP 400.
+    ``output_config.effort`` is accepted, so only the ``format`` key is
+    removed; if that leaves ``output_config`` empty it is dropped entirely.
+    """
+    oc = body.get("output_config")
+    if isinstance(oc, dict) and "format" in oc:
+        oc.pop("format", None)
+        if not oc:
+            body.pop("output_config", None)
+
+
 class AnthropicMessagesEndpoint(NemoSwitchyardEndpoint):
     """Composable endpoint that exposes ``POST /v1/messages``."""
 
@@ -59,6 +74,7 @@ class AnthropicMessagesEndpoint(NemoSwitchyardEndpoint):
         async def anthropic_messages(request: Request) -> Response:
             obj = request.app.state.switchyard
             body: MessageCreateParamsBase = await request.json()
+            _strip_unsupported_output_config(cast("dict[str, Any]", body))
             model = str(body.get("model", "<none>"))
             stream = bool(body.get("stream"))
             log.debug(
