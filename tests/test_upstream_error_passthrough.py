@@ -9,10 +9,10 @@ Rust executor wrapped the Python ``openai.APIStatusError`` in a
 ``SwitchyardError::Backend(error.to_string())``, which surfaced as a
 plain Python ``RuntimeError`` and FastAPI defaulted it to 500.
 
-The fix stashes the upstream status code + body on
-``ProxyContext.metadata`` from the Python backend before the exception
-escapes, then the endpoint inspects ``ctx.metadata`` on the error path
-and returns a passthrough ``JSONResponse``.
+Python backends stash upstream status/body on ``ProxyContext.metadata``.
+Rust backends surface a typed upstream exception with ``status_code`` and
+``body`` attributes. The endpoints recover either signal and return a
+structured response instead of FastAPI's default plain-text 500.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from switchyard.cli.route_bundle import build_route_bundle_registry
 from switchyard.lib.backends.health_poller import HealthPoller
 from switchyard.lib.backends.latency_service_llm_backend import (
     LatencyServiceLLMBackend,
@@ -43,6 +44,7 @@ from switchyard.lib.proxy_context import (
 from switchyard.lib.recipes import SwitchyardRecipes
 from switchyard.server.switchyard_app import build_switchyard_app
 from switchyard_rust.core import ChatRequest
+from tests._chain_test_helpers import _OpenAICompatStub
 
 # ---------------------------------------------------------------------------
 # Helper
@@ -348,3 +350,75 @@ def test_responses_endpoint_passes_through_upstream_401(
     assert response.status_code == 401
 
 
+def test_rust_openai_route_upstream_401_returns_structured_openai_error() -> None:
+    """Rust OpenAI-native backend errors must not fall through to FastAPI's 500."""
+    with _OpenAICompatStub() as upstream:
+        upstream.respond_json(
+            {"error": {"message": "bad key", "type": "invalid_api_key"}},
+            status=401,
+        )
+        registry = build_route_bundle_registry({
+            "defaults": {
+                "api_key": "bad-key",
+                "base_url": upstream.base_url,
+                "format": "openai",
+            },
+            "routes": {
+                "bad-key": {
+                    "type": "model",
+                    "target": "nvidia/nvidia/nemotron-nano-9b-v2",
+                }
+            },
+        })
+
+        with TestClient(build_switchyard_app(registry), raise_server_exceptions=False) as client:
+            response = client.post(
+                "/v1/chat/completions",
+                json={
+                    "model": "bad-key",
+                    "messages": [{"role": "user", "content": "ping"}],
+                },
+            )
+
+    assert response.status_code == 401
+    assert response.json() == {
+        "error": {"message": "bad key", "type": "invalid_api_key"},
+    }
+
+
+def test_rust_openai_route_upstream_401_returns_anthropic_error_shape() -> None:
+    """Anthropic inbound clients should receive Anthropic-shaped upstream errors."""
+    with _OpenAICompatStub() as upstream:
+        upstream.respond_json(
+            {"error": {"message": "bad key", "type": "invalid_api_key"}},
+            status=401,
+        )
+        registry = build_route_bundle_registry({
+            "defaults": {
+                "api_key": "bad-key",
+                "base_url": upstream.base_url,
+                "format": "openai",
+            },
+            "routes": {
+                "bad-key": {
+                    "type": "model",
+                    "target": "nvidia/nvidia/nemotron-nano-9b-v2",
+                }
+            },
+        })
+
+        with TestClient(build_switchyard_app(registry), raise_server_exceptions=False) as client:
+            response = client.post(
+                "/v1/messages",
+                json={
+                    "model": "bad-key",
+                    "max_tokens": 16,
+                    "messages": [{"role": "user", "content": "ping"}],
+                },
+            )
+
+    assert response.status_code == 401
+    assert response.json() == {
+        "type": "error",
+        "error": {"type": "invalid_api_key", "message": "bad key"},
+    }

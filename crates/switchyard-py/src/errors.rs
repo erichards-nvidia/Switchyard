@@ -95,6 +95,13 @@ pub(crate) fn py_core_error(error: SwitchyardError) -> PyErr {
         SwitchyardError::Processor(_) => SwitchyardProcessorError::new_err(message),
         SwitchyardError::Backend(_) => SwitchyardBackendError::new_err(message),
         SwitchyardError::Upstream(_) => SwitchyardUpstreamError::new_err(message),
+        SwitchyardError::UpstreamHttp {
+            status_code, body, ..
+        } => {
+            let err = SwitchyardUpstreamError::new_err(message);
+            attach_upstream_http_attrs(&err, status_code, &body);
+            err
+        }
         SwitchyardError::ContextWindowExceeded {
             target_id, model, ..
         } => {
@@ -126,6 +133,15 @@ fn attach_attrs(err: &PyErr, attrs: &[(&str, &str)]) {
         for (name, value) in attrs {
             let _ = bound.setattr(*name, *value);
         }
+    });
+}
+
+/// Attach typed upstream HTTP details for endpoint error handling.
+fn attach_upstream_http_attrs(err: &PyErr, status_code: u16, body: &str) {
+    Python::attach(|py| {
+        let bound = err.value(py);
+        let _ = bound.setattr("status_code", status_code);
+        let _ = bound.setattr("body", body);
     });
 }
 

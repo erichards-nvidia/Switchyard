@@ -482,7 +482,7 @@ async fn openai_error_status_includes_status_and_body() -> Result<()> {
     };
     let captured = server.captured()?;
 
-    assert!(matches!(error, SwitchyardError::Upstream(_)));
+    assert!(matches!(error, SwitchyardError::UpstreamHttp { .. }));
     assert!(error.to_string().contains("HTTP 429"));
     assert!(error.to_string().contains("rate limited"));
     assert_eq!(captured.path, "/v1/chat/completions");
@@ -917,7 +917,7 @@ async fn anthropic_error_status_includes_status_and_body() -> Result<()> {
     };
     let captured = server.captured()?;
 
-    assert!(matches!(error, SwitchyardError::Upstream(_)));
+    assert!(matches!(error, SwitchyardError::UpstreamHttp { .. }));
     assert!(error.to_string().contains("HTTP 400"));
     assert!(error.to_string().contains("invalid request"));
     assert_eq!(captured.path, "/v1/messages");

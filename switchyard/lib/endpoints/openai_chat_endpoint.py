@@ -81,8 +81,8 @@ class OpenAIChatEndpoint(NemoSwitchyardEndpoint):
                 result: Any = await dispatch_chat_request(obj, chat_request, ctx)
             except SwitchyardContextPoolExhaustedError as exc:
                 return context_exhausted_response(exc, inbound="openai")
-            except Exception:
-                upstream = upstream_response_from_ctx(ctx)
+            except Exception as exc:
+                upstream = upstream_response_from_ctx(ctx, inbound="openai", exc=exc)
                 if upstream is not None:
                     return upstream
                 raise

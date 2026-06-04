@@ -273,9 +273,11 @@ impl AnthropicTransport for ReqwestAnthropicTransport {
                     message: body,
                 });
             }
-            return Err(SwitchyardError::Upstream(format!(
-                "Anthropic messages returned HTTP {status}: {body}"
-            )));
+            return Err(SwitchyardError::UpstreamHttp {
+                provider: "Anthropic messages".to_string(),
+                status_code: status.as_u16(),
+                body,
+            });
         }
 
         if request.stream {

@@ -5,23 +5,14 @@
 
 Python LLM backends (e.g. :class:`LatencyServiceLLMBackend`) stash the
 upstream HTTP status / body into ``ctx.metadata`` before raising the
-upstream provider's exception. The Rust executor lossy-converts that
-exception to a generic ``RuntimeError`` (it serializes the ``PyErr`` to
-a string via ``SwitchyardError::Backend(error.to_string())``), so by the
-time the endpoint sees it the structured 401-vs-500 distinction is gone
-from the exception itself. ``ctx.metadata`` survives the Rust round-trip
-on the error path because the executor calls ``lease.restore()`` before
-propagating the error (``crates/switchyard-py/src/core_bindings/executor.rs``).
-
-Note: this currently only covers Python backends. Rust backends
-(e.g. ``OpenAiPassthroughBackend``) raise
-``SwitchyardError::Upstream(format!("…HTTP {status}: {body}"))`` —
-the status code is embedded in a string and not yet plumbed through
-``ctx.metadata``. That's tracked as a follow-up.
+upstream provider's exception. Rust backends attach typed
+``status_code`` and ``body`` attributes to ``SwitchyardUpstreamError`` so
+endpoints can preserve provider failures without parsing exception text.
 """
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING, Literal
 
 from fastapi.responses import JSONResponse
@@ -30,6 +21,7 @@ from switchyard.lib.proxy_context import (
     CTX_UPSTREAM_HTTP_BODY,
     CTX_UPSTREAM_HTTP_STATUS,
 )
+from switchyard_rust.core import SwitchyardUpstreamError
 
 if TYPE_CHECKING:
     from switchyard.lib.proxy_context import ProxyContext
@@ -37,29 +29,92 @@ if TYPE_CHECKING:
 Inbound = Literal["anthropic", "openai", "openai-responses"]
 
 
-def upstream_response_from_ctx(ctx: ProxyContext) -> JSONResponse | None:
-    """Return a passthrough ``JSONResponse`` if ``ctx`` carries an upstream status.
+def upstream_response_from_ctx(
+    ctx: ProxyContext,
+    *,
+    inbound: Inbound = "openai",
+    exc: BaseException | None = None,
+) -> JSONResponse | None:
+    """Return a structured upstream-status response when one can be recovered.
 
-    Returns ``None`` when no upstream status was recorded — caller should
-    then re-raise the original exception so FastAPI maps it to 500.
+    Python backends store status/body in ``ctx.metadata``. Rust backends attach
+    typed upstream status/body attributes to ``SwitchyardUpstreamError``. Returns
+    ``None`` when neither source carries an upstream status and the endpoint
+    should re-raise.
     """
     status = ctx.metadata.get(CTX_UPSTREAM_HTTP_STATUS)
-    if not isinstance(status, int):
+    if isinstance(status, int):
+        return JSONResponse(
+            status_code=status,
+            content=_content_for_body(status, ctx.metadata.get(CTX_UPSTREAM_HTTP_BODY), inbound),
+        )
+    return upstream_response_from_error(exc, inbound=inbound)
+
+
+def upstream_response_from_error(
+    exc: BaseException | None,
+    *,
+    inbound: Inbound = "openai",
+) -> JSONResponse | None:
+    """Return a structured response for typed Rust upstream HTTP failures."""
+    if not isinstance(exc, SwitchyardUpstreamError):
         return None
-    body = ctx.metadata.get(CTX_UPSTREAM_HTTP_BODY)
-    content: object
+    status = getattr(exc, "status_code", None)
+    raw_body = getattr(exc, "body", None)
+    if not isinstance(status, int) or not isinstance(raw_body, str):
+        return None
+    body = _parse_body(raw_body)
+    return JSONResponse(
+        status_code=status,
+        content=_content_for_body(status, body, inbound),
+    )
+
+
+def _parse_body(raw: str) -> object:
+    text = raw.strip()
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return text
+
+
+def _content_for_body(status: int, body: object, inbound: Inbound) -> object:
+    if inbound == "anthropic":
+        return _anthropic_error_content(status, body)
+    return _openai_error_content(status, body)
+
+
+def _openai_error_content(status: int, body: object) -> object:
     if isinstance(body, (dict, list)):
-        content = body
-    elif isinstance(body, str):
-        content = {"error": {"message": body, "type": "upstream_error"}}
-    else:
-        content = {
-            "error": {
-                "message": f"upstream returned HTTP {status}",
-                "type": "upstream_error",
-            },
-        }
-    return JSONResponse(status_code=status, content=content)
+        return body
+    if isinstance(body, str):
+        return {"error": {"message": body, "type": "upstream_error"}}
+    return {
+        "error": {
+            "message": f"upstream returned HTTP {status}",
+            "type": "upstream_error",
+        },
+    }
+
+
+def _anthropic_error_content(status: int, body: object) -> dict[str, object]:
+    message = f"upstream returned HTTP {status}"
+    error_type = "upstream_error"
+    if isinstance(body, str):
+        message = body
+    elif isinstance(body, dict):
+        error = body.get("error")
+        if isinstance(error, dict):
+            raw_message = error.get("message")
+            raw_type = error.get("type")
+            if isinstance(raw_message, str):
+                message = raw_message
+            if isinstance(raw_type, str) and raw_type:
+                error_type = raw_type
+    return {
+        "type": "error",
+        "error": {"type": error_type, "message": message},
+    }
 
 
 def context_exhausted_response(exc: BaseException, inbound: Inbound) -> JSONResponse:

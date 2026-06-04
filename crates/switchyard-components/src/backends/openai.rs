@@ -373,9 +373,11 @@ impl OpenAiTransport for ReqwestOpenAiTransport {
                     message: body,
                 });
             }
-            return Err(SwitchyardError::Upstream(format!(
-                "OpenAI chat completions returned HTTP {status}: {body}"
-            )));
+            return Err(SwitchyardError::UpstreamHttp {
+                provider: "OpenAI chat completions".to_string(),
+                status_code: status.as_u16(),
+                body,
+            });
         }
 
         if request.stream {

@@ -498,6 +498,8 @@ if TYPE_CHECKING:
 
     class SwitchyardUpstreamError(SwitchyardRuntimeError):
         """Raised when a Rust Switchyard upstream call fails."""
+        status_code: int
+        body: str
 
     class SwitchyardContextWindowExceededError(SwitchyardBackendError):
         """Raised by an LLMBackend on an upstream context-window overflow."""

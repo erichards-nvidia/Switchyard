@@ -41,6 +41,13 @@ pub enum SwitchyardError {
     #[error("upstream failed: {0}")]
     Upstream(String),
 
+    #[error("upstream failed: {provider} returned HTTP {status_code}: {body}")]
+    UpstreamHttp {
+        provider: String,
+        status_code: u16,
+        body: String,
+    },
+
     // Target hit its context window; chain executor may evict + retry once.
     #[error("context window exceeded on target {target_id} ({model}): {message}")]
     ContextWindowExceeded {
