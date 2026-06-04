@@ -228,3 +228,59 @@ class TestBuiltAppRoundTrips:
         resp = await served_client.get("/sentinel")
         assert resp.status_code == 200
         assert resp.json() == {"sentinel": "ok"}
+
+
+class TestInvalidRequestBody:
+    """Malformed or non-object JSON bodies must return 400 with a structured error envelope.
+
+    REQ-AG3: agents must receive structured errors with retry semantics so they can
+    distinguish client-side parse bugs (no retry) from transient server failures (retry).
+    These tests confirm the fix for the bare-500 regression reported in bug 6267258.
+    """
+
+    _ENDPOINTS = [
+        "/v1/chat/completions",
+        "/v1/messages",
+        "/v1/responses",
+    ]
+
+    @pytest.mark.parametrize("path", _ENDPOINTS)
+    async def test_malformed_json_returns_400(
+        self, served_client: httpx.AsyncClient, path: str
+    ) -> None:
+        resp = await served_client.post(
+            path,
+            content="{invalid json,,",
+            headers={"Content-Type": "application/json"},
+        )
+        assert resp.status_code == 400
+        assert resp.headers["content-type"].startswith("application/json")
+        body = resp.json()
+        assert body["error"]["type"] == "invalid_request_error"
+        assert body["error"]["code"] == "invalid_body"
+
+    @pytest.mark.parametrize("path", _ENDPOINTS)
+    async def test_json_array_body_returns_400(
+        self, served_client: httpx.AsyncClient, path: str
+    ) -> None:
+        resp = await served_client.post(
+            path,
+            content='["not", "an", "object"]',
+            headers={"Content-Type": "application/json"},
+        )
+        assert resp.status_code == 400
+        assert resp.headers["content-type"].startswith("application/json")
+        body = resp.json()
+        assert body["error"]["type"] == "invalid_request_error"
+        assert body["error"]["code"] == "invalid_body"
+
+    async def test_server_stays_healthy_after_bad_request(
+        self, served_client: httpx.AsyncClient
+    ) -> None:
+        await served_client.post(
+            "/v1/chat/completions",
+            content="{bad json",
+            headers={"Content-Type": "application/json"},
+        )
+        resp = await served_client.get("/health")
+        assert resp.status_code == 200

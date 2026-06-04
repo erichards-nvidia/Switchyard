@@ -22,11 +22,10 @@ Streaming contract:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Body, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from openai.types.chat.completion_create_params import CompletionCreateParamsBase
 
 from switchyard.lib.endpoints.base import Endpoint as NemoSwitchyardEndpoint
 from switchyard.lib.endpoints.dispatch import dispatch_chat_request
@@ -68,9 +67,11 @@ class OpenAIChatEndpoint(NemoSwitchyardEndpoint):
         router = APIRouter()
 
         @router.post("/v1/chat/completions", response_model=None)
-        async def chat_completions(request: Request) -> Response:
+        async def chat_completions(
+            request: Request,
+            body: Annotated[dict[str, Any], Body(...)],
+        ) -> Response:
             obj = request.app.state.switchyard
-            body: CompletionCreateParamsBase = await request.json()
             chat_request = ChatRequest.openai_chat(body)
             ctx = ProxyContext()
             attach_request_metadata(ctx, RequestMetadata.from_headers(request.headers))

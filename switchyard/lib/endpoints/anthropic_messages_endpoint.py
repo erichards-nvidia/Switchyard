@@ -22,10 +22,9 @@ Streaming contract:
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Annotated, Any
 
-from anthropic.types.message_create_params import MessageCreateParamsBase
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Body, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from switchyard.lib.endpoints.base import Endpoint as NemoSwitchyardEndpoint
@@ -71,10 +70,12 @@ class AnthropicMessagesEndpoint(NemoSwitchyardEndpoint):
         router = APIRouter()
 
         @router.post("/v1/messages", response_model=None)
-        async def anthropic_messages(request: Request) -> Response:
+        async def anthropic_messages(
+            request: Request,
+            body: Annotated[dict[str, Any], Body(...)],
+        ) -> Response:
             obj = request.app.state.switchyard
-            body: MessageCreateParamsBase = await request.json()
-            _strip_unsupported_output_config(cast("dict[str, Any]", body))
+            _strip_unsupported_output_config(body)
             model = str(body.get("model", "<none>"))
             stream = bool(body.get("stream"))
             log.debug(

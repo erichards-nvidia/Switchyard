@@ -17,13 +17,17 @@ from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, cast
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import Response
 
 from switchyard.lib.endpoints import outcome_metrics
 from switchyard.lib.endpoints.anthropic_messages_endpoint import (
     AnthropicMessagesEndpoint,
 )
 from switchyard.lib.endpoints.base import Endpoint
+from switchyard.lib.endpoints.dispatch import invalid_request_response
 from switchyard.lib.endpoints.models_endpoint import ModelsEndpoint
 from switchyard.lib.endpoints.openai_chat_endpoint import (
     OpenAIChatEndpoint,
@@ -111,6 +115,29 @@ def build_switchyard_app(switchyard: Switchyard | MiddlewareRegistry | Switchyar
             await _shutdown_components(reversed(shutdown_targets))
 
     app = FastAPI(title="Switchyard", lifespan=_lifespan)
+
+    @app.exception_handler(RequestValidationError)
+    async def _request_validation_error_handler(
+        request: Request, exc: RequestValidationError
+    ) -> Response:
+        """Map body validation failures on LLM routes to the Switchyard 400 envelope.
+
+        FastAPI raises RequestValidationError for both malformed JSON and wrong
+        body types (e.g. array instead of object) when a route declares a typed
+        body parameter. Non-LLM routes and non-body errors fall through to
+        FastAPI's default 422 handler.
+        """
+        if request.url.path in _LLM_ROUTES:
+            body_errors = [e for e in exc.errors() if e.get("loc", (None,))[0] == "body"]
+            if body_errors:
+                is_json_parse = any(e["type"] == "json_invalid" for e in body_errors)
+                message = (
+                    "Request body is not valid JSON"
+                    if is_json_parse
+                    else "Request body must be a JSON object"
+                )
+                return invalid_request_response(message, code="invalid_body")
+        return await request_validation_exception_handler(request, exc)
 
     app.state.switchyard = switchyard
 

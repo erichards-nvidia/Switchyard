@@ -52,15 +52,15 @@ def _model_label(model: object | None) -> str:
     return str(model) if model else _MISSING_MODEL_LABEL
 
 
-def invalid_request_response(message: str) -> JSONResponse:
-    """Build the OpenAI-compatible error payload for bad route selection."""
+def invalid_request_response(message: str, *, code: str = "invalid_request_error") -> JSONResponse:
+    """Build the OpenAI-compatible error payload for invalid requests."""
     return JSONResponse(
         status_code=400,
         content={
             "error": {
                 "message": message,
                 "type": "invalid_request_error",
-                "code": "invalid_request_error",
+                "code": code,
             }
         },
     )
