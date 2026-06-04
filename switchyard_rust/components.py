@@ -38,7 +38,6 @@ _COMPONENT_EXPORTS = frozenset(
         "StatsLlmBackend",
         "StatsRequestProcessor",
         "StatsResponseProcessor",
-        "SwitchyardConfig",
         "ToolResultSignal",
         "extract_response_signals",
         "get_context_signals",
@@ -76,7 +75,6 @@ if TYPE_CHECKING:
     StatsLlmBackend: type[Any]
     StatsRequestProcessor: type[Any]
     StatsResponseProcessor: type[Any]
-    SwitchyardConfig: type[Any]
     ToolResultSignal: type[Any]
     extract_response_signals: Any
     get_context_signals: Any

@@ -23,13 +23,6 @@ pub(crate) struct PySwitchyard {
     translator: Py<PyAny>,
 }
 
-impl PySwitchyard {
-    /// Clones the Rust-owned executable chain for host-owned table insertion.
-    pub(crate) fn clone_core(&self) -> Switchyard {
-        self.inner.clone()
-    }
-}
-
 #[pymethods]
 impl PySwitchyard {
     #[classattr]

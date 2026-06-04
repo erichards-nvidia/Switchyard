@@ -29,7 +29,6 @@ from switchyard.lib.switchyard import Switchyard
 
 if TYPE_CHECKING:
     from switchyard.lib.middleware_registry import MiddlewareRegistry
-    from switchyard_rust.core import SwitchyardTable
 
 
 class InboundFormat(Enum):
@@ -334,7 +333,7 @@ def resolve_port(default: int = 4000) -> int:
 
 def build_and_serve(
     args: argparse.Namespace,
-    switchyard: Switchyard | MiddlewareRegistry | SwitchyardTable,
+    switchyard: Switchyard | MiddlewareRegistry,
     *,
     inbound_default: str = "openai",
     disable_backend_streaming: bool = False,
@@ -352,14 +351,12 @@ def build_and_serve(
 
     Args:
         args: Parsed CLI namespace.
-        switchyard: Already-built chain, registry, or Rust route table to serve.
+        switchyard: Already-built chain or registry to serve.
         inbound_default: Unused — always registers all inbound formats.
         disable_backend_streaming: Unused — kept for signature compatibility.
         extra_endpoints: Additional endpoint modules to register after the defaults.
     """
     del inbound_default, disable_backend_streaming
-    # TODO(SWITCH-464): make this SwitchyardTable-only after legacy
-    # single-chain and MiddlewareRegistry serving migrate to profile configs.
 
     import uvicorn
 

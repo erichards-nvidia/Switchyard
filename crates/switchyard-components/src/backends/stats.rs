@@ -3,70 +3,18 @@
 
 //! Backend wrapper that records backend-call stats.
 
-use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Instant;
 
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
 use switchyard_core::{
-    BackendId, ChatRequest, ChatRequestType, ChatResponse, LlmBackend, LlmTargetId, ProxyContext,
-    Result,
+    ChatRequest, ChatRequestType, ChatResponse, LlmBackend, ProxyContext, Result,
 };
 
-use super::config::{BackendBuildContext, BackendConfigContext, BackendConfigSpec};
-use crate::config::BuildResources;
 use crate::stats::{
     selected_stats_model, selected_stats_tier, StatsAccumulator, StatsBackendLatency,
 };
-
-/// Declarative config for wrapping another backend with stats accounting.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StatsLlmBackendConfig {
-    pub inner: BackendId,
-}
-
-impl StatsLlmBackendConfig {
-    /// Creates a stats backend wrapper around a named backend.
-    pub fn new(inner: BackendId) -> Self {
-        Self { inner }
-    }
-}
-
-impl BackendConfigSpec for StatsLlmBackendConfig {
-    type Resolved = BackendId;
-
-    fn resolve(&self, context: &BackendConfigContext<'_>) -> Result<Self::Resolved> {
-        context.validate_backend_ref("stats backend", &self.inner)?;
-        Ok(self.inner.clone())
-    }
-
-    fn referenced_backends(&self) -> Vec<&BackendId> {
-        vec![&self.inner]
-    }
-
-    fn accepted_targets(
-        &self,
-        context: &BackendConfigContext<'_>,
-    ) -> Result<BTreeSet<LlmTargetId>> {
-        context.accepted_targets_for_backend_ref("stats backend", &self.inner)
-    }
-
-    fn build_resolved(
-        &self,
-        inner: Self::Resolved,
-        context: &BackendBuildContext<'_>,
-        resources: &BuildResources,
-    ) -> Result<Arc<dyn LlmBackend>> {
-        let inner = context.build_backend_ref("stats backend", &inner, resources)?;
-        Ok(Arc::new(StatsLlmBackend::new(
-            inner,
-            resources.stats_accumulator().clone(),
-        )))
-    }
-}
 
 /// Transparent backend wrapper that records call success/error and backend latency.
 #[derive(Clone)]

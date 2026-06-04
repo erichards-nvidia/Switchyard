@@ -209,27 +209,6 @@ class _Switchyard(Protocol):
     ) -> Any: ...
 
 
-class _SwitchyardTable(Protocol):
-    """Rust-owned route table exposed through PyO3."""
-
-    def __init__(self) -> None: ...
-    def insert(self, model_id: str, switchyard: _Switchyard) -> None: ...
-    def contains(self, model_id: str) -> bool: ...
-    def model_entries(self) -> list[tuple[str, str]]: ...
-    def stats_accumulator(self) -> Any | None: ...
-    async def startup(self) -> None: ...
-    async def shutdown(self) -> None: ...
-    async def call(
-        self,
-        request: _ChatRequest,
-        *,
-        ctx: _ProxyContext | None = None,
-    ) -> _ChatResponse: ...
-    def __len__(self) -> int: ...
-    def __bool__(self) -> bool: ...
-    def __contains__(self, model_id: str) -> bool: ...
-
-
 class _NativeModule(Protocol):
     ChatRequest: type[_ChatRequest]
     ChatRequestType: type[_ChatRequestType]
@@ -244,7 +223,6 @@ class _NativeModule(Protocol):
     ResponsePipeline: type[_ResponsePipeline]
     ResponseProcessor: type[_ResponseProcessor]
     Switchyard: type[_Switchyard]
-    SwitchyardTable: type[_SwitchyardTable]
     SwitchyardRuntimeError: type[RuntimeError]
     SwitchyardConfigError: type[RuntimeError]
     SwitchyardInvalidIdError: type[RuntimeError]
@@ -454,26 +432,6 @@ if TYPE_CHECKING:
             ctx: ProxyContext | None = None,
         ) -> Any: ...
 
-    class SwitchyardTable:
-        """Static view of the Rust-owned route table."""
-
-        def __init__(self) -> None: ...
-        def insert(self, model_id: str, switchyard: Switchyard) -> None: ...
-        def contains(self, model_id: str) -> bool: ...
-        def model_entries(self) -> list[tuple[str, str]]: ...
-        def stats_accumulator(self) -> Any | None: ...
-        async def startup(self) -> None: ...
-        async def shutdown(self) -> None: ...
-        async def call(
-            self,
-            request: ChatRequest,
-            *,
-            ctx: ProxyContext | None = None,
-        ) -> ChatResponse: ...
-        def __len__(self) -> int: ...
-        def __bool__(self) -> bool: ...
-        def __contains__(self, model_id: str) -> bool: ...
-
     class SwitchyardRuntimeError(RuntimeError):
         """Base class for Rust-owned Switchyard runtime errors."""
 
@@ -540,8 +498,6 @@ def __getattr__(name: str) -> object:
         return _load_native().ResponseProcessor
     if name == "Switchyard":
         return _load_native().Switchyard
-    if name == "SwitchyardTable":
-        return _load_native().SwitchyardTable
     if name in {
         "SwitchyardRuntimeError",
         "SwitchyardConfigError",
@@ -729,7 +685,6 @@ __all__ = [
     "ResponsePipeline",
     "ResponseProcessor",
     "Switchyard",
-    "SwitchyardTable",
     "SwitchyardBackendError",
     "SwitchyardConfigError",
     "SwitchyardContextPoolExhaustedError",

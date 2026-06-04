@@ -3,16 +3,12 @@
 
 //! Config integration for the latency-service backend.
 
-use std::collections::BTreeSet;
-use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use switchyard_core::{LlmBackend, LlmTarget, LlmTargetId, Result, SwitchyardError};
+use switchyard_core::{LlmTargetId, Result, SwitchyardError};
 
-use super::backend::LatencyServiceBackend;
 use super::health::{EndpointHealth, EndpointHealthStatus};
-use crate::backends::config::{BackendBuildContext, BackendConfigContext, BackendConfigSpec};
 
 fn default_poll_interval_secs() -> f64 {
     10.0
@@ -43,13 +39,6 @@ pub struct LatencyServiceBackendConfig {
     /// Number of alternate target attempts after the first failed call.
     #[serde(default = "default_max_retries")]
     pub max_retries: usize,
-}
-
-pub(crate) struct ResolvedLatencyServiceBackendConfig {
-    // Keep the original user-facing config for runtime policy, but resolve the
-    // target IDs once so build does not repeat catalog lookups.
-    config: LatencyServiceBackendConfig,
-    targets: Vec<LlmTarget>,
 }
 
 impl LatencyServiceBackendConfig {
@@ -86,62 +75,6 @@ impl LatencyServiceBackendConfig {
                 )
             })
             .collect()
-    }
-}
-
-impl BackendConfigSpec for LatencyServiceBackendConfig {
-    type Resolved = ResolvedLatencyServiceBackendConfig;
-
-    fn resolve(&self, context: &BackendConfigContext<'_>) -> Result<Self::Resolved> {
-        // Validate scalar fields here so bad config fails before any runtime
-        // clients or background pollers are constructed.
-        if self.targets.is_empty() {
-            return Err(SwitchyardError::InvalidConfig(
-                "latency_service backend requires at least one target".to_string(),
-            ));
-        }
-        if self.latency_service_url.trim().is_empty() {
-            return Err(SwitchyardError::InvalidConfig(
-                "latency_service backend requires latency_service_url".to_string(),
-            ));
-        }
-        self.poll_interval()?;
-        self.poll_timeout()?;
-
-        Ok(ResolvedLatencyServiceBackendConfig {
-            config: self.clone(),
-            targets: context.resolve_unique_native_targets("latency_service", &self.targets)?,
-        })
-    }
-
-    fn build_resolved(
-        &self,
-        resolved: Self::Resolved,
-        context: &BackendBuildContext<'_>,
-        _resources: &crate::config::BuildResources,
-    ) -> Result<Arc<dyn LlmBackend>> {
-        // Each target becomes a normal native backend; latency routing only
-        // decides which target ID MultiLlmBackend should call.
-        let mut target_backends = Vec::with_capacity(resolved.targets.len());
-        for target in resolved.targets {
-            target_backends.push(context.build_native_target_backend(target)?);
-        }
-        Ok(Arc::new(LatencyServiceBackend::new(
-            resolved.config,
-            target_backends,
-        )?))
-    }
-
-    fn accepted_targets(
-        &self,
-        context: &BackendConfigContext<'_>,
-    ) -> Result<BTreeSet<LlmTargetId>> {
-        let resolved = self.resolve(context)?;
-        Ok(resolved
-            .targets
-            .into_iter()
-            .map(|target| target.id)
-            .collect())
     }
 }
 

@@ -281,30 +281,11 @@ def _cmd_launch_openclaw(args: argparse.Namespace) -> None:
 
 
 def _cmd_serve(args: argparse.Namespace) -> None:
-    """Serve a profile config or legacy YAML route bundle."""
+    """Serve a Python YAML route bundle."""
     from switchyard.cli.config.user_config import load_user_config
     from switchyard.cli.route_bundle import build_route_bundle_registry
-    from switchyard_rust.components import SwitchyardConfig
 
-    profile_config = getattr(args, "config", None)
     routing_profiles = getattr(args, "routing_profiles", None)
-    if profile_config and routing_profiles:
-        raise SystemExit("serve: pass either --config or --routing-profiles, not both")
-
-    if profile_config:
-        if _resolve_intake_config(args) is not None:
-            raise SystemExit(
-                "serve: --intake-enabled is only supported with legacy "
-                "--routing-profiles in this PR"
-            )
-        table = SwitchyardConfig.from_path(profile_config).build()
-        logger.info(
-            "Switchyard profile config loaded %d route(s) from %s",
-            len(table),
-            profile_config,
-        )
-        build_and_serve(args, table, inbound_default="both")
-        return
 
     request_processors, response_processors = _resolve_intake_processors(args)
     if routing_profiles:
@@ -601,22 +582,14 @@ def _build_parser() -> argparse.ArgumentParser:
     # -- serve --
     serve = subparsers.add_parser(
         "serve",
-        help="Serve a profile config or legacy YAML route bundle",
+        help="Serve a YAML route bundle",
         description=(
-            "Serve a profile config through Rust SwitchyardTable. The legacy "
-            "--routing-profiles route-bundle path remains available while the "
-            "profile migration is staged."
+            "Serve a Python route-bundle YAML. The previous Rust profile-config "
+            "table path has been removed while components-v2 is rebuilt."
         ),
     )
     add_transport_args(serve)
     _add_intake_args(serve)
-    serve.add_argument(
-        "--config",
-        dest="config",
-        default=None,
-        metavar="PATH",
-        help="Path to a Switchyard profile config file (YAML, JSON, or TOML).",
-    )
     serve.add_argument(
         "--routing-profiles",
         "-c",

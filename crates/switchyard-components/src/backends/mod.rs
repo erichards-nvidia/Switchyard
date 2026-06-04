@@ -5,7 +5,6 @@
 
 pub mod anthropic;
 mod common;
-pub mod config;
 mod context_overflow;
 pub mod latency_service;
 pub mod multi;
@@ -13,13 +12,12 @@ pub mod openai;
 mod selection;
 pub mod stats;
 
-pub use anthropic::{AnthropicNativeBackend, AnthropicNativeBackendConfig};
-pub use config::BackendConfig;
+pub use anthropic::AnthropicNativeBackend;
 pub use latency_service::{
     EndpointHealth, EndpointHealthStatus, LatencyServiceBackend, LatencyServiceBackendConfig,
     LatencyServiceBackendSelection,
 };
-pub use multi::{LlmTargetBackend, MultiLlmBackend, MultiLlmBackendConfig};
-pub use openai::{OpenAiNativeBackend, OpenAiNativeBackendConfig, OpenAiPassthroughBackend};
+pub use multi::{LlmTargetBackend, MultiLlmBackend};
+pub use openai::{OpenAiNativeBackend, OpenAiPassthroughBackend};
 pub use selection::{BackendSelection, BackendSelectionReason};
-pub use stats::{StatsLlmBackend, StatsLlmBackendConfig};
+pub use stats::StatsLlmBackend;

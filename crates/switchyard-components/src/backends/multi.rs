@@ -8,18 +8,16 @@
 //! delegate to the configured backend for that target. Selection policy stays
 //! outside this type; processors and profiles decide which target should run.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
 use switchyard_core::{
     ChatRequest, ChatRequestType, ChatResponse, LlmBackend, LlmTarget, LlmTargetId, ProxyContext,
     Result, SwitchyardError,
 };
 
-use super::config::{BackendBuildContext, BackendConfigContext, BackendConfigSpec};
 use super::{BackendSelection, BackendSelectionReason};
 
 const DEFAULT_SUPPORTED_REQUEST_TYPES: [ChatRequestType; 3] = [
@@ -27,98 +25,6 @@ const DEFAULT_SUPPORTED_REQUEST_TYPES: [ChatRequestType; 3] = [
     ChatRequestType::OpenAiResponses,
     ChatRequestType::Anthropic,
 ];
-
-/// Declarative config for a multi-target backend.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MultiLlmBackendConfig {
-    /// Target IDs this backend is allowed to serve.
-    pub targets: Vec<LlmTargetId>,
-    /// Optional target used when no processor selected a target.
-    #[serde(default)]
-    pub default_target: Option<LlmTargetId>,
-}
-
-/// Resolved multi-LLM config with concrete target definitions.
-pub(crate) struct ResolvedMultiLlmBackendConfig {
-    targets: Vec<LlmTarget>,
-    default_target: Option<LlmTargetId>,
-}
-
-impl MultiLlmBackendConfig {
-    /// Creates a config from target IDs in lifecycle order.
-    pub fn new(targets: impl IntoIterator<Item = LlmTargetId>) -> Self {
-        Self {
-            targets: targets.into_iter().collect(),
-            default_target: None,
-        }
-    }
-
-    /// Sets the target used when no router selected one.
-    pub fn with_default_target(mut self, target_id: impl Into<Option<LlmTargetId>>) -> Self {
-        self.default_target = target_id.into();
-        self
-    }
-}
-
-impl BackendConfigSpec for MultiLlmBackendConfig {
-    type Resolved = ResolvedMultiLlmBackendConfig;
-
-    // Resolves and validates target references before runtime build.
-    fn resolve(&self, context: &BackendConfigContext<'_>) -> Result<Self::Resolved> {
-        if self.targets.is_empty() {
-            return Err(SwitchyardError::InvalidConfig(
-                "multi_llm backend requires at least one target".to_string(),
-            ));
-        }
-
-        let targets = context.resolve_unique_native_targets("multi_llm", &self.targets)?;
-        if let Some(default_target) = &self.default_target {
-            if !self.targets.contains(default_target) {
-                return Err(SwitchyardError::InvalidConfig(format!(
-                    "multi_llm default target {default_target} is not in its target list"
-                )));
-            }
-        }
-
-        Ok(ResolvedMultiLlmBackendConfig {
-            targets,
-            default_target: self.default_target.clone(),
-        })
-    }
-
-    // Builds one native child backend for each resolved target.
-    fn build_resolved(
-        &self,
-        resolved: Self::Resolved,
-        context: &BackendBuildContext<'_>,
-        _resources: &crate::config::BuildResources,
-    ) -> Result<Arc<dyn LlmBackend>> {
-        let mut targets = Vec::with_capacity(resolved.targets.len());
-        for target in resolved.targets {
-            targets.push(context.build_native_target_backend(target)?);
-        }
-
-        let mut backend = MultiLlmBackend::new(targets)?;
-        if let Some(default_target) = resolved.default_target {
-            backend = backend.with_default_target(default_target)?;
-        }
-        Ok(Arc::new(backend))
-    }
-
-    // Reports the target set this backend can accept from request processors.
-    fn accepted_targets(
-        &self,
-        context: &BackendConfigContext<'_>,
-    ) -> Result<BTreeSet<LlmTargetId>> {
-        let resolved = self.resolve(context)?;
-        Ok(resolved
-            .targets
-            .into_iter()
-            .map(|target| target.id)
-            .collect())
-    }
-}
 
 /// One configured upstream target and the backend that can call it.
 #[derive(Clone)]

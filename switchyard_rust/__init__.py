@@ -37,7 +37,6 @@ if TYPE_CHECKING:
     from switchyard_rust.components import StatsLlmBackend as StatsLlmBackend
     from switchyard_rust.components import StatsRequestProcessor as StatsRequestProcessor
     from switchyard_rust.components import StatsResponseProcessor as StatsResponseProcessor
-    from switchyard_rust.components import SwitchyardConfig as SwitchyardConfig
     from switchyard_rust.core import ChatRequest as ChatRequest
     from switchyard_rust.core import ChatRequestType as ChatRequestType
     from switchyard_rust.core import ChatResponse as ChatResponse
@@ -57,7 +56,6 @@ if TYPE_CHECKING:
     from switchyard_rust.core import SwitchyardModelNotFoundError as SwitchyardModelNotFoundError
     from switchyard_rust.core import SwitchyardProcessorError as SwitchyardProcessorError
     from switchyard_rust.core import SwitchyardRuntimeError as SwitchyardRuntimeError
-    from switchyard_rust.core import SwitchyardTable as SwitchyardTable
     from switchyard_rust.core import (
         SwitchyardUnsupportedRequestTypeError as SwitchyardUnsupportedRequestTypeError,
     )
@@ -86,7 +84,6 @@ def __getattr__(name: str) -> object:
         "StatsLlmBackend",
         "StatsRequestProcessor",
         "StatsResponseProcessor",
-        "SwitchyardConfig",
     }:
         from switchyard_rust import components
 
@@ -131,10 +128,6 @@ def __getattr__(name: str) -> object:
         from switchyard_rust.core import ResponseProcessor
 
         return ResponseProcessor
-    if name == "SwitchyardTable":
-        from switchyard_rust.core import SwitchyardTable
-
-        return SwitchyardTable
     if name in {
         "SwitchyardRuntimeError",
         "SwitchyardConfigError",
@@ -183,7 +176,6 @@ __all__ = [
     "StatsLlmBackend",
     "StatsRequestProcessor",
     "StatsResponseProcessor",
-    "SwitchyardConfig",
     "SwitchyardBackendError",
     "SwitchyardConfigError",
     "SwitchyardDuplicateRegistrationError",
@@ -191,7 +183,6 @@ __all__ = [
     "SwitchyardModelNotFoundError",
     "SwitchyardProcessorError",
     "SwitchyardRuntimeError",
-    "SwitchyardTable",
     "SwitchyardUnsupportedRequestTypeError",
     "SwitchyardUpstreamError",
     "TranslationEngine",
