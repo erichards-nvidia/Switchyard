@@ -35,6 +35,14 @@ create_exception!(
     SwitchyardUnsupportedRequestTypeError,
     SwitchyardRuntimeError
 );
+// Raised by `ChatRequest.validate()` when a structurally valid body fails
+// semantic validation (e.g. an empty `messages` array). Endpoints map it to
+// a 4xx so agents can distinguish a client bug from a server failure.
+create_exception!(
+    _switchyard_rust,
+    SwitchyardInvalidRequestError,
+    SwitchyardRuntimeError
+);
 create_exception!(
     _switchyard_rust,
     SwitchyardProcessorError,
@@ -92,6 +100,7 @@ pub(crate) fn py_core_error(error: SwitchyardError) -> PyErr {
         SwitchyardError::UnsupportedRequestType { .. } => {
             SwitchyardUnsupportedRequestTypeError::new_err(message)
         }
+        SwitchyardError::InvalidRequest(_) => SwitchyardInvalidRequestError::new_err(message),
         SwitchyardError::Processor(_) => SwitchyardProcessorError::new_err(message),
         SwitchyardError::Backend(_) => SwitchyardBackendError::new_err(message),
         SwitchyardError::Upstream(_) => SwitchyardUpstreamError::new_err(message),
@@ -171,6 +180,10 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add(
         "SwitchyardUnsupportedRequestTypeError",
         py.get_type::<SwitchyardUnsupportedRequestTypeError>(),
+    )?;
+    module.add(
+        "SwitchyardInvalidRequestError",
+        py.get_type::<SwitchyardInvalidRequestError>(),
     )?;
     module.add(
         "SwitchyardProcessorError",

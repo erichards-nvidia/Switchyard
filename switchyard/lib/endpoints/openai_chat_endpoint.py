@@ -73,6 +73,9 @@ class OpenAIChatEndpoint(NemoSwitchyardEndpoint):
         ) -> Response:
             obj = request.app.state.switchyard
             chat_request = ChatRequest.openai_chat(body)
+            # Reject semantically invalid input (e.g. empty messages) at the
+            # inbound boundary; raises SwitchyardInvalidRequestError -> 400.
+            chat_request.validate()
             ctx = ProxyContext()
             attach_request_metadata(ctx, RequestMetadata.from_headers(request.headers))
             caller_key = extract_caller_api_key(request.headers)

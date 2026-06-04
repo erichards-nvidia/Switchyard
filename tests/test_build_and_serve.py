@@ -71,6 +71,17 @@ class _StubBackend(LLMBackend):
         return ChatResponse.openai_completion(completion)
 
 
+class _CountingStubBackend(_StubBackend):
+    """Variant of _StubBackend that records each call so tests can assert short-circuit."""
+
+    def __init__(self) -> None:
+        self.call_count = 0
+
+    async def call(self, ctx: ProxyContext, request: ChatRequest) -> ChatResponse:
+        self.call_count += 1
+        return await super().call(ctx, request)
+
+
 class _SentinelEndpoint(Endpoint):
     """Adds ``GET /sentinel`` so tests can verify ``extra_endpoints`` are wired."""
 
@@ -283,4 +294,91 @@ class TestInvalidRequestBody:
             headers={"Content-Type": "application/json"},
         )
         resp = await served_client.get("/health")
+        assert resp.status_code == 200
+
+
+@pytest.fixture
+async def counting_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[tuple[httpx.AsyncClient, _CountingStubBackend]]:
+    """Like served_client but exposes a call-counting backend for short-circuit checks."""
+    captured: dict[str, Any] = {}
+
+    def _fake_run(app: FastAPI, **kwargs: Any) -> None:
+        captured["app"] = app
+        captured["kwargs"] = kwargs
+
+    import uvicorn
+
+    monkeypatch.setattr(uvicorn, "run", _fake_run)
+    backend = _CountingStubBackend()
+    sw = Switchyard(backend=backend, translator=TranslationEngine())
+    server_util.build_and_serve(_ns(), sw)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=captured["app"]),
+        base_url="http://test",
+    ) as client:
+        yield client, backend
+
+
+class TestEmptyMessages:
+    """Empty messages array must short-circuit with a structured 400 before reaching the backend.
+
+    REQ-AG3: agents must distinguish client-side errors (no retry) from server failures
+    (retry). An empty messages array is a client bug — reporting it as 500 breaks
+    agent retry logic. This class pins the fix and confirms dispatch is skipped.
+    """
+
+    async def test_openai_chat_empty_messages_returns_400(
+        self,
+        counting_client: tuple[httpx.AsyncClient, _CountingStubBackend],
+    ) -> None:
+        client, backend = counting_client
+        resp = await client.post(
+            "/v1/chat/completions",
+            json={"model": "any", "messages": []},
+        )
+        assert resp.status_code == 400
+        assert resp.headers["content-type"].startswith("application/json")
+        body = resp.json()
+        assert body["error"]["type"] == "invalid_request_error"
+        assert body["error"]["code"] == "empty_messages"
+        assert "messages" in body["error"]["message"]
+        assert backend.call_count == 0, "backend must not be invoked for empty messages"
+
+    async def test_anthropic_messages_empty_messages_returns_400(
+        self,
+        counting_client: tuple[httpx.AsyncClient, _CountingStubBackend],
+    ) -> None:
+        client, backend = counting_client
+        resp = await client.post(
+            "/v1/messages",
+            json={"model": "any", "max_tokens": 16, "messages": []},
+        )
+        assert resp.status_code == 400
+        assert resp.headers["content-type"].startswith("application/json")
+        body = resp.json()
+        assert body["error"]["type"] == "invalid_request_error"
+        assert body["error"]["code"] == "empty_messages"
+        assert backend.call_count == 0, "backend must not be invoked for empty messages"
+
+    async def test_non_empty_messages_still_succeed(
+        self,
+        counting_client: tuple[httpx.AsyncClient, _CountingStubBackend],
+    ) -> None:
+        client, backend = counting_client
+        resp = await client.post(
+            "/v1/chat/completions",
+            json={"model": "any", "messages": [{"role": "user", "content": "hi"}]},
+        )
+        assert resp.status_code == 200, resp.text
+        assert backend.call_count == 1
+
+    async def test_server_stays_healthy_after_empty_messages(
+        self,
+        counting_client: tuple[httpx.AsyncClient, _CountingStubBackend],
+    ) -> None:
+        client, _ = counting_client
+        await client.post("/v1/chat/completions", json={"model": "any", "messages": []})
+        resp = await client.get("/health")
         assert resp.status_code == 200

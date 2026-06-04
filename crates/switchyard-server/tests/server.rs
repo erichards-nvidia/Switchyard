@@ -113,7 +113,7 @@ async fn empty_table_exposes_routes_but_rejects_llm_calls() -> TestResult {
         .oneshot(request(
             "POST",
             "/v1/chat/completions",
-            Some(json!({"model": "client-model", "messages": []})),
+            Some(json!({"model": "client-model", "messages": [{"role": "user", "content": "hi"}]})),
         )?)
         .await?;
 
@@ -144,7 +144,7 @@ async fn chat_completions_runs_route_and_returns_openai_body() -> TestResult {
         .oneshot(request(
             "POST",
             "/v1/chat/completions",
-            Some(json!({"model": "client-model", "messages": []})),
+            Some(json!({"model": "client-model", "messages": [{"role": "user", "content": "hi"}]})),
         )?)
         .await?;
 
@@ -166,7 +166,7 @@ async fn backend_error_returns_json_error_response() -> TestResult {
         .oneshot(request(
             "POST",
             "/v1/chat/completions",
-            Some(json!({"model": "client-model", "messages": []})),
+            Some(json!({"model": "client-model", "messages": [{"role": "user", "content": "hi"}]})),
         )?)
         .await?;
 
@@ -322,7 +322,7 @@ async fn table_state_dispatches_by_request_model_and_advertises_routes() -> Test
         .oneshot(request(
             "POST",
             "/v1/chat/completions",
-            Some(json!({"model": "beta-profile", "messages": []})),
+            Some(json!({"model": "beta-profile", "messages": [{"role": "user", "content": "hi"}]})),
         )?)
         .await?;
 
@@ -354,7 +354,7 @@ async fn table_state_rejects_missing_and_unknown_request_models() -> TestResult 
         .oneshot(request(
             "POST",
             "/v1/chat/completions",
-            Some(json!({"messages": []})),
+            Some(json!({"messages": [{"role": "user", "content": "hi"}]})),
         )?)
         .await?;
     assert_eq!(missing.status(), StatusCode::BAD_REQUEST);
@@ -367,13 +367,38 @@ async fn table_state_rejects_missing_and_unknown_request_models() -> TestResult 
         .oneshot(request(
             "POST",
             "/v1/chat/completions",
-            Some(json!({"model": "unknown-profile", "messages": []})),
+            Some(json!({"model": "unknown-profile", "messages": [{"role": "user", "content": "hi"}]})),
         )?)
         .await?;
     assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
     assert_eq!(
         json_body(unknown).await?["error"]["type"],
         "model_not_found"
+    );
+    Ok(())
+}
+
+// Empty `messages` is a client error and must be rejected with a 400 before
+// the request reaches the backend, never surfacing as an opaque upstream 5xx.
+#[tokio::test]
+async fn table_state_rejects_empty_messages_with_400() -> TestResult {
+    let backend = Arc::new(StaticBackend::new(ChatResponse::openai_completion(json!(
+        {}
+    ))));
+    let app = build_switchyard_router(state_for_model("client-model", backend)?);
+
+    let response = app
+        .oneshot(request(
+            "POST",
+            "/v1/chat/completions",
+            Some(json!({"model": "client-model", "messages": []})),
+        )?)
+        .await?;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        json_body(response).await?["error"]["type"],
+        "invalid_request_error"
     );
     Ok(())
 }
@@ -420,7 +445,7 @@ async fn streaming_chat_completions_are_sse_framed_with_done() -> TestResult {
         .oneshot(request(
             "POST",
             "/v1/chat/completions",
-            Some(json!({"model": "client-model", "messages": [], "stream": true})),
+            Some(json!({"model": "client-model", "messages": [{"role": "user", "content": "hi"}], "stream": true})),
         )?)
         .await?;
 

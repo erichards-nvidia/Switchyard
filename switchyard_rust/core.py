@@ -251,6 +251,7 @@ class _NativeModule(Protocol):
     SwitchyardDuplicateRegistrationError: type[RuntimeError]
     SwitchyardModelNotFoundError: type[RuntimeError]
     SwitchyardUnsupportedRequestTypeError: type[RuntimeError]
+    SwitchyardInvalidRequestError: type[RuntimeError]
     SwitchyardProcessorError: type[RuntimeError]
     SwitchyardBackendError: type[RuntimeError]
     SwitchyardUpstreamError: type[RuntimeError]
@@ -304,6 +305,7 @@ if TYPE_CHECKING:
         def openai_responses(cls, body: Mapping[str, Any] | JsonValue) -> ChatRequest: ...
         @classmethod
         def anthropic(cls, body: Mapping[str, Any] | JsonValue) -> ChatRequest: ...
+        def validate(self) -> None: ...
         def set_model(self, model: str) -> None: ...
         def replace_body(self, body: Mapping[str, Any] | JsonValue) -> None: ...
         def to_body(self) -> JsonValue: ...
@@ -490,6 +492,9 @@ if TYPE_CHECKING:
     class SwitchyardUnsupportedRequestTypeError(SwitchyardRuntimeError):
         """Raised when a Rust Switchyard component rejects a request format."""
 
+    class SwitchyardInvalidRequestError(SwitchyardRuntimeError):
+        """Raised when a request body fails semantic validation (e.g. empty messages)."""
+
     class SwitchyardProcessorError(SwitchyardRuntimeError):
         """Raised when a Rust Switchyard processor fails."""
 
@@ -544,6 +549,7 @@ def __getattr__(name: str) -> object:
         "SwitchyardDuplicateRegistrationError",
         "SwitchyardModelNotFoundError",
         "SwitchyardUnsupportedRequestTypeError",
+        "SwitchyardInvalidRequestError",
         "SwitchyardProcessorError",
         "SwitchyardBackendError",
         "SwitchyardUpstreamError",
@@ -730,6 +736,7 @@ __all__ = [
     "SwitchyardContextWindowExceededError",
     "SwitchyardDuplicateRegistrationError",
     "SwitchyardInvalidIdError",
+    "SwitchyardInvalidRequestError",
     "SwitchyardModelNotFoundError",
     "SwitchyardProcessorError",
     "SwitchyardRuntimeError",

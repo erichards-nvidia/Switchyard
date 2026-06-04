@@ -85,8 +85,12 @@ class AnthropicMessagesEndpoint(NemoSwitchyardEndpoint):
             ctx = ProxyContext()
             attach_request_metadata(ctx, RequestMetadata.from_headers(request.headers))
 
+            chat_request = ChatRequest.anthropic(body)
+            # Reject semantically invalid input (e.g. empty messages) at the
+            # inbound boundary; raises SwitchyardInvalidRequestError -> 400.
+            chat_request.validate()
+
             try:
-                chat_request = ChatRequest.anthropic(body)
                 result: Any = await dispatch_chat_request(obj, chat_request, ctx)
             except SwitchyardContextPoolExhaustedError as exc:
                 return context_exhausted_response(exc, inbound="anthropic")

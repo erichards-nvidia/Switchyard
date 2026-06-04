@@ -32,6 +32,12 @@ pub enum SwitchyardError {
         request_type: ChatRequestType,
     },
 
+    // Client sent a structurally valid but semantically invalid request
+    // (e.g. an empty `messages` array). Surfaced as a 4xx, never a 5xx,
+    // so agents can distinguish a client bug from a transient server failure.
+    #[error("{0}")]
+    InvalidRequest(String),
+
     #[error("processor failed: {0}")]
     Processor(String),
 

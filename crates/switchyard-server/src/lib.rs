@@ -196,6 +196,12 @@ async fn handle_llm_request(
     request: ChatRequest,
     target_format: WireFormat,
 ) -> Response {
+    // Reject structurally valid but semantically invalid input (e.g. empty
+    // `messages`) here so it fails fast with a 4xx instead of reaching the
+    // backend and surfacing as an opaque upstream 5xx.
+    if let Err(error) = request.validate() {
+        return llm_error(error);
+    }
     let mut ctx = ProxyContext::new();
     // The request model selects the route from `SwitchyardTable`; each chain
     // can then rewrite or route to a concrete upstream target.
@@ -232,7 +238,7 @@ fn llm_error(error: SwitchyardError) -> Response {
             })),
         )
             .into_response(),
-        SwitchyardError::InvalidConfig(message) => (
+        SwitchyardError::InvalidConfig(message) | SwitchyardError::InvalidRequest(message) => (
             StatusCode::BAD_REQUEST,
             Json(json!({
                 "error": {

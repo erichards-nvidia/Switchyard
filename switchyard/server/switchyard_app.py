@@ -36,7 +36,7 @@ from switchyard.lib.endpoints.responses_endpoint import (
     ResponsesEndpoint,
 )
 from switchyard.lib.endpoints.stats_endpoint import StatsEndpoint
-from switchyard_rust.core import SwitchyardTable
+from switchyard_rust.core import SwitchyardInvalidRequestError, SwitchyardTable
 
 #: Inbound LLM-serving paths whose response status codes feed the
 #: client-side outcome counter. Other routes (/v1/models, /v1/stats,
@@ -138,6 +138,20 @@ def build_switchyard_app(switchyard: Switchyard | MiddlewareRegistry | Switchyar
                 )
                 return invalid_request_response(message, code="invalid_body")
         return await request_validation_exception_handler(request, exc)
+
+    @app.exception_handler(SwitchyardInvalidRequestError)
+    async def _invalid_request_handler(
+        _request: Request, exc: SwitchyardInvalidRequestError
+    ) -> Response:
+        """Map Rust-side request validation failures to the 400 envelope.
+
+        ``ChatRequest.validate()`` (called by the inbound endpoints) raises
+        this from the Rust core when a body is structurally valid but
+        semantically invalid. The only such check today is a present-but-empty
+        ``messages`` array, so the envelope uses ``code="empty_messages"``;
+        revisit if more validations start sharing this error.
+        """
+        return invalid_request_response(str(exc), code="empty_messages")
 
     app.state.switchyard = switchyard
 

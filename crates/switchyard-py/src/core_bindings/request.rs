@@ -8,6 +8,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyType;
 use switchyard_core::{ChatRequest, ChatRequestType};
 
+use crate::errors::py_core_error;
 use crate::py_serde::{value_from_python, value_to_python};
 
 #[pyclass(name = "ChatRequestType", frozen, eq, skip_from_py_object)]
@@ -92,6 +93,17 @@ impl PyChatRequest {
         Ok(Self {
             inner: ChatRequest::anthropic(value_from_python(body)?),
         })
+    }
+
+    /// Validates the request at the inbound trust boundary.
+    ///
+    /// Kept separate from construction so internal re-wraps (e.g. the
+    /// translation engine rebuilding a request after format conversion) are
+    /// not subject to inbound-only checks. Endpoints call this explicitly on
+    /// the client-supplied request; raises ``SwitchyardInvalidRequestError``
+    /// for a present-but-empty ``messages`` array.
+    fn validate(&self) -> PyResult<()> {
+        self.inner.validate().map_err(py_core_error)
     }
 
     #[getter]

@@ -10,7 +10,7 @@ use futures_core::Stream;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::error::Result;
+use crate::error::{Result, SwitchyardError};
 
 /// Supported inbound request wire formats.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
@@ -77,6 +77,29 @@ impl ChatRequest {
     /// Creates an Anthropic Messages request.
     pub fn anthropic(body: Value) -> Self {
         Self::Anthropic(WireRequest::new(body))
+    }
+
+    /// Validates the request body before it enters the chain.
+    ///
+    /// Catches structurally valid but semantically invalid input so it
+    /// fails fast with a 4xx instead of reaching the backend and surfacing
+    /// as an opaque upstream 5xx. Currently rejects a present-but-empty
+    /// `messages` array on the message-based formats (OpenAI Chat,
+    /// Anthropic). Absent or non-array `messages` are left for the backend
+    /// to interpret; the Responses format carries `input`, not `messages`,
+    /// and is exempt.
+    pub fn validate(&self) -> Result<()> {
+        let checks_messages = matches!(self, Self::OpenAiChat(_) | Self::Anthropic(_));
+        if checks_messages {
+            if let Some(messages) = self.body().get("messages").and_then(Value::as_array) {
+                if messages.is_empty() {
+                    return Err(SwitchyardError::InvalidRequest(
+                        "messages must be a non-empty array".to_string(),
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Returns the request's tagged wire format.
@@ -252,5 +275,53 @@ impl fmt::Debug for ChatResponse {
                 f.debug_tuple("AnthropicStream").field(&"<stream>").finish()
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn validate_rejects_empty_messages_for_openai_chat() {
+        let request = ChatRequest::openai_chat(json!({"model": "m", "messages": []}));
+        match request.validate() {
+            Err(SwitchyardError::InvalidRequest(message)) => {
+                assert!(message.contains("messages must be a non-empty array"));
+            }
+            other => panic!("expected InvalidRequest, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn validate_rejects_empty_messages_for_anthropic() {
+        let request = ChatRequest::anthropic(json!({"model": "m", "messages": []}));
+        match request.validate() {
+            Err(SwitchyardError::InvalidRequest(_)) => {}
+            other => panic!("expected InvalidRequest, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn validate_accepts_non_empty_messages() {
+        let request = ChatRequest::openai_chat(
+            json!({"model": "m", "messages": [{"role": "user", "content": "hi"}]}),
+        );
+        assert!(request.validate().is_ok());
+    }
+
+    #[test]
+    fn validate_is_lenient_when_messages_absent() {
+        // Absent or non-array `messages` is left for the backend to interpret.
+        let request = ChatRequest::openai_chat(json!({"model": "m"}));
+        assert!(request.validate().is_ok());
+    }
+
+    #[test]
+    fn validate_exempts_responses_format() {
+        // The Responses format carries `input`, not `messages`.
+        let request = ChatRequest::openai_responses(json!({"model": "m", "input": "hi"}));
+        assert!(request.validate().is_ok());
     }
 }

@@ -135,8 +135,8 @@ def test_models_endpoint_lists_registered_models() -> None:
 @pytest.mark.parametrize(
     ("path", "body"),
     [
-        ("/v1/chat/completions", {"model": "registered", "messages": []}),
-        ("/v1/messages", {"model": "registered", "max_tokens": 1, "messages": []}),
+        ("/v1/chat/completions", {"model": "registered", "messages": [{"role": "user", "content": "hi"}]}),
+        ("/v1/messages", {"model": "registered", "max_tokens": 1, "messages": [{"role": "user", "content": "hi"}]}),
         ("/v1/responses", {"model": "registered", "input": "hi"}),
     ],
 )
@@ -156,8 +156,8 @@ def test_http_dispatch_uses_registered_chain(path: str, body: dict[str, object])
 @pytest.mark.parametrize(
     ("path", "body"),
     [
-        ("/v1/chat/completions", {"model": "unknown", "messages": []}),
-        ("/v1/messages", {"model": "unknown", "max_tokens": 1, "messages": []}),
+        ("/v1/chat/completions", {"model": "unknown", "messages": [{"role": "user", "content": "hi"}]}),
+        ("/v1/messages", {"model": "unknown", "max_tokens": 1, "messages": [{"role": "user", "content": "hi"}]}),
         ("/v1/responses", {"model": "unknown", "input": "hi"}),
     ],
 )
@@ -179,8 +179,8 @@ def test_http_dispatch_returns_404_for_unknown_model(
 @pytest.mark.parametrize(
     ("path", "body"),
     [
-        ("/v1/chat/completions", {"model": "missing", "messages": []}),
-        ("/v1/messages", {"model": "missing", "max_tokens": 1, "messages": []}),
+        ("/v1/chat/completions", {"model": "missing", "messages": [{"role": "user", "content": "hi"}]}),
+        ("/v1/messages", {"model": "missing", "max_tokens": 1, "messages": [{"role": "user", "content": "hi"}]}),
         ("/v1/responses", {"model": "missing", "input": "hi"}),
     ],
 )
