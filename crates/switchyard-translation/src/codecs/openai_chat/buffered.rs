@@ -10,13 +10,13 @@ use crate::codecs::{
     DecodedRequest, DecodedResponse, EncodedRequest, EncodedResponse, FormatCodec,
 };
 use crate::diagnostic::TranslationDiagnostic;
-use crate::error::Result;
+use crate::error::{Result, TranslationError};
 use crate::format::{FormatId, WireFormat};
 use crate::ir::{
-    ContentBlock, ConversationRequest, ConversationResponse, FileSource, ImageSource,
-    InstructionBlock, MediaSource, Message, OutputParams, ProviderExtensions, ReasoningParams,
-    ResponseOutput, Role, SamplingParams, StopReason, ToolCall, ToolChoice, ToolDefinition,
-    ToolResult, Usage,
+    is_known_role_name, ContentBlock, ConversationRequest, ConversationResponse, FileSource,
+    ImageSource, InstructionBlock, MediaSource, Message, OutputParams, ProviderExtensions,
+    ReasoningParams, ResponseOutput, Role, SamplingParams, StopReason, ToolCall, ToolChoice,
+    ToolDefinition, ToolResult, Usage,
 };
 use crate::policy::{DeterministicIdPolicy, TranslationPolicy};
 use crate::util::{
@@ -81,7 +81,10 @@ impl FormatCodec for OpenAiChatCodec {
                     )?;
                     continue;
                 };
-                let role = role_from_openai(message.get("role").and_then(Value::as_str));
+                let role = role_from_openai(
+                    message.get("role").and_then(Value::as_str),
+                    &format!("$.messages[{index}].role"),
+                )?;
                 let mut content = decode_openai_content(
                     message.get("content").unwrap_or(&Value::Null),
                     WireFormat::OpenAiChat,
@@ -404,13 +407,21 @@ fn prepend_openai_reasoning_blocks(content: &mut Vec<ContentBlock>, object: &Map
 }
 
 /// Decodes OpenAI role strings into normalized roles.
-pub(crate) fn role_from_openai(role: Option<&str>) -> Role {
+///
+/// Unknown role strings are rejected with [`TranslationError::InvalidValue`] so
+/// the router returns the same `invalid_value` error the provider would, rather
+/// than silently coercing an invalid role to `user`. A missing role and
+/// known-but-unmapped roles (e.g. the legacy `function` role) keep their
+/// historical mapping to `user`. `path` points at the offending field.
+pub(crate) fn role_from_openai(role: Option<&str>, path: &str) -> Result<Role> {
     match role {
-        Some("system") => Role::System,
-        Some("developer") => Role::Developer,
-        Some("assistant") => Role::Assistant,
-        Some("tool") => Role::Tool,
-        _ => Role::User,
+        Some("system") => Ok(Role::System),
+        Some("developer") => Ok(Role::Developer),
+        Some("assistant") => Ok(Role::Assistant),
+        Some("tool") => Ok(Role::Tool),
+        None => Ok(Role::User),
+        Some(other) if is_known_role_name(other) => Ok(Role::User),
+        Some(other) => Err(TranslationError::unsupported_role(path, other)),
     }
 }
 

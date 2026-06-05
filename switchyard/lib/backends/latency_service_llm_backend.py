@@ -204,9 +204,19 @@ class LatencyServiceLLMBackend(LLMBackend):
     # -- Request processing (hot path — no Latency Service call) ------------
 
     async def call(self, ctx: ProxyContext, request: ChatRequest) -> ChatResponse:
-        normalized = self._translation.request_to_any_of(
-            request, self.supported_request_types,
-        )
+        try:
+            normalized = self._translation.request_to_any_of(
+                request, self.supported_request_types,
+            )
+        except ValueError as exc:
+            # Transparent-router contract: a payload the upstream provider would
+            # reject (e.g. an unsupported message role like "api") must surface
+            # as a provider-compatible 400, not a generic 500. The Rust
+            # translation layer raises a ``ValueError`` whose message is
+            # prefixed with the stable error kind; an invalid-value rejection is
+            # recorded as an upstream 400 so the endpoint passes it through.
+            _stash_invalid_request_error(ctx, exc)
+            raise
         if not request_type_matches(normalized, ChatRequestType.OPENAI_CHAT):
             raise TypeError(
                 "LatencyServiceLLMBackend expected an OpenAI Chat request after translation"
@@ -418,6 +428,38 @@ def _format_float(value: float) -> str:
     if value.is_integer():
         return str(int(value))
     return f"{value:g}"
+
+
+# Prefix of the stringified translation error for a client-invalid payload.
+# ``TranslationError::kind()`` is the stable FFI signal for the error variant
+# (``crates/switchyard-translation/src/error.rs``); ``py_translation_error``
+# formats translation errors as ``"{kind}: {message}"``, so an invalid-value
+# rejection (e.g. an unsupported message role) is recognizable by this prefix.
+_TRANSLATION_INVALID_VALUE_PREFIX = "InvalidValue:"
+
+
+def _stash_invalid_request_error(ctx: ProxyContext, error: Exception) -> None:
+    """Record a translation invalid-value error as an upstream HTTP 400 on ``ctx``.
+
+    Mirrors the upstream-status passthrough used for provider HTTP errors: the
+    Rust executor flattens the raised exception to a generic error string, but
+    ``ctx.metadata`` survives the error path, so the endpoint's
+    ``upstream_response_from_ctx`` can return a provider-compatible 400. This is
+    a no-op for any other error (it keeps propagating and FastAPI maps it to a
+    500 as before).
+    """
+    message = str(error)
+    if not message.startswith(_TRANSLATION_INVALID_VALUE_PREFIX):
+        return
+    detail = message[len(_TRANSLATION_INVALID_VALUE_PREFIX) :].strip()
+    ctx.metadata[CTX_UPSTREAM_HTTP_STATUS] = 400
+    ctx.metadata[CTX_UPSTREAM_HTTP_BODY] = {
+        "error": {
+            "message": detail or "invalid request payload",
+            "type": "invalid_request_error",
+            "code": "invalid_value",
+        }
+    }
 
 
 def _extract_upstream_body(error: APIStatusError) -> object | None:

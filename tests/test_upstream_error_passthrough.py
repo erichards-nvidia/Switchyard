@@ -422,3 +422,108 @@ def test_rust_openai_route_upstream_401_returns_anthropic_error_shape() -> None:
         "type": "error",
         "error": {"type": "invalid_api_key", "message": "bad key"},
     }
+
+
+# ---------------------------------------------------------------------------
+# Invalid request payloads (SWITCH-595)
+# ---------------------------------------------------------------------------
+# A transparent router must reject the same payloads the upstream provider
+# would. An unsupported message role (e.g. "api") was previously coerced to
+# "user" and returned 200; it now surfaces as a provider-compatible 400 via the
+# same ctx-stash → endpoint-passthrough mechanism used for upstream HTTP errors.
+
+
+class TestInvalidRoleRejection:
+    async def test_invalid_role_stashes_400_without_upstream_call(self) -> None:
+        """An unsupported role is rejected at translation, before any upstream call."""
+        backend = _make_backend()
+        backend._clients["model-A"].acompletion = AsyncMock()
+
+        ctx = ProxyContext()
+        request = ChatRequest.openai_responses({
+            "model": "model-A",
+            "input": [{"type": "message", "role": "api", "content": "hi"}],
+        })
+        with pytest.raises(ValueError):
+            await backend.call(ctx, request)
+
+        assert ctx.metadata[CTX_UPSTREAM_HTTP_STATUS] == 400
+        body = ctx.metadata[CTX_UPSTREAM_HTTP_BODY]
+        assert isinstance(body, dict)
+        assert body["error"]["code"] == "invalid_value"
+        # The upstream must never be called for an invalid payload.
+        backend._clients["model-A"].acompletion.assert_not_awaited()
+
+    async def test_valid_role_passes_translation_and_reaches_upstream(self) -> None:
+        """A valid role must not be over-rejected — translation succeeds and the
+        request proceeds to the upstream call (no invalid-value 400 stashed)."""
+        backend = _make_backend()
+        backend._clients["model-A"].acompletion = AsyncMock(
+            side_effect=RuntimeError("reached upstream"),
+        )
+
+        ctx = ProxyContext()
+        request = ChatRequest.openai_responses({
+            "model": "model-A",
+            "input": [{"type": "message", "role": "user", "content": "hi"}],
+        })
+        with pytest.raises(RuntimeError, match="reached upstream"):
+            await backend.call(ctx, request)
+
+        assert CTX_UPSTREAM_HTTP_STATUS not in ctx.metadata
+
+
+def test_responses_invalid_role_returns_400(
+    latency_service_app: tuple[FastAPI, LatencyServiceLLMBackend],
+) -> None:
+    """role:"api" on the Responses endpoint must return 400, not a coerced 200/500."""
+    app, backend = latency_service_app
+    # No upstream stub: the request must be rejected before any upstream call.
+    backend._clients["model-A"].acompletion = AsyncMock()
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.post(
+            "/v1/responses",
+            json={
+                "model": "model-A",
+                "input": [{"type": "message", "role": "api", "content": "ping"}],
+            },
+        )
+
+    assert response.status_code == 400, (
+        f"expected invalid role to be rejected with 400; got {response.status_code}, "
+        f"body={response.text!r}"
+    )
+    body = response.json()
+    assert body["error"]["code"] == "invalid_value"
+    backend._clients["model-A"].acompletion.assert_not_awaited()
+
+
+def test_anthropic_invalid_role_returns_400(
+    latency_service_app: tuple[FastAPI, LatencyServiceLLMBackend],
+) -> None:
+    """role:"api" on the Anthropic endpoint is rejected with a 400.
+
+    The Anthropic inbound format must be translated to OpenAI Chat for the
+    latency backend, so the request is decoded and the unsupported role is
+    rejected before any upstream call. (A native OpenAI-Chat request is a
+    passthrough for this backend, so its contract is enforced upstream.)
+    """
+    app, backend = latency_service_app
+    backend._clients["model-A"].acompletion = AsyncMock()
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.post(
+            "/v1/messages",
+            json={
+                "model": "model-A",
+                "max_tokens": 16,
+                "messages": [{"role": "api", "content": "ping"}],
+            },
+        )
+
+    assert response.status_code == 400, (
+        f"expected invalid role to be rejected with 400; got {response.status_code}, "
+        f"body={response.text!r}"
+    )
+    backend._clients["model-A"].acompletion.assert_not_awaited()

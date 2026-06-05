@@ -855,3 +855,97 @@ fn json_contains_content_type(value: &Value, expected: &str) -> bool {
         _ => false,
     }
 }
+
+// --- Invalid-role rejection (SWITCH-595) ----------------------------------
+// A transparent router must reject the same payloads the upstream provider
+// would, rather than silently coercing an unknown role (e.g. "api") to `user`
+// and returning a success. Only genuinely-unknown role strings are rejected;
+// missing and known-but-unmapped roles keep their historical mapping.
+
+// Builds a single-message request body for `format` carrying `role`.
+fn single_message_request(format: WireFormat, role: &str) -> Value {
+    if format == WireFormat::OpenAiResponses {
+        json!({
+            "model": "gpt-4o",
+            "input": [{"type": "message", "role": role, "content": "hi"}],
+        })
+    } else {
+        json!({
+            "model": "gpt-4o",
+            "max_tokens": 16,
+            "messages": [{"role": role, "content": "hi"}],
+        })
+    }
+}
+
+#[test]
+fn openai_chat_request_rejects_unknown_role() {
+    let engine = TranslationEngine::default();
+    let body = single_message_request(WireFormat::OpenAiChat, "api");
+    match engine.translate_request(
+        WireFormat::OpenAiChat,
+        WireFormat::OpenAiChat,
+        &body,
+        &TranslationPolicy::default(),
+    ) {
+        Ok(output) => panic!("unknown role must be rejected, got Ok: {output:?}"),
+        Err(err) => {
+            assert_eq!(err.kind(), "InvalidValue");
+            assert!(
+                err.to_string().contains("api"),
+                "error should name the offending value: {err}"
+            );
+        }
+    }
+}
+
+#[test]
+fn openai_responses_request_rejects_unknown_role() {
+    let engine = TranslationEngine::default();
+    let body = single_message_request(WireFormat::OpenAiResponses, "api");
+    match engine.translate_request(
+        WireFormat::OpenAiResponses,
+        WireFormat::OpenAiChat,
+        &body,
+        &TranslationPolicy::default(),
+    ) {
+        Ok(output) => panic!("unknown role must be rejected, got Ok: {output:?}"),
+        Err(err) => assert_eq!(err.kind(), "InvalidValue"),
+    }
+}
+
+#[test]
+fn anthropic_request_rejects_unknown_role() {
+    let engine = TranslationEngine::default();
+    let body = single_message_request(WireFormat::AnthropicMessages, "api");
+    match engine.translate_request(
+        WireFormat::AnthropicMessages,
+        WireFormat::OpenAiChat,
+        &body,
+        &TranslationPolicy::default(),
+    ) {
+        Ok(output) => panic!("unknown role must be rejected, got Ok: {output:?}"),
+        Err(err) => assert_eq!(err.kind(), "InvalidValue"),
+    }
+}
+
+// Codex/cross-format safety: a known (if legacy) role such as OpenAI's
+// `function` must NOT be rejected — it keeps its historical coercion to
+// `user`. Only genuinely-unknown strings are rejected.
+#[test]
+fn openai_chat_request_accepts_legacy_function_role() {
+    let engine = TranslationEngine::default();
+    let body = json!({
+        "model": "gpt-4o",
+        "messages": [{"role": "function", "name": "lookup", "content": "ok"}],
+    });
+    match engine.translate_request(
+        WireFormat::OpenAiChat,
+        WireFormat::OpenAiChat,
+        &body,
+        &TranslationPolicy::default(),
+    ) {
+        Ok(_) => {}
+        Err(err) => panic!("known legacy role must be accepted, got error: {err}"),
+    }
+}

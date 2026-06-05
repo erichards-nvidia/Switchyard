@@ -31,6 +31,9 @@ pub enum TranslationError {
     #[error("unknown field rejected at {path}")]
     UnknownField { path: String },
 
+    #[error("invalid value at {path}: {message}")]
+    InvalidValue { path: String, message: String },
+
     #[error("{0}")]
     Other(String),
 }
@@ -44,7 +47,24 @@ impl TranslationError {
             Self::UnsupportedTranslation { .. } => "UnsupportedTranslation",
             Self::LossyConversion(_) => "LossyConversion",
             Self::UnknownField { .. } => "UnknownField",
+            Self::InvalidValue { .. } => "InvalidValue",
             Self::Other(_) => "Other",
+        }
+    }
+
+    /// Builds an [`TranslationError::InvalidValue`] for an unsupported message
+    /// role. A transparent router must reject the same payloads the upstream
+    /// provider would: an unknown role string (e.g. `"api"`) should surface as
+    /// an `invalid_value`-style error rather than being silently coerced to
+    /// `user`. `path` is a JSON-path pointer to the offending field so the
+    /// error reads like a provider validation error.
+    pub fn unsupported_role(path: impl Into<String>, value: &str) -> Self {
+        Self::InvalidValue {
+            path: path.into(),
+            message: format!(
+                "Invalid value: {value:?}. Supported message roles are \
+                 system, developer, user, assistant, tool."
+            ),
         }
     }
 }

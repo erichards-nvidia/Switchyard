@@ -11,13 +11,13 @@ use crate::codecs::{
     DecodedRequest, DecodedResponse, EncodedRequest, EncodedResponse, FormatCodec,
 };
 use crate::diagnostic::TranslationDiagnostic;
-use crate::error::Result;
+use crate::error::{Result, TranslationError};
 use crate::format::{FormatId, WireFormat};
 use crate::ir::{
-    ContentBlock, ConversationRequest, ConversationResponse, FileSource, ImageSource,
-    InstructionBlock, MediaSource, Message, OutputParams, ProviderExtensions, ReasoningParams,
-    ResponseOutput, Role, SamplingParams, StopReason, ToolCall, ToolChoice, ToolDefinition,
-    ToolResult, Usage,
+    is_known_role_name, ContentBlock, ConversationRequest, ConversationResponse, FileSource,
+    ImageSource, InstructionBlock, MediaSource, Message, OutputParams, ProviderExtensions,
+    ReasoningParams, ResponseOutput, Role, SamplingParams, StopReason, ToolCall, ToolChoice,
+    ToolDefinition, ToolResult, Usage,
 };
 use crate::policy::{DeterministicIdPolicy, TranslationPolicy};
 use crate::util::sanitize_anthropic_tool_use_id;
@@ -91,9 +91,21 @@ impl FormatCodec for AnthropicMessagesCodec {
                     )?;
                     continue;
                 };
+                // Request decoding enforces the provider contract: an unknown
+                // role is rejected rather than coerced to `user`. Anthropic
+                // Messages only defines `user`/`assistant`, but other known
+                // role names stay lenient (mapped to `user`) to preserve
+                // historical cross-format behaviour.
                 let role = match message.get("role").and_then(Value::as_str) {
                     Some("assistant") => Role::Assistant,
-                    _ => Role::User,
+                    None => Role::User,
+                    Some(other) if is_known_role_name(other) => Role::User,
+                    Some(other) => {
+                        return Err(TranslationError::unsupported_role(
+                            format!("$.messages[{index}].role"),
+                            other,
+                        ));
+                    }
                 };
                 generated_id += 1;
                 let content = decode_anthropic_content(

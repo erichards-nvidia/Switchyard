@@ -13,12 +13,12 @@ use crate::codecs::{
     DecodedRequest, DecodedResponse, EncodedRequest, EncodedResponse, FormatCodec,
 };
 use crate::diagnostic::TranslationDiagnostic;
-use crate::error::Result;
+use crate::error::{Result, TranslationError};
 use crate::format::{FormatId, WireFormat};
 use crate::ir::{
-    ContentBlock, ConversationRequest, ConversationResponse, MediaSource, Message, OutputParams,
-    ProviderExtensions, ReasoningParams, ResponseOutput, Role, SamplingParams, StopReason,
-    ToolCall, ToolChoice, ToolDefinition, ToolResult, Usage,
+    is_known_role_name, ContentBlock, ConversationRequest, ConversationResponse, MediaSource,
+    Message, OutputParams, ProviderExtensions, ReasoningParams, ResponseOutput, Role,
+    SamplingParams, StopReason, ToolCall, ToolChoice, ToolDefinition, ToolResult, Usage,
 };
 use crate::policy::{DeterministicIdPolicy, TranslationPolicy};
 use crate::util::{
@@ -287,7 +287,10 @@ fn decode_responses_input(
                 match item.get("type").and_then(Value::as_str) {
                     Some("message") => {
                         let message = Message {
-                            role: role_from_responses(item.get("role").and_then(Value::as_str)),
+                            role: request_role_from_responses(
+                                item.get("role").and_then(Value::as_str),
+                                &format!("$.input[{index}].role"),
+                            )?,
                             content: decode_responses_content(
                                 item.get("content").unwrap_or(&Value::Null),
                             ),
@@ -564,13 +567,33 @@ fn decode_responses_content(value: &Value) -> Vec<ContentBlock> {
     }
 }
 
-// Decodes Responses role strings into normalized roles.
+// Decodes Responses role strings into normalized roles. Used for decoding
+// provider *responses*, which stay lenient — an unexpected role from upstream
+// is coerced to `user` rather than failing the whole response.
 fn role_from_responses(role: Option<&str>) -> Role {
     match role {
         Some("assistant") => Role::Assistant,
         Some("system") => Role::System,
         Some("developer") => Role::Developer,
         _ => Role::User,
+    }
+}
+
+// Decodes a Responses *request* message role, enforcing the provider contract.
+//
+// Unlike `role_from_responses` (used for provider responses), request decoding
+// rejects an unknown role such as "api" with [`TranslationError::InvalidValue`]
+// so the router surfaces the same `invalid_value` error the provider would,
+// instead of silently coercing it to `user`. A missing role and
+// known-but-unmapped roles keep their historical mapping to `user`.
+fn request_role_from_responses(role: Option<&str>, path: &str) -> Result<Role> {
+    match role {
+        Some("assistant") => Ok(Role::Assistant),
+        Some("system") => Ok(Role::System),
+        Some("developer") => Ok(Role::Developer),
+        None => Ok(Role::User),
+        Some(other) if is_known_role_name(other) => Ok(Role::User),
+        Some(other) => Err(TranslationError::unsupported_role(path, other)),
     }
 }
 
