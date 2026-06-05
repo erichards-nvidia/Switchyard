@@ -12,8 +12,6 @@ Mirrors :mod:`tests.test_launch_codex`; the per-launch transient
 workspace replaces codex's ``-c`` provider overrides.
 """
 
-from __future__ import annotations
-
 import json
 import subprocess
 from pathlib import Path
@@ -358,7 +356,7 @@ def _mock_ready_and_tty(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(
         "switchyard.cli.launchers.openclaw_launcher.configure_debug_file_logging",
-        lambda *, display_model: tmp_path / "switchyard.log",
+        lambda display_model: tmp_path / "switchyard.log",
     )
 
 
@@ -661,11 +659,15 @@ class TestLaunchOpenclaw:
             StatsResponseProcessor,
         )
 
+        model = "nvidia/moonshotai/kimi-k2.5"
         captured_switchyard: dict = {}
 
-        def stub_spawn(switchyard, port):
-            captured_switchyard["switchyard"] = switchyard
-            captured_switchyard["backend"] = switchyard._backend
+        def stub_spawn(app, port):
+            assert isinstance(app, MiddlewareRegistry)
+            chain = app.lookup_switchyard(model)
+            captured_switchyard["app"] = app
+            captured_switchyard["switchyard"] = chain
+            captured_switchyard["backend"] = chain._backend
             return _make_fake_server(started=True), MagicMock()
 
         monkeypatch.setattr(
@@ -691,11 +693,14 @@ class TestLaunchOpenclaw:
         )
 
         launch_openclaw(
-            model="nvidia/moonshotai/kimi-k2.5",
+            model=model,
             base_url="https://inference-api.nvidia.com/v1",
             api_key="sk-test",
             port=None, timeout=None, openclaw_args=[],
         )
+        registry = captured_switchyard["app"]
+        assert registry.registered_models() == [model]
+        assert registry.default_model() == model
         assert isinstance(captured_switchyard["backend"], StatsLlmBackend)
         assert [
             item.value
@@ -841,6 +846,7 @@ class TestLaunchOpenclaw:
             "primary/model",
             "extras/yaml-only",
         ]
+        assert registry.default_model() == "primary/model"
         # The YAML-registered model lands in the openclaw.json catalog too.
         config = captured_switchyard["config"]
         catalog_ids = [

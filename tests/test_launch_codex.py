@@ -13,8 +13,6 @@ the proxy process and live stats footer, while harness-specific tests stay
 split by child process.
 """
 
-from __future__ import annotations
-
 import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -281,7 +279,7 @@ def _mock_ready_and_tty(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(
         "switchyard.cli.launchers.codex_cli_launcher.configure_debug_file_logging",
-        lambda *, display_model: tmp_path / "switchyard.log",
+        lambda display_model: tmp_path / "switchyard.log",
     )
     monkeypatch.setattr(
         "switchyard.cli.launchers.codex_model_catalog._load_codex_model_template",
@@ -559,11 +557,15 @@ class TestLaunchCodex:
             StatsResponseProcessor,
         )
 
+        model = "nvidia/moonshotai/kimi-k2.5"
         captured_switchyard: dict = {}
 
-        def stub_spawn(switchyard, port):
-            captured_switchyard["switchyard"] = switchyard
-            captured_switchyard["backend"] = switchyard._backend
+        def stub_spawn(app, port):
+            assert isinstance(app, MiddlewareRegistry)
+            chain = app.lookup_switchyard(model)
+            captured_switchyard["app"] = app
+            captured_switchyard["switchyard"] = chain
+            captured_switchyard["backend"] = chain._backend
             return _make_fake_server(started=True), MagicMock()
 
         monkeypatch.setattr(
@@ -584,11 +586,14 @@ class TestLaunchCodex:
         )
 
         launch_codex(
-            model="nvidia/moonshotai/kimi-k2.5",
+            model=model,
             base_url="https://inference-api.nvidia.com/v1",
             api_key="sk-test",
             port=None, timeout=None, codex_args=[],
         )
+        registry = captured_switchyard["app"]
+        assert registry.registered_models() == [model]
+        assert registry.default_model() == model
         assert isinstance(captured_switchyard["backend"], StatsLlmBackend)
         assert [
             item.value
@@ -732,5 +737,6 @@ class TestLaunchCodex:
             "primary/model",
             "extras/yaml-only",
         ]
+        assert registry.default_model() == "primary/model"
         registry.lookup_switchyard("extras/yaml-only")
         registry.lookup_switchyard("primary/model")

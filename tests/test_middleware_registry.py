@@ -3,8 +3,6 @@
 
 """Tests for MiddlewareRegistry model-based HTTP dispatch."""
 
-from __future__ import annotations
-
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -16,7 +14,10 @@ from switchyard.lib.endpoints.anthropic_messages_endpoint import (
 )
 from switchyard.lib.endpoints.openai_chat_endpoint import OpenAIChatEndpoint
 from switchyard.lib.endpoints.responses_endpoint import ResponsesEndpoint
+from switchyard.lib.factories.random_routing import BackendFormat, LlmTarget
 from switchyard.lib.middleware_registry import MiddlewareRegistry
+from switchyard.lib.registry_builders import build_passthrough_registry
+from switchyard.lib.stats_accumulator import StatsAccumulator
 from switchyard.lib.switchyard import Switchyard
 from switchyard.server.switchyard_app import build_switchyard_app
 
@@ -67,6 +68,19 @@ class TestMiddlewareRegistry:
         registry.register("second", _make_chain("second"))
 
         assert registry.registered_models() == ["first", "second"]
+
+    def test_explicit_default_can_differ_from_registration_order(self) -> None:
+        registry = MiddlewareRegistry()
+        registry.register("first", _make_chain("first"))
+        registry.register("second", _make_chain("second"), default=True)
+
+        assert registry.default_model() == "second"
+
+        registry.set_default_model("first")
+        assert registry.default_model() == "first"
+
+        with pytest.raises(KeyError):
+            registry.set_default_model("missing")
 
     def test_state_key_matches_switchyard(self) -> None:
         assert MiddlewareRegistry.state_key == Switchyard.state_key == "switchyard"
@@ -123,6 +137,11 @@ def test_models_endpoint_lists_registered_models() -> None:
     body = response.json()
     assert body["object"] == "list"
     assert body["has_more"] is False
+    assert body["default_model"] == "switchyard-default-random-12345678"
+    assert body["model_pool"] == [
+        "switchyard-default-random-12345678",
+        "strong/model",
+    ]
     assert [item["id"] for item in body["data"]] == [
         "switchyard-default-random-12345678",
         "strong/model",
@@ -130,6 +149,101 @@ def test_models_endpoint_lists_registered_models() -> None:
     assert body["data"][0]["display_name"] == "Switchyard random routing"
     assert body["data"][0]["description"] == "Random routes strong and weak."
     assert body["data"][0]["switchyard"]["recipe"] == "random_routing"
+    assert body["data"][0]["capabilities"]["streaming"] is True
+    assert body["data"][0]["capabilities"]["supported_inbound_formats"] == [
+        "openai-chat-completions",
+        "openai-responses",
+        "anthropic-messages",
+    ]
+
+
+def test_models_endpoint_uses_registry_default_model() -> None:
+    registry = MiddlewareRegistry()
+    registry.register("strong/model", _make_chain("strong"))
+    registry.register("weak/model", _make_chain("weak"))
+    registry.register("switchyard-route", _make_chain("random"), default=True)
+
+    with TestClient(build_switchyard_app(registry), raise_server_exceptions=False) as client:
+        response = client.get("/v1/models?limit=1000")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["first_id"] == "strong/model"
+    assert body["default_model"] == "switchyard-route"
+    assert body["model_pool"] == [
+        "strong/model",
+        "weak/model",
+        "switchyard-route",
+    ]
+    assert [item["id"] for item in body["data"]] == [
+        "strong/model",
+        "weak/model",
+        "switchyard-route",
+    ]
+
+
+def test_models_endpoint_lists_discovered_catalog_models() -> None:
+    def discover(base_url: str, api_key: str) -> list[str]:
+        assert base_url == "https://primary.example/v1"
+        assert api_key == "k-primary"
+        return ["catalog/a", "catalog/b"]
+
+    registry = build_passthrough_registry(
+        (
+            LlmTarget(
+                model="configured/model",
+                format=BackendFormat.AUTO,
+                api_key="k-primary",
+                base_url="https://primary.example/v1",
+            ),
+        ),
+        StatsAccumulator(),
+        discovery_fn=discover,
+    )
+
+    with TestClient(build_switchyard_app(registry), raise_server_exceptions=False) as client:
+        response = client.get("/v1/models")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["model_pool"] == [
+        "configured/model",
+        "catalog/a",
+        "catalog/b",
+    ]
+    assert [item["switchyard"]["source"] for item in body["data"]] == [
+        "configured",
+        "discovered",
+        "discovered",
+    ]
+
+
+def test_models_endpoint_returns_static_models_and_warning_when_discovery_fails() -> None:
+    def discover(_base_url: str, _api_key: str) -> list[str]:
+        raise RuntimeError("catalog timed out")
+
+    registry = build_passthrough_registry(
+        (
+            LlmTarget(
+                model="configured/model",
+                format=BackendFormat.AUTO,
+                api_key="k-primary",
+                base_url="https://primary.example/v1",
+            ),
+        ),
+        StatsAccumulator(),
+        discovery_fn=discover,
+    )
+
+    with TestClient(build_switchyard_app(registry), raise_server_exceptions=False) as client:
+        response = client.get("/v1/models")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["model_pool"] == ["configured/model"]
+    assert body["warnings"] == [
+        "Model discovery failed for https://primary.example/v1: catalog timed out"
+    ]
 
 
 @pytest.mark.parametrize(

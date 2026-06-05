@@ -22,8 +22,6 @@ dependencies. Pass ``discovery_fn=None`` (the default) to skip discovery
 entirely.
 """
 
-from __future__ import annotations
-
 import hashlib
 import logging
 from collections.abc import Callable, Sequence
@@ -44,7 +42,7 @@ from switchyard.lib.switchyard import Switchyard
 logger = logging.getLogger(__name__)
 
 #: Callable that returns the model ids advertised by an OpenAI-compatible
-#: ``GET /models`` endpoint. Returns an empty list on failure.
+#: ``GET /models`` endpoint. Builders record a non-fatal warning if it raises.
 DiscoveryFn: TypeAlias = Callable[[str, str], list[str]]
 
 
@@ -70,7 +68,6 @@ def random_routing_virtual_model_id(config: RandomRoutingConfig) -> str:
 def build_random_routing_switchyard(
     config: RandomRoutingConfig,
     stats: StatsAccumulator,
-    *,
     pre_routing_request_processors: Sequence[RequestProcessor] = (),
     extra_response_processors: Sequence[ResponseProcessor] = (),
 ) -> Switchyard:
@@ -86,7 +83,6 @@ def build_random_routing_switchyard(
 def build_tier_passthrough_switchyard(
     tier: LlmTarget,
     stats: StatsAccumulator,
-    *,
     enable_stats: bool = True,
     extra_request_processors: Sequence[RequestProcessor] = (),
     extra_response_processors: Sequence[ResponseProcessor] = (),
@@ -101,10 +97,28 @@ def build_tier_passthrough_switchyard(
     )
 
 
+def build_single_model_registry(
+    model: str,
+    switchyard: Switchyard,
+    metadata_source: str = "configured",
+) -> MiddlewareRegistry:
+    """Wrap one pre-built chain in a registry so ``/v1/models`` can list it."""
+    registry = MiddlewareRegistry()
+    registry.register(
+        model,
+        switchyard,
+        metadata={
+            "description": f"Direct Switchyard route to {model}.",
+            "switchyard": {"recipe": "passthrough", "source": metadata_source},
+        },
+        default=True,
+    )
+    return registry
+
+
 def build_passthrough_registry(
     tiers: Sequence[LlmTarget],
     stats: StatsAccumulator,
-    *,
     enable_stats: bool = True,
     discovery_fn: DiscoveryFn | None = None,
     pre_routing_request_processors: Sequence[RequestProcessor] = (),
@@ -131,7 +145,6 @@ def build_passthrough_registry(
 
     def _register_passthrough(
         tier: LlmTarget,
-        *,
         source: str,
         description: str,
     ) -> None:
@@ -171,9 +184,21 @@ def build_passthrough_registry(
 
         cache_key = (tier.endpoint.base_url, tier.endpoint.api_key)
         if cache_key not in catalog_cache:
-            catalog_cache[cache_key] = discovery_fn(
-                tier.endpoint.base_url, tier.endpoint.api_key,
-            )
+            try:
+                catalog_cache[cache_key] = discovery_fn(
+                    tier.endpoint.base_url, tier.endpoint.api_key,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Could not hydrate model catalog from %s: %s",
+                    tier.endpoint.base_url,
+                    exc,
+                )
+                registry.add_model_listing_warning(
+                    "Model discovery failed for "
+                    f"{tier.endpoint.base_url}: {exc}"
+                )
+                catalog_cache[cache_key] = []
 
         for model_id in catalog_cache[cache_key]:
             if not model_id or model_id in registry.registered_models():
@@ -200,7 +225,6 @@ def build_passthrough_registry(
 def register_random_routing_policy(
     registry: MiddlewareRegistry,
     config: RandomRoutingConfig,
-    *,
     random_routing_switchyard: Switchyard,
     routing_model: str | None = None,
 ) -> str:
@@ -228,6 +252,7 @@ def register_random_routing_policy(
                 "strong_probability": config.strong_probability,
             },
         },
+        default=True,
     )
     return virtual_model
 
@@ -235,7 +260,6 @@ def register_random_routing_policy(
 def build_random_routing_registry(
     config: RandomRoutingConfig,
     stats: StatsAccumulator,
-    *,
     random_routing_switchyard: Switchyard,
     routing_model: str | None = None,
     discovery_fn: DiscoveryFn | None = None,
@@ -284,7 +308,6 @@ def deterministic_routing_virtual_model_id(
 def build_deterministic_routing_switchyard(
     config: DeterministicRoutingConfig,
     stats: StatsAccumulator,
-    *,
     pre_routing_request_processors: Sequence[RequestProcessor] = (),
     extra_response_processors: Sequence[ResponseProcessor] = (),
 ) -> Switchyard:
@@ -300,7 +323,6 @@ def build_deterministic_routing_switchyard(
 def register_deterministic_routing_policy(
     registry: MiddlewareRegistry,
     config: DeterministicRoutingConfig,
-    *,
     deterministic_routing_switchyard: Switchyard,
     routing_model: str | None = None,
 ) -> str:
@@ -330,6 +352,7 @@ def register_deterministic_routing_policy(
                 "classifier_min_confidence": config.classifier_min_confidence,
             },
         },
+        default=True,
     )
     return virtual_model
 
@@ -337,7 +360,6 @@ def register_deterministic_routing_policy(
 def build_deterministic_routing_registry(
     config: DeterministicRoutingConfig,
     stats: StatsAccumulator,
-    *,
     deterministic_routing_switchyard: Switchyard,
     routing_model: str | None = None,
     discovery_fn: DiscoveryFn | None = None,
@@ -382,7 +404,6 @@ def plan_execute_virtual_model_id(config: PlanExecuteConfig) -> str:
 def build_plan_execute_switchyard(
     config: PlanExecuteConfig,
     stats: StatsAccumulator,
-    *,
     pre_routing_request_processors: Sequence[RequestProcessor] = (),
     extra_response_processors: Sequence[ResponseProcessor] = (),
 ) -> Switchyard:
@@ -398,7 +419,6 @@ def build_plan_execute_switchyard(
 def register_plan_execute_policy(
     registry: MiddlewareRegistry,
     config: PlanExecuteConfig,
-    *,
     plan_execute_switchyard: Switchyard,
     routing_model: str | None = None,
 ) -> str:
@@ -426,6 +446,7 @@ def register_plan_execute_policy(
                 "cadence_n": config.cadence_n,
             },
         },
+        default=True,
     )
     return virtual_model
 
@@ -433,7 +454,6 @@ def register_plan_execute_policy(
 def build_plan_execute_registry(
     config: PlanExecuteConfig,
     stats: StatsAccumulator,
-    *,
     plan_execute_switchyard: Switchyard,
     routing_model: str | None = None,
     discovery_fn: DiscoveryFn | None = None,
@@ -472,6 +492,7 @@ __all__ = [
     "build_plan_execute_switchyard",
     "build_random_routing_registry",
     "build_random_routing_switchyard",
+    "build_single_model_registry",
     "build_tier_passthrough_switchyard",
     "deterministic_routing_virtual_model_id",
     "plan_execute_virtual_model_id",

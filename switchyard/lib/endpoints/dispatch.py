@@ -3,8 +3,6 @@
 
 """Shared endpoint dispatch for Python chains and model registries."""
 
-from __future__ import annotations
-
 from typing import Any, cast
 
 from fastapi.responses import JSONResponse, Response
@@ -77,3 +75,17 @@ def model_entries(app_state: object) -> list[dict[str, Any]]:
     if isinstance(app_state, MiddlewareRegistry):
         return app_state.registered_model_entries()
     return []
+
+
+def model_listing_warnings(app_state: object) -> list[str]:
+    """Return non-fatal model listing warnings for registry-backed apps."""
+    if isinstance(app_state, MiddlewareRegistry):
+        return app_state.model_listing_warnings()
+    return []
+
+
+def model_listing_default(app_state: object) -> str | None:
+    """Return the default model id advertised by ``GET /v1/models``."""
+    if isinstance(app_state, MiddlewareRegistry):
+        return app_state.default_model()
+    return None

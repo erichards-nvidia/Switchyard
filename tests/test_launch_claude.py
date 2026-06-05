@@ -9,8 +9,6 @@ request processor, and the ``claude`` binary lookup. Real uvicorn and
 spawn a child process.
 """
 
-from __future__ import annotations
-
 import argparse
 import asyncio
 import logging
@@ -178,7 +176,7 @@ def _mock_probe(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(
         "switchyard.cli.launchers.claude_code_launcher.configure_debug_file_logging",
-        lambda *, display_model: tmp_path / "switchyard.log",
+        lambda display_model: tmp_path / "switchyard.log",
     )
     # pytest redirects stdin to a pseudofile with no real fd;
     # isatty would raise UnsupportedOperation — force non-TTY mode.
@@ -485,11 +483,15 @@ class TestLaunchClaude:
             lambda **_: True,
         )
 
+        model = "aws/anthropic/bedrock-claude-opus-4-6"
         captured_switchyard: dict = {}
 
-        def stub_spawn(switchyard, port):
-            captured_switchyard["switchyard"] = switchyard
-            captured_switchyard["backend"] = switchyard._backend
+        def stub_spawn(app, port):
+            assert isinstance(app, MiddlewareRegistry)
+            chain = app.lookup_switchyard(model)
+            captured_switchyard["app"] = app
+            captured_switchyard["switchyard"] = chain
+            captured_switchyard["backend"] = chain._backend
             fake_server = _make_fake_server(started=True)
             return fake_server, MagicMock()
 
@@ -511,11 +513,15 @@ class TestLaunchClaude:
         )
 
         launch_claude(
-            model="aws/anthropic/bedrock-claude-opus-4-6",
+            model=model,
             base_url="https://inference-api.nvidia.com/v1",
             api_key="sk-test",
             port=None, timeout=None, claude_args=[],
         )
+        registry = captured_switchyard["app"]
+        assert registry.registered_models() == [f"claude-{model}", model]
+        assert registry.default_model() == model
+        assert registry.lookup_switchyard(f"claude-{model}") is registry.lookup_switchyard(model)
         backend = captured_switchyard["backend"]
         assert isinstance(backend, StatsLlmBackend)
         assert [item.value for item in backend.supported_request_types] == ["anthropic"]
@@ -529,11 +535,15 @@ class TestLaunchClaude:
         from switchyard.lib.backends.stats_llm_backend import StatsLlmBackend
         # Default autouse fixture already sets probe to False; no override needed.
 
+        model = "nvidia/moonshotai/kimi-k2.5"
         captured_switchyard: dict = {}
 
-        def stub_spawn(switchyard, port):
-            captured_switchyard["switchyard"] = switchyard
-            captured_switchyard["backend"] = switchyard._backend
+        def stub_spawn(app, port):
+            assert isinstance(app, MiddlewareRegistry)
+            chain = app.lookup_switchyard(model)
+            captured_switchyard["app"] = app
+            captured_switchyard["switchyard"] = chain
+            captured_switchyard["backend"] = chain._backend
             fake_server = _make_fake_server(started=True)
             return fake_server, MagicMock()
 
@@ -555,11 +565,15 @@ class TestLaunchClaude:
         )
 
         launch_claude(
-            model="nvidia/moonshotai/kimi-k2.5",
+            model=model,
             base_url="https://inference-api.nvidia.com/v1",
             api_key="sk-test",
             port=None, timeout=None, claude_args=[],
         )
+        registry = captured_switchyard["app"]
+        assert registry.registered_models() == [f"claude-{model}", model]
+        assert registry.default_model() == model
+        assert registry.lookup_switchyard(f"claude-{model}") is registry.lookup_switchyard(model)
         backend = captured_switchyard["backend"]
         assert isinstance(backend, StatsLlmBackend)
         assert [item.value for item in backend.supported_request_types] == ["openai_chat"]
@@ -644,8 +658,13 @@ class TestLaunchClaude:
             "extras/yaml-only",
         ]
         # Alias and original resolve to the same chain object.
-        assert registry.lookup_switchyard("claude-extras/yaml-only") is registry.lookup_switchyard("extras/yaml-only")
-        assert registry.lookup_switchyard("claude-primary/model") is registry.lookup_switchyard("primary/model")
+        assert registry.default_model() == "primary/model"
+        assert registry.lookup_switchyard("claude-extras/yaml-only") is registry.lookup_switchyard(
+            "extras/yaml-only"
+        )
+        assert registry.lookup_switchyard("claude-primary/model") is registry.lookup_switchyard(
+            "primary/model"
+        )
 
     def test_proxy_never_ready_returns_error(self, monkeypatch):
         fake_server = _make_fake_server(started=False)  # never flips to True
@@ -744,11 +763,10 @@ def _strip_ansi(s: str) -> str:
 
 def _record_stats(
     stats: StatsAccumulator,
-    *,
     model: str,
-    tier: str | None = None,
     prompt_tokens: int,
     completion_tokens: int,
+    tier: str | None = None,
 ) -> None:
     async def _record() -> None:
         await stats.record_success(model=model, tier=tier)
@@ -979,7 +997,7 @@ class TestServeRoutingProfilesFallback:
 
         captured: dict = {}
 
-        def fake_build_and_serve(args, registry, *, inbound_default):
+        def fake_build_and_serve(args, registry, inbound_default):
             captured["registered_models"] = registry.registered_models()
             captured["inbound_default"] = inbound_default
 
@@ -1005,7 +1023,7 @@ class TestServeRoutingProfilesFallback:
 
         captured: dict = {}
 
-        def fake_build_and_serve(args, registry, *, inbound_default):
+        def fake_build_and_serve(args, registry, inbound_default):
             captured["routing_profiles"] = args.routing_profiles
 
         monkeypatch.setattr(
@@ -1066,7 +1084,7 @@ class TestConfigurePersistsRoutingProfiles:
         )
         monkeypatch.setattr(
             "switchyard.cli.configure_command.discover_models",
-            lambda base_url, api_key, *, disabled: ["model-a"],
+            lambda base_url, api_key, disabled: ["model-a"],
         )
 
         parser = _build_parser()
@@ -1215,7 +1233,7 @@ class TestConfigurePersistsRoutingProfiles:
         )
         monkeypatch.setattr(
             "switchyard.cli.configure_command.discover_models",
-            lambda base_url, api_key, *, disabled: ["model-a"],
+            lambda base_url, api_key, disabled: ["model-a"],
         )
 
         parser = _build_parser()
@@ -1246,7 +1264,7 @@ class TestConfigurePersistsRoutingProfiles:
         )
         monkeypatch.setattr(
             "switchyard.cli.configure_command.discover_models",
-            lambda base_url, api_key, *, disabled: ["model-a"],
+            lambda base_url, api_key, disabled: ["model-a"],
         )
 
         parser = _build_parser()

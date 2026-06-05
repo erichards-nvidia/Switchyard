@@ -31,8 +31,6 @@ Routing mode is auto-selected at startup by the generic
 translation.
 """
 
-from __future__ import annotations
-
 import logging
 import os
 import shutil
@@ -40,12 +38,12 @@ import subprocess
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import uvicorn
 
 from switchyard.cli.launchers.claude_alias import claude_alias_for, de_claude_alias
 from switchyard.cli.launchers.launch_intake_config import (
+    LaunchIntakeConfig,
     build_intake_processors,
     print_intake_warning,
 )
@@ -69,21 +67,19 @@ from switchyard.lib.backends.llm_target import (
     BackendFormat,
     LlmTarget,
 )
+from switchyard.lib.factories.deterministic_routing import (
+    DeterministicRoutingConfig,
+)
 from switchyard.lib.middleware_registry import SwitchyardApp
 from switchyard.lib.processors.model_rewrite_request_processor import (
     ModelRewriteRequestProcessor,
 )
 from switchyard.lib.recipes import SwitchyardRecipes
+from switchyard.lib.registry_builders import build_single_model_registry
+from switchyard.lib.roles import RequestProcessor, ResponseProcessor
 from switchyard.lib.stats_accumulator import StatsAccumulator
 from switchyard.lib.switchyard import Switchyard
 from switchyard.server.shell_tui import ShellTUI
-
-if TYPE_CHECKING:
-    from switchyard.cli.launchers.launch_intake_config import LaunchIntakeConfig
-    from switchyard.lib.factories.deterministic_routing import (
-        DeterministicRoutingConfig,
-    )
-    from switchyard.lib.roles import RequestProcessor, ResponseProcessor
 
 logger = logging.getLogger(__name__)
 
@@ -127,7 +123,6 @@ def _wait_ready(port: int, timeout_s: float = _READY_TIMEOUT_S) -> bool:
 
 
 def _build_claude_switchyard(
-    *,
     model: str,
     api_key: str,
     base_url: str,
@@ -169,7 +164,6 @@ def _format_anthropic_custom_headers(headers: dict[str, str]) -> str:
 def _claude_env(
     port: int,
     model: str,
-    *,
     intake: LaunchIntakeConfig | None = None,
 ) -> dict[str, str]:
     """Build the env-var overrides that route Claude Code through our proxy.
@@ -207,7 +201,6 @@ def _supervise_claude_plain(
     claude_args: list[str],
     port: int,
     model: str,
-    *,
     intake: LaunchIntakeConfig | None = None,
 ) -> int:
     """Run ``claude`` via plain subprocess (non-TTY / headless fallback).
@@ -277,12 +270,14 @@ def _with_claude_aliases(src: SwitchyardApp) -> SwitchyardApp:
         bare = de_claude_alias(model_id)
         if bare is not None:
             _put(bare, chain, {"display_name": bare})
+    default_model = src.default_model()
+    if default_model is not None and default_model in out.registered_models():
+        out.set_default_model(default_model)
     return out
 
 
 def _run_claude_with_switchyard(
     switchyard: SwitchyardApp,
-    *,
     display_model: str,
     port: int | None,
     claude_args: list[str],
@@ -402,7 +397,6 @@ def _run_claude_with_switchyard(
 
 
 def launch_claude(
-    *,
     model: str,
     base_url: str,
     api_key: str,
@@ -441,27 +435,22 @@ def launch_claude(
         extra_request_processors=intake_request,
         extra_response_processors=intake_response,
     )
-    app: SwitchyardApp = switchyard
+    app: SwitchyardApp = build_single_model_registry(model, switchyard)
     if routing_profiles is not None:
         # Wrap the single chain in a MiddlewareRegistry so YAML routes can
         # merge on top. The launcher's chain registers under `model`; YAML
         # entries land alongside (and override on id conflict).
         from switchyard.lib.middleware_registry import MiddlewareRegistry
-        registry = MiddlewareRegistry()
-        registry.register(
-            model,
-            switchyard,
-            metadata={
-                "description": f"Direct Switchyard route to {model}.",
-                "switchyard": {"recipe": "passthrough", "source": "configured"},
-            },
-        )
+        registry = app
+        assert isinstance(registry, MiddlewareRegistry)
         yaml_registry = load_route_bundle_registry(
             routing_profiles,
             stats_accumulator=stats,
         )
         for sub_model, sub_chain, sub_metadata in yaml_registry.items():
             registry.register(sub_model, sub_chain, metadata=sub_metadata)
+        for warning in yaml_registry.model_listing_warnings():
+            registry.add_model_listing_warning(warning)
         app = registry
     return _run_claude_with_switchyard(
         app,
@@ -476,7 +465,6 @@ def launch_claude(
 
 
 def launch_claude_deterministic_routing(
-    *,
     config: DeterministicRoutingConfig,
     port: int | None,
     claude_args: list[str],
@@ -491,7 +479,7 @@ def launch_claude_deterministic_routing(
     as direct passthrough chains so the Claude Code ``/model`` picker can
     override the routing policy. The classifier is not user-selectable.
     """
-    from switchyard.cli.command_utils import discover_models
+    from switchyard.cli.model_catalog.model_discovery import fetch_model_ids
     from switchyard.lib.registry_builders import (
         build_deterministic_routing_registry,
         build_deterministic_routing_switchyard,
@@ -499,7 +487,7 @@ def launch_claude_deterministic_routing(
     )
 
     def _discovery_fn(base_url: str, api_key: str) -> list[str]:
-        return discover_models(base_url, api_key, disabled=False)
+        return fetch_model_ids(base_url, api_key)
 
     _quiet_launch_loggers()
     stats = StatsAccumulator()

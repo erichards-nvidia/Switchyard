@@ -3,8 +3,6 @@
 
 """Tests for YAML route-bundle registry construction."""
 
-from __future__ import annotations
-
 from typing import Any
 
 import pytest
@@ -26,8 +24,8 @@ def _stub_model_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
     entries override this with their own ``monkeypatch.setattr``.
     """
     monkeypatch.setattr(
-        "switchyard.cli.route_bundle.discover_models",
-        lambda base_url, api_key, *, disabled: [],
+        "switchyard.cli.route_bundle.fetch_model_ids",
+        lambda base_url, api_key: [],
     )
 
 
@@ -200,9 +198,11 @@ def test_random_routing_hydrates_tier_and_catalog_models(
     Claude/Codex launchers.
     """
     monkeypatch.setattr(
-        "switchyard.cli.route_bundle.discover_models",
-        lambda base_url, api_key, *, disabled: (
-            ["catalog/extra"] if base_url == "https://primary.example/v1" else ["catalog/weak-extra"]
+        "switchyard.cli.route_bundle.fetch_model_ids",
+        lambda base_url, api_key: (
+            ["catalog/extra"]
+            if base_url == "https://primary.example/v1"
+            else ["catalog/weak-extra"]
         ),
     )
 
@@ -234,6 +234,7 @@ def test_random_routing_hydrates_tier_and_catalog_models(
         "catalog/extra",
         "catalog/weak-extra",
     ]
+    assert registry.default_model() == "switchyard-route"
 
 
 def test_model_route_aliases_under_route_key(
@@ -246,8 +247,8 @@ def test_model_route_aliases_under_route_key(
     registry entry, and no catalog is hydrated even if the upstream has one.
     """
     monkeypatch.setattr(
-        "switchyard.cli.route_bundle.discover_models",
-        lambda base_url, api_key, *, disabled: ["catalog/a", "catalog/b"],
+        "switchyard.cli.route_bundle.fetch_model_ids",
+        lambda base_url, api_key: ["catalog/a", "catalog/b"],
     )
 
     registry = build_route_bundle_registry({
@@ -265,6 +266,7 @@ def test_model_route_aliases_under_route_key(
 
     # Only the alias key registers — no `primary/model`, no catalog entries.
     assert registry.registered_models() == ["configured-route"]
+    assert registry.default_model() == "configured-route"
 
 
 def test_passthrough_route_hydrates_catalog(
@@ -276,8 +278,8 @@ def test_passthrough_route_hydrates_catalog(
     routes don't take an explicit target); catalog entries register alongside.
     """
     monkeypatch.setattr(
-        "switchyard.cli.route_bundle.discover_models",
-        lambda base_url, api_key, *, disabled: ["catalog/x", "catalog/y"],
+        "switchyard.cli.route_bundle.fetch_model_ids",
+        lambda base_url, api_key: ["catalog/x", "catalog/y"],
     )
 
     registry = build_route_bundle_registry({
@@ -294,6 +296,35 @@ def test_passthrough_route_hydrates_catalog(
         "openai-passthrough",
         "catalog/x",
         "catalog/y",
+    ]
+    assert registry.default_model() == "openai-passthrough"
+
+
+def test_passthrough_route_preserves_warning_when_catalog_fetch_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail_catalog(_base_url: str, _api_key: str) -> list[str]:
+        raise RuntimeError("catalog timed out")
+
+    monkeypatch.setattr(
+        "switchyard.cli.route_bundle.fetch_model_ids",
+        fail_catalog,
+    )
+
+    registry = build_route_bundle_registry({
+        "routes": {
+            "configured-route": {
+                "type": "passthrough",
+                "api_key": "k",
+                "base_url": "https://primary.example/v1",
+            },
+        },
+    })
+
+    assert registry.registered_models() == ["configured-route"]
+    assert registry.default_model() == "configured-route"
+    assert registry.model_listing_warnings() == [
+        "Model discovery failed for https://primary.example/v1: catalog timed out"
     ]
 
 
@@ -330,6 +361,7 @@ def test_random_routing_with_empty_catalog_registers_only_tier_passthroughs() ->
         "strong/model",
         "weak/model",
     ]
+    assert registry.default_model() == "switchyard-route"
 
 
 def test_route_bundle_threads_extra_processors_through_routes() -> None:
@@ -749,8 +781,8 @@ def test_cascade_route_hydrates_tier_catalogs(
     an internal-only LLM call, not a user-facing target.
     """
     monkeypatch.setattr(
-        "switchyard.cli.route_bundle.discover_models",
-        lambda base_url, api_key, *, disabled: (
+        "switchyard.cli.route_bundle.fetch_model_ids",
+        lambda base_url, api_key: (
             ["catalog/strong-extra"]
             if base_url == "https://primary.example/v1"
             else ["catalog/weak-extra"]
@@ -796,8 +828,8 @@ def test_deterministic_route_hydrates_tier_catalogs(
     """``type: deterministic`` — same catalog-hydration shape as cascade,
     with the classifier tier intentionally skipped."""
     monkeypatch.setattr(
-        "switchyard.cli.route_bundle.discover_models",
-        lambda base_url, api_key, *, disabled: (
+        "switchyard.cli.route_bundle.fetch_model_ids",
+        lambda base_url, api_key: (
             ["catalog/strong-extra"]
             if base_url == "https://primary.example/v1"
             else ["catalog/weak-extra"]

@@ -22,8 +22,6 @@ Launchers skip the parser and construct a :class:`RouteBundle` directly so
 argparse-driven and YAML-driven assembly share one builder.
 """
 
-from __future__ import annotations
-
 import os
 import re
 from collections.abc import Mapping, Sequence
@@ -32,7 +30,7 @@ from importlib import import_module
 from pathlib import Path
 from typing import Any, Protocol, cast, overload
 
-from switchyard.cli.command_utils import discover_models
+from switchyard.cli.model_catalog.model_discovery import fetch_model_ids
 from switchyard.lib.backends.llm_target import LlmTarget, coerce_llm_target
 from switchyard.lib.config import LatencyServiceBackendConfig, LatencyServiceEndpoint
 from switchyard.lib.factories.cascade import CascadeConfig
@@ -53,12 +51,30 @@ from switchyard.lib.switchyard import Switchyard
 
 
 def _default_discovery_fn(base_url: str, api_key: str) -> list[str]:
-    """Wrap ``cli.command_utils.discover_models`` for the lib-level callable shape.
+    """Wrap provider catalog fetching for the lib-level callable shape.
 
     Same wrapping pattern the Claude/Codex launchers use, so a YAML route's
-    tier catalogs hydrate the same way the launchers do.
+    tier catalogs hydrate the same way the launchers do. Failures intentionally
+    raise so registry builders can preserve non-fatal warning metadata for
+    ``/v1/models``.
     """
-    return discover_models(base_url, api_key, disabled=False)
+    return fetch_model_ids(base_url, api_key)
+
+
+def _merge_registry(
+    registry: MiddlewareRegistry,
+    sub_registry: MiddlewareRegistry,
+) -> None:
+    """Merge entries, warnings, and listing defaults from *sub_registry*."""
+    was_empty = not registry.registered_models()
+    for sub_model, sub_chain, sub_metadata in sub_registry.items():
+        registry.register(sub_model, sub_chain, metadata=sub_metadata)
+    for warning in sub_registry.model_listing_warnings():
+        registry.add_model_listing_warning(warning)
+    if was_empty:
+        default_model = sub_registry.default_model()
+        if default_model is not None and default_model in registry.registered_models():
+            registry.set_default_model(default_model)
 
 
 @dataclass(frozen=True)
@@ -347,7 +363,6 @@ def routing_profile_model_ids(
 
 def load_route_bundle_registry(
     path: str | Path,
-    *,
     stats_accumulator: StatsAccumulator | None = None,
     pre_routing_request_processors: Sequence[RequestProcessor] = (),
     extra_response_processors: Sequence[ResponseProcessor] = (),
@@ -374,7 +389,6 @@ def load_route_bundle_registry(
 
 def build_route_bundle_registry(
     raw: object,
-    *,
     stats_accumulator: StatsAccumulator | None = None,
     pre_routing_request_processors: Sequence[RequestProcessor] = (),
     extra_response_processors: Sequence[ResponseProcessor] = (),
@@ -420,7 +434,6 @@ def _parse_route_bundle_dict(raw: object) -> RouteBundle:
 
 def build_registry_from_bundle(
     bundle: RouteBundle,
-    *,
     pre_routing_request_processors: Sequence[RequestProcessor] = (),
     extra_response_processors: Sequence[ResponseProcessor] = (),
 ) -> MiddlewareRegistry:
@@ -517,7 +530,6 @@ def _merge_random_routing_route(
     registry: MiddlewareRegistry,
     model_id: str,
     route: Mapping[str, object],
-    *,
     target_defaults: Mapping[str, object],
     stats: StatsAccumulator,
     pre_routing_request_processors: Sequence[RequestProcessor] = (),
@@ -562,13 +574,17 @@ def _merge_random_routing_route(
         sub_registry.items(), key=lambda item: item[0] != model_id,
     ):
         registry.register(sub_model, sub_chain, metadata=sub_metadata)
+    for warning in sub_registry.model_listing_warnings():
+        registry.add_model_listing_warning(warning)
+    default_model = sub_registry.default_model()
+    if default_model is not None and default_model in registry.registered_models():
+        registry.set_default_model(default_model)
 
 
 def _merge_discovered_single_tier(
     registry: MiddlewareRegistry,
     model_id: str,
     route: Mapping[str, object],
-    *,
     route_type: str,
     target_defaults: Mapping[str, object],
     stats: StatsAccumulator,
@@ -617,6 +633,10 @@ def _merge_discovered_single_tier(
             registry.register(sub_model, sub_chain, metadata=sub_metadata)
             continue
         registry.register(sub_model, sub_chain, metadata=sub_metadata)
+    for warning in sub_registry.model_listing_warnings():
+        registry.add_model_listing_warning(warning)
+    if model_id in registry.registered_models():
+        registry.set_default_model(model_id)
 
 
 def _merge_multi_target_discovery(
@@ -679,12 +699,15 @@ def _merge_multi_target_discovery(
         if sub_model == model_id:
             continue
         registry.register(sub_model, sub_chain, metadata=sub_metadata)
+    for warning in sub_registry.model_listing_warnings():
+        registry.add_model_listing_warning(warning)
+    if model_id in registry.registered_models():
+        registry.set_default_model(model_id)
 
 
 def _build_switchyard_for_route(
     model_id: str,
     route: Mapping[str, object],
-    *,
     route_type: str,
     target_defaults: Mapping[str, object],
     stats: StatsAccumulator,
@@ -767,7 +790,6 @@ def _build_switchyard_for_route(
 def _deterministic_switchyard(
     model_id: str,
     route: Mapping[str, object],
-    *,
     target_defaults: Mapping[str, object],
     stats: StatsAccumulator,
     pre_routing_request_processors: Sequence[RequestProcessor],
@@ -925,7 +947,6 @@ def _deterministic_switchyard(
 def _cascade_switchyard(
     model_id: str,
     route: Mapping[str, object],
-    *,
     target_defaults: Mapping[str, object],
     stats: StatsAccumulator,
     pre_routing_request_processors: Sequence[RequestProcessor] = (),
@@ -1034,7 +1055,6 @@ def _passthrough_target(
 def _latency_service_switchyard(
     route: Mapping[str, object],
     target_defaults: Mapping[str, object],
-    *,
     stats: StatsAccumulator,
     extra_request_processors: Sequence[RequestProcessor] = (),
     extra_response_processors: Sequence[ResponseProcessor] = (),
@@ -1093,7 +1113,6 @@ def _route_config(
 def _target_value(
     raw: object,
     defaults: Mapping[str, object],
-    *,
     default_id: str,
     where: str,
 ) -> LlmTarget:
@@ -1108,7 +1127,6 @@ def _target_value(
 def _target_mapping(
     raw: object,
     defaults: Mapping[str, object],
-    *,
     default_id: str,
     where: str,
 ) -> dict[str, object]:
@@ -1128,7 +1146,6 @@ def _target_mapping(
 def _latency_endpoint(
     raw: object,
     defaults: Mapping[str, object],
-    *,
     index: int,
 ) -> LatencyServiceEndpoint:
     data = dict(defaults)
@@ -1351,7 +1368,7 @@ def _optional_int(value: object, default: int) -> int:
     return value
 
 
-def _optional_bool(value: object, *, default: bool) -> bool:
+def _optional_bool(value: object, default: bool) -> bool:
     if value is None:
         return default
     if not isinstance(value, bool):

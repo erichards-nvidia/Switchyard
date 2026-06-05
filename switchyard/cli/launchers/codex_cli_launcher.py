@@ -26,8 +26,6 @@ surface.
 When ``codex`` exits (or Ctrl-C), the proxy thread is torn down cleanly.
 """
 
-from __future__ import annotations
-
 import json
 import logging
 import os
@@ -36,7 +34,6 @@ import subprocess
 import threading
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import uvicorn
 
@@ -47,6 +44,7 @@ from switchyard.cli.launchers.codex_model_catalog import (
     _write_codex_model_catalog,
 )
 from switchyard.cli.launchers.launch_intake_config import (
+    LaunchIntakeConfig,
     build_intake_processors,
     print_intake_warning,
 )
@@ -67,6 +65,9 @@ from switchyard.cli.route_bundle import (
     load_route_bundle_registry,
 )
 from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
+from switchyard.lib.factories.deterministic_routing import (
+    DeterministicRoutingConfig,
+)
 from switchyard.lib.factories.random_routing import (
     RandomRoutingConfig,
 )
@@ -75,17 +76,14 @@ from switchyard.lib.processors.model_rewrite_request_processor import (
     ModelRewriteRequestProcessor,
 )
 from switchyard.lib.recipes import SwitchyardRecipes
-from switchyard.lib.registry_builders import random_routing_virtual_model_id
+from switchyard.lib.registry_builders import (
+    build_single_model_registry,
+    random_routing_virtual_model_id,
+)
+from switchyard.lib.roles import RequestProcessor, ResponseProcessor
 from switchyard.lib.stats_accumulator import StatsAccumulator
 from switchyard.lib.switchyard import Switchyard
 from switchyard.server.shell_tui import ShellTUI
-
-if TYPE_CHECKING:
-    from switchyard.cli.launchers.launch_intake_config import LaunchIntakeConfig
-    from switchyard.lib.factories.deterministic_routing import (
-        DeterministicRoutingConfig,
-    )
-    from switchyard.lib.roles import RequestProcessor, ResponseProcessor
 
 logger = logging.getLogger(__name__)
 
@@ -135,7 +133,6 @@ def _build_switchyard(
     base_url: str,
     timeout: float | None,
     stats: StatsAccumulator,
-    *,
     extra_request_processors: Sequence[RequestProcessor] = (),
     extra_response_processors: Sequence[ResponseProcessor] = (),
 ) -> Switchyard:
@@ -180,7 +177,6 @@ def _format_codex_http_headers(headers: dict[str, str]) -> str:
 
 
 def _codex_catalog_entry_for_registered_model(
-    *,
     model_id: str,
     config: RandomRoutingConfig,
 ) -> CodexModelCatalogEntry:
@@ -269,7 +265,7 @@ def _provider_overrides(
     return overrides
 
 
-def _codex_env(*, intake: LaunchIntakeConfig | None = None) -> dict[str, str]:
+def _codex_env(intake: LaunchIntakeConfig | None = None) -> dict[str, str]:
     """Environment that makes Codex accept the transient Switchyard provider."""
     env = os.environ.copy()
     env["OPENAI_API_KEY"] = "switchyard"
@@ -283,7 +279,6 @@ def _codex_command(
     codex_args: list[str],
     port: int,
     model: str,
-    *,
     intake: LaunchIntakeConfig | None = None,
     model_catalog_json: str | None = None,
 ) -> list[str]:
@@ -302,7 +297,6 @@ def _supervise_codex(
     codex_args: list[str],
     port: int,
     model: str,
-    *,
     intake: LaunchIntakeConfig | None = None,
     model_catalog_json: str | None = None,
 ) -> int:
@@ -350,7 +344,6 @@ def _supervise_codex(
 
 def _run_codex_with_switchyard(
     switchyard: SwitchyardApp,
-    *,
     display_model: str,
     port: int | None,
     codex_args: list[str],
@@ -434,7 +427,6 @@ def _run_codex_with_switchyard(
 
 
 def launch_codex(
-    *,
     model: str,
     base_url: str,
     api_key: str,
@@ -479,7 +471,7 @@ def launch_codex(
             f"Routed through Switchyard to {model}.",
         ),
     ]
-    app: SwitchyardApp = switchyard
+    app: SwitchyardApp = build_single_model_registry(model, switchyard)
     if routing_profiles is not None:
         # Wrap the single chain in a MiddlewareRegistry so YAML routes can
         # merge on top. The launcher's `model` registers as a tier
@@ -487,21 +479,16 @@ def launch_codex(
         # Codex's /model picker iterates the registry, so YAML-declared
         # models surface in the picker automatically.
         from switchyard.lib.middleware_registry import MiddlewareRegistry
-        registry = MiddlewareRegistry()
-        registry.register(
-            model,
-            switchyard,
-            metadata={
-                "description": f"Direct Switchyard route to {model}.",
-                "switchyard": {"recipe": "passthrough", "source": "configured"},
-            },
-        )
+        registry = app
+        assert isinstance(registry, MiddlewareRegistry)
         yaml_registry = load_route_bundle_registry(
             routing_profiles,
             stats_accumulator=stats,
         )
         for sub_model, sub_chain, sub_metadata in yaml_registry.items():
             registry.register(sub_model, sub_chain, metadata=sub_metadata)
+        for warning in yaml_registry.model_listing_warnings():
+            registry.add_model_listing_warning(warning)
         app = registry
         # Extend the codex catalog to include every YAML-registered model.
         catalog_models = {entry[0] for entry in codex_model_catalog}
@@ -528,7 +515,6 @@ def launch_codex(
 
 
 def _codex_catalog_entry_for_deterministic_model(
-    *,
     model_id: str,
     config: DeterministicRoutingConfig,
 ) -> CodexModelCatalogEntry:
@@ -569,7 +555,6 @@ def _codex_catalog_entry_for_deterministic_model(
 
 
 def launch_codex_deterministic_routing(
-    *,
     config: DeterministicRoutingConfig,
     port: int | None,
     codex_args: list[str],
@@ -577,7 +562,7 @@ def launch_codex_deterministic_routing(
     discovery_disabled: bool = False,
 ) -> int:
     """Start a deterministic-routing proxy and run ``codex`` against it."""
-    from switchyard.cli.command_utils import discover_models
+    from switchyard.cli.model_catalog.model_discovery import fetch_model_ids
     from switchyard.lib.registry_builders import (
         build_deterministic_routing_registry,
         build_deterministic_routing_switchyard,
@@ -585,7 +570,7 @@ def launch_codex_deterministic_routing(
     )
 
     def _discovery_fn(base_url: str, api_key: str) -> list[str]:
-        return discover_models(base_url, api_key, disabled=False)
+        return fetch_model_ids(base_url, api_key)
 
     stats = StatsAccumulator()
     intake_request, intake_response = build_intake_processors(intake)

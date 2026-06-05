@@ -40,8 +40,6 @@ exits the chat (or hits Ctrl-C), the proxy thread is torn down and the
 transient workspace is removed.
 """
 
-from __future__ import annotations
-
 import json
 import logging
 import os
@@ -51,11 +49,12 @@ import tempfile
 import threading
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TypeAlias
+from typing import Any, TypeAlias
 
 import uvicorn
 
 from switchyard.cli.launchers.launch_intake_config import (
+    LaunchIntakeConfig,
     build_intake_processors,
     print_intake_warning,
 )
@@ -76,21 +75,19 @@ from switchyard.cli.route_bundle import (
     load_route_bundle_registry,
 )
 from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
+from switchyard.lib.factories.deterministic_routing import (
+    DeterministicRoutingConfig,
+)
 from switchyard.lib.middleware_registry import SwitchyardApp
 from switchyard.lib.processors.model_rewrite_request_processor import (
     ModelRewriteRequestProcessor,
 )
 from switchyard.lib.recipes import SwitchyardRecipes
+from switchyard.lib.registry_builders import build_single_model_registry
+from switchyard.lib.roles import RequestProcessor, ResponseProcessor
 from switchyard.lib.stats_accumulator import StatsAccumulator
 from switchyard.lib.switchyard import Switchyard
 from switchyard.server.shell_tui import ShellTUI
-
-if TYPE_CHECKING:
-    from switchyard.cli.launchers.launch_intake_config import LaunchIntakeConfig
-    from switchyard.lib.factories.deterministic_routing import (
-        DeterministicRoutingConfig,
-    )
-    from switchyard.lib.roles import RequestProcessor, ResponseProcessor
 
 logger = logging.getLogger(__name__)
 
@@ -159,7 +156,6 @@ def _build_switchyard(
     base_url: str,
     timeout: float | None,
     stats: StatsAccumulator,
-    *,
     extra_request_processors: Sequence[RequestProcessor] = (),
     extra_response_processors: Sequence[ResponseProcessor] = (),
 ) -> Switchyard:
@@ -212,7 +208,6 @@ def _openclaw_model_display_name(model_id: str) -> str:
 
 
 def _build_openclaw_config(
-    *,
     port: int,
     entries: Sequence[OpenClawModelCatalogEntry],
     primary_model_id: str,
@@ -280,7 +275,6 @@ def _build_openclaw_config(
 
 
 def _write_openclaw_workspace(
-    *,
     port: int,
     entries: Sequence[OpenClawModelCatalogEntry],
     primary_model_id: str,
@@ -317,7 +311,6 @@ def _remove_openclaw_workspace(workspace: str | None) -> None:
 
 
 def _openclaw_env(
-    *,
     workspace: str,
     intake: LaunchIntakeConfig | None = None,
 ) -> dict[str, str]:
@@ -373,7 +366,6 @@ def _openclaw_command(
 def _supervise_openclaw(
     openclaw_bin: str,
     openclaw_args: list[str],
-    *,
     workspace: str,
     intake: LaunchIntakeConfig | None = None,
 ) -> int:
@@ -396,7 +388,6 @@ def _supervise_openclaw(
 
 def _run_openclaw_with_switchyard(
     switchyard: SwitchyardApp,
-    *,
     display_model: str,
     port: int | None,
     openclaw_args: list[str],
@@ -478,7 +469,6 @@ def _run_openclaw_with_switchyard(
 
 
 def _openclaw_catalog_entry_for_registered_model(
-    *,
     model_id: str,
     primary_model_id: str,
 ) -> OpenClawModelCatalogEntry:
@@ -498,7 +488,6 @@ def _openclaw_catalog_entry_for_registered_model(
 
 
 def launch_openclaw(
-    *,
     model: str,
     base_url: str,
     api_key: str,
@@ -543,7 +532,7 @@ def launch_openclaw(
             f"Routed through Switchyard to {model}.",
         ),
     ]
-    app: SwitchyardApp = switchyard
+    app: SwitchyardApp = build_single_model_registry(model, switchyard)
     if routing_profiles is not None:
         # Wrap the single chain in a MiddlewareRegistry so YAML routes
         # can merge on top. The launcher's `model` registers as a tier
@@ -551,21 +540,16 @@ def launch_openclaw(
         # conflict). OpenClaw's /model picker iterates the catalog, so
         # YAML-declared models surface there automatically.
         from switchyard.lib.middleware_registry import MiddlewareRegistry
-        registry = MiddlewareRegistry()
-        registry.register(
-            model,
-            switchyard,
-            metadata={
-                "description": f"Direct Switchyard route to {model}.",
-                "switchyard": {"recipe": "passthrough", "source": "configured"},
-            },
-        )
+        registry = app
+        assert isinstance(registry, MiddlewareRegistry)
         yaml_registry = load_route_bundle_registry(
             routing_profiles,
             stats_accumulator=stats,
         )
         for sub_model, sub_chain, sub_metadata in yaml_registry.items():
             registry.register(sub_model, sub_chain, metadata=sub_metadata)
+        for warning in yaml_registry.model_listing_warnings():
+            registry.add_model_listing_warning(warning)
         app = registry
         catalog_seen = {entry[0] for entry in catalog_entries}
         for model_id in registry.registered_models():
@@ -588,7 +572,6 @@ def launch_openclaw(
 
 
 def _openclaw_catalog_entry_for_deterministic_model(
-    *,
     model_id: str,
     config: DeterministicRoutingConfig,
 ) -> OpenClawModelCatalogEntry:
@@ -630,7 +613,6 @@ def _openclaw_catalog_entry_for_deterministic_model(
 
 
 def launch_openclaw_deterministic_routing(
-    *,
     config: DeterministicRoutingConfig,
     port: int | None,
     openclaw_args: list[str],
@@ -638,7 +620,7 @@ def launch_openclaw_deterministic_routing(
     discovery_disabled: bool = False,
 ) -> int:
     """Start a deterministic-routing proxy and run ``openclaw`` against it."""
-    from switchyard.cli.command_utils import discover_models
+    from switchyard.cli.model_catalog.model_discovery import fetch_model_ids
     from switchyard.lib.registry_builders import (
         build_deterministic_routing_registry,
         build_deterministic_routing_switchyard,
@@ -646,7 +628,7 @@ def launch_openclaw_deterministic_routing(
     )
 
     def _discovery_fn(base_url: str, api_key: str) -> list[str]:
-        return discover_models(base_url, api_key, disabled=False)
+        return fetch_model_ids(base_url, api_key)
 
     stats = StatsAccumulator()
     intake_request, intake_response = build_intake_processors(intake)

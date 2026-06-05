@@ -3,13 +3,12 @@
 
 """Implement ``switchyard launch`` subcommands."""
 
-from __future__ import annotations
-
 import argparse
 import logging
 import os
 from dataclasses import replace
-from typing import cast
+from importlib import import_module
+from typing import Protocol, cast
 
 from switchyard.cli.command_utils import (
     is_interactive_terminal,
@@ -44,8 +43,16 @@ from switchyard.server.server_util import load_secrets
 logger = logging.getLogger(__name__)
 
 
+class _YamlModule(Protocol):
+    def safe_dump(
+        self,
+        data: object,
+        stream: object,
+        sort_keys: bool = ...,
+    ) -> object: ...
+
+
 def _api_key_prompt_default_source(
-    *,
     args: argparse.Namespace,
     api_key_env_vars: tuple[str, ...],
     resolved_api_key: str | None,
@@ -60,7 +67,6 @@ def _api_key_prompt_default_source(
 
 def resolve_launch_connectivity(
     args: argparse.Namespace,
-    *,
     api_key_env_vars: tuple[str, ...],
 ) -> tuple[str | None, str]:
     """Resolve launch credentials without inheriting repo secrets port."""
@@ -77,7 +83,6 @@ def resolve_launch_connectivity(
 
 
 def _is_deterministic_launch(
-    *,
     target: str,
     args: argparse.Namespace,
     route: LaunchRouteConfig | None,
@@ -125,8 +130,7 @@ def _materialize_saved_bundle(bundle: dict[str, object]) -> str:
     """
     import tempfile
 
-    import yaml  # type: ignore[import-untyped,unused-ignore]
-
+    yaml = cast(_YamlModule, import_module("yaml"))
     fd = tempfile.NamedTemporaryFile(
         mode="w", suffix=".yaml", delete=False, prefix="switchyard-routes-",
     )
@@ -179,7 +183,6 @@ def _resolve_initial_from_profiles(*, target: str, routing_profiles: str) -> str
 
 def launch_requirements_satisfied(
     args: argparse.Namespace,
-    *,
     target: str,
     api_key_env_vars: tuple[str, ...],
 ) -> bool:
@@ -219,7 +222,6 @@ def launch_requirements_satisfied(
 
 def maybe_bootstrap_launch_config(
     args: argparse.Namespace,
-    *,
     target: str,
     api_key_env_vars: tuple[str, ...],
 ) -> None:
@@ -337,7 +339,6 @@ def route_from_random_config(config: RandomRoutingConfig) -> LaunchRouteConfig:
 
 
 def resolve_route_tier_connectivity(
-    *,
     target: str,
     route: LaunchRouteConfig,
     tier: str,
@@ -354,7 +355,6 @@ def resolve_route_tier_connectivity(
 
 
 def require_launch_tier_key(
-    *,
     target: str,
     tier: str,
     connectivity: LaunchTierConnectivity,
@@ -380,7 +380,6 @@ def placeholder_launch_tier_key(
 
 
 def _run_launch_smoke(
-    *,
     target: str,
     model: str | None,
     connectivity: LaunchTierConnectivity,
@@ -431,7 +430,6 @@ def _run_launch_smoke(
 
 def resolve_launch_intake_config(
     args: argparse.Namespace,
-    *,
     target: str,
     default_app: str,
 ) -> LaunchIntakeConfig | None:
@@ -1004,7 +1002,7 @@ def cmd_launch_openclaw(args: argparse.Namespace) -> None:
 
 
 def _warn_if_legacy_random_config(
-    route: LaunchRouteConfig, *, target: str,
+    route: LaunchRouteConfig, target: str,
 ) -> None:
     """Surface a clear error when saved config is still on random-routing.
 

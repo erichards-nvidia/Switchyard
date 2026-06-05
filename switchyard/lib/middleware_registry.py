@@ -10,14 +10,12 @@ configuration.  The three V2 HTTP endpoints read ``body["model"]``, call
 backend calls.
 """
 
-from __future__ import annotations
-
 import logging
 from collections.abc import Iterator, Mapping
-from typing import TYPE_CHECKING, Any, ClassVar, TypeAlias
+from typing import Any, ClassVar, TypeAlias
 
-if TYPE_CHECKING:
-    from switchyard.lib.switchyard import Switchyard
+from switchyard.lib.model_listing import model_entry
+from switchyard.lib.switchyard import Switchyard
 
 log = logging.getLogger(__name__)
 
@@ -43,6 +41,8 @@ class MiddlewareRegistry:
     def __init__(self) -> None:
         self._by_model: dict[str, Switchyard] = {}
         self._metadata_by_model: dict[str, dict[str, Any]] = {}
+        self._model_listing_warnings: list[str] = []
+        self._default_model: str | None = None
         # Last model id that `lookup_switchyard` successfully resolved.
         # Updated on every request ingress (each endpoint calls
         # `lookup_switchyard` once per request before any backend work).
@@ -55,17 +55,31 @@ class MiddlewareRegistry:
         self,
         model: str,
         switchyard: Switchyard,
-        *,
         metadata: Mapping[str, Any] | None = None,
+        default: bool = False,
     ) -> None:
         """Register *switchyard* as the exact-match chain for *model*."""
         self._by_model[model] = switchyard
         self._metadata_by_model[model] = dict(metadata or {})
+        if default:
+            self._default_model = model
         log.debug("MiddlewareRegistry: registered chain for model=%r", model)
 
     def registered_models(self) -> list[str]:
         """Return registered model ids in registration order."""
         return list(self._by_model)
+
+    def set_default_model(self, model: str) -> None:
+        """Mark *model* as the default entry advertised by ``/v1/models``."""
+        if model not in self._by_model:
+            raise KeyError(model)
+        self._default_model = model
+
+    def default_model(self) -> str | None:
+        """Return the advertised default model id, falling back to first entry."""
+        if self._default_model in self._by_model:
+            return self._default_model
+        return next(iter(self._by_model), None)
 
     def items(self) -> Iterator[tuple[str, Switchyard, dict[str, Any]]]:
         """Iterate ``(model_id, chain, metadata)`` triples in registration order.
@@ -109,19 +123,17 @@ class MiddlewareRegistry:
         entries: list[dict[str, Any]] = []
         for model in self._by_model:
             metadata = dict(self._metadata_by_model.get(model, {}))
-            display_name = metadata.pop("display_name", model)
-            metadata.pop("id", None)
-            metadata.pop("object", None)
-            metadata.pop("type", None)
-            entry: dict[str, Any] = {
-                "id": model,
-                "object": "model",
-                "type": "model",
-                "display_name": display_name,
-            }
-            entry.update(metadata)
-            entries.append(entry)
+            entries.append(model_entry(model, metadata=metadata))
         return entries
+
+    def add_model_listing_warning(self, warning: str) -> None:
+        """Record non-fatal model catalog discovery warnings for ``/v1/models``."""
+        if warning not in self._model_listing_warnings:
+            self._model_listing_warnings.append(warning)
+
+    def model_listing_warnings(self) -> list[str]:
+        """Return non-fatal model catalog warnings in discovery order."""
+        return list(self._model_listing_warnings)
 
     def iter_components(self) -> list[Any]:
         """Return all chain components across registered chains, deduplicated.
