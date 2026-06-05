@@ -19,8 +19,10 @@ nav:
   - Latency Service Routing: latency_service_routing_design.md
   - Cascade Routing: cascade_routing.md
   - Context-Window Handling: context_window.md
+  - Claude Code Model Picker: claude_code_model_picker.md
 
 exclude_docs: |
+  internal/nemo_relay_agent_aware_routing.md
   internal/internal_package_release.md
   internal/public_package_release.md
   internal/python_package_publication.md

@@ -151,15 +151,30 @@ def _resolve_routing_profiles(args: argparse.Namespace) -> str | None:
     fires we re-serialize the saved bundle to a tempfile (the launcher
     API takes a path).
     """
-    cli_value = getattr(args, "routing_profiles", None)
-    if cli_value:
-        return cast(str, cli_value)
-    if getattr(args, "model", None):
+    if args.routing_profiles:
+        return cast(str, args.routing_profiles)
+    if args.model:
         return None
     saved = load_user_config().routing_profiles
     if not saved:
         return None
     return _materialize_saved_bundle(saved)
+
+
+def _resolve_initial_from_profiles(*, target: str, routing_profiles: str) -> str:
+    """Return the first route key from *routing_profiles*."""
+    from switchyard.cli.route_bundle import (
+        parse_routing_profiles_file,
+        routing_profile_model_ids,
+    )
+
+    ids = routing_profile_model_ids(parse_routing_profiles_file(routing_profiles))
+    if not ids:
+        raise SystemExit(
+            f"launch {target}: --routing-profiles file has no routes; "
+            f"add at least one route."
+        )
+    return ids[0]
 
 
 def launch_requirements_satisfied(
@@ -448,11 +463,17 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
         + DeepSeek V4 Flash classifier). Override individual tiers with
         ``--weak-model`` / ``--classifier-model`` / ``--profile``.
       * ``--model X`` — single-tier passthrough to X.
-      * ``--routing-profiles FILE`` — YAML-driven multi-chain registry.
+      * ``--routing-profiles FILE`` (global flag) — YAML-driven multi-chain registry.
         ``--model`` is optional; falls back to the first YAML route.
 
     Random / latency-aware routing live in the YAML schema.
     """
+    if args.routing_profiles and args.model:
+        raise SystemExit(
+            "launch claude: --model and --routing-profiles are mutually exclusive.\n"
+            "Pass --routing-profiles as a global flag before the subcommand:\n"
+            "  switchyard --routing-profiles FILE -- launch claude"
+        )
     from switchyard.cli.launchers.claude_code_launcher import (
         launch_claude,
         launch_claude_deterministic_routing,
@@ -464,9 +485,6 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
     # the intercept CA only lives in the system keystore). No-op elsewhere.
     ensure_system_ssl_trust()
 
-    # CLI --routing-profiles wins; the saved bundle in user_config is
-    # consulted only when no --model is on the CLI (passing --model X is an
-    # explicit opt-in to a single-model launch).
     routing_profiles = _resolve_routing_profiles(args)
     if not args.dry_run and not getattr(args, "smoke", False):
         maybe_bootstrap_launch_config(
@@ -477,6 +495,13 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
     configured_launch = load_user_config().launch_target("claude")
     configured_route = configured_launch.effective_route()
     _warn_if_legacy_random_config(configured_route, target="claude")
+    # CLI --routing-profiles is a clean-slate override: route bundle and
+    # default model both come from the CLI YAML. The saved config.json launch
+    # route is ignored so a saved model id that doesn't exist in the new
+    # bundle can't leak through. Gated on the CLI flag specifically — the
+    # saved-bundle fallback path still inherits config.json's launch.<t>.model.
+    if args.routing_profiles:
+        configured_route = LaunchRouteConfig()
     route = route_from_launch_args(args, configured_route)
     # Deterministic LLM-classifier routing is the implicit default for
     # ``launch claude`` when neither single-model passthrough nor a
@@ -595,15 +620,11 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
             discovery_disabled=bool(getattr(args, "no_model_discovery", False)),
         ))
 
-    if routing_profiles and not route.model:
-        from switchyard.cli.route_bundle import load_route_bundle_registry
-        yaml_reg = load_route_bundle_registry(routing_profiles)
-        if not yaml_reg.registered_models():
-            raise SystemExit(
-                "launch claude: --routing-profiles file has no routes; pass "
-                "--model or add at least one route."
-            )
-        initial = yaml_reg.registered_models()[0]
+    if routing_profiles:
+        initial = _resolve_initial_from_profiles(
+            target="claude",
+            routing_profiles=routing_profiles,
+        )
     else:
         primary_connectivity = require_launch_tier_key(
             target="claude",
@@ -628,8 +649,14 @@ def cmd_launch_codex(args: argparse.Namespace) -> None:
 
     Same shape as :func:`cmd_launch_claude`: deterministic is the
     default when no flags are given; ``--model X`` or
-    ``--routing-profiles FILE`` opts out.
+    ``--routing-profiles FILE`` (global flag) opts out.
     """
+    if args.routing_profiles and args.model:
+        raise SystemExit(
+            "launch codex: --model and --routing-profiles are mutually exclusive.\n"
+            "Pass --routing-profiles as a global flag before the subcommand:\n"
+            "  switchyard --routing-profiles FILE -- launch codex"
+        )
     from switchyard.cli.launchers.codex_cli_launcher import (
         launch_codex,
         launch_codex_deterministic_routing,
@@ -638,9 +665,6 @@ def cmd_launch_codex(args: argparse.Namespace) -> None:
 
     ensure_system_ssl_trust()
 
-    # CLI --routing-profiles wins; the saved bundle in user_config is
-    # consulted only when no --model is on the CLI (passing --model X is an
-    # explicit opt-in to a single-model launch).
     routing_profiles = _resolve_routing_profiles(args)
     if not args.dry_run and not getattr(args, "smoke", False):
         maybe_bootstrap_launch_config(
@@ -651,6 +675,8 @@ def cmd_launch_codex(args: argparse.Namespace) -> None:
     configured_launch = load_user_config().launch_target("codex")
     configured_route = configured_launch.effective_route()
     _warn_if_legacy_random_config(configured_route, target="codex")
+    if args.routing_profiles:
+        configured_route = LaunchRouteConfig()
     route = route_from_launch_args(args, configured_route)
     # Deterministic LLM-classifier routing is the implicit default for
     # ``launch codex`` when neither single-model passthrough nor a
@@ -768,15 +794,11 @@ def cmd_launch_codex(args: argparse.Namespace) -> None:
             discovery_disabled=bool(getattr(args, "no_model_discovery", False)),
         ))
 
-    if routing_profiles and not route.model:
-        from switchyard.cli.route_bundle import load_route_bundle_registry
-        yaml_reg = load_route_bundle_registry(routing_profiles)
-        if not yaml_reg.registered_models():
-            raise SystemExit(
-                "launch codex: --routing-profiles file has no routes; pass "
-                "--model or add at least one route."
-            )
-        initial = yaml_reg.registered_models()[0]
+    if routing_profiles:
+        initial = _resolve_initial_from_profiles(
+            target="codex",
+            routing_profiles=routing_profiles,
+        )
     else:
         primary_connectivity = require_launch_tier_key(
             target="codex",
@@ -801,7 +823,7 @@ def cmd_launch_openclaw(args: argparse.Namespace) -> None:
 
     Same shape as :func:`cmd_launch_claude` / :func:`cmd_launch_codex`:
     LLM-classifier routing by default, or single ``--model`` /
-    ``--routing-profiles FILE`` to opt out. The launcher writes a transient
+    ``--routing-profiles FILE`` (global flag) to opt out. The launcher writes a transient
     ``openclaw.json`` in a tempdir and points OpenClaw at it via
     ``OPENCLAW_STATE_DIR`` / ``OPENCLAW_HOME`` / ``OPENCLAW_CONFIG_PATH``
     — the user's real ``~/.openclaw/`` (sessions, channels, plugins)
@@ -810,6 +832,12 @@ def cmd_launch_openclaw(args: argparse.Namespace) -> None:
     ``--smoke`` dispatches to :func:`verify_openclaw` and exits with its
     return code — same shape as ``launch claude/codex --smoke``.
     """
+    if args.routing_profiles and args.model:
+        raise SystemExit(
+            "launch openclaw: --model and --routing-profiles are mutually exclusive.\n"
+            "Pass --routing-profiles as a global flag before the subcommand:\n"
+            "  switchyard --routing-profiles FILE -- launch openclaw"
+        )
     from switchyard.cli.launchers.launcher_runtime import ensure_system_ssl_trust
     from switchyard.cli.launchers.openclaw_launcher import (
         launch_openclaw,
@@ -818,8 +846,6 @@ def cmd_launch_openclaw(args: argparse.Namespace) -> None:
 
     ensure_system_ssl_trust()
 
-    # CLI --routing-profiles wins; the saved bundle is consulted only when no
-    # --model is on the CLI.
     routing_profiles = _resolve_routing_profiles(args)
     if not args.dry_run and not getattr(args, "smoke", False):
         maybe_bootstrap_launch_config(
@@ -832,6 +858,8 @@ def cmd_launch_openclaw(args: argparse.Namespace) -> None:
     configured_launch = load_user_config().launch_target("openclaw")
     configured_route = configured_launch.effective_route()
     _warn_if_legacy_random_config(configured_route, target="openclaw")
+    if args.routing_profiles:
+        configured_route = LaunchRouteConfig()
     route = route_from_launch_args(args, configured_route)
     # LLM-classifier routing is the implicit default for ``launch openclaw``
     # when neither single-model passthrough nor a routing-profiles bundle is
@@ -951,15 +979,11 @@ def cmd_launch_openclaw(args: argparse.Namespace) -> None:
             discovery_disabled=bool(getattr(args, "no_model_discovery", False)),
         ))
 
-    if routing_profiles and not route.model:
-        from switchyard.cli.route_bundle import load_route_bundle_registry
-        yaml_reg = load_route_bundle_registry(routing_profiles)
-        if not yaml_reg.registered_models():
-            raise SystemExit(
-                "launch openclaw: --routing-profiles file has no routes; "
-                "pass --model or add at least one route."
-            )
-        initial = yaml_reg.registered_models()[0]
+    if routing_profiles:
+        initial = _resolve_initial_from_profiles(
+            target="openclaw",
+            routing_profiles=routing_profiles,
+        )
     else:
         primary_connectivity = require_launch_tier_key(
             target="openclaw",

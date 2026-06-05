@@ -113,11 +113,12 @@ def test_cli_parser_exposes_every_subcommand_the_readme_names() -> None:
 def test_cli_parser_advertises_documented_flags() -> None:
     parser = _build_parser()
     subs = _subparsers(parser)
-    assert "--routing-profiles" in subs["serve"].format_help()
+    # --routing-profiles is a global switchyard flag now, not on serve
+    assert "--routing-profiles" in parser.format_help()
     assert "--port" in subs["serve"].format_help()
 
     claude_help = _subparsers(subs["launch"])["claude"].format_help()
-    for flag in ("--base-url", "--routing-profiles", "--model"):
+    for flag in ("--base-url", "--model"):
         assert flag in claude_help, (
             f"`launch claude {flag}` documented but missing from --help"
         )

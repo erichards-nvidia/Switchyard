@@ -6,6 +6,7 @@
 import argparse
 import json
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -35,6 +36,7 @@ from switchyard.cli.config.user_config import (
     save_user_config,
     save_user_credentials,
 )
+from switchyard.cli.launchers.claude_alias import claude_alias_for
 from switchyard.cli.model_catalog.model_discovery import (
     choose_default_claude_model,
     choose_default_codex_model,
@@ -44,6 +46,7 @@ from switchyard.cli.model_catalog.model_discovery import (
 )
 from switchyard.cli.models import ModelListRequest, ModelListTarget, render_models
 from switchyard.cli.output import format_config_snapshot
+from switchyard.cli.route_bundle import routing_profile_model_ids
 from switchyard.cli.status import StatusRequest, render_status
 from switchyard.cli.tui.launch_config_wizard import LaunchConfigWizard
 from switchyard.server.server_util import load_secrets
@@ -224,6 +227,18 @@ def _discover_models_for_endpoint(
     return cache[key]
 
 
+def _merge_candidate_ids(*sources: Iterable[str]) -> list[str]:
+    """Return the union of model-id sources in first-seen order."""
+    seen: set[str] = set()
+    merged: list[str] = []
+    for source in sources:
+        for value in source:
+            if value and value not in seen:
+                seen.add(value)
+                merged.append(value)
+    return merged
+
+
 def _list_models(args: argparse.Namespace) -> None:
     """Print a ranked list of backend models — fold of ``switchyard models``."""
     from switchyard.server.server_util import load_secrets
@@ -364,6 +379,38 @@ def cmd_configure(args: argparse.Namespace) -> None:
             disabled=args.no_model_discovery,
         )
 
+    # Resolve routing-profiles up front (CLI > existing config > interactive
+    # prompt) so the model picker can surface route ids + their tier models
+    # alongside the upstream catalog. Without this the wizard offers only the
+    # raw `/v1/models` response and the user can't pick e.g. `opus-ds-cascade`
+    # even when their YAML declares it.
+    routing_profiles = existing_config.routing_profiles
+    if args.routing_profiles is not None:
+        # Empty string clears, any other value is a path whose YAML we parse.
+        routing_profiles = (
+            _read_routing_profiles_file(args.routing_profiles)
+            if args.routing_profiles else None
+        )
+    elif interactive and wizard:
+        prompted = wizard.prompt_routing_profiles(default=None)
+        if prompted:
+            routing_profiles = _read_routing_profiles_file(prompted)
+    routing_profile_models = routing_profile_model_ids(routing_profiles)
+    # When a routing-profiles bundle is in play, its first route is the model a
+    # launcher sends by default (the launcher seeds the agent with
+    # `registry.registered_models()[0]`). Make that the configured model default
+    # too so `configure` and `launch` agree; an explicit `--*-model` still wins.
+    default_route_model = routing_profile_models[0] if routing_profile_models else None
+    # Claude Code's gateway-discovery filter only accepts `claude-`/`anthropic-`
+    # prefixed ids. The claude launcher registers each route under both spellings
+    # via `_with_claude_aliases`; save the prefixed form here so configure and
+    # the launcher pick the same default.
+    default_claude_route_model = default_route_model
+    if default_claude_route_model is not None:
+        default_claude_route_model = (
+            claude_alias_for(default_claude_route_model) or default_claude_route_model
+        )
+
     existing_claude_route = existing_claude.effective_route()
     claude_model = existing_claude_route.model
     claude_primary_endpoint: _LaunchEndpointSelection | None = None
@@ -379,9 +426,16 @@ def cmd_configure(args: argparse.Namespace) -> None:
             default_base_url=base_url,
             default_api_key=api_key,
         )
-        claude_model_ids = _models_for(claude_primary_endpoint)
+        claude_model_ids = _merge_candidate_ids(
+            routing_profile_models, _models_for(claude_primary_endpoint)
+        )
         discovered_claude = choose_default_claude_model(claude_model_ids)
-        claude_default = args.claude_model or existing_claude_route.model or discovered_claude
+        claude_default = (
+            args.claude_model
+            or default_claude_route_model
+            or existing_claude_route.model
+            or discovered_claude
+        )
         if not claude_default and not interactive:
             raise SystemExit(
                 "No Claude model configured or discovered. Pass --claude-model "
@@ -415,9 +469,16 @@ def cmd_configure(args: argparse.Namespace) -> None:
             default_base_url=base_url,
             default_api_key=api_key,
         )
-        codex_model_ids = _models_for(codex_primary_endpoint)
+        codex_model_ids = _merge_candidate_ids(
+            routing_profile_models, _models_for(codex_primary_endpoint)
+        )
         discovered_codex = choose_default_codex_model(codex_model_ids)
-        codex_default = args.codex_model or existing_codex_route.model or discovered_codex
+        codex_default = (
+            args.codex_model
+            or default_route_model
+            or existing_codex_route.model
+            or discovered_codex
+        )
         if not codex_default and not interactive:
             raise SystemExit(
                 "No Codex model configured or discovered. Pass --codex-model "
@@ -451,13 +512,16 @@ def cmd_configure(args: argparse.Namespace) -> None:
             default_base_url=base_url,
             default_api_key=api_key,
         )
-        openclaw_model_ids = _models_for(openclaw_primary_endpoint)
+        openclaw_model_ids = _merge_candidate_ids(
+            routing_profile_models, _models_for(openclaw_primary_endpoint)
+        )
         # OpenClaw and Codex both speak OpenAI Chat Completions to the
         # backend, so the Codex preference ranking is a reasonable default
         # until OpenClaw-specific signals emerge.
         discovered_openclaw = choose_default_codex_model(openclaw_model_ids)
         openclaw_default = (
             args.openclaw_model
+            or default_route_model
             or existing_openclaw_route.model
             or discovered_openclaw
         )
@@ -478,22 +542,6 @@ def cmd_configure(args: argparse.Namespace) -> None:
             )
         else:
             openclaw_model = openclaw_default
-
-    routing_profiles = existing_config.routing_profiles
-    if args.routing_profiles is not None:
-        # Empty string clears, any other value is a path whose YAML we
-        # parse and store as a JSON-storable dict. Reading + parsing at
-        # configure time freezes the bundle against later file edits;
-        # serve/launch fall back to this snapshot when no CLI
-        # --routing-profiles is passed.
-        routing_profiles = (
-            _read_routing_profiles_file(args.routing_profiles)
-            if args.routing_profiles else None
-        )
-    elif interactive and wizard:
-        prompted = wizard.prompt_routing_profiles(default=None)
-        if prompted:
-            routing_profiles = _read_routing_profiles_file(prompted)
 
     providers = dict(existing_config.providers or {})
     providers[provider] = ProviderConfig(base_url=base_url)

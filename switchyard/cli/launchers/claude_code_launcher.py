@@ -38,12 +38,13 @@ import os
 import shutil
 import subprocess
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import uvicorn
 
+from switchyard.cli.launchers.claude_alias import claude_alias_for, de_claude_alias
 from switchyard.cli.launchers.launch_intake_config import (
     build_intake_processors,
     print_intake_warning,
@@ -59,11 +60,7 @@ from switchyard.cli.launchers.launcher_runtime import (
     suppress_uvicorn_stream_handlers,
     wait_for_proxy_ready,
 )
-from switchyard.cli.launchers.live_stats_footer import (
-    CLASSIFIER_BREAKDOWN_ROWS,
-    TIER_BREAKDOWN_ROWS,
-    LiveStatsFooter,
-)
+from switchyard.cli.launchers.live_stats_footer import LiveStatsFooter
 from switchyard.cli.launchers.proxy_health_monitor import ProxyHealthMonitor
 from switchyard.cli.route_bundle import (
     load_route_bundle_registry,
@@ -174,45 +171,20 @@ def _claude_env(
     model: str,
     *,
     intake: LaunchIntakeConfig | None = None,
-    custom_model_name: str | None = None,
-    custom_model_description: str | None = None,
-    custom_model_supported_capabilities: str | None = None,
 ) -> dict[str, str]:
     """Build the env-var overrides that route Claude Code through our proxy.
 
-    Matches the ollama convention for routing Claude Code to a custom
-    endpoint, plus ``ANTHROPIC_MODEL`` from V1's ``run_claude_trace.sh``
-    for display-layer correctness:
-
     * ``ANTHROPIC_BASE_URL`` — our proxy URL.
-    * ``ANTHROPIC_AUTH_TOKEN`` — tells Claude Code that auth is handled
-      externally, so it skips the Console-OAuth flow and the
-      provider-setup wizard (Bedrock / Foundry / Vertex). The value
-      itself is opaque to claude — it's forwarded as the ``x-api-key``
-      header, which Switchyard ignores (the real upstream credential is
-      injected by ``OpenAiNativeBackend`` at call time).
-    * ``ANTHROPIC_API_KEY=""`` — suppress the "Auth conflict: using
-      ANTHROPIC_API_KEY instead of Anthropic Console key" warning that
-      would otherwise appear on every startup.
-    * ``ANTHROPIC_MODEL`` / ``ANTHROPIC_SMALL_FAST_MODEL`` — set the
-      *initial* active model for Claude Code's session. Selecting a
-      builtin model via ``/model`` overrides this at runtime.
-    * ``ANTHROPIC_CUSTOM_MODEL_OPTION`` (+ ``_NAME`` / ``_DESCRIPTION``)
-      — register the Switchyard-routed model as a permanent entry in
-      the ``/model`` picker. Without this, the entry only appears
-      while the model is currently selected; once the user toggles to
-      a builtin (which causes Claude Code to bypass
-      ``ANTHROPIC_BASE_URL`` and route directly to ``api.anthropic.com``),
-      the Switchyard entry is dropped from the picker and the user
-      can't switch back without restarting. The picker reads these
-      env vars on every render, so the entry survives ``/model``
-      switches for the lifetime of the Claude Code process.
-    * ``ANTHROPIC_CUSTOM_MODEL_OPTION_SUPPORTED_CAPABILITIES`` — optional
-      capability override for Claude Code's custom model. Random routing
-      uses an empty value because a mixed strong/weak pair should not inherit
-      Opus-only thinking/effort request fields from its display name.
+    * ``ANTHROPIC_AUTH_TOKEN`` — opaque token; skips Console OAuth.
+    * ``ANTHROPIC_API_KEY=""`` — silences the auth-conflict warning.
+    * ``ANTHROPIC_MODEL`` / ``ANTHROPIC_SMALL_FAST_MODEL`` — initial
+      active model for the session.
+    * ``ANTHROPIC_CUSTOM_MODEL_OPTION`` — registers ``model`` as a custom
+      slot in ``/model`` so the user can come back to it after toggling
+      to a builtin.
+    * ``CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY`` — tells Claude Code
+      to populate the picker from ``GET /v1/models``.
     """
-    short_label = model.split("/")[-1]
     env = {
         "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{port}",
         "ANTHROPIC_AUTH_TOKEN": "switchyard",
@@ -221,17 +193,7 @@ def _claude_env(
         "ANTHROPIC_SMALL_FAST_MODEL": model,
         "ANTHROPIC_CUSTOM_MODEL_OPTION": model,
         "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1",
-        "ANTHROPIC_CUSTOM_MODEL_OPTION_NAME": (
-            custom_model_name or f"{short_label} (Switchyard)"
-        ),
-        "ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION": (
-            custom_model_description or f"Routed via switchyard -> {model}"
-        ),
     }
-    if custom_model_supported_capabilities is not None:
-        env["ANTHROPIC_CUSTOM_MODEL_OPTION_SUPPORTED_CAPABILITIES"] = (
-            custom_model_supported_capabilities
-        )
     if intake is not None:
         env["ANTHROPIC_CUSTOM_HEADERS"] = _format_anthropic_custom_headers(
             intake.opt_in_headers(),
@@ -247,9 +209,6 @@ def _supervise_claude_plain(
     model: str,
     *,
     intake: LaunchIntakeConfig | None = None,
-    custom_model_name: str | None = None,
-    custom_model_description: str | None = None,
-    custom_model_supported_capabilities: str | None = None,
 ) -> int:
     """Run ``claude`` via plain subprocess (non-TTY / headless fallback).
 
@@ -257,16 +216,7 @@ def _supervise_claude_plain(
     ``KeyboardInterrupt`` is translated to exit code 130.
     """
     env = os.environ.copy()
-    env.update(
-        _claude_env(
-            port,
-            model,
-            intake=intake,
-            custom_model_name=custom_model_name,
-            custom_model_description=custom_model_description,
-            custom_model_supported_capabilities=custom_model_supported_capabilities,
-        )
-    )
+    env.update(_claude_env(port, model, intake=intake))
     try:
         result = subprocess.run([claude_bin, *claude_args], env=env, check=False)
         return result.returncode
@@ -279,29 +229,55 @@ def _print_ready_banner(port: int, display_model: str) -> None:
     print_ready_banner(port=port, display_model=display_model)
 
 
-_TIER_BREAKDOWN_ROWS = TIER_BREAKDOWN_ROWS
-_CLASSIFIER_BREAKDOWN_ROWS = CLASSIFIER_BREAKDOWN_ROWS
-
-
 def _make_footer_fn(
     stats: StatsAccumulator,
     model: str,
     health: ProxyHealthMonitor,
-    *,
-    tier_breakdown: bool = False,
-    classifier_breakdown: bool = False,
-    planner_breakdown: bool = False,
 ) -> Callable[[int], list[tuple[str, int]]]:
-    """Return a footer renderer that shows proxy health and live token-usage.
+    """Return the unified live-stats footer renderer."""
+    return LiveStatsFooter(stats, model, health).as_footer_fn()
+
+
+def _with_claude_aliases(src: SwitchyardApp) -> SwitchyardApp:
+    """Expose every registered id under its ``claude-`` aliased AND raw form.
+
+    Same chain object on every name — alias only, no duplicate Switchyard
+    instance. Two-way aliasing so users can spell the model either with or
+    without the prefix regardless of which form the YAML declared:
+
+      - `foo` → also reachable as `claude-foo` (alias inserted first so
+        `registered_models()[0]` is the prefixed view, which becomes
+        `ANTHROPIC_CUSTOM_MODEL_OPTION`).
+      - `claude-foo` → also reachable as `foo`.
+
+    Existing entries win on collision (a YAML that declares both `foo` and
+    `claude-foo` keeps both untouched). Single-chain inputs pass through
+    unchanged — there's no registry to alias into.
     """
-    return LiveStatsFooter(
-        stats,
-        model,
-        health,
-        tier_breakdown=tier_breakdown,
-        classifier_breakdown=classifier_breakdown,
-        planner_breakdown=planner_breakdown,
-    ).as_footer_fn()
+    from switchyard.lib.middleware_registry import MiddlewareRegistry
+    if not isinstance(src, MiddlewareRegistry):
+        return src
+    out = MiddlewareRegistry()
+    seen: set[str] = set()
+
+    def _put(name: str, chain: object, metadata: Mapping[str, object]) -> None:
+        if name in seen:
+            return
+        out.register(name, chain, metadata=metadata)  # type: ignore[arg-type]
+        seen.add(name)
+
+    for model_id, chain, metadata in src.items():
+        # Insert the claude-prefixed alias BEFORE the original so the
+        # registry's first id (which becomes ANTHROPIC_CUSTOM_MODEL_OPTION)
+        # is always the prefixed view.
+        alias = claude_alias_for(model_id)
+        if alias is not None:
+            _put(alias, chain, {**dict(metadata), "display_name": alias})
+        _put(model_id, chain, metadata)
+        bare = de_claude_alias(model_id)
+        if bare is not None:
+            _put(bare, chain, {"display_name": bare})
+    return out
 
 
 def _run_claude_with_switchyard(
@@ -311,13 +287,7 @@ def _run_claude_with_switchyard(
     port: int | None,
     claude_args: list[str],
     stats: StatsAccumulator,
-    tier_breakdown: bool = False,
-    classifier_breakdown: bool = False,
-    planner_breakdown: bool = False,
     intake: LaunchIntakeConfig | None = None,
-    custom_model_name: str | None = None,
-    custom_model_description: str | None = None,
-    custom_model_supported_capabilities: str | None = None,
     strategy_summary: str | None = None,
 ) -> int:
     """Chain-agnostic supervisor: host ``switchyard`` then spawn claude.
@@ -343,6 +313,10 @@ def _run_claude_with_switchyard(
     Returns the ``claude`` process's exit code (or ``127`` if the
     binary wasn't found, ``130`` on Ctrl-C).
     """
+    # Expose every registry entry under a `claude-` prefixed alias so Claude
+    # Code's gateway-discovery filter accepts the full listing. Originals stay
+    # registered for direct-id callers; aliases share the same chain object.
+    switchyard = _with_claude_aliases(switchyard)
     claude_bin = _find_claude_binary()
     if claude_bin is None:
         logger.error(
@@ -394,59 +368,33 @@ def _run_claude_with_switchyard(
             resolved_port,
             display_model,
             intake=intake,
-            custom_model_name=custom_model_name,
-            custom_model_description=custom_model_description,
-            custom_model_supported_capabilities=custom_model_supported_capabilities,
         )
         logger.debug(
             "claude env ANTHROPIC_BASE_URL=%s ANTHROPIC_MODEL=%s "
-            "ANTHROPIC_CUSTOM_MODEL_OPTION=%s GATEWAY_DISCOVERY=%s "
-            "CUSTOM_CAPABILITIES=%r",
+            "ANTHROPIC_CUSTOM_MODEL_OPTION=%s GATEWAY_DISCOVERY=%s",
             env_overrides.get("ANTHROPIC_BASE_URL"),
             env_overrides.get("ANTHROPIC_MODEL"),
             env_overrides.get("ANTHROPIC_CUSTOM_MODEL_OPTION"),
             env_overrides.get("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"),
-            env_overrides.get("ANTHROPIC_CUSTOM_MODEL_OPTION_SUPPORTED_CAPABILITIES"),
         )
         if stdin_is_tty():
             from switchyard.lib.middleware_registry import MiddlewareRegistry
             registry = (
                 switchyard if isinstance(switchyard, MiddlewareRegistry) else None
             )
-            # If the launcher built a multi-model registry (random-routing
-            # tiers, catalog hydration, --routing-profiles entries), surface each
-            # model the client picks on its own indented row. Otherwise keep
-            # the legacy one-row layout (or the random-routing tier rows).
-            # When the caller asks for a tier/classifier breakdown, those
-            # win over per-model rows — the tiers ARE the user-meaningful
-            # breakdown for random / deterministic routing, even though
-            # the registry happens to have multiple model ids (virtual
-            # routing model + per-tier passthroughs + discovered catalog).
-            multi_model = registry is not None and len(registry.registered_models()) > 1
-            tiered_view = tier_breakdown or classifier_breakdown
             footer = LiveStatsFooter(
-                stats,
-                display_model,
-                health,
-                tier_breakdown=tier_breakdown,
-                classifier_breakdown=classifier_breakdown,
-                planner_breakdown=planner_breakdown,
-                per_model_rows=1 if (multi_model and not tiered_view) else 0,
-                registry=registry,
+                stats, display_model, health, registry=registry,
             )
             tui = ShellTUI(
                 command=[claude_bin, *claude_args],
                 footer_fn=footer.as_footer_fn(),
-                footer_height=footer.height,
+                footer_height=lambda: footer.height,
                 env=env_overrides,
             )
             return tui.run()
         return _supervise_claude_plain(
             claude_bin, claude_args, resolved_port, display_model,
             intake=intake,
-            custom_model_name=custom_model_name,
-            custom_model_description=custom_model_description,
-            custom_model_supported_capabilities=custom_model_supported_capabilities,
         )
     finally:
         server.should_exit = True
@@ -579,17 +527,7 @@ def launch_claude_deterministic_routing(
         port=port,
         claude_args=claude_args,
         stats=stats,
-        tier_breakdown=True,
-        classifier_breakdown=True,
         intake=intake,
-        custom_model_name="Switchyard deterministic routing",
-        custom_model_description=(
-            "LLM-classifier routes between "
-            f"{config.strong.model} (strong) and {config.weak.model} (weak) "
-            f"using {config.classifier.model} (classifier, "
-            f"profile={config.profile_name})"
-        ),
-        custom_model_supported_capabilities="",
         strategy_summary=(
             f"deterministic: classifier={config.classifier.model}, "
             f"strong={config.strong.model}, weak={config.weak.model}, "

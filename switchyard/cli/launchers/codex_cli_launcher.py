@@ -355,9 +355,6 @@ def _run_codex_with_switchyard(
     port: int | None,
     codex_args: list[str],
     stats: StatsAccumulator,
-    tier_breakdown: bool = False,
-    classifier_breakdown: bool = False,
-    planner_breakdown: bool = False,
     intake: LaunchIntakeConfig | None = None,
     codex_model_catalog: Sequence[CodexModelCatalogEntry] = (),
     strategy_summary: str | None = None,
@@ -404,21 +401,10 @@ def _run_codex_with_switchyard(
             registry = (
                 switchyard if isinstance(switchyard, MiddlewareRegistry) else None
             )
-            # When the caller asks for a tier/classifier breakdown, those
-            # win over per-model rows — the tiers ARE the user-meaningful
-            # breakdown for random / deterministic routing, even though
-            # the registry happens to have multiple model ids (virtual
-            # routing model + per-tier passthroughs + discovered catalog).
-            multi_model = registry is not None and len(registry.registered_models()) > 1
-            tiered_view = tier_breakdown or classifier_breakdown
             footer = LiveStatsFooter(
                 stats,
                 display_model,
                 ProxyHealthMonitor(resolved_port),
-                tier_breakdown=tier_breakdown,
-                classifier_breakdown=classifier_breakdown,
-                planner_breakdown=planner_breakdown,
-                per_model_rows=1 if (multi_model and not tiered_view) else 0,
                 registry=registry,
             )
             return ShellTUI(
@@ -431,7 +417,7 @@ def _run_codex_with_switchyard(
                     model_catalog_json=model_catalog_json,
                 ),
                 footer_fn=footer.as_footer_fn(),
-                footer_height=footer.height,
+                footer_height=lambda: footer.height,
                 env=_codex_env(intake=intake),
             ).run()
 
@@ -467,10 +453,10 @@ def launch_codex(
     When ``routing_profiles`` is given, the launcher builds a
     :class:`MiddlewareRegistry` instead of a single chain: ``model`` is
     registered as a tier passthrough, then every entry from the YAML file
-    is merged on top (including catalog hydration when YAML routes set
-    ``discover: true``). Codex's ``/model`` picker is populated from the
-    merged registry, so YAML-declared models appear alongside the
-    launcher-configured one.
+    is merged on top (including each tier's ``GET /v1/models`` catalog
+    hydration). Codex's ``/model`` picker is populated from the merged
+    registry, so YAML-declared models appear alongside the launcher-
+    configured one.
 
     Returns the ``codex`` process's exit code (or ``127`` if the
     binary wasn't found, ``130`` on Ctrl-C).
@@ -645,8 +631,6 @@ def launch_codex_deterministic_routing(
         port=port,
         codex_args=codex_args,
         stats=stats,
-        tier_breakdown=True,
-        classifier_breakdown=True,
         intake=intake,
         codex_model_catalog=codex_model_catalog,
         strategy_summary=(

@@ -411,8 +411,10 @@ def test_dry_run_routing_profile_uses_switchyard_serve(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     server = _line_argv(result.stdout, "SERVER_CMD: ")
     harbor = _line_argv(result.stdout, "HARBOR_CMD: ")
-    assert server[:5] == ["uv", "run", "--no-sync", "switchyard", "serve"]
+    # New form: uv run --no-sync switchyard --routing-profiles FILE -- serve ...
+    assert server[:4] == ["uv", "run", "--no-sync", "switchyard"]
     assert _option_value(server, "--routing-profiles") == str(profile)
+    assert "serve" in server
     assert _option_value(server, "--host") == "0.0.0.0"
     assert _option_value(server, "--port") == "4000"
     assert _option_value(harbor, "--model") == "openai/tb-lite-random-routing"
@@ -435,7 +437,8 @@ def test_dry_run_route_model_alias_uses_switchyard_serve(tmp_path: Path) -> None
     assert result.returncode == 0, result.stderr
     server = _line_argv(result.stdout, "SERVER_CMD: ")
     harbor = _line_argv(result.stdout, "HARBOR_CMD: ")
-    assert server[:5] == ["uv", "run", "--no-sync", "switchyard", "serve"]
+    assert server[:4] == ["uv", "run", "--no-sync", "switchyard"]
+    assert "serve" in server
     assert _option_value(harbor, "--model") == "openai/tb-lite-random-routing"
     assert "route_model:   tb-lite-random-routing" in result.stdout
 

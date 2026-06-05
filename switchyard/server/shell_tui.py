@@ -95,7 +95,8 @@ class ShellTUI:
         Called with the current terminal column width; returns a list of
         ``(styled_line, visible_width)`` tuples, one per footer row.
     footer_height:
-        Number of rows reserved at the bottom of the terminal.
+        Callable returning the number of rows reserved at the bottom of the
+        terminal. Called on every paint so the height can grow dynamically.
     refresh_hz:
         Footer repaint frequency in Hz.
     env:
@@ -108,13 +109,13 @@ class ShellTUI:
         self,
         command: list[str],
         footer_fn: Callable[[int], list[tuple[str, int]]],
-        footer_height: int = 1,
+        footer_height: Callable[[], int] = lambda: 1,
         refresh_hz: float = 2.0,
         env: dict[str, str] | None = None,
     ) -> None:
         self.command = command
         self.footer_fn = footer_fn
-        self.footer_height = footer_height
+        self._footer_height_fn: Callable[[], int] = footer_height
         self.refresh_interval = 1.0 / refresh_hz
         self._env = env
         self._out_lock = threading.Lock()
@@ -138,6 +139,10 @@ class ShellTUI:
         # thread deadlocks the input-forwarding loop. Doing the work in the
         # main loop sidesteps that entirely.
         self._winch_pending: bool = False
+
+    @property
+    def footer_height(self) -> int:
+        return self._footer_height_fn()
 
     def _write(self, data: bytes) -> None:
         with self._out_lock:

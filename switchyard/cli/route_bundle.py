@@ -55,9 +55,8 @@ from switchyard.lib.switchyard import Switchyard
 def _default_discovery_fn(base_url: str, api_key: str) -> list[str]:
     """Wrap ``cli.command_utils.discover_models`` for the lib-level callable shape.
 
-    Same wrapping pattern the Claude/Codex launchers use, so a YAML
-    ``random_routing`` route with ``discover: true`` hydrates the same way the
-    launchers do.
+    Same wrapping pattern the Claude/Codex launchers use, so a YAML route's
+    tier catalogs hydrate the same way the launchers do.
     """
     return discover_models(base_url, api_key, disabled=False)
 
@@ -140,7 +139,6 @@ _TARGET_DEFAULT_ROUTE_KEYS = _TARGET_DEFAULT_KEYS | frozenset({"defaults"})
 _MODEL_ROUTE_KEYS = _ROUTE_METADATA_KEYS | _TARGET_DEFAULT_ROUTE_KEYS | frozenset({
     "target",
     "model",
-    "discover",
 })
 _RANDOM_ROUTING_ROUTE_KEYS = _ROUTE_METADATA_KEYS | _TARGET_DEFAULT_ROUTE_KEYS | frozenset({
     "strong",
@@ -149,7 +147,6 @@ _RANDOM_ROUTING_ROUTE_KEYS = _ROUTE_METADATA_KEYS | _TARGET_DEFAULT_ROUTE_KEYS |
     "enable_stats",
     "rng_seed",
     "preset",
-    "discover",
     "fallback_target_on_evict",
 })
 _ROUTELLM_ROUTE_KEYS = _ROUTE_METADATA_KEYS | _TARGET_DEFAULT_ROUTE_KEYS | frozenset({
@@ -169,7 +166,7 @@ _PASSTHROUGH_SETTING_KEYS = frozenset({
 })
 _PASSTHROUGH_ROUTE_KEYS = (
     _ROUTE_METADATA_KEYS
-    | frozenset({"defaults", "enable_stats", "discover"})
+    | frozenset({"defaults", "enable_stats"})
     | _PASSTHROUGH_SETTING_KEYS
 )
 _LATENCY_ENDPOINT_DEFAULT_KEYS = frozenset({
@@ -292,6 +289,62 @@ class _YamlModule(Protocol):
     def safe_load(self, stream: str) -> object: ...
 
 
+#: Tier fields drilled into by :func:`routing_profile_model_ids`. The
+#: ``classifier`` tier is intentionally NOT surfaced — it is an internal-only
+#: LLM call, not a user-facing target.
+_USER_FACING_TIER_FIELDS: tuple[str, ...] = (
+    "strong", "weak", "planner", "executor", "target",
+)
+
+
+def parse_routing_profiles_file(path: str | Path) -> dict[str, object]:
+    """Read *path* and return the parsed YAML dict (no env-var expansion)."""
+    yaml = cast(_YamlModule, import_module("yaml"))
+    loaded = yaml.safe_load(Path(path).read_text())
+    return loaded if isinstance(loaded, dict) else {}
+
+
+def routing_profile_model_ids(
+    routing_profiles: Mapping[str, object] | None,
+) -> list[str]:
+    """User-callable model ids from a parsed routing-profiles bundle.
+
+    Returns each route's YAML key followed by its tier ``model`` fields
+    (``strong`` / ``weak`` for cascade/deterministic/routellm/random_routing,
+    ``planner`` / ``executor`` for plan_execute, ``target`` for
+    ``model`` / ``passthrough``). Declaration order, later duplicates dropped.
+    Returns ``[]`` for a ``None`` or empty bundle.
+
+    Used by both the configure wizard (preview the picker) and the launchers
+    (validate ``--model`` against the YAML without paying the cost of a full
+    registry build + catalog discovery).
+    """
+    if not routing_profiles:
+        return []
+    routes = routing_profiles.get("routes")
+    if not isinstance(routes, Mapping):
+        return []
+    seen: set[str] = set()
+    ordered: list[str] = []
+
+    def _add(value: object) -> None:
+        if isinstance(value, str) and value and value not in seen:
+            seen.add(value)
+            ordered.append(value)
+
+    for route_id, route in routes.items():
+        _add(route_id)
+        if not isinstance(route, Mapping):
+            continue
+        for tier_field in _USER_FACING_TIER_FIELDS:
+            tier = route.get(tier_field)
+            if isinstance(tier, Mapping):
+                _add(tier.get("model"))
+            elif isinstance(tier, str):
+                _add(tier)
+    return ordered
+
+
 def load_route_bundle_registry(
     path: str | Path,
     *,
@@ -311,13 +364,8 @@ def load_route_bundle_registry(
     callers attach process-level middleware such as Intake telemetry to every
     YAML-declared route.
     """
-    yaml = cast(_YamlModule, import_module("yaml"))
-    config_path = Path(path)
-    loaded = yaml.safe_load(config_path.read_text())
-    if loaded is None:
-        loaded = {}
     return build_route_bundle_registry(
-        loaded,
+        parse_routing_profiles_file(path),
         stats_accumulator=stats_accumulator,
         pre_routing_request_processors=pre_routing_request_processors,
         extra_response_processors=extra_response_processors,
@@ -401,27 +449,42 @@ def build_registry_from_bundle(
 
         # `random_routing` always expands into the launcher-shaped N+1 entries:
         # each tier's configured model registered as a direct passthrough +
-        # a virtual routing-policy id under the route's YAML key. `discover:
-        # true` additionally hydrates each tier's GET /v1/models catalog into
-        # the same registry. This matches the Claude/Codex launcher behavior
-        # so client model pickers always see strong/weak as direct overrides.
+        # a virtual routing-policy id under the route's YAML key, plus each
+        # tier's GET /v1/models catalog hydrated into the same registry. This
+        # matches the Claude/Codex launcher behavior so client model pickers
+        # always see strong/weak (and the rest of the catalog) as direct
+        # overrides.
         if route_type == "random_routing":
             _merge_random_routing_route(
                 registry, model_id, route,
                 target_defaults=route_defaults, stats=stats,
-                discover=_optional_bool(route.get("discover"), default=False),
                 pre_routing_request_processors=pre_routing_request_processors,
                 extra_response_processors=extra_response_processors,
             )
             continue
 
-        # `model` and `passthrough` routes with `discover: true` hydrate their
-        # single tier's catalog into the registry alongside the configured
-        # target model.
-        if route_type in ("model", "passthrough") and _optional_bool(
-            route.get("discover"), default=False
-        ):
+        # `passthrough` routes hydrate their single tier's catalog into the
+        # registry alongside the configured target model. (`model` routes are
+        # pure aliases — they register under the route key only, no catalog.)
+        if route_type == "passthrough":
             _merge_discovered_single_tier(
+                registry,
+                model_id,
+                route,
+                route_type=route_type,
+                target_defaults=route_defaults,
+                stats=stats,
+                pre_routing_request_processors=pre_routing_request_processors,
+                extra_response_processors=extra_response_processors,
+            )
+            continue
+
+        # `cascade` and `deterministic` routes register the routing-policy chain
+        # at the route key AND hydrate each tier's catalog (`strong` + `weak`)
+        # into the registry as direct passthroughs — same client-facing
+        # model-picker experience as random_routing's discovery path.
+        if route_type in ("cascade", "deterministic"):
+            _merge_multi_target_discovery(
                 registry,
                 model_id,
                 route,
@@ -457,23 +520,22 @@ def _merge_random_routing_route(
     *,
     target_defaults: Mapping[str, object],
     stats: StatsAccumulator,
-    discover: bool,
     pre_routing_request_processors: Sequence[RequestProcessor] = (),
     extra_response_processors: Sequence[ResponseProcessor] = (),
 ) -> None:
-    """Expand a ``random_routing`` route into tier passthroughs + virtual id.
+    """Expand a ``random_routing`` route into virtual id + tier passthroughs.
 
     Always goes through :func:`build_random_routing_registry` from
     :mod:`switchyard.lib.registry_builders` — the same path the Claude/Codex
-    launchers take. Result:
+    launchers take. Registration order matches the unified rule (YAML route
+    key first, discovered/tier entries after):
 
-      - Each tier's configured model registered as a direct passthrough.
-      - When ``discover`` is true, each tier's ``GET /v1/models`` catalog
-        hydrated alongside.
       - The route's YAML key registered as the virtual routing-policy id.
+      - Each tier's configured model registered as a direct passthrough.
+      - Each tier's ``GET /v1/models`` catalog hydrated alongside.
 
-    The discovery toggle only controls catalog hydration; tier registration
-    happens unconditionally so client model pickers see strong/weak as
+    Tier registration and catalog hydration both happen unconditionally so
+    client model pickers see strong/weak (and the rest of the catalog) as
     direct overrides for the random-routing default.
     """
     random_config = RandomRoutingConfig.model_validate(
@@ -489,11 +551,16 @@ def _merge_random_routing_route(
             extra_response_processors=extra_response_processors,
         ),
         routing_model=model_id,
-        discovery_fn=_default_discovery_fn if discover else None,
+        discovery_fn=_default_discovery_fn,
         pre_routing_request_processors=pre_routing_request_processors,
         extra_response_processors=extra_response_processors,
     )
-    for sub_model, sub_chain, sub_metadata in sub_registry.items():
+    # Register the YAML key (the routing-policy virtual id) first so
+    # `registered_models()[0]` matches the user's declared route key,
+    # then the tier passthroughs + catalog entries the builder produced.
+    for sub_model, sub_chain, sub_metadata in sorted(
+        sub_registry.items(), key=lambda item: item[0] != model_id,
+    ):
         registry.register(sub_model, sub_chain, metadata=sub_metadata)
 
 
@@ -508,13 +575,17 @@ def _merge_discovered_single_tier(
     pre_routing_request_processors: Sequence[RequestProcessor] = (),
     extra_response_processors: Sequence[ResponseProcessor] = (),
 ) -> None:
-    """Expand a ``model`` or ``passthrough`` route with ``discover: true``.
+    """Expand a ``passthrough`` route with catalog discovery.
 
     Builds a single ``LlmTarget`` from the route's fields, then goes through
     :func:`build_passthrough_registry` with the shared
     :func:`_default_discovery_fn` — the same path the launcher's per-tier
-    passthrough registration takes. Registers the configured tier model plus
-    every catalog entry from the tier's ``GET /v1/models``.
+    passthrough registration takes. Follows the unified ordering rule:
+
+      - The YAML route key registered first (aliasing the tier's chain when
+        the key differs from ``tier.model``).
+      - The tier's configured model registered next.
+      - Every catalog entry from the tier's ``GET /v1/models`` after that.
     """
     tier = _passthrough_target(model_id, route, target_defaults, route_type)
     sub_registry = build_passthrough_registry(
@@ -525,7 +596,88 @@ def _merge_discovered_single_tier(
         pre_routing_request_processors=pre_routing_request_processors,
         extra_response_processors=extra_response_processors,
     )
+    items = list(sub_registry.items())
+    if model_id != tier.model:
+        tier_chain, tier_metadata = next(
+            ((ch, md) for mid, ch, md in items if mid == tier.model),
+            (None, {}),
+        )
+        if tier_chain is not None:
+            # YAML key first as an alias to the tier's chain so
+            # `registered_models()[0]` is always the user-declared route key.
+            registry.register(
+                model_id,
+                tier_chain,
+                metadata={**dict(tier_metadata), "display_name": model_id},
+            )
+    for sub_model, sub_chain, sub_metadata in items:
+        if sub_model == model_id:
+            # When YAML key == tier.model this entry is the route key itself;
+            # let it register here so it lands at position 0 of the registry.
+            registry.register(sub_model, sub_chain, metadata=sub_metadata)
+            continue
+        registry.register(sub_model, sub_chain, metadata=sub_metadata)
+
+
+def _merge_multi_target_discovery(
+    registry: MiddlewareRegistry,
+    model_id: str,
+    route: Mapping[str, object],
+    *,
+    route_type: str,
+    target_defaults: Mapping[str, object],
+    stats: StatsAccumulator,
+    pre_routing_request_processors: Sequence[RequestProcessor] = (),
+    extra_response_processors: Sequence[ResponseProcessor] = (),
+) -> None:
+    """Expand a ``cascade``/``deterministic`` route with catalog discovery.
+
+    Registers two layers, route key first so ``registered_models()[0]`` is the
+    user-declared YAML key:
+
+    1. The route's primary routing-policy chain at the route key (the regular
+       cascade/deterministic switchyard).
+    2. Each tier (``strong`` + ``weak``) registered as a direct passthrough with
+       its catalog hydrated via :func:`_default_discovery_fn` — same shape the
+       launcher's per-tier registration produces, so client model pickers see
+       strong/weak as standalone choices alongside the routing policy.
+
+    The ``classifier`` tier (when present on the route) is intentionally not
+    discovered — it is an internal-only LLM call, not a user-facing target.
+    """
+    switchyard = _build_switchyard_for_route(
+        model_id,
+        route,
+        route_type=route_type,
+        target_defaults=target_defaults,
+        stats=stats,
+        pre_routing_request_processors=pre_routing_request_processors,
+        extra_response_processors=extra_response_processors,
+    )
+    registry.register(
+        model_id,
+        switchyard,
+        metadata=_route_metadata(model_id, route, route_type),
+    )
+
+    strong = _target_value(
+        route.get("strong"), target_defaults, default_id="strong", where="strong",
+    )
+    weak = _target_value(
+        route.get("weak"), target_defaults, default_id="weak", where="weak",
+    )
+    sub_registry = build_passthrough_registry(
+        (strong, weak),
+        stats,
+        enable_stats=_optional_bool(route.get("enable_stats"), default=True),
+        discovery_fn=_default_discovery_fn,
+        pre_routing_request_processors=pre_routing_request_processors,
+        extra_response_processors=extra_response_processors,
+    )
     for sub_model, sub_chain, sub_metadata in sub_registry.items():
+        # The route key wins over any discovered/configured model id collision.
+        if sub_model == model_id:
+            continue
         registry.register(sub_model, sub_chain, metadata=sub_metadata)
 
 
@@ -925,7 +1077,8 @@ def _route_config(
     data = {
         key: value
         for key, value in route.items()
-        if key not in _COMMON_ROUTE_KEYS and key not in _TARGET_DEFAULT_KEYS
+        if key not in _COMMON_ROUTE_KEYS
+        and key not in _TARGET_DEFAULT_KEYS
     }
     for tier_field in target_fields:
         data[tier_field] = _target_value(
@@ -1210,4 +1363,6 @@ __all__ = [
     "RouteBundleConfigError",
     "build_route_bundle_registry",
     "load_route_bundle_registry",
+    "parse_routing_profiles_file",
+    "routing_profile_model_ids",
 ]

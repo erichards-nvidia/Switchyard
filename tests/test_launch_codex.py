@@ -656,9 +656,9 @@ class TestLaunchCodex:
             "hi",
         ]
         assert any(v.startswith("model_catalog_json=") for v in captured["command"])
-        assert captured["footer_height"] == 1
+        assert callable(captured["footer_height"]) and captured["footer_height"]() == 2
         rows = captured["footer_fn"](120)
-        assert len(rows) == 1
+        assert len(rows) == 2
         assert "switchyard" in rows[0][0]
         assert captured["env"]["OPENAI_API_KEY"] == "switchyard"
 

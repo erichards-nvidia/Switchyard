@@ -19,6 +19,18 @@ from switchyard.lib.roles import RequestProcessor, ResponseProcessor
 from switchyard_rust.core import ChatRequest, ChatResponse
 
 
+@pytest.fixture(autouse=True)
+def _stub_model_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catalog discovery is always-on for route bundles; default to an empty
+    catalog so unit tests stay hermetic. Tests that assert on hydrated catalog
+    entries override this with their own ``monkeypatch.setattr``.
+    """
+    monkeypatch.setattr(
+        "switchyard.cli.route_bundle.discover_models",
+        lambda base_url, api_key, *, disabled: [],
+    )
+
+
 def _random_processor(chain: object) -> Any:
     from switchyard.lib.processors.random_routing_request_processor import (
         RandomRoutingRequestProcessor,
@@ -71,17 +83,16 @@ def test_random_route_bundle_registers_model_keys_and_applies_defaults(
         },
     })
 
-    # random_routing always registers tier passthroughs alongside the virtual
-    # routing-policy id, matching the Claude/Codex launcher's registry shape.
-    # `discover: true` would additionally hydrate each tier's catalog; absent
-    # here, only configured tier models register.
+    # Unified ordering: YAML route key first, then tier passthroughs.
+    # Catalog hydration is always attempted; the stubbed catalog is empty here,
+    # so only configured tier models register.
     assert registry.registered_models() == [
+        "A",         # A's virtual routing-policy id (YAML key)
         "model-1",   # A's strong tier
         "model-2",   # A's weak tier
-        "A",         # A's virtual routing-policy id
+        "B",         # B's virtual routing-policy id (YAML key)
         "model-3",   # B's strong tier
         "model-4",   # B's weak tier
-        "B",         # B's virtual routing-policy id
     ]
 
     route_a = _random_processor(registry.lookup_switchyard("A"))
@@ -178,10 +189,10 @@ def test_empty_route_mapping_registers_noop() -> None:
     assert registry.registered_model_entries()[0]["switchyard"]["recipe"] == "noop"
 
 
-def test_random_routing_with_discover_hydrates_tier_and_catalog_models(
+def test_random_routing_hydrates_tier_and_catalog_models(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """`discover: true` on a random_routing route mirrors launcher hydration.
+    """A random_routing route always mirrors launcher catalog hydration.
 
     Registers each configured tier model + each tier's catalog model + the
     virtual routing-policy id (the route's YAML key). One YAML route expands
@@ -200,7 +211,6 @@ def test_random_routing_with_discover_hydrates_tier_and_catalog_models(
             "switchyard-route": {
                 "type": "random_routing",
                 "fallback_target_on_evict": "strong",
-                "discover": True,
                 "strong": {
                     "model": "strong/model",
                     "api_key": "k-strong",
@@ -216,23 +226,24 @@ def test_random_routing_with_discover_hydrates_tier_and_catalog_models(
         },
     })
 
+    # Unified ordering: YAML route key first, tier passthroughs + catalog after.
     assert registry.registered_models() == [
+        "switchyard-route",
         "strong/model",
         "weak/model",
         "catalog/extra",
         "catalog/weak-extra",
-        "switchyard-route",
     ]
 
 
-def test_model_route_with_discover_hydrates_tier_and_catalog(
+def test_model_route_aliases_under_route_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``model`` + ``discover: true`` mirrors a single-tier launcher passthrough.
+    """A ``model`` route is a pure alias — no catalog discovery.
 
-    Registers the configured target model + every catalog entry from the
-    tier's ``GET /v1/models``. No virtual routing-policy id (that's
-    random_routing only).
+    It registers only under the route's YAML key (the friendly alias); the
+    upstream ``target.model`` is what the backend calls, not a separate
+    registry entry, and no catalog is hydrated even if the upstream has one.
     """
     monkeypatch.setattr(
         "switchyard.cli.route_bundle.discover_models",
@@ -243,7 +254,6 @@ def test_model_route_with_discover_hydrates_tier_and_catalog(
         "routes": {
             "configured-route": {
                 "type": "model",
-                "discover": True,
                 "target": {
                     "model": "primary/model",
                     "api_key": "k",
@@ -253,19 +263,14 @@ def test_model_route_with_discover_hydrates_tier_and_catalog(
         },
     })
 
-    # Configured tier model first, then catalog entries. The route's YAML key
-    # does NOT appear separately — `model` routes register under `target.model`.
-    assert registry.registered_models() == [
-        "primary/model",
-        "catalog/a",
-        "catalog/b",
-    ]
+    # Only the alias key registers — no `primary/model`, no catalog entries.
+    assert registry.registered_models() == ["configured-route"]
 
 
-def test_passthrough_route_with_discover_hydrates_catalog(
+def test_passthrough_route_hydrates_catalog(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``passthrough`` + ``discover: true`` hydrates the catalog under route id.
+    """A ``passthrough`` route hydrates the catalog under the route id.
 
     The route's YAML key becomes the tier's configured model name (passthrough
     routes don't take an explicit target); catalog entries register alongside.
@@ -279,7 +284,6 @@ def test_passthrough_route_with_discover_hydrates_catalog(
         "routes": {
             "openai-passthrough": {
                 "type": "passthrough",
-                "discover": True,
                 "api_key": "k",
                 "base_url": "https://example/v1",
             },
@@ -293,12 +297,12 @@ def test_passthrough_route_with_discover_hydrates_catalog(
     ]
 
 
-def test_random_routing_without_discover_still_registers_tier_passthroughs() -> None:
-    """Without ``discover``, tier passthroughs still register but no catalog hydration.
+def test_random_routing_with_empty_catalog_registers_only_tier_passthroughs() -> None:
+    """When discovery yields an empty catalog, only tier passthroughs register.
 
     Matches the launcher's contract: client model pickers always see strong/
-    weak as direct overrides for the random-routing default, regardless of
-    whether ``/v1/models`` discovery is enabled.
+    weak as direct overrides for the random-routing default, even when the
+    upstream ``/v1/models`` catalog is empty or unreachable.
     """
     registry = build_route_bundle_registry({
         "routes": {
@@ -319,11 +323,12 @@ def test_random_routing_without_discover_still_registers_tier_passthroughs() -> 
         },
     })
 
-    # Tier passthroughs + virtual id. No catalog entries (discover absent).
+    # Unified ordering: YAML route key first, then tier passthroughs.
+    # No catalog entries (empty catalog).
     assert registry.registered_models() == [
+        "switchyard-route",
         "strong/model",
         "weak/model",
-        "switchyard-route",
     ]
 
 
@@ -360,9 +365,9 @@ def test_serve_subcommand_hands_registry_to_server(
     monkeypatch.setattr(cli, "build_and_serve", _fake_serve)
 
     args = cli._build_parser().parse_args([
-        "serve",
         "--routing-profiles",
         str(yaml_path),
+        "serve",
         "--port",
         "4555",
     ])
@@ -398,9 +403,9 @@ def test_serve_subcommand_enables_intake_from_cli_args(
     monkeypatch.setattr(cli, "build_and_serve", _fake_serve)
 
     args = cli._build_parser().parse_args([
-        "serve",
         "--routing-profiles",
         str(yaml_path),
+        "serve",
         "--intake-enabled",
         "--intake-base-url",
         "https://intake.example.test",
@@ -449,10 +454,17 @@ class TestDeterministicRouteType:
             },
         }
 
-    def test_registers_under_route_key(self):
+    def test_registers_route_key_and_tier_passthroughs(self):
         from switchyard.cli.route_bundle import build_route_bundle_registry
         registry = build_route_bundle_registry(self._bundle())
-        assert registry.registered_models() == ["myrouter/llm-classifier"]
+        # Unified ordering: route key first as the deterministic virtual id,
+        # tier models registered as direct passthroughs after. The classifier
+        # tier is internal-only and never registered.
+        assert registry.registered_models() == [
+            "myrouter/llm-classifier",
+            "openai/gpt-5.2",
+            "nvidia/nemotron-3-super",
+        ]
 
     def test_rejects_missing_classifier_block(self):
         from switchyard.cli.route_bundle import (
@@ -525,10 +537,16 @@ class TestCascadeRouteType:
             },
         }
 
-    def test_registers_under_route_key(self):
+    def test_registers_route_key_and_tier_passthroughs(self):
         from switchyard.cli.route_bundle import build_route_bundle_registry
         registry = build_route_bundle_registry(self._bundle())
-        assert registry.registered_models() == ["myrouter/cascade"]
+        # Unified ordering: route key first as the cascade virtual id,
+        # tier models registered as direct passthroughs after.
+        assert registry.registered_models() == [
+            "myrouter/cascade",
+            "anthropic/claude-opus-4-7",
+            "nvidia/nemotron-3-super",
+        ]
 
     def test_rejects_missing_strong(self):
         from switchyard.cli.route_bundle import (
@@ -718,3 +736,108 @@ class TestPlanExecuteRouteType:
         components = list(registry.iter_components())
         assert not any(isinstance(c, StatsRequestProcessor) for c in components)
         assert not any(isinstance(c, StatsResponseProcessor) for c in components)
+
+
+def test_cascade_route_hydrates_tier_catalogs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``type: cascade`` registers each tier's catalog alongside the
+    routing-policy chain — strong/weak as direct passthroughs, plus the
+    route's YAML key as the cascade virtual id.
+
+    The classifier tier (when present) is intentionally NOT discovered — it's
+    an internal-only LLM call, not a user-facing target.
+    """
+    monkeypatch.setattr(
+        "switchyard.cli.route_bundle.discover_models",
+        lambda base_url, api_key, *, disabled: (
+            ["catalog/strong-extra"]
+            if base_url == "https://primary.example/v1"
+            else ["catalog/weak-extra"]
+        ),
+    )
+
+    registry = build_route_bundle_registry({
+        "routes": {
+            "opus-ds-cascade": {
+                "type": "cascade",
+                "picker": "cascade_strong_default",
+                "fallback_target_on_evict": "strong",
+                "strong": {
+                    "id": "strong",
+                    "model": "strong/model",
+                    "api_key": "k-strong",
+                    "base_url": "https://primary.example/v1",
+                },
+                "weak": {
+                    "id": "weak",
+                    "model": "weak/model",
+                    "api_key": "k-weak",
+                    "base_url": "https://weak.example/v1",
+                },
+            },
+        },
+    })
+
+    # Unified ordering: cascade virtual id first, then tier models + catalog.
+    # The classifier tier is absent here AND would be skipped even if present.
+    assert registry.registered_models() == [
+        "opus-ds-cascade",
+        "strong/model",
+        "weak/model",
+        "catalog/strong-extra",
+        "catalog/weak-extra",
+    ]
+
+
+def test_deterministic_route_hydrates_tier_catalogs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``type: deterministic`` — same catalog-hydration shape as cascade,
+    with the classifier tier intentionally skipped."""
+    monkeypatch.setattr(
+        "switchyard.cli.route_bundle.discover_models",
+        lambda base_url, api_key, *, disabled: (
+            ["catalog/strong-extra"]
+            if base_url == "https://primary.example/v1"
+            else ["catalog/weak-extra"]
+        ),
+    )
+
+    registry = build_route_bundle_registry({
+        "routes": {
+            "opus-ds-classifier": {
+                "type": "deterministic",
+                "profile": "coding_agent",
+                "fallback_target_on_evict": "strong",
+                "classifier": {
+                    "model": "classifier/model",
+                    "api_key": "k-classifier",
+                    "base_url": "https://classifier.example/v1",
+                },
+                "strong": {
+                    "id": "strong",
+                    "model": "strong/model",
+                    "api_key": "k-strong",
+                    "base_url": "https://primary.example/v1",
+                },
+                "weak": {
+                    "id": "weak",
+                    "model": "weak/model",
+                    "api_key": "k-weak",
+                    "base_url": "https://weak.example/v1",
+                },
+            },
+        },
+    })
+
+    # Unified ordering: virtual id first, then tier models + catalog.
+    # Classifier's `classifier/model` and its catalog are not in the list:
+    # discovery skips internal-only tiers.
+    assert registry.registered_models() == [
+        "opus-ds-classifier",
+        "strong/model",
+        "weak/model",
+        "catalog/strong-extra",
+        "catalog/weak-extra",
+    ]

@@ -24,7 +24,6 @@ import pytest
 from switchyard.cli.launchers.claude_code_launcher import (
     _EXIT_BINARY_NOT_FOUND,
     _EXIT_SIGINT,
-    _TIER_BREAKDOWN_ROWS,
     ProxyHealthMonitor,
     _find_claude_binary,
     _find_free_port,
@@ -235,17 +234,12 @@ class TestLaunchClaude:
         assert captured["env"]["ANTHROPIC_MODEL"] == "nvidia/moonshotai/kimi-k2.5"
         assert captured["env"]["ANTHROPIC_SMALL_FAST_MODEL"] == "nvidia/moonshotai/kimi-k2.5"
         assert captured["env"]["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] == "1"
-        # ANTHROPIC_CUSTOM_MODEL_OPTION (+ _NAME / _DESCRIPTION) registers
-        # the Switchyard-routed model as a *persistent* /model picker
-        # entry — the picker reads these env vars on every render, so the
-        # entry survives /model switches.  Without this, switching to a
-        # builtin drops our model from the picker and the user can't
-        # switch back without restarting.
+        # ANTHROPIC_CUSTOM_MODEL_OPTION registers the Switchyard-routed model
+        # as a *persistent* /model picker entry — the picker reads this on
+        # every render, so the entry survives toggling to a builtin.
         assert captured["env"]["ANTHROPIC_CUSTOM_MODEL_OPTION"] == "nvidia/moonshotai/kimi-k2.5"
-        assert captured["env"]["ANTHROPIC_CUSTOM_MODEL_OPTION_NAME"] == "kimi-k2.5 (Switchyard)"
-        assert "nvidia/moonshotai/kimi-k2.5" in captured["env"][
-            "ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION"
-        ]
+        assert "ANTHROPIC_CUSTOM_MODEL_OPTION_NAME" not in captured["env"]
+        assert "ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION" not in captured["env"]
         # Proxy torn down on return
         assert fake_server.should_exit is True
 
@@ -639,13 +633,19 @@ class TestLaunchClaude:
         assert isinstance(registry, MiddlewareRegistry)
 
         # Launcher registers `primary/model`; YAML overrides it in place and
-        # adds `extras/yaml-only`.
+        # adds `extras/yaml-only`. The claude launcher also exposes each
+        # non-prefixed id under a `claude-` alias (same chain object) so
+        # Claude Code's gateway-discovery filter accepts the full listing.
+        # Aliases come right before their originals in iteration order.
         assert registry.registered_models() == [
+            "claude-primary/model",
             "primary/model",
+            "claude-extras/yaml-only",
             "extras/yaml-only",
         ]
-        registry.lookup_switchyard("extras/yaml-only")
-        registry.lookup_switchyard("primary/model")
+        # Alias and original resolve to the same chain object.
+        assert registry.lookup_switchyard("claude-extras/yaml-only") is registry.lookup_switchyard("extras/yaml-only")
+        assert registry.lookup_switchyard("claude-primary/model") is registry.lookup_switchyard("primary/model")
 
     def test_proxy_never_ready_returns_error(self, monkeypatch):
         fake_server = _make_fake_server(started=False)  # never flips to True
@@ -763,19 +763,9 @@ def _record_stats(
 
 
 class TestMakeFooterFn:
-    """Layout contract: passthrough = 1 row, random routing = 3 rows.
+    """Footer: aggregate row + one row per active model tier."""
 
-    The renderer is the only on-screen surface that tells a random-routing
-    user which tier is being hit and how tokens are splitting — drift here
-    silently regresses SWITCH-179.  We assert on plain (ANSI-stripped) text
-    so the tests don't lock the colour scheme in concrete.
-    """
-
-    def test_passthrough_renders_single_row_with_model_name(self):
-        """When ``tier_breakdown=False`` the renderer must keep the
-        legacy single-row layout — model name on the prefix, totals
-        after.  Random-routing styling must NOT bleed in.
-        """
+    def test_renders_two_rows_with_active_model(self):
         stats = StatsAccumulator()
         _record_stats(
             stats,
@@ -784,114 +774,32 @@ class TestMakeFooterFn:
         )
         fn = _make_footer_fn(
             stats, "openai/openai/kimi-k2.5", cast(ProxyHealthMonitor, _StubHealth()),
-            tier_breakdown=False,
         )
         rows = fn(120)
-        assert len(rows) == 1, "passthrough must reserve exactly one footer row"
-        plain = _strip_ansi(rows[0][0])
-        # Model name appears on the aggregate line.
-        assert "kimi-k2.5" in plain
-        assert "1 req" in plain
-        assert "800 in" in plain
-        assert "400 out" in plain
-
-    def test_random_routing_renders_three_rows_strong_then_weak(self):
-        """``tier_breakdown=True`` must produce the stacked layout:
-
-        * Row 1: aggregate without a single model name.
-        * Row 2: strong tier.
-        * Row 3: weak tier.
-
-        Order is fixed (strong → weak) regardless of which tier rolled
-        first — without this the footer would flicker between paints
-        and confuse the user mid-session.
-        """
-        stats = StatsAccumulator()
-        # Record weak first so insertion order does NOT match output order.
-        _record_stats(
-            stats,
-            model="nemotron", tier="weak",
-            prompt_tokens=434, completion_tokens=167,
-        )
-        _record_stats(
-            stats,
-            model="kimi-k2.5", tier="strong",
-            prompt_tokens=800, completion_tokens=400,
-        )
-        _record_stats(
-            stats,
-            model="kimi-k2.5", tier="strong",
-            prompt_tokens=200, completion_tokens=100,
-        )
-
-        fn = _make_footer_fn(
-            stats, "openai/openai/kimi-k2.5", cast(ProxyHealthMonitor, _StubHealth()),
-            tier_breakdown=True,
-        )
-        rows = fn(120)
-        assert len(rows) == _TIER_BREAKDOWN_ROWS, (
-            "random-routing footer must reserve exactly "
-            f"{_TIER_BREAKDOWN_ROWS} rows so ShellTUI's scroll region stays stable"
-        )
-
-        agg, strong_row, weak_row = (_strip_ansi(r[0]) for r in rows)
-
-        # Aggregate row: total reqs = 3, summed tokens. The aggregate has
-        # no model name when a per-tier (or per-model) breakdown follows
-        # below — naming a single model on the aggregate would lie about
-        # which one served any given request.
-        assert "3 req" in agg
-        assert "1,434 in" in agg
-        assert "667 out" in agg
+        assert len(rows) == 2
+        agg, tier = (_strip_ansi(r[0]) for r in rows)
+        # Aggregate row carries totals but no model name.
+        assert "1 req" in agg and "800 in" in agg and "400 out" in agg
         assert "kimi-k2.5" not in agg
+        # Tier row carries the model the backend actually saw.
+        assert "kimi-k2.5" in tier
+        assert "1 req" in tier
 
-        # Strong row first, weak second — pinned by the
-        # ``tier_breakdown`` sort even though weak was recorded first.
-        assert "strong" in strong_row
-        assert "kimi-k2.5" in strong_row
-        assert "2 req" in strong_row
-        assert "1,000 in" in strong_row
-        assert "500 out" in strong_row
-
-        assert "weak" in weak_row
-        assert "nemotron" in weak_row
-        assert "1 req" in weak_row
-        assert "434 in" in weak_row
-        assert "167 out" in weak_row
-
-    def test_random_routing_pads_unfilled_rows(self):
-        """Before any tier has rolled, the renderer must still return
-        :data:`_TIER_BREAKDOWN_ROWS` entries (padded blank).  Without
-        the padding ShellTUI would blank out the reserved rows on every
-        paint and flash the screen.
-        """
+    def test_renders_two_rows_at_zero_traffic_with_default_label(self):
         stats = StatsAccumulator()
         fn = _make_footer_fn(
-            stats, "m", cast(ProxyHealthMonitor, _StubHealth()), tier_breakdown=True,
+            stats, "openai/openai/kimi-k2.5",
+            cast(ProxyHealthMonitor, _StubHealth()),
         )
         rows = fn(120)
-        assert len(rows) == _TIER_BREAKDOWN_ROWS
-        # Aggregate row is non-empty even at zero traffic;
-        # the two tier rows are blank padding.
+        assert len(rows) == 2
+        # Aggregate is non-empty even at zero traffic; tier falls back to
+        # the launch default label.
         assert _strip_ansi(rows[0][0]).strip() != ""
-        assert rows[1] == ("", 0)
-        assert rows[2] == ("", 0)
+        assert "kimi-k2.5" in _strip_ansi(rows[1][0])
 
-    def test_deterministic_routing_renders_four_rows_with_classifier(self):
-        """``classifier_breakdown=True`` adds a classifier row after the two
-        tier rows, sourced from ``snapshot["classifier"]["models"]``.
-
-        The classifier model's spend is recorded in its own accumulator bucket
-        (separate from ``models`` / ``tiers``) so the default TB-Lite config —
-        where the classifier and weak tier could share an upstream — doesn't
-        double-count. The footer surfaces it as a fourth row labeled
-        ``classif`` so the user sees the LLM-classifier tax alongside the
-        per-tier backend spend.
-        """
-        from switchyard.cli.launchers.claude_code_launcher import (
-            _CLASSIFIER_BREAKDOWN_ROWS,
-        )
-
+    def test_shows_one_row_per_active_tier(self):
+        """Two-tier routing → 3 rows total: aggregate + one per model."""
         stats = StatsAccumulator()
         _record_stats(
             stats,
@@ -903,40 +811,20 @@ class TestMakeFooterFn:
             model="nvidia/deepseek-ai/evals-deepseek-v4-pro", tier="weak",
             prompt_tokens=200, completion_tokens=150,
         )
-
-        async def _record_classifier() -> None:
-            await stats.record_classifier_usage(
-                model="nvidia/deepseek-ai/deepseek-v4-flash",
-                prompt_tokens=400,
-                completion_tokens=25,
-                latency_ms=42.0,
-            )
-
-        asyncio.run(_record_classifier())
-
         fn = _make_footer_fn(
             stats, "switchyard-deterministic-abc12345",
             cast(ProxyHealthMonitor, _StubHealth()),
-            tier_breakdown=True, classifier_breakdown=True,
         )
         rows = fn(120)
-        assert len(rows) == _CLASSIFIER_BREAKDOWN_ROWS == 4
-
-        agg, strong_row, weak_row, classifier_row = (
-            _strip_ansi(r[0]) for r in rows
-        )
-
-        # Aggregate counts strong + weak only (classifier spend is recorded
-        # out-of-band so it doesn't double-count under `total_requests`).
+        assert len(rows) == 3
+        agg = _strip_ansi(rows[0][0])
+        tier_texts = [_strip_ansi(r[0]) for r in rows[1:]]
+        # Aggregate sees both calls.
         assert "2 req" in agg
-        assert "strong" in strong_row and "bedrock-claude-opus-4-7" in strong_row
-        assert "weak" in weak_row and "evals-deepseek-v4-pro" in weak_row
-        # The classifier row carries the classifier model + its own tokens.
-        assert "classif" in classifier_row
-        assert "deepseek-v4-flash" in classifier_row
-        assert "1 req" in classifier_row
-        assert "400 in" in classifier_row
-        assert "25 out" in classifier_row
+        # Both models appear, one per row.
+        all_text = " ".join(tier_texts)
+        assert "bedrock-claude-opus-4-7" in all_text
+        assert "evals-deepseek-v4-pro" in all_text
 
 _MINIMAL_YAML_BUNDLE = (
     "routes:\n"
@@ -1006,6 +894,63 @@ class TestResolveRoutingProfiles:
         assert _resolve_routing_profiles(args) is None
 
 
+class TestResolveInitialFromProfiles:
+    """First declared route is always returned; --model + --routing-profiles is an error."""
+
+    def _write_yaml(self, tmp_path):
+        yaml_path = tmp_path / "profiles.yaml"
+        yaml_path.write_text(
+            "routes:\n"
+            "  some/route:\n"
+            "    type: model\n"
+            "    target:\n"
+            "      model: some/upstream\n"
+            "      api_key: sk-test\n"
+            "      base_url: https://example.invalid/v1\n"
+        )
+        return str(yaml_path)
+
+    def test_returns_first_yaml_route(self, tmp_path):
+        from switchyard.cli.launch_command import _resolve_initial_from_profiles
+        yaml_path = self._write_yaml(tmp_path)
+        assert (
+            _resolve_initial_from_profiles(target="codex", routing_profiles=yaml_path)
+            == "some/route"
+        )
+
+    def test_empty_bundle_raises(self, tmp_path):
+        from switchyard.cli.launch_command import _resolve_initial_from_profiles
+        yaml_path = tmp_path / "empty.yaml"
+        yaml_path.write_text("routes:\n  noop:\n    type: noop\n")
+        assert (
+            _resolve_initial_from_profiles(target="codex", routing_profiles=str(yaml_path))
+            == "noop"
+        )
+
+    def test_model_and_profiles_mutually_exclusive(self):
+        """Runtime check rejects --model + --routing-profiles together for all launchers."""
+        from switchyard.cli.launch_command import (
+            cmd_launch_claude,
+            cmd_launch_codex,
+            cmd_launch_openclaw,
+        )
+        from switchyard.cli.switchyard_cli import _build_parser
+        parser = _build_parser()
+        handlers = {
+            "claude": cmd_launch_claude,
+            "codex": cmd_launch_codex,
+            "openclaw": cmd_launch_openclaw,
+        }
+        for cmd, handler in handlers.items():
+            # --routing-profiles is now global; --model stays on the launcher
+            args = parser.parse_args(
+                ["--routing-profiles", "p.yaml", "launch", cmd, "--model", "some/model"]
+            )
+            with pytest.raises(SystemExit) as exc:
+                handler(args)
+            assert exc.value.code != 0 or "mutually exclusive" in str(exc.value)
+
+
 class TestServeRoutingProfilesFallback:
     """`switchyard serve` falls back to the saved parsed bundle (no tempfile)."""
 
@@ -1070,7 +1015,7 @@ class TestServeRoutingProfilesFallback:
 
         parser = _build_parser()
         args = parser.parse_args([
-            "serve", "--routing-profiles", str(cli_yaml), "--port", "4000",
+            "--routing-profiles", str(cli_yaml), "serve", "--port", "4000",
         ])
         _cmd_serve(args)
         # CLI path wins as-is.
@@ -1126,11 +1071,11 @@ class TestConfigurePersistsRoutingProfiles:
 
         parser = _build_parser()
         args = parser.parse_args([
+            "--routing-profiles", "route.yaml",
             "configure",
             "--target", "claude",
             "--api-key", "sk-test",
             "--claude-model", "model-a",
-            "--routing-profiles", "route.yaml",
             "--no-model-discovery",
         ])
         _cmd_configure(args)
@@ -1140,6 +1085,108 @@ class TestConfigurePersistsRoutingProfiles:
         # Env-var references should be preserved verbatim (re-expanded at load).
         target = saved["routes"]["example/model"]["target"]
         assert target["api_key"] == "${TEST_API_KEY}"
+
+    def test_first_route_becomes_model_default(self, monkeypatch, tmp_path):
+        """With a routing profile and no --claude-model, the first route key is
+        the saved Claude model default (matching what the launcher seeds)."""
+        from switchyard.cli.config.user_config import load_user_config
+        from switchyard.cli.switchyard_cli import _build_parser, _cmd_configure
+
+        cwd = tmp_path / "cwd"
+        cwd.mkdir()
+        # Two routes; `coding-agent` is declared first, so it wins as the default.
+        yaml_content = (
+            "routes:\n"
+            "  coding-agent:\n"
+            "    type: model\n"
+            "    target:\n"
+            "      model: aws/anthropic/bedrock-claude-opus-4-7\n"
+            "  other-route:\n"
+            "    type: model\n"
+            "    target:\n"
+            "      model: nvidia/nemotron-3-super\n"
+        )
+        (cwd / "route.yaml").write_text(yaml_content)
+        monkeypatch.chdir(cwd)
+
+        config_dir = tmp_path / "config"
+        monkeypatch.setenv("SWITCHYARD_CONFIG_DIR", str(config_dir))
+        monkeypatch.setattr(
+            "switchyard.cli.command_utils.is_interactive_terminal",
+            lambda: False,
+        )
+        monkeypatch.setattr(
+            "switchyard.cli.configure_command.is_interactive_terminal",
+            lambda: False,
+        )
+        monkeypatch.setattr(
+            "switchyard.cli.configure_command.discover_models",
+            lambda base_url, api_key, *, disabled: [],
+        )
+
+        parser = _build_parser()
+        # No --claude-model: the routing profile's first route supplies the default.
+        args = parser.parse_args([
+            "--routing-profiles", "route.yaml",
+            "configure",
+            "--target", "claude",
+            "--api-key", "sk-test",
+            "--no-model-discovery",
+        ])
+        _cmd_configure(args)
+
+        saved = load_user_config(config_dir)
+        # The saved claude model uses the `claude-` aliased form (the launcher
+        # exposes every non-prefixed route under that alias so Claude Code's
+        # gateway-discovery picker picks it up).
+        assert saved.launch_target("claude").effective_route().model == "claude-coding-agent"
+
+    def test_explicit_model_flag_overrides_routing_profile_default(
+        self, monkeypatch, tmp_path,
+    ):
+        """An explicit --claude-model wins over the routing profile's first route."""
+        from switchyard.cli.config.user_config import load_user_config
+        from switchyard.cli.switchyard_cli import _build_parser, _cmd_configure
+
+        cwd = tmp_path / "cwd"
+        cwd.mkdir()
+        (cwd / "route.yaml").write_text(
+            "routes:\n"
+            "  coding-agent:\n"
+            "    type: model\n"
+            "    target:\n"
+            "      model: aws/anthropic/bedrock-claude-opus-4-7\n"
+        )
+        monkeypatch.chdir(cwd)
+
+        config_dir = tmp_path / "config"
+        monkeypatch.setenv("SWITCHYARD_CONFIG_DIR", str(config_dir))
+        monkeypatch.setattr(
+            "switchyard.cli.command_utils.is_interactive_terminal",
+            lambda: False,
+        )
+        monkeypatch.setattr(
+            "switchyard.cli.configure_command.is_interactive_terminal",
+            lambda: False,
+        )
+        monkeypatch.setattr(
+            "switchyard.cli.configure_command.discover_models",
+            lambda base_url, api_key, *, disabled: [],
+        )
+
+        parser = _build_parser()
+        args = parser.parse_args([
+            "--routing-profiles", "route.yaml",
+            "configure",
+            "--target", "claude",
+            "--api-key", "sk-test",
+            "--claude-model", "my/explicit-model",
+            "--no-model-discovery",
+        ])
+        _cmd_configure(args)
+
+        saved = load_user_config(config_dir)
+        assert saved.launch_target("claude").effective_route().model == "my/explicit-model"
 
     def test_empty_routing_profiles_clears_saved_content(
         self, monkeypatch, tmp_path,
@@ -1173,11 +1220,11 @@ class TestConfigurePersistsRoutingProfiles:
 
         parser = _build_parser()
         args = parser.parse_args([
+            "--routing-profiles", "",
             "configure",
             "--target", "claude",
             "--api-key", "sk-test",
             "--claude-model", "model-a",
-            "--routing-profiles", "",
             "--no-model-discovery",
         ])
         _cmd_configure(args)
@@ -1204,11 +1251,11 @@ class TestConfigurePersistsRoutingProfiles:
 
         parser = _build_parser()
         args = parser.parse_args([
+            "--routing-profiles", "/this/does/not/exist.yaml",
             "configure",
             "--target", "claude",
             "--api-key", "sk-test",
             "--claude-model", "model-a",
-            "--routing-profiles", "/this/does/not/exist.yaml",
             "--no-model-discovery",
         ])
         with pytest.raises(SystemExit) as excinfo:

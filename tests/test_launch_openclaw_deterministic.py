@@ -72,8 +72,8 @@ class TestMutualExclusion:
         )
         parser = _build_parser()
         args = parser.parse_args([
-            "launch", "openclaw",
             "--routing-profiles", str(yaml_path),
+            "launch", "openclaw",
             "--dry-run",
         ])
 

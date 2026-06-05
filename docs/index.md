@@ -11,6 +11,7 @@ Switchyard is a typed, composable control plane for LLM traffic. It routes reque
 - [Metrics Reference](METRICS_REFERENCE.md) — every Prometheus metric on `/metrics`, label semantics, PromQL recipes, triage cheatsheet.
 - [Error Events to Loki](error_events_loki.md) — ship per-event upstream failures to Loki/Grafana: the JSON contract, the timestamp pipeline, and LogQL panels.
 - [Cascade Routing](cascade_routing.md) — signal-driven weak/strong cascade with calibration data and ready-to-copy configs.
+- [Claude Code Model Picker](claude_code_model_picker.md) — how the claude launcher auto-aliases every route under a `claude-` prefix for the `/model` picker.
 
 ## Build the docs locally
 

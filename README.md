@@ -104,11 +104,10 @@ routes:
     type: model
     target: nvidia/nvidia/nemotron-nano-9b-v2
 
-  # type: passthrough — discover: true hydrates the entire backend catalog
-  # into /v1/models so a client can pick any of the upstream's models by id.
+  # type: passthrough — hydrates the entire backend catalog into /v1/models
+  # so a client can pick any of the upstream's models by id.
   nvidia-catalog:
     type: passthrough
-    discover: true
 
   # type: random_routing — weighted coin between two tiers.
   random-route:
@@ -242,13 +241,12 @@ Use when you want stable client-facing route names that aren't tied to upstream 
 </details>
 
 <details>
-<summary><b><code>type: passthrough</code></b> — forward as-is, optional catalog hydration</summary>
+<summary><b><code>type: passthrough</code></b> — forward as-is, with catalog hydration</summary>
 
 ```yaml
 routes:
   nvidia-catalog:
-    type: passthrough
-    discover: true               # hydrate GET /v1/models from the upstream
+    type: passthrough            # GET /v1/models is hydrated from the upstream
 ```
 ```bash
 curl http://localhost:4000/v1/models | jq '.data[].id' | head

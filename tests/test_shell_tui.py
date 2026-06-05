@@ -45,10 +45,11 @@ def _make_tui(
     footer_lines: list[tuple[str, int]] | None = None,
     footer_height: int = 1,
 ) -> ShellTUI:
+    _h = footer_height
     return ShellTUI(
         command=["true"],
         footer_fn=lambda _cols: footer_lines or [("FOOTER-MARKER", len("FOOTER-MARKER"))],
-        footer_height=footer_height,
+        footer_height=lambda: _h,
     )
 
 

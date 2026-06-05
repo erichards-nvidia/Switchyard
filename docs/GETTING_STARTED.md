@@ -1,114 +1,166 @@
 # Getting Started with Switchyard
 
-This guide walks you through setting up Switchyard and running your first request in under 10 minutes.
-
 ## Prerequisites
 
 - Python 3.12 or later
 - macOS or Linux
-- An API key for your chosen backend (OpenAI, Anthropic, etc.)
+- An API key for your backend (NVIDIA Inference Hub, OpenAI, Anthropic, etc.)
 
-## Step 1: Install
-
-```bash
-pip install switchyard
-```
-
-## Step 2: Set your API key
-
-Choose one of these:
+## Install
 
 ```bash
-# Option A: Environment variable
-export OPENAI_API_KEY="sk-..."
-
-# Option B: Secrets file (optional, for convenience)
-mkdir -p secrets/
-cat > secrets/secrets.json <<EOF
-{
-  "openai": {
-    "api_key": "sk-..."
-  }
-}
-EOF
+pip install switchyard[cli]
 ```
 
-## Telemetry header and opt-out
+## Configure
 
-Switchyard adds a lightweight `X-Switchyard-Version` header to outbound LLM SDK calls. The header contains the installed `switchyard` package version so upstream request logs can attribute traffic to a Switchyard release. No request or response content is added by this telemetry helper.
-
-To disable the header, set:
+Interactive setup — saves your provider credentials and routing bundle to
+`~/.config/switchyard/`. All paths below pick them up automatically at runtime.
 
 ```bash
-export SWITCHYARD_TELEMETRY_OPT_OUT=1
+switchyard configure
 ```
 
-For compatibility with older environments, `NEMO_SWITCHYARD_TELEMETRY_OPT_OUT=1` is also honored.
-
-## Step 3: Start a proxy server
-
-Create a minimal routing-profile YAML file, then start the server:
+Or non-interactively with a routing-profile YAML:
 
 ```bash
 cat > routes.yaml <<'EOF'
 defaults:
-  api_key: ${OPENAI_API_KEY}
-  base_url: https://api.openai.com/v1
+  api_key: ${NVIDIA_API_KEY}
+  base_url: https://inference-api.nvidia.com/v1
   format: openai
 
 routes:
-  gpt-4o:
-    type: model
-    target: gpt-4o
+  smart:
+    type: random_routing
+    strong:
+      model: nvidia/moonshotai/kimi-k2.5
+    weak:
+      model: nvidia/nvidia/nemotron-3-super-v3
+    strong_probability: 0.3
+    fallback_target_on_evict: strong
 EOF
 
-# Start proxy on port 4000
-switchyard serve --routing-profiles routes.yaml --port 4000
+switchyard --routing-profiles routes.yaml -- configure
 ```
 
-You should see:
+Inspect what was saved:
 
+```bash
+switchyard configure --show          # redacted snapshot
+switchyard configure --show --check  # also probes GET /models
 ```
-INFO:     Uvicorn running on http://0.0.0.0:4000 (Press CTRL+C to quit)
+
+---
+
+## Path A — Server mode
+
+Serves the saved routing bundle as a long-running proxy. Any client that speaks
+OpenAI Chat Completions, Anthropic Messages, or OpenAI Responses API can connect.
+
+```bash
+switchyard serve
 ```
 
-## Step 4: Make your first request
-
-In another terminal, test the proxy with `curl`:
+Test with curl:
 
 ```bash
 curl http://localhost:4000/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -d '{
-    "model": "gpt-4o",
-    "messages": [{"role": "user", "content": "What is 2+2?"}]
-  }'
+  -d '{"model": "smart", "messages": [{"role": "user", "content": "hello"}]}'
 ```
 
-You should get back a JSON response with the LLM's answer.
+**CI pattern:** run `switchyard --routing-profiles routes.yaml -- configure` in
+your environment setup, then `switchyard serve` in your service start step — no
+flags needed at serve time.
 
-## Step 5: Use with Claude Code
+> **Override (dev / one-off work):** pass `--routing-profiles` to use a different
+> bundle for a session without overwriting your saved config:
+> ```bash
+> switchyard --routing-profiles dev.yaml -- serve --port 4001
+> ```
 
-Switchyard shines when integrated with Claude Code:
+---
+
+## Path B — Agent launcher
+
+Starts a proxy and spawns a coding agent against it in one command. The proxy
+shuts down when the agent exits. The live stats footer shows per-tier token usage.
 
 ```bash
-switchyard launch claude --base-url https://api.openai.com/v1
+switchyard launch claude      # Claude Code
+switchyard launch codex       # Codex CLI
+switchyard launch openclaw    # OpenClaw
 ```
 
-This:
-1. Starts a local Switchyard proxy on an auto-picked free port
-2. Injects the right env vars into Claude Code
-3. Drops you into the Claude Code interactive shell
-4. Shuts down the proxy when you exit
+Each launcher reads the routing bundle and provider credentials saved by
+`switchyard configure`.
 
-No manual proxy management needed!
+> **Override (dev / one-off work):** pass `--routing-profiles` (global switchyard
+> flag) or `--model` (launcher flag) to use a different bundle or single model for
+> a session without changing your saved config (the two are mutually exclusive):
+> ```bash
+> switchyard --routing-profiles dev.yaml -- launch claude
+> switchyard launch claude --model nvidia/moonshotai/kimi-k2.5
+> ```
 
-### LLM-as-classifier routing for coding agents
+---
 
-For content-aware strong/weak routing, declare a `type: deterministic` route in your YAML and pass it via `--routing-profiles`:
+## Routing profiles
+
+All route types work with both [Path A](#path-a--server-mode) and
+[Path B](#path-b--agent-launcher). Declare a type in your YAML, run
+`switchyard --routing-profiles routes.yaml -- configure`, then `serve` or `launch` as above.
+
+### Random routing
+
+Route a fraction of requests to a stronger model:
 
 ```yaml
-# routes.yaml
+defaults:
+  api_key: ${NVIDIA_API_KEY}
+  base_url: https://inference-api.nvidia.com/v1
+  format: openai
+
+routes:
+  smart:
+    type: random_routing
+    strong:
+      model: nvidia/moonshotai/kimi-k2.5
+    weak:
+      model: nvidia/nvidia/nemotron-3-super-v3
+    strong_probability: 0.3            # 30% of requests go to strong
+    fallback_target_on_evict: strong
+```
+
+### Cascade routing
+
+Picks strong or weak per request from tool-result-history signals — strong handles
+exploration and error recovery, weak handles mechanical implementation. An optional
+classifier breaks ties when signals are ambiguous:
+
+```yaml
+routes:
+  cascade:
+    type: cascade
+    picker: cascade_strong_default   # or cascade_weak_default
+    confidence_threshold: 0.7
+    fallback_target_on_evict: strong
+    strong:
+      model: nvidia/moonshotai/kimi-k2.5
+    weak:
+      model: nvidia/nvidia/nemotron-3-super-v3
+    # classifier:  # optional — omit to use signals only; see cascade_routing.md
+```
+
+See [Cascade Routing](cascade_routing.md) for picker layers, signal dimensions,
+calibration data, and the `GET /v1/cascade/decisions` endpoint.
+
+### LLM-as-classifier routing
+
+A classifier LLM routes each request to strong or weak based on task complexity:
+
+```yaml
 defaults:
   api_key: ${NVIDIA_API_KEY}
   base_url: https://inference-api.nvidia.com/v1
@@ -119,201 +171,146 @@ routes:
     type: deterministic
     profile: coding_agent
     fallback_target_on_evict: strong
+    strong:
+      model: nvidia/moonshotai/kimi-k2.5
+    weak:
+      model: nvidia/nvidia/nemotron-3-super-v3
     classifier:
       model: nvidia/deepseek-ai/deepseek-v4-flash
       api_key: ${NVIDIA_API_KEY}
       base_url: https://inference-api.nvidia.com/v1
       min_confidence: 0.0
       fail_open: true
-    strong:
-      id: strong
+```
+
+### Plan-execute
+
+A strong planner decomposes each turn (cadence 2 by default); a cheap executor
+continues from the plan:
+
+```yaml
+routes:
+  plan-execute:
+    type: plan_execute
+    cadence_n: 2
+    planner:
       model: nvidia/moonshotai/kimi-k2.5
-    weak:
-      id: weak
+    executor:
       model: nvidia/nvidia/nemotron-3-super-v3
 ```
 
-```bash
-switchyard launch claude --routing-profiles routes.yaml
-```
+### Multiple routes in one bundle
 
-See [CLI Reference → LLM-as-classifier routing](CLI_REFERENCE.md#llm-as-classifier-routing-launchers-only) for profile options and classifier tuning.
-
-## Common Patterns
-
-### Random Routing Between Models
-
-Route 50/50 between two models using a routing-profile YAML:
+A single YAML can declare multiple routes — each becomes a registered model id
+on `GET /v1/models`. The first declared route is the launcher's initial model.
 
 ```yaml
-# routes.yaml
-defaults:
-  api_key: ${OPENAI_API_KEY}
-  base_url: https://api.openai.com/v1
-  format: openai
-
-routes:
-  ab-split:
-    type: random_routing
-    fallback_target_on_evict: strong
-    strong:
-      id: strong
-      model: gpt-4o
-    weak:
-      id: weak
-      model: gpt-4o-mini
-    strong_probability: 0.5
-```
-
-```bash
-switchyard serve --routing-profiles routes.yaml --port 4000
-```
-
-### Cascade Routing (signal-driven escalation)
-
-Cascade picks the weak or strong tier per request from tool-result-history
-signals — the strong tier handles exploration and error recovery, the weak
-tier handles mechanical implementation. An optional LLM classifier breaks
-ties when the signal scorer is unsure:
-
-```yaml
-# routes.yaml
 defaults:
   api_key: ${NVIDIA_API_KEY}
   base_url: https://inference-api.nvidia.com/v1
   format: openai
 
 routes:
-  cascade:
-    type: cascade
-    picker: cascade_strong_default     # or cascade_weak_default
-    confidence_threshold: 0.7
-    fallback_target_on_evict: strong   # target id used when picked target is evicted
+  passthrough:
+    type: model
+    target: nvidia/moonshotai/kimi-k2.5
+
+  smart:
+    type: random_routing
     strong:
-      id: strong
       model: nvidia/moonshotai/kimi-k2.5
     weak:
-      id: weak
       model: nvidia/nvidia/nemotron-3-super-v3
-    classifier:                        # optional — omit to use signals only
-      model: nvidia/deepseek-ai/deepseek-v4-flash
-      api_key: ${NVIDIA_API_KEY}
-      base_url: https://inference-api.nvidia.com/v1
+    strong_probability: 0.3
+    fallback_target_on_evict: strong
 ```
 
-```bash
-switchyard serve --routing-profiles routes.yaml --port 4000
-```
+---
 
-See [Cascade Routing](cascade_routing.md) for the picker layers, signal
-dimensions, calibration data, and the `GET /v1/cascade/decisions` endpoint.
+## Path C — Python library
 
-### Plan-Execute (strong planner + weak executor)
-
-A strong planner decomposes each turn (cadence 2 by default) and the plan is
-prefilled so a cheap executor continues from it. Declare a `type: plan_execute`
-route and serve it directly or via a launcher:
-
-```yaml
-# routes.yaml
-routes:
-  plan-execute:
-    type: plan_execute
-    cadence_n: 2                 # plan every N assistant turns
-    planner:
-      model: azure/anthropic/claude-opus-4-6
-      api_key: ${OPENAI_API_KEY}
-      base_url: https://api.openai.com/v1
-    executor:
-      model: nvidia/nvidia/nemotron-3-super-v3
-      api_key: ${NVIDIA_API_KEY}
-      base_url: https://inference-api.nvidia.com/v1
-```
-
-```bash
-switchyard launch codex --routing-profiles routes.yaml
-```
-
-Omit `planner`/`executor` to fall back to the shipping preset (planner
-`azure/anthropic/claude-opus-4-6`, executor `nvidia/nvidia/nemotron-3-super-v3`,
-cadence 2). See [CLI Reference → Plan-execute](CLI_REFERENCE.md#plan-execute-type-plan_execute-route).
-
-### Use as a Python Library
+Embed Switchyard directly in your application without a separate proxy process:
 
 ```python
 import asyncio
-
 from switchyard import ChatRequest, SwitchyardRecipes
 
 switchyard = SwitchyardRecipes.passthrough_recipe(
     api_key="sk-...",
-    base_url="https://api.openai.com/v1",
+    base_url="https://inference-api.nvidia.com/v1",
 )
 
 async def chat(user_message: str) -> str:
     request = ChatRequest.openai_chat({
-        "model": "gpt-4o",
+        "model": "nvidia/moonshotai/kimi-k2.5",
         "messages": [{"role": "user", "content": user_message}],
     })
     response = await switchyard.call(request)
-    # response is a JSON-compatible dict matching the OpenAI Chat Completions shape.
-    return response.get("choices", [{}])[0].get("message", {}).get("content", "")
+    return response["choices"][0]["message"]["content"]
 
-result = asyncio.run(chat("What is the capital of France?"))
-print(result)
+print(asyncio.run(chat("What is 2+2?")))
 ```
+
+To host the chain as an HTTP server:
+
+```python
+import uvicorn
+from switchyard import SwitchyardRecipes, build_switchyard_app
+
+switchyard = SwitchyardRecipes.passthrough_recipe(
+    api_key="sk-...",
+    base_url="https://inference-api.nvidia.com/v1",
+)
+uvicorn.run(build_switchyard_app(switchyard), port=4000)
+```
+
+---
 
 ## Troubleshooting
 
-### "API key not found"
-
-Ensure your API key is set:
+**No API key / auth error**
 
 ```bash
-echo $OPENAI_API_KEY  # Should print your key
+switchyard configure          # re-run interactive setup to update credentials
+switchyard configure --show   # confirm what key source is in use
 ```
 
-Or pass the key via the `--api-key` flag to `switchyard serve`:
+Or pass `--api-key` directly to any verb:
 
 ```bash
-switchyard serve --routing-profiles routes.yaml --api-key sk-... --port 4000
+switchyard serve --api-key sk-...
+switchyard launch claude --api-key sk-...
 ```
 
-### "Connection refused"
+**Connection refused**
 
-- Is the proxy running? Check `curl http://localhost:4000/health`
-- Wrong port? Use `--port 4000` (or whatever you chose)
+Check health: `curl http://localhost:4000/health`
 
-### "Invalid model name"
+**Telemetry header opt-out**
 
-The model name you send in the request must be valid for the backend. Check:
+Switchyard adds an `X-Switchyard-Version` header to outbound LLM calls for
+release attribution. No request or response content is included. To disable:
 
-- OpenAI: [https://platform.openai.com/docs/models](https://platform.openai.com/docs/models)
-- Anthropic: [https://docs.anthropic.com/claude/reference/getting-started-with-the-api](https://docs.anthropic.com/claude/reference/getting-started-with-the-api)
+```bash
+export SWITCHYARD_TELEMETRY_OPT_OUT=1
+```
 
-### Development Setup
-
-To hack on Switchyard itself:
+**Development setup**
 
 ```bash
 git clone https://github.com/NVIDIA-dev/switchyard.git
 cd switchyard
 uv sync
 source .venv/bin/activate
-
-# Run tests
 uv run pytest tests/ -v
-
-# Run linting and type checks
 uv run ruff check .
 uv run mypy switchyard
 ```
 
-See [CONTRIBUTING.md](https://github.com/NVIDIA-dev/switchyard/blob/main/CONTRIBUTING.md) and [DEVELOPMENT.md](https://github.com/NVIDIA-dev/switchyard/blob/main/DEVELOPMENT.md) for more.
+---
 
-## Next Steps
+## Next steps
 
-- **[ARCHITECTURE.md](ARCHITECTURE.md)** — understand the chain architecture
-- **[README.md](https://github.com/NVIDIA-dev/switchyard/blob/main/README.md)** — explore other use cases
-- **[AGENTS.md](https://github.com/NVIDIA-dev/switchyard/blob/main/AGENTS.md)** — deep dive into design philosophy
-- **[GitHub Issues](https://github.com/NVIDIA-dev/switchyard/issues)** — report bugs or request features
+- [CLI Reference](CLI_REFERENCE.md) — full flag reference for every verb
+- [Architecture](ARCHITECTURE.md) — the four-role chain and protocol translation
+- [Cascade Routing](cascade_routing.md) — picker layers, signal dimensions, calibration

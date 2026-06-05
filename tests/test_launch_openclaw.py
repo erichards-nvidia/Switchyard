@@ -757,9 +757,9 @@ class TestLaunchOpenclaw:
 
         assert exit_code == 0
         assert captured["command"] == ["/fake/bin/openclaw", "chat", "--verbose"]
-        assert captured["footer_height"] == 1
+        assert callable(captured["footer_height"]) and captured["footer_height"]() == 2
         rows = captured["footer_fn"](120)
-        assert len(rows) == 1
+        assert len(rows) == 2
         assert "switchyard" in rows[0][0]
         assert captured["env"]["OPENCLAW_STATE_DIR"] == str(tmp_path / "ws-tty")
 

@@ -31,7 +31,7 @@ def resolve_llm_target(target: LlmTarget) -> LlmTarget:
     if target.format != BackendFormat.AUTO:
         return target
     resolution = BackendFormatResolver.resolve(target)
-    log.info(
+    log.debug(
         "resolved LLM target id=%s model=%s format=%s: %s",
         target.id,
         target.model,

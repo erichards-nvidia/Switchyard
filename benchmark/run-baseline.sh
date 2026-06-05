@@ -403,12 +403,13 @@ check_harbor_available() {
 }
 
 if [[ "${SWITCHYARD_ENABLED}" -eq 1 ]]; then
-    SERVER_CMD=(uv run --no-sync switchyard serve
+    SERVER_CMD=(uv run --no-sync switchyard
         --routing-profiles "${ROUTING_PROFILES}"
+        serve
         --host 0.0.0.0
         --port "${PORT}")
-    SERVER_DOCKER_CMD=(serve
-        --routing-profiles "${ROUTING_PROFILES}"
+    SERVER_DOCKER_CMD=(--routing-profiles "${ROUTING_PROFILES}"
+        serve
         --host 0.0.0.0
         --port "${PORT}")
     SERVER_CONFIG_JSON="$(json_object_from_pairs \

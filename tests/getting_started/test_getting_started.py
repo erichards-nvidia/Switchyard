@@ -62,8 +62,9 @@ def _code_blocks(text: str, lang: str) -> list[str]:
         # `switchyard launch claude` is not exercised live — needs the Claude
         # Code binary, which CI doesn't install — so the only check that the
         # guide still names these invocations is this string-match.
-        "switchyard launch claude --base-url https://api.openai.com/v1",
-        "switchyard launch claude --routing-profiles routes.yaml",
+        "switchyard launch claude",
+        "switchyard --routing-profiles dev.yaml -- launch claude",
+        "switchyard launch claude --model nvidia/moonshotai/kimi-k2.5",
     ],
 )
 def test_guide_still_references_launch_claude_invocations(needle: str, guide_text: str) -> None:
@@ -94,10 +95,10 @@ def test_cli_parser_exposes_every_subcommand_the_guide_names() -> None:
 def test_cli_parser_advertises_documented_flags() -> None:
     parser = _build_parser()
     subs = _subparsers(parser)
-    assert "--routing-profiles" in subs["serve"].format_help()
+    # --routing-profiles is a global switchyard flag, not a subcommand flag
+    assert "--routing-profiles" in parser.format_help()
     claude_help = _subparsers(subs["launch"])["claude"].format_help()
-    for flag in ("--base-url", "--routing-profiles"):
-        assert flag in claude_help, f"`launch claude {flag}` documented but missing from --help"
+    assert "--base-url" in claude_help, "`launch claude --base-url` documented but missing"
 
 
 def test_switchyard_cli_entrypoint_script_is_wired_up() -> None:
@@ -201,8 +202,8 @@ def test_python_snippet_tripwire(guide_text: str) -> None:
 def _serve_in_background(routes_yaml: Path, port: int) -> Iterator[subprocess.Popen[bytes]]:
     proc = subprocess.Popen(
         [
-            sys.executable, "-m", "switchyard.cli.switchyard_cli", "serve",
-            "--routing-profiles", str(routes_yaml),
+            sys.executable, "-m", "switchyard.cli.switchyard_cli",
+            "--routing-profiles", str(routes_yaml), "--", "serve",
             "--port", str(port),
         ],
         stdout=subprocess.PIPE,

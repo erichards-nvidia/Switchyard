@@ -34,70 +34,10 @@ Routing policies that used to be standalone CLI verbs (`passthrough`, `random-ro
 | `--model ID` | Single-model passthrough. Every request is rewritten to `model=ID` and forwarded to `--base-url`. |
 | `--routing-profiles PATH` | Path to a routing-profile YAML bundle. Each entry under `routes:` builds its own chain (`model`, `passthrough`, `random_routing`, `routellm`, `cascade`, `deterministic`, `plan_execute`, `latency_service`, or `noop`). Falls back to the path persisted by `configure --routing-profiles PATH` when omitted. |
 
-On the launchers, the two flags are alternative entry points: pass `--model` for single-model use, `--routing-profiles` for a YAML bundle. The first YAML route becomes the initial launcher model when `--model` is omitted.
+On the launchers, the two flags are mutually exclusive: pass one or the other, not both.
 
-### LLM-as-classifier routing (launchers only)
-
-LLM-as-classifier routing — a per-request classifier picks strong vs. weak instead of a coin flip.
-
-For `launch claude`, `launch codex`, and `launch openclaw`, this is the **implicit default** when neither `--model` nor `--routing-profiles` is given. The validated coding-agent trio fills in:
-
-- Strong: `aws/anthropic/bedrock-claude-opus-4-7`
-- Weak: `nvidia/nvidia/nemotron-3-super-v3`
-- Classifier: `nvidia/deepseek-ai/deepseek-v4-flash`
-
-> **Known issue (Claude Code + MCP):** Bedrock enforces a 64-char `toolSpec.name` cap; Claude Code's MCP bridge injects names like `mcp__plugin_microsoft_docs_microsoft_learn__microsoft_code_sample_search` (72 chars), producing `BedrockException` 400s on tool-bearing requests until a request-side rewriter lands. Swap to `--model azure/anthropic/claude-opus-4-6` or a routing-profile YAML if you hit this.
-
-The tier overrides tune the default trio without writing a full YAML bundle:
-
-| Flag | Purpose |
-|---|---|
-| `--weak-model ID` | Override the weak-tier model id (default: `nvidia/nvidia/nemotron-3-super-v3`). |
-| `--classifier-model ID` | Override the classifier LLM (default: `nvidia/deepseek-ai/deepseek-v4-flash`). |
-| `--profile NAME` | Classifier profile: `general`, `coding_agent` (default), or `openclaw`. |
-| `--classifier-min-confidence FLOAT` | Tier-selector confidence floor in `[0.0, 1.0]`. Below this, fall back to the strong tier. Default `0.0`. |
-
-Passing `--model X` or `--routing-profiles FILE` opts out of the LLM-as-classifier default.
-
-### Plan-execute (`type: plan_execute` route)
-
-> **Migration note.** Plan-execute is now configured via a `type: plan_execute` route in a `--routing-profiles` YAML bundle. The previous `--plan-execute` launcher flag has been removed.
-
-A strong-planner / weak-executor chain. Each turn a strong planner emits a decomposition (cadence 2 by default); the plan is prefilled as an `assistant` turn so a cheap executor continues from it. The rationale (paraphrased from commit `ca5fcd8a`): planning is the high-leverage cognitive task and a bad plan poisons the run, so it's worth paying a strong model for, while well-decomposed steps are mechanical enough for a cheap executor — and for multi-step tasks the executor cost dominates, so cheap execution is where the savings come from.
-
-Add a `type: plan_execute` (alias `plan`) route to a routing-profiles bundle and serve it with `switchyard serve --routing-profiles FILE` or `switchyard launch <agent> --routing-profiles FILE`:
-
-```yaml
-# plan-execute.yaml
-routes:
-  plan-execute:
-    type: plan_execute
-    cadence_n: 2                 # plan every N assistant turns
-    disable_reasoning: false     # planner extra_body thinking toggle (optional)
-    fail_open: true              # planner errors fall through to the executor (optional)
-    enable_stats: true           # optional
-    planner:
-      model: azure/anthropic/claude-opus-4-6
-      api_key: ${OPENAI_API_KEY}
-      base_url: https://api.openai.com/v1
-    executor:
-      model: nvidia/nvidia/nemotron-3-super-v3
-      api_key: ${NVIDIA_API_KEY}
-      base_url: https://inference-api.nvidia.com/v1
-```
-
-```bash
-switchyard launch codex --routing-profiles plan-execute.yaml
-```
-
-`planner` and `executor` each accept either a model-id string or a mapping (`model`, `api_key`, `base_url`, `format`, `timeout_secs`); scalar options include `cadence_n`, `disable_reasoning`, `fail_open`, `enable_stats`, and `fallback_target_on_evict`. Per-tier credentials cascade from the bundle and route `defaults` when omitted. Omitting `planner`/`executor` entirely falls back to the shipping preset — planner `azure/anthropic/claude-opus-4-6`, executor `nvidia/nvidia/nemotron-3-super-v3`, cadence 2 — so a minimal route reproduces the retired `--plan-execute` flag:
-
-```yaml
-# plan-execute-minimal.yaml
-routes:
-  plan-execute:
-    type: plan_execute
-```
+- `--model ID` — single-model passthrough. Any model id from `GET /v1/models` is accepted; every request is rewritten to `model=ID` and forwarded upstream.
+- `--routing-profiles PATH` — loads a multi-chain YAML bundle; the first declared route becomes the initial model.
 
 ### Intake sink (launchers only)
 
@@ -143,7 +83,8 @@ Most verbs resolve the API key in this order, stopping at the first non-empty va
 2. `$NVIDIA_API_KEY`
 3. `$OPENAI_API_KEY`
 4. `$ANTHROPIC_API_KEY` (verify modes only)
-5. `secrets/secrets.json` → first provider section with `api_key` set, with `nvidia` checked first
+5. `~/.config/switchyard/credentials.json` → the provider entry written by `configure` (launchers only)
+6. `secrets/secrets.json` → first provider section with `api_key` set, with `nvidia` checked first
 
 ### Base-URL resolution
 
@@ -237,30 +178,27 @@ Start a proxy on a free local port, spawn `claude` against it, and tear the prox
 switchyard launch claude [--model ID | --routing-profiles PATH]
                          [--base-url URL] [--api-key VALUE]
                          [--port PORT] [--timeout SECONDS]
-                         [--weak-model ID] [--classifier-model ID]
-                         [--profile {general,coding_agent,openclaw}]
-                         [--classifier-min-confidence FLOAT]
                          [--enable-intake [INTAKE OVERRIDES]]
                          [--reconfigure] [--dry-run] [--smoke]
                          [--no-tui] [--no-model-discovery]
                          [-- CLAUDE_ARGS...]
 ```
 
-With no `--model` and no `--routing-profiles`, `launch claude` defaults to **LLM-as-classifier routing** with the validated coding-agent trio (Opus 4.7 + Nemotron-3 Super + DeepSeek V4 Flash classifier). See [LLM-as-classifier routing](#llm-as-classifier-routing-launchers-only).
+With no `--model` and no `--routing-profiles`, `launch claude` defaults to the saved routing bundle from `configure --routing-profiles`, or to the saved `claude.model` default if no bundle is stored.
 
 **Flags**
 
 | Flag | Source |
 |---|---|
-| `--model`, `--routing-profiles` | [Routing](#routing). Neither is required — omit both for the LLM-as-classifier default. Either flag opts out of LLM-as-classifier mode. |
+| `--model`, `--routing-profiles` | [Routing](#routing). |
 | `--api-key`, `--base-url` | [Credentials](#credentials-and-endpoint). |
-| `--weak-model`, `--classifier-model`, `--profile`, `--classifier-min-confidence` | [LLM-as-classifier routing](#llm-as-classifier-routing-launchers-only) — override individual tiers of the default trio. |
+| `--weak-model`, `--classifier-model`, `--profile`, `--classifier-min-confidence` | Tier overrides for the LLM-as-classifier default (no-op when `--model` or `--routing-profiles` is given). |
 | `--enable-intake` and overrides | [Intake sink](#intake-sink-launchers-only). |
 | `--port PORT` | Proxy port (default: auto-pick free port). |
 | `--timeout SECONDS` | Request timeout for the backend LLM client. |
 | `--reconfigure` | Run Claude setup before launching, even if defaults already exist. |
 | `--dry-run` | Print resolved launch settings without starting the proxy or Claude. |
-| `--smoke` | Smoke-test mode. Start the proxy, run one `claude -p "<smoke>" --max-turns 1` round-trip, assert exit `0`, and exit. Replaces the old `switchyard verify claude` subcommand. Uses the primary tier model; routing-profile / LLM-as-classifier complexity is ignored for the smoke step. |
+| `--smoke` | Start the proxy, run one `claude -p "<smoke>" --max-turns 1` round-trip, assert exit `0`, and exit. Uses the primary tier model. |
 | `--no-tui` | First-run setup: use plain prompts instead of the TUI selector. |
 | `--no-model-discovery` | First-run setup: skip `GET /models` and type the model manually. |
 | `CLAUDE_ARGS` | Anything after `--` is forwarded verbatim to `claude`. |
@@ -268,28 +206,22 @@ With no `--model` and no `--routing-profiles`, `launch claude` defaults to **LLM
 **Env vars set on the spawned `claude` process**
 
 - `ANTHROPIC_BASE_URL` — pointed at the local proxy
-- `ANTHROPIC_AUTH_TOKEN` — the resolved API key
+- `ANTHROPIC_AUTH_TOKEN` — opaque placeholder; skips Console OAuth
+- `ANTHROPIC_API_KEY` — set to `""` to silence the auth-conflict warning
 - `ANTHROPIC_MODEL` and `ANTHROPIC_SMALL_FAST_MODEL` — pre-selected so Claude's `/model` picker shows your model
+- `ANTHROPIC_CUSTOM_MODEL_OPTION` — registers the model in Claude Code's custom model UI entry
+- `CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY` — tells Claude Code to call `GET /v1/models` on the proxy so the full registered route list appears in the picker
 
 **Examples**
 
 ```bash
-# Default — LLM-as-classifier routing with the validated coding-agent trio
-switchyard launch claude
-
-# Single-model passthrough (opts out of LLM-as-classifier routing)
+# Single-model passthrough
 switchyard launch claude --model nvidia/moonshotai/kimi-k2.5
 
-# Use a routing bundle (opts out of LLM-as-classifier routing)
+# Use a routing bundle
 switchyard launch claude --routing-profiles ~/.config/switchyard/profiles.yaml
 
-# Override the weak tier of the LLM-as-classifier default
-switchyard launch claude --weak-model nvidia/moonshotai/kimi-k2.5
-
-# Plan-execute: strong planner + weak executor (via a YAML bundle)
-switchyard launch claude --routing-profiles plan-execute.yaml
-
-# One-shot smoke test (replaces the old `switchyard verify claude`)
+# One-shot smoke test
 switchyard launch claude --smoke --model nvidia/moonshotai/kimi-k2.5
 
 # Forward args to the underlying claude binary
@@ -306,16 +238,13 @@ Same shape as `launch claude`, for OpenAI Codex CLI. Codex talks to the proxy vi
 switchyard launch codex [--model ID | --routing-profiles PATH]
                         [--base-url URL] [--api-key VALUE]
                         [--port PORT] [--timeout SECONDS]
-                        [--weak-model ID] [--classifier-model ID]
-                        [--profile {general,coding_agent,openclaw}]
-                        [--classifier-min-confidence FLOAT]
                         [--enable-intake [INTAKE OVERRIDES]]
                         [--reconfigure] [--dry-run] [--smoke]
                         [--no-tui] [--no-model-discovery]
                         [-- CODEX_ARGS...]
 ```
 
-The flag set is identical to [`launch claude`](#switchyard-launch-claude), including the LLM-as-classifier default when no `--model` or `--routing-profiles` is given. `CODEX_ARGS` are forwarded verbatim to `codex`.
+The flag set is identical to [`launch claude`](#switchyard-launch-claude). `CODEX_ARGS` are forwarded verbatim to `codex`.
 
 **Provider override on the spawned `codex` process**
 
@@ -324,16 +253,15 @@ The flag set is identical to [`launch claude`](#switchyard-launch-claude), inclu
 **Examples**
 
 ```bash
-switchyard launch codex                                         # LLM-as-classifier default
 switchyard launch codex --model openai/openai/gpt-5.2
-switchyard launch codex --routing-profiles plan-execute.yaml    # plan-execute via YAML bundle
+switchyard launch codex --routing-profiles routes.yaml
 switchyard launch codex --smoke --model nvidia/moonshotai/kimi-k2.5
 switchyard launch codex --model openai/openai/gpt-5.2 -- exec "explain this file"
 ```
 
 ## `switchyard launch openclaw`
 
-For [OpenClaw](https://github.com/openclaw/openclaw). OpenClaw talks to the proxy via OpenAI Chat Completions (`/v1/chat/completions`); the chain translates as needed for the upstream backend. Like `launch claude` / `launch codex`, `launch openclaw` defaults to LLM-as-classifier routing when no `--model` or `--routing-profiles` is given; either flag opts out.
+For [OpenClaw](https://github.com/openclaw/openclaw). OpenClaw talks to the proxy via OpenAI Chat Completions (`/v1/chat/completions`); the chain translates as needed for the upstream backend.
 
 **Synopsis**
 
@@ -341,9 +269,6 @@ For [OpenClaw](https://github.com/openclaw/openclaw). OpenClaw talks to the prox
 switchyard launch openclaw [--model ID | --routing-profiles PATH]
                            [--base-url URL] [--api-key VALUE]
                            [--port PORT] [--timeout SECONDS]
-                           [--weak-model ID] [--classifier-model ID]
-                           [--profile {general,coding_agent,openclaw}]
-                           [--classifier-min-confidence FLOAT]
                            [--enable-intake [INTAKE OVERRIDES]]
                            [--reconfigure] [--dry-run] [--smoke]
                            [--no-tui] [--no-model-discovery]
@@ -361,9 +286,8 @@ The tempdir is removed when `openclaw` exits, including on Ctrl-C.
 **Examples**
 
 ```bash
-switchyard launch openclaw                                      # LLM-as-classifier default
 switchyard launch openclaw --model openai/openai/gpt-5.2
-switchyard launch openclaw --routing-profiles plan-execute.yaml # plan-execute via YAML bundle
+switchyard launch openclaw --routing-profiles routes.yaml
 switchyard launch openclaw --smoke --model nvidia/moonshotai/kimi-k2.5
 switchyard launch openclaw --model openai/openai/gpt-5.2 -- --message "Hello"
 ```

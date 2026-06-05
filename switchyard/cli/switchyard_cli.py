@@ -25,17 +25,23 @@ Subcommands:
 
 Examples::
 
-    switchyard serve --routing-profiles routes.yaml --port 4000
+    # --routing-profiles is a global flag (use -- to separate from the subcommand)
+    switchyard --routing-profiles routes.yaml -- serve --port 4000
+    switchyard --routing-profiles dev.yaml -- serve --port 4001
+    switchyard --routing-profiles profiles.yaml -- launch claude
+    switchyard --routing-profiles profiles.yaml -- launch codex
+
+    # Single-model passthrough (--model stays on the launcher subcommand)
     switchyard launch claude --model nvidia/moonshotai/kimi-k2.5
-    switchyard launch claude --routing-profiles ~/.config/switchyard/profiles.yaml
     switchyard launch claude --smoke --model nvidia/moonshotai/kimi-k2.5
     switchyard launch codex  --model openai/openai/gpt-5.2
-    switchyard launch codex  --model openai/openai/gpt-5.2 \\
-        --routing-profiles ~/.config/switchyard/profiles.yaml
     switchyard launch codex  --smoke --model nvidia/moonshotai/kimi-k2.5
     switchyard launch openclaw --model nvidia/moonshotai/kimi-k2.5
     switchyard launch openclaw --smoke --model nvidia/moonshotai/kimi-k2.5
     switchyard verify --model openai/openai/gpt-5.2
+
+    # Forwarding args to the launched tool (second -- after the subcommand)
+    switchyard --routing-profiles profiles.yaml -- launch claude -- --no-auto-approve
 
 Routing policies that used to be top-level CLI verbs (``passthrough``,
 ``random-routing``, ``routellm``, ``latency-service``) and launcher flags
@@ -50,6 +56,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import sys
 from dataclasses import dataclass
 
 from switchyard.cli.command_utils import (
@@ -577,6 +584,18 @@ def _build_parser() -> argparse.ArgumentParser:
         prog="switchyard",
         description="Switchyard — chain-based LLM proxy server CLI",
     )
+    parser.add_argument(
+        "--routing-profiles", "-c",
+        dest="routing_profiles",
+        default=None,
+        metavar="PATH",
+        help=(
+            "Path to a routing-profiles YAML file. Applies to serve, launch, "
+            "and configure (saves it as the default). Separate from the "
+            "subcommand with -- for clarity: "
+            "switchyard --routing-profiles dev.yaml -- launch claude"
+        ),
+    )
     subparsers = parser.add_subparsers(dest="command", help="Server mode")
 
     # -- serve --
@@ -591,16 +610,11 @@ def _build_parser() -> argparse.ArgumentParser:
     add_transport_args(serve)
     _add_intake_args(serve)
     serve.add_argument(
-        "--routing-profiles",
-        "-c",
-        dest="routing_profiles",
+        "--config",
+        dest="config",
         default=None,
         metavar="PATH",
-        help=(
-            "Path to a routing-profiles YAML file (route bundle). "
-            "Falls back to the path saved by `switchyard configure "
-            "--routing-profiles PATH` when omitted."
-        ),
+        help="Path to a Switchyard profile config file (YAML, JSON, or TOML).",
     )
     serve.add_argument(
         "--workers", "-w", type=int,
@@ -704,17 +718,6 @@ def _build_parser() -> argparse.ArgumentParser:
         help="OpenClaw model API-key override. Omit to use the default API key.",
     )
     cfg.add_argument(
-        "--routing-profiles", type=str, default=None, metavar="PATH",
-        dest="routing_profiles",
-        help=(
-            "Path to a routing-profiles YAML file to use as the default for "
-            "`switchyard serve` and as the fallback for "
-            "`switchyard launch claude/codex` when neither --model nor "
-            "--routing-profiles is passed on the launch CLI. Pass an empty "
-            "string to clear a previously saved path."
-        ),
-    )
-    cfg.add_argument(
         "--no-model-discovery", action="store_true",
         help="Skip GET /models and rely on explicit or existing model values",
     )
@@ -763,39 +766,28 @@ def _build_parser() -> argparse.ArgumentParser:
         description=(
             "Starts a proxy on an auto-picked free local port, then "
             "spawns `claude` with ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN, "
-            "and ANTHROPIC_MODEL preset (ollama-style).  Proxy shuts down "
-            "when claude exits.\n\n"
-            "Default routing (no flags): LLM-classifier deterministic "
-            "routing using the validated coding-agent trio (Claude Opus "
-            "4.7 strong + Nemotron-3 Super weak + DeepSeek V4 Flash "
-            "classifier). Opt out by passing --model X or "
-            "--routing-profiles FILE.\n\n"
-            "Modes:\n"
-            "  (no flags)                 LLM-classifier deterministic "
-            "routing — each turn is rated and dispatched to the right "
-            "tier. Override tiers with --weak-model / --classifier-model "
-            "/ --profile.\n"
-            "  --model X                  single-model passthrough — every "
-            "request is rewritten to model=X and forwarded to --base-url. "
-            "Falls back to the configured Claude model when omitted.\n"
-            "  --routing-profiles PATH    serve a YAML bundle of routes "
-            "(random, RouteLLM, latency-service, passthrough, …) on top of "
-            "the launcher. --model becomes optional — the first YAML route "
-            "is used as the initial Claude model."
+            "and ANTHROPIC_MODEL preset.  Proxy shuts down when claude exits.\n\n"
+            "Route selection (mutually exclusive — pick one or neither):\n"
+            "  --model X               single-model passthrough — every request "
+            "is rewritten to model=X. Falls back to the saved configure default.\n"
+            "  --routing-profiles PATH serve a YAML bundle of routes (random, "
+            "cascade, plan_execute, passthrough, …); the first declared route "
+            "is the initial model.\n\n"
+            "With neither flag, the saved routing bundle from "
+            "`switchyard configure` is used."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     lc.add_argument(
         "--model", type=str, default=None,
         help=(
-            "Single-model passthrough: model name on the backend "
-            "(e.g. nvidia/moonshotai/kimi-k2.5). Falls back to `configure` "
-            "defaults. Optional when --routing-profiles is given."
+            "Single-model passthrough: model id from GET /v1/models "
+            "(e.g. nvidia/moonshotai/kimi-k2.5). Falls back to the saved "
+            "`configure` default when omitted. Mutually exclusive with "
+            "--routing-profiles (pass that as a global switchyard flag before "
+            "the subcommand)."
         ),
     )
-    # Routing policies (random, classifier, latency-aware) now live in
-    # routing-profile YAML files. Use `--routing-profiles PATH` to layer them
-    # on top of the launcher.
     lc.add_argument(
         "--base-url", type=str, default=None,
         help=(
@@ -814,16 +806,6 @@ def _build_parser() -> argparse.ArgumentParser:
     lc.add_argument(
         "--no-model-discovery", action="store_true",
         help="First-run setup: skip GET /models and type the model manually",
-    )
-    lc.add_argument(
-        "--routing-profiles", type=str, default=None, metavar="PATH",
-        help=(
-            "Path to a routing-profiles YAML file (same schema as "
-            "`switchyard serve --routing-profiles`). Routes are merged on top of the "
-            "launcher's auto-built registry; YAML wins on id conflict. "
-            "`--model` becomes optional — the first YAML route is used as "
-            "the initial Claude model when no `--model` is given."
-        ),
     )
     lc.add_argument(
         "--no-tui", action="store_true",
@@ -875,37 +857,27 @@ def _build_parser() -> argparse.ArgumentParser:
             "(/v1/responses); the chain translates that to OpenAI Chat "
             "Completions for the upstream backend.  Proxy shuts down when "
             "codex exits.\n\n"
-            "Default routing (no flags): LLM-classifier deterministic "
-            "routing using the validated coding-agent trio (Claude Opus "
-            "4.7 strong + Nemotron-3 Super weak + DeepSeek V4 Flash "
-            "classifier). Opt out by passing --model X or "
-            "--routing-profiles FILE.\n\n"
-            "Modes:\n"
-            "  (no flags)                 LLM-classifier deterministic "
-            "routing — each turn is rated and dispatched to the right "
-            "tier. Override tiers with --weak-model / --classifier-model "
-            "/ --profile.\n"
-            "  --model X                  single-model passthrough — every "
-            "request is rewritten to model=X and forwarded to --base-url. "
-            "Falls back to the configured Codex model when omitted.\n"
-            "  --routing-profiles PATH    serve a YAML bundle of routes "
-            "(random, RouteLLM, latency-service, passthrough, …) on top of "
-            "the launcher. --model becomes optional — the first YAML route "
-            "is used as the initial Codex model."
+            "Route selection (mutually exclusive — pick one or neither):\n"
+            "  --model X               single-model passthrough — every request "
+            "is rewritten to model=X. Falls back to the saved configure default.\n"
+            "  --routing-profiles PATH serve a YAML bundle of routes (random, "
+            "cascade, plan_execute, passthrough, …); the first declared route "
+            "is the initial model.\n\n"
+            "With neither flag, the saved routing bundle from "
+            "`switchyard configure` is used."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     cx.add_argument(
         "--model", type=str, default=None,
         help=(
-            "Single-model passthrough: model name on the backend "
-            "(e.g. nvidia/moonshotai/kimi-k2.5). Falls back to `configure` "
-            "defaults. Optional when --routing-profiles is given."
+            "Single-model passthrough: model id from GET /v1/models "
+            "(e.g. nvidia/moonshotai/kimi-k2.5). Falls back to the saved "
+            "`configure` default when omitted. Mutually exclusive with "
+            "--routing-profiles (pass that as a global switchyard flag before "
+            "the subcommand)."
         ),
     )
-    # Routing policies (random, classifier, latency-aware) now live in
-    # routing-profile YAML files. Use `--routing-profiles PATH` to layer them
-    # on top of the launcher.
     cx.add_argument(
         "--base-url", type=str, default=None,
         help=(
@@ -924,16 +896,6 @@ def _build_parser() -> argparse.ArgumentParser:
     cx.add_argument(
         "--no-model-discovery", action="store_true",
         help="First-run setup: skip GET /models and type the model manually",
-    )
-    cx.add_argument(
-        "--routing-profiles", type=str, default=None, metavar="PATH",
-        help=(
-            "Path to a routing-profiles YAML file (same schema as "
-            "`switchyard serve --routing-profiles`). Routes are merged on top of the "
-            "launcher's auto-built registry; YAML wins on id conflict. "
-            "`--model` becomes optional — the first YAML route is used as "
-            "the initial Codex model when no `--model` is given."
-        ),
     )
     cx.add_argument(
         "--no-tui", action="store_true",
@@ -989,27 +951,25 @@ def _build_parser() -> argparse.ArgumentParser:
             "(/v1/chat/completions); the proxy translates as needed for "
             "the upstream backend. Proxy and the transient workspace "
             "are torn down when openclaw exits.\n\n"
-            "Routing:\n"
-            "  (no flags)                 LLM-classifier routing — a "
-            "classifier rates each request and dispatches to a strong or "
-            "weak tier (validated coding-agent trio by default). This is "
-            "the implicit default.\n"
-            "  --model X                  single-model passthrough — every "
-            "request is rewritten to model=X and forwarded to --base-url. "
-            "Opts out of LLM-classifier routing.\n"
-            "  --routing-profiles PATH    serve a YAML bundle of routes "
-            "(random, RouteLLM, cascade, latency-service, passthrough, …) on "
-            "top of the launcher. --model becomes optional — the first YAML "
-            "route is used as the initial OpenClaw model."
+            "Route selection (mutually exclusive — pick one or neither):\n"
+            "  --model X               single-model passthrough — every request "
+            "is rewritten to model=X. Falls back to the saved configure default.\n"
+            "  --routing-profiles PATH serve a YAML bundle of routes (random, "
+            "cascade, plan_execute, passthrough, …); the first declared route "
+            "is the initial model.\n\n"
+            "With neither flag, the saved routing bundle from "
+            "`switchyard configure` is used."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     ow.add_argument(
         "--model", type=str, default=None,
         help=(
-            "Single-model passthrough: model name on the backend "
-            "(e.g. nvidia/moonshotai/kimi-k2.5). Falls back to `configure` "
-            "defaults. Optional when --routing-profiles is given."
+            "Single-model passthrough: model id from GET /v1/models "
+            "(e.g. nvidia/moonshotai/kimi-k2.5). Falls back to the saved "
+            "`configure` default when omitted. Mutually exclusive with "
+            "--routing-profiles (pass that as a global switchyard flag before "
+            "the subcommand)."
         ),
     )
     ow.add_argument(
@@ -1030,16 +990,6 @@ def _build_parser() -> argparse.ArgumentParser:
     ow.add_argument(
         "--no-model-discovery", action="store_true",
         help="First-run setup: skip GET /models and type the model manually",
-    )
-    ow.add_argument(
-        "--routing-profiles", type=str, default=None, metavar="PATH",
-        help=(
-            "Path to a routing-profiles YAML file (same schema as "
-            "`switchyard serve --routing-profiles`). Routes are merged on top of the "
-            "launcher's auto-built registry; YAML wins on id conflict. "
-            "`--model` becomes optional — the first YAML route is used as "
-            "the initial OpenClaw model when no `--model` is given."
-        ),
     )
     ow.add_argument(
         "--no-tui", action="store_true",
@@ -1156,7 +1106,15 @@ def main() -> None:
     _quiet_dependency_loggers()
 
     parser = _build_parser()
-    args = parser.parse_args()
+    # Strip the first '--' separator, allowing the canonical form:
+    #   switchyard --routing-profiles dev.yaml -- launch claude
+    # The '--' is purely visual — argparse doesn't need it.
+    argv = list(sys.argv[1:])
+    try:
+        argv.pop(argv.index("--"))
+    except ValueError:
+        pass
+    args = parser.parse_args(argv)
 
     if not hasattr(args, "func"):
         parser.print_help()
