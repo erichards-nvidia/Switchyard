@@ -106,6 +106,34 @@ impl AnthropicNativeBackend {
         merge_target_extra_body(&mut body, self.target.extra_body.as_ref());
         Ok(body)
     }
+
+    /// Calls this target without requiring chain-local `ProxyContext` state.
+    pub async fn call_without_context(&self, request: &ChatRequest) -> Result<ChatResponse> {
+        let http_request = self.http_request(request)?;
+        self.send_http_request(http_request).await
+    }
+
+    // Builds the upstream HTTP request before any context observations are recorded.
+    fn http_request(&self, request: &ChatRequest) -> Result<AnthropicHttpRequest> {
+        let body = self.outbound_body(request)?;
+        let stream = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
+        Ok(AnthropicHttpRequest {
+            target_id: self.target.id.clone(),
+            url: messages_url(self.target.endpoint.base_url.as_deref()),
+            api_key: anthropic_api_key(self.target.endpoint.api_key.as_deref()),
+            body,
+            stream,
+            extra_headers: self.target.extra_headers.clone(),
+        })
+    }
+
+    // Sends an already-normalized upstream request.
+    async fn send_http_request(&self, request: AnthropicHttpRequest) -> Result<ChatResponse> {
+        match self.transport.send(request).await? {
+            AnthropicHttpResponse::Buffered(body) => Ok(ChatResponse::anthropic_completion(body)),
+            AnthropicHttpResponse::Stream(stream) => Ok(ChatResponse::AnthropicStream(stream)),
+        }
+    }
 }
 
 #[async_trait]
@@ -115,16 +143,7 @@ impl LlmBackend for AnthropicNativeBackend {
     }
 
     async fn call(&self, ctx: &mut ProxyContext, request: &ChatRequest) -> Result<ChatResponse> {
-        let body = self.outbound_body(request)?;
-        let stream = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
-        let http_request = AnthropicHttpRequest {
-            target_id: self.target.id.clone(),
-            url: messages_url(self.target.endpoint.base_url.as_deref()),
-            api_key: anthropic_api_key(self.target.endpoint.api_key.as_deref()),
-            body,
-            stream,
-            extra_headers: self.target.extra_headers.clone(),
-        };
+        let http_request = self.http_request(request)?;
 
         ctx.inbound_format = ctx.inbound_format.or(Some(request.request_type()));
         let previous_selection = ctx.get::<BackendSelection>().cloned();
@@ -135,10 +154,7 @@ impl LlmBackend for AnthropicNativeBackend {
             request.model().map(str::to_string),
         ));
 
-        match self.transport.send(http_request).await? {
-            AnthropicHttpResponse::Buffered(body) => Ok(ChatResponse::anthropic_completion(body)),
-            AnthropicHttpResponse::Stream(stream) => Ok(ChatResponse::AnthropicStream(stream)),
-        }
+        self.send_http_request(http_request).await
     }
 }
 

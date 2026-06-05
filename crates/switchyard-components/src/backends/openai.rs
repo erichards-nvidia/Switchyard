@@ -103,6 +103,34 @@ impl OpenAiNativeBackend {
         merge_target_extra_body(&mut body, self.target.extra_body.as_ref());
         Ok(body)
     }
+
+    /// Calls this target without requiring chain-local `ProxyContext` state.
+    pub async fn call_without_context(&self, request: &ChatRequest) -> Result<ChatResponse> {
+        let http_request = self.http_request(request)?;
+        self.send_http_request(http_request).await
+    }
+
+    // Builds the upstream HTTP request before any context observations are recorded.
+    fn http_request(&self, request: &ChatRequest) -> Result<OpenAiHttpRequest> {
+        let body = self.outbound_body(request)?;
+        let stream = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
+        Ok(OpenAiHttpRequest {
+            target_id: self.target.id.clone(),
+            url: chat_completions_url(self.target.endpoint.base_url.as_deref()),
+            api_key: openai_api_key(self.target.endpoint.api_key.as_deref()),
+            body,
+            stream,
+            extra_headers: self.target.extra_headers.clone(),
+        })
+    }
+
+    // Sends an already-normalized upstream request.
+    async fn send_http_request(&self, request: OpenAiHttpRequest) -> Result<ChatResponse> {
+        match self.transport.send(request).await? {
+            OpenAiHttpResponse::Buffered(body) => Ok(ChatResponse::openai_completion(body)),
+            OpenAiHttpResponse::Stream(stream) => Ok(ChatResponse::OpenAiStream(stream)),
+        }
+    }
 }
 
 /// Backend that calls an OpenAI-compatible Chat Completions API without rewriting `model`.
@@ -182,16 +210,7 @@ impl LlmBackend for OpenAiNativeBackend {
     }
 
     async fn call(&self, ctx: &mut ProxyContext, request: &ChatRequest) -> Result<ChatResponse> {
-        let body = self.outbound_body(request)?;
-        let stream = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
-        let http_request = OpenAiHttpRequest {
-            target_id: self.target.id.clone(),
-            url: chat_completions_url(self.target.endpoint.base_url.as_deref()),
-            api_key: openai_api_key(self.target.endpoint.api_key.as_deref()),
-            body,
-            stream,
-            extra_headers: self.target.extra_headers.clone(),
-        };
+        let http_request = self.http_request(request)?;
 
         ctx.inbound_format = ctx.inbound_format.or(Some(request.request_type()));
         let previous_selection = ctx.get::<BackendSelection>().cloned();
@@ -202,10 +221,7 @@ impl LlmBackend for OpenAiNativeBackend {
             request.model().map(str::to_string),
         ));
 
-        match self.transport.send(http_request).await? {
-            OpenAiHttpResponse::Buffered(body) => Ok(ChatResponse::openai_completion(body)),
-            OpenAiHttpResponse::Stream(stream) => Ok(ChatResponse::OpenAiStream(stream)),
-        }
+        self.send_http_request(http_request).await
     }
 }
 

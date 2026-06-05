@@ -1085,6 +1085,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "switchyard-components-v2"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "serde",
+ "serde_json",
+ "switchyard-components",
+ "switchyard-components-v2-macros",
+ "switchyard-core",
+ "tokio",
+]
+
+[[package]]
+name = "switchyard-components-v2-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn",
+]
+
+[[package]]
 name = "switchyard-core"
 version = "0.1.0"
 dependencies = [

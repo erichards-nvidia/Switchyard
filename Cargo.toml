@@ -5,6 +5,8 @@
 resolver = "2"
 members = [
     "crates/switchyard-components",
+    "crates/switchyard-components-v2",
+    "crates/switchyard-components-v2-macros",
     "crates/switchyard-core",
     "crates/switchyard-py",
     "crates/switchyard-server",
