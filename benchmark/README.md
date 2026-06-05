@@ -1,19 +1,17 @@
 <!-- SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved. -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-# Harbor Baselines
+# Harbor Benchmarks
 
-This directory contains the canonical Switchyard Harbor baseline flow:
+Use this guide to run Harbor Terminal-Bench Lite from a fresh Switchyard clone.
+It covers the two smoke paths most people need first:
 
-1. Install the repo and Harbor dev dependency with `uv`.
-2. Apply the repo's Harbor patch to the local uv environment.
-3. Generate a local TB Lite dataset with prebaked agents and proxy wiring.
-4. Run `benchmark/run-baseline.sh`.
+- **Direct upstream:** Harbor calls the provider directly. Switchyard is disabled.
+- **Switchyard routing:** Harbor calls Switchyard, and Switchyard routes across two model tiers.
 
-The runner writes a per-run manifest before launch, captures server and Harbor logs, copies the
-routing profile when one is used, copies the generated dataset manifest into the run directory, and
-finalizes outcomes after Harbor exits. Passing `--routing-profiles` starts Switchyard; omitting it
-fully disables Switchyard and points Harbor directly at the upstream provider.
+Both paths use the same generated dataset, task proxy, pinned agent versions, and run artifact
+layout. Passing `--routing-profiles` starts Switchyard; omitting it disables Switchyard and points
+Harbor directly at the upstream provider.
 
 ## Prerequisites
 
@@ -39,7 +37,7 @@ Harbor is installed as a dev dependency. Check that the CLI resolves from the uv
 uv run --no-sync harbor --help
 ```
 
-## Apply The Harbor Patch
+## One-Time Setup
 
 `run-baseline.sh` has a blanket preflight check for the current patch file. It reverse-checks the
 exact diff against the installed Harbor tree, so stale or partial patch applications fail before
@@ -58,12 +56,11 @@ PY
 
 cd "$HARBOR_SITE"
 patch -p1 < "$REPO_ROOT/benchmark/patches/harbor-agent-patches.diff"
+cd "$REPO_ROOT"
 ```
 
 Reapply this after recreating the virtualenv, reinstalling Harbor, or running a forced dependency
 reinstall.
-
-## Generate The TB Lite Dataset
 
 The generated dataset is local build output and is not committed. This command downloads and exports
 `openthoughts-tblite@2.0`, prebakes pinned agent versions into each task image, injects the
@@ -87,104 +84,19 @@ uv run --no-sync python benchmark/prepare_harbor_dataset.py \
   --overwrite
 ```
 
-The pinned versions live in `benchmark/agent-versions.env`.
+The pinned versions live in `benchmark/agent-versions.env`. To prepare a different Harbor dataset,
+see [Benchmark Datasets](DATASETS.md).
 
-## Add Another Harbor Dataset
-
-`prepare_harbor_dataset.py` is a repo-local dataset rewriter, not a published Harbor adapter. It can
-prepare another Harbor dataset if the exported dataset uses the same basic shape as TB Lite: task
-directories with `task.toml`, plus an optional `environment/Dockerfile` and
-`environment/docker-compose.yaml`.
-
-To download and rewrite another registry dataset:
-
-```bash
-uv run --no-sync python benchmark/prepare_harbor_dataset.py \
-  --source-dataset terminal-bench@2.0 \
-  --output-dir benchmark/datasets/terminal-bench-closed-book \
-  --overwrite
-```
-
-To rewrite an already exported dataset:
-
-```bash
-uv run --no-sync python benchmark/prepare_harbor_dataset.py \
-  --source-dataset terminal-bench@2.0 \
-  --source-dir /path/to/exported/terminal-bench \
-  --output-dir benchmark/datasets/terminal-bench-closed-book \
-  --overwrite
-```
-
-After that, pass the generated directory to the runner:
-
-```bash
-bash benchmark/run-baseline.sh \
-  --harbor-path benchmark/datasets/terminal-bench-closed-book \
-  --routing-profiles benchmark/routing-profiles/tb-lite-single-gpt-5-5.yaml \
-  --model tb-lite-single-gpt-5-5 \
-  --agent codex \
-  --n-tasks 1 \
-  --n-concurrent 1 \
-  --max-retries 0
-```
-
-Use a routing profile and `--model` that match the route label you want Harbor agents to call.
-`--route-model` remains accepted as a deprecated alias for older scripts.
-
-The rewriter makes these Dockerfile changes for every task:
-
-- If `task.toml` has `[environment].docker_image`, it creates `environment/Dockerfile` with
-  `FROM <original image>`, adds `USER root`, injects the pinned agent install layer, and removes
-  `docker_image` from `task.toml`.
-- If the task already has `environment/Dockerfile`, it appends the pinned agent install layer to that
-  Dockerfile.
-- If neither exists, it creates a minimal `environment/Dockerfile` starting from `ubuntu:22.04`.
-
-The injected layer installs the pinned Node, Claude Code, Codex, and OpenCode versions from
-`benchmark/agent-versions.env`, then runs `claude --version`, `codex --version`, and
-`opencode --version` during image build. The base image must support `apt-get`, `apk`, or `yum`, or
-already provide `curl`, `tar`, and `gzip`. It must be `x86_64/amd64` or `aarch64/arm64`.
-
-For non-TB datasets, inspect the generated Dockerfiles before a full run:
-
-```bash
-rg -n "SWITCHYARD_PREBAKED_AGENT_VERSIONS|npm install -g|USER " \
-  benchmark/datasets/terminal-bench-closed-book
-```
-
-If an original Dockerfile switches to a non-root user before the end, the appended install layer may
-not have permission to install global tools. Move that `USER` line after the injected layer, or add a
-root install block and restore the intended task user afterwards.
-
-The rewriter also injects benchmark Compose wiring:
-
-- All task services except `proxy` are moved onto the internal-only `agent-internal` network.
-- `network_mode` is removed from task services so they cannot bypass the proxy.
-- The `main` service receives `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, and proxy CA environment.
-  A generated entrypoint installs the proxy CA into the system trust store before agent commands
-  run, so Codex, Node-based agents, Python clients, curl, and git can all validate proxied TLS.
-  It expects `/etc/proxy-ca/ca-cert.pem` from the proxy CA volume and fails fast if the mount is
-  missing.
-- A `proxy` service is added with access to both `agent-internal` and the external Switchyard
-  network.
-- `switchyard_dataset_manifest.json` records task digests, agent version pins, and proxy metadata.
-
-Before reporting numbers for a new dataset, run at least one task with `--n-tasks 1`, inspect
-`server.log`, `harbor.log`, and the task's `agent/trajectory.json`, then confirm the generated
-dataset manifest was copied into the run directory. For Switchyard runs, also inspect
-`routing_stats_final.json`.
-
-## Run A Direct-Upstream Smoke Test
+## Run Without Switchyard
 
 Omit `--routing-profiles` to fully disable Switchyard. The runner still creates the benchmark
-Docker network for the generated proxy sidecar, but Harbor sends model calls straight to the
-upstream API. Direct NVIDIA runs use `NVIDIA_API_KEY` and
-`${NVIDIA_BASE_URL:-https://inference-api.nvidia.com/v1}` by default:
+Docker network for the generated proxy sidecar, but Harbor sends model calls straight to
+`${NVIDIA_BASE_URL:-https://inference-api.nvidia.com/v1}` using `NVIDIA_API_KEY`:
 
 ```bash
 bash benchmark/run-baseline.sh \
   --harbor-path benchmark/datasets/openthoughts-tblite-closed-book \
-  --model openai/openai/gpt-5.5 \
+  --model azure/openai/gpt-5.5 \
   --agent codex \
   --reasoning-effort xhigh \
   --n-tasks 1 \
@@ -196,15 +108,17 @@ For another OpenAI-compatible upstream, pass `--upstream-base-url` and
 `--upstream-api-key-env`. Claude Code direct runs require an Anthropic-compatible upstream because
 Switchyard translation is disabled.
 
-## Run A Switchyard Smoke Test
+## Run With Switchyard Routing
 
-Codex against the single GPT 5.5 routing profile:
+Pass `--routing-profiles` to start Switchyard and route Harbor traffic through it. This smoke test
+uses `benchmark/routing-profiles/tb-lite-llm-classifier-opus-nemotron-deepseek.yaml`, an
+LLM-as-classifier profile for coding-agent tasks:
 
 ```bash
 bash benchmark/run-baseline.sh \
   --harbor-path benchmark/datasets/openthoughts-tblite-closed-book \
-  --routing-profiles benchmark/routing-profiles/tb-lite-single-gpt-5-5.yaml \
-  --model tb-lite-single-gpt-5-5 \
+  --routing-profiles benchmark/routing-profiles/tb-lite-llm-classifier-opus-nemotron-deepseek.yaml \
+  --model switchyard \
   --agent codex \
   --reasoning-effort xhigh \
   --n-tasks 1 \
@@ -212,22 +126,22 @@ bash benchmark/run-baseline.sh \
   --max-retries 0
 ```
 
-Claude Code against the single Opus 4.7 routing profile:
+Use the route key from the YAML as `--model`. In this profile, the DeepSeek classifier selects the
+target tier for each request, then Switchyard routes to one of:
 
-```bash
-bash benchmark/run-baseline.sh \
-  --harbor-path benchmark/datasets/openthoughts-tblite-closed-book \
-  --routing-profiles benchmark/routing-profiles/tb-lite-single-opus-4-7.yaml \
-  --model tb-lite-single-opus-4-7 \
-  --agent claude-code \
-  --reasoning-effort high \
-  --n-tasks 1 \
-  --n-concurrent 1 \
-  --max-retries 0
+- strong: `aws/anthropic/bedrock-claude-opus-4-7`
+- weak: `nvidia/nvidia/nemotron-3-super-120b-long-ctx`
+
+Classifier model: `nvidia/deepseek-ai/deepseek-v4-flash`.
+
+To smoke-test a single-model Switchyard path instead, use one of:
+
+```text
+benchmark/routing-profiles/tb-lite-single-gpt-5-5.yaml
+benchmark/routing-profiles/tb-lite-single-opus-4-7.yaml
 ```
 
-By default, the runner starts in the background and prints the PID, log path, and kill command. Add
-`--foreground` while debugging.
+By default, the runner starts in the background and prints the PID, log path, and kill command.
 
 ## Book Modes
 
@@ -239,8 +153,8 @@ Closed-book mode is the default:
 ```bash
 bash benchmark/run-baseline.sh \
   --harbor-path benchmark/datasets/openthoughts-tblite-closed-book \
-  --routing-profiles benchmark/routing-profiles/tb-lite-single-gpt-5-5.yaml \
-  --model tb-lite-single-gpt-5-5 \
+  --routing-profiles benchmark/routing-profiles/tb-lite-llm-classifier-opus-nemotron-deepseek.yaml \
+  --model switchyard \
   --agent codex \
   --n-tasks 1
 ```
@@ -255,8 +169,8 @@ Open-book mode keeps the same proxy path but broadens egress:
 bash benchmark/run-baseline.sh \
   --book-mode open \
   --harbor-path benchmark/datasets/openthoughts-tblite-closed-book \
-  --routing-profiles benchmark/routing-profiles/tb-lite-single-gpt-5-5.yaml \
-  --model tb-lite-single-gpt-5-5 \
+  --routing-profiles benchmark/routing-profiles/tb-lite-llm-classifier-opus-nemotron-deepseek.yaml \
+  --model switchyard \
   --agent codex \
   --n-tasks 1
 ```
@@ -265,30 +179,32 @@ Use open-book mode only when the evaluation intentionally allows internet access
 records the mode, the local dataset digest, any copied routing profile, proxy metadata, upstream
 base URL for direct runs, and agent version pins in both modes.
 
-## Run Full TB Lite
+## Run A Full TB Lite Pass
 
-Codex with xhigh reasoning:
+After the smoke test succeeds, remove `--n-tasks 1`, raise concurrency to match your host and
+provider quota, and let the runner use the background wrapper.
+
+Direct upstream:
 
 ```bash
 bash benchmark/run-baseline.sh \
   --harbor-path benchmark/datasets/openthoughts-tblite-closed-book \
-  --routing-profiles benchmark/routing-profiles/tb-lite-single-gpt-5-5.yaml \
-  --model tb-lite-single-gpt-5-5 \
+  --model azure/openai/gpt-5.5 \
   --agent codex \
   --reasoning-effort xhigh \
   --n-concurrent 8 \
   --max-retries 2
 ```
 
-Claude Code:
+Switchyard LLM-classifier routing:
 
 ```bash
 bash benchmark/run-baseline.sh \
   --harbor-path benchmark/datasets/openthoughts-tblite-closed-book \
-  --routing-profiles benchmark/routing-profiles/tb-lite-single-opus-4-7.yaml \
-  --model tb-lite-single-opus-4-7 \
-  --agent claude-code \
-  --reasoning-effort high \
+  --routing-profiles benchmark/routing-profiles/tb-lite-llm-classifier-opus-nemotron-deepseek.yaml \
+  --model switchyard \
+  --agent codex \
+  --reasoning-effort xhigh \
   --n-concurrent 8 \
   --max-retries 2
 ```
