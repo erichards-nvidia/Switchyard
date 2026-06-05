@@ -582,6 +582,90 @@ fn responses_consecutive_function_calls_merge_for_openai_chat() -> TestResult {
     Ok(())
 }
 
+// Verifies Responses function-call argument strings become Anthropic tool dictionaries.
+#[test]
+fn responses_function_call_arguments_parse_for_anthropic_tool_use() -> TestResult {
+    let engine = TranslationEngine::default();
+    let body = json!({
+        "model": "gpt-4",
+        "input": [
+            {"type": "message", "role": "user", "content": "List files"},
+            {
+                "type": "function_call",
+                "name": "exec_command",
+                "call_id": "call_1",
+                "arguments": "{\"cmd\":\"ls -la\",\"limit\":2}"
+            },
+            {"type": "function_call_output", "call_id": "call_1", "output": "README.md"}
+        ]
+    });
+
+    let output = engine
+        .translate_request(
+            WireFormat::OpenAiResponses,
+            WireFormat::AnthropicMessages,
+            &body,
+            &TranslationPolicy::default(),
+        )?
+        .body;
+
+    assert_eq!(output["messages"][1]["content"][0]["type"], "tool_use");
+    assert_eq!(
+        output["messages"][1]["content"][0]["input"],
+        json!({"cmd": "ls -la", "limit": 2})
+    );
+    assert_eq!(
+        output["messages"][2]["content"],
+        json!([{"type": "tool_result", "tool_use_id": "call_1", "content": "README.md"}])
+    );
+    Ok(())
+}
+
+// Verifies malformed Responses arguments still produce object-shaped Anthropic input.
+#[test]
+fn responses_function_call_arguments_wrap_non_object_values_for_anthropic() -> TestResult {
+    let engine = TranslationEngine::default();
+    let body = json!({
+        "model": "gpt-4",
+        "input": [
+            {"type": "message", "role": "user", "content": "Call tools"},
+            {
+                "type": "function_call",
+                "name": "bad_json",
+                "call_id": "call_bad",
+                "arguments": "not-json"
+            },
+            {
+                "type": "function_call",
+                "name": "array_json",
+                "call_id": "call_array",
+                "arguments": "[1,2]"
+            },
+            {
+                "type": "function_call",
+                "name": "object_value",
+                "call_id": "call_object",
+                "arguments": {"already": "object"}
+            }
+        ]
+    });
+
+    let output = engine
+        .translate_request(
+            WireFormat::OpenAiResponses,
+            WireFormat::AnthropicMessages,
+            &body,
+            &TranslationPolicy::default(),
+        )?
+        .body;
+
+    let content = &output["messages"][1]["content"];
+    assert_eq!(content[0]["input"], json!({"raw": "not-json"}));
+    assert_eq!(content[1]["input"], json!({"value": [1, 2]}));
+    assert_eq!(content[2]["input"], json!({"already": "object"}));
+    Ok(())
+}
+
 // Verifies deferred Responses messages remain after matching tool results.
 #[test]
 fn responses_deferred_message_stays_after_matching_tool_result_for_openai_chat() -> TestResult {

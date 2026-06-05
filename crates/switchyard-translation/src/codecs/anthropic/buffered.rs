@@ -731,7 +731,7 @@ fn encode_one_anthropic_block(block: &ContentBlock) -> Vec<Value> {
             "type": "tool_use",
             "id": sanitize_anthropic_tool_use_id(&call.id),
             "name": call.name,
-            "input": call.arguments,
+            "input": anthropic_tool_input(&call.arguments),
         })],
         ContentBlock::ToolResult(result) => vec![json!({
             "type": "tool_result",
@@ -795,6 +795,28 @@ fn encode_one_anthropic_block(block: &ContentBlock) -> Vec<Value> {
             MediaSource::Raw(raw) => raw.clone(),
         }],
         ContentBlock::Unknown { raw, .. } => vec![raw.clone()],
+    }
+}
+
+// Anthropic requires `tool_use.input` to be object-shaped, while OpenAI and
+// Responses commonly carry function-call arguments as JSON strings.
+fn anthropic_tool_input(arguments: &Value) -> Value {
+    match arguments {
+        Value::Object(object) => Value::Object(object.clone()),
+        Value::String(text) => serde_json::from_str::<Value>(text)
+            .map_or_else(|_| json!({"raw": text}), ensure_anthropic_tool_input_object),
+        Value::Null => json!({}),
+        other => json!({"value": other}),
+    }
+}
+
+// Preserve valid objects and wrap every other JSON shape in a dictionary so
+// translated requests satisfy Anthropic's schema without discarding payloads.
+fn ensure_anthropic_tool_input_object(arguments: Value) -> Value {
+    match arguments {
+        Value::Object(_) => arguments,
+        Value::Null => json!({}),
+        other => json!({"value": other}),
     }
 }
 

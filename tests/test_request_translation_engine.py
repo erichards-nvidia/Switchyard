@@ -439,6 +439,27 @@ class TestToAnthropic:
         assert request_type_matches(result, ChatRequestType.ANTHROPIC)
         assert result.body["messages"] == [{"role": "user", "content": "Hi"}]
 
+    def test_responses_tool_arguments_to_anthropic_are_object_shaped(self):
+        """Responses tool-call argument strings become valid Anthropic tool input objects."""
+        body = {
+            "model": "gpt-4o",
+            "input": [
+                {"type": "message", "role": "user", "content": "List files"},
+                {
+                    "type": "function_call",
+                    "name": "exec_command",
+                    "call_id": "call_1",
+                    "arguments": '{"cmd":"ls","limit":2}',
+                },
+            ],
+        }
+        req = ChatRequest.openai_responses(body)
+        result = E.request_to(ChatRequestType.ANTHROPIC, req)
+
+        tool_use = result.body["messages"][1]["content"][0]
+        assert tool_use["type"] == "tool_use"
+        assert tool_use["input"] == {"cmd": "ls", "limit": 2}
+
 
 # =========================================================================
 # to_responses
