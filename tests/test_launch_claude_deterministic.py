@@ -212,3 +212,47 @@ class TestDispatch:
 
         # Dry-run prints + returns without SystemExit.
         _cmd_launch_claude(args)
+
+
+class TestRoutesByDefault:
+    """The deterministic launch must boot claude on the *router*, not strong.
+
+    Mirror of the codex guard — both launchers pin the agent to the virtual
+    routing model id so the LLM classifier runs by default.
+    """
+
+    def test_claude_boots_on_routing_virtual_model(self, monkeypatch) -> None:
+        from switchyard.cli.launchers.claude_code_launcher import (
+            launch_claude_deterministic_routing,
+        )
+        from switchyard.lib.factories.deterministic_routing import (
+            DeterministicRoutingPresets,
+        )
+        from switchyard.lib.registry_builders import (
+            deterministic_routing_virtual_model_id,
+        )
+
+        config = DeterministicRoutingPresets.coding_agent_default(api_key="sk-test")
+        captured: dict = {}
+
+        def fake_run(_registry, **kwargs):
+            captured.update(kwargs)
+            return 0
+
+        monkeypatch.setattr(
+            "switchyard.cli.launchers.claude_code_launcher._run_claude_with_switchyard",
+            fake_run,
+        )
+
+        rc = launch_claude_deterministic_routing(
+            config=config,
+            port=None,
+            claude_args=[],
+            discovery_disabled=True,
+        )
+
+        assert rc == 0
+        assert captured["display_model"] == deterministic_routing_virtual_model_id(
+            config,
+        )
+        assert captured["display_model"] != config.strong.model

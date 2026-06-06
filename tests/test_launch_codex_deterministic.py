@@ -190,3 +190,50 @@ class TestDispatch:
         )
 
         _cmd_launch_codex(args)
+
+
+class TestRoutesByDefault:
+    """The deterministic launch must boot codex on the *router*, not strong.
+
+    Regression guard for the bug where ``launch_codex_deterministic_routing``
+    pinned codex's ``-m`` to ``config.strong.model`` — a direct passthrough that
+    silently bypassed the LLM classifier and sent every request straight to the
+    strong model. It must use the virtual routing model id, matching claude.
+    """
+
+    def test_codex_boots_on_routing_virtual_model(self, monkeypatch) -> None:
+        from switchyard.cli.launchers.codex_cli_launcher import (
+            launch_codex_deterministic_routing,
+        )
+        from switchyard.lib.factories.deterministic_routing import (
+            DeterministicRoutingPresets,
+        )
+        from switchyard.lib.registry_builders import (
+            deterministic_routing_virtual_model_id,
+        )
+
+        config = DeterministicRoutingPresets.coding_agent_default(api_key="sk-test")
+        captured: dict = {}
+
+        def fake_run(_registry, **kwargs):
+            captured.update(kwargs)
+            return 0
+
+        monkeypatch.setattr(
+            "switchyard.cli.launchers.codex_cli_launcher._run_codex_with_switchyard",
+            fake_run,
+        )
+
+        rc = launch_codex_deterministic_routing(
+            config=config,
+            port=None,
+            codex_args=[],
+            discovery_disabled=True,  # no GET /models network call
+        )
+
+        assert rc == 0
+        # codex is launched against the router, so the classifier runs by default.
+        assert captured["display_model"] == deterministic_routing_virtual_model_id(
+            config,
+        )
+        assert captured["display_model"] != config.strong.model

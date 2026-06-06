@@ -612,7 +612,11 @@ def launch_codex_deterministic_routing(
         catalog_models.add(model_id)
     return _run_codex_with_switchyard(
         model_registry,
-        display_model=config.strong.model,
+        # Boot codex on the virtual routing model so the LLM classifier runs by
+        # default — matches launch_claude_deterministic_routing. Pinning the
+        # strong model id here would hit its direct passthrough and silently
+        # bypass routing.
+        display_model=routing_model,
         port=port,
         codex_args=codex_args,
         stats=stats,
