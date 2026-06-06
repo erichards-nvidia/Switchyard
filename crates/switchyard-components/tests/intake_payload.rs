@@ -29,6 +29,7 @@ fn assert_chat_completions_ingest_shape(payload: &Value) {
     assert!(payload.get("request").is_some());
     assert!(payload.get("response").is_some());
     assert_eq!(payload["provider"], "switchyard");
+    assert!(payload.get("user_id").is_some());
 
     // The nemo-platform chat-completions ingest schema is strict. These legacy
     // entry-envelope fields do not belong on chat-completions ingest payloads.

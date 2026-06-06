@@ -175,6 +175,10 @@ impl IntakePayloadBuilder {
             payload.insert("session_id".to_string(), Value::String(session_id));
         }
         payload.insert(
+            "user_id".to_string(),
+            Value::String(self.config.user_id.clone()),
+        );
+        payload.insert(
             "provider".to_string(),
             Value::String("switchyard".to_string()),
         );

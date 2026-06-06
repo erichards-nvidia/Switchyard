@@ -22,6 +22,7 @@ class IntakeCliConfig:
     app: str | None = None
     task: str | None = None
     session_id: str | None = None
+    user_id: str | None = None
 
     @classmethod
     def from_server_args(
@@ -58,6 +59,9 @@ class IntakeCliConfig:
             task=_arg_or_env(args, "intake_task", resolved_env, "SWITCHYARD_INTAKE_TASK"),
             session_id=_arg_or_env(
                 args, "intake_session_id", resolved_env, "SWITCHYARD_SESSION_ID",
+            ),
+            user_id=_arg_or_env(
+                args, "intake_user_id", resolved_env, "SWITCHYARD_USER_ID",
             ),
         )
 

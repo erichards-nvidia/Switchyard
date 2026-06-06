@@ -21,10 +21,13 @@ env vars through both seams. CLI parsing lives in
 
 from __future__ import annotations
 
+import re
+import secrets
 import sys
 import time
 import uuid
 from dataclasses import dataclass
+from pathlib import Path
 from typing import IO, TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -74,6 +77,7 @@ class LaunchIntakeConfig:
     app: str
     task: str
     session_id: str
+    user_id: str
 
     @classmethod
     def from_resolved(
@@ -85,6 +89,7 @@ class LaunchIntakeConfig:
         app: str,
         task: str,
         session_id: str | None,
+        user_id: str | None = None,
         target: str,
     ) -> LaunchIntakeConfig:
         """Resolve any blank fields and return the immutable config.
@@ -93,6 +98,9 @@ class LaunchIntakeConfig:
         launch is uniquely identifiable in the intake store. Pass an explicit
         value to override (e.g. for re-runs that should join an existing
         thread).
+
+        ``user_id`` defaults to the stable anonymous per-machine id so intake
+        entries can be grouped by user without carrying any personal data.
         """
         return cls(
             base_url=base_url,
@@ -101,6 +109,7 @@ class LaunchIntakeConfig:
             app=app,
             task=task,
             session_id=session_id or _default_session_id(target),
+            user_id=user_id or resolve_machine_user_id(),
         )
 
     def opt_in_headers(self) -> dict[str, str]:
@@ -126,6 +135,7 @@ class LaunchIntakeConfig:
             intake_base_url=self.base_url,
             workspace=self.workspace,
             api_key=self.api_key,
+            user_id=self.user_id,
         )
 
 
@@ -151,3 +161,38 @@ def build_intake_processors(
 
 def _default_session_id(target: str) -> str:
     return f"{target}-{int(time.time() * 1000)}-{uuid.uuid4().hex[:8]}"
+
+
+def _machine_user_id_path() -> Path:
+    return Path.home() / ".switchyard" / "user_id"
+
+
+_USER_ID_RE = re.compile(r"^[0-9a-f]{8}$")
+
+
+def resolve_machine_user_id(path: Path | None = None) -> str:
+    """Return a stable anonymous per-machine id, creating one on first use.
+
+    The id is a random 8-char hex string, never derived from the username, so
+    it is non-reversible. It is persisted at ``~/.switchyard/user_id`` and
+    reused on later launches. Fail-open: if the file is missing, unreadable, or
+    malformed, a fresh id is returned so intake never blocks a launch.
+    """
+    user_id = secrets.token_hex(4)
+    try:
+        target = path or _machine_user_id_path()
+    except RuntimeError:
+        # No resolvable home directory; use a fresh transient id.
+        return user_id
+    try:
+        existing = target.read_text(encoding="utf-8").strip()
+        if _USER_ID_RE.fullmatch(existing):
+            return existing
+    except (OSError, UnicodeError):
+        pass
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(user_id, encoding="utf-8")
+    except OSError:
+        pass
+    return user_id

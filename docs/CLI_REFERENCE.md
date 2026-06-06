@@ -52,6 +52,7 @@ Wire intake logging into both the in-process proxy and the spawned client.
 | `--intake-app NAME` | App name stamped into the chat-completions ingest metadata. |
 | `--intake-task NAME` | Task name stamped into the chat-completions ingest metadata (default: `developer-session`). |
 | `--intake-session-id ID` | Session id stamped on every ingested request. |
+| `--intake-user-id ID` | Anonymous user id stamped on every ingested request. Defaults to the stable per-machine id at `~/.switchyard/user_id`. |
 
 The Intake sink posts live model-call captures to nemo-platform
 `/apis/intake/v2/workspaces/{workspace}/ingest/chat-completions`. That endpoint
@@ -413,7 +414,7 @@ switchyard verify --api-key sk-... --base-url https://api.openai.com/v1
 | `OPENAI_BASE_URL`, `NVIDIA_BASE_URL` | Backend base URL overrides. |
 | `SWITCHYARD_WORKERS` | Default uvicorn worker count for `serve`. |
 | `SWITCHYARD_TELEMETRY_OPT_OUT` | Disable the `X-Switchyard-Version` telemetry header on outbound calls. `NEMO_SWITCHYARD_TELEMETRY_OPT_OUT` is honored for backwards compatibility. |
-| `SWITCHYARD_INTAKE_BASE_URL`, `SWITCHYARD_INTAKE_WORKSPACE`, `SWITCHYARD_INTAKE_API_KEY`, `SWITCHYARD_INTAKE_APP`, `SWITCHYARD_INTAKE_TASK`, `SWITCHYARD_SESSION_ID` | Intake-sink overrides; preferred over the corresponding CLI flags in CI / headless runs. |
+| `SWITCHYARD_INTAKE_BASE_URL`, `SWITCHYARD_INTAKE_WORKSPACE`, `SWITCHYARD_INTAKE_API_KEY`, `SWITCHYARD_INTAKE_APP`, `SWITCHYARD_INTAKE_TASK`, `SWITCHYARD_SESSION_ID`, `SWITCHYARD_USER_ID` | Intake-sink overrides for CI / headless runs. Precedence: the matching CLI flag (e.g. `--intake-user-id`) first, then the env var, then any persisted / SDK default (e.g. `~/.switchyard/user_id`). |
 | `NMP_ACCESS_TOKEN` | Fallback bearer token for the intake sink when the NMP SDK config is not present. |
 
 ## See also

@@ -306,6 +306,7 @@ class TestIntakePayloadBuilder:
         assert "task" not in payload["request"]["switchyard"]
         assert payload["response"]["id"] == "chatcmpl-test"
         assert payload["provider"] == "switchyard"
+        assert payload["user_id"] == "switchyard"
         assert "switchyard" not in payload["response"]
         _assert_chat_completions_ingest_shape(payload)
 

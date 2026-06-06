@@ -445,6 +445,7 @@ def resolve_launch_intake_config(
         app=intake.app or default_app,
         task=intake.task or "developer-session",
         session_id=intake.session_id,
+        user_id=intake.user_id,
         target=target,
     )
 

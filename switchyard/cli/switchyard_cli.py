@@ -264,6 +264,14 @@ def _add_launch_intake_args(parser: argparse.ArgumentParser) -> None:
             "$SWITCHYARD_SESSION_ID, then '<target>-<unix-ms>-<rand>'."
         ),
     )
+    parser.add_argument(
+        "--intake-user-id", type=str, default=None,
+        help=(
+            "Anonymous user id stamped on every entry. Defaults to "
+            "$SWITCHYARD_USER_ID, then the stable per-machine id at "
+            "~/.switchyard/user_id (created on first use)."
+        ),
+    )
 
 
 def _cmd_configure(args: argparse.Namespace) -> None:

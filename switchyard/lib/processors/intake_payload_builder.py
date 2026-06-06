@@ -93,6 +93,7 @@ class IntakePayloadBuilder:
             payload["evaluation_context"] = evaluation_context
         if session_id is not None:
             payload["session_id"] = session_id
+        payload["user_id"] = self._config.user_id
         return payload
 
     def request_from_snapshot(self, ctx: ProxyContext) -> ChatRequest:
