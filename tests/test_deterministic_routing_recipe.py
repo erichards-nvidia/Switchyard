@@ -40,6 +40,7 @@ def _config(
     profile_name: str = "coding_agent",
     enable_stats: bool = True,
     classifier_min_confidence: float = 0.0,
+    classifier_model: str = "nvidia/deepseek-ai/deepseek-v4-flash",
 ) -> DeterministicRoutingConfig:
     return DeterministicRoutingConfig(
         strong=LlmTarget(
@@ -58,7 +59,7 @@ def _config(
         ),
         classifier=LlmTarget(
             id="classifier",
-            model="nvidia/deepseek-ai/deepseek-v4-flash",
+            model=classifier_model,
             format=BackendFormat.OPENAI,
             api_key="sk-test",
             base_url="https://example.invalid/v1",
@@ -211,6 +212,27 @@ class TestStderrSuppression:
             if isinstance(c, LLMClassifierRequestProcessor)
         )
         assert classifier._config.dump_signals_to_stderr is False
+
+
+class TestClassifierReasoningHint:
+    def _classifier(self, config: DeterministicRoutingConfig) -> LLMClassifierRequestProcessor:
+        switchyard = SwitchyardRecipes.deterministic_routing_recipe(config)
+        return next(
+            c for c in switchyard.iter_components()
+            if isinstance(c, LLMClassifierRequestProcessor)
+        )
+
+    def test_bedrock_claude_classifier_disables_reasoning(self) -> None:
+        classifier = self._classifier(
+            _config(classifier_model="aws/anthropic/bedrock-claude-sonnet-4-6"),
+        )
+        assert classifier._config.disable_reasoning is False
+
+    def test_deepseek_classifier_keeps_reasoning_disabled(self) -> None:
+        classifier = self._classifier(
+            _config(classifier_model="nvidia/deepseek-ai/deepseek-v4-flash"),
+        )
+        assert classifier._config.disable_reasoning is True
 
 
 class TestProfileSelection:

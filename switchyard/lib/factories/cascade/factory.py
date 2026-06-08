@@ -19,6 +19,7 @@ from switchyard.lib.processors.cascade_request_processor import (
     CascadeRequestProcessor,
     TierPicker,
 )
+from switchyard.lib.processors.reasoning_hint import model_accepts_reasoning_hint
 from switchyard.lib.processors.stats_request_processor import StatsRequestProcessor
 from switchyard.lib.processors.stats_response_processor_accumulator import (
     StatsResponseProcessor,
@@ -140,6 +141,7 @@ def _build_classifier(config: ClassifierConfig | None) -> TierClassifier | None:
         base_url=config.base_url,
         timeout_secs=config.timeout_secs,
         recent_turn_window=config.recent_turn_window,
+        disable_reasoning=model_accepts_reasoning_hint(config.model),
     )
 
 

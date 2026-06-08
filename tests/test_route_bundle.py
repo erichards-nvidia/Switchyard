@@ -607,6 +607,31 @@ class TestDeterministicRouteType:
             build_route_bundle_registry(bundle)
         assert "bogus" in str(exc.value)
 
+    def _classifier_disable_reasoning(self, classifier_model: str) -> bool:
+        from switchyard.cli.route_bundle import build_route_bundle_registry
+        from switchyard.lib.processors.llm_classifier import (
+            LLMClassifierRequestProcessor,
+        )
+        bundle = self._bundle()
+        bundle["routes"]["myrouter/llm-classifier"]["classifier"]["model"] = classifier_model
+        registry = build_route_bundle_registry(bundle)
+        switchyard = registry.lookup_switchyard("myrouter/llm-classifier")
+        classifier = next(
+            c for c in switchyard.iter_components()
+            if isinstance(c, LLMClassifierRequestProcessor)
+        )
+        return classifier._config.disable_reasoning
+
+    def test_bedrock_claude_classifier_disables_reasoning(self):
+        assert self._classifier_disable_reasoning(
+            "aws/anthropic/bedrock-claude-sonnet-4-6",
+        ) is False
+
+    def test_deepseek_classifier_keeps_reasoning_disabled(self):
+        assert self._classifier_disable_reasoning(
+            "nvidia/deepseek-ai/deepseek-v4-flash",
+        ) is True
+
 
 class TestCascadeRouteType:
     """`type: cascade` wires the cascade-routing chain via YAML."""

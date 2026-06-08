@@ -26,7 +26,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
 
 from switchyard.lib.processors.llm_classifier.request_processor import (
     DEFAULT_CLASSIFIER_SYSTEM_PROMPT,
@@ -42,6 +41,7 @@ from switchyard.lib.processors.llm_classifier.signals import (
 from switchyard.lib.processors.llm_classifier.tier_selector_request_processor import (
     SignalTierSelectorConfig,
 )
+from switchyard.lib.processors.reasoning_hint import model_accepts_reasoning_hint
 
 CODING_AGENT_CLASSIFIER_SYSTEM_PROMPT = """\
 You are a routing classifier inside a coding-agent harness (Claude Code,
@@ -260,32 +260,25 @@ class LLMClassifierProfile:
     ) -> LLMClassifierConfig:
         """Return an :class:`LLMClassifierConfig` with this profile's prompt baked in.
 
-        ``disable_reasoning=None`` (default) defers to
-        :attr:`LLMClassifierConfig.disable_reasoning`'s field default
-        (``True``), which is correct for vLLM-served reasoning
-        classifiers (DeepSeek V4 Flash, R1-style) — those models
-        otherwise misroute structured JSON into ``reasoning_content``.
-        Pass ``False`` to opt out — required for Bedrock-hosted
-        classifier models (Anthropic Opus on Bedrock 400s with
-        ``"chat_template_kwargs: Extra inputs are not permitted"``),
-        mirroring the same auto-detect that the planner benchmark
-        applies via :func:`_planner_needs_disable_reasoning`.
+        ``disable_reasoning=None`` (default) auto-detects from ``model`` via
+        :func:`~switchyard.lib.processors.reasoning_hint.model_accepts_reasoning_hint`.
+        Pass an explicit bool to override.
         """
-        kwargs: dict[str, Any] = {
-            "model": model,
-            "api_key": api_key,
-            "base_url": base_url,
-            "timeout_s": timeout_s,
-            "max_request_chars": max_request_chars,
-            "fail_open": fail_open,
-            "fallback_recommended_tier": fallback_recommended_tier,
-            "system_prompt": self.system_prompt,
-            "recent_turn_window": recent_turn_window,
-            "extra_headers": extra_headers,
-        }
-        if disable_reasoning is not None:
-            kwargs["disable_reasoning"] = disable_reasoning
-        return LLMClassifierConfig(**kwargs)
+        if disable_reasoning is None:
+            disable_reasoning = model_accepts_reasoning_hint(model)
+        return LLMClassifierConfig(
+            model=model,
+            api_key=api_key,
+            base_url=base_url,
+            timeout_s=timeout_s,
+            max_request_chars=max_request_chars,
+            fail_open=fail_open,
+            fallback_recommended_tier=fallback_recommended_tier,
+            system_prompt=self.system_prompt,
+            recent_turn_window=recent_turn_window,
+            extra_headers=extra_headers,
+            disable_reasoning=disable_reasoning,
+        )
 
     def make_tier_selector_config(
         self,
