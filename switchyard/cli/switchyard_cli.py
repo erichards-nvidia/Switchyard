@@ -75,7 +75,10 @@ from switchyard.cli.launch_command import (
     cmd_launch_codex,
     cmd_launch_openclaw,
 )
-from switchyard.cli.route_bundle import load_route_bundle_registry
+from switchyard.cli.route_bundle import (
+    RouteBundleConfigError,
+    load_route_bundle_registry,
+)
 from switchyard.lib.factories.intake_sink import (
     IntakeSinkConfig,
     IntakeSinkFactory,
@@ -1147,7 +1150,13 @@ def main() -> None:
         parser.print_help()
         raise SystemExit(1)
 
-    args.func(args)
+    try:
+        args.func(args)
+    except RouteBundleConfigError as exc:
+        # Route-bundle misconfiguration is normal user error, not a crash:
+        # surface the dedicated message as a one-line CLI diagnostic with a
+        # non-zero exit instead of letting it propagate as a raw traceback.
+        raise SystemExit(f"error: invalid route bundle: {exc}") from exc
 
 
 if __name__ == "__main__":

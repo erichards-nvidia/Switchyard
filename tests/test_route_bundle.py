@@ -3,10 +3,12 @@
 
 """Tests for YAML route-bundle registry construction."""
 
+import sys
 from typing import Any
 
 import pytest
 
+import switchyard.cli.switchyard_cli as cli
 from switchyard.cli.route_bundle import (
     RouteBundleConfigError,
     build_route_bundle_registry,
@@ -409,6 +411,31 @@ def test_serve_subcommand_hands_registry_to_server(
     assert captured["switchyard"].registered_models() == ["noop"]
     assert captured["args"].port == 4555
     assert captured["kwargs"] == {"inbound_default": "both"}
+
+
+def test_main_reports_route_bundle_config_error_without_traceback(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    yaml_path = tmp_path / "unknown-key.yaml"
+    yaml_path.write_text(
+        "routes:\n"
+        "  r:\n"
+        "    type: model\n"
+        "    target: x\n"
+        "    bogus_key: 1\n"
+    )
+    monkeypatch.setattr(
+        sys, "argv", ["switchyard", "--routing-profiles", str(yaml_path), "serve"]
+    )
+
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main()
+
+    # A clean one-line diagnostic, not a raw traceback, and a non-zero exit.
+    assert excinfo.value.code == (
+        "error: invalid route bundle: unknown key(s) for route 'r': bogus_key"
+    )
 
 
 def test_serve_subcommand_enables_intake_from_cli_args(
