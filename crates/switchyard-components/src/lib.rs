@@ -17,10 +17,8 @@ pub mod stats;
 mod telemetry;
 
 pub use backends::{
-    AnthropicNativeBackend, BackendSelection, BackendSelectionReason, EndpointHealth,
-    EndpointHealthStatus, LatencyServiceBackend, LatencyServiceBackendConfig,
-    LatencyServiceBackendSelection, LlmTargetBackend, MultiLlmBackend, OpenAiNativeBackend,
-    OpenAiPassthroughBackend, StatsLlmBackend,
+    AnthropicNativeBackend, BackendSelection, BackendSelectionReason, LlmTargetBackend,
+    MultiLlmBackend, OpenAiNativeBackend, OpenAiPassthroughBackend, StatsLlmBackend,
 };
 pub use dimension_collector::{
     extract_tool_signals, ContextSignals, DimensionScore, Keywords, ResponseFlag, ResponseSignals,

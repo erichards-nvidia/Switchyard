@@ -16,7 +16,6 @@ use switchyard_core::{Result, SwitchyardError};
 
 pub mod config;
 pub mod intake;
-pub mod latency_service;
 
 /// One HTTP request captured by a local mock server.
 #[derive(Debug)]

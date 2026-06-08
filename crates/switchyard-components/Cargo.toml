@@ -27,9 +27,3 @@ tracing = { version = "0.1", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt", "sync"] }
-
-[[bin]]
-name = "switchyard_latency_mock_server"
-path = "tests/bin/latency_mock_server.rs"
-test = false
-bench = false

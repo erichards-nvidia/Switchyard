@@ -1089,6 +1089,10 @@ name = "switchyard-components-v2"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "futures-core",
+ "parking_lot",
+ "rand 0.8.6",
+ "reqwest",
  "serde",
  "serde_json",
  "switchyard-components",

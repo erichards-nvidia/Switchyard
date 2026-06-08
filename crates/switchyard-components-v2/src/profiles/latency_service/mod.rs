@@ -1,0 +1,304 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+//! Latency-service profile implemented as a profile-owned runtime.
+
+mod health;
+mod polling;
+mod selection;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
+
+use async_trait::async_trait;
+use parking_lot::RwLock;
+use switchyard_components::stats::usage_from_body;
+use switchyard_components::StatsAccumulator;
+use switchyard_core::{ChatRequest, ChatResponse, LlmTarget, LlmTargetId, Result, SwitchyardError};
+
+pub use self::health::{EndpointHealth, EndpointHealthStatus};
+use self::polling::{duration_from_secs, HealthPoller, HealthResponse};
+use self::selection::{select_target, SelectedTarget};
+use crate::backend::{native_target_backend, TargetBackend};
+use crate::profile_stats_accumulator;
+use crate::{Profile, ProfileConfig};
+
+const DEFAULT_POLL_TIMEOUT_SECS: f64 = 5.0;
+const DEFAULT_MAX_RETRIES: usize = 2;
+
+/// Default HTTP timeout for latency-service health polls.
+fn default_poll_timeout_secs() -> f64 {
+    DEFAULT_POLL_TIMEOUT_SECS
+}
+
+/// Default number of alternate targets to try after the first failed call.
+fn default_max_retries() -> usize {
+    DEFAULT_MAX_RETRIES
+}
+
+/// Config for the flatter latency-service profile.
+///
+/// The profile owns the health cache and exposes [`LatencyServiceProfile::poll_once`]
+/// for whichever control plane embeds it. It does not spawn a background task:
+/// callers that want continuous freshness should poll on their own lifecycle and
+/// let `run()` stay free of network work except the selected backend call.
+#[ProfileConfig("latency-service")]
+pub struct LatencyServiceProfileConfig {
+    /// Base URL for the external latency service.
+    pub latency_service_url: String,
+    /// Concrete targets this profile may select at request time.
+    pub targets: Vec<LlmTarget>,
+    /// Per-poll HTTP timeout in seconds.
+    #[serde(default = "default_poll_timeout_secs")]
+    pub poll_timeout_secs: f64,
+    /// Number of alternate target attempts after the first failed call.
+    #[serde(default = "default_max_retries")]
+    pub max_retries: usize,
+}
+
+impl LatencyServiceProfileConfig {
+    /// Builds the runtime profile using existing native backend construction.
+    pub fn build(&self) -> Result<LatencyServiceProfile> {
+        validate_config(self)?;
+        let target_ids = self
+            .targets
+            .iter()
+            .map(|target| target.id.clone())
+            .collect::<Vec<_>>();
+        let poll_timeout = duration_from_secs(self.poll_timeout_secs, "poll_timeout_secs")?;
+        let poller =
+            HealthPoller::new(&self.latency_service_url, target_ids.clone(), poll_timeout)?;
+
+        let mut backends = BTreeMap::new();
+        let mut health = BTreeMap::new();
+        for target in &self.targets {
+            backends.insert(target.id.clone(), native_target_backend(target.clone())?);
+            health.insert(
+                target.id.clone(),
+                EndpointHealth::new(EndpointHealthStatus::Unknown),
+            );
+        }
+
+        Ok(LatencyServiceProfile {
+            poller,
+            backends,
+            health: RwLock::new(health),
+            poll_count: AtomicU64::new(0),
+            max_retries: self.max_retries,
+            stats: profile_stats_accumulator(),
+        })
+    }
+}
+
+/// Latency-service profile in the flatter design.
+pub struct LatencyServiceProfile {
+    poller: HealthPoller,
+    backends: BTreeMap<LlmTargetId, TargetBackend>,
+    health: RwLock<BTreeMap<LlmTargetId, EndpointHealth>>,
+    poll_count: AtomicU64,
+    max_retries: usize,
+    stats: StatsAccumulator,
+}
+
+impl LatencyServiceProfile {
+    /// Returns true once at least one explicit health poll has completed successfully.
+    pub fn is_ready(&self) -> bool {
+        self.poll_count.load(Ordering::Relaxed) > 0
+    }
+
+    /// Returns a point-in-time copy of the cached health table.
+    pub fn health_snapshot(&self) -> BTreeMap<LlmTargetId, EndpointHealth> {
+        self.health.read().clone()
+    }
+
+    /// Applies externally supplied health for a configured target.
+    ///
+    /// This is useful for tests and control-plane integrations that already own health
+    /// polling and want the profile hot path to remain network-free.
+    pub fn update_health(&self, target_id: LlmTargetId, health: EndpointHealth) -> Result<()> {
+        let mut cache = self.health.write();
+        let Some(entry) = cache.get_mut(&target_id) else {
+            return Err(SwitchyardError::InvalidConfig(format!(
+                "latency_service target {target_id} is not configured"
+            )));
+        };
+        *entry = health;
+        Ok(())
+    }
+
+    /// Performs one latency-service health poll and updates the local cache.
+    ///
+    /// A failed poll resets known health to `unknown` so stale healthy readings do not
+    /// keep biasing target selection after the control plane becomes unavailable.
+    pub async fn poll_once(&self) -> Result<()> {
+        match self
+            .poller
+            .fetch_health()
+            .await
+            .and_then(|payload| self.apply_health(payload))
+        {
+            Ok(()) => {
+                self.poll_count.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }
+            Err(error) => {
+                self.reset_to_unknown();
+                Err(error)
+            }
+        }
+    }
+
+    // Selects the target and rewrites the request model without persisting state.
+    fn route_request(&self, mut request: ChatRequest) -> Result<ChatRequest> {
+        let selected = self.select(&BTreeSet::new())?;
+        let backend = self.selected_backend(&selected.target_id)?;
+        request.set_model(backend.target().model.as_str());
+        Ok(request)
+    }
+
+    // Reads the health cache and applies the latency-service tiering policy.
+    fn select(&self, excluded: &BTreeSet<LlmTargetId>) -> Result<SelectedTarget> {
+        let snapshot = self.health.read();
+        select_target(&snapshot, excluded)
+    }
+
+    // Finds the concrete backend for a selected target.
+    fn selected_backend(&self, target_id: &LlmTargetId) -> Result<&TargetBackend> {
+        self.backends.get(target_id).ok_or_else(|| {
+            SwitchyardError::InvalidConfig(format!(
+                "latency_service selected target {target_id} without a configured backend"
+            ))
+        })
+    }
+
+    // Resets preference signals while preserving the configured target set.
+    fn reset_to_unknown(&self) {
+        let mut cache = self.health.write();
+        for health in cache.values_mut() {
+            *health = EndpointHealth::new(EndpointHealthStatus::Unknown);
+        }
+    }
+
+    // Applies health for known targets and resets omitted known targets to unknown.
+    fn apply_health(&self, payload: HealthResponse) -> Result<()> {
+        let known_ids = self
+            .poller
+            .target_ids()
+            .iter()
+            .map(LlmTargetId::as_str)
+            .collect::<BTreeSet<_>>();
+        let mut reported = BTreeSet::new();
+        let mut cache = self.health.write();
+        for (target_id, health) in payload.endpoint_health {
+            if known_ids.contains(target_id.as_str()) {
+                let target_id = LlmTargetId::new(target_id)?;
+                if let Some(entry) = cache.get_mut(&target_id) {
+                    *entry = health;
+                    reported.insert(target_id);
+                }
+            }
+        }
+        for (target_id, health) in cache.iter_mut() {
+            if !reported.contains(target_id) {
+                *health = EndpointHealth::new(EndpointHealthStatus::Unknown);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl Profile for LatencyServiceProfile {
+    /// Performs a standalone latency-service routing rewrite for hook-level inspection.
+    ///
+    /// The selected backend decision is not preserved here. Use [`Profile::run`] for
+    /// serving because retries, target selection, backend dispatch, and stats all need
+    /// to remain local to the same async call.
+    async fn process(&self, request: ChatRequest) -> Result<ChatRequest> {
+        self.route_request(request)
+    }
+
+    /// Leaves the backend response unchanged after latency-aware routing completes.
+    async fn rprocess(&self, response: ChatResponse) -> Result<ChatResponse> {
+        Ok(response)
+    }
+
+    /// Executes latency-aware routing with retry state local to this call.
+    async fn run(&self, request: ChatRequest) -> Result<ChatResponse> {
+        let profile_started_at = Instant::now();
+        let mut tried = BTreeSet::new();
+        let mut last_error = None;
+
+        for _ in 0..=self.max_retries {
+            if tried.len() == self.backends.len() {
+                break;
+            }
+            let selected = self.select(&tried)?;
+            tried.insert(selected.target_id.clone());
+            let selected_backend = self.selected_backend(&selected.target_id)?;
+            let stats_model = selected_backend.target().model.to_string();
+            let backend_started_at = Instant::now();
+
+            match selected_backend.call(request.clone()).await {
+                Ok(response) => {
+                    let backend_latency_ms = backend_started_at.elapsed().as_secs_f64() * 1000.0;
+                    self.stats.record_success(
+                        stats_model.clone(),
+                        Some(backend_latency_ms),
+                        None,
+                    )?;
+                    let total_latency_ms = profile_started_at.elapsed().as_secs_f64() * 1000.0;
+                    let routing_overhead_ms = (total_latency_ms - backend_latency_ms).max(0.0);
+                    let usage = response.body().map(usage_from_body).unwrap_or_default();
+                    self.stats.record_usage(
+                        stats_model,
+                        usage,
+                        Some(total_latency_ms),
+                        Some(routing_overhead_ms),
+                        None,
+                    )?;
+                    return self.rprocess(response).await;
+                }
+                Err(error) => {
+                    self.stats.record_error(stats_model, None)?;
+                    last_error = Some(error);
+                }
+            }
+        }
+
+        Err(last_error.unwrap_or_else(|| {
+            SwitchyardError::Backend(
+                "latency_service profile exhausted retries without calling a target".to_string(),
+            )
+        }))
+    }
+}
+
+fn validate_config(config: &LatencyServiceProfileConfig) -> Result<()> {
+    if config.latency_service_url.trim().is_empty() {
+        return Err(SwitchyardError::InvalidConfig(
+            "latency_service profile requires latency_service_url".to_string(),
+        ));
+    }
+    if config.targets.is_empty() {
+        return Err(SwitchyardError::InvalidConfig(
+            "latency_service profile requires at least one target".to_string(),
+        ));
+    }
+    duration_from_secs(config.poll_timeout_secs, "poll_timeout_secs")?;
+
+    let mut seen = BTreeSet::new();
+    for target in &config.targets {
+        if !seen.insert(target.id.clone()) {
+            return Err(SwitchyardError::InvalidConfig(format!(
+                "latency_service profile has duplicate target {}",
+                target.id
+            )));
+        }
+    }
+    Ok(())
+}

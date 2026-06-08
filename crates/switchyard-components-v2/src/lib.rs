@@ -9,9 +9,12 @@
 mod backend;
 mod profile;
 pub mod profiles;
+mod stats;
 
 pub use profile::Profile;
 pub use profiles::{
+    EndpointHealth, EndpointHealthStatus, LatencyServiceProfile, LatencyServiceProfileConfig,
     PassthroughProfile, PassthroughProfileConfig, RandomRoutingProfile, RandomRoutingProfileConfig,
 };
+pub use stats::profile_stats_accumulator;
 pub use switchyard_components_v2_macros::ProfileConfig;

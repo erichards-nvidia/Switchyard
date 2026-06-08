@@ -11,6 +11,7 @@ use switchyard_components::StatsAccumulator;
 use switchyard_core::{ChatRequest, ChatResponse, LlmTarget, Result};
 
 use crate::backend::{native_target_backend, TargetBackend};
+use crate::profile_stats_accumulator;
 use crate::{Profile, ProfileConfig};
 
 /// Config for the flatter passthrough profile.
@@ -25,7 +26,7 @@ impl PassthroughProfileConfig {
     pub fn build(&self) -> Result<PassthroughProfile> {
         Ok(PassthroughProfile {
             backend: native_target_backend(self.target.clone())?,
-            stats: StatsAccumulator::new(),
+            stats: profile_stats_accumulator(),
         })
     }
 }

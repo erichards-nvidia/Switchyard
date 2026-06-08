@@ -14,6 +14,7 @@ use switchyard_components::StatsAccumulator;
 use switchyard_core::{ChatRequest, ChatResponse, LlmTarget, Result, SwitchyardError};
 
 use crate::backend::{native_target_backend, TargetBackend};
+use crate::profile_stats_accumulator;
 use crate::{Profile, ProfileConfig};
 
 /// Config for the flatter random-routing profile.
@@ -42,7 +43,7 @@ impl RandomRoutingProfileConfig {
             router: RandomRoutingEngine::new(router_config)?,
             strong_backend: native_target_backend(self.strong.clone())?,
             weak_backend: native_target_backend(self.weak.clone())?,
-            stats: StatsAccumulator::new(),
+            stats: profile_stats_accumulator(),
         })
     }
 }
