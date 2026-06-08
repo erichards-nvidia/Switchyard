@@ -536,6 +536,7 @@ impl PyIntakeSinkConfig {
         workspace=None,
         user_id=None,
         api_key=None,
+        nvdataflow_project=None,
         max_queue_size=None,
         request_timeout_s=None,
         max_retries=None,
@@ -546,6 +547,7 @@ impl PyIntakeSinkConfig {
         workspace: Option<String>,
         user_id: Option<String>,
         api_key: Option<String>,
+        nvdataflow_project: Option<String>,
         max_queue_size: Option<usize>,
         request_timeout_s: Option<f64>,
         max_retries: Option<u32>,
@@ -563,6 +565,9 @@ impl PyIntakeSinkConfig {
         }
         if api_key.is_some() {
             config.api_key = api_key;
+        }
+        if nvdataflow_project.is_some() {
+            config.nvdataflow_project = nvdataflow_project;
         }
         if let Some(max_queue_size) = max_queue_size {
             config.max_queue_size = max_queue_size;
@@ -592,6 +597,11 @@ impl PyIntakeSinkConfig {
     #[getter]
     fn user_id(&self) -> String {
         self.inner.user_id.clone()
+    }
+
+    #[getter]
+    fn nvdataflow_project(&self) -> Option<String> {
+        self.inner.nvdataflow_project.clone()
     }
 
     #[getter]
@@ -625,7 +635,7 @@ impl PyIntakeSinkConfig {
 
     fn __repr__(&self) -> String {
         format!(
-            "IntakeSinkConfig(intake_base_url={:?}, workspace={:?}, user_id={:?}, api_key={}, max_queue_size={}, request_timeout_s={}, max_retries={}, on_queue_full='{}')",
+            "IntakeSinkConfig(intake_base_url={:?}, workspace={:?}, user_id={:?}, api_key={}, nvdataflow_project={:?}, max_queue_size={}, request_timeout_s={}, max_retries={}, on_queue_full='{}')",
             self.inner.intake_base_url,
             self.inner.workspace,
             self.inner.user_id,
@@ -634,6 +644,7 @@ impl PyIntakeSinkConfig {
             } else {
                 "None"
             },
+            self.inner.nvdataflow_project,
             self.inner.max_queue_size,
             self.inner.request_timeout_s,
             self.inner.max_retries,

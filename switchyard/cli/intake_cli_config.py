@@ -23,6 +23,7 @@ class IntakeCliConfig:
     task: str | None = None
     session_id: str | None = None
     user_id: str | None = None
+    nvdataflow_project: str | None = None
 
     @classmethod
     def from_server_args(
@@ -39,6 +40,9 @@ class IntakeCliConfig:
             base_url=base_url,
             workspace=workspace,
             api_key=api_key,
+            nvdataflow_project=_arg_or_env(
+                args, "intake_nvdataflow_project", resolved_env, "SWITCHYARD_NVDATAFLOW_PROJECT",
+            ),
         )
 
     @classmethod
@@ -62,6 +66,9 @@ class IntakeCliConfig:
             ),
             user_id=_arg_or_env(
                 args, "intake_user_id", resolved_env, "SWITCHYARD_USER_ID",
+            ),
+            nvdataflow_project=_arg_or_env(
+                args, "intake_nvdataflow_project", resolved_env, "SWITCHYARD_NVDATAFLOW_PROJECT",
             ),
         )
 

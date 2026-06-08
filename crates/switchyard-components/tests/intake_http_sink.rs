@@ -155,3 +155,29 @@ fn http_intake_sink_rejects_zero_queue_size() -> Result<()> {
     }
     Ok(())
 }
+
+// NVDataflow mode posts the flat document to the project posting endpoint and
+// must not send the bearer token (NVDataflow posting is unauthenticated).
+#[tokio::test]
+async fn http_intake_sink_posts_to_nvdataflow_project_path_without_auth() -> Result<()> {
+    let server = OneShotServer::json(201, json!({"status": "Created"}))?;
+    let sink = HttpIntakeSink::new(IntakeSinkConfig {
+        intake_base_url: Some(server.base_url().to_string()),
+        nvdataflow_project: Some("sandbox-switchyard".to_string()),
+        // Set but must not be sent in NVDataflow mode.
+        api_key: Some("secret-token".to_string()),
+        ..IntakeSinkConfig::default()
+    })?;
+
+    sink.enqueue(json!({"_id": "x", "s_source": "switchyard", "l_switchyard_input_tokens": 19}))
+        .await?;
+    sink.shutdown().await?;
+    let request = server.captured()?;
+
+    assert_eq!(request.method, "POST");
+    assert_eq!(request.path, "/dataflow/sandbox-switchyard/posting");
+    assert_eq!(request.header("authorization"), None);
+    assert_eq!(request.body["s_source"], "switchyard");
+    assert_eq!(request.body["l_switchyard_input_tokens"], 19);
+    Ok(())
+}

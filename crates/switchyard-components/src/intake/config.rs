@@ -29,6 +29,9 @@ pub struct IntakeSinkConfig {
     pub user_id: String,
     /// Bearer token used when posting intake payloads.
     pub api_key: Option<String>,
+    /// When set, post a flat NVDataflow telemetry document to this project's
+    /// posting endpoint instead of the nemo-platform chat-completions ingest.
+    pub nvdataflow_project: Option<String>,
     /// Maximum buffered payloads before applying `on_queue_full`.
     pub max_queue_size: usize,
     /// Per-request HTTP timeout in seconds.
@@ -47,6 +50,7 @@ impl fmt::Debug for IntakeSinkConfig {
             .field("workspace", &self.workspace)
             .field("user_id", &self.user_id)
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("nvdataflow_project", &self.nvdataflow_project)
             .field("max_queue_size", &self.max_queue_size)
             .field("request_timeout_s", &self.request_timeout_s)
             .field("max_retries", &self.max_retries)
@@ -62,6 +66,7 @@ impl Default for IntakeSinkConfig {
             workspace: None,
             user_id: "switchyard".to_string(),
             api_key: None,
+            nvdataflow_project: None,
             max_queue_size: 1000,
             request_timeout_s: 10.0,
             max_retries: 2,
@@ -70,9 +75,25 @@ impl Default for IntakeSinkConfig {
     }
 }
 
+/// Default NVDataflow host used when `intake_base_url` is unset.
+pub const DEFAULT_NVDATAFLOW_BASE_URL: &str = "https://nvdataflow.nvidia.com";
+
 impl IntakeSinkConfig {
     /// Returns the configured workspace or the Python-compatible default.
     pub fn workspace_or_default(&self) -> &str {
         self.workspace.as_deref().unwrap_or("default")
+    }
+
+    /// Posting URL for the configured NVDataflow project, or `None` when the
+    /// sink runs in chat-completions ingest mode.
+    pub fn nvdataflow_posting_url(&self) -> Option<String> {
+        self.nvdataflow_project.as_deref().map(|project| {
+            let base = self
+                .intake_base_url
+                .as_deref()
+                .unwrap_or(DEFAULT_NVDATAFLOW_BASE_URL)
+                .trim_end_matches('/');
+            format!("{base}/dataflow/{project}/posting")
+        })
     }
 }

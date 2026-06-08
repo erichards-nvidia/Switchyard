@@ -344,3 +344,73 @@ fn payload_usage_uses_null_model_when_served_model_is_missing() -> Result<()> {
         .is_none());
     Ok(())
 }
+
+// NVDataflow mode flattens the record into top-level, type-prefixed fields.
+#[test]
+fn payload_builds_flat_nvdataflow_document_when_project_set() -> Result<()> {
+    let builder = IntakePayloadBuilder::new(IntakeSinkConfig {
+        user_id: "0badf00d".to_string(),
+        nvdataflow_project: Some("sandbox-switchyard".to_string()),
+        ..IntakeSinkConfig::default()
+    });
+    let request = openai_chat_request("openai/openai/gpt-5.2");
+    let mut ctx = ProxyContext::new();
+    record_backend_selection(&mut ctx, ModelId::from_static("openai/openai/gpt-5.2"));
+    ctx.insert(RandomRoutingDecision {
+        tier: RandomRoutingTier::Weak,
+        selected_target: LlmTargetId::from_static("weak"),
+        selected_model: ModelId::from_static("openai/openai/gpt-5.2"),
+        original_model: Some("openai/openai/gpt-5.2".to_string()),
+        strong_probability: 0.5,
+        draw: 0.75,
+    });
+    ctx.insert(IntakeRequestState {
+        started_at_ms: 1_700_000_000_000,
+        inbound_format: ChatRequestType::OpenAiChat,
+        session_id: Some("claude-smoke-0001".to_string()),
+        skip: false,
+        request_snapshot: Some(request.clone()),
+    });
+    let payload_ctx = switchyard_components::intake::IntakePayloadContext::from_proxy_context(
+        &ctx,
+        Some(1_700_000_001_840),
+    );
+
+    let payload = builder.build(
+        &payload_ctx,
+        &request,
+        &completion_with_usage(
+            "chatcmpl-test",
+            "openai/openai/gpt-5.2",
+            "hello",
+            Some(json!({"prompt_tokens": 25000, "completion_tokens": 6580, "total_tokens": 31580})),
+        ),
+        false,
+    )?;
+
+    // Flat schema: no nested request/response envelope, all metrics top-level.
+    assert!(payload.get("request").is_none());
+    assert!(payload.get("response").is_none());
+    assert_eq!(payload["s_source"], "switchyard");
+    assert_eq!(payload["s_record_type"], "switchyard_request");
+    assert_eq!(payload["l_schema_version"], 1);
+    assert_eq!(payload["ts_created"], 1_700_000_001_840i64);
+    assert_eq!(payload["_id"], "claude-smoke-0001-1700000001840");
+    assert_eq!(payload["s_switchyard_session_id"], "claude-smoke-0001");
+    assert_eq!(payload["s_switchyard_user_id"], "0badf00d");
+    assert_eq!(
+        payload["s_switchyard_served_model"],
+        "openai/openai/gpt-5.2"
+    );
+    assert_eq!(payload["s_switchyard_inbound_format"], "openai_chat");
+    assert_eq!(payload["s_switchyard_router_type"], "random");
+    assert_eq!(payload["s_switchyard_routed_to"], "weak");
+    assert_eq!(payload["b_switchyard_routed"], true);
+    assert_eq!(payload["l_switchyard_input_tokens"], 25000);
+    assert_eq!(payload["l_switchyard_output_tokens"], 6580);
+    assert_eq!(payload["l_switchyard_total_tokens"], 31580);
+    assert_eq!(payload["l_switchyard_latency_ms"], 1840);
+    assert!(payload["f_switchyard_cost_usd"].is_number());
+    assert!(payload["text_switchyard_record_json"].is_string());
+    Ok(())
+}

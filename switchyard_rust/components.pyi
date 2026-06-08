@@ -98,6 +98,7 @@ class IntakeSinkConfig:
     workspace: str | None
     user_id: str
     api_key: str | None
+    nvdataflow_project: str | None
     max_queue_size: int
     request_timeout_s: float
     max_retries: int
@@ -109,6 +110,7 @@ class IntakeSinkConfig:
         workspace: str | None = None,
         user_id: str | None = None,
         api_key: str | None = None,
+        nvdataflow_project: str | None = None,
         max_queue_size: int | None = None,
         request_timeout_s: float | None = None,
         max_retries: int | None = None,

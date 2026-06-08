@@ -182,7 +182,11 @@ impl IntakePayloadBuilder {
             "provider".to_string(),
             Value::String("switchyard".to_string()),
         );
-        Ok(Value::Object(payload))
+        let payload = Value::Object(payload);
+        if self.config().nvdataflow_project.is_some() {
+            return Ok(to_nvdataflow_document(&payload, ctx.ended_at_ms));
+        }
+        Ok(payload)
     }
 
     /// Normalizes the captured request into OpenAI Chat payload shape.
@@ -836,6 +840,155 @@ fn anthropic_stop_reason_to_openai(reason: Value) -> Value {
         }
         .to_string(),
     )
+}
+
+/// Flattens a chat-completions intake payload into a top-level, type-prefixed
+/// (`s_`/`l_`/`f_`/`b_`/`text_`) NVDataflow document, since NVDataflow only
+/// indexes top-level fields. The raw record is kept in
+/// `text_switchyard_record_json`.
+pub fn to_nvdataflow_document(payload: &Value, ts_created_ms: Option<i64>) -> Value {
+    let request = payload.get("request");
+    let response = payload.get("response");
+    let switchyard = request.and_then(|value| value.get("switchyard"));
+    let routing = switchyard.and_then(|value| value.get("routing"));
+    let usage = response.and_then(|value| value.get("usage"));
+    let session_id = payload.get("session_id").and_then(Value::as_str);
+    let ts = ts_created_ms.unwrap_or_default();
+
+    let mut doc = Map::new();
+    let id = match session_id {
+        Some(session_id) => format!("{session_id}-{ts}"),
+        None => format!("switchyard-{ts}"),
+    };
+    doc.insert("_id".to_string(), Value::String(id));
+    doc.insert("ts_created".to_string(), Value::from(ts));
+    doc.insert(
+        "s_source".to_string(),
+        Value::String("switchyard".to_string()),
+    );
+    doc.insert(
+        "s_record_type".to_string(),
+        Value::String("switchyard_request".to_string()),
+    );
+    doc.insert("l_schema_version".to_string(), Value::from(1));
+
+    insert_str(&mut doc, "s_switchyard_session_id", session_id);
+    insert_str(
+        &mut doc,
+        "s_switchyard_user_id",
+        switchyard
+            .and_then(|value| value.get("user_id"))
+            .and_then(Value::as_str),
+    );
+    insert_str(
+        &mut doc,
+        "s_switchyard_served_model",
+        response
+            .and_then(|value| value.get("model"))
+            .and_then(Value::as_str),
+    );
+    insert_str(
+        &mut doc,
+        "s_switchyard_requested_model",
+        request
+            .and_then(|value| value.get("model"))
+            .and_then(Value::as_str),
+    );
+    insert_str(
+        &mut doc,
+        "s_switchyard_inbound_format",
+        switchyard
+            .and_then(|value| value.get("inbound_format"))
+            .and_then(Value::as_str),
+    );
+    insert_str(
+        &mut doc,
+        "s_switchyard_router_type",
+        routing
+            .and_then(|value| value.get("router_type"))
+            .and_then(Value::as_str),
+    );
+    insert_str(
+        &mut doc,
+        "s_switchyard_routed_to",
+        routing
+            .and_then(|value| value.get("routed_to"))
+            .and_then(Value::as_str),
+    );
+    doc.insert(
+        "b_switchyard_routed".to_string(),
+        Value::Bool(routing.is_some()),
+    );
+
+    insert_long(
+        &mut doc,
+        "l_switchyard_input_tokens",
+        usage.and_then(|value| value.get("prompt_tokens")),
+    );
+    insert_long(
+        &mut doc,
+        "l_switchyard_output_tokens",
+        usage.and_then(|value| value.get("completion_tokens")),
+    );
+    insert_long(
+        &mut doc,
+        "l_switchyard_total_tokens",
+        usage.and_then(|value| value.get("total_tokens")),
+    );
+    insert_long(
+        &mut doc,
+        "l_switchyard_cached_tokens",
+        usage
+            .and_then(|value| value.get("prompt_tokens_details"))
+            .and_then(|value| value.get("cached_tokens")),
+    );
+    insert_long(
+        &mut doc,
+        "l_switchyard_latency_ms",
+        switchyard.and_then(|value| value.get("latency_ms")),
+    );
+
+    insert_float(&mut doc, "f_switchyard_cost_usd", payload.get("cost_usd"));
+    insert_float(
+        &mut doc,
+        "f_switchyard_cost_input_usd",
+        payload.get("cost_input_usd"),
+    );
+    insert_float(
+        &mut doc,
+        "f_switchyard_cost_output_usd",
+        payload.get("cost_output_usd"),
+    );
+
+    if let Ok(raw) = serde_json::to_string(payload) {
+        doc.insert(
+            "text_switchyard_record_json".to_string(),
+            Value::String(raw),
+        );
+    }
+
+    Value::Object(doc)
+}
+
+/// Inserts a non-empty string field, skipping absent values.
+fn insert_str(doc: &mut Map<String, Value>, key: &str, value: Option<&str>) {
+    if let Some(value) = value.filter(|value| !value.is_empty()) {
+        doc.insert(key.to_string(), Value::String(value.to_string()));
+    }
+}
+
+/// Inserts an integer field, skipping absent / non-integer values.
+fn insert_long(doc: &mut Map<String, Value>, key: &str, value: Option<&Value>) {
+    if let Some(number) = value.and_then(Value::as_i64) {
+        doc.insert(key.to_string(), Value::from(number));
+    }
+}
+
+/// Inserts a float field, skipping absent / non-numeric values.
+fn insert_float(doc: &mut Map<String, Value>, key: &str, value: Option<&Value>) {
+    if let Some(number) = value.and_then(Value::as_f64) {
+        doc.insert(key.to_string(), Value::from(number));
+    }
 }
 
 /// Chooses the best timestamp for the intake context creation time.

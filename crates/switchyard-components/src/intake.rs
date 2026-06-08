@@ -16,6 +16,7 @@ pub use context::{
 };
 pub use payload::{
     anthropic_response_from_stream, now_millis, openai_chat_response_from_stream,
-    request_type_value, responses_response_from_stream, IntakePayloadBuilder, IntakePayloadContext,
-    IntakeStreamCapture, IntakeStreamFormat, SYNTHETIC_STREAM_RESPONSE_IDS, UNKNOWN_MODEL,
+    request_type_value, responses_response_from_stream, to_nvdataflow_document,
+    IntakePayloadBuilder, IntakePayloadContext, IntakeStreamCapture, IntakeStreamFormat,
+    SYNTHETIC_STREAM_RESPONSE_IDS, UNKNOWN_MODEL,
 };

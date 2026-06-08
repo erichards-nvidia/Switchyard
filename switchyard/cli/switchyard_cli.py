@@ -102,6 +102,7 @@ def _resolve_intake_config(args: argparse.Namespace) -> IntakeSinkConfig | None:
         intake_base_url=intake.base_url,
         workspace=intake.workspace,
         api_key=intake.api_key,
+        nvdataflow_project=intake.nvdataflow_project,
     )
 
 
@@ -146,6 +147,16 @@ def _add_intake_args(parser: argparse.ArgumentParser) -> None:
         type=str,
         default=None,
         help="Bearer token override (default: SDK auth or NMP_ACCESS_TOKEN)",
+    )
+    parser.add_argument(
+        "--intake-nvdataflow-project",
+        type=str,
+        default=None,
+        help=(
+            "Post flat per-request telemetry to this NVDataflow project "
+            "instead of chat-completions ingest (default: "
+            "$SWITCHYARD_NVDATAFLOW_PROJECT)"
+        ),
     )
 
 
@@ -270,6 +281,14 @@ def _add_launch_intake_args(parser: argparse.ArgumentParser) -> None:
             "Anonymous user id stamped on every entry. Defaults to "
             "$SWITCHYARD_USER_ID, then the stable per-machine id at "
             "~/.switchyard/user_id (created on first use)."
+        ),
+    )
+    parser.add_argument(
+        "--intake-nvdataflow-project", type=str, default=None,
+        help=(
+            "Post flat per-request telemetry to this NVDataflow project's "
+            "posting endpoint instead of nemo-platform chat-completions "
+            "ingest. Defaults to $SWITCHYARD_NVDATAFLOW_PROJECT."
         ),
     )
 
