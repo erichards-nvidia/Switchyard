@@ -528,6 +528,47 @@ class TestDeterministicRouteType:
             registry = build_route_bundle_registry(bundle)
             assert "myrouter/llm-classifier" in registry.registered_models()
 
+    def test_weak_tier_on_own_endpoint_registers(self):
+        """Weak tier can point at a self-hosted endpoint (e.g. local vLLM).
+
+        Guards the GETTING_STARTED "serving the weak tier from your own
+        endpoint" example: a per-tier ``base_url`` overrides ``defaults`` so
+        weak-classified turns hit a model the user hosts, while strong and
+        classifier stay on the shared endpoint. The weak model id registers as
+        a direct passthrough.
+        """
+        from switchyard.cli.route_bundle import build_route_bundle_registry
+        registry = build_route_bundle_registry({
+            "defaults": {
+                "api_key": "sk-default",
+                "base_url": "https://inference-api.nvidia.com/v1",
+                "format": "openai",
+            },
+            "routes": {
+                "local-weak": {
+                    "type": "deterministic",
+                    "profile": "coding_agent",
+                    "fallback_target_on_evict": "strong",
+                    "strong": {"model": "aws/anthropic/bedrock-claude-opus-4-7"},
+                    "weak": {
+                        "model": "my-rl-qwen",
+                        "base_url": "http://localhost:8000/v1",
+                        "api_key": "dummy",
+                    },
+                    "classifier": {
+                        "model": "nvidia/deepseek-ai/deepseek-v4-flash",
+                        "api_key": "sk-default",
+                        "base_url": "https://inference-api.nvidia.com/v1",
+                    },
+                },
+            },
+        })
+        assert registry.registered_models() == [
+            "local-weak",
+            "aws/anthropic/bedrock-claude-opus-4-7",
+            "my-rl-qwen",
+        ]
+
     def test_rejects_unknown_classifier_key(self):
         from switchyard.cli.route_bundle import (
             RouteBundleConfigError,

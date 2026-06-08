@@ -183,6 +183,51 @@ routes:
       fail_open: true
 ```
 
+#### Serving the weak tier from your own endpoint
+
+Each tier can set its own `base_url` / `api_key`, overriding `defaults`. This
+points the weak tier at a model you host yourself — e.g. a freshly trained
+checkpoint served with your own `vllm serve` — while the strong and classifier
+tiers stay on the shared endpoint. Switchyard does not manage the server; you
+stand it up and point a tier at it.
+
+```bash
+# Terminal 1 — your own server (any OpenAI-compatible runtime):
+vllm serve ./my-rl-qwen --served-model-name my-rl-qwen --port 8000
+```
+
+```yaml
+# routes.yaml
+defaults:
+  api_key: ${NVIDIA_API_KEY}
+  base_url: https://inference-api.nvidia.com/v1
+  format: openai
+
+routes:
+  local-weak:
+    type: deterministic
+    profile: coding_agent
+    fallback_target_on_evict: strong
+    strong:
+      model: aws/anthropic/bedrock-claude-opus-4-7
+    weak:
+      model: my-rl-qwen                   # must match vllm --served-model-name
+      base_url: http://localhost:8000/v1  # your local server
+      api_key: dummy                      # a no-auth local server ignores this
+    classifier:
+      model: nvidia/deepseek-ai/deepseek-v4-flash
+      api_key: ${NVIDIA_API_KEY}
+      base_url: https://inference-api.nvidia.com/v1
+```
+
+Save it as your default, then launch — weak-classified turns go to your local
+server; strong and classifier turns stay on the shared endpoint:
+
+```bash
+switchyard --routing-profiles routes.yaml -- configure
+switchyard launch claude
+```
+
 ### Plan-execute
 
 A strong planner decomposes each turn (cadence 2 by default); a cheap executor
