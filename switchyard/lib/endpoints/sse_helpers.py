@@ -22,6 +22,7 @@ Error contract (shared across all helpers):
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping
@@ -30,6 +31,29 @@ from anthropic.types import RawMessageStreamEvent
 from openai.types.chat import ChatCompletionChunk
 
 log = logging.getLogger(__name__)
+
+
+async def _aclose_stream(stream: object) -> None:
+    """Best-effort close of an upstream response stream.
+
+    On every exit path — normal completion, mid-stream error, or the client
+    disconnecting (which makes the ASGI server ``aclose()`` the SSE generator,
+    raising ``GeneratorExit`` at the suspended ``yield``) — the upstream stream
+    must be closed so its underlying httpx connection is returned to the pool
+    instead of leaking. ``ChatResponseStream`` and async generators expose
+    ``aclose``; SDK ``AsyncStream`` objects expose ``close``; either may be a
+    coroutine. Closing must never mask the original control flow, so failures
+    are logged and swallowed.
+    """
+    closer = getattr(stream, "aclose", None) or getattr(stream, "close", None)
+    if closer is None:
+        return
+    try:
+        result = closer()
+        if inspect.isawaitable(result):
+            await result
+    except Exception as exc:
+        log.debug("Failed to close upstream stream: %s: %s", type(exc).__name__, exc)
 
 
 async def iter_chat_completion_sse(
@@ -75,6 +99,8 @@ async def iter_chat_completion_sse(
             }
         }
         yield f"data: {json.dumps(error_data)}\n\n"
+    finally:
+        await _aclose_stream(stream)
 
 
 async def iter_anthropic_sse(
@@ -128,6 +154,8 @@ async def iter_anthropic_sse(
             },
         }
         yield f"event: error\ndata: {json.dumps(error_data)}\n\n"
+    finally:
+        await _aclose_stream(events)
 
 
 async def iter_preframed_sse(
@@ -160,3 +188,5 @@ async def iter_preframed_sse(
             },
         }
         yield f"event: error\ndata: {json.dumps(error_data)}\n\n"
+    finally:
+        await _aclose_stream(frames)

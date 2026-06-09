@@ -201,6 +201,34 @@ class TestConfigValidation:
 
 
 # ---------------------------------------------------------------------------
+# Client construction
+# ---------------------------------------------------------------------------
+
+
+class TestClientConstruction:
+    def test_disables_sdk_retries(self):
+        """The SDK retry layer is disabled so the health-aware ``call`` loop is
+        the single source of retries.
+
+        The loop already retries on a *different* endpoint; letting the SDK also
+        retry the *same* endpoint stacks multiplicatively and adds backoff
+        sleeps that hold each request (and its buffered body) alive longer,
+        amplifying connection-pool pressure during an upstream incident.
+        """
+        with patch(
+            "switchyard.lib.backends"
+            ".latency_service_llm_backend.OpenAILLMClient"
+        ) as mock_cls:
+            mock_cls.side_effect = lambda **kw: MagicMock()
+            with patch.object(HealthPoller, "start"):
+                LatencyServiceLLMBackend(_config("model-A", "model-B"))
+
+        assert mock_cls.call_args_list, "expected one OpenAILLMClient per endpoint"
+        for call in mock_cls.call_args_list:
+            assert call.kwargs.get("max_retries") == 0
+
+
+# ---------------------------------------------------------------------------
 # Tiered endpoint selection
 # ---------------------------------------------------------------------------
 

@@ -82,43 +82,24 @@ def test_openai_llm_client_passes_default_headers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(importlib.metadata, "version", lambda _name: "1.2.3")
-    captured: list[tuple[str, dict[str, Any]]] = []
-
-    class FakeOpenAI:
-        def __init__(self, **kwargs: Any) -> None:
-            captured.append(("sync", kwargs))
+    captured: list[dict[str, Any]] = []
 
     class FakeAsyncOpenAI:
         def __init__(self, **kwargs: Any) -> None:
-            captured.append(("async", kwargs))
+            captured.append(kwargs)
 
-    with patch("switchyard.lib.llm_client.OpenAI", FakeOpenAI), patch(
-        "switchyard.lib.llm_client.AsyncOpenAI",
-        FakeAsyncOpenAI,
-    ):
+    with patch("switchyard.lib.llm_client.AsyncOpenAI", FakeAsyncOpenAI):
         from switchyard.lib.llm_client import OpenAILLMClient
 
         OpenAILLMClient(api_key="sk-test", base_url="https://llm.test/v1", timeout=3.0)
 
     assert captured == [
-        (
-            "sync",
-            {
-                "api_key": "sk-test",
-                "base_url": "https://llm.test/v1",
-                "timeout": 3.0,
-                "default_headers": {HEADER_NAME: "1.2.3"},
-            },
-        ),
-        (
-            "async",
-            {
-                "api_key": "sk-test",
-                "base_url": "https://llm.test/v1",
-                "timeout": 3.0,
-                "default_headers": {HEADER_NAME: "1.2.3"},
-            },
-        ),
+        {
+            "api_key": "sk-test",
+            "base_url": "https://llm.test/v1",
+            "timeout": 3.0,
+            "default_headers": {HEADER_NAME: "1.2.3"},
+        },
     ]
 
 
@@ -128,23 +109,15 @@ def test_openai_llm_client_passes_empty_default_headers_when_opted_out(
     monkeypatch.setenv(OPT_OUT_ENVVAR, "1")
     captured: list[dict[str, Any]] = []
 
-    class FakeOpenAI:
-        def __init__(self, **kwargs: Any) -> None:
-            captured.append(kwargs)
-
     class FakeAsyncOpenAI:
         def __init__(self, **kwargs: Any) -> None:
             captured.append(kwargs)
 
-    with patch("switchyard.lib.llm_client.OpenAI", FakeOpenAI), patch(
-        "switchyard.lib.llm_client.AsyncOpenAI",
-        FakeAsyncOpenAI,
-    ):
+    with patch("switchyard.lib.llm_client.AsyncOpenAI", FakeAsyncOpenAI):
         from switchyard.lib.llm_client import OpenAILLMClient
 
         OpenAILLMClient(api_key="sk-test")
 
     assert captured == [
-        {"api_key": "sk-test", "default_headers": {}},
         {"api_key": "sk-test", "default_headers": {}},
     ]

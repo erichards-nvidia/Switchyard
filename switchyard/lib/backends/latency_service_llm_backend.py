@@ -135,6 +135,14 @@ class LatencyServiceLLMBackend(LLMBackend):
                 api_key=ep_cfg.api_key,
                 base_url=ep_cfg.base_url,
                 timeout=ep_cfg.timeout,
+                # The ``call`` retry loop already retries on a *different*
+                # endpoint, which is what a health-aware router wants. Letting
+                # the SDK also retry (default 2) on the *same* endpoint stacks
+                # multiplicatively (up to (1+max_retries) x 3 attempts) and adds
+                # exponential-backoff sleeps that hold the request — and its
+                # buffered body — alive longer, amplifying connection-pool
+                # pressure during an upstream incident. Disable it here.
+                max_retries=0,
             )
             self._upstream_models[model_id] = ep_cfg.upstream_model or model_id
             self._health_cache[model_id] = EndpointHealth(

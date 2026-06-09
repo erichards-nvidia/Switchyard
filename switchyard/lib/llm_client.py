@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from openai import AsyncOpenAI, OpenAI
+from openai import AsyncOpenAI
 
 from switchyard.telemetry import get_telemetry_headers
 
@@ -26,7 +26,6 @@ class OpenAILLMClient:
     and other OpenAI-compatible backends.
     """
 
-    client: OpenAI
     async_client: AsyncOpenAI
 
     def __init__(
@@ -37,7 +36,7 @@ class OpenAILLMClient:
         timeout: float | None = None,
         max_retries: int | None = None,
     ) -> None:
-        """Initialize the OpenAI client pair.
+        """Initialize the async OpenAI client.
 
         Args:
             api_key: API key for authentication. When omitted or empty,
@@ -75,7 +74,10 @@ class OpenAILLMClient:
             client_kwargs["max_retries"] = max_retries
         client_kwargs["default_headers"] = get_telemetry_headers()
 
-        self.client = OpenAI(**client_kwargs)
+        # Only the async client is ever used (backends call ``acompletion``).
+        # A sync ``OpenAI`` client would allocate a second, never-used httpx
+        # connection pool (1000 connections by default) per instance, so it is
+        # intentionally not constructed.
         self.async_client = AsyncOpenAI(**client_kwargs)
 
     async def acompletion(

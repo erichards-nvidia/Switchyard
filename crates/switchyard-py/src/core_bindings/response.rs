@@ -3,8 +3,10 @@
 
 //! Python bindings for Rust-owned chat response values.
 
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 
 use futures_util::{stream, Stream, StreamExt};
 use pyo3::exceptions::{PyAttributeError, PyRuntimeError, PyStopAsyncIteration, PyValueError};
@@ -330,11 +332,20 @@ pub(crate) struct PyResponseStream {
     on_complete: Arc<Mutex<Vec<Py<PyAny>>>>,
     consumed: Arc<AtomicBool>,
     completed: Arc<AtomicBool>,
+    // The original Python stream object (e.g. the OpenAI SDK ``AsyncStream``)
+    // when this stream was built from a Python source. Retained so ``aclose``
+    // can release the upstream response — and the pooled connection it holds —
+    // on early termination. ``None`` for Rust-native streams, which own no
+    // closable Python resource.
+    source: Option<Py<PyAny>>,
 }
 
 impl PyResponseStream {
     fn new(source: Py<PyAny>) -> Self {
-        Self::from_stream(stream_from_python_source(source))
+        let retained = Python::attach(|py| source.clone_ref(py));
+        let mut stream = Self::from_stream(stream_from_python_source(source));
+        stream.source = Some(retained);
+        stream
     }
 
     fn from_stream(stream: BoxPyResponseStream) -> Self {
@@ -345,6 +356,7 @@ impl PyResponseStream {
             on_complete: Arc::new(Mutex::new(Vec::new())),
             consumed: Arc::new(AtomicBool::new(false)),
             completed: Arc::new(AtomicBool::new(false)),
+            source: None,
         }
     }
 
@@ -369,7 +381,7 @@ impl PyResponseStream {
         let maps = Arc::clone(&self.maps);
         let on_complete = Arc::clone(&self.on_complete);
         let completed = Arc::clone(&self.completed);
-        Ok(Box::pin(stream::unfold(
+        let core: BoxResponseStream = Box::pin(stream::unfold(
             (stream, taps, maps, on_complete, completed),
             |(stream, taps, maps, on_complete, completed)| async move {
                 let event = next_stream_item_with_callbacks(
@@ -393,7 +405,20 @@ impl PyResponseStream {
                     )
                 })
             },
-        )))
+        ));
+        // Preserve close ownership across the Python -> core -> Python round
+        // trip: ``from_core_stream`` rebuilds a ``PyResponseStream`` with no
+        // ``source``, so its ``aclose`` could not release the upstream SDK
+        // stream. Carrying the source on the core stream — and closing it when
+        // that stream is dropped — keeps the connection releasable even after
+        // response processors re-wrap the stream.
+        match self.source.as_ref() {
+            Some(source) => {
+                let source = Python::attach(|py| source.clone_ref(py));
+                Ok(Box::pin(SourceClosingStream::new(core, source)))
+            }
+            None => Ok(core),
+        }
     }
 }
 
@@ -447,6 +472,46 @@ impl PyResponseStream {
 
     fn __repr__(&self) -> &'static str {
         "ChatResponseStream()"
+    }
+
+    /// Release the upstream stream and its underlying connection.
+    ///
+    /// Streaming proxies must close the upstream response when iteration ends
+    /// early (client disconnect, mid-stream error) — otherwise the SDK
+    /// ``AsyncStream``'s httpx response is never closed and its pooled
+    /// connection leaks, exhausting the pool and pinning buffers. Marks the
+    /// stream consumed and drops the inner adapter; idempotent and safe to
+    /// call after completion.
+    ///
+    /// The upstream source is released by **two** complementary paths, because
+    /// the source is reachable in only one of two stream shapes:
+    /// * Built directly from a Python source (``ChatResponseStream(sdk_stream)``,
+    ///   ``source`` is set): closed here, best-effort, via ``close``/``aclose``.
+    /// * Rebuilt from a core stream by ``from_core_stream`` after the
+    ///   ``Switchyard.call`` round trip (``source`` is ``None``): the source was
+    ///   moved onto the core stream by ``take_core_stream`` as a
+    ///   ``SourceClosingStream``; dropping the inner adapter here drops that
+    ///   wrapper, which closes the source on drop. This is the latency-router
+    ///   production path, where response processors re-wrap the core stream and
+    ///   ``source`` cannot be recovered on this object.
+    fn aclose<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.consumed.store(true, Ordering::Release);
+        let stream = Arc::clone(&self.stream);
+        let completed = Arc::clone(&self.completed);
+        let source = self.source.as_ref().map(|source| source.clone_ref(py));
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            // Drop the inner adapter so it releases its borrow of the upstream
+            // iterator; subsequent ``__anext__`` then yields StopAsyncIteration.
+            {
+                let mut guard = stream.lock().await;
+                *guard = None;
+            }
+            completed.store(true, Ordering::Release);
+            if let Some(source) = source {
+                close_python_source(source).await;
+            }
+            Ok(())
+        })
     }
 }
 
@@ -536,6 +601,125 @@ fn stream_from_python_source(source: Py<PyAny>) -> BoxPyResponseStream {
             }
         },
     ))
+}
+
+/// Core stream that closes its originating Python source when dropped.
+///
+/// ``take_core_stream`` converts a Python-backed ``PyResponseStream`` into a
+/// Rust-core ``BoxResponseStream`` for the chain executor; ``from_core_stream``
+/// later rebuilds a Python wrapper that no longer references the source, so the
+/// rebuilt wrapper's ``aclose`` can no longer release the upstream response.
+/// Wrapping the core stream here preserves close ownership across that
+/// conversion: dropping the stream — directly, or via a response processor that
+/// re-wrapped it — schedules a best-effort close of the source so the SDK
+/// stream and its pooled connection are released on early termination.
+struct SourceClosingStream {
+    inner: BoxResponseStream,
+    source: Option<Py<PyAny>>,
+    // The asyncio event loop + contextvars captured at construction. The
+    // source's close is a Python coroutine that must be driven on *that* loop,
+    // not on a bare tokio worker thread; the loop also lets the nested
+    // ``aclose`` re-enter ``future_into_py`` without a "no running event loop"
+    // error.
+    locals: Option<pyo3_async_runtimes::TaskLocals>,
+    // Runtime captured at construction (the chain executor is always running on
+    // a tokio task there). ``Drop`` is synchronous and cannot await, so the
+    // close future is scheduled onto this handle as fire-and-forget.
+    handle: Option<tokio::runtime::Handle>,
+}
+
+impl SourceClosingStream {
+    fn new(inner: BoxResponseStream, source: Py<PyAny>) -> Self {
+        Self {
+            inner,
+            source: Some(source),
+            locals: Python::attach(|py| pyo3_async_runtimes::tokio::get_current_locals(py).ok()),
+            handle: tokio::runtime::Handle::try_current().ok(),
+        }
+    }
+}
+
+impl Stream for SourceClosingStream {
+    type Item = switchyard_core::Result<StreamEvent>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        // All fields are ``Unpin``, so projecting through ``get_mut`` is sound.
+        self.get_mut().inner.as_mut().poll_next(cx)
+    }
+}
+
+impl Drop for SourceClosingStream {
+    fn drop(&mut self) {
+        let Some(source) = self.source.take() else {
+            return;
+        };
+        let (Some(locals), Some(handle)) = (self.locals.take(), self.handle.take()) else {
+            // No event loop / runtime to drive the async close (e.g. interpreter
+            // teardown); dropping the source ref is the best we can do.
+            tracing::warn!("ChatResponseStream: no event loop to close stream source on drop");
+            return;
+        };
+        // Fire-and-forget on the captured runtime, scoped to the captured event
+        // loop so the source's async ``aclose`` runs on asyncio. Releasing the
+        // connection here is what stops the pool leak on client disconnect /
+        // mid-stream error.
+        handle.spawn(pyo3_async_runtimes::tokio::scope(locals, async move {
+            close_python_source(source).await;
+        }));
+    }
+}
+
+/// Best-effort close of a Python stream source on teardown.
+///
+/// Async generators expose ``aclose``; SDK ``AsyncStream`` objects expose
+/// ``close``. Either may return a coroutine that must be awaited. Closing must
+/// never mask the teardown that triggered it, so failures are logged and
+/// swallowed rather than propagated.
+async fn close_python_source(source: Py<PyAny>) {
+    let awaitable = match Python::attach(|py| detect_close_awaitable(source.bind(py))) {
+        Ok(awaitable) => awaitable,
+        Err(error) => {
+            tracing::warn!(error = %error, "ChatResponseStream: failed to close stream source");
+            return;
+        }
+    };
+    let Some(awaitable) = awaitable else {
+        return;
+    };
+    let future =
+        Python::attach(|py| pyo3_async_runtimes::tokio::into_future(awaitable.bind(py).clone()));
+    match future {
+        Ok(future) => {
+            if let Err(error) = future.await {
+                tracing::warn!(error = %error, "ChatResponseStream: error closing stream source");
+            }
+        }
+        Err(error) => {
+            tracing::warn!(
+                error = %error,
+                "ChatResponseStream: failed to schedule stream-source close"
+            );
+        }
+    }
+}
+
+/// Call ``aclose`` (preferred) or ``close`` on a stream source, returning the
+/// coroutine to await when the method is asynchronous. Returns ``None`` when
+/// the source exposes no closer or the closer is synchronous (already done).
+fn detect_close_awaitable(source: &Bound<'_, PyAny>) -> PyResult<Option<Py<PyAny>>> {
+    let method = if source.hasattr("aclose")? {
+        "aclose"
+    } else if source.hasattr("close")? {
+        "close"
+    } else {
+        return Ok(None);
+    };
+    let result = source.call_method0(method)?;
+    if result.hasattr("__await__")? {
+        Ok(Some(result.unbind()))
+    } else {
+        Ok(None)
+    }
 }
 
 fn stream_event_from_python(py: Python<'_>, event: Py<PyAny>) -> PyResult<StreamEvent> {

@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import dataclasses
 import importlib
+import inspect
 import json
+import logging
 from collections.abc import AsyncGenerator, AsyncIterable, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, cast
 
@@ -58,6 +60,7 @@ _T = TypeVar("_T")
 _NativeFormat = Literal["openai_chat", "openai_responses", "anthropic_messages"]
 _StreamOutput = Literal["objects", "chat_chunks", "responses_sse"]
 _native: _NativeModule | None = None
+_log = logging.getLogger(__name__)
 
 
 def _load_native() -> _NativeModule:
@@ -211,7 +214,14 @@ class TranslationEngine:
         message_id: str | None = None,
         output: _StreamOutput = "objects",
     ) -> AsyncGenerator[Any, None]:
-        """Translate an async stream between provider event formats."""
+        """Translate an async stream between provider event formats.
+
+        Closes *stream* on every exit path. When the client disconnects, the
+        ASGI server ``aclose()``-es the SSE generator consuming this one, which
+        raises ``GeneratorExit`` at the suspended ``yield``; without the
+        ``finally`` the upstream input stream (and the pooled connection it
+        holds) would never be released.
+        """
         target_format = _format_name(target)
         translator = self._inner.stream(
             _format_name(source),
@@ -219,11 +229,14 @@ class TranslationEngine:
             model,
             message_id,
         )
-        async for event in stream:
-            for translated in translator.translate_event(_jsonable_mapping(event)):
+        try:
+            async for event in stream:
+                for translated in translator.translate_event(_jsonable_mapping(event)):
+                    yield _coerce_stream_output(target_format, translated, output)
+            for translated in translator.finish():
                 yield _coerce_stream_output(target_format, translated, output)
-        for translated in translator.finish():
-            yield _coerce_stream_output(target_format, translated, output)
+        finally:
+            await _aclose_input_stream(stream)
 
     def _translate_response_stream(
         self,
@@ -243,6 +256,25 @@ class TranslationEngine:
     def normalize_anthropic_tool_use_ids(self, messages: object) -> object:
         """Normalize Anthropic tool IDs without breaking result references."""
         return self._inner.normalize_anthropic_tool_use_ids(_jsonable(messages, set()))
+
+
+async def _aclose_input_stream(stream: object) -> None:
+    """Best-effort close of a translated stream's upstream input.
+
+    ``ChatResponseStream`` and async generators expose ``aclose``; SDK
+    ``AsyncStream`` objects expose ``close``; either may be a coroutine.
+    Closing must never mask the control flow that triggered it, so failures
+    are logged and swallowed.
+    """
+    closer = getattr(stream, "aclose", None) or getattr(stream, "close", None)
+    if closer is None:
+        return
+    try:
+        result = closer()
+        if inspect.isawaitable(result):
+            await result
+    except Exception as exc:
+        _log.debug("Failed to close translated input stream: %s: %s", type(exc).__name__, exc)
 
 
 def is_native_translation_available() -> bool:
