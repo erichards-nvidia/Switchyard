@@ -55,7 +55,8 @@ class IntakeCliConfig:
         resolved_env = os.environ if env is None else env
         base_url, workspace, api_key = _resolve_sink_connection(args, resolved_env)
         return cls(
-            enabled=bool(getattr(args, "intake_enabled", False)),
+            enabled=bool(getattr(args, "intake_enabled", False))
+            or _env_bool("SWITCHYARD_INTAKE_ENABLED", resolved_env),
             base_url=base_url,
             workspace=workspace,
             api_key=api_key,

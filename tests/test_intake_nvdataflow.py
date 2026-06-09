@@ -57,3 +57,22 @@ def test_to_sink_config_passes_project_through_binding() -> None:
         nvdataflow_project="ipp-nova-tokenomics",
     )
     assert config.to_sink_config().nvdataflow_project == "ipp-nova-tokenomics"
+
+
+def test_launch_env_var_enables_intake() -> None:
+    # SWITCHYARD_INTAKE_ENABLED turns intake on for launch (parity with serve).
+    args = argparse.Namespace(intake_enabled=False, intake_nvdataflow_project=None)
+    resolved = IntakeCliConfig.from_launch_args(args, env={"SWITCHYARD_INTAKE_ENABLED": "1"})
+    assert resolved.enabled is True
+
+
+def test_launch_disabled_without_flag_or_env() -> None:
+    args = argparse.Namespace(intake_enabled=False, intake_nvdataflow_project=None)
+    resolved = IntakeCliConfig.from_launch_args(args, env={})
+    assert resolved.enabled is False
+
+
+def test_server_env_var_enables_intake() -> None:
+    args = argparse.Namespace(intake_enabled=False, intake_nvdataflow_project=None)
+    resolved = IntakeCliConfig.from_server_args(args, env={"SWITCHYARD_INTAKE_ENABLED": "1"})
+    assert resolved.enabled is True
