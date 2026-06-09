@@ -26,6 +26,7 @@ import logging
 import random
 import threading
 import time
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from openai import APIStatusError, AsyncStream
@@ -48,6 +49,7 @@ from switchyard.lib.proxy_context import (
     CTX_UPSTREAM_HTTP_STATUS,
 )
 from switchyard.lib.roles import LLMBackend
+from switchyard.lib.tracing import routing_span, set_tags
 from switchyard_rust.core import ChatRequestType, ChatResponse, request_type_matches
 from switchyard_rust.translation import TranslationEngine
 
@@ -57,6 +59,20 @@ if TYPE_CHECKING:
     from switchyard_rust.core import ChatRequest
 
 log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class _RouteDecision:
+    """One endpoint-selection outcome, carried to the ``route_decision`` span.
+
+    ``candidates`` is the set the picker chose among (the winning health tier),
+    and ``was_fastest`` is whether ``selected`` had the lowest known latency in
+    that set.
+    """
+
+    selected: str
+    candidates: tuple[str, ...]
+    was_fastest: bool
 
 
 class LatencyServiceLLMBackend(LLMBackend):
@@ -152,7 +168,11 @@ class LatencyServiceLLMBackend(LLMBackend):
     # -- Endpoint selection (reads from cache, never blocks on network) -----
 
     def _select_endpoint(self) -> str:
-        """Pick a model ID.
+        """Pick a model ID — see :meth:`_select_endpoint_decision`."""
+        return self._select_endpoint_decision().selected
+
+    def _select_endpoint_decision(self) -> _RouteDecision:
+        """Pick a model ID and report the candidate set it chose among.
 
         Tier priority is HEALTHY > UNKNOWN > DEGRADED.  Within the chosen
         tier, selection is **inverse-latency weighted** when every candidate
@@ -161,6 +181,10 @@ class LatencyServiceLLMBackend(LLMBackend):
         If any candidate's latency is unknown, the picker falls back to
         uniform random for that tier; this keeps behaviour predictable while
         the poller is warming up or when the upstream reports nulls.
+
+        Returns the selected endpoint plus the candidates considered and
+        whether the pick was the lowest-latency one — the signals the
+        ``switchyard.route_decision`` span reports.
         """
         with self._cache_lock:
             snapshot = dict(self._health_cache)
@@ -177,9 +201,47 @@ class LatencyServiceLLMBackend(LLMBackend):
             EndpointHealthStatus.DEGRADED,
         ):
             if by_health[tier]:
-                return self._pick_by_latency(by_health[tier], snapshot)
+                candidates = by_health[tier]
+                selected = self._pick_by_latency(candidates, snapshot)
+                return _RouteDecision(
+                    selected=selected,
+                    candidates=tuple(candidates),
+                    was_fastest=self._is_fastest(selected, candidates, snapshot),
+                )
 
-        return random.choice(list(self._clients.keys()))
+        candidates = list(self._clients.keys())
+        selected = random.choice(candidates)
+        return _RouteDecision(
+            selected=selected,
+            candidates=tuple(candidates),
+            was_fastest=self._is_fastest(selected, candidates, snapshot),
+        )
+
+    @staticmethod
+    def _is_fastest(
+        selected: str,
+        candidates: list[str],
+        snapshot: dict[str, EndpointHealth],
+    ) -> bool:
+        """Whether *selected* had the lowest known ``last_latency_ms``.
+
+        ``False`` when no candidate has a usable latency sample (selection was
+        uniform, so "fastest" is undefined). Over many requests the fraction of
+        ``True`` shows how often inverse-latency weighting picked the front-runner.
+        """
+        known: dict[str, float] = {}
+        for mid in candidates:
+            latency = snapshot[mid].last_latency_ms
+            if latency is not None and latency > 0:
+                known[mid] = latency
+        if not known or selected not in known:
+            return False
+        return known[selected] == min(known.values())
+
+    def _poll_age_ms(self) -> float | None:
+        """Milliseconds since the last successful Latency Service poll, or ``None``."""
+        age_s = self._poller.seconds_since_last_success
+        return age_s * 1000.0 if age_s is not None else None
 
     @staticmethod
     def _pick_by_latency(
@@ -222,17 +284,35 @@ class LatencyServiceLLMBackend(LLMBackend):
                 "LatencyServiceLLMBackend expected an OpenAI Chat request after translation"
             )
         body = dict(normalized.body)
+        # Captured before the per-attempt ``body["model"]`` override so the span
+        # records the model the client asked for, not the selected endpoint.
+        incoming_model = body.get("model")
 
         last_exc: Exception | None = None
         tried: set[str] = set()
         caller_api_key = ctx.metadata.get(CTX_CALLER_API_KEY)
 
         for attempt in range(1 + self._config.max_retries):
-            model_id = self._select_endpoint()
-            if model_id in tried and len(tried) < len(self._clients):
-                remaining = [m for m in self._clients if m not in tried]
-                model_id = random.choice(remaining)
-            tried.add(model_id)
+            # -- Route decision span: which endpoint, out of which candidates --
+            with routing_span("switchyard.route_decision") as route_span:
+                decision = self._select_endpoint_decision()
+                model_id = decision.selected
+                candidates = decision.candidates
+                was_fastest = decision.was_fastest
+                if model_id in tried and len(tried) < len(self._clients):
+                    remaining = [m for m in self._clients if m not in tried]
+                    model_id = random.choice(remaining)
+                    # A forced dedup pick, not the latency-weighted choice.
+                    candidates = tuple(remaining)
+                    was_fastest = False
+                tried.add(model_id)
+                set_tags(route_span, {
+                    "switchyard.model": incoming_model,
+                    "switchyard.candidate_endpoints": ",".join(candidates),
+                    "switchyard.selected_endpoint": model_id,
+                    "switchyard.was_fastest_selected": was_fastest,
+                    "switchyard.latency_service_poll_age_ms": self._poll_age_ms(),
+                })
 
             upstream_model = self._upstream_models[model_id]
             body["model"] = upstream_model
@@ -241,68 +321,88 @@ class LatencyServiceLLMBackend(LLMBackend):
                 attempt + 1, model_id, upstream_model, body.get("stream"),
             )
 
-            started_at = time.monotonic()
-            try:
-                result = await self._clients[model_id].acompletion(
-                    api_key=caller_api_key, **body,
-                )
-            except APIStatusError as exc:
+            # -- Upstream attempt span: outcome of this one upstream call -----
+            with routing_span("switchyard.upstream_attempt") as attempt_span:
+                set_tags(attempt_span, {
+                    "switchyard.model": incoming_model,
+                    "switchyard.selected_endpoint": model_id,
+                    "switchyard.retry_count": attempt,
+                })
+                started_at = time.monotonic()
+                try:
+                    result = await self._clients[model_id].acompletion(
+                        api_key=caller_api_key, **body,
+                    )
+                except APIStatusError as exc:
+                    set_tags(attempt_span, {
+                        "switchyard.outcome": outcome_metrics.classify(exc.status_code),
+                        "switchyard.upstream_status_code": exc.status_code,
+                        "switchyard.error_code": outcome_metrics.code_label(exc.status_code),
+                    })
+                    if self._stats is not None:
+                        await self._stats.record_error(model_id)
+                    outcome_metrics.record_upstream_attempt(exc.status_code)
+                    # Per-event structured log (Loki) — the timestamped complement
+                    # to the aggregate outcome counter recorded above.
+                    log_upstream_attempt_failure(
+                        model=model_id,
+                        attempt=attempt + 1,
+                        status_code=exc.status_code,
+                        error=exc,
+                    )
+                    last_exc = exc
+                    continue
+                except Exception as exc:
+                    set_tags(attempt_span, {
+                        "switchyard.outcome": "retryable_error",
+                        "switchyard.error_code": outcome_metrics.NO_STATUS_CODE,
+                    })
+                    if self._stats is not None:
+                        await self._stats.record_error(model_id)
+                    # Non-HTTP failure (network, pre-status timeout, SDK error) —
+                    # treated as a retryable_error in the outcome ratio: those
+                    # are exactly the faults a health-aware router should absorb
+                    # by selecting a different endpoint on the next attempt.
+                    outcome_metrics.record_upstream_attempt(None)
+                    # status_code=None → logged as code="none" (no HTTP status).
+                    log_upstream_attempt_failure(
+                        model=model_id,
+                        attempt=attempt + 1,
+                        status_code=None,
+                        error=exc,
+                    )
+                    last_exc = exc
+                    continue
+
+                backend_latency_ms = (time.monotonic() - started_at) * 1000.0
+                set_tags(attempt_span, {
+                    "switchyard.outcome": "success",
+                    "switchyard.upstream_status_code": 200,
+                })
                 if self._stats is not None:
-                    await self._stats.record_error(model_id)
-                outcome_metrics.record_upstream_attempt(exc.status_code)
-                # Per-event structured log (Loki) — the timestamped complement
-                # to the aggregate outcome counter recorded above.
-                log_upstream_attempt_failure(
-                    model=model_id,
-                    attempt=attempt + 1,
-                    status_code=exc.status_code,
-                    error=exc,
-                )
-                last_exc = exc
-                continue
-            except Exception as exc:
-                if self._stats is not None:
-                    await self._stats.record_error(model_id)
-                # Non-HTTP failure (network, pre-status timeout, SDK error) —
-                # treated as a retryable_error in the outcome ratio: those
-                # are exactly the faults a health-aware router should absorb
-                # by selecting a different endpoint on the next attempt.
-                outcome_metrics.record_upstream_attempt(None)
-                # status_code=None → logged as code="none" (no HTTP status).
-                log_upstream_attempt_failure(
-                    model=model_id,
-                    attempt=attempt + 1,
-                    status_code=None,
-                    error=exc,
-                )
-                last_exc = exc
-                continue
+                    await self._stats.record_success(model_id, backend_latency_ms)
+                outcome_metrics.record_upstream_attempt(200)
+                # A successful attempt after at least one failure is direct
+                # evidence the steering logic rescued this request. Counted
+                # once per client request, not per recovered retry.
+                if attempt > 0:
+                    outcome_metrics.record_retry_recovered()
 
-            backend_latency_ms = (time.monotonic() - started_at) * 1000.0
-            if self._stats is not None:
-                await self._stats.record_success(model_id, backend_latency_ms)
-            outcome_metrics.record_upstream_attempt(200)
-            # A successful attempt after at least one failure is direct
-            # evidence the steering logic rescued this request. Counted
-            # once per client request, not per recovered retry.
-            if attempt > 0:
-                outcome_metrics.record_retry_recovered()
+                # ``ctx.selected_model`` is the cross-language hook the Rust
+                # ``StatsResponseProcessor`` reads to attribute token usage and
+                # end-to-end latency per endpoint. Without it, the response
+                # processor sees no ``BackendSelection`` and buckets every call
+                # to ``model="<unknown>"`` on /metrics.
+                ctx.selected_model = model_id
+                # ``backend_call_latency_ms`` lets the Rust ``StatsResponseProcessor``
+                # compute ``routing_overhead_ms = total_latency - backend_latency``
+                # for this Python-only backend, which can't be wrapped by the
+                # Rust ``StatsLlmBackend`` that normally publishes this signal.
+                ctx.backend_call_latency_ms = backend_latency_ms
 
-            # ``ctx.selected_model`` is the cross-language hook the Rust
-            # ``StatsResponseProcessor`` reads to attribute token usage and
-            # end-to-end latency per endpoint. Without it, the response
-            # processor sees no ``BackendSelection`` and buckets every call
-            # to ``model="<unknown>"`` on /metrics.
-            ctx.selected_model = model_id
-            # ``backend_call_latency_ms`` lets the Rust ``StatsResponseProcessor``
-            # compute ``routing_overhead_ms = total_latency - backend_latency``
-            # for this Python-only backend, which can't be wrapped by the
-            # Rust ``StatsLlmBackend`` that normally publishes this signal.
-            ctx.backend_call_latency_ms = backend_latency_ms
-
-            if isinstance(result, AsyncStream):
-                return ChatResponse.openai_stream(ResponseStream(result))
-            return ChatResponse.openai_completion(result)
+                if isinstance(result, AsyncStream):
+                    return ChatResponse.openai_stream(ResponseStream(result))
+                return ChatResponse.openai_completion(result)
 
         # All attempts failed. If the last failure was an upstream HTTP
         # error (e.g. 401 from a bad API key), record the status code and

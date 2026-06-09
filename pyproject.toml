@@ -65,9 +65,17 @@ gpu = [
     "transformers>=5.8.0",
 ]
 
+# Tracing — ddtrace for Datadog APM spans on the proxy routing path
+# (SWITCH-631). Optional: ``switchyard.lib.tracing`` no-ops when ddtrace is not
+# importable, so the default install and non-Datadog deployments are unaffected
+# and pay no overhead.
+tracing = [
+    "ddtrace>=2.9,<4",
+]
+
 # Everything — all optional dependencies for full-featured deployment.
 all = [
-    "switchyard[server,cli,gpu]",
+    "switchyard[server,cli,gpu,tracing]",
 ]
 
 # Dev tooling lives in a PEP 735 dependency group rather than an optional
