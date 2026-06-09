@@ -57,7 +57,9 @@ import argparse
 import logging
 import os
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from switchyard.cli.command_utils import (
     quiet_dependency_loggers as _quiet_dependency_loggers,
@@ -95,6 +97,41 @@ from switchyard.server.server_util import (
 logger = logging.getLogger(__name__)
 
 _DEFAULT_INFERENCE_HUB_BASE_URL = DEFAULT_INFERENCE_HUB_BASE_URL
+_CANONICAL_INTAKE_ENABLE_FLAG = "--intake-enabled"
+_DEPRECATED_INTAKE_ENABLE_FLAG = "--enable-intake"
+
+
+class _IntakeEnabledAction(argparse.Action):
+    """Store the normalized Intake enable flag and warn on the deprecated alias."""
+
+    def __init__(self, option_strings: Sequence[str], dest: str, **kwargs: Any) -> None:
+        super().__init__(option_strings, dest, nargs=0, **kwargs)
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: Any,
+        option_string: str | None = None,
+    ) -> None:
+        if option_string == _DEPRECATED_INTAKE_ENABLE_FLAG:
+            logger.warning(
+                "%s is deprecated; use %s",
+                _DEPRECATED_INTAKE_ENABLE_FLAG,
+                _CANONICAL_INTAKE_ENABLE_FLAG,
+            )
+        setattr(namespace, self.dest, True)
+
+
+def _add_intake_enabled_arg(parser: argparse.ArgumentParser, *, help_text: str) -> None:
+    parser.add_argument(
+        _CANONICAL_INTAKE_ENABLE_FLAG,
+        _DEPRECATED_INTAKE_ENABLE_FLAG,
+        dest="intake_enabled",
+        default=False,
+        action=_IntakeEnabledAction,
+        help=f"{help_text} Deprecated alias: {_DEPRECATED_INTAKE_ENABLE_FLAG}.",
+    )
 
 
 def _resolve_intake_config(args: argparse.Namespace) -> IntakeSinkConfig | None:
@@ -125,40 +162,46 @@ def _resolve_intake_processors(
 
 
 def _add_intake_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument(
-        "--intake-enabled",
-        action="store_true",
-        help=(
+    _add_intake_enabled_arg(
+        parser,
+        help_text=(
             "Enable the Intake sink; requests still opt in with store=true "
             "or x-switchyard-intake-enabled=true"
         ),
     )
+    _add_common_intake_args(parser)
+
+
+def _add_common_intake_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
-        "--intake-base-url",
-        type=str,
-        default=None,
-        help="Intake base URL override (default: NMP SDK config)",
-    )
-    parser.add_argument(
-        "--intake-workspace",
-        type=str,
-        default=None,
-        help="Workspace name override (default: NMP SDK config)",
-    )
-    parser.add_argument(
-        "--intake-api-key",
-        type=str,
-        default=None,
-        help="Bearer token override (default: SDK auth or NMP_ACCESS_TOKEN)",
-    )
-    parser.add_argument(
-        "--intake-nvdataflow-project",
-        type=str,
-        default=None,
+        "--intake-base-url", type=str, default=None,
         help=(
-            "Post flat per-request telemetry to this NVDataflow project "
-            "instead of chat-completions ingest (default: "
-            "$SWITCHYARD_NVDATAFLOW_PROJECT)"
+            "Override the intake base URL (default: read from nmp config "
+            "or $SWITCHYARD_INTAKE_BASE_URL)."
+        ),
+    )
+    parser.add_argument(
+        "--intake-workspace", type=str, default=None,
+        help=(
+            "Override the workspace for intake entries (default: "
+            "$SWITCHYARD_INTAKE_WORKSPACE, then the NMP SDK config)."
+        ),
+    )
+    parser.add_argument(
+        "--intake-api-key", type=str, default=None,
+        help=(
+            "Override the bearer token (default: read from nmp config — "
+            "with refresh — or fall back to $SWITCHYARD_INTAKE_API_KEY / "
+            "$NMP_ACCESS_TOKEN). Setting this opts out of the SDK's "
+            "config-based bootstrap and disables transparent refresh."
+        ),
+    )
+    parser.add_argument(
+        "--intake-nvdataflow-project", type=str, default=None,
+        help=(
+            "Post flat per-request telemetry to this NVDataflow project's "
+            "posting endpoint instead of nemo-platform chat-completions "
+            "ingest. Defaults to $SWITCHYARD_NVDATAFLOW_PROJECT."
         ),
     )
 
@@ -221,12 +264,11 @@ def _add_launch_deterministic_override_args(parser: argparse.ArgumentParser) -> 
 
 def _add_launch_intake_args(parser: argparse.ArgumentParser) -> None:
     """
-    Attach ``--enable-intake`` + companion args to a ``launch`` subparser.
+    Attach ``--intake-enabled`` + companion args to a ``launch`` subparser.
     """
-    parser.add_argument(
-        "--enable-intake",
-        action="store_true",
-        help=(
+    _add_intake_enabled_arg(
+        parser,
+        help_text=(
             "Wire intake into both the in-process proxy and the spawned "
             "client. Uses the NMP SDK's configured credentials by default "
             "(run `nmp auth login --base-url {INTAKE_BASE_URL}` "
@@ -234,29 +276,7 @@ def _add_launch_intake_args(parser: argparse.ArgumentParser) -> None:
             "headless or CI use."
         ),
     )
-    parser.add_argument(
-        "--intake-base-url", type=str, default=None,
-        help=(
-            "Override the intake base URL (default: read from nmp config "
-            "or $SWITCHYARD_INTAKE_BASE_URL)."
-        ),
-    )
-    parser.add_argument(
-        "--intake-workspace", type=str, default=None,
-        help=(
-            "Override the workspace for intake entries (default: "
-            "$SWITCHYARD_INTAKE_WORKSPACE, then the NMP SDK config)."
-        ),
-    )
-    parser.add_argument(
-        "--intake-api-key", type=str, default=None,
-        help=(
-            "Override the bearer token (default: read from nmp config — "
-            "with refresh — or fall back to $SWITCHYARD_INTAKE_API_KEY / "
-            "$NMP_ACCESS_TOKEN). Setting this opts out of the SDK's "
-            "config-based bootstrap and disables transparent refresh."
-        ),
-    )
+    _add_common_intake_args(parser)
     parser.add_argument(
         "--intake-app", type=str, default=None,
         help=(
@@ -284,14 +304,6 @@ def _add_launch_intake_args(parser: argparse.ArgumentParser) -> None:
             "Anonymous user id stamped on every entry. Defaults to "
             "$SWITCHYARD_USER_ID, then the stable per-machine id at "
             "~/.switchyard/user_id (created on first use)."
-        ),
-    )
-    parser.add_argument(
-        "--intake-nvdataflow-project", type=str, default=None,
-        help=(
-            "Post flat per-request telemetry to this NVDataflow project's "
-            "posting endpoint instead of nemo-platform chat-completions "
-            "ingest. Defaults to $SWITCHYARD_NVDATAFLOW_PROJECT."
         ),
     )
 

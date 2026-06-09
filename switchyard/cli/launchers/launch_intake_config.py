@@ -3,7 +3,7 @@
 
 """Resolved intake configuration for the ``launch claude`` / ``launch codex`` flows.
 
-Both launchers compose two pieces when ``--enable-intake`` is set:
+Both launchers compose two pieces when ``--intake-enabled`` is set:
 
 * server-side — the in-process proxy gets an :class:`IntakeRequestProcessor`
   + :class:`IntakeResponseProcessor` attached to its chain so each completed
@@ -158,7 +158,7 @@ def build_intake_processors(
         request_pipeline = factory.build_request_pipeline(config)
         response_pipeline = factory.build_response_pipeline(config)
     except RuntimeError as exc:
-        raise SystemExit(f"--enable-intake: {exc}") from exc
+        raise SystemExit(f"--intake-enabled: {exc}") from exc
 
     return list(request_pipeline.processors), list(response_pipeline.processors)
 

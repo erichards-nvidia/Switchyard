@@ -156,7 +156,7 @@ The router is configured entirely in a routing-profiles YAML bundle — there ar
 policy-specific CLI flags. Run it with:
 
 ```bash
-switchyard serve --routing-profiles my_routes.yaml --port 4100
+switchyard --routing-profiles my_routes.yaml -- serve --port 4100
 ```
 
 ### Config schema

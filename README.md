@@ -58,7 +58,7 @@ Override any tier with `--weak-model` / `--classifier-model` / `--profile` / `--
 
 ```bash
 switchyard launch claude --model nvidia/moonshotai/kimi-k2.5 --base-url https://api.openai.com/v1  # single-model passthrough
-switchyard launch claude --routing-profiles routes.yaml                                            # YAML route bundle
+switchyard --routing-profiles routes.yaml -- launch claude                                        # YAML route bundle
 ```
 
 > **Known issue (Claude Code + MCP):** the default strong tier uses Bedrock, which enforces a 64-character `toolSpec.name` cap. Claude Code's MCP bridge auto-injects tool names like `mcp__plugin_microsoft_docs_microsoft_learn__microsoft_code_sample_search` (72 chars), producing `BedrockException` 400s on tool-bearing requests until a request-side tool-name rewriter lands in the chain. If you hit this, swap to a Claude-Code-safe strong tier with `--model azure/anthropic/claude-opus-4-6` or a routing-profile YAML.
@@ -73,11 +73,11 @@ Each `launch` starts a local proxy on an auto-picked port, injects the right env
 | **OpenAI Codex CLI** | Supported | `switchyard launch codex` | Defaults to LLM-as-classifier routing. Inbound: OpenAI Responses API. |
 | **OpenClaw** | Experimental | `switchyard launch openclaw` | Defaults to LLM-as-classifier routing. Inbound: OpenAI Chat Completions. |
 
-Other agent harnesses (Cursor, Aider, etc.) can point at the `switchyard serve --routing-profiles` standalone proxy but do not have dedicated launchers today.
+Other agent harnesses (Cursor, Aider, etc.) can point at the `switchyard --routing-profiles routes.yaml -- serve` standalone proxy but do not have dedicated launchers today.
 
 ### 2. Declare configuration of routes in YAML
 
-The only standalone proxy surface is `switchyard serve --routing-profiles`. Write a YAML configuration of routes, and Switchyard registers each one as its own chain on the same port. Every routing policy (random, latency-aware, passthrough, noop) lives in YAML — there are no policy-specific CLI subcommands.  
+The only standalone proxy surface is `switchyard --routing-profiles routes.yaml -- serve`. Write a YAML configuration of routes, and Switchyard registers each one as its own chain on the same port. Every routing policy (random, latency-aware, passthrough, noop) lives in YAML — there are no policy-specific CLI subcommands.
 
 The client selects a routing profile by setting the model name in the request to match the name set in the routing profile configuration.
 
@@ -183,32 +183,31 @@ routes:
 #### Serve configured routing profiles:
 
 ```bash
-switchyard serve --routing-profiles routes.yaml --port 4000
+switchyard --routing-profiles routes.yaml -- serve --port 4000
 curl http://localhost:4000/v1/models    # lists every registered route
 ```
 
 #### Persist default routing configurations
 
-Run `switchyard configure --routing-profiles routes.yaml` to parse the YAML and store the routing config in ~/.config/switchyard/config.json. Once saved, `switchyard serve` (and `switchyard launch claude/codex/openclaw`) fall back to the stored configs whenever no `--routing-profiles` CLI flag is passed. Env-var references like `${NVIDIA_API_KEY}` inside the yaml configs are kept verbatim and re-expanded on each load.
+Run `switchyard --routing-profiles routes.yaml -- configure` to parse the YAML and store the routing config in ~/.config/switchyard/config.json. Once saved, `switchyard serve` (and `switchyard launch claude/codex/openclaw`) fall back to the stored configs whenever no `--routing-profiles` CLI flag is passed. Env-var references like `${NVIDIA_API_KEY}` inside the yaml configs are kept verbatim and re-expanded on each load.
 
 ```bash
-switchyard configure --routing-profiles routes.yaml   # snapshots the config
+switchyard --routing-profiles routes.yaml -- configure   # snapshots the config
 switchyard serve --port 4000                          # uses the saved config
 switchyard launch claude                              # also uses the saved config
 ```
 
 #### routing profiles with --model chains
 
-`--routing-profiles` works with `switchyard launch claude`, `switchyard launch codex`, and `switchyard launch openclaw`. The launcher registers its own `--model` chain, then merges the YAML entries on top (YAML wins on id conflict):
+The global `--routing-profiles` flag works with `switchyard launch claude`, `switchyard launch codex`, and `switchyard launch openclaw` when passed before the `launch` subcommand. The launcher registers its own `--model` chain, then merges the YAML entries on top (YAML wins on id conflict):
 
 ```bash
 # Configuration only — no --model needed; initial agent model is the first YAML route.
-switchyard launch codex --routing-profiles routes.yaml
+switchyard --routing-profiles routes.yaml -- launch codex
 
 # Single-model launcher + YAML extras layered on top.
-switchyard launch codex \
-    --model openai/openai/gpt-5.2 \
-    --routing-profiles routes.yaml
+switchyard --routing-profiles routes.yaml -- launch codex \
+    --model openai/openai/gpt-5.2
 ```
 
 **Expected behavior:**
@@ -286,6 +285,11 @@ Use for A/B traffic splits or strong/weak cost-vs-quality sweeps in benchmarks.
 <summary><b><code>type: cascade</code></b> — signal-driven weak/strong escalation per request</summary>
 
 ```yaml
+defaults:
+  api_key: ${NVIDIA_API_KEY}
+  base_url: https://inference-api.nvidia.com/v1
+  format: openai
+
 routes:
   signal-cascade:
     type: cascade
@@ -333,6 +337,11 @@ Use when you have multiple equivalent endpoints behind a latency probe and want 
 <summary><b><code>type: deterministic</code></b> — LLM-as-classifier picks the tier per request</summary>
 
 ```yaml
+defaults:
+  api_key: ${NVIDIA_API_KEY}
+  base_url: https://inference-api.nvidia.com/v1
+  format: openai
+
 routes:
   llm-classifier:
     type: deterministic
@@ -386,7 +395,7 @@ routes:
 ```
 ```bash
 # Serve the bundle, or pass it to a launcher:
-switchyard launch codex --routing-profiles routes.yaml
+switchyard --routing-profiles routes.yaml -- launch codex
 ```
 Use when planning is the high-leverage step worth a strong model and the decomposed steps are mechanical enough for a cheap executor. Omit `planner`/`executor` to fall back to the shipping preset (planner `azure/anthropic/claude-opus-4-6`, executor `nvidia/nvidia/nemotron-3-super-v3`, cadence 2).
 </details>

@@ -42,7 +42,7 @@ _DRAIN_TIMEOUT_S = 30.0
 
 _SDK_INSTALL_HINT = (
     "Install the NeMo Platform SDK with the `intake` extra, e.g. "
-    "`uv run --extra intake switchyard launch claude --enable-intake`."
+    "`uv run --extra intake switchyard launch claude --intake-enabled`."
 )
 
 _SDK_LOGIN_HINT = (

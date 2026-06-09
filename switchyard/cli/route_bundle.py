@@ -252,6 +252,20 @@ _DETERMINISTIC_CLASSIFIER_KEYS = frozenset({
     "fail_open",
     "recent_turn_window",
 })
+_CASCADE_CLASSIFIER_KEYS = frozenset({
+    "model",
+    "api_key",
+    "base_url",
+    "timeout",
+    "timeout_secs",
+    "recent_turn_window",
+})
+_CLASSIFIER_DEFAULT_KEYS = frozenset({
+    "api_key",
+    "base_url",
+    "timeout",
+    "timeout_secs",
+})
 _ROUTE_KEYS_BY_TYPE: Mapping[str, frozenset[str]] = {
     "model": _MODEL_ROUTE_KEYS,
     "random_routing": _RANDOM_ROUTING_ROUTE_KEYS,
@@ -844,14 +858,16 @@ def _deterministic_switchyard(
     from switchyard_rust.translation import TranslationEngine
 
     classifier_raw = route.get("classifier")
-    if not isinstance(classifier_raw, dict):
+    if not isinstance(classifier_raw, Mapping):
         raise RouteBundleConfigError(
             f"route {model_id!r}: type=deterministic requires a `classifier:` "
             "mapping with model/api_key/base_url",
         )
-    _validate_allowed_keys(
-        classifier_raw, _DETERMINISTIC_CLASSIFIER_KEYS,
-        f"{model_id}.classifier",
+    classifier = _classifier_mapping(
+        classifier_raw,
+        target_defaults,
+        allowed_keys=_DETERMINISTIC_CLASSIFIER_KEYS,
+        where=f"{model_id}.classifier",
     )
 
     strong = _target_value(
@@ -883,21 +899,21 @@ def _deterministic_switchyard(
     profile = profile_factory(weak="weak", strong="strong")
 
     classifier_config = profile.make_classifier_config(
-        model=_required_str(classifier_raw.get("model"), f"{model_id}.classifier.model"),
-        api_key=_required_str(classifier_raw.get("api_key"), f"{model_id}.classifier.api_key"),
-        base_url=_required_str(classifier_raw.get("base_url"), f"{model_id}.classifier.base_url"),
+        model=_required_str(classifier.get("model"), f"{model_id}.classifier.model"),
+        api_key=_required_str(classifier.get("api_key"), f"{model_id}.classifier.api_key"),
+        base_url=_required_str(classifier.get("base_url"), f"{model_id}.classifier.base_url"),
         timeout_s=_optional_float(
-            classifier_raw.get("timeout_secs", classifier_raw.get("timeout")),
+            classifier.get("timeout_secs"),
             default=30.0,
         ),
-        fail_open=_optional_bool(classifier_raw.get("fail_open"), default=True),
+        fail_open=_optional_bool(classifier.get("fail_open"), default=True),
         recent_turn_window=_optional_int(
-            classifier_raw.get("recent_turn_window"), default=4,
+            classifier.get("recent_turn_window"), default=4,
         ),
     )
     tier_selector_config = profile.make_tier_selector_config(
         min_confidence=_optional_float(
-            classifier_raw.get("min_confidence"), default=0.6,
+            classifier.get("min_confidence"), default=0.6,
         ),
     )
 
@@ -979,6 +995,14 @@ def _cascade_switchyard(
         raise RouteBundleConfigError(
             f"route {model_id!r}: cascade route requires both 'strong' and "
             f"'weak' target specs",
+        )
+    if route.get("classifier") is not None:
+        route = dict(route)
+        route["classifier"] = _classifier_mapping(
+            route["classifier"],
+            target_defaults,
+            allowed_keys=_CASCADE_CLASSIFIER_KEYS,
+            where=f"{model_id}.classifier",
         )
     cascade_config = CascadeConfig.model_validate(
         _route_config(route, target_defaults, ("strong", "weak"))
@@ -1122,6 +1146,29 @@ def _target_value(
         _target_mapping(raw, defaults, default_id=default_id, where=where),
         default_id=default_id,
     )
+
+
+def _classifier_mapping(
+    raw: object,
+    defaults: Mapping[str, object],
+    *,
+    allowed_keys: frozenset[str],
+    where: str,
+) -> dict[str, object]:
+    classifier = {
+        key: value
+        for key, value in defaults.items()
+        if key in _CLASSIFIER_DEFAULT_KEYS
+    }
+    classifier_mapping = _require_mapping(raw, where)
+    _validate_allowed_keys(classifier_mapping, allowed_keys, where)
+    classifier.update(classifier_mapping)
+    if "timeout" in classifier_mapping and "timeout_secs" not in classifier_mapping:
+        classifier["timeout_secs"] = classifier_mapping["timeout"]
+    elif "timeout_secs" not in classifier and "timeout" in classifier:
+        classifier["timeout_secs"] = classifier["timeout"]
+    classifier.pop("timeout", None)
+    return classifier
 
 
 def _target_mapping(

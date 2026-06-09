@@ -320,11 +320,11 @@ switchyard configure          # re-run interactive setup to update credentials
 switchyard configure --show   # confirm what key source is in use
 ```
 
-Or pass `--api-key` directly to any verb:
+For launchers and verification, you can pass `--api-key` directly. For `serve`, put credentials in the routing-profile YAML or saved config.
 
 ```bash
-switchyard serve --api-key sk-...
 switchyard launch claude --api-key sk-...
+switchyard verify --api-key sk-...
 ```
 
 **Connection refused**

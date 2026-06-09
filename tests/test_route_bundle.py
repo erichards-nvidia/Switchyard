@@ -596,6 +596,40 @@ class TestDeterministicRouteType:
             "my-rl-qwen",
         ]
 
+    def test_classifier_inherits_route_defaults(self):
+        from switchyard.cli.route_bundle import build_route_bundle_registry
+        from switchyard.lib.processors.llm_classifier import (
+            LLMClassifierRequestProcessor,
+        )
+
+        registry = build_route_bundle_registry({
+            "defaults": {
+                "api_key": "sk-default",
+                "base_url": "https://default.invalid/v1",
+                "format": "openai",
+                "timeout": 12.0,
+            },
+            "routes": {
+                "defaults/classifier": {
+                    "type": "deterministic",
+                    "profile": "coding_agent",
+                    "fallback_target_on_evict": "strong",
+                    "strong": {"id": "strong", "model": "strong/model"},
+                    "weak": {"id": "weak", "model": "weak/model"},
+                    "classifier": {"model": "classifier/model"},
+                },
+            },
+        })
+        switchyard = registry.lookup_switchyard("defaults/classifier")
+        classifier = next(
+            c for c in switchyard.iter_components()
+            if isinstance(c, LLMClassifierRequestProcessor)
+        )
+
+        assert classifier._config.api_key == "sk-default"
+        assert classifier._config.base_url == "https://default.invalid/v1"
+        assert classifier._config.timeout_s == 12.0
+
     def test_rejects_unknown_classifier_key(self):
         from switchyard.cli.route_bundle import (
             RouteBundleConfigError,
@@ -777,6 +811,42 @@ class TestCascadeRouteType:
         bundle["routes"]["myrouter/cascade"]["signal_recent_window"] = 5
         registry = build_route_bundle_registry(bundle)
         assert "myrouter/cascade" in registry.registered_models()
+
+    def test_classifier_inherits_route_defaults(self):
+        from switchyard.cli.route_bundle import build_route_bundle_registry
+        from switchyard.lib.processors.cascade import TierClassifier
+        from switchyard.lib.processors.cascade_request_processor import (
+            CascadeRequestProcessor,
+        )
+
+        registry = build_route_bundle_registry({
+            "defaults": {
+                "api_key": "sk-default",
+                "base_url": "https://default.invalid/v1",
+                "format": "openai",
+                "timeout": 12.0,
+            },
+            "routes": {
+                "defaults/cascade": {
+                    "type": "cascade",
+                    "picker": "cascade_strong_default",
+                    "fallback_target_on_evict": "strong",
+                    "strong": {"id": "strong", "model": "strong/model"},
+                    "weak": {"id": "weak", "model": "weak/model"},
+                    "classifier": {"model": "classifier/model"},
+                },
+            },
+        })
+        switchyard = registry.lookup_switchyard("defaults/cascade")
+        processor = next(
+            c for c in switchyard.iter_components()
+            if isinstance(c, CascadeRequestProcessor)
+        )
+        classifier = processor._picker.keywords["classifier"]
+
+        assert isinstance(classifier, TierClassifier)
+        assert classifier._api_key == "sk-default"
+        assert classifier._recent_turn_window == 3
 
 
 class TestPlanExecuteRouteType:

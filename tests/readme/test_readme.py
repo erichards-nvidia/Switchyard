@@ -91,6 +91,39 @@ def test_all_yaml_route_blocks_in_readme_validate_against_the_schema(
     assert validated_routes, "no README yaml block parsed as a route bundle"
 
 
+def test_cascade_and_deterministic_yaml_blocks_in_readme_build(
+    readme_text: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NVIDIA_API_KEY", "sk-readme")
+    monkeypatch.setattr(rb, "fetch_model_ids", lambda _base_url, _api_key: [])
+
+    built_routes = 0
+    for idx, block in enumerate(_code_blocks(readme_text, "yaml")):
+        payload = pyyaml.safe_load(block)
+        if not isinstance(payload, dict) or "routes" not in payload:
+            continue
+        defaults = payload.get("defaults", {})
+        for model_id, route_raw in payload["routes"].items():
+            route = rb._normalize_route(model_id, route_raw)
+            route_type = rb._route_type(model_id, route)
+            if route_type not in {"cascade", "deterministic"}:
+                continue
+            try:
+                rb.build_route_bundle_registry({
+                    "defaults": defaults,
+                    "routes": {model_id: route_raw},
+                })
+            except Exception as exc:
+                raise AssertionError(
+                    f"YAML block {idx} route {model_id!r} in README.md failed "
+                    f"route-bundle build: {exc}\n\nBlock:\n{block}"
+                ) from exc
+            built_routes += 1
+
+    assert built_routes >= 4
+
+
 def _subparsers(parser: argparse.ArgumentParser) -> dict[str, argparse.ArgumentParser]:
     action = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
     return action.choices  # type: ignore[return-value]

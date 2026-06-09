@@ -32,23 +32,29 @@ Routing policies that used to be standalone CLI verbs (`passthrough`, `random-ro
 | Flag | Purpose |
 |---|---|
 | `--model ID` | Single-model passthrough. Every request is rewritten to `model=ID` and forwarded to `--base-url`. |
-| `--routing-profiles PATH` | Path to a routing-profile YAML bundle. Each entry under `routes:` builds its own chain (`model`, `passthrough`, `random_routing`, `routellm`, `cascade`, `deterministic`, `plan_execute`, `latency_service`, or `noop`). Falls back to the path persisted by `configure --routing-profiles PATH` when omitted. |
+| `--routing-profiles PATH` | Path to a routing-profile YAML bundle. Each entry under `routes:` builds its own chain (`model`, `passthrough`, `random_routing`, `routellm`, `cascade`, `deterministic`, `plan_execute`, `latency_service`, or `noop`). Falls back to the path persisted by `switchyard --routing-profiles PATH -- configure` when omitted. |
 
 On the launchers, the two flags are mutually exclusive: pass one or the other, not both.
 
 - `--model ID` — single-model passthrough. Any model id from `GET /v1/models` is accepted; every request is rewritten to `model=ID` and forwarded upstream.
 - `--routing-profiles PATH` — loads a multi-chain YAML bundle; the first declared route becomes the initial model.
 
-### Intake sink (launchers only)
+### Intake sink (serve and launchers)
 
-Wire intake logging into both the in-process proxy and the spawned client.
+`serve` and launchers share the same Intake sink connection flags. `serve` wires intake processors into every route in the loaded bundle; requests still opt in with `store=true` or `x-switchyard-intake-enabled=true`. Launchers also inject those opt-in headers into the spawned client.
 
 | Flag | Purpose |
 |---|---|
-| `--enable-intake` | Enable the Intake sink. Defaults to NMP SDK credentials (`nmp auth login` once). |
+| `--intake-enabled` / `--enable-intake` | Enable the Intake sink. `--enable-intake` is a deprecated alias. Defaults to NMP SDK credentials (`nmp auth login` once). |
 | `--intake-base-url URL` | Override intake base URL. |
 | `--intake-workspace NAME` | Override workspace for Intake records. |
 | `--intake-api-key VALUE` | Override bearer token. Disables the SDK's transparent refresh. |
+| `--intake-nvdataflow-project PROJECT` | Post flat per-request telemetry to this NVDataflow project instead of chat-completions ingest. Defaults to `$SWITCHYARD_NVDATAFLOW_PROJECT`. |
+
+Launchers additionally accept context fields stamped into each ingested request:
+
+| Flag | Purpose |
+|---|---|
 | `--intake-app NAME` | App name stamped into the chat-completions ingest metadata. |
 | `--intake-task NAME` | Task name stamped into the chat-completions ingest metadata (default: `developer-session`). |
 | `--intake-session-id ID` | Session id stamped on every ingested request. |
@@ -121,17 +127,22 @@ Serve a YAML bundle of model-keyed routes as a long-running proxy. All three inb
 **Synopsis**
 
 ```text
-switchyard serve [--routing-profiles PATH] [--host HOST] [--port PORT]
-                 [--workers N] [--reload] [--inbound FORMAT]
+switchyard [--routing-profiles PATH] serve [--config PATH]
+                 [--host HOST] [--port PORT] [--workers N]
+                 [--reload] [--inbound FORMAT]
+                 [--intake-enabled|--enable-intake [INTAKE OVERRIDES]]
 ```
 
 **Flags**
 
 | Flag | Source |
 |---|---|
-| `--routing-profiles PATH` / `-c PATH` | [Routing](#routing). Falls back to the saved path from `configure --routing-profiles PATH`. |
-| `--host`, `--port`/`-p`, `--reload`, `--inbound` | [Transport](#transport-server-verbs). |
+| `--routing-profiles PATH` / `-c PATH` | [Routing](#routing). Global flag; pass before `serve`. Falls back to the saved path from `switchyard --routing-profiles PATH -- configure`. |
+| `--config PATH` | Profile-config YAML/JSON/TOML entrypoint. |
+| `--host`, `--port`/`-p`, `--reload` | [Transport](#transport-server-verbs). |
+| `--inbound FORMAT` | No-op on `serve`; accepted for backwards compatibility. All inbound formats are always registered. |
 | `--workers` / `-w` | uvicorn worker count. |
+| `--intake-enabled` / `--enable-intake`, `--intake-base-url`, `--intake-workspace`, `--intake-api-key`, `--intake-nvdataflow-project` | [Intake sink](#intake-sink-serve-and-launchers). |
 
 **Notes**
 
@@ -142,14 +153,14 @@ switchyard serve [--routing-profiles PATH] [--host HOST] [--port PORT]
 
 ```bash
 # Run a YAML bundle on port 4000
-switchyard serve --routing-profiles routes.yaml --port 4000
+switchyard --routing-profiles routes.yaml -- serve --port 4000
 
-# Use the bundle previously persisted by `configure --routing-profiles ...`
-switchyard configure --routing-profiles routes.yaml
+# Use the bundle previously persisted by `switchyard --routing-profiles ... -- configure`
+switchyard --routing-profiles routes.yaml -- configure
 switchyard serve --port 4000
 
 # Multi-worker uvicorn
-SWITCHYARD_WORKERS=4 switchyard serve --routing-profiles routes.yaml
+SWITCHYARD_WORKERS=4 switchyard --routing-profiles routes.yaml -- serve
 ```
 
 **Benchmarking proxy overhead**
@@ -164,7 +175,7 @@ routes:
 ```
 
 ```bash
-switchyard serve --routing-profiles bench.yaml --port 4000
+switchyard --routing-profiles bench.yaml -- serve --port 4000
 aiperf profile --model bench --url http://localhost:4000 \
   --endpoint-type chat --streaming --concurrency 10
 ```
@@ -176,16 +187,16 @@ Start a proxy on a free local port, spawn `claude` against it, and tear the prox
 **Synopsis**
 
 ```text
-switchyard launch claude [--model ID | --routing-profiles PATH]
+switchyard [--routing-profiles PATH] launch claude [--model ID]
                          [--base-url URL] [--api-key VALUE]
                          [--port PORT] [--timeout SECONDS]
-                         [--enable-intake [INTAKE OVERRIDES]]
+                         [--intake-enabled [INTAKE OVERRIDES]]
                          [--reconfigure] [--dry-run] [--smoke]
                          [--no-tui] [--no-model-discovery]
                          [-- CLAUDE_ARGS...]
 ```
 
-With no `--model` and no `--routing-profiles`, `launch claude` defaults to the saved routing bundle from `configure --routing-profiles`, or to the saved `claude.model` default if no bundle is stored.
+With no `--model` and no `--routing-profiles`, `launch claude` defaults to the saved routing bundle from `switchyard --routing-profiles PATH -- configure`, or to the saved `claude.model` default if no bundle is stored.
 
 **Flags**
 
@@ -194,7 +205,7 @@ With no `--model` and no `--routing-profiles`, `launch claude` defaults to the s
 | `--model`, `--routing-profiles` | [Routing](#routing). |
 | `--api-key`, `--base-url` | [Credentials](#credentials-and-endpoint). |
 | `--weak-model`, `--classifier-model`, `--profile`, `--classifier-min-confidence` | Tier overrides for the LLM-as-classifier default (no-op when `--model` or `--routing-profiles` is given). |
-| `--enable-intake` and overrides | [Intake sink](#intake-sink-launchers-only). |
+| `--intake-enabled` and overrides | [Intake sink](#intake-sink-serve-and-launchers). |
 | `--port PORT` | Proxy port (default: auto-pick free port). |
 | `--timeout SECONDS` | Request timeout for the backend LLM client. |
 | `--reconfigure` | Run Claude setup before launching, even if defaults already exist. |
@@ -220,7 +231,7 @@ With no `--model` and no `--routing-profiles`, `launch claude` defaults to the s
 switchyard launch claude --model nvidia/moonshotai/kimi-k2.5
 
 # Use a routing bundle
-switchyard launch claude --routing-profiles ~/.config/switchyard/profiles.yaml
+switchyard --routing-profiles ~/.config/switchyard/profiles.yaml -- launch claude
 
 # One-shot smoke test
 switchyard launch claude --smoke --model nvidia/moonshotai/kimi-k2.5
@@ -236,10 +247,10 @@ Same shape as `launch claude`, for OpenAI Codex CLI. Codex talks to the proxy vi
 **Synopsis**
 
 ```text
-switchyard launch codex [--model ID | --routing-profiles PATH]
+switchyard [--routing-profiles PATH] launch codex [--model ID]
                         [--base-url URL] [--api-key VALUE]
                         [--port PORT] [--timeout SECONDS]
-                        [--enable-intake [INTAKE OVERRIDES]]
+                        [--intake-enabled [INTAKE OVERRIDES]]
                         [--reconfigure] [--dry-run] [--smoke]
                         [--no-tui] [--no-model-discovery]
                         [-- CODEX_ARGS...]
@@ -255,7 +266,7 @@ The flag set is identical to [`launch claude`](#switchyard-launch-claude). `CODE
 
 ```bash
 switchyard launch codex --model openai/openai/gpt-5.2
-switchyard launch codex --routing-profiles routes.yaml
+switchyard --routing-profiles routes.yaml -- launch codex
 switchyard launch codex --smoke --model nvidia/moonshotai/kimi-k2.5
 switchyard launch codex --model openai/openai/gpt-5.2 -- exec "explain this file"
 ```
@@ -267,10 +278,10 @@ For [OpenClaw](https://github.com/openclaw/openclaw). OpenClaw talks to the prox
 **Synopsis**
 
 ```text
-switchyard launch openclaw [--model ID | --routing-profiles PATH]
+switchyard [--routing-profiles PATH] launch openclaw [--model ID]
                            [--base-url URL] [--api-key VALUE]
                            [--port PORT] [--timeout SECONDS]
-                           [--enable-intake [INTAKE OVERRIDES]]
+                           [--intake-enabled [INTAKE OVERRIDES]]
                            [--reconfigure] [--dry-run] [--smoke]
                            [--no-tui] [--no-model-discovery]
                            [-- OPENCLAW_ARGS...]
@@ -288,7 +299,7 @@ The tempdir is removed when `openclaw` exits, including on Ctrl-C.
 
 ```bash
 switchyard launch openclaw --model openai/openai/gpt-5.2
-switchyard launch openclaw --routing-profiles routes.yaml
+switchyard --routing-profiles routes.yaml -- launch openclaw
 switchyard launch openclaw --smoke --model nvidia/moonshotai/kimi-k2.5
 switchyard launch openclaw --model openai/openai/gpt-5.2 -- --message "Hello"
 ```
@@ -300,7 +311,7 @@ Persist user-level Switchyard defaults under `~/.config/switchyard/`. Credential
 **Synopsis**
 
 ```text
-switchyard configure [--show [--check] [--json] | --reset | --list-models]
+switchyard [--routing-profiles PATH] configure [--show [--check] [--json] | --reset | --list-models]
                      [--target {all,provider,claude,codex,openclaw}]
                      [--query SUBSTRING] [--limit N]
                      [--provider ID]
@@ -308,7 +319,6 @@ switchyard configure [--show [--check] [--json] | --reset | --list-models]
                      [--claude-model ID]   [--claude-base-url URL]   [--claude-api-key VALUE]
                      [--codex-model ID]    [--codex-base-url URL]    [--codex-api-key VALUE]
                      [--openclaw-model ID] [--openclaw-base-url URL] [--openclaw-api-key VALUE]
-                     [--routing-profiles PATH]
                      [--no-model-discovery] [--no-tui]
 ```
 
@@ -328,7 +338,7 @@ switchyard configure [--show [--check] [--json] | --reset | --list-models]
 | `--target` | For setup: which defaults to write (`all` (default), `provider`, `claude`, `codex`, or `openclaw`). For `--list-models`: ranking target (`all`, `claude`, `codex`, or `openclaw`; `provider` is accepted and treated as `all`). |
 | `--provider`, `--base-url`, `--api-key` | Provider-level defaults applied to every launcher. Also act as one-off overrides for `--show` (changes the row that's used to resolve "base URL source" and "API key source") and for the `--list-models` discovery call. |
 | `--claude-*` / `--codex-*` / `--openclaw-*` | Per-launcher overrides on top of the provider defaults. |
-| `--routing-profiles PATH` | Parse the YAML at `PATH` and store the parsed bundle inline in `~/.config/switchyard/config.json`. Subsequent `serve` and `launch` runs use this when no `--routing-profiles` is on the CLI. Pass an empty string to clear. |
+| `--routing-profiles PATH` | Global flag; pass before `configure`. Parses the YAML at `PATH` and stores the parsed bundle inline in `~/.config/switchyard/config.json`. Subsequent `serve` and `launch` runs use this when no `--routing-profiles` is on the CLI. Pass an empty string to clear. |
 | `--query` / `-q SUBSTRING` | With `--list-models`, case-insensitive substring filter. |
 | `--limit N` | With `--list-models`, cap on the number of models printed (default: 50; pass `0` for unlimited). |
 | `--no-model-discovery` | Skip `GET /models` and rely on explicit or existing model values during interactive setup. |
@@ -342,7 +352,7 @@ switchyard configure [--show [--check] [--json] | --reset | --list-models]
 switchyard configure
 
 # Save a routing bundle as the default for serve + launchers
-switchyard configure --routing-profiles routes.yaml
+switchyard --routing-profiles routes.yaml -- configure
 
 # Inspect what's stored — plus resolved provider / key source / harness paths
 switchyard configure --show

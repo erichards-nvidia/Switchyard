@@ -93,12 +93,12 @@ def test_to_sink_config_passes_user_id() -> None:
 
 
 def test_from_launch_args_resolves_user_id_from_env() -> None:
-    args = argparse.Namespace(enable_intake=True, intake_user_id=None)
+    args = argparse.Namespace(intake_enabled=True, intake_user_id=None)
     resolved = IntakeCliConfig.from_launch_args(args, env={"SWITCHYARD_USER_ID": "0badf00d"})
     assert resolved.user_id == "0badf00d"
 
 
 def test_from_launch_args_prefers_flag_over_env() -> None:
-    args = argparse.Namespace(enable_intake=True, intake_user_id="11112222")
+    args = argparse.Namespace(intake_enabled=True, intake_user_id="11112222")
     resolved = IntakeCliConfig.from_launch_args(args, env={"SWITCHYARD_USER_ID": "0badf00d"})
     assert resolved.user_id == "11112222"

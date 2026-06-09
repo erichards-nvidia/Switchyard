@@ -55,7 +55,7 @@ class IntakeCliConfig:
         resolved_env = os.environ if env is None else env
         base_url, workspace, api_key = _resolve_sink_connection(args, resolved_env)
         return cls(
-            enabled=bool(getattr(args, "enable_intake", False)),
+            enabled=bool(getattr(args, "intake_enabled", False)),
             base_url=base_url,
             workspace=workspace,
             api_key=api_key,

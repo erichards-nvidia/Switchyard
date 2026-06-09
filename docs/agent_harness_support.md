@@ -15,11 +15,12 @@ Other versions may work but are not tested.
 ## Model requirements for agent harnesses
 
 Agent harnesses require **simultaneous streaming and tool calling**. The launcher selects
-a validated model by default; use a named preset for alternatives:
+a validated route by default; use `--model` or a routing-profile YAML for alternatives:
 
 ```bash
-switchyard launch claude                    # validated default
-switchyard launch claude --preset opus_kimi
+switchyard launch claude                                      # validated default
+switchyard launch claude --model nvidia/moonshotai/kimi-k2.5 # single-model override
+switchyard --routing-profiles routes.yaml -- launch claude   # YAML route bundle
 ```
 
 If you pass `--model` explicitly, verify the model supports streaming + tool calling

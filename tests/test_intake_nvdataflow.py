@@ -12,13 +12,13 @@ from switchyard.cli.launchers.launch_intake_config import LaunchIntakeConfig
 
 
 def test_launch_args_resolve_project_from_flag() -> None:
-    args = argparse.Namespace(enable_intake=True, intake_nvdataflow_project="ipp-nova-tokenomics")
+    args = argparse.Namespace(intake_enabled=True, intake_nvdataflow_project="ipp-nova-tokenomics")
     resolved = IntakeCliConfig.from_launch_args(args, env={})
     assert resolved.nvdataflow_project == "ipp-nova-tokenomics"
 
 
 def test_launch_args_resolve_project_from_env() -> None:
-    args = argparse.Namespace(enable_intake=True, intake_nvdataflow_project=None)
+    args = argparse.Namespace(intake_enabled=True, intake_nvdataflow_project=None)
     resolved = IntakeCliConfig.from_launch_args(
         args, env={"SWITCHYARD_NVDATAFLOW_PROJECT": "from-env"}
     )
@@ -26,7 +26,7 @@ def test_launch_args_resolve_project_from_env() -> None:
 
 
 def test_flag_wins_over_env() -> None:
-    args = argparse.Namespace(enable_intake=True, intake_nvdataflow_project="from-flag")
+    args = argparse.Namespace(intake_enabled=True, intake_nvdataflow_project="from-flag")
     resolved = IntakeCliConfig.from_launch_args(
         args, env={"SWITCHYARD_NVDATAFLOW_PROJECT": "from-env"}
     )
@@ -40,7 +40,7 @@ def test_server_args_resolve_project() -> None:
 
 
 def test_project_absent_defaults_to_none() -> None:
-    args = argparse.Namespace(enable_intake=True, intake_nvdataflow_project=None)
+    args = argparse.Namespace(intake_enabled=True, intake_nvdataflow_project=None)
     resolved = IntakeCliConfig.from_launch_args(args, env={})
     assert resolved.nvdataflow_project is None
 

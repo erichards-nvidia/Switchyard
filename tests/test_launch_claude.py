@@ -439,7 +439,7 @@ class TestLaunchClaude:
             "launch", "claude",
             "--model", "nvidia/moonshotai/kimi-k2.5",
             "--api-key", "sk-test",
-            "--enable-intake",
+            "--intake-enabled",
             "--intake-base-url", "https://nmp.example",
             "--intake-api-key", "ci-token",
             "--intake-app", "cli-app",
