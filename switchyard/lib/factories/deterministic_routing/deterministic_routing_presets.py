@@ -56,8 +56,8 @@ _MODEL_OPUS_4_7_BEDROCK = "aws/anthropic/bedrock-claude-opus-4-7"
 # Inference Hub (matches ``RandomRoutingPresets.opus_nemotron_super``).
 _MODEL_NEMOTRON_3_SUPER_V3 = "nvidia/nvidia/nemotron-3-super-v3"
 
-# Classifier — cheap fast LLM (1M context, ~98% cache-hit discount).
-_MODEL_DEEPSEEK_V4_FLASH = "nvidia/deepseek-ai/deepseek-v4-flash"
+# Classifier — cheap fast LLM (Gemini 3.5 Flash on Vertex; fast + low-cost).
+_MODEL_GEMINI_3_5_FLASH = "gcp/google/gemini-3.5-flash"
 
 
 class DeterministicRoutingPresets:
@@ -76,7 +76,7 @@ class DeterministicRoutingPresets:
         ``_MODEL_OPUS_4_7_BEDROCK`` for the known MCP-tool-name-cap risk
         on Claude Code sessions with long MCP tool names).
         Weak: Nemotron-3 Super v3.
-        Classifier: DeepSeek V4 Flash.
+        Classifier: Gemini 3.5 Flash.
         Profile: ``coding_agent`` (SIMPLE+MEDIUM→weak, COMPLEX/REASONING→strong,
         with tool-planning escalation and high-confidence LLM alignment).
 
@@ -101,7 +101,7 @@ class DeterministicRoutingPresets:
             ),
             classifier=LlmTarget(
                 id="classifier",
-                model=_MODEL_DEEPSEEK_V4_FLASH,
+                model=_MODEL_GEMINI_3_5_FLASH,
                 format=BackendFormat.OPENAI,
                 api_key=api_key,
                 base_url=base_url,

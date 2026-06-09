@@ -146,7 +146,7 @@ routes:
       base_url: https://inference-api.nvidia.com/v1
       format: openai
     classifier:                            # optional
-      model: nvidia/deepseek-ai/deepseek-v4-flash
+      model: gcp/google/gemini-3.5-flash
       api_key: ${SWITCHYARD_CLASSIFIER_API_KEY}
       base_url: https://inference-api.nvidia.com/v1
       timeout_secs: 30.0

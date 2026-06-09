@@ -111,13 +111,13 @@ Switchyard translation is disabled.
 ## Run With Switchyard Routing
 
 Pass `--routing-profiles` to start Switchyard and route Harbor traffic through it. This smoke test
-uses `benchmark/routing-profiles/tb-lite-llm-classifier-opus-nemotron-deepseek.yaml`, an
+uses `benchmark/routing-profiles/tb-lite-llm-classifier-opus-nemotron-gemini.yaml`, an
 LLM-as-classifier profile for coding-agent tasks:
 
 ```bash
 bash benchmark/run-baseline.sh \
   --harbor-path benchmark/datasets/openthoughts-tblite-closed-book \
-  --routing-profiles benchmark/routing-profiles/tb-lite-llm-classifier-opus-nemotron-deepseek.yaml \
+  --routing-profiles benchmark/routing-profiles/tb-lite-llm-classifier-opus-nemotron-gemini.yaml \
   --model switchyard \
   --agent codex \
   --reasoning-effort xhigh \
@@ -126,13 +126,13 @@ bash benchmark/run-baseline.sh \
   --max-retries 0
 ```
 
-Use the route key from the YAML as `--model`. In this profile, the DeepSeek classifier selects the
+Use the route key from the YAML as `--model`. In this profile, the Gemini classifier selects the
 target tier for each request, then Switchyard routes to one of:
 
 - strong: `aws/anthropic/bedrock-claude-opus-4-7`
 - weak: `nvidia/nvidia/nemotron-3-super-120b-long-ctx`
 
-Classifier model: `nvidia/deepseek-ai/deepseek-v4-flash`.
+Classifier model: `gcp/google/gemini-3.5-flash`.
 
 To smoke-test a single-model Switchyard path instead, use one of:
 
@@ -153,7 +153,7 @@ Closed-book mode is the default:
 ```bash
 bash benchmark/run-baseline.sh \
   --harbor-path benchmark/datasets/openthoughts-tblite-closed-book \
-  --routing-profiles benchmark/routing-profiles/tb-lite-llm-classifier-opus-nemotron-deepseek.yaml \
+  --routing-profiles benchmark/routing-profiles/tb-lite-llm-classifier-opus-nemotron-gemini.yaml \
   --model switchyard \
   --agent codex \
   --n-tasks 1
@@ -169,7 +169,7 @@ Open-book mode keeps the same proxy path but broadens egress:
 bash benchmark/run-baseline.sh \
   --book-mode open \
   --harbor-path benchmark/datasets/openthoughts-tblite-closed-book \
-  --routing-profiles benchmark/routing-profiles/tb-lite-llm-classifier-opus-nemotron-deepseek.yaml \
+  --routing-profiles benchmark/routing-profiles/tb-lite-llm-classifier-opus-nemotron-gemini.yaml \
   --model switchyard \
   --agent codex \
   --n-tasks 1
@@ -201,7 +201,7 @@ Switchyard LLM-classifier routing:
 ```bash
 bash benchmark/run-baseline.sh \
   --harbor-path benchmark/datasets/openthoughts-tblite-closed-book \
-  --routing-profiles benchmark/routing-profiles/tb-lite-llm-classifier-opus-nemotron-deepseek.yaml \
+  --routing-profiles benchmark/routing-profiles/tb-lite-llm-classifier-opus-nemotron-gemini.yaml \
   --model switchyard \
   --agent codex \
   --reasoning-effort xhigh \

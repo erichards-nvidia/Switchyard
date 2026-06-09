@@ -131,7 +131,7 @@ def test_deterministic_launch_routes_use_preset_defaults() -> None:
     )
     assert config.strong.model == "aws/anthropic/bedrock-claude-opus-4-7"
     assert config.weak.model == "nvidia/nvidia/nemotron-3-super-v3"
-    assert config.classifier.model == "nvidia/deepseek-ai/deepseek-v4-flash"
+    assert config.classifier.model == "gcp/google/gemini-3.5-flash"
     assert config.profile_name == "coding_agent"
     assert config.classifier_min_confidence == 0.0
     assert config.preset == "coding_agent_default"

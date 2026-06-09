@@ -60,7 +60,7 @@ Pass the generated directory to the runner:
 ```bash
 bash benchmark/run-baseline.sh \
   --harbor-path benchmark/datasets/terminal-bench-closed-book \
-  --routing-profiles benchmark/routing-profiles/tb-lite-llm-classifier-opus-nemotron-deepseek.yaml \
+  --routing-profiles benchmark/routing-profiles/tb-lite-llm-classifier-opus-nemotron-gemini.yaml \
   --model switchyard \
   --agent codex \
   --n-tasks 1 \

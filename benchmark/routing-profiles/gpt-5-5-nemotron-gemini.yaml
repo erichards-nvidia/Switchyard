@@ -5,7 +5,7 @@
 # Run with:
 #   benchmark/run-baseline.sh \
 #     --harbor-path benchmark/datasets/openthoughts-tblite-closed-book \
-#     --routing-profiles benchmark/routing-profiles/tb-lite-llm-classifier-opus-nemotron-deepseek.yaml \
+#     --routing-profiles benchmark/routing-profiles/tb-lite-llm-classifier-opus-nemotron-gemini.yaml \
 #     --model switchyard
 
 routes:
@@ -15,24 +15,21 @@ routes:
     enable_stats: true
     fallback_target_on_evict: strong
     strong:
-      model: aws/anthropic/bedrock-claude-opus-4-7
+      model: azure/openai/gpt-5.5
       api_key: ${NVIDIA_API_KEY}
       base_url: https://inference-api.nvidia.com/v1
-      format: anthropic
+      format: openai
       timeout_secs: 600
       extra_body:
-        thinking:
-          type: adaptive
-        output_config:
-          effort: high
+        reasoning_effort: high
     weak:
-      model: nvidia/deepseek-ai/deepseek-v4-pro
+      model: nvidia/nvidia/nemotron-3-super-120b-long-ctx
       api_key: ${NVIDIA_API_KEY}
       base_url: https://inference-api.nvidia.com/v1
       format: openai
       timeout_secs: 600
     classifier:
-      model: nvidia/deepseek-ai/deepseek-v4-flash
+      model: gcp/google/gemini-3.5-flash
       api_key: ${NVIDIA_API_KEY}
       base_url: https://inference-api.nvidia.com/v1
       timeout_secs: 30

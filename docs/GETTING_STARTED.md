@@ -176,7 +176,7 @@ routes:
     weak:
       model: nvidia/nvidia/nemotron-3-super-v3
     classifier:
-      model: nvidia/deepseek-ai/deepseek-v4-flash
+      model: gcp/google/gemini-3.5-flash
       api_key: ${NVIDIA_API_KEY}
       base_url: https://inference-api.nvidia.com/v1
       min_confidence: 0.0
@@ -215,7 +215,7 @@ routes:
       base_url: http://localhost:8000/v1  # your local server
       api_key: dummy                      # a no-auth local server ignores this
     classifier:
-      model: nvidia/deepseek-ai/deepseek-v4-flash
+      model: gcp/google/gemini-3.5-flash
       api_key: ${NVIDIA_API_KEY}
       base_url: https://inference-api.nvidia.com/v1
 ```

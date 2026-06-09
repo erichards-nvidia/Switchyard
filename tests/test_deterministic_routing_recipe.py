@@ -322,4 +322,4 @@ class TestPresetIntegration:
         assert config.profile_name == "coding_agent"
         assert config.strong.model == "aws/anthropic/bedrock-claude-opus-4-7"
         assert config.weak.model == "nvidia/nvidia/nemotron-3-super-v3"
-        assert config.classifier.model == "nvidia/deepseek-ai/deepseek-v4-flash"
+        assert config.classifier.model == "gcp/google/gemini-3.5-flash"

@@ -52,7 +52,7 @@ With **zero flags**, `launch claude`, `launch codex`, and `launch openclaw` defa
 
 - **Strong:** Claude Opus 4.7 (`aws/anthropic/bedrock-claude-opus-4-7`)
 - **Weak:** Nemotron-3 Super v3 (`nvidia/nvidia/nemotron-3-super-v3`)
-- **Classifier:** DeepSeek V4 Flash (`nvidia/deepseek-ai/deepseek-v4-flash`)
+- **Classifier:** Gemini 3.5 Flash (`gcp/google/gemini-3.5-flash`)
 
 Override any tier with `--weak-model` / `--classifier-model` / `--profile` / `--classifier-min-confidence`. To opt out of LLM-as-classifier routing entirely, pass `--model` (single-model passthrough) or `--routing-profiles` (a YAML route bundle):
 
@@ -136,7 +136,7 @@ routes:
       id: weak
       model: nvidia/nvidia/nemotron-3-super-v3
     classifier:                        # optional — omit to use signals only
-      model: nvidia/deepseek-ai/deepseek-v4-flash
+      model: gcp/google/gemini-3.5-flash
 
   # type: latency_service — picks the lowest-latency healthy endpoint from a pool.
   latency-aware:
@@ -303,7 +303,7 @@ routes:
       id: weak
       model: nvidia/nvidia/nemotron-3-super-v3
     classifier:                        # optional — omit to use signals only
-      model: nvidia/deepseek-ai/deepseek-v4-flash
+      model: gcp/google/gemini-3.5-flash
 ```
 ```bash
 curl -X POST http://localhost:4000/v1/chat/completions \

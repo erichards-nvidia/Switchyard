@@ -234,8 +234,7 @@ def _add_launch_deterministic_override_args(parser: argparse.ArgumentParser) -> 
         default=None,
         help=(
             "Override the classifier LLM. Defaults to "
-            "nvidia/deepseek-ai/deepseek-v4-flash (cheap + fast + 1M "
-            "context)."
+            "gcp/google/gemini-3.5-flash (cheap + fast)."
         ),
     )
     parser.add_argument(

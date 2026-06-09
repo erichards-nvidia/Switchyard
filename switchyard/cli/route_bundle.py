@@ -980,7 +980,7 @@ def _cascade_switchyard(
           strong: <target spec>                # e.g. { id: strong, model: ..., api_key: ..., format: anthropic }
           weak:   <target spec>                # e.g. { id: weak,   model: ..., api_key: ..., format: openai }
           classifier:                          # optional; omit to skip the LLM fallback
-            model: nvidia/deepseek-ai/deepseek-v4-flash
+            model: gcp/google/gemini-3.5-flash
             api_key: ${SWITCHYARD_CLASSIFIER_API_KEY}
             base_url: https://inference-api.nvidia.com/v1
             timeout_secs: 30.0

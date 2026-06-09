@@ -113,6 +113,20 @@ MODEL_PRICING: dict[str, ModelPriceData] = {
     "deepseek-v4-flash": ModelPriceData(
         input=0.14, output=0.28, cached=0.0028, cache_write=0.14,
     ),
+    # Gemini 3.5 Flash — Google Vertex global list price (ai.google.dev):
+    # input $1.50, output $9.00, cache-read $0.15 (90% off input). The
+    # default LLM-classifier model (gcp wire). No per-token cache-write
+    # premium (cache storage is billed per-hour, not per-token), so
+    # cache_write = input. Non-global regions run ~10% higher ($1.65/$9.90).
+    "gcp/google/gemini-3.5-flash": ModelPriceData(
+        input=1.50, output=9.00, cached=0.15, cache_write=1.50,
+    ),
+    "openai/gcp/google/gemini-3.5-flash": ModelPriceData(
+        input=1.50, output=9.00, cached=0.15, cache_write=1.50,
+    ),
+    "gemini-3.5-flash": ModelPriceData(
+        input=1.50, output=9.00, cached=0.15, cache_write=1.50,
+    ),
     # DeepSeek V4 Pro — official api-docs.deepseek.com standard list
     # price (post-promo). 1.6T total / 49B active, 1M-token context
     # window. Pro tier is currently under a 75% promotional discount
