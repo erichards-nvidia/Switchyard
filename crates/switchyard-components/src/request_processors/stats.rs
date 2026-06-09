@@ -6,16 +6,32 @@
 use async_trait::async_trait;
 use switchyard_core::{ChatRequest, ProxyContext, RequestProcessor, Result};
 
-use crate::stats::StatsRequestStart;
+use crate::stats::{prefix_probe, StatsRequestStart};
 
-/// Records request start time for end-to-end latency accounting.
+/// Records request start time, and optionally the prefix fingerprints used for
+/// switch-aware theoretical cache eligibility (gated, since fingerprinting hashes
+/// the full prompt each turn and the per-model seen-sets grow over a run).
 #[derive(Clone, Copy, Debug, Default)]
-pub struct StatsRequestProcessor;
+pub struct StatsRequestProcessor {
+    track_cache_eligibility: bool,
+}
+
+impl StatsRequestProcessor {
+    /// Creates a processor; `track_cache_eligibility` gates prefix fingerprinting.
+    pub fn new(track_cache_eligibility: bool) -> Self {
+        Self {
+            track_cache_eligibility,
+        }
+    }
+}
 
 #[async_trait]
 impl RequestProcessor for StatsRequestProcessor {
     async fn process(&self, ctx: &mut ProxyContext, request: ChatRequest) -> Result<ChatRequest> {
         ctx.insert(StatsRequestStart::now());
+        if self.track_cache_eligibility {
+            ctx.insert(prefix_probe(request.body()));
+        }
         Ok(request)
     }
 }

@@ -43,6 +43,7 @@ fn openai_inclusive_shape_extracts_prompt_as_inclusive_total() {
             cached_tokens: 100,
             cache_creation_tokens: 50,
             reasoning_tokens: 0,
+            cacheable_prompt_tokens: 0,
         }
     );
 }
@@ -68,6 +69,7 @@ fn anthropic_sibling_shape_sums_into_inclusive_prompt_total() {
             cached_tokens: 100,
             cache_creation_tokens: 50,
             reasoning_tokens: 0,
+            cacheable_prompt_tokens: 0,
         }
     );
 }
@@ -118,6 +120,7 @@ fn anthropic_without_cache_fields_keeps_prompt_equal_to_input() {
             cached_tokens: 0,
             cache_creation_tokens: 0,
             reasoning_tokens: 0,
+            cacheable_prompt_tokens: 0,
         }
     );
 }
@@ -138,6 +141,7 @@ fn openai_without_prompt_tokens_details_keeps_cache_counts_zero() {
             cached_tokens: 0,
             cache_creation_tokens: 0,
             reasoning_tokens: 0,
+            cacheable_prompt_tokens: 0,
         }
     );
 }

@@ -3,7 +3,10 @@
 
 use std::thread;
 
-use switchyard_components::{ModelStatsSnapshot, StatsAccumulator, StatsSnapshot, TokenUsage};
+use serde_json::json;
+use switchyard_components::{
+    prefix_probe, ModelStatsSnapshot, StatsAccumulator, StatsSnapshot, TokenUsage,
+};
 use switchyard_core::{Result, SwitchyardError};
 
 #[test]
@@ -23,6 +26,7 @@ fn accumulator_snapshot_starts_zero_and_reset_clears_all_state() -> Result<()> {
             cached_tokens: 2,
             cache_creation_tokens: 1,
             reasoning_tokens: 3,
+            cacheable_prompt_tokens: 0,
         },
         Some(20.0),
         Some(7.5),
@@ -50,6 +54,7 @@ fn accumulator_matches_python_two_tier_snapshot_contract() -> Result<()> {
             cached_tokens: 10,
             cache_creation_tokens: 5,
             reasoning_tokens: 3,
+            cacheable_prompt_tokens: 90,
         },
         Some(20.0),
         Some(8.0),
@@ -85,6 +90,7 @@ fn accumulator_matches_python_two_tier_snapshot_contract() -> Result<()> {
     assert_eq!(strong.avg_prompt_tokens, 100.0);
     assert_eq!(strong.avg_completion_tokens, 25.0);
     assert_eq!(strong.cache_hit_rate, 0.1);
+    assert_eq!(strong.theoretical_cache_hit_rate, 0.9);
 
     let strong_tier = snapshot
         .tiers
@@ -101,6 +107,83 @@ fn accumulator_matches_python_two_tier_snapshot_contract() -> Result<()> {
     assert_eq!(weak_tier.model, "weak/model");
     assert_eq!(weak_tier.prompt_tokens, 40);
     assert_eq!(weak_tier.completion_tokens, 5);
+    Ok(())
+}
+
+// Switch-aware theoretical: cold on switch-in, partial credit on switching back.
+#[test]
+fn theoretical_is_switch_aware_across_a_model_switch_and_back() -> Result<()> {
+    let acc = StatsAccumulator::new();
+    // One nested conversation; equal-length turns so fractions are exact.
+    let turn = |content: &[&str]| {
+        let messages: Vec<_> = content
+            .iter()
+            .map(|c| json!({"role": "user", "content": c}))
+            .collect();
+        prefix_probe(&json!({ "messages": messages }))
+    };
+    let p1 = turn(&["aaaa"]);
+    let p2 = turn(&["aaaa", "bbbb"]);
+    let p3 = turn(&["aaaa", "bbbb", "cccc"]);
+    let p4 = turn(&["aaaa", "bbbb", "cccc", "dddd"]);
+
+    // strong serves turns 1-2: cold first sight, then the turn-1 prefix is eligible.
+    assert_eq!(acc.prefix_eligibility("strong", &p1), 0.0);
+    assert_eq!(acc.prefix_eligibility("strong", &p2), 0.5);
+
+    // switch to weak at turn 3: weak's cache is empty.
+    assert_eq!(acc.prefix_eligibility("weak", &p3), 0.0);
+
+    // back to strong at turn 4: it saw turns 1-2 but not turn 3 (weak's) -> 2/4.
+    assert_eq!(acc.prefix_eligibility("strong", &p4), 0.5);
+    Ok(())
+}
+
+// Cache stats are attributed per model across an N-model rotation.
+#[test]
+fn cache_stats_are_per_model_across_multi_model_rotation() -> Result<()> {
+    let accumulator = StatsAccumulator::new();
+
+    // Three models each entered cold (full re-warm).
+    for (model, tier) in [
+        ("model/a", "strong"),
+        ("model/b", "weak"),
+        ("model/c", "third"),
+    ] {
+        accumulator.record_usage(
+            model,
+            TokenUsage {
+                prompt_tokens: 100,
+                cache_creation_tokens: 100,
+                ..TokenUsage::default()
+            },
+            None,
+            None,
+            Some(tier),
+        )?;
+    }
+    // a and b take a second, warm turn served from cache; c stays cold.
+    for model in ["model/a", "model/b"] {
+        accumulator.record_usage(
+            model,
+            TokenUsage {
+                prompt_tokens: 100,
+                cached_tokens: 100,
+                ..TokenUsage::default()
+            },
+            None,
+            None,
+            None,
+        )?;
+    }
+
+    let snapshot = accumulator.snapshot()?;
+    let a = model_stats(&snapshot, "model/a")?;
+    assert_eq!(a.cache_hit_rate, 0.5);
+    assert_eq!(a.cache_creation_tokens, 100);
+    let c = model_stats(&snapshot, "model/c")?;
+    assert_eq!(c.cache_hit_rate, 0.0);
+    assert_eq!(c.cache_creation_tokens, 100);
     Ok(())
 }
 

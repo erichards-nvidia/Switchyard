@@ -10,7 +10,7 @@ use switchyard_core::{BoxResponseStream, ChatResponse, ProxyContext, ResponsePro
 
 use crate::stats::{
     openai_chat_usage_from_stream_event, openai_responses_usage_from_stream_event,
-    selected_stats_model, selected_stats_tier, usage_from_body, AnthropicStreamUsage,
+    selected_stats_model, selected_stats_tier, usage_from_body, AnthropicStreamUsage, PrefixProbe,
     StatsAccumulator, StatsBackendLatency, StatsRequestStart, TokenUsage,
 };
 
@@ -43,6 +43,11 @@ impl ResponseProcessor for StatsResponseProcessor {
         let tier = selected_stats_tier(ctx);
         let started_at = ctx.get::<StatsRequestStart>().copied();
         let backend_latency = ctx.get::<StatsBackendLatency>().copied();
+        // Switch-aware: eligible only against the prefixes this model has already seen.
+        let cache_eligible = ctx
+            .get::<PrefixProbe>()
+            .map(|probe| self.accumulator.prefix_eligibility(&model, probe))
+            .unwrap_or(0.0);
 
         match response {
             ChatResponse::OpenAiCompletion(response) => {
@@ -53,6 +58,7 @@ impl ResponseProcessor for StatsResponseProcessor {
                     started_at,
                     backend_latency,
                     tier.as_deref(),
+                    cache_eligible,
                 )?;
                 Ok(ChatResponse::OpenAiCompletion(response))
             }
@@ -64,6 +70,7 @@ impl ResponseProcessor for StatsResponseProcessor {
                     started_at,
                     backend_latency,
                     tier.as_deref(),
+                    cache_eligible,
                 )?;
                 Ok(ChatResponse::OpenAiResponsesCompletion(response))
             }
@@ -75,6 +82,7 @@ impl ResponseProcessor for StatsResponseProcessor {
                     started_at,
                     backend_latency,
                     tier.as_deref(),
+                    cache_eligible,
                 )?;
                 Ok(ChatResponse::AnthropicCompletion(response))
             }
@@ -86,6 +94,7 @@ impl ResponseProcessor for StatsResponseProcessor {
                     started_at,
                     backend_latency,
                     tier,
+                    cache_eligible,
                 )))
             }
             ChatResponse::OpenAiResponsesStream(stream) => Ok(ChatResponse::OpenAiResponsesStream(
@@ -96,6 +105,7 @@ impl ResponseProcessor for StatsResponseProcessor {
                     started_at,
                     backend_latency,
                     tier,
+                    cache_eligible,
                 ),
             )),
             ChatResponse::AnthropicStream(stream) => {
@@ -106,6 +116,7 @@ impl ResponseProcessor for StatsResponseProcessor {
                     started_at,
                     backend_latency,
                     tier,
+                    cache_eligible,
                 )))
             }
         }
@@ -119,6 +130,7 @@ fn wrap_openai_chat_stream(
     started_at: Option<StatsRequestStart>,
     backend_latency: Option<StatsBackendLatency>,
     tier: Option<String>,
+    cache_eligible: f64,
 ) -> BoxResponseStream {
     Box::pin(try_stream! {
         let mut committed = false;
@@ -133,6 +145,7 @@ fn wrap_openai_chat_stream(
                         started_at,
                         backend_latency,
                         tier.as_deref(),
+                        cache_eligible,
                     ), &model);
                     committed = true;
                 }
@@ -149,6 +162,7 @@ fn wrap_openai_responses_stream(
     started_at: Option<StatsRequestStart>,
     backend_latency: Option<StatsBackendLatency>,
     tier: Option<String>,
+    cache_eligible: f64,
 ) -> BoxResponseStream {
     Box::pin(try_stream! {
         let mut committed = false;
@@ -163,6 +177,7 @@ fn wrap_openai_responses_stream(
                         started_at,
                         backend_latency,
                         tier.as_deref(),
+                        cache_eligible,
                     ), &model);
                     committed = true;
                 }
@@ -179,6 +194,7 @@ fn wrap_anthropic_stream(
     started_at: Option<StatsRequestStart>,
     backend_latency: Option<StatsBackendLatency>,
     tier: Option<String>,
+    cache_eligible: f64,
 ) -> BoxResponseStream {
     Box::pin(try_stream! {
         let mut stream_usage = AnthropicStreamUsage::default();
@@ -192,6 +208,7 @@ fn wrap_anthropic_stream(
                     started_at,
                     backend_latency,
                     tier.as_deref(),
+                    cache_eligible,
                 ), &model);
             }
             yield event;
@@ -212,11 +229,13 @@ fn log_stream_record_result(result: Result<()>, model: &str) {
 fn record_usage(
     accumulator: &StatsAccumulator,
     model: &str,
-    usage: TokenUsage,
+    mut usage: TokenUsage,
     started_at: Option<StatsRequestStart>,
     backend_latency: Option<StatsBackendLatency>,
     tier: Option<&str>,
+    cache_eligible: f64,
 ) -> Result<()> {
+    usage.cacheable_prompt_tokens = (usage.prompt_tokens as f64 * cache_eligible).round() as u64;
     let total_latency_ms = started_at.map(StatsRequestStart::elapsed_ms);
     let backend_latency_ms = backend_latency.map(StatsBackendLatency::as_millis_f64);
     let routing_overhead_ms =

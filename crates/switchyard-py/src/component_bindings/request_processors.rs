@@ -9,7 +9,8 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use serde::Serialize;
 use switchyard_components::{
-    IntakeRequestProcessor, RandomRoutingRequestProcessor, StatsRequestProcessor,
+    tracking_enabled_from_env, IntakeRequestProcessor, RandomRoutingRequestProcessor,
+    StatsRequestProcessor,
 };
 use switchyard_core::RequestProcessor;
 
@@ -30,7 +31,8 @@ pub(crate) struct PyStatsRequestProcessor;
 impl PyStatsRequestProcessor {
     #[new]
     fn py_new() -> (Self, PyRequestProcessor) {
-        let processor: Arc<dyn RequestProcessor> = Arc::new(StatsRequestProcessor);
+        let processor: Arc<dyn RequestProcessor> =
+            Arc::new(StatsRequestProcessor::new(tracking_enabled_from_env()));
         (Self, PyRequestProcessor::from_native(processor))
     }
 

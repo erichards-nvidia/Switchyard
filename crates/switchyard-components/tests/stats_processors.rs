@@ -126,7 +126,7 @@ impl LlmBackend for FakeBackend {
 // Request stats should add timing state without changing the request.
 #[tokio::test]
 async fn request_processor_stamps_start_without_mutating_request() -> Result<()> {
-    let processor = StatsRequestProcessor;
+    let processor = StatsRequestProcessor::default();
     let request = ChatRequest::openai_chat(json!({"model": "client", "messages": []}));
     let mut ctx = ProxyContext::new();
 
@@ -145,7 +145,7 @@ async fn request_processor_stamps_start_without_mutating_request() -> Result<()>
 #[tokio::test]
 async fn full_stats_chain_shares_one_accumulator_across_all_components() -> Result<()> {
     let accumulator = StatsAccumulator::new();
-    let request_processor = StatsRequestProcessor;
+    let request_processor = StatsRequestProcessor::default();
     let backend = StatsLlmBackend::new(
         Arc::new(
             FakeBackend::success(ChatResponse::openai_completion(json!({
@@ -177,6 +177,66 @@ async fn full_stats_chain_shares_one_accumulator_across_all_components() -> Resu
     assert_eq!(model.calls, 1);
     assert_eq!(model.model_call_latency.count, 1);
     assert_eq!(model.total_latency.count, 1);
+    Ok(())
+}
+
+// Theoretical flows request -> ctx -> response -> snapshot, and is switch-aware:
+// a model only credits a prefix it has already been sent.
+#[tokio::test]
+async fn theoretical_cache_hit_rate_flows_through_the_chain() -> Result<()> {
+    let accumulator = StatsAccumulator::new();
+    let request_processor = StatsRequestProcessor::new(true);
+    let response_processor = StatsResponseProcessor::new(accumulator.clone());
+    // FakeBackend serves one response, so build a fresh one per turn.
+    let make_backend = || -> Result<StatsLlmBackend> {
+        Ok(StatsLlmBackend::new(
+            Arc::new(
+                FakeBackend::success(ChatResponse::openai_completion(json!({
+                    "usage": {"prompt_tokens": 100, "completion_tokens": 4}
+                })))
+                .with_selected_model(ModelId::new("served-model")?)
+                .with_tier("strong"),
+            ),
+            accumulator.clone(),
+        ))
+    };
+
+    // Turn 1: first sight of the conversation, nothing cached yet.
+    let mut ctx = ProxyContext::new();
+    let request = request_processor
+        .process(
+            &mut ctx,
+            ChatRequest::openai_chat(json!({
+                "model": "m",
+                "messages": [{"role": "user", "content": "aaaa"}],
+            })),
+        )
+        .await?;
+    let response = make_backend()?.call(&mut ctx, &request).await?;
+    response_processor.process(&mut ctx, response).await?;
+
+    // Turn 2: same model, the prior turn is re-presented, so half is eligible.
+    let mut ctx = ProxyContext::new();
+    let request = request_processor
+        .process(
+            &mut ctx,
+            ChatRequest::openai_chat(json!({
+                "model": "m",
+                "messages": [
+                    {"role": "user", "content": "aaaa"},
+                    {"role": "user", "content": "bbbb"},
+                ],
+            })),
+        )
+        .await?;
+    let response = make_backend()?.call(&mut ctx, &request).await?;
+    response_processor.process(&mut ctx, response).await?;
+
+    let snapshot = accumulator.snapshot()?;
+    let model = model_stats(&snapshot, "served-model")?;
+    assert_eq!(model.cache_hit_rate, 0.0);
+    // Turn 1 cold (0/100) + turn 2 half (50/100) = 50 over 200 prompt tokens.
+    assert_eq!(model.theoretical_cache_hit_rate, 0.25);
     Ok(())
 }
 
@@ -779,7 +839,7 @@ impl LlmBackend for TierSwitchingBackend {
 async fn evict_and_reroute_attributes_error_to_weak_and_success_to_strong() -> Result<()> {
     let accumulator = StatsAccumulator::new();
     let profile = Profile::builder()
-        .request_processor(Arc::new(StatsRequestProcessor))
+        .request_processor(Arc::new(StatsRequestProcessor::default()))
         .request_processor(Arc::new(PickWeak))
         .backend(Arc::new(StatsLlmBackend::new(
             Arc::new(TierSwitchingBackend),

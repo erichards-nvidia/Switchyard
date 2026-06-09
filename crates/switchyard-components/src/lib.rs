@@ -37,7 +37,8 @@ pub use response_processors::{
     IntakeResponseProcessor, ResponseSignalCollector, StatsResponseProcessor,
 };
 pub use stats::{
-    ClassifierStatsSnapshot, CostBreakdown, CostEstimate, LatencyHistogramSnapshot,
-    ModelStatsSnapshot, StatsAccumulator, StatsBackendLatency, StatsRequestStart, StatsRouteLabel,
-    StatsSnapshot, TierStatsSnapshot, TokenTotals, TokenUsage,
+    prefix_probe, tracking_enabled_from_env, ClassifierStatsSnapshot, CostBreakdown, CostEstimate,
+    LatencyHistogramSnapshot, ModelStatsSnapshot, PrefixProbe, StatsAccumulator,
+    StatsBackendLatency, StatsRequestStart, StatsRouteLabel, StatsSnapshot, TierStatsSnapshot,
+    TokenTotals, TokenUsage,
 };

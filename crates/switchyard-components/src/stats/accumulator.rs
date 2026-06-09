@@ -4,7 +4,7 @@
 //! Thread-safe stats accumulator and serializable snapshot schema.
 
 use std::cmp::{Ordering, Reverse};
-use std::collections::{btree_map::Entry, BTreeMap, BinaryHeap};
+use std::collections::{btree_map::Entry, BTreeMap, BinaryHeap, HashSet};
 use std::sync::Arc;
 
 use parking_lot::{Mutex, MutexGuard};
@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use switchyard_core::Result;
 
 use super::cost::{estimate_cost, CostEstimate};
-use super::TokenUsage;
+use super::{PrefixProbe, TokenUsage};
 
 const MAX_LATENCY_SAMPLES: usize = 10_000;
 
@@ -69,6 +69,20 @@ impl StatsAccumulator {
         Ok(())
     }
 
+    /// Returns the cache-eligible fraction for `model` and records the prefix as seen.
+    ///
+    /// Switch-aware: a prefix counts only if this model was previously sent it, so a
+    /// switch to a cold model yields 0 and a return credits only the shared prefix.
+    pub fn prefix_eligibility(&self, model: &str, probe: &PrefixProbe) -> f64 {
+        let mut inner = self.lock();
+        let stats = inner.model_stats_mut(model.to_string());
+        let fraction = probe.eligible_fraction(&stats.seen_prefixes);
+        if let Some(hash) = probe.full_hash() {
+            stats.seen_prefixes.insert(hash);
+        }
+        fraction
+    }
+
     /// Records token usage and end-to-end latency for a completed response.
     pub fn record_usage(
         &self,
@@ -89,6 +103,9 @@ impl StatsAccumulator {
             stats.cache_creation_tokens = stats
                 .cache_creation_tokens
                 .saturating_add(usage.cache_creation_tokens);
+            stats.cacheable_prompt_tokens = stats
+                .cacheable_prompt_tokens
+                .saturating_add(usage.cacheable_prompt_tokens);
             stats.reasoning_tokens = stats
                 .reasoning_tokens
                 .saturating_add(usage.reasoning_tokens);
@@ -357,6 +374,12 @@ fn build_model_snapshots(
         } else {
             round4(stats.cached_tokens as f64 / stats.prompt_tokens as f64)
         };
+        // Switch-aware ceiling: prefix this model had already seen; gap to actual is the backend.
+        let theoretical_cache_hit_rate = if stats.prompt_tokens == 0 {
+            0.0
+        } else {
+            round4(stats.cacheable_prompt_tokens as f64 / stats.prompt_tokens as f64)
+        };
 
         models.insert(
             model.clone(),
@@ -374,6 +397,7 @@ fn build_model_snapshots(
                 avg_prompt_tokens,
                 avg_completion_tokens,
                 cache_hit_rate,
+                theoretical_cache_hit_rate,
                 model_call_latency: stats.model_call_latency.snapshot(),
                 total_latency: stats.total_latency.snapshot(),
                 tier: stats.tier.clone(),
@@ -423,7 +447,10 @@ struct ModelStats {
     completion_tokens: u64,
     cached_tokens: u64,
     cache_creation_tokens: u64,
+    cacheable_prompt_tokens: u64,
     reasoning_tokens: u64,
+    /// Prefix fingerprints this model has been sent; basis for switch-aware theoretical.
+    seen_prefixes: HashSet<u64>,
     model_call_latency: LatencyHistogram,
     total_latency: LatencyHistogram,
     tier: Option<String>,
@@ -603,6 +630,8 @@ pub struct ModelStatsSnapshot {
     pub avg_prompt_tokens: f64,
     pub avg_completion_tokens: f64,
     pub cache_hit_rate: f64,
+    /// Switch-aware ceiling: fraction of the prompt this model had already been sent.
+    pub theoretical_cache_hit_rate: f64,
     pub model_call_latency: LatencyHistogramSnapshot,
     pub total_latency: LatencyHistogramSnapshot,
     pub tier: Option<String>,

@@ -101,6 +101,7 @@ impl PyStatsAccumulator {
                 cached_tokens,
                 cache_creation_tokens,
                 reasoning_tokens,
+                cacheable_prompt_tokens: 0,
             };
             accumulator
                 .record_usage(
@@ -143,6 +144,7 @@ impl PyStatsAccumulator {
                 cached_tokens,
                 cache_creation_tokens,
                 reasoning_tokens,
+                cacheable_prompt_tokens: 0,
             };
             accumulator
                 .record_classifier_usage(model, usage, latency_ms)
@@ -192,6 +194,7 @@ impl PyStatsAccumulator {
                 cached_tokens,
                 cache_creation_tokens,
                 reasoning_tokens,
+                cacheable_prompt_tokens: 0,
             };
             accumulator
                 .record_planner_usage(model, usage, latency_ms)

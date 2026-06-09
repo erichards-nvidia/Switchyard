@@ -15,6 +15,9 @@ pub struct TokenUsage {
     pub cached_tokens: u64,
     pub cache_creation_tokens: u64,
     pub reasoning_tokens: u64,
+    /// Set by the stats response processor, not by provider usage extraction.
+    #[serde(default)]
+    pub cacheable_prompt_tokens: u64,
 }
 
 impl TokenUsage {
@@ -102,6 +105,7 @@ impl AnthropicStreamUsage {
                     cached_tokens: self.cache_read_input_tokens,
                     cache_creation_tokens: self.cache_creation_input_tokens,
                     reasoning_tokens: 0,
+                    cacheable_prompt_tokens: 0,
                 })
             }
             _ => None,
