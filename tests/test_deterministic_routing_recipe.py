@@ -323,3 +323,11 @@ class TestPresetIntegration:
         assert config.strong.model == "aws/anthropic/bedrock-claude-opus-4-7"
         assert config.weak.model == "nvidia/nvidia/nemotron-3-super-v3"
         assert config.classifier.model == "gcp/google/gemini-3.5-flash"
+
+    def test_claude_strong_tier_defaults_to_auto_for_caching(self) -> None:
+        # Strong tier must take the native /v1/messages path so Claude prompt
+        # caching engages; OPENAI translation strips cache_control.
+        config = DeterministicRoutingPresets.coding_agent_default(api_key="nvapi-test")
+        assert config.strong.format is BackendFormat.AUTO
+        assert config.weak.format is BackendFormat.OPENAI
+        assert config.classifier.format is BackendFormat.OPENAI

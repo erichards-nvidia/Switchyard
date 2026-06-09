@@ -44,6 +44,8 @@ EOF
 switchyard --routing-profiles routes.yaml -- configure
 ```
 
+> **Caching note.** For Claude/Anthropic tiers, set `format: anthropic` (or `auto`). The native `/v1/messages` path preserves `cache_control`, which is what enables prompt caching. `format: openai` routes Claude through OpenAI-format translation that strips `cache_control`: the request still succeeds, but caching silently never engages and you pay full input price. `auto` probes the endpoint and picks the native path when it is available, falling back to `openai`.
+
 Inspect what was saved:
 
 ```bash

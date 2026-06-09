@@ -86,7 +86,8 @@ class DeterministicRoutingPresets:
             strong=LlmTarget(
                 id="strong",
                 model=_MODEL_OPUS_4_7_BEDROCK,
-                format=BackendFormat.OPENAI,
+                # AUTO probes /v1/messages so Claude prompt caching engages; OPENAI strips cache_control.
+                format=BackendFormat.AUTO,
                 api_key=api_key,
                 base_url=base_url,
                 timeout_secs=timeout_secs,
