@@ -59,6 +59,7 @@ import os
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
+from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
 from switchyard.cli.command_utils import (
@@ -620,10 +621,34 @@ def _cmd_verify(args: argparse.Namespace) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _switchyard_version() -> str:
+    """Resolve the installed Switchyard version for ``--version``.
+
+    Reads the version from the installed package metadata (ultimately the
+    ``version`` field in ``pyproject.toml``), matching the runtime lookup in
+    ``intake_payload_builder``. Falls back to the static ``__version__``
+    constant when the package is not installed (e.g. running from a source
+    checkout that was never built), which the release tooling keeps in sync
+    with ``pyproject.toml``.
+    """
+    try:
+        return version("switchyard")
+    except PackageNotFoundError:
+        from switchyard import __version__
+
+        return __version__
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="switchyard",
         description="Switchyard — chain-based LLM proxy server CLI",
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"%(prog)s {_switchyard_version()}",
+        help="Print the installed Switchyard version and exit.",
     )
     parser.add_argument(
         "--routing-profiles", "-c",

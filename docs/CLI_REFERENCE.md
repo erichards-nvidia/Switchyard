@@ -13,6 +13,15 @@ This page is the canonical reference for every `switchyard` subcommand. It mirro
 | [`configure`](#switchyard-configure) | Both | Persists user-level defaults under `~/.config/switchyard/` (provider credentials, per-launcher model defaults, saved routing-profile path). With `--show`, also prints resolved provider, API-key source, and harness binary paths (and optional `GET /models` probe via `--check`). With `--list-models`, also prints a ranked / searchable list of the backend's models. |
 | [`verify`](#switchyard-verify) | Ops | Sequenced pass/fail checklist for proxy + backend only. K8s readiness probe / CI install gate. No harness binary required. For harness-driven smoke tests, see `launch {claude,codex,openclaw} --smoke`. |
 
+## Global flags
+
+These apply to the top-level `switchyard` command, before any verb.
+
+| Flag | Purpose |
+|---|---|
+| `--version` | Print the installed Switchyard version (`switchyard X.Y.Z`) and exit. Reads the version from the installed package metadata. |
+| `--routing-profiles PATH` / `-c PATH` | [Routing](#routing) bundle applied to `serve`, `launch`, and `configure`. Pass before the verb; separate with `--` for clarity. |
+
 ## Cross-cutting flag families
 
 Most flags appear on more than one verb. Definitions live here so the per-verb sections can stay short.
