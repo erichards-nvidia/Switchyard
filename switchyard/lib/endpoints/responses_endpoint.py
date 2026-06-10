@@ -30,6 +30,7 @@ from switchyard.lib.endpoints.dispatch import dispatch_chat_request
 from switchyard.lib.endpoints.sse_helpers import iter_preframed_sse
 from switchyard.lib.endpoints.upstream_error import (
     context_exhausted_response,
+    runtime_error_response,
     upstream_response_from_ctx,
 )
 from switchyard.lib.proxy_context import ProxyContext
@@ -77,7 +78,7 @@ class ResponsesEndpoint(NemoSwitchyardEndpoint):
                 if upstream is not None:
                     return upstream
                 log.exception("POST /v1/responses chain raised model=%s", model)
-                raise
+                return runtime_error_response(exc, inbound="openai-responses")
 
             if isinstance(result, Response):
                 return result

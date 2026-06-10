@@ -32,6 +32,7 @@ from switchyard.lib.endpoints.dispatch import dispatch_chat_request
 from switchyard.lib.endpoints.sse_helpers import iter_anthropic_sse
 from switchyard.lib.endpoints.upstream_error import (
     context_exhausted_response,
+    runtime_error_response,
     upstream_response_from_ctx,
 )
 from switchyard.lib.proxy_context import ProxyContext
@@ -99,7 +100,7 @@ class AnthropicMessagesEndpoint(NemoSwitchyardEndpoint):
                 if upstream is not None:
                     return upstream
                 log.exception("POST /v1/messages chain raised model=%s", model)
-                raise
+                return runtime_error_response(exc, inbound="anthropic")
 
             if isinstance(result, Response):
                 return result

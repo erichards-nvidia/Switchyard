@@ -117,6 +117,34 @@ def _anthropic_error_content(status: int, body: object) -> dict[str, object]:
     }
 
 
+def runtime_error_response(exc: BaseException, inbound: Inbound) -> JSONResponse:
+    """Translate an unhandled chain/runtime failure into the client error envelope.
+
+    Upstream non-HTTP failures (for example SDK/network ``RuntimeError``s)
+    do not carry a provider status/body to pass through, but LLM clients still
+    expect a JSON error object rather than FastAPI's plain-text 500.
+    """
+    message = str(exc) or type(exc).__name__
+    if inbound == "anthropic":
+        return JSONResponse(
+            status_code=500,
+            content={
+                "type": "error",
+                "error": {"type": "upstream_error", "message": message},
+            },
+        )
+    return JSONResponse(
+        status_code=500,
+        content={
+            "error": {
+                "message": message,
+                "type": "upstream_error",
+                "code": "upstream_runtime_error",
+            }
+        },
+    )
+
+
 def context_exhausted_response(exc: BaseException, inbound: Inbound) -> JSONResponse:
     """Translate :class:`SwitchyardContextPoolExhaustedError` into a 400 in the
     client's wire format.

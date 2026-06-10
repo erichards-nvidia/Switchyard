@@ -22,6 +22,7 @@ Streaming contract:
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import APIRouter, Body, Request
@@ -32,6 +33,7 @@ from switchyard.lib.endpoints.dispatch import dispatch_chat_request
 from switchyard.lib.endpoints.sse_helpers import iter_chat_completion_sse
 from switchyard.lib.endpoints.upstream_error import (
     context_exhausted_response,
+    runtime_error_response,
     upstream_response_from_ctx,
 )
 from switchyard.lib.proxy_context import CTX_CALLER_API_KEY, ProxyContext
@@ -44,6 +46,9 @@ from switchyard_rust.core import ChatRequest, SwitchyardContextPoolExhaustedErro
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
+
+
+log = logging.getLogger(__name__)
 
 
 class OpenAIChatEndpoint(NemoSwitchyardEndpoint):
@@ -89,7 +94,8 @@ class OpenAIChatEndpoint(NemoSwitchyardEndpoint):
                 upstream = upstream_response_from_ctx(ctx, inbound="openai", exc=exc)
                 if upstream is not None:
                     return upstream
-                raise
+                log.exception("POST /v1/chat/completions chain raised")
+                return runtime_error_response(exc, inbound="openai")
 
             if isinstance(result, Response):
                 return result

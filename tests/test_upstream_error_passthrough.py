@@ -17,6 +17,7 @@ structured response instead of FastAPI's default plain-text 500.
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -35,7 +36,10 @@ from switchyard.lib.config.latency_service_backend_config import (
     LatencyServiceBackendConfig,
     LatencyServiceEndpoint,
 )
-from switchyard.lib.endpoints.upstream_error import upstream_response_from_ctx
+from switchyard.lib.endpoints.upstream_error import (
+    runtime_error_response,
+    upstream_response_from_ctx,
+)
 from switchyard.lib.proxy_context import (
     CTX_UPSTREAM_HTTP_BODY,
     CTX_UPSTREAM_HTTP_STATUS,
@@ -139,6 +143,27 @@ class TestUpstreamResponseFromCtx:
         ctx.metadata[CTX_UPSTREAM_HTTP_STATUS] = "401"  # wrong type — ignore
 
         assert upstream_response_from_ctx(ctx) is None
+
+    def test_runtime_error_uses_openai_error_envelope(self) -> None:
+        response = runtime_error_response(RuntimeError("connection refused"), "openai")
+
+        assert response.status_code == 500
+        assert response.headers["content-type"].startswith("application/json")
+        body = json.loads(response.body)
+        assert body["error"]["message"] == "connection refused"
+        assert body["error"]["type"] == "upstream_error"
+        assert body["error"]["code"] == "upstream_runtime_error"
+
+    def test_runtime_error_uses_anthropic_error_envelope(self) -> None:
+        response = runtime_error_response(RuntimeError("connection refused"), "anthropic")
+
+        assert response.status_code == 500
+        assert response.headers["content-type"].startswith("application/json")
+        body = json.loads(response.body)
+        assert body == {
+            "type": "error",
+            "error": {"type": "upstream_error", "message": "connection refused"},
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -285,14 +310,10 @@ def test_upstream_429_passes_through_as_429(
     assert response.status_code == 429
 
 
-def test_non_http_error_still_returns_500(
+def test_non_http_error_returns_wrapped_500(
     latency_service_app: tuple[FastAPI, LatencyServiceLLMBackend],
 ) -> None:
-    """Errors without an upstream HTTP status (e.g. connection refused) stay 500.
-
-    The passthrough only triggers when the Python backend stashed a real
-    upstream status — otherwise the original 500 semantics are preserved.
-    """
+    """Errors without an upstream HTTP status still return a JSON error envelope."""
     app, backend = latency_service_app
     backend._clients["model-A"].acompletion = AsyncMock(
         side_effect=RuntimeError("connection refused"),
@@ -305,6 +326,11 @@ def test_non_http_error_still_returns_500(
         )
 
     assert response.status_code == 500
+    assert response.headers["content-type"].startswith("application/json")
+    body = response.json()
+    assert body["error"]["type"] == "upstream_error"
+    assert body["error"]["code"] == "upstream_runtime_error"
+    assert "connection refused" in body["error"]["message"]
 
 
 # ---------------------------------------------------------------------------

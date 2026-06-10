@@ -430,10 +430,12 @@ class TestInferenceE2E:
                 "messages": [{"role": "user", "content": "hello"}],
             },
         )
-        assert resp.status_code != 200, (
-            f"Backend raised but request returned 200: body={resp.text!r}"
-        )
-        assert resp.status_code >= 500
+        assert resp.status_code == 500
+        assert resp.headers["content-type"].startswith("application/json")
+        body = resp.json()
+        assert body["error"]["type"] == "upstream_error"
+        assert body["error"]["code"] == "upstream_runtime_error"
+        assert "backend boom" in body["error"]["message"]
 
 
 class TestToolCallRoundTrip:
