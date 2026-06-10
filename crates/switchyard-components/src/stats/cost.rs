@@ -176,6 +176,19 @@ fn raw_model_price(model: &str) -> Option<ModelPrice> {
             cached: 0.0145,
             cache_write: 1.74,
         },
+        // Gemini 3.5 Flash — Google Vertex global list price (ai.google.dev):
+        // input $1.50, output $9.00, cache-read $0.15 (90% off input). The
+        // default LLM-classifier model (gcp wire). No per-token cache-write
+        // premium (cache storage is billed per-hour, not per-token), so
+        // cache_write = input.
+        "gcp/google/gemini-3.5-flash"
+        | "openai/gcp/google/gemini-3.5-flash"
+        | "gemini-3.5-flash" => ModelPrice {
+            input: 1.50,
+            output: 9.00,
+            cached: 0.15,
+            cache_write: 1.50,
+        },
         "aws/anthropic/bedrock-claude-opus-4-7"
         | "aws/anthropic/bedrock-claude-opus-4-6"
         | "aws/anthropic/bedrock-claude-opus-4-5"
@@ -211,4 +224,32 @@ fn raw_model_price(model: &str) -> Option<ModelPrice> {
 
 fn round6(value: f64) -> f64 {
     (value * 1_000_000.0).round() / 1_000_000.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gemini_3_5_flash_is_priced() {
+        // The default LLM-classifier model must not silently cost $0.
+        for model in [
+            "gcp/google/gemini-3.5-flash",
+            "openai/gcp/google/gemini-3.5-flash",
+            "gemini-3.5-flash",
+        ] {
+            assert!(has_model_price(model), "{model} should be priced");
+            let cost = estimate_model_cost(model, 1_000_000, 1_000_000, 0, 0);
+            assert_eq!(cost.base_input_cost, 1.50);
+            assert_eq!(cost.output_cost, 9.00);
+            assert_eq!(cost.total_cost, 10.50);
+        }
+    }
+
+    #[test]
+    fn unknown_model_defaults_to_zero() {
+        assert!(!has_model_price("nvidia/qwen/qwen3.6-35b-a3b"));
+        let cost = estimate_model_cost("nvidia/qwen/qwen3.6-35b-a3b", 1_000_000, 1_000_000, 0, 0);
+        assert_eq!(cost.total_cost, 0.0);
+    }
 }
