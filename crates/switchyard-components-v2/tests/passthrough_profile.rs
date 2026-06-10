@@ -4,7 +4,7 @@
 //! Public API tests for the components-v2 passthrough profile config.
 
 use serde_json::json;
-use switchyard_components_v2::PassthroughProfileConfig;
+use switchyard_components_v2::{PassthroughProfileConfig, ProfileConfig};
 use switchyard_core::{BackendFormat, LlmTarget, LlmTargetId, ModelId, Result, SwitchyardError};
 
 fn target(id: &str, model: &str) -> Result<LlmTarget> {

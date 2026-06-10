@@ -15,14 +15,16 @@ use switchyard_core::{ChatRequest, ChatResponse, LlmTarget, Result, SwitchyardEr
 
 use crate::backend::{native_target_backend, TargetBackend};
 use crate::profile_stats_accumulator;
-use crate::{Profile, ProfileConfig};
+use crate::{profile_config, Profile, ProfileConfig};
 
 /// Config for the flatter random-routing profile.
-#[ProfileConfig("random-routing")]
+#[profile_config("random-routing")]
 pub struct RandomRoutingProfileConfig {
     /// Strong target served by this profile.
+    #[profile_target]
     pub strong: LlmTarget,
     /// Weak target served by this profile.
+    #[profile_target]
     pub weak: LlmTarget,
     /// Probability of selecting the strong target.
     #[serde(default = "default_strong_probability")]
@@ -32,9 +34,11 @@ pub struct RandomRoutingProfileConfig {
     pub rng_seed: Option<u64>,
 }
 
-impl RandomRoutingProfileConfig {
+impl ProfileConfig for RandomRoutingProfileConfig {
+    type Runtime = RandomRoutingProfile;
+
     /// Builds the runtime profile using existing native backend construction.
-    pub fn build(&self) -> Result<RandomRoutingProfile> {
+    fn build(&self) -> Result<Self::Runtime> {
         let router_config =
             RandomRoutingProcessorConfig::new(self.strong.clone(), self.weak.clone())
                 .with_strong_probability(self.strong_probability)?

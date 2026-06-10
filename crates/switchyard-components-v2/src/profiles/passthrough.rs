@@ -12,18 +12,21 @@ use switchyard_core::{ChatRequest, ChatResponse, LlmTarget, Result};
 
 use crate::backend::{native_target_backend, TargetBackend};
 use crate::profile_stats_accumulator;
-use crate::{Profile, ProfileConfig};
+use crate::{profile_config, Profile, ProfileConfig};
 
 /// Config for the flatter passthrough profile.
-#[ProfileConfig("passthrough")]
+#[profile_config("passthrough")]
 pub struct PassthroughProfileConfig {
     /// Target served by this profile without routing.
+    #[profile_target]
     pub target: LlmTarget,
 }
 
-impl PassthroughProfileConfig {
+impl ProfileConfig for PassthroughProfileConfig {
+    type Runtime = PassthroughProfile;
+
     /// Builds the runtime profile using the existing native backend stack.
-    pub fn build(&self) -> Result<PassthroughProfile> {
+    fn build(&self) -> Result<Self::Runtime> {
         Ok(PassthroughProfile {
             backend: native_target_backend(self.target.clone())?,
             stats: profile_stats_accumulator(),

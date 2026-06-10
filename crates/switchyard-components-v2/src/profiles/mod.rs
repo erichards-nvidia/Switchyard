@@ -4,11 +4,16 @@
 //! Profile implementations in the flatter components-v2 design.
 
 mod latency_service;
+mod macros;
+mod noop;
 mod passthrough;
+mod profile_types;
 mod random_routing;
 
 pub use latency_service::{
     EndpointHealth, EndpointHealthStatus, LatencyServiceProfile, LatencyServiceProfileConfig,
 };
+pub use noop::{NoopProfile, NoopProfileConfig};
 pub use passthrough::{PassthroughProfile, PassthroughProfileConfig};
+pub(crate) use profile_types::{parse_profile_config, ProfileConfigEntry};
 pub use random_routing::{RandomRoutingProfile, RandomRoutingProfileConfig};

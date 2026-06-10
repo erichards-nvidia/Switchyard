@@ -4,7 +4,7 @@
 //! Public API tests for the components-v2 random-routing profile config.
 
 use serde_json::json;
-use switchyard_components_v2::RandomRoutingProfileConfig;
+use switchyard_components_v2::{ProfileConfig, RandomRoutingProfileConfig};
 use switchyard_core::{BackendFormat, LlmTarget, LlmTargetId, ModelId, Result, SwitchyardError};
 
 fn target(id: &str, model: &str) -> Result<LlmTarget> {

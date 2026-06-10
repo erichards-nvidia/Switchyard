@@ -25,7 +25,7 @@ use self::polling::{duration_from_secs, HealthPoller, HealthResponse};
 use self::selection::{select_target, SelectedTarget};
 use crate::backend::{native_target_backend, TargetBackend};
 use crate::profile_stats_accumulator;
-use crate::{Profile, ProfileConfig};
+use crate::{profile_config, Profile, ProfileConfig};
 
 const DEFAULT_POLL_TIMEOUT_SECS: f64 = 5.0;
 const DEFAULT_MAX_RETRIES: usize = 2;
@@ -46,11 +46,12 @@ fn default_max_retries() -> usize {
 /// for whichever control plane embeds it. It does not spawn a background task:
 /// callers that want continuous freshness should poll on their own lifecycle and
 /// let `run()` stay free of network work except the selected backend call.
-#[ProfileConfig("latency-service")]
+#[profile_config("latency-service")]
 pub struct LatencyServiceProfileConfig {
     /// Base URL for the external latency service.
     pub latency_service_url: String,
     /// Concrete targets this profile may select at request time.
+    #[profile_target]
     pub targets: Vec<LlmTarget>,
     /// Per-poll HTTP timeout in seconds.
     #[serde(default = "default_poll_timeout_secs")]
@@ -60,9 +61,11 @@ pub struct LatencyServiceProfileConfig {
     pub max_retries: usize,
 }
 
-impl LatencyServiceProfileConfig {
+impl ProfileConfig for LatencyServiceProfileConfig {
+    type Runtime = LatencyServiceProfile;
+
     /// Builds the runtime profile using existing native backend construction.
-    pub fn build(&self) -> Result<LatencyServiceProfile> {
+    fn build(&self) -> Result<Self::Runtime> {
         validate_config(self)?;
         let target_ids = self
             .targets

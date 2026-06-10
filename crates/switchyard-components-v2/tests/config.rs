@@ -1,0 +1,468 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+//! Adversarial tests for profile config parsing and profile-owned resolution.
+
+use switchyard_components_v2::{
+    parse_profile_config_str_with_env_lookup, ProfileConfigDocument, ProfileConfigFormat,
+};
+use switchyard_core::{LlmTargetId, ProfileId, Result, SwitchyardError};
+
+const YAML_CONFIG: &str = r#"
+endpoints:
+  nvidia:
+    api_key: ${NVIDIA_API_KEY}
+    base_url: https://inference-api.nvidia.com/v1
+    timeout_secs: 120.0
+
+targets:
+  strong:
+    endpoint: nvidia
+    model: nvidia/moonshotai/kimi-k2.5
+    format: openai
+  weak:
+    endpoint: nvidia
+    model: nvidia/nvidia/nemotron-nano-9b-v2
+    format: openai
+  direct-weak:
+    endpoint: nvidia
+    model: nvidia/nvidia/nemotron-nano-9b-v2
+    format: openai
+
+profiles:
+  direct:
+    type: passthrough
+    target: direct-weak
+  smart-cascade:
+    type: random-routing
+    strong: strong
+    weak: weak
+    strong_probability: 0.3
+    rng_seed: 42
+  health-aware:
+    type: latency-service
+    latency_service_url: http://latency.local
+    targets: [strong, weak]
+  bench:
+    type: noop
+"#;
+
+// Parses YAML profile config using the test environment lookup.
+fn parse_yaml(input: &str) -> Result<ProfileConfigDocument> {
+    parse_profile_config_str_with_env_lookup(input, ProfileConfigFormat::Yaml, test_env)
+}
+
+// Parses a profile config in the requested format using the test environment lookup.
+fn parse_with_format(input: &str, format: ProfileConfigFormat) -> Result<ProfileConfigDocument> {
+    parse_profile_config_str_with_env_lookup(input, format, test_env)
+}
+
+// Supplies deterministic values for environment interpolation tests.
+fn test_env(name: &str) -> Option<String> {
+    match name {
+        "NVIDIA_API_KEY" => Some("nvapi-test".to_string()),
+        "TENANT" => Some("team-a".to_string()),
+        _ => None,
+    }
+}
+
+// Resolving a full YAML config should inherit endpoints and validate profile-owned configs.
+#[test]
+fn yaml_config_resolves_endpoints_targets_and_profile_owned_configs() -> Result<()> {
+    let config = parse_yaml(YAML_CONFIG)?;
+    let plan = config.resolve()?;
+
+    assert_eq!(plan.target_count(), 3);
+    let direct_weak = plan
+        .target(&LlmTargetId::new("direct-weak")?)
+        .ok_or_else(|| SwitchyardError::Other("direct-weak target missing".to_string()))?;
+    assert_eq!(direct_weak.endpoint.api_key.as_deref(), Some("nvapi-test"));
+    assert_eq!(
+        direct_weak.endpoint.base_url.as_deref(),
+        Some("https://inference-api.nvidia.com/v1")
+    );
+
+    assert_eq!(
+        plan.profile_type(&ProfileId::new("direct")?),
+        Some("passthrough")
+    );
+    assert_eq!(
+        plan.profile_type(&ProfileId::new("smart-cascade")?),
+        Some("random-routing")
+    );
+    assert_eq!(
+        plan.profile_type(&ProfileId::new("health-aware")?),
+        Some("latency-service")
+    );
+
+    let profiles = plan.build_profiles()?;
+    assert_eq!(profiles.len(), 4);
+
+    let exposed = plan
+        .exposed_targets()
+        .map(|target| target.id.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        exposed,
+        vec![
+            LlmTargetId::new("direct-weak")?,
+            LlmTargetId::new("strong")?,
+            LlmTargetId::new("weak")?,
+        ]
+    );
+    Ok(())
+}
+
+// JSON and TOML should normalize into equivalent resolved config plans.
+#[test]
+fn json_and_toml_parse_to_the_same_document_shape() -> Result<()> {
+    let json_config = r#"
+{
+  "endpoints": {
+    "nvidia": {
+      "api_key": "${NVIDIA_API_KEY}",
+      "base_url": "https://inference-api.nvidia.com/v1",
+      "timeout_secs": 120.0
+    }
+  },
+  "targets": {
+    "weak": {
+      "endpoint": "nvidia",
+      "model": "nvidia/nvidia/nemotron-nano-9b-v2",
+      "format": "openai"
+    }
+  },
+  "profiles": {
+    "direct": {
+      "type": "passthrough",
+      "target": "weak"
+    }
+  }
+}
+"#;
+    let toml_config = r#"
+[endpoints.nvidia]
+api_key = "${NVIDIA_API_KEY}"
+base_url = "https://inference-api.nvidia.com/v1"
+timeout_secs = 120.0
+
+[targets.weak]
+endpoint = "nvidia"
+model = "nvidia/nvidia/nemotron-nano-9b-v2"
+format = "openai"
+
+[profiles.direct]
+type = "passthrough"
+target = "weak"
+"#;
+
+    let json = parse_with_format(json_config, ProfileConfigFormat::Json)?.resolve()?;
+    let toml = parse_with_format(toml_config, ProfileConfigFormat::Toml)?.resolve()?;
+
+    assert_eq!(json, toml);
+    Ok(())
+}
+
+// Unknown fields inside a profile body should be rejected by that profile's config parser.
+#[test]
+fn unknown_profile_fields_are_rejected_by_owning_profile_config() -> Result<()> {
+    let input = r#"
+targets:
+  strong:
+    model: strong/model
+    format: openai
+  weak:
+    model: weak/model
+    format: openai
+profiles:
+  bad:
+    type: random-routing
+    strong: strong
+    weak: weak
+    strong_probability: 0.3
+    tina: codes well
+"#;
+
+    let error = parse_yaml(input)?
+        .resolve()
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_else(|| "expected resolve failure".to_string());
+    assert!(error.contains("unknown field"));
+    assert!(error.contains("tina"));
+    assert!(error.contains("profile bad"));
+    Ok(())
+}
+
+// Target-level `expose` stays rejected because every v2 target is addressable.
+#[test]
+fn target_expose_field_is_rejected_because_all_targets_are_exposed() {
+    let input = r#"
+targets:
+  weak:
+    model: weak/model
+    format: openai
+    expose: true
+profiles:
+  direct:
+    type: passthrough
+    target: weak
+"#;
+
+    let error = parse_yaml(input)
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_else(|| "expected parse failure".to_string());
+    assert!(error.contains("unknown field"));
+    assert!(error.contains("expose"));
+}
+
+// Target IDs should come only from map keys, not duplicated `id` fields.
+#[test]
+fn target_id_field_is_rejected_because_map_key_is_the_id() {
+    let input = r#"
+targets:
+  weak:
+    id: duplicate
+    model: weak/model
+    format: openai
+profiles:
+  direct:
+    type: passthrough
+    target: weak
+"#;
+
+    let error = parse_yaml(input)
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_else(|| "expected parse failure".to_string());
+    assert!(error.contains("unknown field"));
+    assert!(error.contains("id"));
+}
+
+// The top-level schema should reject stale route/table-era sections.
+#[test]
+fn unknown_top_level_fields_are_rejected() {
+    let input = r#"
+endpoints: {}
+targets: {}
+profiles: {}
+routes: {}
+"#;
+
+    let error = parse_yaml(input)
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_else(|| "expected parse failure".to_string());
+    assert!(error.contains("unknown field"));
+    assert!(error.contains("routes"));
+}
+
+// Unknown profile types should parse as documents but fail during profile resolution.
+#[test]
+fn unknown_profile_type_is_rejected_during_resolution() -> Result<()> {
+    let input = r#"
+profiles:
+  bad:
+    type: handmade
+"#;
+
+    let error = parse_yaml(input)?
+        .resolve()
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_else(|| "expected resolve failure".to_string());
+    assert!(error.contains("handmade"));
+    assert!(error.contains("profile bad"));
+    Ok(())
+}
+
+// Missing profile type discriminators should fail while parsing the document.
+#[test]
+fn missing_profile_type_is_rejected_during_document_parse() {
+    let input = r#"
+profiles:
+  bad:
+    target: weak
+"#;
+
+    let error = parse_yaml(input)
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_else(|| "expected parse failure".to_string());
+    assert!(error.contains("type"));
+}
+
+// Empty profile type discriminators should fail while parsing the document.
+#[test]
+fn empty_profile_type_is_rejected_during_document_parse() {
+    let input = r#"
+profiles:
+  bad:
+    type: " "
+"#;
+
+    let error = parse_yaml(input)
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_else(|| "expected parse failure".to_string());
+    assert!(error.contains("must not be empty"));
+}
+
+// Missing environment variables should fail before document deserialization completes.
+#[test]
+fn missing_env_var_is_rejected() {
+    let var_name = format!(
+        "SWITCHYARD_COMPONENTS_V2_MISSING_ENV_{}",
+        std::process::id()
+    );
+    let input = format!(
+        r#"
+endpoints:
+  missing:
+    api_key: ${{{var_name}}}
+"#
+    );
+
+    let error =
+        parse_profile_config_str_with_env_lookup(&input, ProfileConfigFormat::Yaml, test_env)
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_else(|| "expected parse failure".to_string());
+
+    assert!(error.contains(&var_name));
+    assert!(error.contains("not set"));
+}
+
+// Targets that reference a missing endpoint should fail during target resolution.
+#[test]
+fn missing_endpoint_reference_is_rejected_during_resolution() -> Result<()> {
+    let input = r#"
+targets:
+  weak:
+    endpoint: missing
+    model: weak/model
+    format: openai
+profiles:
+  direct:
+    type: passthrough
+    target: weak
+"#;
+
+    let error = parse_yaml(input)?
+        .resolve()
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_else(|| "expected resolve failure".to_string());
+    assert!(error.contains("unknown endpoint missing"));
+    Ok(())
+}
+
+// Macro-resolved profile target fields should fail when they name an unknown target.
+#[test]
+fn missing_profile_target_reference_is_rejected_by_macro_generated_resolver() -> Result<()> {
+    let input = r#"
+targets:
+  weak:
+    model: weak/model
+    format: openai
+profiles:
+  direct:
+    type: passthrough
+    target: typo
+"#;
+
+    let error = parse_yaml(input)?
+        .resolve()
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_else(|| "expected resolve failure".to_string());
+    assert!(error.contains("unknown target typo"));
+    assert!(error.contains("profile direct"));
+    Ok(())
+}
+
+// Target-local endpoint fields should override shared endpoints and interpolate nested strings.
+#[test]
+fn target_overrides_endpoint_fields_and_interpolates_nested_strings() -> Result<()> {
+    let input = r#"
+endpoints:
+  nvidia:
+    api_key: ${NVIDIA_API_KEY}
+    base_url: https://inference-api.nvidia.com/v1
+    timeout_secs: 120.0
+targets:
+  weak:
+    endpoint: nvidia
+    model: weak/model
+    format: openai
+    base_url: https://override.example/v1
+    timeout_secs: 30.0
+    extra_body:
+      metadata:
+        tenant: ${TENANT}
+profiles:
+  direct:
+    type: passthrough
+    target: weak
+"#;
+    let plan = parse_yaml(input)?.resolve()?;
+    let weak = plan
+        .target(&LlmTargetId::new("weak")?)
+        .ok_or_else(|| SwitchyardError::Other("weak target missing".to_string()))?;
+
+    assert_eq!(
+        weak.endpoint.base_url.as_deref(),
+        Some("https://override.example/v1")
+    );
+    assert_eq!(weak.endpoint.timeout_secs, Some(30.0));
+    assert_eq!(weak.endpoint.api_key.as_deref(), Some("nvapi-test"));
+    assert_eq!(
+        weak.extra_body.as_ref().and_then(|body| {
+            body.get("metadata")
+                .and_then(|metadata| metadata.get("tenant"))
+                .and_then(serde_json::Value::as_str)
+        }),
+        Some("team-a")
+    );
+    Ok(())
+}
+
+// Debug output for resolved plans should not include inherited endpoint API keys.
+#[test]
+fn profile_config_plan_debug_redacts_target_api_keys() -> Result<()> {
+    let plan = parse_yaml(YAML_CONFIG)?.resolve()?;
+    let debug = format!("{plan:?}");
+
+    assert!(!debug.contains("nvapi-test"));
+    assert!(debug.contains("direct-weak"));
+    assert!(debug.contains("passthrough"));
+    Ok(())
+}
+
+// Resolved plans should build one profile or all profiles into runtime objects.
+#[test]
+fn profile_config_plan_builds_runtime_profiles() -> Result<()> {
+    let plan = parse_yaml(YAML_CONFIG)?.resolve()?;
+
+    let direct = plan.build_profile(&ProfileId::new("direct")?)?;
+    let profiles = plan.build_profiles()?;
+
+    drop(direct);
+    assert_eq!(profiles.len(), 4);
+    assert!(profiles.contains_key(&ProfileId::new("direct")?));
+    assert!(profiles.contains_key(&ProfileId::new("smart-cascade")?));
+    assert!(profiles.contains_key(&ProfileId::new("health-aware")?));
+    assert!(profiles.contains_key(&ProfileId::new("bench")?));
+    Ok(())
+}
+
+// File format detection should reject unsupported config file extensions.
+#[test]
+fn profile_config_format_rejects_unknown_extension() {
+    let error = ProfileConfigFormat::from_path("profiles.ini")
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_else(|| "expected extension failure".to_string());
+    assert!(error.contains("unsupported profile config extension"));
+}

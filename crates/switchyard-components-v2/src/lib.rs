@@ -6,15 +6,32 @@
 //! This crate is intentionally separate from `switchyard-components` so the
 //! rewrite shape can evolve without contaminating the production config graph.
 
+extern crate self as switchyard_components_v2;
+
 mod backend;
+mod config;
 mod profile;
 pub mod profiles;
 mod stats;
 
+pub use config::{
+    parse_profile_config_path, parse_profile_config_str, parse_profile_config_str_with_env_lookup,
+    ProfileConfig, ProfileConfigDocument, ProfileConfigFormat, ProfileConfigPlan,
+};
 pub use profile::Profile;
 pub use profiles::{
     EndpointHealth, EndpointHealthStatus, LatencyServiceProfile, LatencyServiceProfileConfig,
-    PassthroughProfile, PassthroughProfileConfig, RandomRoutingProfile, RandomRoutingProfileConfig,
+    NoopProfile, NoopProfileConfig, PassthroughProfile, PassthroughProfileConfig,
+    RandomRoutingProfile, RandomRoutingProfileConfig,
 };
 pub use stats::profile_stats_accumulator;
-pub use switchyard_components_v2_macros::ProfileConfig;
+pub use switchyard_components_v2_macros::profile_config;
+
+/// Implementation details used by generated profile-config code.
+///
+/// This namespace is public only so proc-macro expansion has a stable path.
+/// It is not part of the user-facing components-v2 API.
+#[doc(hidden)]
+pub mod __private {
+    pub use crate::config::{ProfileBuildEnv, ProfileConfigDefinition};
+}
