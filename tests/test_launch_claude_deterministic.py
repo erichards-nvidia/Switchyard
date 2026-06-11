@@ -102,6 +102,45 @@ class TestDispatch:
         assert config.profile_name == "coding_agent"
         assert config.preset == "coding_agent_default"
 
+    def test_launch_flows_caching_format_to_strong_tier(
+        self, monkeypatch, tmp_path,
+    ) -> None:
+        """The launcher dispatch must flow a cache_control-capable format to the
+        strong tier. The bug this guards: the launcher hardcoded OpenAI for all
+        tiers, silently overriding the preset and stripping cache_control, so the
+        strong (bedrock-Claude) tier never cached. Weak/classifier stay OpenAI.
+        """
+        from switchyard.cli.switchyard_cli import _build_parser, _cmd_launch_claude
+        from switchyard.lib.backends.llm_target import BackendFormat
+
+        parser = _build_parser()
+        args = parser.parse_args(["launch", "claude", "--api-key", "sk-test"])
+
+        captured: dict = {}
+
+        def fake_launch(**kwargs):
+            captured.update(kwargs)
+            raise SystemExit(0)
+
+        monkeypatch.setenv("SWITCHYARD_CONFIG_DIR", str(tmp_path))
+        monkeypatch.setattr(
+            "switchyard.cli.launch_command.resolve_launch_connectivity",
+            lambda args, **_kw: ("sk-test", "https://inference-api.nvidia.com/v1"),
+        )
+        monkeypatch.setattr(
+            "switchyard.cli.launchers.claude_code_launcher."
+            "launch_claude_deterministic_routing",
+            fake_launch,
+        )
+
+        with pytest.raises(SystemExit):
+            _cmd_launch_claude(args)
+
+        config = captured["config"]
+        assert config.strong.format == BackendFormat.ANTHROPIC
+        assert config.weak.format == BackendFormat.OPENAI
+        assert config.classifier.format == BackendFormat.OPENAI
+
     def test_model_flag_opts_out_of_deterministic(
         self, monkeypatch, tmp_path,
     ) -> None:

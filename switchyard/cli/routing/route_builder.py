@@ -95,6 +95,7 @@ def build_deterministic_routing_config(
     classifier_min_confidence: float | None,
     backend_format: BackendFormat,
     timeout: float | None,
+    strong_backend_format: BackendFormat | None = None,
 ) -> DeterministicRoutingConfig:
     """Layer LLM-as-classifier CLI overrides on top of the shipping preset.
 
@@ -118,9 +119,10 @@ def build_deterministic_routing_config(
             / ``coding_agent`` / ``openclaw``).
         classifier_min_confidence: User override for the tier selector's
             confidence floor.
-        backend_format: Wire format for the strong + weak tier backends.
-            Codex pins :class:`BackendFormat.OPENAI`; Claude defaults
-            the same for the validated trio.
+        backend_format: Wire format for the weak + classifier tiers (and the
+            strong tier when ``strong_backend_format`` is ``None``).
+        strong_backend_format: Strong-tier wire format override (Claude pins
+            ANTHROPIC so ``/v1/messages`` forwards ``cache_control``).
         timeout: Per-request HTTP timeout for the tier backends
             (seconds).
     """
@@ -159,7 +161,7 @@ def build_deterministic_routing_config(
     strong_target = LlmTarget(
         id="strong",
         model=strong_model,
-        format=backend_format,
+        format=strong_backend_format or backend_format,
         api_key=primary.api_key,
         base_url=primary.base_url,
         timeout_secs=timeout,

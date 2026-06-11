@@ -324,10 +324,11 @@ class TestPresetIntegration:
         assert config.weak.model == "nvidia/nvidia/nemotron-3-super-v3"
         assert config.classifier.model == "gcp/google/gemini-3.5-flash"
 
-    def test_claude_strong_tier_defaults_to_auto_for_caching(self) -> None:
-        # Strong tier must take the native /v1/messages path so Claude prompt
-        # caching engages; OPENAI translation strips cache_control.
+    def test_claude_strong_tier_uses_anthropic_for_caching(self) -> None:
+        # Strong tier pins ANTHROPIC so it takes the native /v1/messages path and
+        # cache_control (Claude prompt caching) is forwarded. AUTO relies on a
+        # runtime probe that can fall back to OpenAI and silently strip caching.
         config = DeterministicRoutingPresets.coding_agent_default(api_key="nvapi-test")
-        assert config.strong.format is BackendFormat.AUTO
+        assert config.strong.format is BackendFormat.ANTHROPIC
         assert config.weak.format is BackendFormat.OPENAI
         assert config.classifier.format is BackendFormat.OPENAI

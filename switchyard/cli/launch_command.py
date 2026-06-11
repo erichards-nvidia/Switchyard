@@ -561,6 +561,7 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
                     args, "classifier_min_confidence", None,
                 ),
                 backend_format=BackendFormat.OPENAI,
+                strong_backend_format=BackendFormat.ANTHROPIC,
                 timeout=args.timeout,
             )
             dry_run_route = LaunchRouteConfig(
@@ -610,6 +611,8 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
                 args, "classifier_min_confidence", None,
             ),
             backend_format=BackendFormat.OPENAI,
+            # Anthropic so cache_control reaches /v1/messages; OpenAI strips it.
+            strong_backend_format=BackendFormat.ANTHROPIC,
             timeout=args.timeout,
         )
         raise SystemExit(launch_claude_deterministic_routing(
