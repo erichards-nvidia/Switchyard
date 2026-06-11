@@ -277,7 +277,7 @@ fn profile_config_build_uses_existing_native_backend_stack() -> Result<()> {
 }
 
 #[tokio::test]
-async fn profile_polls_and_routes_native_openai_call_to_healthy_target() -> Result<()> {
+async fn profile_run_polls_and_routes_native_openai_call_to_healthy_target() -> Result<()> {
     profile_stats_accumulator().reset()?;
     let mut server = MockLatencyOpenAiServer::spawn(2)?;
     let fast = openai_target(
@@ -298,7 +298,6 @@ async fn profile_polls_and_routes_native_openai_call_to_healthy_target() -> Resu
     };
     let profile = config.build()?;
 
-    profile.poll_once().await?;
     let response = profile
         .run(ProfileInput {
             request: ChatRequest::openai_chat(json!({

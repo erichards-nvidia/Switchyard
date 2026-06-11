@@ -413,6 +413,109 @@ def test_serve_subcommand_hands_registry_to_server(
     assert captured["kwargs"] == {"inbound_default": "both"}
 
 
+def test_serve_config_delegates_to_rust_profile_server(
+    mocker: Any,
+    tmp_path,
+) -> None:
+    import switchyard.cli.switchyard_cli as cli
+    import switchyard_rust.server as rust_server
+
+    config_path = tmp_path / "profiles.yaml"
+    config_path.write_text("profiles:\n  bench:\n    type: noop\n")
+    captured: dict[str, Any] = {}
+
+    def _fake_run_profile_server(
+        config_path: str,
+        host: str = "127.0.0.1",
+        port: int = 4000,
+        backlog: int = 65_535,
+        dry_run: bool = False,
+    ) -> None:
+        captured["config_path"] = config_path
+        captured["host"] = host
+        captured["port"] = port
+        captured["backlog"] = backlog
+        captured["dry_run"] = dry_run
+
+    mocker.patch.object(
+        rust_server,
+        "run_profile_server",
+        side_effect=_fake_run_profile_server,
+    )
+    mocker.patch.object(
+        cli,
+        "build_and_serve",
+        side_effect=lambda *args, **kwargs: pytest.fail("route-bundle server should not run"),
+    )
+
+    args = cli._build_parser().parse_args([
+        "serve",
+        "--config",
+        str(config_path),
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "4555",
+    ])
+    args.func(args)
+
+    assert captured == {
+        "config_path": str(config_path),
+        "host": "127.0.0.1",
+        "port": 4555,
+        "backlog": 65_535,
+        "dry_run": False,
+    }
+
+
+def test_serve_config_and_routing_profiles_are_mutually_exclusive(
+    tmp_path,
+) -> None:
+    config_path = tmp_path / "profiles.yaml"
+    routes_path = tmp_path / "routes.yaml"
+    config_path.write_text("profiles:\n  bench:\n    type: noop\n")
+    routes_path.write_text("routes:\n  bench:\n    type: noop\n")
+
+    args = cli._build_parser().parse_args([
+        "--routing-profiles",
+        str(routes_path),
+        "serve",
+        "--config",
+        str(config_path),
+    ])
+
+    with pytest.raises(SystemExit, match="cannot be combined"):
+        args.func(args)
+
+
+@pytest.mark.parametrize(
+    "serve_args, match",
+    [
+        (["--reload"], "--reload"),
+        (["--workers", "2"], "--workers"),
+        (["--inbound", "openai"], "--inbound"),
+        (["--inbound", "both"], "--inbound"),
+        (["--intake-enabled"], "Intake"),
+    ],
+)
+def test_serve_config_rejects_python_only_options(
+    tmp_path,
+    serve_args: list[str],
+    match: str,
+) -> None:
+    config_path = tmp_path / "profiles.yaml"
+    config_path.write_text("profiles:\n  bench:\n    type: noop\n")
+    args = cli._build_parser().parse_args([
+        "serve",
+        "--config",
+        str(config_path),
+        *serve_args,
+    ])
+
+    with pytest.raises(SystemExit, match=match):
+        args.func(args)
+
+
 def test_main_reports_route_bundle_config_error_without_traceback(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,

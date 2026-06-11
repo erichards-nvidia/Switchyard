@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::pin::Pin;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::thread::{self, JoinHandle};
@@ -238,6 +238,7 @@ fn profile_with_backend_modes(
         backends,
         health: RwLock::new(health),
         poll_count: AtomicU64::new(0),
+        initial_refresh_in_flight: AtomicBool::new(false),
         max_retries,
         stats: StatsAccumulator::new(),
     };

@@ -7,6 +7,7 @@ mod component_bindings;
 mod core_bindings;
 mod errors;
 mod py_serde;
+mod server_bindings;
 mod translation;
 
 #[pymodule]
@@ -15,5 +16,6 @@ fn _switchyard_rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     translation::register(module)?;
     core_bindings::register(module)?;
     component_bindings::register(module)?;
+    server_bindings::register(module)?;
     Ok(())
 }

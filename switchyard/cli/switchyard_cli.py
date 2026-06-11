@@ -93,6 +93,7 @@ from switchyard.server.server_util import (
     build_and_serve,
     load_secrets,
     resolve_config_with_secrets,
+    resolve_port,
 )
 
 logger = logging.getLogger(__name__)
@@ -334,7 +335,10 @@ def _cmd_serve(args: argparse.Namespace) -> None:
     from switchyard.cli.config.user_config import load_user_config
     from switchyard.cli.route_bundle import build_route_bundle_registry
 
-    routing_profiles = getattr(args, "routing_profiles", None)
+    routing_profiles = args.routing_profiles
+    if args.config:
+        _cmd_serve_profile_config(args)
+        return
 
     request_processors, response_processors = _resolve_intake_processors(args)
     if routing_profiles:
@@ -368,6 +372,42 @@ def _cmd_serve(args: argparse.Namespace) -> None:
         source,
     )
     build_and_serve(args, registry, inbound_default="both")
+
+
+def _cmd_serve_profile_config(args: argparse.Namespace) -> None:
+    """Serve a components-v2 profile config through the Rust server."""
+    if args.routing_profiles:
+        raise SystemExit(
+            "serve --config cannot be combined with --routing-profiles; "
+            "use exactly one config surface."
+        )
+    if args.inbound is not None:
+        raise SystemExit(
+            "serve --config uses the Rust profile server and always exposes "
+            "OpenAI, Anthropic, and Responses endpoints; omit --inbound."
+        )
+    if args.reload:
+        raise SystemExit("serve --config does not support --reload.")
+    if args.workers != 1:
+        raise SystemExit("serve --config does not support --workers.")
+    unsupported_intake = any((
+        args.intake_enabled,
+        args.intake_base_url,
+        args.intake_workspace,
+        args.intake_api_key,
+        args.intake_nvdataflow_project,
+    ))
+    if unsupported_intake:
+        raise SystemExit("serve --config does not support Intake options yet.")
+
+    from switchyard_rust.server import run_profile_server
+
+    port = args.port if isinstance(args.port, int) else resolve_port()
+    logger.info(
+        "Switchyard components-v2 profile config loaded from %s",
+        args.config,
+    )
+    run_profile_server(args.config, args.host, port)
 
 
 # ---------------------------------------------------------------------------
@@ -667,10 +707,10 @@ def _build_parser() -> argparse.ArgumentParser:
     # -- serve --
     serve = subparsers.add_parser(
         "serve",
-        help="Serve a YAML route bundle",
+        help="Serve a route bundle or components-v2 profile config",
         description=(
-            "Serve a Python route-bundle YAML. The previous Rust profile-config "
-            "table path has been removed while components-v2 is rebuilt."
+            "Serve a Python route-bundle YAML via --routing-profiles, or a "
+            "components-v2 profile config via serve --config."
         ),
     )
     add_transport_args(serve)

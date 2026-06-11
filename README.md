@@ -73,11 +73,19 @@ Each `launch` starts a local proxy on an auto-picked port, injects the right env
 | **OpenAI Codex CLI** | Supported | `switchyard launch codex` | Defaults to LLM-as-classifier routing. Inbound: OpenAI Responses API. |
 | **OpenClaw** | Experimental | `switchyard launch openclaw` | Defaults to LLM-as-classifier routing. Inbound: OpenAI Chat Completions. |
 
-Other agent harnesses (Cursor, Aider, etc.) can point at the `switchyard --routing-profiles routes.yaml -- serve` standalone proxy but do not have dedicated launchers today.
+Other agent harnesses (Cursor, Aider, etc.) can point at the standalone `switchyard serve` proxy but do not have dedicated launchers today.
 
 ### 2. Declare configuration of routes in YAML
 
-The only standalone proxy surface is `switchyard --routing-profiles routes.yaml -- serve`. Write a YAML configuration of routes, and Switchyard registers each one as its own chain on the same port. Every routing policy (random, latency-aware, passthrough, noop) lives in YAML — there are no policy-specific CLI subcommands.
+For the Python route-bundle serving path, run `switchyard --routing-profiles routes.yaml -- serve`. Write a YAML configuration of routes, and Switchyard registers each one as its own chain on the same port. Every routing policy (random, latency-aware, passthrough, noop) lives in YAML — there are no policy-specific CLI subcommands.
+
+Components-v2 profile configs use the Rust serving path instead:
+
+```bash
+switchyard serve --config profiles.yaml --port 4000
+```
+
+The two surfaces are intentionally separate: use `--routing-profiles` for route-bundle YAML and `serve --config` for components-v2 YAML/JSON/TOML profile configs.
 
 The client selects a routing profile by setting the model name in the request to match the name set in the routing profile configuration.
 

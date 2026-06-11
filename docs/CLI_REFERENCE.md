@@ -6,7 +6,7 @@ This page is the canonical reference for every `switchyard` subcommand. It mirro
 
 | Verb | Audience | What it does |
 |---|---|---|
-| [`serve`](#switchyard-serve) | Ops | Long-running proxy server. Loads a YAML routing bundle and exposes all three inbound formats (OpenAI Chat Completions, Anthropic Messages, OpenAI Responses) on one port. |
+| [`serve`](#switchyard-serve) | Ops | Long-running proxy server. Loads either a Python route-bundle YAML via `--routing-profiles` or a components-v2 profile config via `serve --config`, and exposes all three inbound formats on one port. |
 | [`launch claude`](#switchyard-launch-claude) | Dev | Spawns Claude Code against a local proxy. Auto-picks a free port, sets `ANTHROPIC_*` env vars, tears the proxy down when Claude exits. `--smoke` runs a one-shot harness round-trip and exits. |
 | [`launch codex`](#switchyard-launch-codex) | Dev | Same shape for OpenAI Codex CLI; injects a transient `switchyard` provider via repeated `-c` flags. `--smoke` is also supported. |
 | [`launch openclaw`](#switchyard-launch-openclaw) | Dev | Same shape for OpenClaw; writes a transient `openclaw.json` and points OpenClaw at it via `OPENCLAW_STATE_DIR` / `OPENCLAW_CONFIG_PATH`. `--smoke` is also supported. |
@@ -131,7 +131,7 @@ Most verbs resolve the API key in this order, stopping at the first non-empty va
 
 ## `switchyard serve`
 
-Serve a YAML bundle of model-keyed routes as a long-running proxy. All three inbound formats are registered simultaneously; protocol translation happens inside the chain.
+Serve a long-running proxy from exactly one config surface: a Python route-bundle YAML via global `--routing-profiles`, or a components-v2 profile config via `serve --config`. All three inbound formats are registered simultaneously; protocol translation happens inside the serving path.
 
 **Synopsis**
 
@@ -147,7 +147,7 @@ switchyard [--routing-profiles PATH] serve [--config PATH]
 | Flag | Source |
 |---|---|
 | `--routing-profiles PATH` / `-c PATH` | [Routing](#routing). Global flag; pass before `serve`. Falls back to the saved path from `switchyard --routing-profiles PATH -- configure`. |
-| `--config PATH` | Profile-config YAML/JSON/TOML entrypoint. |
+| `--config PATH` | Components-v2 profile-config YAML/JSON/TOML entrypoint. Mutually exclusive with `--routing-profiles`. |
 | `--host`, `--port`/`-p`, `--reload` | [Transport](#transport-server-verbs). |
 | `--inbound FORMAT` | No-op on `serve`; accepted for backwards compatibility. All inbound formats are always registered. |
 | `--workers` / `-w` | uvicorn worker count. |
@@ -156,13 +156,17 @@ switchyard [--routing-profiles PATH] serve [--config PATH]
 **Notes**
 
 - `serve` always registers `POST /v1/chat/completions`, `POST /v1/messages`, `POST /v1/responses`, `GET /v1/models`, and `GET /health` — there is no flag to expose a single inbound format only.
-- The `--inbound` flag is accepted for compatibility but ignored by `serve`; all three inbound formats are always on.
+- The route-bundle path accepts `--inbound` for compatibility but ignores it; all three inbound formats are always on.
+- The `serve --config` path runs the Rust components-v2 profile server. It does not support `--reload`, `--workers > 1`, Intake options, or any explicit `--inbound` value.
 
 **Examples**
 
 ```bash
 # Run a YAML bundle on port 4000
 switchyard --routing-profiles routes.yaml -- serve --port 4000
+
+# Run a components-v2 profile config on port 4000
+switchyard serve --config profiles.yaml --port 4000
 
 # Use the bundle previously persisted by `switchyard --routing-profiles ... -- configure`
 switchyard --routing-profiles routes.yaml -- configure

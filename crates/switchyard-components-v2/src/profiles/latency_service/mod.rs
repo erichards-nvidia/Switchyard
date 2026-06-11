@@ -11,7 +11,7 @@ mod selection;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 use async_trait::async_trait;
@@ -44,9 +44,9 @@ fn default_max_retries() -> usize {
 /// Config for the flatter latency-service profile.
 ///
 /// The profile owns the health cache and exposes [`LatencyServiceProfile::poll_once`]
-/// for whichever control plane embeds it. It does not spawn a background task:
-/// callers that want continuous freshness should poll on their own lifecycle and
-/// let `run()` stay free of network work except the selected backend call.
+/// for whichever control plane embeds it. It does not spawn a background task;
+/// `run()` and `process()` perform a guarded initial refresh for multi-target
+/// profiles and then route from the profile-owned cache.
 #[profile_config("latency-service")]
 pub struct LatencyServiceProfileConfig {
     /// Base URL for the external latency service.
@@ -92,6 +92,7 @@ impl ProfileConfig for LatencyServiceProfileConfig {
             backends,
             health: RwLock::new(health),
             poll_count: AtomicU64::new(0),
+            initial_refresh_in_flight: AtomicBool::new(false),
             max_retries: self.max_retries,
             stats: profile_stats_accumulator(),
         })
@@ -104,6 +105,7 @@ pub struct LatencyServiceProfile {
     backends: BTreeMap<LlmTargetId, TargetBackend>,
     health: RwLock<BTreeMap<LlmTargetId, EndpointHealth>>,
     poll_count: AtomicU64,
+    initial_refresh_in_flight: AtomicBool,
     max_retries: usize,
     stats: StatsAccumulator,
 }
@@ -162,6 +164,34 @@ impl LatencyServiceProfile {
                 Err(error)
             }
         }
+    }
+
+    async fn refresh_if_unready(&self) {
+        if self.backends.len() <= 1 || self.is_ready() || self.has_health_signal() {
+            return;
+        }
+        if self
+            .initial_refresh_in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+
+        if let Err(error) = self.poll_once().await {
+            tracing::warn!(
+                error = %error,
+                "latency_service initial health refresh failed; routing with unknown health"
+            );
+        }
+        self.initial_refresh_in_flight
+            .store(false, Ordering::Release);
+    }
+
+    fn has_health_signal(&self) -> bool {
+        self.health.read().values().any(|health| {
+            health.status != EndpointHealthStatus::Unknown || health.last_latency_ms.is_some()
+        })
     }
 
     // Selects the target and rewrites the request model without persisting state.
@@ -232,6 +262,7 @@ impl ProfileHooks for LatencyServiceProfile {
 
     /// Performs a standalone latency-service routing rewrite for hook-level inspection.
     async fn process(&self, input: ProfileInput) -> Result<Self::ProcessedRequest> {
+        self.refresh_if_unready().await;
         self.route_request(input)
     }
 
@@ -249,6 +280,7 @@ impl ProfileHooks for LatencyServiceProfile {
 impl ProfileRunner for LatencyServiceProfile {
     /// Executes latency-aware routing with retry state local to this call.
     async fn run(&self, mut input: ProfileInput) -> Result<ChatResponse> {
+        self.refresh_if_unready().await;
         let profile_started_at = Instant::now();
         let mut tried = BTreeSet::new();
         let mut last_error = None;

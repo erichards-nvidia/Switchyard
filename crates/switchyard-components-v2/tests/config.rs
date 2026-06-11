@@ -98,12 +98,12 @@ fn yaml_config_resolves_endpoints_targets_and_profile_owned_configs() -> Result<
     let profiles = plan.build_profiles()?;
     assert_eq!(profiles.len(), 4);
 
-    let exposed = plan
-        .exposed_targets()
-        .map(|target| target.id.clone())
+    let targets = plan
+        .targets()
+        .map(|(target_id, _target)| target_id.clone())
         .collect::<Vec<_>>();
     assert_eq!(
-        exposed,
+        targets,
         vec![
             LlmTargetId::new("direct-weak")?,
             LlmTargetId::new("strong")?,

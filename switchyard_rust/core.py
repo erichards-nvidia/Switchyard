@@ -235,6 +235,14 @@ class _NativeModule(Protocol):
     SwitchyardUpstreamError: type[RuntimeError]
     SwitchyardContextWindowExceededError: type[RuntimeError]
     SwitchyardContextPoolExhaustedError: type[RuntimeError]
+    def run_profile_server(
+        self,
+        config_path: str,
+        host: str,
+        port: int,
+        backlog: int,
+        dry_run: bool,
+    ) -> None: ...
 
 
 def _ensure_switchyard_version_env() -> None:
