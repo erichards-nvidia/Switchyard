@@ -246,26 +246,24 @@ class PlanningConfig(BaseModel):
     #: gives deterministic JSON output on most upstreams.  Set to
     #: ``None`` to omit the field entirely — required for Bedrock-hosted
     #: Anthropic models, which 400 with ``"temperature is deprecated for
-    #: this model"`` when the field is present at all.  The benchmark
-    #: entrypoints auto-detect Bedrock targets and set this to ``None``
-    #: so Opus 4.7 on Bedrock can serve as the planner.
+    #: this model"`` when the field is present at all.
+    #: :class:`~switchyard.lib.factories.plan_execute.PlanExecuteFactory`
+    #: auto-detects Anthropic-family planners (via
+    #: :func:`is_anthropic_model`) and sets this to ``None`` so Opus 4.7
+    #: on Bedrock can serve as the planner.
     temperature: float | None = 0.0
 
     #: ``response_format`` override sent on the planner call.  Default
-    #: ``{"type": "json_object"}`` is the OpenAI-strict-JSON shape that
-    #: most upstreams understand and use to constrain the decoder.  Set
-    #: to ``None`` to omit the field — required for Anthropic-via-LiteLLM
-    #: paths (Bedrock Opus): LiteLLM rewrites ``json_object`` into a
-    #: tool-use scaffold to coerce Anthropic's Messages API into
-    #: emitting JSON, but the actual planner output then comes back in
-    #: ``tool_calls`` rather than ``content``, leaving ``content``
-    #: empty (``{}``).  When omitted, Opus follows the system-prompt
-    #: instructions to emit JSON-only and returns valid plan JSON in
-    #: ``content`` directly.  The benchmark entrypoints auto-detect
-    #: Anthropic targets and set this to ``None``.  Benchmark
-    #: entrypoints additionally upgrade the default to strict
-    #: ``response_format={"type": "json_schema", ...}`` built from the
-    #: :class:`PlannerDecision` schema for non-Bedrock paths.
+    #: ``{"type": "json_object"}`` constrains the decoder to valid JSON on
+    #: most upstreams.  Anthropic-via-LiteLLM (Bedrock Opus) has no native
+    #: ``response_format``: LiteLLM rewrites ``json_object`` into a *forced
+    #: tool call* to coerce Anthropic's Messages API into emitting JSON, so
+    #: the planner output arrives in ``tool_calls`` rather than ``content``.
+    #: :class:`OpenAIChatPlannerClient` reads the tool-call arguments when
+    #: ``content`` is empty (see :func:`_tool_call_arguments`), so the forced
+    #: call makes JSON *validity* a hard guarantee rather than a system-prompt
+    #: hope — there is no need to drop the field for Anthropic planners.  Set
+    #: to ``None`` to omit it entirely.
     response_format: dict[str, Any] | None = Field(
         default_factory=lambda: {"type": "json_object"},
     )
@@ -397,7 +395,7 @@ class OpenAIChatPlannerClient:
         # invocations.  If the request_summary is shorter than the
         # threshold (small smoke tests, etc.), we fall back to no
         # splitting since the cache won't fire anyway.
-        if _is_anthropic_model(model) and len(request_summary) > _ANTHROPIC_CACHE_PREFIX_CHARS:
+        if is_anthropic_model(model) and len(request_summary) > _ANTHROPIC_CACHE_PREFIX_CHARS:
             user_content: Any = [
                 {
                     "type": "text",
@@ -441,7 +439,7 @@ class OpenAIChatPlannerClient:
         )
 
 
-def _is_anthropic_model(model: str) -> bool:
+def is_anthropic_model(model: str) -> bool:
     """True if ``model`` is an Anthropic-based upstream (direct or via
     NIH's LiteLLM-Bedrock shim).  Used to gate ``cache_control``
     markers — Anthropic Messages API requires explicit cache markers
@@ -947,7 +945,37 @@ def _completion_content(result: Any) -> str:
     content = getattr(message, "content", None)
     if isinstance(content, str) and content.strip():
         return content
+
+    # Anthropic-via-LiteLLM (Bedrock) fallback: Anthropic's Messages API has
+    # no native ``response_format``, so LiteLLM coerces
+    # ``response_format={"type": "json_object"}`` into a forced tool call.
+    # The planner JSON then arrives in ``tool_calls[0].function.arguments``
+    # and ``content`` is empty.  Read it from there so the forced-tool path
+    # yields the same JSON string the OpenAI-native path returns in
+    # ``content`` — ``parse_planner_decision`` validates the shape either way.
+    tool_arguments = _tool_call_arguments(message)
+    if tool_arguments is not None:
+        return tool_arguments
+
     raise PlanningError("planner completion had empty content")
+
+
+def _tool_call_arguments(message: Any) -> str | None:
+    """Return the JSON arguments string of the first tool call, or ``None``.
+
+    LiteLLM rewrites ``response_format={"type": "json_object"}`` into a forced
+    tool call for Anthropic-on-Bedrock, placing the model's JSON in
+    ``tool_calls[0].function.arguments`` rather than ``content``.  This reads
+    that argument string so :func:`_completion_content` can fall back to it.
+    """
+    tool_calls = getattr(message, "tool_calls", None)
+    if not tool_calls:
+        return None
+    function = getattr(tool_calls[0], "function", None)
+    arguments = getattr(function, "arguments", None)
+    if isinstance(arguments, str) and arguments.strip():
+        return arguments
+    return None
 
 
 def _strip_markdown_fence(raw: str) -> str:
@@ -973,5 +1001,6 @@ __all__ = [
     "PlanningError",
     "PlanningRequestProcessor",
     "PlanningTriggerMode",
+    "is_anthropic_model",
     "parse_planner_decision",
 ]

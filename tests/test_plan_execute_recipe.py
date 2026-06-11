@@ -23,11 +23,15 @@ from switchyard_rust.core import ChatRequest, ChatResponse
 from switchyard_rust.translation import TranslationEngine
 
 
-def _config(*, enable_stats: bool = True) -> PlanExecuteConfig:
+def _config(
+    *,
+    enable_stats: bool = True,
+    planner_model: str = "azure/anthropic/claude-opus-4-6",
+) -> PlanExecuteConfig:
     return PlanExecuteConfig(
         planner=LlmTarget(
             id="planner",
-            model="azure/anthropic/claude-opus-4-6",
+            model=planner_model,
             format=BackendFormat.OPENAI,
             api_key="sk-test",
             base_url="https://example.invalid/v1",
@@ -42,6 +46,15 @@ def _config(*, enable_stats: bool = True) -> PlanExecuteConfig:
         cadence_n=2,
         enable_stats=enable_stats,
     fallback_target_on_evict="planner")
+
+
+def _planner_config(switchyard: Switchyard) -> object:
+    """Pull the built :class:`PlanningConfig` out of the wired planner."""
+    planner = next(
+        c for c in switchyard.iter_components()
+        if isinstance(c, PlanningRequestProcessor)
+    )
+    return planner._config
 
 
 class _NoopRequestProcessor(RequestProcessor):
@@ -127,6 +140,29 @@ class TestRecipeStructure:
             if isinstance(c, PlanningRequestProcessor)
         )
         assert pre_idx < planner_idx
+
+
+class TestPlannerParamCompatibility:
+    """Anthropic-family planners must drop ``temperature`` (Bedrock Claude
+    4.7 400s on it) but *keep* ``response_format={"type": "json_object"}``:
+    LiteLLM turns it into a forced tool call, and the planner reads the JSON
+    back from ``tool_calls`` (see ``_completion_content``)."""
+
+    def test_anthropic_planner_drops_temperature_keeps_response_format(self) -> None:
+        switchyard = SwitchyardRecipes.plan_execute_recipe(
+            _config(planner_model="aws/anthropic/bedrock-claude-opus-4-7"),
+        )
+        config = _planner_config(switchyard)
+        assert config.temperature is None
+        assert config.response_format == {"type": "json_object"}
+
+    def test_non_anthropic_planner_keeps_defaults(self) -> None:
+        switchyard = SwitchyardRecipes.plan_execute_recipe(
+            _config(planner_model="nvidia/deepseek/v4-pro"),
+        )
+        config = _planner_config(switchyard)
+        assert config.temperature == 0.0
+        assert config.response_format == {"type": "json_object"}
 
 
 class TestCodingAgentDefaultPreset:

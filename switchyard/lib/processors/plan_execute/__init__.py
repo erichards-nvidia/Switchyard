@@ -51,6 +51,7 @@ from switchyard.lib.processors.plan_execute.request_processor import (
     PlanningError,
     PlanningRequestProcessor,
     PlanningTriggerMode,
+    is_anthropic_model,
     parse_planner_decision,
 )
 
@@ -66,5 +67,6 @@ __all__ = [
     "PlanningError",
     "PlanningRequestProcessor",
     "PlanningTriggerMode",
+    "is_anthropic_model",
     "parse_planner_decision",
 ]

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -19,6 +20,9 @@ from switchyard.lib.processors.plan_execute import (
     PlanningRequestProcessor,
     PlanningTriggerMode,
     parse_planner_decision,
+)
+from switchyard.lib.processors.plan_execute.request_processor import (
+    _completion_content,
 )
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard_rust.core import ChatRequest
@@ -263,6 +267,46 @@ def test_planner_decision_normalizes_false_with_spurious_text() -> None:
     to empty — we trust the gate."""
     decision = PlannerDecision(plan_needed=False, plan_text="leaked")
     assert decision.plan_text == ""
+
+
+def _completion(content: Any, tool_arguments: str | None = None) -> Any:
+    """Build a minimal OpenAI-SDK-shaped completion for ``_completion_content``."""
+    message = SimpleNamespace(content=content, tool_calls=None)
+    if tool_arguments is not None:
+        message.tool_calls = [
+            SimpleNamespace(function=SimpleNamespace(arguments=tool_arguments)),
+        ]
+    return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+
+def test_completion_content_prefers_content() -> None:
+    """When ``content`` is present it wins over any tool call."""
+    result = _completion(content="real content", tool_arguments='{"ignored": true}')
+    assert _completion_content(result) == "real content"
+
+
+def test_completion_content_falls_back_to_tool_call_arguments() -> None:
+    """Anthropic-via-LiteLLM: empty ``content``, JSON in ``tool_calls`` — the
+    forced-tool path the planner must read."""
+    plan_json = _decision_with_plan_json()
+    result = _completion(content="", tool_arguments=plan_json)
+    raw = _completion_content(result)
+    # Round-trips through the same parser the production path uses.
+    decision = parse_planner_decision(raw)
+    assert decision.plan_needed is True
+    assert decision.plan_text == _PLAN_TEXT
+
+
+def test_completion_content_handles_none_content_with_tool_call() -> None:
+    """``content=None`` (not just empty string) still falls back to the tool call."""
+    result = _completion(content=None, tool_arguments=_decision_no_plan_json())
+    assert parse_planner_decision(_completion_content(result)).plan_needed is False
+
+
+def test_completion_content_raises_when_no_content_and_no_tool_call() -> None:
+    """Empty content with no tool call is a genuine empty completion."""
+    with pytest.raises(PlanningError):
+        _completion_content(_completion(content="", tool_arguments=None))
 
 
 async def test_planning_processor_fail_open_continues_without_plan() -> None:

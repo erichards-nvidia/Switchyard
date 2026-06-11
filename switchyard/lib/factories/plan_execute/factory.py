@@ -36,6 +36,7 @@ from switchyard.lib.middleware_bundle import MiddlewareBundle
 from switchyard.lib.processors.plan_execute import (
     PlanningConfig,
     PlanningRequestProcessor,
+    is_anthropic_model,
 )
 from switchyard.lib.processors.reasoning_effort_normalizer import (
     ReasoningEffortNormalizer,
@@ -124,6 +125,17 @@ class PlanExecuteFactory(BaseMiddlewareFactory[PlanExecuteConfig]):
 
         stats = self._stats_accumulator(config) if config.enable_stats else None
         planner_endpoint = config.planner.endpoint
+        # Anthropic-family planners (e.g. Bedrock Claude 4.7) 400 on
+        # ``temperature`` ("deprecated for this model"), so drop it. We keep
+        # ``response_format={"type": "json_object"}`` (the PlanningConfig
+        # default): Anthropic-via-LiteLLM has no native ``response_format``,
+        # so LiteLLM coerces it into a *forced tool call* and the planner
+        # JSON arrives in ``tool_calls`` rather than ``content`` — the forced
+        # call makes JSON validity a hard guarantee instead of a system-prompt
+        # hope. ``OpenAIChatPlannerClient`` reads the tool-call arguments when
+        # ``content`` is empty. See the matching PlanningConfig field
+        # docstrings for the empirical history.
+        is_anthropic_planner = is_anthropic_model(config.planner.model)
         planner_processor = PlanningRequestProcessor(
             PlanningConfig(
                 model=config.planner.model,
@@ -133,6 +145,7 @@ class PlanExecuteFactory(BaseMiddlewareFactory[PlanExecuteConfig]):
                 disable_reasoning=config.disable_reasoning,
                 cadence_n=config.cadence_n,
                 fail_open=config.fail_open,
+                temperature=None if is_anthropic_planner else 0.0,
             ),
             stats_accumulator=stats,
         )
