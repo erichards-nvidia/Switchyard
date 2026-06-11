@@ -8,11 +8,11 @@ use std::time::Instant;
 use async_trait::async_trait;
 use switchyard_components::stats::usage_from_body;
 use switchyard_components::StatsAccumulator;
-use switchyard_core::{ChatRequest, ChatResponse, LlmTarget, Result};
+use switchyard_core::{ChatResponse, LlmTarget, Result};
 
 use crate::backend::{native_target_backend, TargetBackend};
 use crate::profile_stats_accumulator;
-use crate::{profile_config, Profile, ProfileConfig};
+use crate::{profile_config, ProfileConfig, ProfileHooks, ProfileInput, ProfileRunner};
 
 /// Config for the flatter passthrough profile.
 #[profile_config("passthrough")]
@@ -41,29 +41,41 @@ pub struct PassthroughProfile {
 }
 
 #[async_trait]
-impl Profile for PassthroughProfile {
-    /// Leaves the request unchanged before the backend call.
-    async fn process(&self, request: ChatRequest) -> Result<ChatRequest> {
-        Ok(request)
+impl ProfileHooks for PassthroughProfile {
+    type ProcessedRequest = ProfileInput;
+
+    /// Rewrites the request model to the single configured target.
+    async fn process(&self, mut input: ProfileInput) -> Result<Self::ProcessedRequest> {
+        input
+            .request
+            .set_model(self.backend.target().model.as_str());
+        Ok(input)
     }
 
     /// Leaves the response unchanged after the backend call.
-    async fn rprocess(&self, response: ChatResponse) -> Result<ChatResponse> {
+    async fn rprocess(
+        &self,
+        _processed: &Self::ProcessedRequest,
+        response: ChatResponse,
+    ) -> Result<ChatResponse> {
         Ok(response)
     }
+}
 
+#[async_trait]
+impl ProfileRunner for PassthroughProfile {
     /// Executes passthrough by composing the hook methods around one backend call.
     ///
     /// Passthrough has no per-call routing decision to preserve, so `run()` can use the
     /// straightforward `process -> backend -> rprocess` shape described by the
     /// [`Profile`] trait. Profiles that select targets dynamically may use a different
     /// internal flow while still exposing the same public lifecycle methods.
-    async fn run(&self, request: ChatRequest) -> Result<ChatResponse> {
+    async fn run(&self, input: ProfileInput) -> Result<ChatResponse> {
         let profile_started_at = Instant::now();
-        let request = self.process(request).await?;
+        let processed = self.process(input).await?;
         let target_model = self.backend.target().model.clone();
         let backend_started_at = Instant::now();
-        let response = match self.backend.call(request).await {
+        let response = match self.backend.call(&processed.request).await {
             Ok(response) => response,
             Err(error) => {
                 self.stats.record_error(target_model.as_str(), None)?;
@@ -83,7 +95,7 @@ impl Profile for PassthroughProfile {
             Some(routing_overhead_ms),
             None,
         )?;
-        self.rprocess(response).await
+        self.rprocess(&processed, response).await
     }
 }
 
@@ -93,9 +105,10 @@ mod tests {
 
     use async_trait::async_trait;
     use serde_json::{json, Value};
-    use switchyard_core::{BackendFormat, LlmTargetId, ModelId, SwitchyardError};
+    use switchyard_core::{BackendFormat, ChatRequest, LlmTargetId, ModelId, SwitchyardError};
 
     use crate::backend::{ProfileBackend, TargetBackend};
+    use crate::RequestMetadata;
 
     use super::*;
 
@@ -110,7 +123,7 @@ mod tests {
 
     #[async_trait]
     impl ProfileBackend for TestBackend {
-        async fn call(&self, request: ChatRequest) -> Result<ChatResponse> {
+        async fn call(&self, request: &ChatRequest) -> Result<ChatResponse> {
             self.calls
                 .lock()
                 .map_err(|_| SwitchyardError::Other("calls mutex poisoned".to_string()))?
@@ -145,6 +158,13 @@ mod tests {
             .map_err(|_| SwitchyardError::Other("calls mutex poisoned".to_string()))
     }
 
+    fn profile_input(request: ChatRequest) -> ProfileInput {
+        ProfileInput {
+            request,
+            metadata: RequestMetadata::default(),
+        }
+    }
+
     fn profile(target: LlmTarget) -> Result<(PassthroughProfile, Arc<Mutex<Vec<ObservedCall>>>)> {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let profile = PassthroughProfile {
@@ -159,10 +179,10 @@ mod tests {
         let (profile, calls) = profile(target("direct", "provider/model")?)?;
 
         let response = profile
-            .run(ChatRequest::openai_chat(json!({
+            .run(profile_input(ChatRequest::openai_chat(json!({
                 "model": "client/model",
                 "messages": [{"role": "user", "content": "hi"}],
-            })))
+            }))))
             .await?;
 
         let calls = observed(&calls)?;
@@ -182,10 +202,10 @@ mod tests {
         let (profile, _calls) = profile(target("direct", "provider/model")?)?;
 
         let _response = profile
-            .run(ChatRequest::openai_chat(json!({
+            .run(profile_input(ChatRequest::openai_chat(json!({
                 "model": "client/model",
                 "messages": [],
-            })))
+            }))))
             .await?;
 
         let snapshot = profile.stats.snapshot()?;
@@ -201,16 +221,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn process_only_returns_request_unchanged_and_does_not_call_backend() -> Result<()> {
+    async fn process_only_prepares_target_request_and_does_not_call_backend() -> Result<()> {
         let (profile, calls) = profile(target("direct", "provider/model")?)?;
         let request = ChatRequest::openai_chat(json!({
             "model": "client/model",
             "messages": [],
         }));
 
-        let processed = profile.process(request.clone()).await?;
+        let processed = profile.process(profile_input(request.clone())).await?;
 
-        assert_eq!(processed.body(), request.body());
+        assert_eq!(processed.request.model(), Some("provider/model"));
+        assert_eq!(
+            processed.request.body()["messages"],
+            request.body()["messages"]
+        );
         assert!(observed(&calls)?.is_empty());
         Ok(())
     }
@@ -220,7 +244,10 @@ mod tests {
         let (profile, calls) = profile(target("direct", "provider/model")?)?;
         let response = ChatResponse::openai_completion(json!({"ok": true}));
 
-        let processed = profile.rprocess(response).await?;
+        let request = profile_input(ChatRequest::openai_chat(
+            json!({"model": "client/model", "messages": []}),
+        ));
+        let processed = profile.rprocess(&request, response).await?;
 
         match processed {
             ChatResponse::OpenAiCompletion(body) => assert_eq!(body.body()["ok"], true),
@@ -235,7 +262,7 @@ mod tests {
         let (profile, calls) = profile(target("direct", "provider/model")?)?;
 
         let _response = profile
-            .run(ChatRequest::openai_chat(json!("bad-body")))
+            .run(profile_input(ChatRequest::openai_chat(json!("bad-body"))))
             .await?;
 
         let calls = observed(&calls)?;

@@ -30,7 +30,7 @@ macro_rules! profile_types {
             }
 
             /// Builds this resolved config into a runtime profile.
-            pub(crate) fn build(&self) -> switchyard_core::Result<Box<dyn crate::Profile>> {
+            pub(crate) fn build(&self) -> switchyard_core::Result<Box<dyn crate::ProfileRunner>> {
                 match self {
                     $(
                         Self::$config(config) =>

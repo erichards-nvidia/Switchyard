@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use switchyard_components_v2::{
-    profile_stats_accumulator, LatencyServiceProfileConfig, Profile, ProfileConfig,
+    profile_stats_accumulator, LatencyServiceProfileConfig, ProfileConfig, ProfileInput,
+    ProfileRunner, RequestMetadata,
 };
 use switchyard_core::{
     BackendFormat, ChatRequest, ChatResponse, EndpointConfig, LlmTarget, LlmTargetId, ModelId,
@@ -299,11 +300,14 @@ async fn profile_polls_and_routes_native_openai_call_to_healthy_target() -> Resu
 
     profile.poll_once().await?;
     let response = profile
-        .run(ChatRequest::openai_chat(json!({
-            "model": "client-model",
-            "messages": [{"role": "user", "content": "route me"}],
-            "max_tokens": 8
-        })))
+        .run(ProfileInput {
+            request: ChatRequest::openai_chat(json!({
+                "model": "client-model",
+                "messages": [{"role": "user", "content": "route me"}],
+                "max_tokens": 8
+            })),
+            metadata: RequestMetadata::default(),
+        })
         .await?;
 
     match response {

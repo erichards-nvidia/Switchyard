@@ -17,12 +17,13 @@ use async_trait::async_trait;
 use futures_core::Stream;
 use parking_lot::RwLock;
 use serde_json::{json, Value};
-use switchyard_core::{BackendFormat, LlmTargetId, ModelId, StreamEvent};
+use switchyard_core::{BackendFormat, ChatRequest, LlmTargetId, ModelId, StreamEvent};
 
 use super::polling::HealthPoller;
 use super::selection::select_target;
 use super::*;
 use crate::backend::ProfileBackend;
+use crate::{ProfileInput, RequestMetadata};
 
 #[derive(Clone, Debug, PartialEq)]
 struct ObservedCall {
@@ -57,7 +58,7 @@ impl Stream for OneEventStream {
 
 #[async_trait]
 impl ProfileBackend for TestBackend {
-    async fn call(&self, request: ChatRequest) -> Result<ChatResponse> {
+    async fn call(&self, request: &ChatRequest) -> Result<ChatResponse> {
         self.calls
             .lock()
             .map_err(|_| SwitchyardError::Other("calls mutex poisoned".to_string()))?
@@ -250,6 +251,13 @@ fn observed(calls: &Arc<Mutex<Vec<ObservedCall>>>) -> Result<Vec<ObservedCall>> 
         .map_err(|_| SwitchyardError::Other("calls mutex poisoned".to_string()))
 }
 
+fn profile_input(request: ChatRequest) -> ProfileInput {
+    ProfileInput {
+        request,
+        metadata: RequestMetadata::default(),
+    }
+}
+
 #[test]
 fn profile_config_build_rejects_invalid_config() -> Result<()> {
     let fast = target("fast", "upstream-fast")?;
@@ -345,10 +353,10 @@ async fn healthy_endpoint_serves_request_and_records_stats() -> Result<()> {
     )?;
 
     let response = profile
-        .run(ChatRequest::openai_chat(json!({
+        .run(profile_input(ChatRequest::openai_chat(json!({
             "model": "incoming-model",
             "messages": [{"role": "user", "content": "hi"}],
-        })))
+        }))))
         .await?;
 
     let calls = observed(&calls)?;
@@ -393,10 +401,10 @@ async fn retry_avoids_failed_target_while_alternative_exists() -> Result<()> {
     )?;
 
     let response = profile
-        .run(ChatRequest::openai_chat(json!({
+        .run(profile_input(ChatRequest::openai_chat(json!({
             "model": "incoming-model",
             "messages": [],
-        })))
+        }))))
         .await?;
 
     let calls = observed(&calls)?;
@@ -432,10 +440,10 @@ async fn exhausted_retries_return_last_target_error() -> Result<()> {
     )?;
 
     let error = match profile
-        .run(ChatRequest::openai_chat(json!({
+        .run(profile_input(ChatRequest::openai_chat(json!({
             "model": "incoming-model",
             "messages": [],
-        })))
+        }))))
         .await
     {
         Ok(_) => {
@@ -477,13 +485,14 @@ async fn process_only_rewrites_request_and_does_not_call_backend() -> Result<()>
     )?;
 
     let request = profile
-        .process(ChatRequest::openai_chat(json!({
+        .process(profile_input(ChatRequest::openai_chat(json!({
             "model": "incoming-model",
             "messages": [],
-        })))
+        }))))
         .await?;
 
-    assert_eq!(request.model(), Some("upstream-fast"));
+    assert_eq!(request.profile_input.request.model(), Some("upstream-fast"));
+    assert_eq!(request.selected.target_id, LlmTargetId::from_static("fast"));
     assert!(observed(&calls)?.is_empty());
     Ok(())
 }
@@ -502,10 +511,10 @@ async fn streaming_response_is_passed_through_from_selected_target() -> Result<(
     )?;
 
     let response = profile
-        .run(ChatRequest::openai_chat(json!({
+        .run(profile_input(ChatRequest::openai_chat(json!({
             "model": "incoming-model",
             "messages": [],
-        })))
+        }))))
         .await?;
 
     match response {

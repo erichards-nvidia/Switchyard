@@ -18,11 +18,12 @@ pub use config::{
     parse_profile_config_path, parse_profile_config_str, parse_profile_config_str_with_env_lookup,
     ProfileConfig, ProfileConfigDocument, ProfileConfigFormat, ProfileConfigPlan,
 };
-pub use profile::Profile;
+pub use profile::{Profile, ProfileHooks, ProfileInput, ProfileRunner, RequestMetadata};
 pub use profiles::{
-    EndpointHealth, EndpointHealthStatus, LatencyServiceProfile, LatencyServiceProfileConfig,
-    NoopProfile, NoopProfileConfig, PassthroughProfile, PassthroughProfileConfig,
-    RandomRoutingProfile, RandomRoutingProfileConfig,
+    EndpointHealth, EndpointHealthStatus, LatencyServiceProcessedRequest, LatencyServiceProfile,
+    LatencyServiceProfileConfig, NoopProfile, NoopProfileConfig, PassthroughProfile,
+    PassthroughProfileConfig, RandomRoutingProcessedRequest, RandomRoutingProfile,
+    RandomRoutingProfileConfig, SelectedTarget,
 };
 pub use stats::profile_stats_accumulator;
 pub use switchyard_components_v2_macros::profile_config;

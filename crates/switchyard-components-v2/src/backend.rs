@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Backend helpers for profile-owned runtimes. This is temporary to get rid of `ProxyContext`. THIS WILL BE REMOVED!!
+//! Backend helpers for profile-owned runtimes.
 
 use std::sync::Arc;
 
@@ -15,7 +15,7 @@ use switchyard_core::{
 #[async_trait]
 pub trait ProfileBackend: Send + Sync {
     /// Calls a backend with an already-prepared request.
-    async fn call(&self, request: ChatRequest) -> Result<ChatResponse>;
+    async fn call(&self, request: &ChatRequest) -> Result<ChatResponse>;
 }
 
 /// One target and the backend that serves it.
@@ -36,9 +36,8 @@ impl TargetBackend {
         &self.target
     }
 
-    /// Rewrites the request model to this target and calls its backend.
-    pub async fn call(&self, mut request: ChatRequest) -> Result<ChatResponse> {
-        request.set_model(self.target.model.as_str());
+    /// Calls the target backend with a request prepared by the profile.
+    pub async fn call(&self, request: &ChatRequest) -> Result<ChatResponse> {
         self.backend.call(request).await
     }
 }
@@ -60,14 +59,14 @@ pub(crate) fn native_target_backend(target: LlmTarget) -> Result<TargetBackend> 
 
 #[async_trait]
 impl ProfileBackend for OpenAiNativeBackend {
-    async fn call(&self, request: ChatRequest) -> Result<ChatResponse> {
-        self.call_without_context(&request).await
+    async fn call(&self, request: &ChatRequest) -> Result<ChatResponse> {
+        self.call_without_context(request).await
     }
 }
 
 #[async_trait]
 impl ProfileBackend for AnthropicNativeBackend {
-    async fn call(&self, request: ChatRequest) -> Result<ChatResponse> {
-        self.call_without_context(&request).await
+    async fn call(&self, request: &ChatRequest) -> Result<ChatResponse> {
+        self.call_without_context(request).await
     }
 }

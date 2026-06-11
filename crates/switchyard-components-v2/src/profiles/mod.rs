@@ -11,9 +11,12 @@ mod profile_types;
 mod random_routing;
 
 pub use latency_service::{
-    EndpointHealth, EndpointHealthStatus, LatencyServiceProfile, LatencyServiceProfileConfig,
+    EndpointHealth, EndpointHealthStatus, LatencyServiceProcessedRequest, LatencyServiceProfile,
+    LatencyServiceProfileConfig, SelectedTarget,
 };
 pub use noop::{NoopProfile, NoopProfileConfig};
 pub use passthrough::{PassthroughProfile, PassthroughProfileConfig};
 pub(crate) use profile_types::{parse_profile_config, ProfileConfigEntry};
-pub use random_routing::{RandomRoutingProfile, RandomRoutingProfileConfig};
+pub use random_routing::{
+    RandomRoutingProcessedRequest, RandomRoutingProfile, RandomRoutingProfileConfig,
+};

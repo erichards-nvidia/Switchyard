@@ -12,7 +12,7 @@ use switchyard_core::{
 
 use super::parsing::{ProfileConfigDocument, SerializedProfileConfig, TargetConfig};
 use crate::profiles::ProfileConfigEntry;
-use crate::Profile;
+use crate::ProfileRunner;
 
 impl ProfileConfigDocument {
     /// Resolves endpoints and validates every profile through its owning profile type.
@@ -97,13 +97,13 @@ pub trait ProfileConfigDefinition: Sized {
 /// backends, pollers, stats handles, and validation in normal Rust.
 pub trait ProfileConfig: ProfileConfigDefinition {
     /// Runtime profile produced by this config.
-    type Runtime: Profile + 'static;
+    type Runtime: ProfileRunner + 'static;
 
     /// Builds this config into its runtime profile.
     fn build(&self) -> Result<Self::Runtime>;
 
     /// Builds this config into the trait object used by config plans.
-    fn build_boxed(&self) -> Result<Box<dyn Profile>> {
+    fn build_boxed(&self) -> Result<Box<dyn ProfileRunner>> {
         Ok(Box::new(self.build()?))
     }
 }
@@ -139,11 +139,11 @@ impl TargetConfig {
     }
 }
 
-/// Validated profile config plan ready to build runtime profiles.
+/// Validated profile config plan ready to build runtime profile runners.
 ///
 /// This type contains resolved targets and typed profile config bodies. It
-/// deliberately does not contain built `Profile` runtimes; call `build_profile`
-/// or `build_profiles` when runtime ownership is needed.
+/// deliberately does not contain built `ProfileRunner` runtimes; call
+/// `build_profile` or `build_profiles` when runtime ownership is needed.
 #[derive(Clone, PartialEq)]
 pub struct ProfileConfigPlan {
     /// Resolved targets keyed by the IDs used in the parsed config.
@@ -202,7 +202,7 @@ impl ProfileConfigPlan {
     }
 
     /// Builds one profile runtime by profile ID.
-    pub fn build_profile(&self, profile_id: &ProfileId) -> Result<Box<dyn Profile>> {
+    pub fn build_profile(&self, profile_id: &ProfileId) -> Result<Box<dyn ProfileRunner>> {
         let profile = self.profiles.get(profile_id).ok_or_else(|| {
             SwitchyardError::InvalidConfig(format!("unknown profile {profile_id}"))
         })?;
@@ -210,7 +210,7 @@ impl ProfileConfigPlan {
     }
 
     /// Builds every profile in the document into a runtime trait object.
-    pub fn build_profiles(&self) -> Result<BTreeMap<ProfileId, Box<dyn Profile>>> {
+    pub fn build_profiles(&self) -> Result<BTreeMap<ProfileId, Box<dyn ProfileRunner>>> {
         let mut profiles = BTreeMap::new();
         for (profile_id, profile) in &self.profiles {
             profiles.insert(
@@ -231,7 +231,7 @@ impl ProfileConfigPlan {
         &self,
         profile_id: &ProfileId,
         profile: &ProfileConfigEntry,
-    ) -> Result<Box<dyn Profile>> {
+    ) -> Result<Box<dyn ProfileRunner>> {
         profile.build().map_err(|error| {
             SwitchyardError::InvalidConfig(format!("profile {profile_id}: {error}"))
         })
@@ -244,7 +244,7 @@ mod tests {
 
     use async_trait::async_trait;
     use serde_json::json;
-    use switchyard_core::{BackendFormat, ChatRequest, ChatResponse, ModelId};
+    use switchyard_core::{BackendFormat, ChatResponse, ModelId};
 
     use super::*;
 
@@ -266,18 +266,27 @@ mod tests {
     }
 
     #[async_trait]
-    impl Profile for OptionalTargetProfile {
-        async fn process(&self, request: ChatRequest) -> Result<ChatRequest> {
-            Ok(request)
+    impl crate::ProfileHooks for OptionalTargetProfile {
+        type ProcessedRequest = crate::ProfileInput;
+
+        async fn process(&self, input: crate::ProfileInput) -> Result<Self::ProcessedRequest> {
+            Ok(input)
         }
 
-        async fn rprocess(&self, response: ChatResponse) -> Result<ChatResponse> {
+        async fn rprocess(
+            &self,
+            _processed: &Self::ProcessedRequest,
+            response: ChatResponse,
+        ) -> Result<ChatResponse> {
             Ok(response)
         }
+    }
 
-        async fn run(&self, request: ChatRequest) -> Result<ChatResponse> {
+    #[async_trait]
+    impl crate::ProfileRunner for OptionalTargetProfile {
+        async fn run(&self, input: crate::ProfileInput) -> Result<ChatResponse> {
             Ok(ChatResponse::openai_completion(json!({
-                "model": request.model(),
+                "model": input.request.model(),
                 "choices": []
             })))
         }

@@ -18,14 +18,15 @@ use async_trait::async_trait;
 use parking_lot::RwLock;
 use switchyard_components::stats::usage_from_body;
 use switchyard_components::StatsAccumulator;
-use switchyard_core::{ChatRequest, ChatResponse, LlmTarget, LlmTargetId, Result, SwitchyardError};
+use switchyard_core::{ChatResponse, LlmTarget, LlmTargetId, Result, SwitchyardError};
 
 pub use self::health::{EndpointHealth, EndpointHealthStatus};
 use self::polling::{duration_from_secs, HealthPoller, HealthResponse};
-use self::selection::{select_target, SelectedTarget};
+use self::selection::select_target;
+pub use self::selection::SelectedTarget;
 use crate::backend::{native_target_backend, TargetBackend};
 use crate::profile_stats_accumulator;
-use crate::{profile_config, Profile, ProfileConfig};
+use crate::{profile_config, ProfileConfig, ProfileHooks, ProfileInput, ProfileRunner};
 
 const DEFAULT_POLL_TIMEOUT_SECS: f64 = 5.0;
 const DEFAULT_MAX_RETRIES: usize = 2;
@@ -107,6 +108,14 @@ pub struct LatencyServiceProfile {
     stats: StatsAccumulator,
 }
 
+/// Processed latency-service request with the target selected for response processing.
+pub struct LatencyServiceProcessedRequest {
+    /// Routed input prepared for the selected backend.
+    pub profile_input: ProfileInput,
+    /// Target associated with the backend response passed to `rprocess()`.
+    pub selected: SelectedTarget,
+}
+
 impl LatencyServiceProfile {
     /// Returns true once at least one explicit health poll has completed successfully.
     pub fn is_ready(&self) -> bool {
@@ -156,11 +165,14 @@ impl LatencyServiceProfile {
     }
 
     // Selects the target and rewrites the request model without persisting state.
-    fn route_request(&self, mut request: ChatRequest) -> Result<ChatRequest> {
+    fn route_request(&self, mut input: ProfileInput) -> Result<LatencyServiceProcessedRequest> {
         let selected = self.select(&BTreeSet::new())?;
         let backend = self.selected_backend(&selected.target_id)?;
-        request.set_model(backend.target().model.as_str());
-        Ok(request)
+        input.request.set_model(backend.target().model.as_str());
+        Ok(LatencyServiceProcessedRequest {
+            profile_input: input,
+            selected,
+        })
     }
 
     // Reads the health cache and applies the latency-service tiering policy.
@@ -215,23 +227,28 @@ impl LatencyServiceProfile {
 }
 
 #[async_trait]
-impl Profile for LatencyServiceProfile {
+impl ProfileHooks for LatencyServiceProfile {
+    type ProcessedRequest = LatencyServiceProcessedRequest;
+
     /// Performs a standalone latency-service routing rewrite for hook-level inspection.
-    ///
-    /// The selected backend decision is not preserved here. Use [`Profile::run`] for
-    /// serving because retries, target selection, backend dispatch, and stats all need
-    /// to remain local to the same async call.
-    async fn process(&self, request: ChatRequest) -> Result<ChatRequest> {
-        self.route_request(request)
+    async fn process(&self, input: ProfileInput) -> Result<Self::ProcessedRequest> {
+        self.route_request(input)
     }
 
     /// Leaves the backend response unchanged after latency-aware routing completes.
-    async fn rprocess(&self, response: ChatResponse) -> Result<ChatResponse> {
+    async fn rprocess(
+        &self,
+        _processed: &Self::ProcessedRequest,
+        response: ChatResponse,
+    ) -> Result<ChatResponse> {
         Ok(response)
     }
+}
 
+#[async_trait]
+impl ProfileRunner for LatencyServiceProfile {
     /// Executes latency-aware routing with retry state local to this call.
-    async fn run(&self, request: ChatRequest) -> Result<ChatResponse> {
+    async fn run(&self, mut input: ProfileInput) -> Result<ChatResponse> {
         let profile_started_at = Instant::now();
         let mut tried = BTreeSet::new();
         let mut last_error = None;
@@ -240,13 +257,20 @@ impl Profile for LatencyServiceProfile {
             if tried.len() == self.backends.len() {
                 break;
             }
-            let selected = self.select(&tried)?;
+            let selected = match self.select(&tried) {
+                Ok(selected) => selected,
+                Err(_) if last_error.is_some() => break,
+                Err(error) => return Err(error),
+            };
             tried.insert(selected.target_id.clone());
             let selected_backend = self.selected_backend(&selected.target_id)?;
             let stats_model = selected_backend.target().model.to_string();
+            input
+                .request
+                .set_model(selected_backend.target().model.as_str());
             let backend_started_at = Instant::now();
 
-            match selected_backend.call(request.clone()).await {
+            match selected_backend.call(&input.request).await {
                 Ok(response) => {
                     let backend_latency_ms = backend_started_at.elapsed().as_secs_f64() * 1000.0;
                     self.stats.record_success(
@@ -264,7 +288,11 @@ impl Profile for LatencyServiceProfile {
                         Some(routing_overhead_ms),
                         None,
                     )?;
-                    return self.rprocess(response).await;
+                    let processed = LatencyServiceProcessedRequest {
+                        profile_input: input,
+                        selected,
+                    };
+                    return self.rprocess(&processed, response).await;
                 }
                 Err(error) => {
                     self.stats.record_error(stats_model, None)?;

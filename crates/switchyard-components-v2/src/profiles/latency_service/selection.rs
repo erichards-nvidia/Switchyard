@@ -13,9 +13,9 @@ use super::{EndpointHealth, EndpointHealthStatus};
 
 /// Selected target ID emitted by the latency-service selector.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct SelectedTarget {
+pub struct SelectedTarget {
     /// Target ID selected from the health cache.
-    pub(crate) target_id: LlmTargetId,
+    pub target_id: LlmTargetId,
 }
 
 /// Selects a target from the health cache while avoiding excluded targets when possible.

@@ -11,11 +11,11 @@ use switchyard_components::request_processors::{
 };
 use switchyard_components::stats::usage_from_body;
 use switchyard_components::StatsAccumulator;
-use switchyard_core::{ChatRequest, ChatResponse, LlmTarget, Result, SwitchyardError};
+use switchyard_core::{ChatResponse, LlmTarget, Result, SwitchyardError};
 
 use crate::backend::{native_target_backend, TargetBackend};
 use crate::profile_stats_accumulator;
-use crate::{profile_config, Profile, ProfileConfig};
+use crate::{profile_config, ProfileConfig, ProfileHooks, ProfileInput, ProfileRunner};
 
 /// Config for the flatter random-routing profile.
 #[profile_config("random-routing")]
@@ -60,17 +60,25 @@ pub struct RandomRoutingProfile {
     stats: StatsAccumulator,
 }
 
+/// Processed random-routing request with the profile-owned routing decision.
+pub struct RandomRoutingProcessedRequest {
+    /// Routed input prepared for the selected backend.
+    pub profile_input: ProfileInput,
+    /// Selected routing decision for this request.
+    pub decision: RandomRoutingDecision,
+}
+
 impl RandomRoutingProfile {
     // Selects the target and rewrites the request model without side-channel state.
-    fn route_request(
-        &self,
-        mut request: ChatRequest,
-    ) -> Result<(ChatRequest, RandomRoutingDecision)> {
+    fn route_request(&self, mut input: ProfileInput) -> Result<RandomRoutingProcessedRequest> {
         let decision = self
             .router
-            .select(request.model().map(std::borrow::ToOwned::to_owned))?;
-        request.set_model(decision.selected_model.as_str());
-        Ok((request, decision))
+            .select(input.request.model().map(std::borrow::ToOwned::to_owned))?;
+        input.request.set_model(decision.selected_model.as_str());
+        Ok(RandomRoutingProcessedRequest {
+            profile_input: input,
+            decision,
+        })
     }
 
     // Finds the routed backend by the target ID emitted by the routing engine.
@@ -89,37 +97,37 @@ impl RandomRoutingProfile {
 }
 
 #[async_trait]
-impl Profile for RandomRoutingProfile {
+impl ProfileHooks for RandomRoutingProfile {
+    type ProcessedRequest = RandomRoutingProcessedRequest;
+
     /// Performs a standalone routing rewrite for hook-level inspection.
-    ///
-    /// This hook draws from the profile RNG and rewrites the request model, but it
-    /// intentionally returns only the request. The selected backend decision is not
-    /// preserved here, so this method is not a composable handoff to backend dispatch.
-    /// Use [`Profile::run`] for serving because `run()` keeps target selection and the
-    /// backend call inside the same async frame.
-    async fn process(&self, request: ChatRequest) -> Result<ChatRequest> {
-        self.route_request(request)
-            .map(|(request, _decision)| request)
+    async fn process(&self, input: ProfileInput) -> Result<Self::ProcessedRequest> {
+        self.route_request(input)
     }
 
     /// Leaves the backend response unchanged after random routing completes.
-    async fn rprocess(&self, response: ChatResponse) -> Result<ChatResponse> {
+    async fn rprocess(
+        &self,
+        _processed: &Self::ProcessedRequest,
+        response: ChatResponse,
+    ) -> Result<ChatResponse> {
         Ok(response)
     }
+}
 
+#[async_trait]
+impl ProfileRunner for RandomRoutingProfile {
     /// Executes random routing while keeping selected-target state local to this call.
-    ///
-    /// This intentionally calls `route_request()` instead of `self.process()`. The
-    /// selected backend is needed for dispatch and stats, while `process()` exposes only
-    /// the rewritten request for hook-level tests. Keeping the decision local also avoids
-    /// storing selected-target state on the profile where concurrent requests could
-    /// interfere with each other.
-    async fn run(&self, request: ChatRequest) -> Result<ChatResponse> {
+    async fn run(&self, input: ProfileInput) -> Result<ChatResponse> {
         let profile_started_at = Instant::now();
-        let (request, decision) = self.route_request(request)?;
-        let selected_backend = self.selected_backend(&decision)?;
+        let processed = self.process(input).await?;
+        let decision = &processed.decision;
+        let selected_backend = self.selected_backend(decision)?;
         let backend_started_at = Instant::now();
-        let response = match selected_backend.call(request).await {
+        let response = match selected_backend
+            .call(&processed.profile_input.request)
+            .await
+        {
             Ok(response) => response,
             Err(error) => {
                 self.stats.record_error(
@@ -145,7 +153,7 @@ impl Profile for RandomRoutingProfile {
             Some(routing_overhead_ms),
             Some(decision.tier.as_str()),
         )?;
-        self.rprocess(response).await
+        self.rprocess(&processed, response).await
     }
 }
 
@@ -160,9 +168,10 @@ mod tests {
 
     use async_trait::async_trait;
     use serde_json::{json, Value};
-    use switchyard_core::{BackendFormat, LlmTargetId, ModelId, SwitchyardError};
+    use switchyard_core::{BackendFormat, ChatRequest, LlmTargetId, ModelId, SwitchyardError};
 
     use crate::backend::{ProfileBackend, TargetBackend};
+    use crate::RequestMetadata;
 
     use super::*;
 
@@ -179,7 +188,7 @@ mod tests {
 
     #[async_trait]
     impl ProfileBackend for TestBackend {
-        async fn call(&self, request: ChatRequest) -> Result<ChatResponse> {
+        async fn call(&self, request: &ChatRequest) -> Result<ChatResponse> {
             self.calls
                 .lock()
                 .map_err(|_| SwitchyardError::Other("calls mutex poisoned".to_string()))?
@@ -243,6 +252,13 @@ mod tests {
             .map_err(|_| SwitchyardError::Other("calls mutex poisoned".to_string()))
     }
 
+    fn profile_input(request: ChatRequest) -> ProfileInput {
+        ProfileInput {
+            request,
+            metadata: RequestMetadata::default(),
+        }
+    }
+
     fn profile(
         strong: LlmTarget,
         weak: LlmTarget,
@@ -273,10 +289,10 @@ mod tests {
         )?;
 
         let response = profile
-            .run(ChatRequest::openai_chat(json!({
+            .run(profile_input(ChatRequest::openai_chat(json!({
                 "model": "client/model",
                 "messages": [{"role": "user", "content": "hi"}],
-            })))
+            }))))
             .await?;
 
         let calls = observed(&calls)?;
@@ -302,10 +318,10 @@ mod tests {
         )?;
 
         let _response = profile
-            .run(ChatRequest::openai_chat(json!({
+            .run(profile_input(ChatRequest::openai_chat(json!({
                 "model": "client/model",
                 "messages": [],
-            })))
+            }))))
             .await?;
 
         let snapshot = profile.stats.snapshot()?;
@@ -335,10 +351,10 @@ mod tests {
         )?;
 
         let _response = profile
-            .run(ChatRequest::openai_chat(json!({
+            .run(profile_input(ChatRequest::openai_chat(json!({
                 "model": "client/model",
                 "messages": [],
-            })))
+            }))))
             .await?;
 
         let calls = observed(&calls)?;
@@ -357,7 +373,7 @@ mod tests {
         )?;
 
         let _response = profile
-            .run(ChatRequest::openai_chat(json!("bad-body")))
+            .run(profile_input(ChatRequest::openai_chat(json!("bad-body"))))
             .await?;
 
         let calls = observed(&calls)?;
@@ -376,13 +392,17 @@ mod tests {
         )?;
 
         let request = profile
-            .process(ChatRequest::openai_chat(json!({
+            .process(profile_input(ChatRequest::openai_chat(json!({
                 "model": "client/model",
                 "messages": [],
-            })))
+            }))))
             .await?;
 
-        assert_eq!(request.model(), Some("frontier/model"));
+        assert_eq!(
+            request.profile_input.request.model(),
+            Some("frontier/model")
+        );
+        assert_eq!(request.decision.selected_model.as_str(), "frontier/model");
         assert!(observed(&calls)?.is_empty());
         Ok(())
     }
@@ -395,8 +415,17 @@ mod tests {
             1.0,
         )?;
 
+        let processed = profile
+            .process(profile_input(ChatRequest::openai_chat(json!({
+                "model": "client/model",
+                "messages": [],
+            }))))
+            .await?;
         let response = profile
-            .rprocess(ChatResponse::openai_completion(json!({"ok": true})))
+            .rprocess(
+                &processed,
+                ChatResponse::openai_completion(json!({"ok": true})),
+            )
             .await?;
 
         match response {
