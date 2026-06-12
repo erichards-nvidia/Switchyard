@@ -3,6 +3,7 @@
 
 """Tests for YAML route-bundle registry construction."""
 
+import argparse
 import sys
 from typing import Any
 
@@ -442,10 +443,21 @@ def test_serve_config_delegates_to_rust_profile_server(
         "run_profile_server",
         side_effect=_fake_run_profile_server,
     )
+
+    def _fail_build_and_serve(
+        args: argparse.Namespace,
+        switchyard: object,
+        *,
+        inbound_default: str = "openai",
+        disable_backend_streaming: bool = False,
+    ) -> None:
+        _ = (args, switchyard, inbound_default, disable_backend_streaming)
+        pytest.fail("route-bundle server should not run")
+
     mocker.patch.object(
         cli,
         "build_and_serve",
-        side_effect=lambda *args, **kwargs: pytest.fail("route-bundle server should not run"),
+        side_effect=_fail_build_and_serve,
     )
 
     args = cli._build_parser().parse_args([
