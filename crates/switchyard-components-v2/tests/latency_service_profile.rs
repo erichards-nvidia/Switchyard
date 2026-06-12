@@ -4,11 +4,11 @@
 //! Public API tests for the components-v2 latency-service profile config.
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpListener;
-use std::sync::{Arc, Mutex};
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 use switchyard_components_v2::{
@@ -52,6 +52,7 @@ fn openai_target(id: &'static str, model: &'static str, base_url: &str) -> LlmTa
 
 #[derive(Clone, Debug, Default, PartialEq)]
 struct MockCounts {
+    requests: Vec<HttpRequest>,
     health: u64,
     fast: u64,
     slow: u64,
@@ -68,26 +69,27 @@ struct HttpRequest {
 
 struct MockLatencyOpenAiServer {
     base_url: String,
-    counts: Arc<Mutex<MockCounts>>,
-    handle: Option<JoinHandle<Result<()>>>,
+    address: SocketAddr,
+    receiver: Receiver<Result<MockCounts>>,
+    handle: Option<JoinHandle<()>>,
 }
 
 impl MockLatencyOpenAiServer {
     fn spawn(requests: usize) -> Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0")
             .map_err(|error| SwitchyardError::Other(format!("bind failed: {error}")))?;
-        listener
-            .set_nonblocking(true)
-            .map_err(|error| SwitchyardError::Other(format!("nonblocking failed: {error}")))?;
         let address = listener
             .local_addr()
             .map_err(|error| SwitchyardError::Other(format!("local addr failed: {error}")))?;
-        let counts = Arc::new(Mutex::new(MockCounts::default()));
-        let counts_for_thread = Arc::clone(&counts);
-        let handle = thread::spawn(move || run_mock_server(listener, requests, counts_for_thread));
+        let (sender, receiver) = mpsc::channel();
+        let handle = thread::spawn(move || {
+            let result = run_mock_server(listener, requests);
+            let _ignored = sender.send(result);
+        });
         Ok(Self {
             base_url: format!("http://{address}"),
-            counts,
+            address,
+            receiver,
             handle: Some(handle),
         })
     }
@@ -97,59 +99,95 @@ impl MockLatencyOpenAiServer {
     }
 
     fn finish(&mut self) -> Result<MockCounts> {
+        let result = match self.receiver.recv_timeout(Duration::from_secs(5)) {
+            Ok(result) => result,
+            Err(RecvTimeoutError::Timeout) => {
+                self.wake();
+                self.receiver
+                    .recv_timeout(Duration::from_secs(1))
+                    .map_err(|error| {
+                        SwitchyardError::Other(format!("mock server did not finish: {error}"))
+                    })?
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                Err(SwitchyardError::Other("mock server disconnected".into()))
+            }
+        };
         if let Some(handle) = self.handle.take() {
             handle
                 .join()
-                .map_err(|_| SwitchyardError::Other("mock server thread panicked".into()))??;
+                .map_err(|_| SwitchyardError::Other("mock server thread panicked".into()))?;
         }
-        self.counts
-            .lock()
-            .map(|counts| counts.clone())
-            .map_err(|_| SwitchyardError::Other("mock counts mutex poisoned".into()))
+        result
+    }
+
+    fn wake(&self) {
+        let _ignored = TcpStream::connect(self.address);
     }
 }
 
-fn run_mock_server(
-    listener: TcpListener,
-    requests: usize,
-    counts: Arc<Mutex<MockCounts>>,
-) -> Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mut handled = 0;
-    while handled < requests && Instant::now() < deadline {
-        match listener.accept() {
-            Ok((mut stream, _address)) => {
-                let request = read_http_request(&stream)?;
-                let body = response_for_request(request, &counts)?;
-                write_json_response(&mut stream, 200, body)?;
-                handled += 1;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(error) => {
-                return Err(SwitchyardError::Other(format!("accept failed: {error}")));
-            }
+impl Drop for MockLatencyOpenAiServer {
+    fn drop(&mut self) {
+        if self.handle.is_some() {
+            self.wake();
+        }
+        if let Some(handle) = self.handle.take() {
+            let _ignored = handle.join();
         }
     }
-    if handled != requests {
-        return Err(SwitchyardError::Other(format!(
-            "mock server handled {handled} of {requests} expected requests"
-        )));
-    }
-    Ok(())
 }
 
-fn read_http_request(stream: &std::net::TcpStream) -> Result<HttpRequest> {
-    let mut reader = BufReader::new(
+fn run_mock_server(listener: TcpListener, requests: usize) -> Result<MockCounts> {
+    let mut counts = MockCounts::default();
+    for _ in 0..requests {
+        let (mut stream, _address) = listener
+            .accept()
+            .map_err(|error| SwitchyardError::Other(format!("accept failed: {error}")))?;
         stream
-            .try_clone()
-            .map_err(|error| SwitchyardError::Other(format!("clone stream failed: {error}")))?,
-    );
-    let mut first_line = String::new();
-    reader
-        .read_line(&mut first_line)
-        .map_err(|error| SwitchyardError::Other(format!("read request line failed: {error}")))?;
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .map_err(|error| SwitchyardError::Other(format!("set read timeout failed: {error}")))?;
+        stream
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .map_err(|error| {
+                SwitchyardError::Other(format!("set write timeout failed: {error}"))
+            })?;
+        let request = read_http_request(&mut stream)?;
+        let body = response_for_request(request, &mut counts)?;
+        write_json_response(&mut stream, 200, body)?;
+    }
+    Ok(counts)
+}
+
+fn read_http_request(stream: &mut TcpStream) -> Result<HttpRequest> {
+    let mut bytes = Vec::new();
+    let mut chunk = [0_u8; 4096];
+    loop {
+        let read = stream
+            .read(&mut chunk)
+            .map_err(|error| SwitchyardError::Other(format!("read request failed: {error}")))?;
+        if read == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..read]);
+        if let Some((header_end, content_length)) = request_shape(&bytes) {
+            let body_start = header_end + 4;
+            if bytes.len() >= body_start + content_length {
+                break;
+            }
+        }
+    }
+
+    let (header_end, content_length) = request_shape(&bytes)
+        .ok_or_else(|| SwitchyardError::Other("request should contain headers".into()))?;
+    let header_text = std::str::from_utf8(&bytes[..header_end])
+        .map_err(|error| SwitchyardError::Other(format!("headers should be UTF-8: {error}")))?;
+    let body_start = header_end + 4;
+    let body_end = body_start + content_length;
+
+    let mut lines = header_text.lines();
+    let first_line = lines
+        .next()
+        .ok_or_else(|| SwitchyardError::Other("missing request line".into()))?;
     let mut parts = first_line.split_whitespace();
     let method = parts
         .next()
@@ -160,44 +198,40 @@ fn read_http_request(stream: &std::net::TcpStream) -> Result<HttpRequest> {
         .ok_or_else(|| SwitchyardError::Other("missing request path".into()))?
         .to_string();
 
-    let mut content_length = 0;
-    loop {
-        let mut line = String::new();
-        let bytes = reader
-            .read_line(&mut line)
-            .map_err(|error| SwitchyardError::Other(format!("read header failed: {error}")))?;
-        if bytes == 0 || line == "\r\n" {
-            break;
-        }
-        let lower = line.to_ascii_lowercase();
-        if let Some(raw_length) = lower.strip_prefix("content-length:") {
-            content_length = raw_length
-                .trim()
-                .parse::<usize>()
-                .map_err(|error| SwitchyardError::Other(format!("bad content length: {error}")))?;
-        }
-    }
-
-    let mut raw_body = vec![0; content_length];
-    if content_length > 0 {
-        reader
-            .read_exact(&mut raw_body)
-            .map_err(|error| SwitchyardError::Other(format!("read body failed: {error}")))?;
-    }
+    let raw_body = &bytes[body_start..body_end];
     let body = if raw_body.is_empty() {
         Value::Null
     } else {
-        serde_json::from_slice(&raw_body)
+        serde_json::from_slice(raw_body)
             .map_err(|error| SwitchyardError::Other(format!("decode request body: {error}")))?
     };
     Ok(HttpRequest { method, path, body })
 }
 
-fn response_for_request(request: HttpRequest, counts: &Arc<Mutex<MockCounts>>) -> Result<Value> {
+fn request_shape(bytes: &[u8]) -> Option<(usize, usize)> {
+    let header_end = find_bytes(bytes, b"\r\n\r\n")?;
+    let headers = std::str::from_utf8(&bytes[..header_end]).ok()?;
+    let content_length = headers
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .find_map(|(name, value)| {
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .unwrap_or(0);
+    Some((header_end, content_length))
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+fn response_for_request(request: HttpRequest, counts: &mut MockCounts) -> Result<Value> {
+    counts.requests.push(request.clone());
     if request.method == "GET" && request.path.starts_with("/v1/endpoints/health") {
-        let mut counts = counts
-            .lock()
-            .map_err(|_| SwitchyardError::Other("mock counts mutex poisoned".into()))?;
         counts.health = counts.health.saturating_add(1);
         return Ok(json!({
             "endpoint_health": {
@@ -208,18 +242,12 @@ fn response_for_request(request: HttpRequest, counts: &Arc<Mutex<MockCounts>>) -
     }
 
     if request.method == "POST" && request.path == "/fast/v1/chat/completions" {
-        let mut counts = counts
-            .lock()
-            .map_err(|_| SwitchyardError::Other("mock counts mutex poisoned".into()))?;
         counts.fast = counts.fast.saturating_add(1);
         counts.fast_body = Some(request.body.clone());
         return Ok(openai_completion("fast", request.body));
     }
 
     if request.method == "POST" && request.path == "/slow/v1/chat/completions" {
-        let mut counts = counts
-            .lock()
-            .map_err(|_| SwitchyardError::Other("mock counts mutex poisoned".into()))?;
         counts.slow = counts.slow.saturating_add(1);
         counts.slow_body = Some(request.body.clone());
         return Ok(openai_completion("slow", request.body));
@@ -320,6 +348,17 @@ async fn profile_run_polls_and_routes_native_openai_call_to_healthy_target() -> 
     assert_eq!(counts.health, 1);
     assert_eq!(counts.fast, 1);
     assert_eq!(counts.slow, 0);
+    assert_eq!(counts.requests.len(), 2);
+    assert_eq!(counts.requests[0].method, "GET");
+    assert!(counts.requests[0].path.starts_with("/v1/endpoints/health?"));
+    assert!(counts.requests[0].path.contains("endpoint_ids=fast"));
+    assert!(counts.requests[0].path.contains("endpoint_ids=slow"));
+    assert_eq!(counts.requests[1].method, "POST");
+    assert_eq!(counts.requests[1].path, "/fast/v1/chat/completions");
+    assert!(!counts
+        .requests
+        .iter()
+        .any(|request| request.path == "/slow/v1/chat/completions"));
     assert_eq!(
         counts
             .fast_body

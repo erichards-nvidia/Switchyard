@@ -3,6 +3,7 @@
 
 //! Integration tests for the components-v2 Rust profile server.
 
+use std::io::ErrorKind;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener as StdTcpListener, TcpStream};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -183,7 +184,10 @@ profiles:
 #[tokio::test]
 async fn target_id_and_target_model_aliases_are_advertised_and_routable() -> TestResult {
     let _stats_guard = stats_guard().await;
-    let stub = HttpStub::start(2)?;
+    let Some(stub) = HttpStub::start(2)? else {
+        log_loopback_bind_skip();
+        return Ok(());
+    };
     let app = build_switchyard_router(state_from_yaml(&format!(
         r#"
 targets:
@@ -234,7 +238,10 @@ profiles:
 #[tokio::test]
 async fn target_with_same_id_and_model_is_registered_once() -> TestResult {
     let _stats_guard = stats_guard().await;
-    let stub = HttpStub::start(1)?;
+    let Some(stub) = HttpStub::start(1)? else {
+        log_loopback_bind_skip();
+        return Ok(());
+    };
     let app = build_switchyard_router(state_from_yaml(&format!(
         r#"
 targets:
@@ -278,7 +285,10 @@ profiles:
 async fn random_routing_profile_reaches_selected_backend_path() -> TestResult {
     let _stats_guard = stats_guard().await;
     reset_stats()?;
-    let stub = HttpStub::start(1)?;
+    let Some(stub) = HttpStub::start(1)? else {
+        log_loopback_bind_skip();
+        return Ok(());
+    };
     let app = build_switchyard_router(state_from_yaml(&format!(
         r#"
 targets:
@@ -323,7 +333,10 @@ profiles:
 async fn latency_service_profile_reaches_configured_backend_path() -> TestResult {
     let _stats_guard = stats_guard().await;
     reset_stats()?;
-    let stub = HttpStub::start(1)?;
+    let Some(stub) = HttpStub::start(1)? else {
+        log_loopback_bind_skip();
+        return Ok(());
+    };
     let app = build_switchyard_router(state_from_yaml(&format!(
         r#"
 targets:
@@ -612,8 +625,12 @@ struct HttpStub {
 
 impl HttpStub {
     /// Binds an ephemeral port and accepts the expected number of stub requests.
-    fn start(expected_requests: usize) -> TestResult<Self> {
-        let listener = StdTcpListener::bind("127.0.0.1:0")?;
+    fn start(expected_requests: usize) -> TestResult<Option<Self>> {
+        let listener = match StdTcpListener::bind("127.0.0.1:0") {
+            Ok(listener) => listener,
+            Err(error) if error.kind() == ErrorKind::PermissionDenied => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
         let addr = listener.local_addr()?;
         let requests = Arc::new(Mutex::new(Vec::new()));
         let thread_requests = Arc::clone(&requests);
@@ -654,13 +671,13 @@ impl HttpStub {
             }
         });
 
-        Ok(Self {
+        Ok(Some(Self {
             base_url: format!("http://{addr}/v1"),
             addr,
             expected_requests,
             requests,
             handle: Some(handle),
-        })
+        }))
     }
 
     /// Returns the JSON request bodies captured by the stub thread.
@@ -783,6 +800,10 @@ async fn stats_guard() -> tokio::sync::MutexGuard<'static, ()> {
     LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
         .lock()
         .await
+}
+
+fn log_loopback_bind_skip() {
+    eprintln!("SKIP: permission denied binding loopback socket");
 }
 
 type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
