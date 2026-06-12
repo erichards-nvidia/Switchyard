@@ -54,7 +54,7 @@ pub enum SwitchyardError {
         body: String,
     },
 
-    // Target hit its context window; chain executor may evict + retry once.
+    // Target hit its context window; routing runtime may evict + retry once.
     #[error("context window exceeded on target {target_id} ({model}): {message}")]
     ContextWindowExceeded {
         target_id: String,

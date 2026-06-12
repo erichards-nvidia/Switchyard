@@ -5,7 +5,7 @@
 
 Before this fix, a 401 from the upstream LLM (typically a bad API key
 or expired credential) became a generic 500 at the client because the
-Rust executor wrapped the Python ``openai.APIStatusError`` in a
+compatibility executor wrapped the Python ``openai.APIStatusError`` in a
 ``SwitchyardError::Backend(error.to_string())``, which surfaced as a
 plain Python ``RuntimeError`` and FastAPI defaulted it to 500.
 

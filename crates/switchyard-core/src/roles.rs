@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Core async role traits that compose a profile execution chain.
+//! Legacy async role traits kept for Python compatibility components.
 
 use async_trait::async_trait;
 

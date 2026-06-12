@@ -3,30 +3,21 @@
 
 //! Core contracts for Switchyard's Rust implementation.
 //!
-//! This crate owns the provider-agnostic request execution contract:
-//!
-//! ```text
-//! [RequestProcessor*] -> LlmBackend -> [ResponseProcessor*]
-//! ```
-//!
-//! Provider-specific SDK clients, HTTP endpoints, CLI launchers, translation,
-//! and concrete profiles should live in sibling crates. This crate owns only the
-//! stable types and traits those crates compose around.
+//! This crate owns provider-agnostic values, IDs, errors, context storage, and
+//! legacy role traits used while Python compatibility code is still present.
+//! New Rust orchestration lives in components-v2 profiles instead of a generic
+//! core chain executor.
 
 pub mod backend;
 pub mod context;
 pub mod error;
 pub mod ids;
-pub mod pipeline;
 pub mod roles;
-pub mod switchyard;
 pub mod types;
 
 pub use backend::*;
 pub use context::*;
 pub use error::*;
 pub use ids::*;
-pub use pipeline::*;
 pub use roles::*;
-pub use switchyard::*;
 pub use types::*;

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Rust-owned response processor pipeline compatibility export."""
+"""Python compatibility response processor pipeline export."""
 
 from __future__ import annotations
 

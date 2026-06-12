@@ -122,7 +122,7 @@ class DeterministicRoutingLLMBackend(LLMBackend):
     def _pick_tier(self, ctx: ProxyContext, request: ChatRequest) -> str:  # noqa: ARG002
         """Read the tier label stamped upstream; fall back defensively.
 
-        ``ctx.selected_target`` is the chain executor's source of truth — it
+        ``ctx.selected_target`` is the routing runtime's source of truth — it
         gets rewritten to the configured ``fallback_target_on_evict`` after a
         context-window overflow, so honouring it (over the upstream-stamped
         metadata key) is what lets evict-and-reroute actually reach this

@@ -222,6 +222,20 @@ def test_proxy_context_is_rust_owned_with_rust_metadata_mapping() -> None:
     assert ctx.backend_call_latency_ms is None
 
 
+def test_proxy_context_evicted_targets_are_mutable_from_python() -> None:
+    ctx = ProxyContext()
+
+    assert ctx.evicted_targets is None
+    ctx.evicted_targets = ["weak", "strong"]
+
+    assert ctx.evicted_targets == ["strong", "weak"]
+
+    ctx.evicted_targets = None
+    assert ctx.evicted_targets is None
+    with pytest.raises(ValueError, match="invalid evicted target"):
+        ctx.evicted_targets = [" "]
+
+
 def test_provider_stream_adapters_are_rust_chat_response_stream_aliases() -> None:
     assert ResponseStream is ChatResponseStream
     assert ResponsesApiStream is ChatResponseStream

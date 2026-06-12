@@ -186,22 +186,25 @@ impl fmt::Debug for Extensions {
     }
 }
 
-/// Targets the chain executor has evicted from the routing pool after a
-/// `ContextWindowExceeded` failure. Stored in `ProxyContext` so the chain's
-/// `rewrite_evicted_pick` can detect when the picker re-selected an
-/// already-evicted target on the retry.
+/// Targets evicted from a routing pool after a `ContextWindowExceeded` failure.
+///
+/// Stored in `ProxyContext` for compatibility routers that retry the same
+/// logical request on a fallback target after an upstream context-window error.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EvictedTargets(HashSet<LlmTargetId>);
 
 impl EvictedTargets {
+    /// Returns whether a target has already overflowed on this request.
     pub fn contains(&self, target_id: &LlmTargetId) -> bool {
         self.0.contains(target_id)
     }
 
+    /// Records a target as evicted, returning whether it was newly inserted.
     pub fn insert(&mut self, target_id: LlmTargetId) -> bool {
         self.0.insert(target_id)
     }
 
+    /// Returns whether no targets have been evicted yet.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

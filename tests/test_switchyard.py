@@ -30,16 +30,8 @@ from switchyard_rust.core import (
     ChatRequestType,
     ChatResponse,
     ChatResponseType,
+    SwitchyardContextWindowExceededError,
     response_type_matches,
-)
-from switchyard_rust.core import (
-    RequestPipeline as RustRequestPipeline,
-)
-from switchyard_rust.core import (
-    ResponsePipeline as RustResponsePipeline,
-)
-from switchyard_rust.core import (
-    Switchyard as RustSwitchyard,
 )
 from switchyard_rust.translation import TranslationEngine
 
@@ -183,7 +175,7 @@ class RecordingBackend(LLMBackend):
 
 
 class LegacyBackendWithoutSupportedTypes(LLMBackend):
-    """Compatibility backend that relies on the pre-Rust executor surface."""
+    """Compatibility backend that relies on the legacy Python executor surface."""
 
     def __init__(self) -> None:
         self.requests: list[ChatRequest] = []
@@ -251,6 +243,60 @@ class StreamingBackend(LLMBackend):
         return ChatResponse.openai_stream(_single_chunk_stream())
 
 
+class PickWeakProcessor(RequestProcessor):
+    """Routes the first attempt to the weak target."""
+
+    async def process(self, ctx: ProxyContext, request: ChatRequest) -> ChatRequest:
+        ctx.selected_target = "weak"
+        return request
+
+
+class OverflowWeakBackend(LLMBackend):
+    """Overflows on weak and succeeds once the compatibility chain rewrites to strong."""
+
+    def __init__(self) -> None:
+        self.calls: list[str | None] = []
+
+    @property
+    def supported_request_types(self) -> list[ChatRequestType]:
+        return [ChatRequestType.OPENAI_CHAT]
+
+    async def call(self, ctx: ProxyContext, request: ChatRequest) -> ChatResponse:
+        self.calls.append(ctx.selected_target)
+        if ctx.selected_target == "weak":
+            error = SwitchyardContextWindowExceededError("weak target overflowed")
+            error.target_id = "weak"
+            error.model = "weak-model"
+            raise error
+        ctx.selected_model = "strong-model"
+        return ChatResponse.openai_completion(
+            make_completion(model=request.model or "strong-model", content="fallback")
+        )
+
+
+class ExceptionOnlyOverflowBackend(LLMBackend):
+    """Overflows with only an exception target id, then succeeds on fallback."""
+
+    def __init__(self) -> None:
+        self.calls: list[str | None] = []
+
+    @property
+    def supported_request_types(self) -> list[ChatRequestType]:
+        return [ChatRequestType.OPENAI_CHAT]
+
+    async def call(self, ctx: ProxyContext, request: ChatRequest) -> ChatResponse:
+        self.calls.append(ctx.selected_target)
+        if len(self.calls) == 1:
+            error = SwitchyardContextWindowExceededError("weak target overflowed")
+            error.target_id = "weak"
+            error.model = "weak-model"
+            raise error
+        ctx.selected_model = "strong-model"
+        return ChatResponse.openai_completion(
+            make_completion(model=request.model or "strong-model", content="fallback")
+        )
+
+
 # ---------------------------------------------------------------------------
 # Switchyard executor
 # ---------------------------------------------------------------------------
@@ -265,10 +311,12 @@ class TestSwitchyard:
         defaults.update(overrides)
         return Switchyard(**defaults)
 
-    def test_public_chain_classes_are_rust_bindings(self):
-        assert Switchyard is RustSwitchyard
-        assert RequestPipeline is RustRequestPipeline
-        assert ResponsePipeline is RustResponsePipeline
+    def test_public_chain_classes_are_switchyard_rust_compatibility_exports(self):
+        from switchyard_rust import core as rust_core
+
+        assert Switchyard is rust_core.Switchyard
+        assert RequestPipeline is rust_core.RequestPipeline
+        assert ResponsePipeline is rust_core.ResponsePipeline
 
     async def test_minimal_chain(self):
         """Backend + translator only, no processors."""
@@ -343,7 +391,7 @@ class TestSwitchyard:
         result = await chain.call(make_request())
         assert result["choices"][0]["message"]["content"] == "BASE"
 
-    async def test_translator_receives_processed_request_from_rust_executor(self):
+    async def test_translator_receives_processed_request_from_compatibility_executor(self):
         """Terminal translation uses the post-request-pipeline request."""
         translator = RecordingTranslator()
         chain = self._make_chain(
@@ -516,7 +564,7 @@ class TestSwitchyard:
             f"model-{index}" for index in range(20)
         }
 
-    async def test_streaming_response_survives_rust_executor_boundary(self):
+    async def test_streaming_response_survives_compatibility_executor_boundary(self):
         chain = self._make_chain(backend=StreamingBackend())
 
         stream = await chain.call(make_request())
@@ -535,6 +583,37 @@ class TestSwitchyard:
         _ = [event async for event in stream]
 
         assert processor.seen_models == ["stream-selected"]
+
+    async def test_context_overflow_evicts_target_and_retries_fallback(self):
+        backend = OverflowWeakBackend()
+        chain = self._make_chain(
+            request_processors=[PickWeakProcessor()],
+            backend=backend,
+            fallback_target_on_evict="strong",
+        )
+        ctx = ProxyContext()
+
+        result = await chain.call(make_request(model="client-model"), ctx=ctx)
+
+        assert result["choices"][0]["message"]["content"] == "fallback"
+        assert backend.calls == ["weak", "strong"]
+        assert ctx.selected_target == "strong"
+        assert ctx.evicted_targets == ["weak"]
+
+    async def test_context_overflow_exception_target_retries_fallback_when_context_unset(self):
+        backend = ExceptionOnlyOverflowBackend()
+        chain = self._make_chain(
+            backend=backend,
+            fallback_target_on_evict="strong",
+        )
+        ctx = ProxyContext()
+
+        result = await chain.call(make_request(model="client-model"), ctx=ctx)
+
+        assert result["choices"][0]["message"]["content"] == "fallback"
+        assert backend.calls == [None, "strong"]
+        assert ctx.selected_target == "strong"
+        assert ctx.evicted_targets == ["weak"]
 
     async def test_accepts_pipeline_objects_via_processor_slots(self):
         """Pipelines are role objects, so Switchyard needs no special args."""

@@ -3,10 +3,9 @@
 
 //! Concrete Switchyard implementations built on `switchyard-core`.
 //!
-//! `switchyard-core` owns traits, wire wrappers, and chain execution.
-//! This crate owns built-in implementations: backends, request processors, and
-//! response processors. Declarative graph/profile config is intentionally not
-//! exposed here while components-v2 explores the flatter profile-owned design.
+//! `switchyard-core` owns traits and wire wrappers. This crate owns built-in
+//! compatibility implementations: backends, request processors, and response
+//! processors. New Rust orchestration belongs in components-v2 profiles.
 
 pub mod backends;
 pub mod dimension_collector;

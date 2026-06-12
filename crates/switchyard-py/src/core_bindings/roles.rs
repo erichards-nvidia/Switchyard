@@ -25,10 +25,6 @@ impl PyRequestProcessor {
     pub(crate) fn from_native(inner: Arc<dyn RequestProcessor>) -> Self {
         Self { inner: Some(inner) }
     }
-
-    pub(crate) fn native(&self) -> Option<Arc<dyn RequestProcessor>> {
-        self.inner.clone()
-    }
 }
 
 #[pymethods]
@@ -186,10 +182,6 @@ pub(crate) struct PyResponseProcessor {
 impl PyResponseProcessor {
     pub(crate) fn from_native(inner: Arc<dyn ResponseProcessor>) -> Self {
         Self { inner: Some(inner) }
-    }
-
-    pub(crate) fn native(&self) -> Option<Arc<dyn ResponseProcessor>> {
-        self.inner.clone()
     }
 }
 

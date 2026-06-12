@@ -7,7 +7,7 @@ Each test builds the router's recipe in-process against NVIDIA Inference
 Hub, forces the weak target (a model with a known 131k context cap) to
 overflow with a ~840k-token prompt, and asserts that:
 
-* the inbound request still returns HTTP 200 (the chain executor's
+* the inbound request still returns HTTP 200 (the compatibility chain's
   fallback path served the response on the strong target),
 * the response model is the strong target's model id, and
 * the shared :class:`StatsAccumulator` records the failing target as
@@ -16,7 +16,7 @@ overflow with a ~840k-token prompt, and asserts that:
 
 This pins the four moving parts that must all line up for the feature
 to work end-to-end on a live backend — provider-shape 400 detection,
-the Rust chain executor's retry, the Python ↔ Rust exception bridge,
+the compatibility chain's retry, the Python ↔ Rust exception surface,
 and per-target stats attribution.
 
 Prerequisites:
@@ -140,7 +140,7 @@ async def test_random_routing_evicts_weak_and_reroutes_to_strong(
     """``type: random_routing`` reroutes when the coin-picked weak overflows.
 
     ``strong_probability=0.0`` pins the first pick on weak so the test is
-    deterministic; the chain executor then rewrites to ``strong``.
+    deterministic; the compatibility chain then rewrites to ``strong``.
     """
     from switchyard.lib.factories.random_routing import RandomRoutingConfig
     from switchyard.lib.recipes import SwitchyardRecipes
@@ -179,10 +179,10 @@ async def test_deterministic_evicts_weak_and_reroutes_to_strong(
 ) -> None:
     """``type: deterministic`` reroutes when the classifier-picked weak overflows.
 
-    Validates the Python-LLMBackend → Rust-chain exception bridge: the
+    Validates the Python-LLMBackend exception surface: the
     inner native Rust backend raises ``ContextWindowExceeded``, the
     Python wrapper (``DeterministicRoutingLLMBackend``) propagates the
-    typed exception, and the chain executor catches the preserved
+    typed exception, and the compatibility chain catches the preserved
     variant to trigger the retry.
     """
     from switchyard.lib.factories.deterministic_routing import (

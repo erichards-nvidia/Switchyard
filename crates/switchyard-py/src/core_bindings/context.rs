@@ -325,40 +325,6 @@ impl PyProxyContext {
         })
     }
 
-    /// Wraps an existing Rust context for Python exposure.
-    pub(crate) fn from_core(py: Python<'_>, mut inner: ProxyContext) -> PyResult<Self> {
-        let metadata_store = match inner.get::<PyProxyMetadataStore>() {
-            Some(store) => store.clone(),
-            None => {
-                let store = PyProxyMetadataStore::default();
-                inner.insert(store.clone());
-                store
-            }
-        };
-        let metadata = Py::new(py, PyProxyMetadata::from_store(metadata_store))?;
-        Ok(Self {
-            inner: Arc::new(Mutex::new(inner)),
-            in_use: Arc::new(AtomicBool::new(false)),
-            metadata,
-        })
-    }
-
-    /// Takes the full Rust context and leaves a Python-visible public snapshot.
-    pub(crate) fn take_core(&self) -> PyResult<ProxyContext> {
-        if self.in_use.load(Ordering::Acquire) {
-            return Err(PyRuntimeError::new_err(
-                "ProxyContext is already borrowed by an async Rust component",
-            ));
-        }
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|_| PyValueError::new_err("ProxyContext lock is poisoned"))?;
-        let core = std::mem::take(&mut *guard);
-        *guard = public_context_snapshot(&core);
-        Ok(core)
-    }
-
     /// Inserts a typed Rust extension into the wrapped context.
     pub(crate) fn insert_value<T>(&self, value: T) -> PyResult<()>
     where
@@ -410,26 +376,6 @@ impl PyProxyContextLease {
         self.in_use.store(false, Ordering::Release);
         Ok(())
     }
-}
-
-/// Builds the context fields and public extensions Python code can observe.
-fn public_context_snapshot(core: &ProxyContext) -> ProxyContext {
-    // Keep this in sync with switchyard_core::ProxyContext public fields:
-    // request_id, inbound_format, selected_target.
-    // Extensions are intentionally not cloned wholesale because many Rust-only
-    // values are not cloneable. Python metadata and backend selection are the
-    // public extensions that must survive when Python code observes the context.
-    let mut snapshot = ProxyContext::default();
-    snapshot.request_id = core.request_id.clone();
-    snapshot.inbound_format = core.inbound_format;
-    snapshot.selected_target = core.selected_target.clone();
-    if let Some(metadata_store) = core.get::<PyProxyMetadataStore>() {
-        snapshot.insert(metadata_store.clone());
-    }
-    if let Some(selection) = core.get::<BackendSelection>() {
-        snapshot.insert(selection.clone());
-    }
-    snapshot
 }
 
 impl Drop for PyProxyContextLease {
@@ -573,8 +519,8 @@ impl PyProxyContext {
             .map(|target| target.as_str().to_string()))
     }
 
-    /// Returns the set of target IDs the chain executor has evicted from the
-    /// routing pool after a context-window overflow on the current request.
+    /// Returns the set of target IDs evicted from the routing pool after a
+    /// context-window overflow on the current request.
     /// `None` when no evictions have happened yet.
     #[getter]
     fn evicted_targets(&self) -> PyResult<Option<Vec<String>>> {
@@ -583,6 +529,29 @@ impl PyProxyContext {
             ids.sort();
             ids
         }))
+    }
+
+    /// Replaces the evicted target set used by the Python compatibility chain.
+    #[setter]
+    fn set_evicted_targets(&self, value: Option<Vec<String>>) -> PyResult<()> {
+        let mut inner = self.lock()?;
+        match value {
+            Some(values) => {
+                let mut evicted = EvictedTargets::default();
+                for target in values {
+                    evicted.insert(LlmTargetId::new(target).map_err(|error| {
+                        PyValueError::new_err(format!(
+                            "invalid evicted target for ProxyContext: {error}"
+                        ))
+                    })?);
+                }
+                inner.insert(evicted);
+            }
+            None => {
+                inner.remove::<EvictedTargets>();
+            }
+        }
+        Ok(())
     }
 
     /// Returns the measured backend-call latency in ms, if any backend recorded one.

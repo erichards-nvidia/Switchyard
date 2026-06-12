@@ -66,7 +66,7 @@ create_exception!(
     SwitchyardContextWindowExceededError,
     SwitchyardBackendError
 );
-// Raised by the chain executor when every attempted target returned a
+// Raised by compatibility/runtime code when every attempted target returned a
 // context-window overflow and no fallback remains.
 create_exception!(
     _switchyard_rust,
@@ -87,7 +87,7 @@ pub(crate) fn py_translation_error(error: TranslationError) -> PyErr {
 /// programmatically and `backend_error_with_ctx` can recover the typed
 /// variant when a Python `LLMBackend` re-raises through the Rust chain.
 /// Without these attrs the variant collapses to the string message and the
-/// chain executor stamps `"unknown"` for `target_id`/`model` on the retry.
+/// compatibility retry code stamps `"unknown"` for `target_id`/`model`.
 pub(crate) fn py_core_error(error: SwitchyardError) -> PyErr {
     let message = error.to_string();
     match error {

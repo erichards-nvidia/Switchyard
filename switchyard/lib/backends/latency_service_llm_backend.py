@@ -550,8 +550,8 @@ def _stash_invalid_request_error(ctx: ProxyContext, error: Exception) -> None:
     """Record a translation invalid-value error as an upstream HTTP 400 on ``ctx``.
 
     Mirrors the upstream-status passthrough used for provider HTTP errors: the
-    Rust executor flattens the raised exception to a generic error string, but
-    ``ctx.metadata`` survives the error path, so the endpoint's
+    Compatibility execution flattens the raised exception to a generic error
+    string, but ``ctx.metadata`` survives the error path, so the endpoint's
     ``upstream_response_from_ctx`` can return a provider-compatible 400. This is
     a no-op for any other error (it keeps propagating and FastAPI maps it to a
     500 as before).

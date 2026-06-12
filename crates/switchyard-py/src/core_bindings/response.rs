@@ -606,7 +606,7 @@ fn stream_from_python_source(source: Py<PyAny>) -> BoxPyResponseStream {
 /// Core stream that closes its originating Python source when dropped.
 ///
 /// ``take_core_stream`` converts a Python-backed ``PyResponseStream`` into a
-/// Rust-core ``BoxResponseStream`` for the chain executor; ``from_core_stream``
+/// Rust-core ``BoxResponseStream`` for runtime processing; ``from_core_stream``
 /// later rebuilds a Python wrapper that no longer references the source, so the
 /// rebuilt wrapper's ``aclose`` can no longer release the upstream response.
 /// Wrapping the core stream here preserves close ownership across that
@@ -622,8 +622,7 @@ struct SourceClosingStream {
     // ``aclose`` re-enter ``future_into_py`` without a "no running event loop"
     // error.
     locals: Option<pyo3_async_runtimes::TaskLocals>,
-    // Runtime captured at construction (the chain executor is always running on
-    // a tokio task there). ``Drop`` is synchronous and cannot await, so the
+    // Runtime captured at construction. ``Drop`` is synchronous and cannot await, so the
     // close future is scheduled onto this handle as fire-and-forget.
     handle: Option<tokio::runtime::Handle>,
 }
