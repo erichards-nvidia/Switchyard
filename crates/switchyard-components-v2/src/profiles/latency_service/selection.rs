@@ -7,12 +7,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rand::distributions::{Distribution, WeightedIndex};
 use rand::Rng;
+use serde::{Deserialize, Serialize};
 use switchyard_core::{LlmTargetId, Result, SwitchyardError};
 
 use super::{EndpointHealth, EndpointHealthStatus};
 
 /// Selected target ID emitted by the latency-service selector.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SelectedTarget {
     /// Target ID selected from the health cache.
     pub target_id: LlmTargetId,

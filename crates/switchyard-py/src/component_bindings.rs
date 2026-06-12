@@ -6,7 +6,7 @@
 use pyo3::prelude::*;
 
 mod backends;
-mod config;
+pub(crate) mod config;
 mod dimension_collector;
 pub(crate) mod intake;
 mod request_processors;

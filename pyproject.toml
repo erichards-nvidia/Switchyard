@@ -131,7 +131,7 @@ include = ["switchyard*"]
 
 [tool.setuptools.package-data]
 switchyard = ["py.typed", "lib/processors/cascade/prompts/*.md"]
-switchyard_rust = ["py.typed"]
+switchyard_rust = ["py.typed", "*.pyi"]
 
 [tool.maturin]
 manifest-path = "crates/switchyard-py/Cargo.toml"

@@ -6,6 +6,7 @@ use pyo3::prelude::*;
 mod component_bindings;
 mod core_bindings;
 mod errors;
+mod profile_bindings;
 mod py_serde;
 mod server_bindings;
 mod translation;
@@ -16,6 +17,7 @@ fn _switchyard_rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     translation::register(module)?;
     core_bindings::register(module)?;
     component_bindings::register(module)?;
+    profile_bindings::register(module)?;
     server_bindings::register(module)?;
     Ok(())
 }
