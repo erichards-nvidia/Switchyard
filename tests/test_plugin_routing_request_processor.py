@@ -119,7 +119,7 @@ async def test_decision_route_label_feeds_rust_stats_rollup() -> None:
     assert result.body["model"] == "openai/gpt-5-mini"
     selected_model = ctx.selected_model
     assert selected_model == "openai/gpt-5-mini"
-    await stats.record_success(selected_model)
+    await stats.record_success(selected_model, tier="weak")
     await StatsResponseProcessor(stats).process(
         ctx,
         ChatResponse.openai_completion({

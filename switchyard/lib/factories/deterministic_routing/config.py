@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validat
 from switchyard.lib.backends.llm_target import LlmTarget, coerce_llm_target
 
 ProfileName = Literal["general", "coding_agent", "openclaw"]
+DEFAULT_DETERMINISTIC_TIER_TIMEOUT_S = 600.0
 
 
 class DeterministicRoutingConfig(BaseModel):
@@ -52,6 +53,10 @@ class DeterministicRoutingConfig(BaseModel):
             (seconds). Defaults to ``30`` — the classifier fails open at
             timeout, so a short floor bounds tail latency without losing
             availability.
+        tier_timeout_s: Default per-call timeout for strong/weak tier
+            LLM calls when a target does not set its own
+            ``timeout_secs``. ``None`` disables the default and leaves
+            the provider client unbounded.
         enable_stats: Wire stats request/response processors and per-
             tier :class:`StatsLlmBackend` wrappers. Default ``True``.
         preset: Optional name of the
@@ -76,6 +81,10 @@ class DeterministicRoutingConfig(BaseModel):
     classifier_fail_open: bool = True
     classifier_recent_turn_window: int = Field(default=4, ge=0)
     classifier_timeout_s: float = Field(default=30.0, gt=0.0)
+    tier_timeout_s: float | None = Field(
+        default=DEFAULT_DETERMINISTIC_TIER_TIMEOUT_S,
+        gt=0.0,
+    )
     enable_stats: bool = True
     preset: str | None = None
 
@@ -104,4 +113,8 @@ class DeterministicRoutingConfig(BaseModel):
         return value
 
 
-__all__ = ["DeterministicRoutingConfig", "ProfileName"]
+__all__ = [
+    "DEFAULT_DETERMINISTIC_TIER_TIMEOUT_S",
+    "DeterministicRoutingConfig",
+    "ProfileName",
+]

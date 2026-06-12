@@ -679,6 +679,36 @@ async fn response_processor_uses_random_routing_decision_for_tier_rollups() -> R
     Ok(())
 }
 
+// Context-selected targets should be a generic tier fallback when no richer
+// router-specific label exists.
+#[tokio::test]
+async fn response_processor_uses_selected_target_as_tier_fallback() -> Result<()> {
+    let accumulator = StatsAccumulator::new();
+    let processor = StatsResponseProcessor::new(accumulator.clone());
+    let mut ctx = ProxyContext::new();
+    record_backend_selection(&mut ctx, ModelId::new("executor-model")?);
+    ctx.set_selected_target(LlmTargetId::from_static("executor"));
+
+    processor
+        .process(
+            &mut ctx,
+            ChatResponse::openai_completion(json!({
+                "usage": {"prompt_tokens": 3, "completion_tokens": 5}
+            })),
+        )
+        .await?;
+
+    let snapshot = accumulator.snapshot()?;
+    let tier = snapshot
+        .tiers
+        .get("executor")
+        .ok_or_else(|| SwitchyardError::Other("executor tier should be present".to_string()))?;
+    assert_eq!(tier.model, "executor-model");
+    assert_eq!(tier.prompt_tokens, 3);
+    assert_eq!(tier.completion_tokens, 5);
+    Ok(())
+}
+
 // Explicit stats route labels intentionally override random-routing labels.
 #[tokio::test]
 async fn explicit_stats_route_label_takes_precedence_over_random_routing_decision() -> Result<()> {

@@ -34,6 +34,10 @@ from switchyard.lib.factories.deterministic_routing import (
 from switchyard.lib.factories.plan_execute import PlanExecuteConfig
 from switchyard.lib.factories.random_routing import RandomRoutingConfig
 from switchyard.lib.middleware_registry import MiddlewareRegistry
+from switchyard.lib.model_listing import (
+    combined_model_capabilities,
+    model_capabilities,
+)
 from switchyard.lib.recipes import SwitchyardRecipes
 from switchyard.lib.roles import RequestProcessor, ResponseProcessor
 from switchyard.lib.stats_accumulator import StatsAccumulator
@@ -109,6 +113,7 @@ def build_single_model_registry(
         switchyard,
         metadata={
             "description": f"Direct Switchyard route to {model}.",
+            "capabilities": model_capabilities(model),
             "switchyard": {"recipe": "passthrough", "source": metadata_source},
         },
         default=True,
@@ -159,6 +164,7 @@ def build_passthrough_registry(
             ),
             metadata={
                 "description": description,
+                "capabilities": model_capabilities(tier.model),
                 "switchyard": {"recipe": "passthrough", "source": source},
             },
         )
@@ -245,6 +251,10 @@ def register_random_routing_policy(
                 f"{config.strong.model} (strong) and {config.weak.model} (weak), "
                 f"p_strong={config.strong_probability:.2f}."
             ),
+            "capabilities": combined_model_capabilities([
+                config.strong.model,
+                config.weak.model,
+            ]),
             "switchyard": {
                 "recipe": "random_routing",
                 "strong_model": config.strong.model,
@@ -343,6 +353,10 @@ def register_deterministic_routing_policy(
                 f"using {config.classifier.model} (classifier, "
                 f"profile={config.profile_name})."
             ),
+            "capabilities": combined_model_capabilities([
+                config.strong.model,
+                config.weak.model,
+            ]),
             "switchyard": {
                 "recipe": "deterministic_routing",
                 "strong_model": config.strong.model,
@@ -439,6 +453,7 @@ def register_plan_execute_policy(
                 f"every {config.cadence_n} turn(s); cheap executor "
                 f"({config.executor.model}) continues from the plan."
             ),
+            "capabilities": model_capabilities(config.executor.model),
             "switchyard": {
                 "recipe": "plan_execute",
                 "planner_model": config.planner.model,

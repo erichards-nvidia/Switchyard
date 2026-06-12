@@ -160,7 +160,7 @@ class TestRouteLLMRequestProcessor:
         await proc.process(ctx, req)
         selected_model = ctx.selected_model
         assert selected_model == "weak-model"
-        await stats.record_success(selected_model)
+        await stats.record_success(selected_model, tier="weak")
         await StatsResponseProcessor(stats).process(
             ctx,
             ChatResponse.openai_completion({

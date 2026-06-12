@@ -17,6 +17,7 @@ from switchyard.lib.factories.deterministic_routing import (
 )
 from switchyard.lib.factories.deterministic_routing.factory import (
     _apply_deepseek_overrides,
+    _apply_default_tier_timeout,
 )
 from switchyard.lib.processors.llm_classifier import (
     LLMClassifierRequestProcessor,
@@ -302,6 +303,52 @@ class TestDeepSeekOverrides:
         out = _apply_deepseek_overrides(target)
         assert out.extra_body == {"chat_template_kwargs": {"enable_thinking": True}}
         assert out.extra_headers == {"X-Inference-Priority": "interactive"}
+
+
+class TestTierTimeoutDefaults:
+    """Deterministic strong/weak calls should be bounded unless explicitly set."""
+
+    def test_missing_target_timeout_gets_default(self) -> None:
+        target = LlmTarget(
+            id="weak",
+            model="nvidia/nvidia/nemotron-3-super-v3",
+            format=BackendFormat.OPENAI,
+            api_key="k",
+            base_url="https://e/v1",
+        )
+
+        out = _apply_default_tier_timeout(target)
+
+        assert out.endpoint.timeout_secs == 600.0
+
+    def test_explicit_target_timeout_wins(self) -> None:
+        target = LlmTarget(
+            id="weak",
+            model="nvidia/nvidia/nemotron-3-super-v3",
+            format=BackendFormat.OPENAI,
+            api_key="k",
+            base_url="https://e/v1",
+            timeout_secs=12.0,
+        )
+
+        out = _apply_default_tier_timeout(target)
+
+        assert out is target
+        assert out.endpoint.timeout_secs == 12.0
+
+    def test_none_disables_default_timeout(self) -> None:
+        target = LlmTarget(
+            id="weak",
+            model="nvidia/nvidia/nemotron-3-super-v3",
+            format=BackendFormat.OPENAI,
+            api_key="k",
+            base_url="https://e/v1",
+        )
+
+        out = _apply_default_tier_timeout(target, None)
+
+        assert out is target
+        assert out.endpoint.timeout_secs is None
 
 
 class TestPresetIntegration:

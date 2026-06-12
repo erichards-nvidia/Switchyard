@@ -37,6 +37,7 @@ from switchyard.lib.backends.deterministic_routing_llm_backend import (
 )
 from switchyard.lib.backends.llm_target import LlmTarget
 from switchyard.lib.factories.deterministic_routing.config import (
+    DEFAULT_DETERMINISTIC_TIER_TIMEOUT_S,
     DeterministicRoutingConfig,
 )
 from switchyard.lib.middleware_bundle import MiddlewareBundle
@@ -140,6 +141,25 @@ def _apply_deepseek_overrides(target: LlmTarget) -> LlmTarget:
         timeout_secs=target.endpoint.timeout_secs,
         extra_body=merged_body,
         extra_headers=merged_headers,
+    )
+
+
+def _apply_default_tier_timeout(
+    target: LlmTarget,
+    timeout_s: float | None = DEFAULT_DETERMINISTIC_TIER_TIMEOUT_S,
+) -> LlmTarget:
+    """Return ``target`` with the deterministic tier timeout default applied."""
+    if timeout_s is None or target.endpoint.timeout_secs is not None:
+        return target
+    return LlmTarget(
+        id=target.id,
+        model=target.model,
+        format=target.format,
+        base_url=target.base_url,
+        api_key=target.api_key,
+        timeout_secs=timeout_s,
+        extra_body=target.extra_body,
+        extra_headers=target.extra_headers,
     )
 
 
@@ -261,8 +281,12 @@ class DeterministicRoutingFactory(BaseMiddlewareFactory[DeterministicRoutingConf
         from switchyard.lib.backends.multi_llm_backend import build_native_backend
         from switchyard.lib.backends.stats_llm_backend import StatsLlmBackend
 
-        strong_target = _apply_deepseek_overrides(config.strong)
-        weak_target = _apply_deepseek_overrides(config.weak)
+        strong_target = _apply_deepseek_overrides(
+            _apply_default_tier_timeout(config.strong, config.tier_timeout_s),
+        )
+        weak_target = _apply_deepseek_overrides(
+            _apply_default_tier_timeout(config.weak, config.tier_timeout_s),
+        )
 
         strong_backend: LLMBackend = build_native_backend(strong_target)
         weak_backend: LLMBackend = build_native_backend(weak_target)

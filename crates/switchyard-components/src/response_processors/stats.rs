@@ -244,7 +244,7 @@ fn record_usage(
             .map(|(total_latency_ms, backend_latency_ms)| {
                 (total_latency_ms - backend_latency_ms).max(0.0)
             });
-    accumulator.record_usage(
+    accumulator.record_usage_after_success_attribution(
         model.to_string(),
         usage,
         total_latency_ms,

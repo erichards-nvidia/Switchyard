@@ -34,6 +34,9 @@ from switchyard.cli.model_catalog.model_discovery import fetch_model_ids
 from switchyard.lib.backends.llm_target import LlmTarget, coerce_llm_target
 from switchyard.lib.config import LatencyServiceBackendConfig, LatencyServiceEndpoint
 from switchyard.lib.factories.cascade import CascadeConfig
+from switchyard.lib.factories.deterministic_routing.factory import (
+    _apply_default_tier_timeout,
+)
 from switchyard.lib.factories.plan_execute import PlanExecuteConfig, PlanExecutePresets
 from switchyard.lib.factories.random_routing import RandomRoutingConfig
 from switchyard.lib.factories.routellm import RouteLLMConfig
@@ -213,6 +216,7 @@ _DETERMINISTIC_ROUTE_KEYS = (
         "profile",
         "enable_stats",
         "fallback_target_on_evict",
+        "tier_timeout_s",
     })
 )
 _CASCADE_ROUTE_KEYS = (
@@ -876,6 +880,12 @@ def _deterministic_switchyard(
     weak = _target_value(
         route.get("weak"), target_defaults, default_id="weak", where="weak",
     )
+    if "tier_timeout_s" in route and route["tier_timeout_s"] is None:
+        tier_timeout_s = None
+    else:
+        tier_timeout_s = _optional_float(route.get("tier_timeout_s"), default=600.0)
+    strong = _apply_default_tier_timeout(strong, tier_timeout_s)
+    weak = _apply_default_tier_timeout(weak, tier_timeout_s)
 
     fallback_target_on_evict = _required_str(
         route.get("fallback_target_on_evict"),

@@ -68,6 +68,35 @@ class TestNativeBackendConstruction:
             "openai_chat"
         ]
 
+    def test_nemotron_super_target_disables_thinking_by_default(self) -> None:
+        target = _target(
+            "weak",
+            "nvidia/nvidia/nemotron-3-super-v3",
+            format=BackendFormat.OPENAI,
+        )
+
+        backend = build_native_backend(target)
+
+        assert backend.target.extra_body == {
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+
+    def test_explicit_extra_body_wins_over_runtime_defaults(self) -> None:
+        target = LlmTarget(
+            id="weak",
+            model="nvidia/nvidia/nemotron-3-super-v3",
+            format=BackendFormat.OPENAI,
+            api_key="sk-test",
+            base_url="https://example.invalid/v1",
+            extra_body={"chat_template_kwargs": {"enable_thinking": True}},
+        )
+
+        backend = build_native_backend(target)
+
+        assert backend.target.extra_body == {
+            "chat_template_kwargs": {"enable_thinking": True},
+        }
+
     def test_explicit_anthropic_target_builds_anthropic_native_backend(self) -> None:
         target = _target("strong", "claude-test", format=BackendFormat.ANTHROPIC)
 

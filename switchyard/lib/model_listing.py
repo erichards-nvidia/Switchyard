@@ -12,14 +12,57 @@ SUPPORTED_INBOUND_FORMATS: tuple[str, ...] = (
     "anthropic-messages",
 )
 
+DEFAULT_CONTEXT_WINDOW = 128_000
+
+_CONTEXT_WINDOW_BY_MODEL_FRAGMENT: tuple[tuple[str, int], ...] = (
+    ("nemotron-3-super", 1_000_000),
+    ("nemotron-3-nano", 262_000),
+    ("deepseek-v4", 1_000_000),
+    ("claude", 200_000),
+    ("kimi-k2", 256_000),
+)
+
 
 def _default_capabilities() -> dict[str, Any]:
     return {
         "streaming": True,
-        "tool_calling": None,
-        "context_window": None,
+        "tool_calling": True,
+        "context_window": DEFAULT_CONTEXT_WINDOW,
         "supported_inbound_formats": list(SUPPORTED_INBOUND_FORMATS),
     }
+
+
+def model_capabilities(
+    model_id: str,
+    *,
+    context_window: int | None = None,
+    tool_calling: bool = True,
+) -> dict[str, Any]:
+    """Infer capability metadata for a Switchyard-advertised model id."""
+    return {
+        "tool_calling": tool_calling,
+        "context_window": (
+            context_window if context_window is not None else inferred_context_window(model_id)
+        ),
+    }
+
+
+def combined_model_capabilities(model_ids: Sequence[str]) -> dict[str, Any]:
+    """Return conservative capabilities for a route spanning multiple models."""
+    windows = [inferred_context_window(model_id) for model_id in model_ids]
+    return {
+        "tool_calling": True,
+        "context_window": min(windows) if windows else DEFAULT_CONTEXT_WINDOW,
+    }
+
+
+def inferred_context_window(model_id: str) -> int:
+    """Infer a context window from known model-family fragments."""
+    normalized = model_id.lower()
+    for fragment, context_window in _CONTEXT_WINDOW_BY_MODEL_FRAGMENT:
+        if fragment in normalized:
+            return context_window
+    return DEFAULT_CONTEXT_WINDOW
 
 
 def model_entry(
@@ -78,7 +121,11 @@ def model_list_payload(
 
 
 __all__ = [
+    "DEFAULT_CONTEXT_WINDOW",
     "SUPPORTED_INBOUND_FORMATS",
+    "combined_model_capabilities",
+    "inferred_context_window",
+    "model_capabilities",
     "model_entry",
     "model_list_payload",
 ]

@@ -47,6 +47,7 @@ from switchyard.lib.processors.stats_request_processor import (
 from switchyard.lib.processors.stats_response_processor_accumulator import (
     StatsResponseProcessor,
 )
+from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.registry import BaseMiddlewareFactory, register
 from switchyard.lib.request_pipeline import RequestPipeline
 from switchyard.lib.response_pipeline import ResponsePipeline
@@ -56,7 +57,23 @@ from switchyard.lib.roles import (
     ResponseProcessor,
 )
 from switchyard.lib.stats_accumulator import StatsAccumulator
+from switchyard_rust.components import set_stats_route_label
+from switchyard_rust.core import ChatRequest
 from switchyard_rust.translation import TranslationEngine
+
+_EXECUTOR_STATS_TARGET = "executor"
+
+
+class _ExecutorStatsTargetProcessor(RequestProcessor):
+    """Stamp the executor target so stats tier rollups stay route-local."""
+
+    def __init__(self, target_id: str) -> None:
+        self._target_id = target_id
+
+    async def process(self, ctx: ProxyContext, request: ChatRequest) -> ChatRequest:
+        ctx.selected_target = self._target_id
+        set_stats_route_label(ctx, _EXECUTOR_STATS_TARGET)
+        return request
 
 
 class PlanExecuteFactory(BaseMiddlewareFactory[PlanExecuteConfig]):
@@ -149,6 +166,8 @@ class PlanExecuteFactory(BaseMiddlewareFactory[PlanExecuteConfig]):
             ),
             stats_accumulator=stats,
         )
+        if config.enable_stats:
+            processors.append(_ExecutorStatsTargetProcessor(config.executor.id))
         processors.append(planner_processor)
         return RequestPipeline(processors)
 

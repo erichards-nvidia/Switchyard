@@ -54,28 +54,28 @@ something new:
    you the same shape.
 
 2. **Factory inherits `BaseMiddlewareFactory[ConfigT]`.**
-   `RandomRoutingFactory` at `factory.py:129` declares `name` and
+   `RandomRoutingFactory` at `factory.py:144` declares `name` and
    `config_class` as `ClassVar`s, implements `validate()` to coerce
-   dict/BaseModel into the typed config (`factory.py:157`), and overrides
+   dict/BaseModel into the typed config (`factory.py:172`), and overrides
    only the part-builders that produce real values. Pure-middleware factories
    inherit the `return None` defaults for `build_backend` /
    `build_translator` from `BaseMiddlewareFactory`
    (`switchyard/lib/registry.py:90`).
 
 3. **`build_request_pipeline` — stamp time, run pre-routing hooks, route.**
-   `factory.py:189` prepends `StatsRequestProcessor()` (only when
+   `factory.py:204` prepends `StatsRequestProcessor()` (only when
    `enable_stats` is true), then user-supplied `pre_routing_request_processors`,
    then the router itself (`RandomRoutingRequestProcessor`). The order matters:
    stats must see the request before any router mutates `body["model"]`.
 
 4. **`build_response_pipeline` — record after the call.**
-   `factory.py:197` appends `StatsResponseProcessor(self._stats_accumulator(config))`.
+   `factory.py:212` appends `StatsResponseProcessor(self._stats_accumulator(config))`.
    The accumulator is shared with `StatsLlmBackend` via the per-config cache
    near the backend builder, so token counts, backend latency, and routing
    overhead land in one bucket.
 
 5. **`build_backend` — return the routing backend, wrap with stats.**
-   `factory.py:203` constructs Rust `MultiLlmBackend` target dispatch from
+   `factory.py:218` constructs Rust `MultiLlmBackend` target dispatch from
    the strong/weak `LlmTarget` values, then conditionally wraps it in
    `StatsLlmBackend` so backend-call counters and `routing_overhead_ms` are
    recorded. The wrap is the only correct way to add backend-call metrics —

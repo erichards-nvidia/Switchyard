@@ -45,13 +45,24 @@ impl StatsAccumulator {
     ) -> Result<()> {
         let mut inner = self.lock();
         inner.total_requests = inner.total_requests.saturating_add(1);
-        let stats = inner.model_stats_mut(model.into());
-        stats.calls = stats.calls.saturating_add(1);
-        if let Some(tier) = tier {
-            stats.tier = Some(tier.to_string());
+        let model = model.into();
+        let tier = tier.map(str::trim).filter(|tier| !tier.is_empty());
+        {
+            let stats = inner.model_stats_mut(model.clone());
+            stats.calls = stats.calls.saturating_add(1);
+            if let Some(tier) = tier {
+                stats.tier = Some(tier.to_string());
+            }
+            if let Some(latency) = backend_latency_ms {
+                stats.model_call_latency.record(latency);
+            }
         }
-        if let Some(latency) = backend_latency_ms {
-            stats.model_call_latency.record(latency);
+        if let Some(tier) = tier {
+            if let Some(tier_stats) = inner.tier_stats_mut(tier, &model) {
+                tier_stats.calls = tier_stats.calls.saturating_add(1);
+            }
+        } else {
+            inner.record_untiered_success(&model);
         }
         Ok(())
     }
@@ -92,9 +103,75 @@ impl StatsAccumulator {
         routing_overhead_ms: Option<f64>,
         tier: Option<&str>,
     ) -> Result<()> {
+        self.record_usage_inner(
+            model,
+            usage,
+            total_latency_ms,
+            routing_overhead_ms,
+            tier,
+            TierCallAttribution::LegacyPendingUntiered,
+        )
+    }
+
+    /// Records usage and attaches one previously untiered success to `tier`.
+    ///
+    /// This is only for compatibility paths that recorded success before the
+    /// route label was available. Normal stats backends record success with the
+    /// tier already present, so their usage events must leave this flag false.
+    pub fn record_usage_with_success_was_untiered(
+        &self,
+        model: impl Into<String>,
+        usage: TokenUsage,
+        total_latency_ms: Option<f64>,
+        routing_overhead_ms: Option<f64>,
+        tier: Option<&str>,
+    ) -> Result<()> {
+        self.record_usage_inner(
+            model,
+            usage,
+            total_latency_ms,
+            routing_overhead_ms,
+            tier,
+            TierCallAttribution::ExplicitUntiered,
+        )
+    }
+
+    /// Records usage after the corresponding success call was already attributed.
+    ///
+    /// `StatsLlmBackend` and profile runtimes record success before the response
+    /// processor records tokens. Those internal paths must not consume a legacy
+    /// pending untiered success that belongs to some other direct accumulator caller.
+    pub fn record_usage_after_success_attribution(
+        &self,
+        model: impl Into<String>,
+        usage: TokenUsage,
+        total_latency_ms: Option<f64>,
+        routing_overhead_ms: Option<f64>,
+        tier: Option<&str>,
+    ) -> Result<()> {
+        self.record_usage_inner(
+            model,
+            usage,
+            total_latency_ms,
+            routing_overhead_ms,
+            tier,
+            TierCallAttribution::AlreadyRecorded,
+        )
+    }
+
+    fn record_usage_inner(
+        &self,
+        model: impl Into<String>,
+        usage: TokenUsage,
+        total_latency_ms: Option<f64>,
+        routing_overhead_ms: Option<f64>,
+        tier: Option<&str>,
+        tier_call_attribution: TierCallAttribution,
+    ) -> Result<()> {
         let mut inner = self.lock();
+        let model = model.into();
         {
-            let stats = inner.model_stats_mut(model.into());
+            let stats = inner.model_stats_mut(model.clone());
             stats.prompt_tokens = stats.prompt_tokens.saturating_add(usage.prompt_tokens);
             stats.completion_tokens = stats
                 .completion_tokens
@@ -114,6 +191,31 @@ impl StatsAccumulator {
             }
             if let Some(latency) = total_latency_ms {
                 stats.total_latency.record(latency);
+            }
+        }
+        if let Some(tier) = tier {
+            let tier = tier.trim();
+            if !tier.is_empty() {
+                let should_attribute_call = match tier_call_attribution {
+                    TierCallAttribution::LegacyPendingUntiered => {
+                        inner.consume_untiered_success(&model)
+                    }
+                    TierCallAttribution::ExplicitUntiered => {
+                        inner.consume_untiered_success(&model);
+                        true
+                    }
+                    TierCallAttribution::AlreadyRecorded => false,
+                };
+                if let Some(tier_stats) = inner.tier_stats_mut(tier, &model) {
+                    if should_attribute_call {
+                        tier_stats.calls = tier_stats.calls.saturating_add(1);
+                    }
+                    tier_stats.prompt_tokens =
+                        tier_stats.prompt_tokens.saturating_add(usage.prompt_tokens);
+                    tier_stats.completion_tokens = tier_stats
+                        .completion_tokens
+                        .saturating_add(usage.completion_tokens);
+                }
             }
         }
         if let Some(overhead) = routing_overhead_ms {
@@ -243,10 +345,19 @@ impl StatsAccumulator {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TierCallAttribution {
+    LegacyPendingUntiered,
+    ExplicitUntiered,
+    AlreadyRecorded,
+}
+
 #[derive(Clone, Debug, Default)]
 struct StatsAccumulatorInner {
     by_model: BTreeMap<String, ModelStats>,
     model_order: Vec<String>,
+    untiered_successes_by_model: BTreeMap<String, u64>,
+    by_tier: BTreeMap<String, TierStats>,
     total_requests: u64,
     total_errors: u64,
     routing_overhead: LatencyHistogram,
@@ -291,6 +402,43 @@ impl StatsAccumulatorInner {
         }
     }
 
+    fn tier_stats_mut(&mut self, tier: &str, model: &str) -> Option<&mut TierStats> {
+        let tier = tier.trim();
+        if tier.is_empty() {
+            return None;
+        }
+        Some(match self.by_tier.entry(tier.to_string()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(TierStats {
+                model: model.to_string(),
+                ..TierStats::default()
+            }),
+        })
+    }
+
+    fn record_untiered_success(&mut self, model: &str) {
+        let count = self
+            .untiered_successes_by_model
+            .entry(model.to_string())
+            .or_insert(0);
+        *count = count.saturating_add(1);
+    }
+
+    fn consume_untiered_success(&mut self, model: &str) -> bool {
+        match self.untiered_successes_by_model.entry(model.to_string()) {
+            Entry::Occupied(mut entry) => {
+                let count = entry.get_mut();
+                if *count > 1 {
+                    *count -= 1;
+                } else {
+                    entry.remove();
+                }
+                true
+            }
+            Entry::Vacant(_) => false,
+        }
+    }
+
     fn snapshot(&self) -> StatsSnapshot {
         let (models, totals) = build_model_snapshots(&self.by_model, self.total_requests);
         let total_tokens = totals.total;
@@ -315,12 +463,7 @@ impl StatsAccumulatorInner {
             total_requests: self.total_requests,
             total_errors: self.total_errors,
             total_tokens: totals,
-            tiers: tier_snapshots(
-                &self.by_model,
-                &self.model_order,
-                total_tokens,
-                self.total_requests,
-            ),
+            tiers: tier_snapshots(&self.by_tier, total_tokens, self.total_requests),
             cost_estimate,
             models,
             routing_overhead: self.routing_overhead.snapshot(),
@@ -454,6 +597,14 @@ struct ModelStats {
     model_call_latency: LatencyHistogram,
     total_latency: LatencyHistogram,
     tier: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct TierStats {
+    model: String,
+    calls: u64,
+    prompt_tokens: u64,
+    completion_tokens: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -664,36 +815,24 @@ pub struct LatencyHistogramSnapshot {
 }
 
 fn tier_snapshots(
-    models: &BTreeMap<String, ModelStats>,
-    model_order: &[String],
+    by_tier: &BTreeMap<String, TierStats>,
     total_tokens: u64,
     total_requests: u64,
 ) -> BTreeMap<String, TierStatsSnapshot> {
     let mut tiers = BTreeMap::new();
-    for model in model_order {
-        let Some(stats) = models.get(model) else {
-            continue;
-        };
-        let Some(tier) = stats.tier.as_deref().filter(|tier| !tier.is_empty()) else {
-            continue;
-        };
-
-        let entry = tiers
-            .entry(tier.to_string())
-            .or_insert_with(|| TierStatsSnapshot {
-                model: model.clone(),
-                calls: 0,
+    for (tier, stats) in by_tier {
+        tiers.insert(
+            tier.clone(),
+            TierStatsSnapshot {
+                model: stats.model.clone(),
+                calls: stats.calls,
                 request_pct: 0.0,
-                prompt_tokens: 0,
-                completion_tokens: 0,
+                prompt_tokens: stats.prompt_tokens,
+                completion_tokens: stats.completion_tokens,
                 total_tokens: 0,
                 token_pct: 0.0,
-            });
-        entry.calls = entry.calls.saturating_add(stats.calls);
-        entry.prompt_tokens = entry.prompt_tokens.saturating_add(stats.prompt_tokens);
-        entry.completion_tokens = entry
-            .completion_tokens
-            .saturating_add(stats.completion_tokens);
+            },
+        );
     }
 
     for tier in tiers.values_mut() {

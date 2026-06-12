@@ -72,6 +72,73 @@ async def test_snapshot_includes_generic_tier_rollup():
     assert snapshot["tiers"]["plugin"]["completion_tokens"] == 10
 
 
+async def test_same_model_can_contribute_to_distinct_tier_rollups():
+    stats = StatsAccumulator()
+    await stats.record_success(model="shared/model", tier="weak")
+    await stats.record_usage(
+        model="shared/model",
+        prompt_tokens=2,
+        completion_tokens=3,
+        tier="weak",
+    )
+    await stats.record_success(model="shared/model", tier="executor")
+    await stats.record_usage(
+        model="shared/model",
+        prompt_tokens=5,
+        completion_tokens=7,
+        tier="executor",
+    )
+
+    snapshot = await stats.snapshot()
+
+    assert snapshot["models"]["shared/model"]["calls"] == 2
+    assert snapshot["models"]["shared/model"]["prompt_tokens"] == 7
+    assert snapshot["models"]["shared/model"]["completion_tokens"] == 10
+    assert snapshot["tiers"]["weak"]["calls"] == 1
+    assert snapshot["tiers"]["weak"]["prompt_tokens"] == 2
+    assert snapshot["tiers"]["weak"]["completion_tokens"] == 3
+    assert snapshot["tiers"]["executor"]["calls"] == 1
+    assert snapshot["tiers"]["executor"]["prompt_tokens"] == 5
+    assert snapshot["tiers"]["executor"]["completion_tokens"] == 7
+
+
+async def test_usage_can_attach_explicit_untiered_success_to_tier():
+    stats = StatsAccumulator()
+    await stats.record_success(model="shared/model")
+    await stats.record_usage(
+        model="shared/model",
+        prompt_tokens=2,
+        completion_tokens=3,
+        tier="weak",
+        success_was_untiered=True,
+    )
+
+    snapshot = await stats.snapshot()
+
+    assert snapshot["models"]["shared/model"]["calls"] == 1
+    assert snapshot["tiers"]["weak"]["calls"] == 1
+    assert snapshot["tiers"]["weak"]["prompt_tokens"] == 2
+    assert snapshot["tiers"]["weak"]["completion_tokens"] == 3
+
+
+async def test_legacy_untiered_success_then_tiered_usage_counts_tier_call():
+    stats = StatsAccumulator()
+    await stats.record_success(model="shared/model")
+    await stats.record_usage(
+        model="shared/model",
+        prompt_tokens=2,
+        completion_tokens=3,
+        tier="weak",
+    )
+
+    snapshot = await stats.snapshot()
+
+    assert snapshot["models"]["shared/model"]["calls"] == 1
+    assert snapshot["tiers"]["weak"]["calls"] == 1
+    assert snapshot["tiers"]["weak"]["prompt_tokens"] == 2
+    assert snapshot["tiers"]["weak"]["completion_tokens"] == 3
+
+
 async def test_reset_sync_clears_async_recorded_stats():
     stats = StatsAccumulator()
     await stats.record_success(model="model")

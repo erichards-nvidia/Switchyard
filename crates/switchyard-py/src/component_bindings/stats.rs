@@ -77,7 +77,8 @@ impl PyStatsAccumulator {
         reasoning_tokens=0,
         total_latency_ms=None,
         routing_overhead_ms=None,
-        tier=None
+        tier=None,
+        success_was_untiered=false
     ))]
     #[allow(clippy::too_many_arguments)]
     fn record_usage<'py>(
@@ -92,6 +93,7 @@ impl PyStatsAccumulator {
         total_latency_ms: Option<f64>,
         routing_overhead_ms: Option<f64>,
         tier: Option<String>,
+        success_was_untiered: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
         let accumulator = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
@@ -103,15 +105,24 @@ impl PyStatsAccumulator {
                 reasoning_tokens,
                 cacheable_prompt_tokens: 0,
             };
-            accumulator
-                .record_usage(
+            let result = if success_was_untiered {
+                accumulator.record_usage_with_success_was_untiered(
                     model,
                     usage,
                     total_latency_ms,
                     routing_overhead_ms,
                     tier.as_deref(),
                 )
-                .map_err(py_core_error)
+            } else {
+                accumulator.record_usage(
+                    model,
+                    usage,
+                    total_latency_ms,
+                    routing_overhead_ms,
+                    tier.as_deref(),
+                )
+            };
+            result.map_err(py_core_error)
         })
     }
 

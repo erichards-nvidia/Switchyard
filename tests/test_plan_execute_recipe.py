@@ -10,6 +10,7 @@ from switchyard.lib.factories.plan_execute import (
     PlanExecuteConfig,
     PlanExecutePresets,
 )
+from switchyard.lib.factories.plan_execute.factory import _ExecutorStatsTargetProcessor
 from switchyard.lib.processors.plan_execute import PlanningRequestProcessor
 from switchyard.lib.processors.stats_request_processor import StatsRequestProcessor
 from switchyard.lib.processors.stats_response_processor_accumulator import (
@@ -18,6 +19,7 @@ from switchyard.lib.processors.stats_response_processor_accumulator import (
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.recipes import SwitchyardRecipes
 from switchyard.lib.roles import RequestProcessor, ResponseProcessor
+from switchyard.lib.stats_accumulator import StatsAccumulator
 from switchyard.lib.switchyard import Switchyard
 from switchyard_rust.core import ChatRequest, ChatResponse
 from switchyard_rust.translation import TranslationEngine
@@ -101,11 +103,25 @@ class TestRecipeStructure:
         )
         assert stats_idx < planner_idx
 
+    def test_executor_stats_marker_runs_before_planner(self) -> None:
+        switchyard = SwitchyardRecipes.plan_execute_recipe(_config())
+        components = list(switchyard.iter_components())
+        marker_idx = next(
+            idx for idx, c in enumerate(components)
+            if isinstance(c, _ExecutorStatsTargetProcessor)
+        )
+        planner_idx = next(
+            idx for idx, c in enumerate(components)
+            if isinstance(c, PlanningRequestProcessor)
+        )
+        assert marker_idx < planner_idx
+
     def test_stats_processors_wired_when_enabled(self) -> None:
         switchyard = SwitchyardRecipes.plan_execute_recipe(_config())
         components = list(switchyard.iter_components())
         assert any(isinstance(c, StatsRequestProcessor) for c in components)
         assert any(isinstance(c, StatsResponseProcessor) for c in components)
+        assert any(isinstance(c, _ExecutorStatsTargetProcessor) for c in components)
 
     def test_stats_processors_absent_when_disabled(self) -> None:
         switchyard = SwitchyardRecipes.plan_execute_recipe(
@@ -114,6 +130,7 @@ class TestRecipeStructure:
         components = list(switchyard.iter_components())
         assert not any(isinstance(c, StatsRequestProcessor) for c in components)
         assert not any(isinstance(c, StatsResponseProcessor) for c in components)
+        assert not any(isinstance(c, _ExecutorStatsTargetProcessor) for c in components)
 
     def test_extra_processors_are_wired(self) -> None:
         request_processor = _NoopRequestProcessor()
@@ -140,6 +157,32 @@ class TestRecipeStructure:
             if isinstance(c, PlanningRequestProcessor)
         )
         assert pre_idx < planner_idx
+
+    async def test_executor_stats_marker_stamps_executor_tier(self) -> None:
+        marker = _ExecutorStatsTargetProcessor("executor-target")
+        stats = StatsAccumulator()
+        response_processor = StatsResponseProcessor(stats)
+        ctx = ProxyContext()
+        request = ChatRequest.openai_chat({
+            "model": "client-route",
+            "messages": [{"role": "user", "content": "hi"}],
+        })
+
+        await marker.process(ctx, request)
+        ctx.selected_model = "nvidia/nvidia/nemotron-3-super-v3"
+        await response_processor.process(
+            ctx,
+            ChatResponse.openai_completion({
+                "model": "nvidia/nvidia/nemotron-3-super-v3",
+                "usage": {"prompt_tokens": 3, "completion_tokens": 5},
+            }),
+        )
+
+        snapshot = await stats.snapshot()
+        assert ctx.selected_target == "executor-target"
+        assert snapshot["tiers"]["executor"]["model"] == "nvidia/nvidia/nemotron-3-super-v3"
+        assert snapshot["tiers"]["executor"]["prompt_tokens"] == 3
+        assert snapshot["tiers"]["executor"]["completion_tokens"] == 5
 
 
 class TestPlannerParamCompatibility:

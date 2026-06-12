@@ -356,6 +356,196 @@ fn tier_rollup_aggregates_shared_tier_under_first_model() -> Result<()> {
 }
 
 #[test]
+fn tier_rollup_keeps_distinct_tiers_for_shared_model() -> Result<()> {
+    let accumulator = StatsAccumulator::new();
+    accumulator.record_success("shared/model", None, Some("weak"))?;
+    accumulator.record_usage(
+        "shared/model",
+        TokenUsage {
+            prompt_tokens: 2,
+            completion_tokens: 3,
+            ..TokenUsage::default()
+        },
+        None,
+        None,
+        Some("weak"),
+    )?;
+    accumulator.record_success("shared/model", None, Some("executor"))?;
+    accumulator.record_usage(
+        "shared/model",
+        TokenUsage {
+            prompt_tokens: 5,
+            completion_tokens: 7,
+            ..TokenUsage::default()
+        },
+        None,
+        None,
+        Some("executor"),
+    )?;
+
+    let snapshot = accumulator.snapshot()?;
+    let shared = model_stats(&snapshot, "shared/model")?;
+    assert_eq!(shared.calls, 2);
+    assert_eq!(shared.prompt_tokens, 7);
+    assert_eq!(shared.completion_tokens, 10);
+
+    let weak = snapshot
+        .tiers
+        .get("weak")
+        .ok_or_else(|| SwitchyardError::Other("weak tier should exist".to_string()))?;
+    assert_eq!(weak.model, "shared/model");
+    assert_eq!(weak.calls, 1);
+    assert_eq!(weak.prompt_tokens, 2);
+    assert_eq!(weak.completion_tokens, 3);
+
+    let executor = snapshot
+        .tiers
+        .get("executor")
+        .ok_or_else(|| SwitchyardError::Other("executor tier should exist".to_string()))?;
+    assert_eq!(executor.model, "shared/model");
+    assert_eq!(executor.calls, 1);
+    assert_eq!(executor.prompt_tokens, 5);
+    assert_eq!(executor.completion_tokens, 7);
+    Ok(())
+}
+
+#[test]
+fn tier_usage_can_attach_explicit_untiered_success() -> Result<()> {
+    let accumulator = StatsAccumulator::new();
+    accumulator.record_success("shared/model", None, None)?;
+    accumulator.record_success("shared/model", None, None)?;
+    accumulator.record_usage_with_success_was_untiered(
+        "shared/model",
+        TokenUsage {
+            prompt_tokens: 2,
+            completion_tokens: 3,
+            ..TokenUsage::default()
+        },
+        None,
+        None,
+        Some("weak"),
+    )?;
+    accumulator.record_usage_with_success_was_untiered(
+        "shared/model",
+        TokenUsage {
+            prompt_tokens: 5,
+            completion_tokens: 7,
+            ..TokenUsage::default()
+        },
+        None,
+        None,
+        Some("executor"),
+    )?;
+
+    let snapshot = accumulator.snapshot()?;
+    let shared = model_stats(&snapshot, "shared/model")?;
+    assert_eq!(shared.calls, 2);
+    assert_eq!(shared.prompt_tokens, 7);
+    assert_eq!(shared.completion_tokens, 10);
+
+    let weak = snapshot
+        .tiers
+        .get("weak")
+        .ok_or_else(|| SwitchyardError::Other("weak tier should exist".to_string()))?;
+    assert_eq!(weak.calls, 1);
+    assert_eq!(weak.prompt_tokens, 2);
+    assert_eq!(weak.completion_tokens, 3);
+
+    let executor = snapshot
+        .tiers
+        .get("executor")
+        .ok_or_else(|| SwitchyardError::Other("executor tier should exist".to_string()))?;
+    assert_eq!(executor.calls, 1);
+    assert_eq!(executor.prompt_tokens, 5);
+    assert_eq!(executor.completion_tokens, 7);
+    Ok(())
+}
+
+#[test]
+fn tier_usage_preserves_legacy_untiered_success_sequence() -> Result<()> {
+    let accumulator = StatsAccumulator::new();
+    accumulator.record_success("shared/model", None, None)?;
+    accumulator.record_usage(
+        "shared/model",
+        TokenUsage {
+            prompt_tokens: 2,
+            completion_tokens: 3,
+            ..TokenUsage::default()
+        },
+        None,
+        None,
+        Some("weak"),
+    )?;
+
+    let snapshot = accumulator.snapshot()?;
+    let shared = model_stats(&snapshot, "shared/model")?;
+    assert_eq!(shared.calls, 1);
+    assert_eq!(shared.prompt_tokens, 2);
+    assert_eq!(shared.completion_tokens, 3);
+
+    let weak = snapshot
+        .tiers
+        .get("weak")
+        .ok_or_else(|| SwitchyardError::Other("weak tier should exist".to_string()))?;
+    assert_eq!(weak.calls, 1);
+    assert_eq!(weak.prompt_tokens, 2);
+    assert_eq!(weak.completion_tokens, 3);
+    Ok(())
+}
+
+#[test]
+fn already_attributed_usage_does_not_consume_legacy_pending_success() -> Result<()> {
+    let accumulator = StatsAccumulator::new();
+    accumulator.record_success("shared/model", None, None)?;
+    accumulator.record_success("shared/model", None, Some("weak"))?;
+    accumulator.record_usage_after_success_attribution(
+        "shared/model",
+        TokenUsage {
+            prompt_tokens: 2,
+            completion_tokens: 3,
+            ..TokenUsage::default()
+        },
+        None,
+        None,
+        Some("weak"),
+    )?;
+    accumulator.record_usage(
+        "shared/model",
+        TokenUsage {
+            prompt_tokens: 5,
+            completion_tokens: 7,
+            ..TokenUsage::default()
+        },
+        None,
+        None,
+        Some("executor"),
+    )?;
+
+    let snapshot = accumulator.snapshot()?;
+    let shared = model_stats(&snapshot, "shared/model")?;
+    assert_eq!(shared.calls, 2);
+    assert_eq!(shared.prompt_tokens, 7);
+    assert_eq!(shared.completion_tokens, 10);
+
+    let weak = snapshot
+        .tiers
+        .get("weak")
+        .ok_or_else(|| SwitchyardError::Other("weak tier should exist".to_string()))?;
+    assert_eq!(weak.calls, 1);
+    assert_eq!(weak.prompt_tokens, 2);
+    assert_eq!(weak.completion_tokens, 3);
+
+    let executor = snapshot
+        .tiers
+        .get("executor")
+        .ok_or_else(|| SwitchyardError::Other("executor tier should exist".to_string()))?;
+    assert_eq!(executor.calls, 1);
+    assert_eq!(executor.prompt_tokens, 5);
+    assert_eq!(executor.completion_tokens, 7);
+    Ok(())
+}
+
+#[test]
 fn generic_tier_labels_are_included_in_tier_rollups() -> Result<()> {
     let accumulator = StatsAccumulator::new();
     accumulator.record_success("plugin-a", None, Some("plugin"))?;

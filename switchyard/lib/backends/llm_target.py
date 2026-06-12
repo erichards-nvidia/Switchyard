@@ -11,6 +11,8 @@ from pydantic import BaseModel
 
 from switchyard_rust.components import BackendFormat, EndpointConfig, LlmTarget
 
+_DISABLE_THINKING_MODEL_FRAGMENTS = ("nemotron-3-super",)
+
 
 def coerce_llm_target(value: object, *, default_id: str) -> LlmTarget:
     """Build a Rust ``LlmTarget`` from a target object or legacy mapping."""
@@ -73,10 +75,32 @@ def llm_target_with_format(target: LlmTarget, target_format: BackendFormat) -> L
     )
 
 
+def llm_target_with_runtime_defaults(target: LlmTarget) -> LlmTarget:
+    """Return ``target`` with Switchyard's safe per-model runtime defaults."""
+    if target.extra_body:
+        return target
+    if not _should_disable_thinking(target.model):
+        return target
+    return LlmTarget(
+        id=target.id,
+        model=target.model,
+        format=target.format,
+        endpoint=target.endpoint,
+        extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+        extra_headers=target.extra_headers,
+    )
+
+
+def _should_disable_thinking(model: str) -> bool:
+    normalized = model.lower()
+    return any(fragment in normalized for fragment in _DISABLE_THINKING_MODEL_FRAGMENTS)
+
+
 __all__ = [
     "BackendFormat",
     "EndpointConfig",
     "LlmTarget",
     "coerce_llm_target",
     "llm_target_with_format",
+    "llm_target_with_runtime_defaults",
 ]

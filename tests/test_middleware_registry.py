@@ -14,9 +14,16 @@ from switchyard.lib.endpoints.anthropic_messages_endpoint import (
 )
 from switchyard.lib.endpoints.openai_chat_endpoint import OpenAIChatEndpoint
 from switchyard.lib.endpoints.responses_endpoint import ResponsesEndpoint
-from switchyard.lib.factories.random_routing import BackendFormat, LlmTarget
+from switchyard.lib.factories.random_routing import (
+    BackendFormat,
+    LlmTarget,
+    RandomRoutingConfig,
+)
 from switchyard.lib.middleware_registry import MiddlewareRegistry
-from switchyard.lib.registry_builders import build_passthrough_registry
+from switchyard.lib.registry_builders import (
+    build_passthrough_registry,
+    register_random_routing_policy,
+)
 from switchyard.lib.stats_accumulator import StatsAccumulator
 from switchyard.lib.switchyard import Switchyard
 from switchyard.server.switchyard_app import build_switchyard_app
@@ -150,6 +157,8 @@ def test_models_endpoint_lists_registered_models() -> None:
     assert body["data"][0]["description"] == "Random routes strong and weak."
     assert body["data"][0]["switchyard"]["recipe"] == "random_routing"
     assert body["data"][0]["capabilities"]["streaming"] is True
+    assert body["data"][0]["capabilities"]["tool_calling"] is True
+    assert body["data"][0]["capabilities"]["context_window"] == 128_000
     assert body["data"][0]["capabilities"]["supported_inbound_formats"] == [
         "openai-chat-completions",
         "openai-responses",
@@ -216,6 +225,8 @@ def test_models_endpoint_lists_discovered_catalog_models() -> None:
         "discovered",
         "discovered",
     ]
+    assert all(item["capabilities"]["tool_calling"] is True for item in body["data"])
+    assert all(item["capabilities"]["context_window"] == 128_000 for item in body["data"])
 
 
 def test_models_endpoint_returns_static_models_and_warning_when_discovery_fails() -> None:
@@ -244,6 +255,32 @@ def test_models_endpoint_returns_static_models_and_warning_when_discovery_fails(
     assert body["warnings"] == [
         "Model discovery failed for https://primary.example/v1: catalog timed out"
     ]
+
+
+def test_virtual_route_capabilities_use_target_pool_context_window() -> None:
+    registry = MiddlewareRegistry()
+    config = RandomRoutingConfig(
+        strong=LlmTarget(
+            model="aws/anthropic/bedrock-claude-opus-4-7",
+            format=BackendFormat.AUTO,
+        ),
+        weak=LlmTarget(
+            model="nvidia/nvidia/nemotron-3-super-v3",
+            format=BackendFormat.AUTO,
+        ),
+        fallback_target_on_evict="strong",
+    )
+
+    register_random_routing_policy(
+        registry,
+        config,
+        random_routing_switchyard=_make_chain("random"),
+        routing_model="switchyard-route",
+    )
+
+    entry = registry.registered_model_entries()[0]
+    assert entry["capabilities"]["tool_calling"] is True
+    assert entry["capabilities"]["context_window"] == 200_000
 
 
 @pytest.mark.parametrize(

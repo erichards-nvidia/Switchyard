@@ -76,3 +76,10 @@ def test_model_list_payload_falls_back_when_advertised_default_is_missing() -> N
     )
 
     assert payload["default_model"] == "first"
+
+
+def test_model_entry_defaults_capability_fields_to_non_null_values() -> None:
+    entry = model_entry("unknown/model")
+
+    assert entry["capabilities"]["tool_calling"] is True
+    assert entry["capabilities"]["context_window"] == 128_000

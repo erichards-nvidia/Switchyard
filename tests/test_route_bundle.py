@@ -670,6 +670,30 @@ class TestDeterministicRouteType:
             registry = build_route_bundle_registry(bundle)
             assert "myrouter/llm-classifier" in registry.registered_models()
 
+    def test_tier_timeout_null_disables_default_timeout(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        import switchyard.cli.route_bundle as route_bundle
+
+        captured_timeouts = []
+
+        def fake_apply_default_tier_timeout(target, timeout_s):
+            captured_timeouts.append((target.id, timeout_s))
+            return target
+
+        monkeypatch.setattr(
+            route_bundle,
+            "_apply_default_tier_timeout",
+            fake_apply_default_tier_timeout,
+        )
+        bundle = self._bundle()
+        bundle["routes"]["myrouter/llm-classifier"]["tier_timeout_s"] = None
+
+        build_route_bundle_registry(bundle)
+
+        assert captured_timeouts == [("strong", None), ("weak", None)]
+
     def test_weak_tier_on_own_endpoint_registers(self):
         """Weak tier can point at a self-hosted endpoint (e.g. local vLLM).
 

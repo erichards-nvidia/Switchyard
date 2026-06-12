@@ -14,6 +14,7 @@ from switchyard.lib.backends.llm_target import (
     LlmTarget,
     coerce_llm_target,
     llm_target_with_format,
+    llm_target_with_runtime_defaults,
 )
 from switchyard.lib.roles import LLMBackend
 from switchyard_rust.components import (
@@ -43,7 +44,7 @@ def resolve_llm_target(target: LlmTarget) -> LlmTarget:
 
 def build_native_backend(target: LlmTarget) -> LLMBackend:
     """Build the native Rust backend for one resolved or auto ``LlmTarget``."""
-    target = resolve_llm_target(target)
+    target = llm_target_with_runtime_defaults(resolve_llm_target(target))
     if target.format == BackendFormat.OPENAI:
         return OpenAiNativeBackend(target)
     if target.format == BackendFormat.ANTHROPIC:
@@ -53,7 +54,7 @@ def build_native_backend(target: LlmTarget) -> LLMBackend:
 
 def build_target_backend(target: LlmTarget) -> LlmTargetBackend:
     """Build one target/backend pair for ``MultiLlmBackend``."""
-    target = resolve_llm_target(target)
+    target = llm_target_with_runtime_defaults(resolve_llm_target(target))
     return LlmTargetBackend(target, build_native_backend(target))
 
 

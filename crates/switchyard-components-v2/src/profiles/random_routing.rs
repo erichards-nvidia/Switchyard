@@ -146,7 +146,7 @@ impl Profile for RandomRoutingProfile {
         let total_latency_ms = profile_started_at.elapsed().as_secs_f64() * 1000.0;
         let routing_overhead_ms = (total_latency_ms - backend_latency_ms).max(0.0);
         let usage = response.body().map(usage_from_body).unwrap_or_default();
-        self.stats.record_usage(
+        self.stats.record_usage_after_success_attribution(
             decision.selected_model.as_str(),
             usage,
             Some(total_latency_ms),

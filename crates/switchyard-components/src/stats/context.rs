@@ -65,5 +65,8 @@ pub fn selected_stats_tier(ctx: &ProxyContext) -> Option<String> {
     if let Some(decision) = ctx.get::<RandomRoutingDecision>() {
         return Some(decision.tier.as_str().to_string());
     }
+    if let Some(target) = ctx.selected_target() {
+        return Some(target.as_str().to_string());
+    }
     None
 }
