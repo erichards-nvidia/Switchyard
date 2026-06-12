@@ -83,6 +83,17 @@ from switchyard.lib.processors.routellm_request_processor import (
     CTX_ROUTELLM_TIER,
     RouteLLMRequestProcessor,
 )
+from switchyard.lib.profiles import (
+    Profile,
+    ProfileConfig,
+    ProfileConfigError,
+    ProfileHooks,
+    ProfileInput,
+    ProfileRunner,
+    build_profile,
+    profile_config,
+    profile_config_type,
+)
 from switchyard.lib.recipes import SwitchyardRecipes
 from switchyard.lib.registry import (
     MiddlewareFactory,
@@ -166,6 +177,15 @@ __all__ = [
     "ResourceCache",
     "ResponseProcessor",
     "ResponsePipeline",
+    "Profile",
+    "ProfileConfig",
+    "ProfileConfigError",
+    "ProfileHooks",
+    "ProfileInput",
+    "ProfileRunner",
+    "build_profile",
+    "profile_config",
+    "profile_config_type",
     "AnthropicNativeBackend",
     "NoOpLLMBackend",
     "OpenAiNativeBackend",

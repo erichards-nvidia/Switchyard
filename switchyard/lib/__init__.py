@@ -11,5 +11,6 @@ of the library:
 - ``translation`` — pure format-conversion functions and typed translation engines
 - ``processors`` — request/response middleware chain (routing, stats, intake, translation)
 - ``backends`` — LLM backend implementations (OpenAI, Anthropic, multi-tier routing)
+- ``profiles`` — profile-owned runtime/config abstractions for the flatter v2 shape
 - ``roles`` — protocol definitions (RequestProcessor, LLMBackend, ResponseProcessor, TranslationEngine)
 """

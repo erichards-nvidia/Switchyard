@@ -28,6 +28,7 @@ _PROFILE_EXPORTS = (
     "load_profile_config",
     "parse_profile_config_path",
     "parse_profile_config_str",
+    "ProfileInput",
     "ProfileRequestMetadata",
     # Typed per-profile config / runtime / processed-request trios.
     "PassthroughProfileConfig",

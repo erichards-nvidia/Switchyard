@@ -33,7 +33,7 @@ use switchyard_components_v2::{
 use switchyard_core::RequestId;
 
 use crate::component_bindings::config::PyLlmTarget;
-use crate::core_bindings::request::{request_type_from_python, request_type_object};
+use crate::core_bindings::request::{request_type_from_python, request_type_object, PyChatRequest};
 use crate::errors::py_core_error;
 use crate::py_serde::value_to_python;
 
@@ -143,6 +143,54 @@ impl PyProfileRequestMetadata {
 
     fn __repr__(&self) -> String {
         format!("ProfileRequestMetadata(request_id={:?})", self.request_id())
+    }
+}
+
+/// Rust-owned request input for direct Python profile calls.
+#[pyclass(name = "ProfileInput", frozen, skip_from_py_object)]
+#[derive(Clone)]
+pub(crate) struct PyProfileInput {
+    inner: ProfileInput,
+}
+
+#[pymethods]
+impl PyProfileInput {
+    #[new]
+    #[pyo3(signature = (request, metadata=None))]
+    fn new(
+        request: PyRef<'_, PyChatRequest>,
+        metadata: Option<PyRef<'_, PyProfileRequestMetadata>>,
+    ) -> Self {
+        Self {
+            inner: ProfileInput {
+                request: request.clone_core(),
+                metadata: metadata_to_core(metadata),
+            },
+        }
+    }
+
+    /// Provider-neutral chat request carried by this profile input.
+    #[getter]
+    fn request(&self) -> PyChatRequest {
+        PyChatRequest::from_core(self.inner.request.clone())
+    }
+
+    /// Endpoint-style metadata carried by this profile input.
+    #[getter]
+    fn metadata(&self) -> PyProfileRequestMetadata {
+        PyProfileRequestMetadata::from_core(self.inner.metadata.clone())
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "ProfileInput(request_model={:?}, request_id={:?})",
+            self.inner.request.model(),
+            self.inner
+                .metadata
+                .request_id
+                .as_ref()
+                .map(|request_id| request_id.as_str())
+        )
     }
 }
 
@@ -505,6 +553,7 @@ bind_profile! {
 /// Registers the typed per-profile bindings with the native Python module.
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyProfileRequestMetadata>()?;
+    module.add_class::<PyProfileInput>()?;
 
     module.add_class::<PyPassthroughProfileConfig>()?;
     module.add_class::<PyPassthroughProfile>()?;

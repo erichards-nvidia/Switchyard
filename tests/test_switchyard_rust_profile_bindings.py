@@ -26,6 +26,7 @@ from switchyard_rust.profiles import (
     Profile,
     ProfileConfigDocument,
     ProfileConfigPlan,
+    ProfileInput,
     ProfileRequestMetadata,
     RandomRoutingProcessedRequest,
     RandomRoutingProfile,
@@ -400,6 +401,21 @@ async def test_typed_profiles_accept_request_metadata(
 
     response = await profile.run(_request("client/direct"), metadata=metadata)
     assert response.body["model"] == "provider/direct"
+
+
+def test_profile_input_binding_wraps_request_and_metadata() -> None:
+    metadata = ProfileRequestMetadata(
+        request_id="req-profile-input",
+        inbound_format=ChatRequestType.OPENAI_CHAT,
+        headers={"X-Switchyard-Trace": "trace-profile-input"},
+    )
+
+    input = ProfileInput(_request("client/profile-input"), metadata=metadata)
+
+    assert input.request.model == "client/profile-input"
+    assert input.metadata.request_id == "req-profile-input"
+    assert input.metadata.inbound_format == ChatRequestType.OPENAI_CHAT
+    assert input.metadata.headers == {"x-switchyard-trace": ["trace-profile-input"]}
 
 
 async def test_typed_rprocess_rejects_wrong_processed_request_type(

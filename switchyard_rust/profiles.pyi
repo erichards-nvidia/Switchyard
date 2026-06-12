@@ -36,6 +36,16 @@ def load_profile_config(path: str | PathLike[str]) -> ProfileConfigPlan: ...
 
 # --- Metadata for direct typed profile calls ----------------------------------
 
+class ProfileInput:
+    request: ChatRequest
+    metadata: ProfileRequestMetadata
+
+    def __init__(
+        self,
+        request: ChatRequest,
+        metadata: ProfileRequestMetadata | None = None,
+    ) -> None: ...
+
 class ProfileRequestMetadata:
     request_id: str | None
     inbound_format: ChatRequestType | None
