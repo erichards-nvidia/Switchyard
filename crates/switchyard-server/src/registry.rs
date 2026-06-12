@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use switchyard_components_v2::{
-    PassthroughProfileConfig, ProfileConfig, ProfileConfigPlan, ProfileRunner,
+    PassthroughProfileConfig, Profile, ProfileConfig, ProfileConfigPlan,
 };
 use switchyard_core::{ModelId, Result, SwitchyardError};
 
@@ -23,7 +23,7 @@ pub struct ServedModel {
 #[derive(Clone)]
 struct RegistryEntry {
     model: ServedModel,
-    profile: Arc<dyn ProfileRunner>,
+    profile: Arc<dyn Profile>,
 }
 
 /// Exact-match registry from inbound `model` values to components-v2 profiles.
@@ -35,7 +35,7 @@ pub struct ProfileRegistry {
 impl ProfileRegistry {
     /// Builds a registry from already-built exact-match profile runtimes.
     pub fn from_profiles(
-        entries: impl IntoIterator<Item = (ModelId, Arc<dyn ProfileRunner>, String)>,
+        entries: impl IntoIterator<Item = (ModelId, Arc<dyn Profile>, String)>,
     ) -> Result<Self> {
         let mut registry = Self::default();
         for (model_id, profile, display_name) in entries {
@@ -50,13 +50,13 @@ impl ProfileRegistry {
 
         for profile_id in plan.profile_ids() {
             let model_id = ModelId::new(profile_id.as_str())?;
-            let profile: Arc<dyn ProfileRunner> = Arc::from(plan.build_profile(profile_id)?);
+            let profile: Arc<dyn Profile> = Arc::from(plan.build_profile(profile_id)?);
             let display_name = plan.profile_type(profile_id).unwrap_or("profile");
             registry.insert(model_id, profile, display_name)?;
         }
 
         for (_target_id, target) in plan.targets() {
-            let profile: Arc<dyn ProfileRunner> = Arc::from(
+            let profile: Arc<dyn Profile> = Arc::from(
                 PassthroughProfileConfig {
                     target: target.clone(),
                 }
@@ -80,7 +80,7 @@ impl ProfileRegistry {
     }
 
     /// Returns the profile for an inbound request model.
-    pub fn lookup(&self, model: Option<&str>) -> Result<Arc<dyn ProfileRunner>> {
+    pub fn lookup(&self, model: Option<&str>) -> Result<Arc<dyn Profile>> {
         let Some(model) = model else {
             return Err(SwitchyardError::InvalidRequest(
                 "request body must include a non-empty string `model`".to_string(),
@@ -105,7 +105,7 @@ impl ProfileRegistry {
     fn insert(
         &mut self,
         model_id: ModelId,
-        profile: Arc<dyn ProfileRunner>,
+        profile: Arc<dyn Profile>,
         display_name: impl Into<String>,
     ) -> Result<()> {
         if self.entries.iter().any(|entry| entry.model.id == model_id) {

@@ -12,7 +12,7 @@ use switchyard_core::{
 
 use super::parsing::{ProfileConfigDocument, SerializedProfileConfig, TargetConfig};
 use crate::profiles::ProfileConfigEntry;
-use crate::ProfileRunner;
+use crate::{Profile, ProfileHooks};
 
 impl ProfileConfigDocument {
     /// Resolves endpoints and validates every profile through its owning profile type.
@@ -97,13 +97,13 @@ pub trait ProfileConfigDefinition: Sized {
 /// backends, pollers, stats handles, and validation in normal Rust.
 pub trait ProfileConfig: ProfileConfigDefinition {
     /// Runtime profile produced by this config.
-    type Runtime: ProfileRunner + 'static;
+    type Runtime: Profile + ProfileHooks + 'static;
 
     /// Builds this config into its runtime profile.
     fn build(&self) -> Result<Self::Runtime>;
 
-    /// Builds this config into the trait object used by config plans.
-    fn build_boxed(&self) -> Result<Box<dyn ProfileRunner>> {
+    /// Builds this config into the object-safe profile used by config plans.
+    fn build_boxed(&self) -> Result<Box<dyn Profile>> {
         Ok(Box::new(self.build()?))
     }
 }
@@ -139,10 +139,10 @@ impl TargetConfig {
     }
 }
 
-/// Validated profile config plan ready to build runtime profile runners.
+/// Validated profile config plan ready to build runtime profiles.
 ///
 /// This type contains resolved targets and typed profile config bodies. It
-/// deliberately does not contain built `ProfileRunner` runtimes; call
+/// deliberately does not contain built `Profile` runtimes; call
 /// `build_profile` or `build_profiles` when runtime ownership is needed.
 #[derive(Clone, PartialEq)]
 pub struct ProfileConfigPlan {
@@ -202,15 +202,15 @@ impl ProfileConfigPlan {
     }
 
     /// Builds one profile runtime by profile ID.
-    pub fn build_profile(&self, profile_id: &ProfileId) -> Result<Box<dyn ProfileRunner>> {
+    pub fn build_profile(&self, profile_id: &ProfileId) -> Result<Box<dyn Profile>> {
         let profile = self.profiles.get(profile_id).ok_or_else(|| {
             SwitchyardError::InvalidConfig(format!("unknown profile {profile_id}"))
         })?;
         self.build_typed_profile(profile_id, profile)
     }
 
-    /// Builds every profile in the document into a runtime trait object.
-    pub fn build_profiles(&self) -> Result<BTreeMap<ProfileId, Box<dyn ProfileRunner>>> {
+    /// Builds every profile in the document into an object-safe runtime profile.
+    pub fn build_profiles(&self) -> Result<BTreeMap<ProfileId, Box<dyn Profile>>> {
         let mut profiles = BTreeMap::new();
         for (profile_id, profile) in &self.profiles {
             profiles.insert(
@@ -231,8 +231,8 @@ impl ProfileConfigPlan {
         &self,
         profile_id: &ProfileId,
         profile: &ProfileConfigEntry,
-    ) -> Result<Box<dyn ProfileRunner>> {
-        profile.build().map_err(|error| {
+    ) -> Result<Box<dyn Profile>> {
+        profile.build_boxed().map_err(|error| {
             SwitchyardError::InvalidConfig(format!("profile {profile_id}: {error}"))
         })
     }
@@ -283,7 +283,7 @@ mod tests {
     }
 
     #[async_trait]
-    impl crate::ProfileRunner for OptionalTargetProfile {
+    impl crate::Profile for OptionalTargetProfile {
         async fn run(&self, input: crate::ProfileInput) -> Result<ChatResponse> {
             Ok(ChatResponse::openai_completion(json!({
                 "model": input.request.model(),

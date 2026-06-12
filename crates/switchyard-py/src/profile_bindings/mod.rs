@@ -6,8 +6,8 @@
 //! Two surfaces are exposed, mirroring the Rust trait split:
 //!
 //! - The erased serving surface — [`PyProfileConfigDocument`], [`PyProfileConfigPlan`],
-//!   and [`PyProfileRunner`] — loads config files and runs any profile through the
-//!   object-safe `ProfileRunner` contract. It is the right default for servers,
+//!   and [`PyProfile`] — loads config files and runs any profile through the
+//!   object-safe `Profile` contract. It is the right default for servers,
 //!   launchers, and generic profile tables that only need `run()`.
 //! - The typed per-profile surface (see [`typed`]) exposes each concrete profile's
 //!   config, runtime, and processed-request type so Python can drive the full
@@ -27,8 +27,8 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use switchyard_components_v2::{
     parse_profile_config_path as parse_v2_profile_config_path,
-    parse_profile_config_str as parse_v2_profile_config_str, ProfileConfigDocument,
-    ProfileConfigFormat, ProfileConfigPlan, ProfileInput, ProfileRunner, RequestMetadata,
+    parse_profile_config_str as parse_v2_profile_config_str, Profile, ProfileConfigDocument,
+    ProfileConfigFormat, ProfileConfigPlan, ProfileInput, RequestMetadata,
 };
 use switchyard_core::{LlmTargetId, ProfileId, SwitchyardError};
 
@@ -110,15 +110,15 @@ impl PyProfileConfigPlan {
     }
 
     /// Build one profile runtime by profile ID.
-    fn build_profile(&self, profile_id: &str) -> PyResult<PyProfileRunner> {
+    fn build_profile(&self, profile_id: &str) -> PyResult<PyProfile> {
         let profile_id = parse_profile_id(profile_id)?;
-        let runner = self
+        let profile = self
             .inner
             .build_profile(&profile_id)
             .map_err(py_core_error)?;
-        Ok(PyProfileRunner::from_boxed(
+        Ok(PyProfile::from_boxed(
             profile_id.as_str().to_string(),
-            runner,
+            profile,
         ))
     }
 
@@ -126,12 +126,12 @@ impl PyProfileConfigPlan {
     fn build_profiles<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let profiles = self.inner.build_profiles().map_err(py_core_error)?;
         let out = PyDict::new(py);
-        for (profile_id, runner) in profiles {
+        for (profile_id, profile) in profiles {
             out.set_item(
                 profile_id.as_str(),
                 Py::new(
                     py,
-                    PyProfileRunner::from_boxed(profile_id.as_str().to_string(), runner),
+                    PyProfile::from_boxed(profile_id.as_str().to_string(), profile),
                 )?,
             )?;
         }
@@ -148,25 +148,25 @@ impl PyProfileConfigPlan {
 }
 
 /// Object-safe components-v2 profile serving runtime.
-#[pyclass(name = "ProfileRunner", frozen, skip_from_py_object)]
+#[pyclass(name = "Profile", frozen, skip_from_py_object)]
 #[derive(Clone)]
-struct PyProfileRunner {
+struct PyProfile {
     profile_id: String,
-    inner: Arc<dyn ProfileRunner>,
+    inner: Arc<dyn Profile>,
 }
 
-impl PyProfileRunner {
-    fn from_boxed(profile_id: String, runner: Box<dyn ProfileRunner>) -> Self {
+impl PyProfile {
+    fn from_boxed(profile_id: String, profile: Box<dyn Profile>) -> Self {
         Self {
             profile_id,
-            inner: Arc::from(runner),
+            inner: Arc::from(profile),
         }
     }
 }
 
 #[pymethods]
-impl PyProfileRunner {
-    /// Profile ID this runner was built from.
+impl PyProfile {
+    /// Profile ID this runtime was built from.
     #[getter]
     fn profile_id(&self) -> String {
         self.profile_id.clone()
@@ -178,14 +178,14 @@ impl PyProfileRunner {
         py: Python<'py>,
         request: PyRef<'_, PyChatRequest>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let runner = Arc::clone(&self.inner);
+        let profile = Arc::clone(&self.inner);
         let request = request.clone_core();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            // The erased runner is the metadata-free generic entry point used by
+            // The erased profile is the metadata-free generic entry point used by
             // config plans and servers; callers that need to supply endpoint
             // metadata use the typed per-profile runtimes, whose `run`/`process`
             // accept a `metadata` argument.
-            let response = runner
+            let response = profile
                 .run(ProfileInput {
                     request,
                     metadata: RequestMetadata::default(),
@@ -200,7 +200,7 @@ impl PyProfileRunner {
     }
 
     fn __repr__(&self) -> String {
-        format!("ProfileRunner(profile_id={:?})", self.profile_id)
+        format!("Profile(profile_id={:?})", self.profile_id)
     }
 }
 
@@ -254,7 +254,7 @@ fn parse_target_id(value: &str) -> PyResult<LlmTargetId> {
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyProfileConfigDocument>()?;
     module.add_class::<PyProfileConfigPlan>()?;
-    module.add_class::<PyProfileRunner>()?;
+    module.add_class::<PyProfile>()?;
     module.add_function(wrap_pyfunction!(py_parse_profile_config_str, module)?)?;
     module.add_function(wrap_pyfunction!(py_parse_profile_config_path, module)?)?;
     module.add_function(wrap_pyfunction!(load_profile_config, module)?)?;

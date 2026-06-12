@@ -37,14 +37,14 @@ pub struct ProfileInput {
     pub metadata: RequestMetadata,
 }
 
-/// Object-safe serving surface for a complete profile runtime.
+/// Object-safe runtime surface for a complete profile.
 ///
 /// Servers and config-built profile maps use this trait when they need to run
 /// an entire profile and receive a final response. It intentionally exposes
 /// only `run()` so dynamic dispatch does not erase profile-specific processed
 /// state returned by hook-level APIs.
 #[async_trait]
-pub trait ProfileRunner: Send + Sync {
+pub trait Profile: Send + Sync {
     /// Executes the complete profile flow and returns the final response.
     async fn run(&self, input: ProfileInput) -> Result<ChatResponse>;
 }
@@ -71,11 +71,6 @@ pub trait ProfileHooks: Send + Sync {
         response: ChatResponse,
     ) -> Result<ChatResponse>;
 }
-
-/// Full authoring contract for a components-v2 profile.
-pub trait Profile: ProfileRunner + ProfileHooks {}
-
-impl<T> Profile for T where T: ProfileRunner + ProfileHooks {}
 
 #[cfg(test)]
 mod tests {

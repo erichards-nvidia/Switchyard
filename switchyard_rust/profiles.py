@@ -1,12 +1,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Components-v2 profile config, runner, and typed per-profile bindings.
+"""Components-v2 profile config, runtime, and typed per-profile bindings.
 
 Exposes two surfaces that mirror the Rust trait split:
 
 * the erased serving API (``ProfileConfigDocument``, ``ProfileConfigPlan``,
-  ``ProfileRunner``) for loading config files and running any profile through
+  ``Profile``) for loading config files and running any profile through
   ``run``; and
 * typed per-profile classes (``<Name>ProfileConfig`` / ``<Name>Profile`` /
   ``<Name>ProcessedRequest``) that drive the full
@@ -24,7 +24,7 @@ _PROFILE_EXPORTS = (
     # Erased serving surface.
     "ProfileConfigDocument",
     "ProfileConfigPlan",
-    "ProfileRunner",
+    "Profile",
     "load_profile_config",
     "parse_profile_config_path",
     "parse_profile_config_str",

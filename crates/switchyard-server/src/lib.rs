@@ -4,8 +4,8 @@
 //! Rust HTTP server surface for components-v2 profile configs.
 //!
 //! The serving path is profile-native: config files load into
-//! `ProfileConfigPlan`, plans build `ProfileRunner` runtimes, and HTTP requests
-//! call `ProfileRunner::run()` directly.
+//! `ProfileConfigPlan`, plans build `Profile` runtimes, and HTTP requests
+//! call `Profile::run()` directly.
 
 mod registry;
 mod response;

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for components-v2 profile config and runner bindings."""
+"""Tests for components-v2 profile config and runtime bindings."""
 
 import json
 import threading
@@ -23,10 +23,10 @@ from switchyard_rust.profiles import (
     PassthroughProcessedRequest,
     PassthroughProfile,
     PassthroughProfileConfig,
+    Profile,
     ProfileConfigDocument,
     ProfileConfigPlan,
     ProfileRequestMetadata,
-    ProfileRunner,
     RandomRoutingProcessedRequest,
     RandomRoutingProfile,
     RandomRoutingProfileConfig,
@@ -197,7 +197,7 @@ def test_profile_config_plan_is_inspectable() -> None:
 
     profiles = plan.build_profiles()
     assert sorted(profiles) == ["bench", "direct", "latency", "random"]
-    assert all(isinstance(profile, ProfileRunner) for profile in profiles.values())
+    assert all(isinstance(profile, Profile) for profile in profiles.values())
     assert profiles["direct"].profile_id == "direct"
 
 
@@ -214,12 +214,12 @@ def test_profile_config_can_be_loaded_from_path(
     assert plan.profile_ids() == ["bench", "direct", "latency", "random"]
 
 
-async def test_noop_profile_runner_returns_local_response() -> None:
-    runner = _offline_plan().build_profile("bench")
+async def test_noop_profile_returns_local_response() -> None:
+    profile = _offline_plan().build_profile("bench")
 
-    assert isinstance(runner, ProfileRunner)
-    assert runner.profile_id == "bench"
-    response = await runner.run(_request("client/noop"))
+    assert isinstance(profile, Profile)
+    assert profile.profile_id == "bench"
+    response = await profile.run(_request("client/noop"))
 
     assert response.body["id"] == "switchyard-noop"
     assert response.body["model"] == "client/noop"

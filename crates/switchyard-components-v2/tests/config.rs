@@ -3,10 +3,12 @@
 
 //! Adversarial tests for profile config parsing and profile-owned resolution.
 
+use serde_json::json;
 use switchyard_components_v2::{
-    parse_profile_config_str_with_env_lookup, ProfileConfigDocument, ProfileConfigFormat,
+    parse_profile_config_str_with_env_lookup, NoopProfileConfig, ProfileConfig,
+    ProfileConfigDocument, ProfileConfigFormat, ProfileHooks, ProfileInput, RequestMetadata,
 };
-use switchyard_core::{LlmTargetId, ProfileId, Result, SwitchyardError};
+use switchyard_core::{ChatRequest, ChatResponse, LlmTargetId, ProfileId, Result, SwitchyardError};
 
 const YAML_CONFIG: &str = r#"
 endpoints:
@@ -454,6 +456,42 @@ fn profile_config_plan_builds_runtime_profiles() -> Result<()> {
     assert!(profiles.contains_key(&ProfileId::new("smart-cascade")?));
     assert!(profiles.contains_key(&ProfileId::new("health-aware")?));
     assert!(profiles.contains_key(&ProfileId::new("bench")?));
+    Ok(())
+}
+
+// Config-owned `build()` should return a concrete profile runtime with hook methods.
+#[tokio::test]
+async fn profile_config_build_returns_profile_with_request_and_response_hooks() -> Result<()> {
+    let profile = NoopProfileConfig {}.build()?;
+    let input = ProfileInput {
+        request: ChatRequest::openai_chat(json!({
+            "model": "unit/noop",
+            "messages": [],
+        })),
+        metadata: RequestMetadata::default(),
+    };
+
+    let processed = profile.process(input).await?;
+    let response = profile
+        .rprocess(
+            &processed,
+            ChatResponse::openai_completion(json!({
+                "id": "unit-response",
+                "object": "chat.completion",
+                "model": "unit/noop",
+                "choices": [],
+            })),
+        )
+        .await?;
+
+    assert_eq!(processed.request.model(), Some("unit/noop"));
+    assert_eq!(
+        response
+            .body()
+            .and_then(|body| body.get("id"))
+            .and_then(serde_json::Value::as_str),
+        Some("unit-response")
+    );
     Ok(())
 }
 

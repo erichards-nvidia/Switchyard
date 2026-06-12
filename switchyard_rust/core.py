@@ -224,12 +224,12 @@ class _ProfileConfigPlan(Protocol):
     def target_ids(self) -> list[str]: ...
     def profile_type(self, profile_id: str) -> str | None: ...
     def target(self, target_id: str) -> object | None: ...
-    def build_profile(self, profile_id: str) -> _ProfileRunner: ...
-    def build_profiles(self) -> dict[str, _ProfileRunner]: ...
+    def build_profile(self, profile_id: str) -> _Profile: ...
+    def build_profiles(self) -> dict[str, _Profile]: ...
 
 
-class _ProfileRunner(Protocol):
-    """Rust-owned profile runner exposed through PyO3."""
+class _Profile(Protocol):
+    """Rust-owned profile runtime exposed through PyO3."""
 
     profile_id: str
 
@@ -277,7 +277,7 @@ class _NativeModule(Protocol):
     SwitchyardContextPoolExhaustedError: type[RuntimeError]
     ProfileConfigDocument: type[_ProfileConfigDocument]
     ProfileConfigPlan: type[_ProfileConfigPlan]
-    ProfileRunner: type[_ProfileRunner]
+    Profile: type[_Profile]
     load_profile_config: _LoadProfileConfig
     parse_profile_config_path: _ParseProfileConfigPath
     parse_profile_config_str: _ParseProfileConfigStr

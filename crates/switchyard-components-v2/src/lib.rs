@@ -18,7 +18,7 @@ pub use config::{
     parse_profile_config_path, parse_profile_config_str, parse_profile_config_str_with_env_lookup,
     ProfileConfig, ProfileConfigDocument, ProfileConfigFormat, ProfileConfigPlan,
 };
-pub use profile::{Profile, ProfileHooks, ProfileInput, ProfileRunner, RequestMetadata};
+pub use profile::{Profile, ProfileHooks, ProfileInput, RequestMetadata};
 pub use profiles::{
     EndpointHealth, EndpointHealthStatus, LatencyServiceProcessedRequest, LatencyServiceProfile,
     LatencyServiceProfileConfig, NoopProfile, NoopProfileConfig, PassthroughProfile,

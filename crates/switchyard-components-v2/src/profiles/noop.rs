@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use serde_json::json;
 use switchyard_core::{ChatResponse, Result};
 
-use crate::{profile_config, ProfileConfig, ProfileHooks, ProfileInput, ProfileRunner};
+use crate::{profile_config, Profile, ProfileConfig, ProfileHooks, ProfileInput};
 
 /// Config for a no-op profile.
 #[profile_config("noop")]
@@ -45,7 +45,7 @@ impl ProfileHooks for NoopProfile {
 }
 
 #[async_trait]
-impl ProfileRunner for NoopProfile {
+impl Profile for NoopProfile {
     /// Returns a deterministic OpenAI-compatible chat completion.
     async fn run(&self, input: ProfileInput) -> Result<ChatResponse> {
         let processed = self.process(input).await?;

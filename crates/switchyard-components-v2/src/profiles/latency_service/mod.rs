@@ -26,7 +26,7 @@ use self::selection::select_target;
 pub use self::selection::SelectedTarget;
 use crate::backend::{native_target_backend, TargetBackend};
 use crate::profile_stats_accumulator;
-use crate::{profile_config, ProfileConfig, ProfileHooks, ProfileInput, ProfileRunner};
+use crate::{profile_config, Profile, ProfileConfig, ProfileHooks, ProfileInput};
 
 const DEFAULT_POLL_TIMEOUT_SECS: f64 = 5.0;
 const DEFAULT_MAX_RETRIES: usize = 2;
@@ -277,7 +277,7 @@ impl ProfileHooks for LatencyServiceProfile {
 }
 
 #[async_trait]
-impl ProfileRunner for LatencyServiceProfile {
+impl Profile for LatencyServiceProfile {
     /// Executes latency-aware routing with retry state local to this call.
     async fn run(&self, mut input: ProfileInput) -> Result<ChatResponse> {
         self.refresh_if_unready().await;

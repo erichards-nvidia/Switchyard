@@ -15,7 +15,7 @@ use switchyard_core::{ChatResponse, LlmTarget, Result, SwitchyardError};
 
 use crate::backend::{native_target_backend, TargetBackend};
 use crate::profile_stats_accumulator;
-use crate::{profile_config, ProfileConfig, ProfileHooks, ProfileInput, ProfileRunner};
+use crate::{profile_config, Profile, ProfileConfig, ProfileHooks, ProfileInput};
 
 /// Config for the flatter random-routing profile.
 #[profile_config("random-routing")]
@@ -116,7 +116,7 @@ impl ProfileHooks for RandomRoutingProfile {
 }
 
 #[async_trait]
-impl ProfileRunner for RandomRoutingProfile {
+impl Profile for RandomRoutingProfile {
     /// Executes random routing while keeping selected-target state local to this call.
     async fn run(&self, input: ProfileInput) -> Result<ChatResponse> {
         let profile_started_at = Instant::now();

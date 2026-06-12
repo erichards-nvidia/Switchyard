@@ -14,8 +14,7 @@ use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use switchyard_components_v2::{
-    parse_profile_config_str, profile_stats_accumulator, ProfileConfigFormat, ProfileInput,
-    ProfileRunner,
+    parse_profile_config_str, profile_stats_accumulator, Profile, ProfileConfigFormat, ProfileInput,
 };
 use switchyard_core::{
     ChatRequestType, ChatResponse, ModelId, Result, StreamEvent, SwitchyardError,
@@ -541,7 +540,7 @@ enum StreamKind {
 }
 
 #[async_trait]
-impl ProfileRunner for StreamProfile {
+impl Profile for StreamProfile {
     async fn run(&self, _input: ProfileInput) -> Result<ChatResponse> {
         match self.kind {
             StreamKind::OpenAi => Ok(ChatResponse::OpenAiStream(Box::pin(
@@ -580,7 +579,7 @@ struct CaptureProfile {
 }
 
 #[async_trait]
-impl ProfileRunner for CaptureProfile {
+impl Profile for CaptureProfile {
     async fn run(&self, input: ProfileInput) -> Result<ChatResponse> {
         {
             let mut captured = self
@@ -735,10 +734,7 @@ fn state_from_yaml(input: &str) -> TestResult<ServerState> {
     Ok(ServerState::from_plan(&plan)?)
 }
 
-fn state_from_profile(
-    model: &'static str,
-    profile: Arc<dyn ProfileRunner>,
-) -> TestResult<ServerState> {
+fn state_from_profile(model: &'static str, profile: Arc<dyn Profile>) -> TestResult<ServerState> {
     let registry = ProfileRegistry::from_profiles([(
         ModelId::from_static(model),
         profile,

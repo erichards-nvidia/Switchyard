@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use switchyard_components_v2::{
-    profile_stats_accumulator, LatencyServiceProfileConfig, ProfileConfig, ProfileInput,
-    ProfileRunner, RequestMetadata,
+    profile_stats_accumulator, LatencyServiceProfileConfig, Profile, ProfileConfig, ProfileInput,
+    RequestMetadata,
 };
 use switchyard_core::{
     BackendFormat, ChatRequest, ChatResponse, EndpointConfig, LlmTarget, LlmTargetId, ModelId,

@@ -12,7 +12,7 @@ use switchyard_core::{ChatResponse, LlmTarget, Result};
 
 use crate::backend::{native_target_backend, TargetBackend};
 use crate::profile_stats_accumulator;
-use crate::{profile_config, ProfileConfig, ProfileHooks, ProfileInput, ProfileRunner};
+use crate::{profile_config, Profile, ProfileConfig, ProfileHooks, ProfileInput};
 
 /// Config for the flatter passthrough profile.
 #[profile_config("passthrough")]
@@ -63,7 +63,7 @@ impl ProfileHooks for PassthroughProfile {
 }
 
 #[async_trait]
-impl ProfileRunner for PassthroughProfile {
+impl Profile for PassthroughProfile {
     /// Executes passthrough by composing the hook methods around one backend call.
     ///
     /// Passthrough has no per-call routing decision to preserve, so `run()` can use the

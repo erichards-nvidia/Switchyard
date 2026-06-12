@@ -244,7 +244,7 @@ macro_rules! bind_profile {
                     metadata: metadata_to_core(metadata),
                 };
                 pyo3_async_runtimes::tokio::future_into_py(py, async move {
-                    let response = ::switchyard_components_v2::ProfileRunner::run(&*profile, input)
+                    let response = ::switchyard_components_v2::Profile::run(&*profile, input)
                         .await
                         .map_err(py_core_error)?;
                     Python::attach(|py| {

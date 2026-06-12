@@ -82,19 +82,15 @@ In Rust, that target shape is:
 
 ```rust
 #[async_trait]
-pub trait ProfileRunner: Send + Sync {
-    async fn run(&self, request: ChatRequest) -> Result<ChatResponse>;
-}
-
-pub trait ProfileProcessedRequest: Send + Sync {
-    fn request(&self) -> &ChatRequest;
+pub trait Profile: Send + Sync {
+    async fn run(&self, input: ProfileInput) -> Result<ChatResponse>;
 }
 
 #[async_trait]
 pub trait ProfileHooks: Send + Sync {
-    type ProcessedRequest: ProfileProcessedRequest;
+    type ProcessedRequest: Send + Sync;
 
-    async fn process(&self, request: ChatRequest) -> Result<Self::ProcessedRequest>;
+    async fn process(&self, input: ProfileInput) -> Result<Self::ProcessedRequest>;
 
     async fn rprocess(
         &self,
@@ -102,10 +98,6 @@ pub trait ProfileHooks: Send + Sync {
         response: ChatResponse,
     ) -> Result<ChatResponse>;
 }
-
-pub trait Profile: ProfileRunner + ProfileHooks {}
-
-impl<T> Profile for T where T: ProfileRunner + ProfileHooks {}
 ```
 
 Conceptually:
@@ -116,8 +108,8 @@ run(request)                  -> final response
 rprocess(processed, response) -> processed response
 ```
 
-`ProfileRunner` is the erased serving contract. Servers, config loaders, and generic profile tables
-can store `Box<dyn ProfileRunner>` and call `run()` without knowing a profile's private request
+`Profile` is the erased serving contract. Servers, config loaders, and generic profile tables
+can store `Box<dyn Profile>` and call `run()` without knowing a profile's private request
 state.
 
 `ProfileHooks` is the typed authoring and embedding contract. The associated `ProcessedRequest`
@@ -428,7 +420,7 @@ ProfileConfigDocument
 ProfileConfigPlan
     |
     v
-Box<dyn ProfileRunner>
+Box<dyn Profile>
 ```
 
 `ProfileConfigDocument` is the parsed file shape. It is allowed to contain config-facing
@@ -440,18 +432,19 @@ only the point where a parsed config has been validated enough to build one prof
 
 The `ProfileConfig` trait is the build contract that keeps runtime construction explicit. The macro
 can generate parsing and target-resolution glue, but every profile config still has to say how it
-turns into its runtime profile. The concrete runtime must implement the full `Profile` authoring
-contract, but the config loader erases it to `ProfileRunner` for serving.
+turns into its runtime profile. The concrete runtime must implement the object-safe `Profile`
+runtime contract and the typed `ProfileHooks` embedding contract; config plans erase only to
+`Profile` for serving.
 
 The config split should be enforced with a trait shaped like this:
 
 ```rust
 pub trait ProfileConfig: ProfileConfigDefinition {
-    type Runtime: Profile + 'static;
+    type Runtime: Profile + ProfileHooks + 'static;
 
     fn build(&self) -> Result<Self::Runtime>;
 
-    fn build_boxed(&self) -> Result<Box<dyn ProfileRunner>> {
+    fn build_boxed(&self) -> Result<Box<dyn Profile>> {
         Ok(Box::new(self.build()?))
     }
 }
@@ -460,9 +453,9 @@ pub trait ProfileConfig: ProfileConfigDefinition {
 That means a profile config can rely on macro-generated parsing, but it cannot skip runtime
 construction. The `#[profile_config]` macro emits a compile-time assertion that the config
 implements `ProfileConfig`, so the compiler requires each config to provide `build()`. Because
-`type Runtime: Profile`, a profile that only implements `run()` but leaves `process()` or
-`rprocess()` as panics does not satisfy the design; it should provide real hook behavior or the hook
-should move to a narrower capability trait.
+`type Runtime: Profile + ProfileHooks`, a profile that only implements `run()` but leaves
+`process()` or `rprocess()` out does not satisfy the design; it should provide real hook behavior
+or the hook should move to a narrower capability trait.
 
 ```rust
 impl ProfileConfig for RandomRoutingProfileConfig {
@@ -582,7 +575,7 @@ impl ProfileHooks for RandomRoutingProfile {
 }
 
 #[async_trait]
-impl ProfileRunner for RandomRoutingProfile {
+impl Profile for RandomRoutingProfile {
     async fn run(&self, request: ChatRequest) -> Result<ChatResponse> {
         let started_at = Instant::now();
         let processed = self.process(request).await?;
@@ -609,7 +602,7 @@ instead of Rust macros, but it should not return to factory dictionaries or hidd
 ProcessedRequestT = TypeVar("ProcessedRequestT")
 
 
-class ProfileRunner(Protocol):
+class Profile(Protocol):
     async def run(self, request: ChatRequest) -> ChatResponse: ...
 
 
@@ -621,14 +614,6 @@ class ProfileHooks(Protocol[ProcessedRequestT]):
         processed: ProcessedRequestT,
         response: ChatResponse,
     ) -> ChatResponse: ...
-
-
-class Profile(
-    ProfileRunner,
-    ProfileHooks[ProcessedRequestT],
-    Protocol[ProcessedRequestT],
-):
-    pass
 
 
 @profile_config("random-routing")
@@ -820,7 +805,7 @@ Start with the smallest profile-owned implementation.
 6. Build the runtime from fully resolved targets and existing backend helpers.
 7. Define `<Name>ProcessedRequest` for the output of `process()`.
 8. Include the prepared `ChatRequest` and any profile-specific request-side decision in that type.
-9. Implement `ProfileHooks` and `ProfileRunner` for `<Name>Profile`.
+9. Implement `ProfileHooks` and `Profile` for `<Name>Profile`.
 10. Keep retry loops, backend calls, and mutable per-call state local to `run()`.
 11. Add tests for config validation, hook behavior, full `run()` behavior, stats, errors, and
    concurrency if the profile has mutable state.
@@ -897,8 +882,8 @@ The associated `ProcessedRequest` type is deliberately good Rust, but it is not 
 object-safe across PyO3. Generic Python bindings should therefore split the surface the same way the
 Rust traits do.
 
-The serving path is easy to expose generically: Python can hold a `ProfileRunner` wrapper backed by
-`Arc<dyn ProfileRunner>` and call `run(request)` for any Rust profile returned by config loading.
+The serving path is easy to expose generically: Python can hold a `Profile` wrapper backed by
+`Arc<dyn Profile>` and call `run(request)` for any Rust profile returned by config loading.
 That is the right default for servers, launchers, and generic profile tables.
 
 The hook path needs one more layer. Python cannot call a fully generic `dyn ProfileHooks` without
