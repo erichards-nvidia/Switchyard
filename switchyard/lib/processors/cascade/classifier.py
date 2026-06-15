@@ -14,7 +14,7 @@ from switchyard.lib.llm_client import OpenAILLMClient
 
 if TYPE_CHECKING:
     from switchyard.lib.proxy_context import ProxyContext
-    from switchyard_rust.components import ToolResultSignal
+    from switchyard_rust.components import StatsAccumulator, ToolResultSignal
 
 log = logging.getLogger(__name__)
 
@@ -157,12 +157,14 @@ class TierClassifier:
         recent_turn_window: int = 3,
         disable_reasoning: bool = True,
         client: _LLMClient | None = None,
+        stats_accumulator: StatsAccumulator | None = None,
     ) -> None:
         if recent_turn_window < 0:
             raise ValueError(f"recent_turn_window must be >= 0, got {recent_turn_window}")
         self._model = model
         self._api_key = api_key
         self._recent_turn_window = recent_turn_window
+        self._stats = stats_accumulator
         # Reasoning models on the NVIDIA Inference Hub (DeepSeek V4 Flash /
         # V4 Pro, R1-style) misroute strict-`response_format` JSON into
         # `reasoning_content` while leaving `content` empty. Passing
@@ -215,7 +217,24 @@ class TierClassifier:
             )
         except Exception:
             log.warning("classifier call failed; falling open", exc_info=True)
+            if self._stats is not None:
+                try:
+                    await self._stats.record_classifier_error(self._model)
+                except Exception:
+                    pass
             return None
+        if self._stats is not None:
+            try:
+                usage = getattr(response, "usage", None)
+                details = getattr(usage, "prompt_tokens_details", None)
+                await self._stats.record_classifier_usage(
+                    self._model,
+                    prompt_tokens=getattr(usage, "prompt_tokens", 0) or 0,
+                    completion_tokens=getattr(usage, "completion_tokens", 0) or 0,
+                    cached_tokens=getattr(details, "cached_tokens", None) or 0,
+                )
+            except Exception:
+                pass
         return _parse_tier(response)
 
 

@@ -8,9 +8,6 @@ from switchyard.lib.processors.cascade.classifier import (
     WEAK_TIER,
     TierClassifier,
 )
-from switchyard.lib.processors.cascade.decision_endpoint import (
-    CascadeDecisionEndpoint,
-)
 from switchyard.lib.processors.cascade.decision_log import (
     CONTEXT_KEY,
     CascadeDecisionLog,
@@ -37,7 +34,6 @@ __all__ = [
     "DEFAULT_WEIGHTS",
     "STRONG",
     "STRONG_TIER",
-    "CascadeDecisionEndpoint",
     "CascadeDecisionLog",
     "CodingAgentDimensions",
     "DecisionSource",

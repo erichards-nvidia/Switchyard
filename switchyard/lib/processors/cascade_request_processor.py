@@ -18,12 +18,10 @@ from switchyard.lib.processors.cascade import (
     pick_weak_default,
 )
 from switchyard.lib.processors.cascade.classifier import RECENT_MESSAGES_KEY
-from switchyard.lib.processors.cascade.decision_endpoint import CascadeDecisionEndpoint
 from switchyard.lib.roles import RequestProcessor
 
 if TYPE_CHECKING:
     from switchyard.lib.backends.llm_target import LlmTarget
-    from switchyard.lib.endpoints.base import Endpoint
     from switchyard.lib.proxy_context import ProxyContext
     from switchyard_rust.core import ChatRequest
 
@@ -60,10 +58,6 @@ class CascadeRequestProcessor(RequestProcessor):
     def decision_stats(self) -> dict[str, int]:
         """Snapshot of decision-source counts since process start."""
         return self._decision_log.snapshot()
-
-    def get_endpoint(self) -> Endpoint:
-        """Contribute ``GET /v1/cascade/decisions`` to the served app."""
-        return CascadeDecisionEndpoint(self._decision_log)
 
     async def process(self, ctx: ProxyContext, request: ChatRequest) -> ChatRequest:
         # Stash trailing messages for the classifier when one is configured.

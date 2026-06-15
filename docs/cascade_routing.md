@@ -108,8 +108,8 @@ raising it shifts work from the deterministic scorer to the classifier
 | `0.9` – `1.0` | yes (required) | Classifier-driven. Trust the LLM's semantic awareness over the calibrated scorer. `1.0` is equivalent to the legacy `coding_agent` profile. |
 
 The deterministic-vs-classifier split is dataset-dependent — measure it
-in production via `GET /v1/cascade/decisions` rather than relying on
-priors from this doc.
+in production via `ctx.metadata["cascade_decision_source"]` logged per
+request rather than relying on priors from this doc.
 
 ### Rate-limit isolation (production caveat)
 
@@ -179,25 +179,10 @@ latency, cost. Bucketed by `ctx.selected_model`; the `tier` field comes
 from `ctx.selected_target`. The same shape lands in
 `routing_stats_final.json` for batch runs.
 
-### Decision-source split (cascade-specific)
+### Decision-source metadata (cascade-specific)
 
-```bash
-curl http://localhost:4000/v1/cascade/decisions
-```
-
-Returns:
-
-```json
-{
-  "counts": {"override": 18, "deterministic": 46, "classifier": 67,
-             "fall_open": 2, "no_signal": 0},
-  "total": 133,
-  "shares": {"override": 0.135, "deterministic": 0.346,
-             "classifier": 0.504, "fall_open": 0.015, "no_signal": 0.0}
-}
-```
-
-The five sources cover every possible code path through the picker:
+The picker writes the decision source to `ctx.metadata["cascade_decision_source"]`
+on every request. The five possible values are:
 
 | Source | When |
 |---|---|
@@ -207,15 +192,10 @@ The five sources cover every possible code path through the picker:
 | `fall_open` | Scorer was ambiguous and the classifier failed or wasn't configured. Default tier used. |
 | `no_signal` | `ToolResultSignal` not stamped on the context (first request, or pipeline misconfigured). Default tier used. |
 
-The same source is also written to
-`ctx.metadata["cascade_decision_source"]` on every request, so per-trial
-inspection is possible. Harness writers fetch both endpoints and merge:
+Harness writers snapshot stats with:
 
 ```bash
 curl -s http://localhost:4000/v1/stats > routing_stats_final.json
-curl -s http://localhost:4000/v1/cascade/decisions > cascade_decisions.json
-jq -s '.[0] + {cascade: .[1]}' \
-  routing_stats_final.json cascade_decisions.json > merged.json
 ```
 
 ---

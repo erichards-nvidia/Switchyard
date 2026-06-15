@@ -85,10 +85,11 @@ class CascadeFactory(BaseMiddlewareFactory[CascadeConfig]):
         # snapshot returned from CascadeRequestProcessor.decision_stats()
         # matches what the picker recorded.
         decision_log = CascadeDecisionLog()
+        stats_acc = self._stats_accumulator(config) if config.enable_stats else None
         processors.append(
             CascadeRequestProcessor(
                 targets=self._tier_targets(config),
-                picker=_build_tier_picker(config, decision_log),
+                picker=_build_tier_picker(config, decision_log, stats_accumulator=stats_acc),
                 decision_log=decision_log,
             )
         )
@@ -117,13 +118,17 @@ class CascadeFactory(BaseMiddlewareFactory[CascadeConfig]):
         return (config.weak, config.strong)
 
 
-def _build_tier_picker(config: CascadeConfig, decision_log: CascadeDecisionLog) -> TierPicker:
+def _build_tier_picker(
+    config: CascadeConfig,
+    decision_log: CascadeDecisionLog,
+    stats_accumulator: StatsAccumulator | None = None,
+) -> TierPicker:
     """Resolve ``config.picker`` to a callable pre-bound with knobs + the shared decision log."""
     picker_fn = BUILTIN_PICKERS.get(config.picker)
     if picker_fn is None:
         allowed = ", ".join(sorted(BUILTIN_PICKERS))
         raise ValueError(f"unknown picker {config.picker!r}; allowed: {allowed}")
-    classifier = _build_classifier(config.classifier)
+    classifier = _build_classifier(config.classifier, stats_accumulator=stats_accumulator)
     return functools.partial(
         picker_fn,
         confidence_threshold=config.confidence_threshold,
@@ -132,7 +137,10 @@ def _build_tier_picker(config: CascadeConfig, decision_log: CascadeDecisionLog) 
     )
 
 
-def _build_classifier(config: ClassifierConfig | None) -> TierClassifier | None:
+def _build_classifier(
+    config: ClassifierConfig | None,
+    stats_accumulator: StatsAccumulator | None = None,
+) -> TierClassifier | None:
     if config is None:
         return None
     return TierClassifier(
@@ -142,6 +150,7 @@ def _build_classifier(config: ClassifierConfig | None) -> TierClassifier | None:
         timeout_secs=config.timeout_secs,
         recent_turn_window=config.recent_turn_window,
         disable_reasoning=model_accepts_reasoning_hint(config.model),
+        stats_accumulator=stats_accumulator,
     )
 
 

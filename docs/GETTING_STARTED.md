@@ -156,7 +156,7 @@ routes:
 ```
 
 See [Cascade Routing](cascade_routing.md) for picker layers, signal dimensions,
-calibration data, and the `GET /v1/cascade/decisions` endpoint.
+and calibration data.
 
 ### LLM-as-classifier routing
 
