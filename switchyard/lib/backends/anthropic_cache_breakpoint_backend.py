@@ -14,7 +14,9 @@ honors prompt caching:
 2. Injects ``cache_control: {"type": "ephemeral"}`` markers on (a)
    the system field's last text block and (b) the last message's
    last block — two breakpoints out of Anthropic's four-per-request
-   budget.
+   budget. Injection is skipped when the inbound body already carries
+   its own markers (an Anthropic-native client like Claude Code), so
+   wrapping that path can never exceed the four-breakpoint cap.
 3. Builds a **local** Anthropic-typed :class:`ChatRequest` and
    delegates to the inner backend, which sees an already-Anthropic
    request and passes the body through verbatim (preserving the
@@ -40,14 +42,40 @@ PR #82's removal of global cache_control injection stands.
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Any
 
 from switchyard.lib.roles import LLMBackend
+
+log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from switchyard.lib.proxy_context import ProxyContext
     from switchyard_rust.core import ChatRequest, ChatResponse
     from switchyard_rust.translation import TranslationEngine
+
+
+def maybe_wrap_anthropic_cache(backend: LLMBackend, target: Any) -> LLMBackend:
+    """Wrap ``backend`` for prompt caching iff ``target`` is Anthropic-format.
+
+    Shared by every deterministic-routing construction path (the
+    ``DeterministicRoutingFactory`` and the ``serve --routing-profiles`` YAML
+    bundle builder) so an OpenAI-shaped harness (Codex, OpenAI SDK) routed onto
+    a Claude tier still gets ``cache_control`` breakpoints injected.
+
+    ``target`` must already be format-resolved (``BackendFormat.AUTO`` is gone
+    by this point). Apply **outermost** — :class:`AnthropicCacheBreakpointBackend`
+    is a Python-only backend, while a wrapping ``StatsLlmBackend`` requires a
+    Rust-native inner.
+    """
+    from switchyard.lib.backends.llm_target import BackendFormat
+
+    wrap = getattr(target, "format", None) == BackendFormat.ANTHROPIC
+    log.info(
+        "anthropic cache-wrap decision: model=%s resolved_format=%s wrapped=%s",
+        getattr(target, "model", "?"), getattr(target, "format", "?"), wrap,
+    )
+    return AnthropicCacheBreakpointBackend(backend) if wrap else backend
 
 
 class AnthropicCacheBreakpointBackend(LLMBackend):
@@ -80,6 +108,12 @@ class AnthropicCacheBreakpointBackend(LLMBackend):
 
         if request.request_type is ChatRequestType.ANTHROPIC:
             body = dict(request.body)
+            # An Anthropic-native client (e.g. Claude Code) chooses its own
+            # cache breakpoints. Respect them verbatim — re-marking could push
+            # the request past Anthropic's 4-breakpoint cap — so only inject
+            # when the client supplied none (e.g. a bare Anthropic SDK call).
+            if _has_cache_control(body):
+                return await self._inner.call(ctx, request)
         else:
             engine = self._engine
             if engine is None:
@@ -193,6 +227,31 @@ def _mark_last_message(body: dict[str, Any]) -> None:
     body["messages"] = new_messages
 
 
+def _has_cache_control(body: dict[str, Any]) -> bool:
+    """True if an Anthropic body already carries a ``cache_control`` marker.
+
+    Only list-shaped ``system`` / message ``content`` blocks can hold one;
+    the plain-string forms never do. Used to leave a client's own
+    breakpoints untouched instead of stacking ours on top.
+    """
+    if _blocks_have_cache_control(body.get("system")):
+        return True
+    messages = body.get("messages")
+    if isinstance(messages, list):
+        return any(
+            isinstance(msg, dict) and _blocks_have_cache_control(msg.get("content"))
+            for msg in messages
+        )
+    return False
+
+
+def _blocks_have_cache_control(field: Any) -> bool:
+    """True if ``field`` is a block list with any ``cache_control`` marker."""
+    return isinstance(field, list) and any(
+        isinstance(blk, dict) and "cache_control" in blk for blk in field
+    )
+
+
 def _last_text_block_index(blocks: list[Any]) -> int | None:
     """Return the index of the last ``{"type": "text", ...}`` block, or None."""
     for i in range(len(blocks) - 1, -1, -1):
@@ -202,4 +261,4 @@ def _last_text_block_index(blocks: list[Any]) -> int | None:
     return None
 
 
-__all__ = ["AnthropicCacheBreakpointBackend"]
+__all__ = ["AnthropicCacheBreakpointBackend", "maybe_wrap_anthropic_cache"]

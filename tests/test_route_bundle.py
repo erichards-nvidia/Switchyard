@@ -640,6 +640,41 @@ class TestDeterministicRouteType:
             "nvidia/nemotron-3-super",
         ]
 
+    def test_anthropic_tier_is_cache_wrapped(self):
+        """An Anthropic-format tier is wrapped for prompt caching via the YAML
+        serve path, so an OpenAI-origin harness (Codex) routed onto a Claude
+        tier still gets ``cache_control`` breakpoints injected. OpenAI tiers
+        stay bare. Distinct from the DeterministicRoutingFactory path.
+        """
+        from switchyard.cli.route_bundle import build_route_bundle_registry
+        from switchyard.lib.backends.anthropic_cache_breakpoint_backend import (
+            AnthropicCacheBreakpointBackend,
+        )
+        from switchyard.lib.backends.deterministic_routing_llm_backend import (
+            DeterministicRoutingLLMBackend,
+        )
+        bundle = self._bundle()
+        # Weak tier = Claude on Anthropic format (explicit -> no AUTO probe).
+        bundle["routes"]["myrouter/llm-classifier"]["weak"] = {
+            "model": "aws/anthropic/bedrock-claude-opus-4-7",
+            "api_key": "sk-weak",
+            "base_url": "https://weak.invalid/v1",
+            "format": "anthropic",
+        }
+        registry = build_route_bundle_registry(bundle)
+        switchyard = registry.lookup_switchyard("myrouter/llm-classifier")
+        backend = next(
+            c for c in switchyard.iter_components()
+            if isinstance(c, DeterministicRoutingLLMBackend)
+        )
+        assert isinstance(
+            backend._backends["weak"], AnthropicCacheBreakpointBackend,
+        )
+        # Strong tier is OpenAI-format -> not wrapped.
+        assert not isinstance(
+            backend._backends["strong"], AnthropicCacheBreakpointBackend,
+        )
+
     def test_rejects_missing_classifier_block(self):
         from switchyard.cli.route_bundle import (
             RouteBundleConfigError,

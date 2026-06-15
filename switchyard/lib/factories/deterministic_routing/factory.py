@@ -278,14 +278,28 @@ class DeterministicRoutingFactory(BaseMiddlewareFactory[DeterministicRoutingConf
     def build_backend(self, config: DeterministicRoutingConfig) -> LLMBackend:
         # Lazy-imported so the slim-install gate (no Rust core / no
         # provider SDKs) still gets through module load on `--help`.
-        from switchyard.lib.backends.multi_llm_backend import build_native_backend
+        from switchyard.lib.backends.anthropic_cache_breakpoint_backend import (
+            maybe_wrap_anthropic_cache,
+        )
+        from switchyard.lib.backends.multi_llm_backend import (
+            build_native_backend,
+            resolve_llm_target,
+        )
         from switchyard.lib.backends.stats_llm_backend import StatsLlmBackend
 
-        strong_target = _apply_deepseek_overrides(
-            _apply_default_tier_timeout(config.strong, config.tier_timeout_s),
+        # Resolve format='auto' once here (after the tier-timeout + deepseek
+        # overrides) so we can both build the native backend and decide whether
+        # to cache-wrap it (a second resolve on a concrete target is a no-op,
+        # so no extra endpoint probe).
+        strong_target = resolve_llm_target(
+            _apply_deepseek_overrides(
+                _apply_default_tier_timeout(config.strong, config.tier_timeout_s),
+            ),
         )
-        weak_target = _apply_deepseek_overrides(
-            _apply_default_tier_timeout(config.weak, config.tier_timeout_s),
+        weak_target = resolve_llm_target(
+            _apply_deepseek_overrides(
+                _apply_default_tier_timeout(config.weak, config.tier_timeout_s),
+            ),
         )
 
         strong_backend: LLMBackend = build_native_backend(strong_target)
@@ -295,6 +309,12 @@ class DeterministicRoutingFactory(BaseMiddlewareFactory[DeterministicRoutingConf
             stats = self._stats_accumulator(config)
             strong_backend = StatsLlmBackend(strong_backend, stats)
             weak_backend = StatsLlmBackend(weak_backend, stats)
+
+        # Cache-wrap Anthropic tiers outermost — after StatsLlmBackend, which
+        # requires a Rust-native inner backend. This injects prompt-cache
+        # breakpoints even when the inbound client (Codex / OpenAI) sent none.
+        strong_backend = maybe_wrap_anthropic_cache(strong_backend, strong_target)
+        weak_backend = maybe_wrap_anthropic_cache(weak_backend, weak_target)
 
         # Default tier on classifier abstain / unknown label is strong —
         # "fail safer, not cheaper" matches the benchmark posture.

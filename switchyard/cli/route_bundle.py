@@ -844,10 +844,16 @@ def _deterministic_switchyard(
           api_key: ${NVIDIA_API_KEY}
           base_url: https://inference-api.nvidia.com/v1
     """
+    from switchyard.lib.backends.anthropic_cache_breakpoint_backend import (
+        maybe_wrap_anthropic_cache,
+    )
     from switchyard.lib.backends.deterministic_routing_llm_backend import (
         DeterministicRoutingLLMBackend,
     )
-    from switchyard.lib.backends.multi_llm_backend import build_native_backend
+    from switchyard.lib.backends.multi_llm_backend import (
+        build_native_backend,
+        resolve_llm_target,
+    )
     from switchyard.lib.backends.stats_llm_backend import StatsLlmBackend
     from switchyard.lib.processors.llm_classifier import (
         LLMClassifierRequestProcessor,
@@ -927,14 +933,26 @@ def _deterministic_switchyard(
         ),
     )
 
+    # Resolve format='auto' up front so we can both build the native backend
+    # and decide whether to cache-wrap it (a second resolve on a concrete
+    # target is a no-op, so no extra endpoint probe). Cache-wrap is applied
+    # outermost — after StatsLlmBackend (which needs a Rust-native inner) — so
+    # an OpenAI-shaped harness (Codex) routed onto a Claude tier still gets
+    # Anthropic cache_control breakpoints injected.
+    strong = resolve_llm_target(strong)
+    weak = resolve_llm_target(weak)
     backend = DeterministicRoutingLLMBackend(
         tiers={
             "strong": (
-                StatsLlmBackend(build_native_backend(strong), stats),
+                maybe_wrap_anthropic_cache(
+                    StatsLlmBackend(build_native_backend(strong), stats), strong,
+                ),
                 strong.model,
             ),
             "weak": (
-                StatsLlmBackend(build_native_backend(weak), stats),
+                maybe_wrap_anthropic_cache(
+                    StatsLlmBackend(build_native_backend(weak), stats), weak,
+                ),
                 weak.model,
             ),
         },

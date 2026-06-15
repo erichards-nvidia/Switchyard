@@ -200,6 +200,44 @@ class TestAnthropicInbound:
         assert isinstance(last_content, list)
         assert last_content[-1]["cache_control"] == {"type": "ephemeral"}
 
+    async def test_client_supplied_markers_pass_through_untouched(self) -> None:
+        """A client that already set cache_control (Claude Code) is left as-is.
+
+        Stacking our two breakpoints on top of the client's own could push the
+        request past Anthropic's four-breakpoint cap, so the wrapper must not
+        re-mark a body that already carries markers.
+        """
+        inner = _CapturingBackend()
+        wrapper = AnthropicCacheBreakpointBackend(inner)
+        request = _anthropic(
+            messages=[
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": "task",
+                            "cache_control": {"type": "ephemeral"},
+                        },
+                    ],
+                },
+            ],
+            system=[
+                {
+                    "type": "text",
+                    "text": "stable system",
+                    "cache_control": {"type": "ephemeral"},
+                },
+            ],
+        )
+        original_body = dict(cast(dict[str, Any], request.body))
+        await wrapper.call(ProxyContext(), request)
+        # No translation engine built, and the inner backend saw the body
+        # verbatim — we did not add a third/fourth breakpoint.
+        assert wrapper._engine is None
+        forwarded = cast(dict[str, Any], inner.calls[0].body)
+        assert forwarded == original_body
+
 
 # ---------------------------------------------------------------------------
 # Lifecycle forwarding
