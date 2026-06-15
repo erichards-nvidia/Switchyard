@@ -62,7 +62,8 @@ see one pair per attempt.
 | `switchyard.model` | string | The model the client requested (the routing key), not the endpoint chosen. |
 | `switchyard.candidate_endpoints` | string | Comma-separated endpoint IDs the picker chose among (the winning health tier). |
 | `switchyard.selected_endpoint` | string | The endpoint ID selected for this attempt. |
-| `switchyard.was_fastest_selected` | bool | Whether the selected endpoint had the lowest known `last_latency_ms` among the candidates. `false` when no candidate has a latency sample (selection was uniform) or a retry dedup forced a different pick. |
+| `switchyard.was_fastest_selected` | bool | Whether the selected endpoint had the lowest known `last_latency_ms` among the candidates. `false` when no candidate has a latency sample (selection was uniform), a retry dedup forced a different pick, or the endpoint came from a session-affinity pin (latency weighting was bypassed). |
+| `switchyard.affinity_hit` | bool | Whether the endpoint was reused from a session-affinity pin (a prior turn of this conversation) rather than chosen by the latency-aware picker. Always `false` when `session_affinity` is disabled. |
 | `switchyard.latency_service_poll_age_ms` | float | Milliseconds since the last successful Latency Service health poll. **Omitted** before the first successful poll (stale-health signal). |
 
 ### `switchyard.upstream_attempt`

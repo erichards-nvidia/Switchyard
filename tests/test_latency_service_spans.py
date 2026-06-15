@@ -165,6 +165,7 @@ async def test_success_emits_route_and_attempt_spans(tracer: _FakeTracer) -> Non
         "switchyard.candidate_endpoints": "model-A",
         "switchyard.selected_endpoint": "model-A",
         "switchyard.was_fastest_selected": True,
+        "switchyard.affinity_hit": False,
     }
 
     assert attempt[0].tags == {

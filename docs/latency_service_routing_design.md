@@ -127,6 +127,38 @@ The picker falls back to **uniform random** within the tier when:
 This keeps behavior predictable while the poller is warming up or when the upstream
 reports nulls.
 
+### 3. Optional: session affinity (sticky routing)
+
+By default the router picks per **turn** — every request runs the tier + latency steps
+above independently. For a multi-turn conversation this interleaves endpoints, which lets
+each endpoint's upstream prompt/KV cache lapse and forces expensive cache *re-writes* on
+the next turn that lands there.
+
+Set `session_affinity: true` to route per **conversation** instead: the latency-aware
+picker decides only the **first** turn, then that conversation is pinned to the endpoint
+that served it and every later turn reuses it (the affinity fast-path bypasses tier +
+latency selection entirely). The upstream cache stays warm for the life of the
+conversation.
+
+- **Conversation identity.** A streaming proxy holds no session ID — the client re-sends
+  the full history each turn. `session_key_from_body()`
+  (`switchyard/lib/session_key.py`) derives a stable key by hashing the prefix the harness
+  never rewrites: the system prompt + the first user message. Later turns only append, so
+  every turn of one conversation hashes the same; distinct conversations differ.
+- **Health overrides the pin.** A pin is reused only while its endpoint is `HEALTHY` or
+  `UNKNOWN`. If it goes `DEGRADED` (or the call fails this request), the next turn
+  re-routes through normal selection and re-pins to whatever serves it — locality yields
+  to health, so a session is never funneled into a failing endpoint.
+- **Bounded memory.** Pins live in an in-process LRU map capped at `affinity_max_sessions`
+  (default `10_000`); the least-recently-used pin is evicted past the cap. The map is per
+  process — a multi-worker deployment may pin the same conversation differently per
+  worker; for cross-worker stickiness, front the workers with a session-affinity load
+  balancer or a shared pin store.
+
+The `switchyard.route_decision` span tags each pick with `switchyard.affinity_hit` so you
+can measure the warm-reuse rate. Affinity is **off by default**: existing per-turn latency
+routing is unchanged unless opted in.
+
 ## Retry and failover
 
 A single client request may try up to `1 + max_retries` endpoints (default `max_retries`
@@ -136,19 +168,26 @@ is 2, so 3 attempts). On each attempt:
    endpoints remain), pick uniformly at random from the **untried** set — dedup prevents
    wasting an attempt re-hitting an endpoint that just failed.
 2. Stamp the endpoint's `upstream_model` into `body["model"]` and call the upstream.
-3. On any error — HTTP status error *or* a network / pre-status / SDK failure — log it,
-   record the error in stats, increment the outcome metric, and continue to the next
-   attempt. Non-HTTP failures are exactly the faults a health-aware router should absorb
-   by trying a different endpoint.
+3. On a **transient** failure — `429` (rate limit), `408` (request timeout), any `5xx`,
+   or a network / pre-status / SDK error — log it, record the error in stats, increment
+   the outcome metric, and continue to the next endpoint. These are exactly the faults a
+   health-aware router should absorb by trying a different endpoint.
+4. On a **4xx client error** (`400`, `401`, `403`, `404`, `409`, `413`, `415`, `422`, …)
+   the loop **fails fast** — it does *not* retry. The request itself is malformed or
+   unauthorized, so every replica rejects the same payload identically; retrying only adds
+   latency before surfacing the same status. (Context-window overflow surfaces as a `400`
+   here and is also passed straight through — the `latency_service` route does not
+   participate in the chain-level evict-and-retry described in
+   [Context-Window Handling](context_window.md).)
 
 If an attempt succeeds **after** at least one failure, the router records a
 `retry_recovered` outcome — direct evidence the steering logic rescued a request that
 would otherwise have failed.
 
-If **all** attempts fail and the last failure was an upstream HTTP error (e.g. a `401`
-from a bad key), the backend records the upstream status code and body on `ctx` so the
-endpoint can pass the real upstream status through to the client rather than masking it as
-a generic `500`.
+Whenever the request ends on an upstream HTTP error — a fail-fast 4xx or an exhausted
+retryable error (e.g. a `401` from a bad key) — the backend records the upstream status
+code and body on `ctx` so the endpoint passes the real upstream status through to the
+client rather than masking it as a generic `500`.
 
 ## Configuration
 
@@ -171,6 +210,8 @@ switchyard --routing-profiles my_routes.yaml -- serve --port 4100
 | `poll_interval_s` | `10.0` | How often the background poller refreshes health. |
 | `poll_timeout_s` | `5.0` | Timeout for each health API call. |
 | `max_retries` | `2` | Extra endpoints to try on failure (total attempts = `1 + max_retries`). |
+| `session_affinity` | `false` | Pin each conversation to one endpoint after the first turn (sticky routing — keeps the upstream cache warm). See [Endpoint selection §3](#3-optional-session-affinity-sticky-routing). |
+| `affinity_max_sessions` | `10_000` | LRU cap on the in-process pin map when `session_affinity` is on. |
 | `enable_stats` | `true` | Wire the stats processors + `/metrics` exposition. |
 
 Each `LatencyServiceEndpoint`:
@@ -248,6 +289,8 @@ The backend publishes its in-memory health cache and poll-loop health to `/metri
 | `switchyard_latency_service_poll_age_seconds` | gauge | Seconds since the last successful poll. Absent before the first success. |
 | `switchyard_latency_service_polls_total` | counter | Total successful polls. |
 | `switchyard_latency_service_poll_failures_total` | counter | Total failed polls; each resets the cache to `unknown`. |
+| `switchyard_affinity_hits_total` | counter | Turns served by an existing session-affinity pin (warm reuse). **Emitted only when `session_affinity` is on.** |
+| `switchyard_affinity_misses_total` | counter | First/unpinnable turns routed by the latency-aware picker while affinity was on. Reuse rate = `hits / (hits + misses)`. **Emitted only when `session_affinity` is on.** |
 
 See the [Metrics Reference](METRICS_REFERENCE.md) for full label semantics, PromQL recipes
 (traffic share per endpoint, retry-rescue rate), and a triage cheatsheet.
@@ -276,11 +319,31 @@ a Loki query parses it with `| json` and zero formatter config:
 `is_ready()` returns `True` once the poller has completed at least one successful poll —
 useful as a readiness gate during startup.
 
+## Testing the router
+
+Three tiers, cheapest first. The `switchyard-latency-router-e2e` skill carries the
+runnable commands and helper scripts for each.
+
+1. **Offline unit suite** (no keys): `tests/test_latency_service_*.py`,
+   `tests/test_session_key.py`, `tests/test_outcome_metrics.py`, and
+   `tests/test_upstream_error_passthrough.py` — full coverage of selection, tiering,
+   inverse-latency weighting, retry/fail-fast, session affinity, the health poller,
+   metrics, and spans.
+2. **In-repo integration** (`tests/e2e/test_latency_service_llm_backend.py`, marked
+   `integration`): an in-process mock Latency Service feeds verdicts while the LLM
+   calls hit a real backend. Requires `NVIDIA_API_KEY` (skips without it).
+3. **Real-world**: point a real backend at a mock or live Latency Service and confirm
+   it routes. A mock LS pointed at `inference-api.nvidia.com` proves the
+   poll → tier → weighting path with no API key — a keyless dispatch returns `401`,
+   which confirms traffic reached the host. Internal Latency Service hosts (e.g.
+   `ih-latency-api-dev.nvidia.com`) resolve only on NVIDIA VPN.
+
 ## Source map
 
 | File | Responsibility |
 |---|---|
-| `switchyard/lib/backends/latency_service_llm_backend.py` | Selection, retry, stats/metrics emission, per-attempt error log. |
+| `switchyard/lib/backends/latency_service_llm_backend.py` | Selection, session-affinity pins, retry, stats/metrics emission, per-attempt error log. |
+| `switchyard/lib/session_key.py` | `session_key_from_body()` — stable per-conversation key for session affinity. |
 | `switchyard/lib/endpoints/upstream_error_log.py` | Structured per-attempt failure log (`switchyard.upstream_errors`, Loki). |
 | `switchyard/lib/backends/health_poller.py` | `EndpointHealthStatus`, `EndpointHealth`, `HealthPoller` daemon. |
 | `switchyard/lib/config/latency_service_backend_config.py` | `LatencyServiceEndpoint`, `LatencyServiceBackendConfig`. |

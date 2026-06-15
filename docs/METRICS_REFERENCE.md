@@ -80,6 +80,22 @@ maintains, refreshed on each successful poll of the Latency Service.
 | `switchyard_latency_service_polls_total` | counter | Total successful polls since process start. |
 | `switchyard_latency_service_poll_failures_total` | counter | Total failed poll attempts. Each failure resets every endpoint in the cache to `unknown`. |
 
+## Session affinity (no labels — latency-service chains with `session_affinity` on)
+
+These two counters are **absent unless `session_affinity: true`**, so the metric surface stays clean for the default per-turn-routing case.
+
+| Metric | Type | Meaning |
+|---|---|---|
+| `switchyard_affinity_hits_total` | counter | Conversation turns served by an existing session-affinity pin — i.e. the upstream prompt/KV cache was reused. Counted once per request (first attempt only), so failover retries don't inflate it. |
+| `switchyard_affinity_misses_total` | counter | First turns of a conversation, or turns whose pin was broken by a health verdict, routed by the latency-aware picker. |
+
+Warm-reuse rate (the fraction of turns that hit a warm endpoint):
+
+```promql
+rate(switchyard_affinity_hits_total[5m])
+  / (rate(switchyard_affinity_hits_total[5m]) + rate(switchyard_affinity_misses_total[5m]))
+```
+
 ## Outcome counters for error-rate ratios
 
 The `outcome` label takes exactly three values:

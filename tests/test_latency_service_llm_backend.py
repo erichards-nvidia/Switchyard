@@ -116,6 +116,18 @@ def _openai_request(**overrides) -> ChatRequest:
     return ChatRequest.openai_chat(body)  # type: ignore[arg-type]
 
 
+def _api_status_error(status_code: int) -> openai.APIStatusError:
+    """Synthetic APIStatusError carrying the given upstream status code."""
+    response = httpx.Response(
+        status_code,
+        request=httpx.Request("POST", "http://llm.test/v1/chat/completions"),
+        json={"error": {"message": "synthetic"}},
+    )
+    return openai.APIStatusError(
+        "synthetic", response=response, body={"error": "synthetic"}
+    )
+
+
 # ---------------------------------------------------------------------------
 # Health poller helpers
 # ---------------------------------------------------------------------------
@@ -374,6 +386,284 @@ class TestRetryDedup:
         ctx = ProxyContext()
         with pytest.raises(RuntimeError, match="down"):
             await backend.call(ctx, _openai_request())
+
+
+# ---------------------------------------------------------------------------
+# Retry policy: transient errors retry, 4xx client errors fail fast
+# ---------------------------------------------------------------------------
+
+
+class TestRetryPolicy:
+    @pytest.mark.parametrize("status", [400, 401, 403, 404, 409, 413, 415, 422])
+    def test_client_errors_are_not_retryable(self, status):
+        from switchyard.lib.backends.latency_service_llm_backend import (
+            _is_retryable_status,
+        )
+
+        assert _is_retryable_status(status) is False
+
+    @pytest.mark.parametrize("status", [408, 429, 500, 502, 503, 504])
+    def test_transient_errors_are_retryable(self, status):
+        from switchyard.lib.backends.latency_service_llm_backend import (
+            _is_retryable_status,
+        )
+
+        assert _is_retryable_status(status) is True
+
+    async def test_400_fails_fast_without_failover(self):
+        """A 400 on the first endpoint must not retry the second."""
+        from switchyard.lib.proxy_context import CTX_UPSTREAM_HTTP_STATUS
+
+        backend = _make_backend(_config("model-A", "model-B", max_retries=2))
+        # model-A is the sole HEALTHY endpoint → tried first deterministically.
+        _set_health(backend, {
+            "model-A": EndpointHealthStatus.HEALTHY,
+            "model-B": EndpointHealthStatus.UNKNOWN,
+        })
+        backend._clients["model-A"].acompletion = AsyncMock(
+            side_effect=_api_status_error(400)
+        )
+        backend._clients["model-B"].acompletion = AsyncMock(
+            return_value=_make_completion()
+        )
+
+        ctx = ProxyContext()
+        with pytest.raises(openai.APIStatusError):
+            await backend.call(ctx, _openai_request())
+
+        # Failed once on model-A, never failed over to model-B.
+        assert backend._clients["model-A"].acompletion.call_count == 1
+        assert backend._clients["model-B"].acompletion.call_count == 0
+        # Upstream status is stashed so the endpoint passes the 400 through.
+        assert ctx.metadata[CTX_UPSTREAM_HTTP_STATUS] == 400
+
+    async def test_5xx_retries_to_another_endpoint(self):
+        """A 503 on the first endpoint fails over and recovers on the second."""
+        backend = _make_backend(_config("model-A", "model-B", max_retries=2))
+        _set_health(backend, {
+            "model-A": EndpointHealthStatus.HEALTHY,
+            "model-B": EndpointHealthStatus.UNKNOWN,
+        })
+        backend._clients["model-A"].acompletion = AsyncMock(
+            side_effect=_api_status_error(503)
+        )
+        backend._clients["model-B"].acompletion = AsyncMock(
+            return_value=_make_completion()
+        )
+
+        ctx = ProxyContext()
+        result = await backend.call(ctx, _openai_request())
+
+        assert response_type_matches(result, ChatResponseType.OPENAI_COMPLETION)
+        assert backend._clients["model-B"].acompletion.call_count == 1
+        assert ctx.selected_model == "model-B"
+
+
+# ---------------------------------------------------------------------------
+# Session affinity (pin a conversation to one endpoint)
+# ---------------------------------------------------------------------------
+
+
+def _conv_request(text: str) -> ChatRequest:
+    """A request whose first user message anchors a distinct session."""
+    return _openai_request(messages=[{"role": "user", "content": text}])
+
+
+class TestSessionAffinity:
+    async def test_disabled_by_default_pins_nothing(self):
+        """Without session_affinity, the affinity map stays empty."""
+        backend = _make_backend(_config("model-A", "model-B"))
+        _set_health(backend, {
+            "model-A": EndpointHealthStatus.HEALTHY,
+            "model-B": EndpointHealthStatus.HEALTHY,
+        })
+        for mid in backend._clients:
+            backend._clients[mid].acompletion = AsyncMock(
+                return_value=_make_completion()
+            )
+
+        await backend.call(ProxyContext(), _conv_request("task"))
+        assert backend._affinity == {}
+
+    async def test_first_turn_latency_aware_then_sticks(self):
+        """Turn 1 uses the latency-aware pick; later turns reuse that endpoint
+        even after latencies flip to favour the other one."""
+        backend = _make_backend(_config("fast", "slow", session_affinity=True))
+        for mid in backend._clients:
+            backend._clients[mid].acompletion = AsyncMock(
+                return_value=_make_completion()
+            )
+        # Turn 1: only "fast" is selectable (slow is DEGRADED) → deterministic pin.
+        _set_health(backend, {
+            "fast": EndpointHealthStatus.HEALTHY,
+            "slow": EndpointHealthStatus.DEGRADED,
+        })
+        req = _conv_request("the task")
+        ctx1 = ProxyContext()
+        await backend.call(ctx1, req)
+        assert ctx1.selected_model == "fast"
+
+        # Flip: "slow" is now healthy AND the latency winner. Affinity must
+        # still keep the conversation on "fast".
+        _set_health(backend, {
+            "fast": EndpointHealth(EndpointHealthStatus.HEALTHY, 1000.0),
+            "slow": EndpointHealth(EndpointHealthStatus.HEALTHY, 1.0),
+        })
+        for _ in range(20):
+            ctx = ProxyContext()
+            await backend.call(ctx, req)
+            assert ctx.selected_model == "fast"
+
+    async def test_distinct_conversations_pin_independently(self):
+        """Two conversations resolve to independent pins."""
+        backend = _make_backend(_config("model-A", "model-B", session_affinity=True))
+        for mid in backend._clients:
+            backend._clients[mid].acompletion = AsyncMock(
+                return_value=_make_completion()
+            )
+
+        # Conversation 1 pins to model-A (only A selectable).
+        _set_health(backend, {
+            "model-A": EndpointHealthStatus.HEALTHY,
+            "model-B": EndpointHealthStatus.DEGRADED,
+        })
+        ctx_a = ProxyContext()
+        await backend.call(ctx_a, _conv_request("conversation one"))
+        assert ctx_a.selected_model == "model-A"
+
+        # Conversation 2 pins to model-B (only B selectable).
+        _set_health(backend, {
+            "model-A": EndpointHealthStatus.DEGRADED,
+            "model-B": EndpointHealthStatus.HEALTHY,
+        })
+        ctx_b = ProxyContext()
+        await backend.call(ctx_b, _conv_request("conversation two"))
+        assert ctx_b.selected_model == "model-B"
+
+        assert len(backend._affinity) == 2
+        assert set(backend._affinity.values()) == {"model-A", "model-B"}
+
+    async def test_degraded_pin_reroutes_and_repins(self):
+        """When the pinned endpoint degrades, the next turn re-routes to a
+        healthy endpoint and the pin follows."""
+        backend = _make_backend(_config("model-A", "model-B", session_affinity=True))
+        for mid in backend._clients:
+            backend._clients[mid].acompletion = AsyncMock(
+                return_value=_make_completion()
+            )
+        _set_health(backend, {
+            "model-A": EndpointHealthStatus.HEALTHY,
+            "model-B": EndpointHealthStatus.DEGRADED,
+        })
+        req = _conv_request("task")
+        await backend.call(ProxyContext(), req)
+        assert set(backend._affinity.values()) == {"model-A"}
+
+        # model-A degrades; model-B becomes the only healthy endpoint.
+        _set_health(backend, {
+            "model-A": EndpointHealthStatus.DEGRADED,
+            "model-B": EndpointHealthStatus.HEALTHY,
+        })
+        ctx2 = ProxyContext()
+        await backend.call(ctx2, req)
+        assert ctx2.selected_model == "model-B"
+        assert set(backend._affinity.values()) == {"model-B"}
+
+    async def test_pin_follows_recovery_after_call_failure(self):
+        """If the first-turn endpoint fails the call, the pin records the
+        endpoint that actually served the request."""
+        backend = _make_backend(
+            _config("model-A", "model-B", max_retries=1, session_affinity=True)
+        )
+        _set_health(backend, {
+            "model-A": EndpointHealthStatus.HEALTHY,
+            "model-B": EndpointHealthStatus.HEALTHY,
+        })
+        backend._clients["model-A"].acompletion = AsyncMock(
+            side_effect=RuntimeError("down")
+        )
+        backend._clients["model-B"].acompletion = AsyncMock(
+            return_value=_make_completion()
+        )
+
+        ctx = ProxyContext()
+        await backend.call(ctx, _conv_request("task"))
+        # Regardless of which endpoint was tried first, only model-B succeeds.
+        assert ctx.selected_model == "model-B"
+        assert set(backend._affinity.values()) == {"model-B"}
+
+    async def test_lru_eviction_bounds_map(self):
+        """The affinity map never exceeds affinity_max_sessions."""
+        backend = _make_backend(
+            _config("model-A", session_affinity=True, affinity_max_sessions=2)
+        )
+        backend._clients["model-A"].acompletion = AsyncMock(
+            return_value=_make_completion()
+        )
+        _set_health(backend, {"model-A": EndpointHealthStatus.HEALTHY})
+
+        for i in range(3):
+            await backend.call(ProxyContext(), _conv_request(f"conversation {i}"))
+
+        assert len(backend._affinity) == 2
+
+    def test_affinity_config_reaches_backend(self):
+        """A config dict's affinity settings reach the backend's pin map."""
+        config = LatencyServiceBackendConfig(
+            latency_service_url=LATENCY_SERVICE_URL,
+            endpoints=[{"model": "model-A", "base_url": "http://a.test", "api_key": "k"}],
+            session_affinity=True,
+            affinity_max_sessions=5,
+        )
+        assert config.session_affinity is True
+        assert config.affinity_max_sessions == 5
+
+        backend = _make_backend(config)
+        assert backend._affinity_max == 5
+
+    async def test_affinity_counters_rendered_on_metrics(self):
+        """hits/misses counters appear on /metrics when affinity is enabled."""
+        backend = _make_backend(_config("model-A", session_affinity=True))
+        backend._clients["model-A"].acompletion = AsyncMock(
+            return_value=_make_completion()
+        )
+        _set_health(backend, {"model-A": EndpointHealthStatus.HEALTHY})
+
+        req = _conv_request("the task")
+        await backend.call(ProxyContext(), req)   # first turn → miss (no pin yet)
+        await backend.call(ProxyContext(), req)   # reuse → hit
+        await backend.call(ProxyContext(), req)   # reuse → hit
+
+        out = "\n".join(backend._render_prometheus_lines())
+        assert "switchyard_affinity_hits_total 2" in out
+        assert "switchyard_affinity_misses_total 1" in out
+
+    async def test_affinity_counters_absent_when_disabled(self):
+        """The warm-reuse counters stay off the metric surface by default."""
+        backend = _make_backend(_config("model-A"))
+        backend._clients["model-A"].acompletion = AsyncMock(
+            return_value=_make_completion()
+        )
+        _set_health(backend, {"model-A": EndpointHealthStatus.HEALTHY})
+
+        await backend.call(ProxyContext(), _conv_request("task"))
+
+        out = "\n".join(backend._render_prometheus_lines())
+        assert "switchyard_affinity_hits_total" not in out
+        assert "switchyard_affinity_misses_total" not in out
+
+    def test_negative_affinity_max_rejected_at_construction(self):
+        """A negative cap is rejected when the config is built — otherwise the
+        LRU eviction loop in _affinity_put would pop past an empty map."""
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError):
+            LatencyServiceBackendConfig(
+                latency_service_url=LATENCY_SERVICE_URL,
+                endpoints=[_ep("model-A")],
+                session_affinity=True,
+                affinity_max_sessions=-1,
+            )
 
 
 # ---------------------------------------------------------------------------

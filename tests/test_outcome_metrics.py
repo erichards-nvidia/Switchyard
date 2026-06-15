@@ -276,6 +276,16 @@ class TestBackendCounters:
     async def test_429_then_success_increments_recovered(self) -> None:
         """First attempt 429, retry succeeds — the steering signal we care about."""
         backend = _build_backend(_config("model-A", "model-B"))
+        # Pin model-A as the sole HEALTHY endpoint so it is tried first
+        # deterministically; otherwise selection is a random coin between two
+        # UNKNOWN endpoints and the 429-then-recover path only fires by chance.
+        with backend._cache_lock:
+            backend._health_cache["model-A"] = EndpointHealth(
+                status=EndpointHealthStatus.HEALTHY,
+            )
+            backend._health_cache["model-B"] = EndpointHealth(
+                status=EndpointHealthStatus.UNKNOWN,
+            )
         backend._clients["model-A"].acompletion = AsyncMock(
             side_effect=_api_status_error(429),
         )
@@ -306,7 +316,7 @@ class TestBackendCounters:
         assert "switchyard_router_retry_recovered_total 1" in out
 
     async def test_401_does_not_count_as_retryable(self) -> None:
-        """A 401 (bad key) is ``other_error`` — the spec excludes it."""
+        """A 401 (bad key) is ``other_error`` and is not retried — fail fast."""
         backend = _build_backend(_config("model-A"))
         backend._clients["model-A"].acompletion = AsyncMock(
             side_effect=_api_status_error(401),
@@ -319,10 +329,12 @@ class TestBackendCounters:
                 "messages": [{"role": "user", "content": "hi"}],
             }))
 
+        # A 4xx client error is deterministic, so the loop fails fast: exactly
+        # one attempt, no failover retries.
+        assert backend._clients["model-A"].acompletion.call_count == 1
         out = "\n".join(outcome_metrics.render_lines())
-        # 3 attempts (1 + max_retries=2), all 401 → all other_error, code 401.
         assert (
-            'switchyard_upstream_attempts_total{outcome="other_error",code="401"} 3'
+            'switchyard_upstream_attempts_total{outcome="other_error",code="401"} 1'
             in out
         )
         assert (
