@@ -6,11 +6,10 @@
 from __future__ import annotations
 
 from switchyard.lib.proxy_context import ProxyContext
-from switchyard.lib.roles import RequestProcessor
 from switchyard_rust.core import ChatRequest
 
 
-class ModelRewriteRequestProcessor(RequestProcessor):
+class ModelRewriteRequestProcessor:
     """Force-rewrite ``request.body["model"]`` to a fixed value.
 
     All request subclasses expose a top-level ``model`` key in their provider

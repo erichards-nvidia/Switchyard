@@ -21,8 +21,6 @@ from switchyard_rust import (
     LLMBackend,
     ProxyContext,
     ProxyMetadata,
-    RequestProcessor,
-    ResponseProcessor,
 )
 
 
@@ -242,27 +240,21 @@ def test_provider_stream_adapters_are_rust_chat_response_stream_aliases() -> Non
     assert AnthropicResponseStream is ChatResponseStream
 
 
-def test_role_classes_are_rust_owned_public_exports() -> None:
+def test_backend_role_class_is_rust_owned_public_export() -> None:
     from switchyard.lib.roles import LLMBackend as PublicLLMBackend
-    from switchyard.lib.roles import RequestProcessor as PublicRequestProcessor
-    from switchyard.lib.roles import ResponseProcessor as PublicResponseProcessor
 
-    assert PublicRequestProcessor is RequestProcessor
     assert PublicLLMBackend is LLMBackend
-    assert PublicResponseProcessor is ResponseProcessor
 
 
-async def test_rust_owned_role_classes_keep_subclass_defaults() -> None:
-    class Passthrough(RequestProcessor):
+async def test_request_response_components_are_method_based() -> None:
+    class Passthrough:
         async def process(self, ctx: ProxyContext, request: ChatRequest) -> ChatRequest:
             return request
 
     processor = Passthrough()
     request = ChatRequest.openai_chat({"model": "gpt-4o", "messages": []})
 
-    await processor.startup()
     assert await processor.process(ProxyContext(), request) is request
-    await processor.shutdown()
 
 
 def test_replace_body_preserves_response_type() -> None:

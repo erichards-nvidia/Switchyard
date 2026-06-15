@@ -70,7 +70,7 @@ from switchyard.lib.processors.plan_execute import (
     PlanningRequestProcessor,
 )
 from switchyard.lib.proxy_context import ProxyContext
-from switchyard.lib.roles import LLMBackend, RequestProcessor
+from switchyard.lib.roles import LLMBackend
 from switchyard_rust.core import ChatRequest
 
 from .conftest import get_nvidia_config
@@ -130,7 +130,7 @@ def _chat_request(
 
 
 def _build_classifier_planner_chain() -> tuple[
-    list[RequestProcessor], DeterministicRoutingLLMBackend
+    list[Any], DeterministicRoutingLLMBackend
 ]:
     """Build (processors, backend) for the classifier + planner chain.
 
@@ -175,7 +175,7 @@ def _build_classifier_planner_chain() -> tuple[
 
 
 async def _call_through_chain(
-    processors: list[RequestProcessor],
+    processors: list[Any],
     backend: LLMBackend,
     request: ChatRequest,
 ) -> tuple[ProxyContext, ChatResponse]:

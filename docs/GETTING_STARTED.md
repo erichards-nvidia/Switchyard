@@ -280,12 +280,12 @@ Embed Switchyard directly in your application without a separate proxy process:
 
 ```python
 import asyncio
-from switchyard import ChatRequest, SwitchyardRecipes
+from switchyard import ChatRequest, PassthroughProfileConfig, ProfileSwitchyard
 
-switchyard = SwitchyardRecipes.passthrough_recipe(
+switchyard = ProfileSwitchyard(PassthroughProfileConfig(
     api_key="sk-...",
     base_url="https://inference-api.nvidia.com/v1",
-)
+).build())
 
 async def chat(user_message: str) -> str:
     request = ChatRequest.openai_chat({
@@ -302,12 +302,12 @@ To host the chain as an HTTP server:
 
 ```python
 import uvicorn
-from switchyard import SwitchyardRecipes, build_switchyard_app
+from switchyard import PassthroughProfileConfig, ProfileSwitchyard, build_switchyard_app
 
-switchyard = SwitchyardRecipes.passthrough_recipe(
+switchyard = ProfileSwitchyard(PassthroughProfileConfig(
     api_key="sk-...",
     base_url="https://inference-api.nvidia.com/v1",
-)
+).build())
 uvicorn.run(build_switchyard_app(switchyard), port=4000)
 ```
 

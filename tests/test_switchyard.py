@@ -12,18 +12,10 @@ from openai.types.chat.chat_completion_message import ChatCompletionMessage
 from openai.types.completion_usage import CompletionUsage
 
 from switchyard.lib.proxy_context import ProxyContext
-from switchyard.lib.request_pipeline import RequestPipeline
-from switchyard.lib.response_pipeline import ResponsePipeline
-from switchyard.lib.roles import (
-    LLMBackend,
-    RequestProcessor,
-    ResponseProcessor,
-)
+from switchyard.lib.roles import LLMBackend
 from switchyard.lib.switchyard import Switchyard
 from switchyard_rust.components import (
-    StatsAccumulator,
     StatsRequestProcessor,
-    StatsResponseProcessor,
 )
 from switchyard_rust.core import (
     ChatRequest,
@@ -69,7 +61,7 @@ def make_request(*, model: str = "gpt-4o") -> ChatRequest:
 # ---------------------------------------------------------------------------
 
 
-class ModelOverrideProcessor(RequestProcessor):
+class ModelOverrideProcessor:
     """Mutates the model field on the request body."""
 
     def __init__(self, new_model: str) -> None:
@@ -80,7 +72,7 @@ class ModelOverrideProcessor(RequestProcessor):
         return request
 
 
-class MetadataTagProcessor(RequestProcessor):
+class MetadataTagProcessor:
     """Writes a tag into ctx.metadata to prove it ran."""
 
     def __init__(self, tag: str) -> None:
@@ -91,7 +83,7 @@ class MetadataTagProcessor(RequestProcessor):
         return request
 
 
-class MetadataAssertResponseProcessor(ResponseProcessor):
+class MetadataAssertResponseProcessor:
     """Asserts request metadata remains visible after Rust-native components run."""
 
     def __init__(self, expected: dict[str, object]) -> None:
@@ -103,31 +95,31 @@ class MetadataAssertResponseProcessor(ResponseProcessor):
         return response
 
 
-class ModelMetadataProcessor(RequestProcessor):
+class ModelMetadataProcessor:
     async def process(self, ctx, request):
         ctx.metadata["seen_model"] = request.model
         return request
 
 
-class ModelMetadataAssertProcessor(ResponseProcessor):
+class ModelMetadataAssertProcessor:
     async def process(self, ctx, response):
         assert ctx.metadata["seen_model"] == response.body["model"]
         return response
 
 
-class FailingRequestProcessor(RequestProcessor):
+class FailingRequestProcessor:
     async def process(self, ctx, request):
         ctx.metadata["request_started"] = request.model
         raise RuntimeError("request processor exploded")
 
 
-class InvalidResponseProcessor(ResponseProcessor):
+class InvalidResponseProcessor:
     async def process(self, ctx, response):
         ctx.metadata["response_started"] = True
         return {"not": "a ChatResponse"}
 
 
-class ContextReadingStreamTapProcessor(ResponseProcessor):
+class ContextReadingStreamTapProcessor:
     def __init__(self) -> None:
         self.seen_models: list[str | None] = []
 
@@ -141,7 +133,7 @@ class ContextReadingStreamTapProcessor(ResponseProcessor):
         return response
 
 
-class ContentUpperProcessor(ResponseProcessor):
+class ContentUpperProcessor:
     """Uppercases the first choice's content (non-streaming only)."""
 
     async def process(self, ctx, response):
@@ -243,7 +235,7 @@ class StreamingBackend(LLMBackend):
         return ChatResponse.openai_stream(_single_chunk_stream())
 
 
-class PickWeakProcessor(RequestProcessor):
+class PickWeakProcessor:
     """Routes the first attempt to the weak target."""
 
     async def process(self, ctx: ProxyContext, request: ChatRequest) -> ChatRequest:
@@ -315,8 +307,6 @@ class TestSwitchyard:
         from switchyard_rust import core as rust_core
 
         assert Switchyard is rust_core.Switchyard
-        assert RequestPipeline is rust_core.RequestPipeline
-        assert ResponsePipeline is rust_core.ResponsePipeline
 
     async def test_minimal_chain(self):
         """Backend + translator only, no processors."""
@@ -444,15 +434,6 @@ class TestSwitchyard:
 
         assert ctx.metadata["request_started"] == "gpt-4o"
 
-    async def test_request_pipeline_direct_call_restores_context_after_error(self):
-        pipeline = RequestPipeline([FailingRequestProcessor()])
-        ctx = ProxyContext()
-
-        with pytest.raises(RuntimeError, match="request processor exploded"):
-            await pipeline.process(ctx, make_request(model="gpt-4o"))
-
-        assert ctx.metadata["request_started"] == "gpt-4o"
-
     async def test_response_processor_invalid_return_restores_context(self):
         chain = self._make_chain(response_processors=[InvalidResponseProcessor()])
         ctx = ProxyContext()
@@ -461,94 +442,6 @@ class TestSwitchyard:
             await chain.call(make_request(model="gpt-4o"), ctx=ctx)
 
         assert ctx.metadata["response_started"] is True
-
-    async def test_response_pipeline_direct_call_restores_context_after_invalid_return(self):
-        pipeline = ResponsePipeline([InvalidResponseProcessor()])
-        ctx = ProxyContext()
-
-        with pytest.raises(RuntimeError, match="ChatResponse"):
-            await pipeline.process(
-                ctx,
-                ChatResponse.openai_completion(make_completion(model="gpt-4o")),
-            )
-
-        assert ctx.metadata["response_started"] is True
-
-    async def test_direct_request_pipeline_runs_mixed_rust_and_python_processors(self):
-        pipeline = RequestPipeline([
-            MetadataTagProcessor("before_native"),
-            StatsRequestProcessor(),
-            MetadataTagProcessor("after_native"),
-        ])
-        ctx = ProxyContext()
-
-        result = await pipeline.process(ctx, make_request(model="gpt-4o"))
-
-        assert result.model == "gpt-4o"
-        assert ctx.metadata["before_native"] is True
-        assert ctx.metadata["after_native"] is True
-
-    async def test_request_pipeline_accepts_one_shot_iterables_without_losing_components(self):
-        processors = (MetadataTagProcessor(tag) for tag in ("first", "second"))
-        pipeline = RequestPipeline(processors)
-        ctx = ProxyContext()
-
-        await pipeline.process(ctx, make_request())
-
-        assert [type(processor).__name__ for processor in pipeline.processors] == [
-            "MetadataTagProcessor",
-            "MetadataTagProcessor",
-        ]
-        assert ctx.metadata["first"] is True
-        assert ctx.metadata["second"] is True
-
-    async def test_response_pipeline_accepts_one_shot_iterables_without_losing_components(self):
-        processors = (ContentUpperProcessor() for _ in range(2))
-        pipeline = ResponsePipeline(processors)
-        response = ChatResponse.openai_completion(make_completion(content="base"))
-
-        result = await pipeline.process(ProxyContext(), response)
-
-        assert [type(processor).__name__ for processor in pipeline.processors] == [
-            "ContentUpperProcessor",
-            "ContentUpperProcessor",
-        ]
-        assert result.body["choices"][0]["message"]["content"] == "BASE"
-
-    async def test_direct_response_pipeline_runs_mixed_rust_and_python_processors(self):
-        stats = StatsAccumulator()
-        pipeline = ResponsePipeline([
-            StatsResponseProcessor(stats),
-            ContentUpperProcessor(),
-        ])
-        ctx = ProxyContext()
-        ctx.selected_model = "served-model"
-
-        result = await pipeline.process(
-            ctx,
-            ChatResponse.openai_completion(make_completion(model="served-model", content="base")),
-        )
-
-        assert result.body["choices"][0]["message"]["content"] == "BASE"
-        assert stats.snapshot_sync()["models"]["served-model"]["completion_tokens"] == 5
-
-    async def test_switchyard_uses_live_rust_pipeline_after_construction_mutation(self):
-        chain = self._make_chain()
-        chain._request_pipeline.then(ModelOverrideProcessor("late-model"))
-
-        await chain.call(make_request(model="gpt-4o"))
-
-        backend = chain._backend
-        assert isinstance(backend, RecordingBackend)
-        assert backend.requests[-1].model == "late-model"
-
-    async def test_switchyard_uses_live_rust_response_pipeline_after_construction_mutation(self):
-        chain = self._make_chain()
-        chain._response_pipeline.then(ContentUpperProcessor())
-
-        result = await chain.call(make_request())
-
-        assert result["choices"][0]["message"]["content"] == "BASE"
 
     async def test_concurrent_calls_do_not_share_context_metadata(self):
         chain = self._make_chain(
@@ -614,39 +507,6 @@ class TestSwitchyard:
         assert backend.calls == [None, "strong"]
         assert ctx.selected_target == "strong"
         assert ctx.evicted_targets == ["weak"]
-
-    async def test_accepts_pipeline_objects_via_processor_slots(self):
-        """Pipelines are role objects, so Switchyard needs no special args."""
-        request_pipeline = RequestPipeline().then(
-            ModelOverrideProcessor("gpt-4o-mini"),
-        )
-        response_pipeline = ResponsePipeline().then(ContentUpperProcessor())
-        chain = self._make_chain(
-            request_processors=request_pipeline,
-            response_processors=response_pipeline,
-        )
-
-        result = await chain.call(make_request(model="gpt-4o"))
-
-        assert result["choices"][0]["message"]["content"] == "BASE"
-        backend = chain._backend
-        assert isinstance(backend, RecordingBackend)
-        assert backend.requests[-1].model == "gpt-4o-mini"
-
-    def test_iter_components_flattens_pipeline_objects(self):
-        request_processor = ModelOverrideProcessor("gpt-4o-mini")
-        response_processor = ContentUpperProcessor()
-        chain = self._make_chain(
-            request_processors=[RequestPipeline([request_processor])],
-            response_processors=[ResponsePipeline([response_processor])],
-        )
-
-        components = chain.iter_components()
-
-        assert components[0] is request_processor
-        assert components[1] is chain._backend
-        assert components[2] is response_processor
-        assert components[3] is chain._translator
 
     async def test_empty_processors_ok(self):
         chain = self._make_chain(

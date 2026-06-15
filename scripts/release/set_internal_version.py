@@ -155,6 +155,7 @@ def rewrite_internal_dependency(line: str, version: str) -> str:
         return line
 
     fields["version"] = f'"{version}"'
+    fields.pop("table", None)
     fields["registry"] = '"artifactory"'
     ordered_keys = [key for key in ("path", "version", "registry") if key in fields]
     ordered_keys.extend(key for key in fields if key not in ordered_keys)

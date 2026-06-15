@@ -23,7 +23,6 @@ from switchyard.lib.processors.llm_classifier.signals import (
     RouteTier,
 )
 from switchyard.lib.proxy_context import ProxyContext
-from switchyard.lib.roles import RequestProcessor
 from switchyard.lib.stats_accumulator import StatsAccumulator
 from switchyard_rust.core import ChatRequest
 
@@ -293,7 +292,7 @@ class OpenAIChatLLMClassifierClient:
         )
 
 
-class LLMClassifierRequestProcessor(RequestProcessor):
+class LLMClassifierRequestProcessor:
     """Extract semantic routing signals by calling an underlying LLM.
 
     The processor leaves the inbound request unchanged. It validates the

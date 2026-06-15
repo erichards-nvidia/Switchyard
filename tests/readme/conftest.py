@@ -1,20 +1,46 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Markdown-docs fixture: alias ``passthrough_recipe`` → ``noop_recipe``.
+"""Markdown-docs fixture: alias passthrough profile builds to no-op profiles.
 
 Mirrors ``tests/getting_started/conftest.py``: the README's "Use as a Python
-library" snippet calls ``passthrough_recipe`` and ``switchyard.call``, which
-would otherwise hit a real backend. Gated on the ``--markdown-docs`` flag so
-regular runs are untouched.
+library" snippet builds a passthrough profile and calls ``switchyard.call``,
+which would otherwise hit a real backend. Gated on the ``--markdown-docs`` flag
+so regular runs are untouched.
 """
 
 from __future__ import annotations
 
-import inspect
 from collections.abc import Iterator
+from typing import Any
 
 import pytest
+
+
+class _NoopProfileFixture:
+    """No-op profile that preserves optional route-table decoration hooks."""
+
+    def __init__(self) -> None:
+        """Build the real no-op runtime used by README snippet execution."""
+        from switchyard import NoopProfileConfig
+
+        self._inner = NoopProfileConfig().build()
+
+    def with_runtime_components(self, **_kwargs: Any) -> _NoopProfileFixture:
+        """Accept route-table runtime components while staying hermetic."""
+        return self
+
+    async def process(self, input: Any) -> Any:
+        """Delegate request-side profile work to the no-op runtime."""
+        return await self._inner.process(input)
+
+    async def rprocess(self, processed: Any, response: Any) -> Any:
+        """Delegate response-side profile work to the no-op runtime."""
+        return await self._inner.rprocess(processed, response)
+
+    async def run(self, input: Any) -> Any:
+        """Run the no-op runtime instead of making a real backend call."""
+        return await self._inner.run(input)
 
 
 def _markdown_docs_active(config: pytest.Config) -> bool:
@@ -32,22 +58,13 @@ def _markdown_docs_passthrough_to_noop(
         yield
         return
 
-    from switchyard import SwitchyardRecipes
-
-    # Guard against silent drift: the README passes `api_key=` + `base_url=` and
-    # the stub below must keep accepting those even if the real signature grows.
-    sig = inspect.signature(SwitchyardRecipes.passthrough_recipe)
-    for kwarg in ("api_key", "base_url"):
-        assert kwarg in sig.parameters, (
-            f"passthrough_recipe lost the `{kwarg}` kwarg — update the snippet "
-            f"in README.md and this fixture."
-        )
+    from switchyard import PassthroughProfileConfig
 
     monkeypatch = pytest.MonkeyPatch()
     monkeypatch.setattr(
-        SwitchyardRecipes,
-        "passthrough_recipe",
-        staticmethod(lambda **_kwargs: SwitchyardRecipes.noop_recipe()),
+        PassthroughProfileConfig,
+        "build",
+        lambda _self: _NoopProfileFixture(),
     )
     try:
         yield

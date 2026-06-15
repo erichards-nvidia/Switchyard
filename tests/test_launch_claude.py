@@ -31,16 +31,14 @@ from switchyard.cli.launchers.claude_code_launcher import (
     launch_claude,
 )
 from switchyard.cli.launchers.launch_intake_config import LaunchIntakeConfig
-from switchyard.lib.factories.random_routing import (
-    LlmTarget,
-    RandomRoutingConfig,
-)
-from switchyard.lib.middleware_registry import MiddlewareRegistry
+from switchyard.lib.backends.llm_target import LlmTarget
 from switchyard.lib.processors.model_rewrite_request_processor import (
     ModelRewriteRequestProcessor,
 )
+from switchyard.lib.profiles.random_routing import RandomRoutingConfig
 from switchyard.lib.proxy_context import ProxyContext
-from switchyard.lib.registry_builders import (
+from switchyard.lib.route_table import RouteTable
+from switchyard.lib.route_table_builders import (
     random_routing_virtual_model_id,
 )
 from switchyard.lib.stats_accumulator import StatsAccumulator
@@ -52,7 +50,8 @@ def test_random_routing_virtual_model_id_is_client_neutral() -> None:
         strong=LlmTarget(model="azure/anthropic/claude-opus-4-7"),
         weak=LlmTarget(model="nvidia/nvidia/nemotron-3-super-120b-long-ctx"),
         strong_probability=0.25,
-    fallback_target_on_evict="strong")
+        fallback_target_on_evict="strong",
+    )
 
     model = random_routing_virtual_model_id(config)
 
@@ -487,11 +486,15 @@ class TestLaunchClaude:
         captured_switchyard: dict = {}
 
         def stub_spawn(app, port):
-            assert isinstance(app, MiddlewareRegistry)
+            assert isinstance(app, RouteTable)
             chain = app.lookup_switchyard(model)
             captured_switchyard["app"] = app
             captured_switchyard["switchyard"] = chain
-            captured_switchyard["backend"] = chain._backend
+            captured_switchyard["backend"] = next(
+                component
+                for component in chain.iter_components()
+                if isinstance(component, StatsLlmBackend)
+            )
             fake_server = _make_fake_server(started=True)
             return fake_server, MagicMock()
 
@@ -518,10 +521,10 @@ class TestLaunchClaude:
             api_key="sk-test",
             port=None, timeout=None, claude_args=[],
         )
-        registry = captured_switchyard["app"]
-        assert registry.registered_models() == [f"claude-{model}", model]
-        assert registry.default_model() == model
-        assert registry.lookup_switchyard(f"claude-{model}") is registry.lookup_switchyard(model)
+        table = captured_switchyard["app"]
+        assert table.registered_models() == [f"claude-{model}", model]
+        assert table.default_model() == model
+        assert table.lookup_switchyard(f"claude-{model}") is table.lookup_switchyard(model)
         backend = captured_switchyard["backend"]
         assert isinstance(backend, StatsLlmBackend)
         assert [item.value for item in backend.supported_request_types] == ["anthropic"]
@@ -539,11 +542,15 @@ class TestLaunchClaude:
         captured_switchyard: dict = {}
 
         def stub_spawn(app, port):
-            assert isinstance(app, MiddlewareRegistry)
+            assert isinstance(app, RouteTable)
             chain = app.lookup_switchyard(model)
             captured_switchyard["app"] = app
             captured_switchyard["switchyard"] = chain
-            captured_switchyard["backend"] = chain._backend
+            captured_switchyard["backend"] = next(
+                component
+                for component in chain.iter_components()
+                if isinstance(component, StatsLlmBackend)
+            )
             fake_server = _make_fake_server(started=True)
             return fake_server, MagicMock()
 
@@ -570,10 +577,10 @@ class TestLaunchClaude:
             api_key="sk-test",
             port=None, timeout=None, claude_args=[],
         )
-        registry = captured_switchyard["app"]
-        assert registry.registered_models() == [f"claude-{model}", model]
-        assert registry.default_model() == model
-        assert registry.lookup_switchyard(f"claude-{model}") is registry.lookup_switchyard(model)
+        table = captured_switchyard["app"]
+        assert table.registered_models() == [f"claude-{model}", model]
+        assert table.default_model() == model
+        assert table.lookup_switchyard(f"claude-{model}") is table.lookup_switchyard(model)
         backend = captured_switchyard["backend"]
         assert isinstance(backend, StatsLlmBackend)
         assert [item.value for item in backend.supported_request_types] == ["openai_chat"]
@@ -582,14 +589,14 @@ class TestLaunchClaude:
             for component in captured_switchyard["switchyard"].iter_components()
         )
 
-    def test_routing_profiles_merges_extras_on_top_of_launcher_registry(
+    def test_routing_profiles_merges_extras_on_top_of_launcher_table(
         self, monkeypatch, tmp_path,
     ):
         """`--routing-profiles` adds YAML routes on top of the launcher's chain.
 
         The launcher registers its own ``--model`` chain under ``model``;
         every YAML entry is merged on top via
-        :meth:`MiddlewareRegistry.register`. YAML wins on id conflict.
+        :meth:`RouteTable.register`. YAML wins on id conflict.
         """
         captured_switchyard: dict = {}
 
@@ -643,26 +650,26 @@ class TestLaunchClaude:
             routing_profiles=str(yaml_path),
         )
 
-        registry = captured_switchyard["app"]
-        assert isinstance(registry, MiddlewareRegistry)
+        table = captured_switchyard["app"]
+        assert isinstance(table, RouteTable)
 
         # Launcher registers `primary/model`; YAML overrides it in place and
         # adds `extras/yaml-only`. The claude launcher also exposes each
         # non-prefixed id under a `claude-` alias (same chain object) so
         # Claude Code's gateway-discovery filter accepts the full listing.
         # Aliases come right before their originals in iteration order.
-        assert registry.registered_models() == [
+        assert table.registered_models() == [
             "claude-primary/model",
             "primary/model",
             "claude-extras/yaml-only",
             "extras/yaml-only",
         ]
         # Alias and original resolve to the same chain object.
-        assert registry.default_model() == "primary/model"
-        assert registry.lookup_switchyard("claude-extras/yaml-only") is registry.lookup_switchyard(
+        assert table.default_model() == "primary/model"
+        assert table.lookup_switchyard("claude-extras/yaml-only") is table.lookup_switchyard(
             "extras/yaml-only"
         )
-        assert registry.lookup_switchyard("claude-primary/model") is registry.lookup_switchyard(
+        assert table.lookup_switchyard("claude-primary/model") is table.lookup_switchyard(
             "primary/model"
         )
 
@@ -988,7 +995,7 @@ class TestServeRoutingProfilesFallback:
     def test_falls_back_to_saved_bundle_when_cli_omitted(
         self, monkeypatch, tmp_path,
     ):
-        """Saved dict feeds straight into build_route_bundle_registry."""
+        """Saved dict feeds straight into build_route_bundle_table."""
         from switchyard.cli.config.user_config import UserConfig, save_user_config
         from switchyard.cli.switchyard_cli import _build_parser, _cmd_serve
 
@@ -997,8 +1004,8 @@ class TestServeRoutingProfilesFallback:
 
         captured: dict = {}
 
-        def fake_build_and_serve(args, registry, inbound_default):
-            captured["registered_models"] = registry.registered_models()
+        def fake_build_and_serve(args, table, inbound_default):
+            captured["registered_models"] = table.registered_models()
             captured["inbound_default"] = inbound_default
 
         monkeypatch.setattr(
@@ -1023,7 +1030,7 @@ class TestServeRoutingProfilesFallback:
 
         captured: dict = {}
 
-        def fake_build_and_serve(args, registry, inbound_default):
+        def fake_build_and_serve(args, table, inbound_default):
             captured["routing_profiles"] = args.routing_profiles
 
         monkeypatch.setattr(

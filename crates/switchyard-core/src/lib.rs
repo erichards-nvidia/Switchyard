@@ -4,9 +4,9 @@
 //! Core contracts for Switchyard's Rust implementation.
 //!
 //! This crate owns provider-agnostic values, IDs, errors, context storage, and
-//! legacy role traits used while Python compatibility code is still present.
-//! New Rust orchestration lives in components-v2 profiles instead of a generic
-//! core chain executor.
+//! the backend trait used by concrete LLM callers. Request/response processor
+//! logic now lives on concrete components and profile runtimes instead of core
+//! role traits.
 
 pub mod backend;
 pub mod context;

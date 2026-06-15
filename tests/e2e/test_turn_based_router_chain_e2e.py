@@ -64,7 +64,7 @@ from switchyard.lib.processors.turn_based_router_request_processor import (
     TurnBasedRoutingConfig,
 )
 from switchyard.lib.proxy_context import ProxyContext
-from switchyard.lib.roles import LLMBackend, RequestProcessor
+from switchyard.lib.roles import LLMBackend
 from switchyard_rust.core import ChatRequest
 
 from .conftest import get_nvidia_config
@@ -103,7 +103,7 @@ WEAK_MODEL = "nvidia/deepseek-ai/evals-deepseek-v4-pro"
 def _build_full_chain(
     *,
     strong_probability: float,
-) -> tuple[list[RequestProcessor], LLMBackend]:
+) -> tuple[list[Any], LLMBackend]:
     """Build (request_processors, multi-tier backend) for the turn-based chain.
 
     Mirrors the turn-based routing benchmark chain in-process with direct
@@ -152,7 +152,7 @@ def _build_full_chain(
 
 
 async def _call_through_chain(
-    request_processors: list[RequestProcessor],
+    request_processors: list[Any],
     backend: LLMBackend,
     request: ChatRequest,
 ) -> tuple[ProxyContext, ChatResponse]:

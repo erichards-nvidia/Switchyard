@@ -28,14 +28,10 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO, TYPE_CHECKING
+from typing import IO, TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from switchyard.lib.factories.intake_sink import IntakeSinkConfig
-    from switchyard.lib.roles import (
-        RequestProcessor,
-        ResponseProcessor,
-    )
+    from switchyard.lib.config import IntakeSinkConfig
 
 
 _INTAKE_WARNING_LINES = (
@@ -132,7 +128,7 @@ class LaunchIntakeConfig:
 
     def to_sink_config(self) -> IntakeSinkConfig:
         """Build the server-side intake sink config for this launch."""
-        from switchyard.lib.factories.intake_sink import IntakeSinkConfig
+        from switchyard.lib.config import IntakeSinkConfig
 
         return IntakeSinkConfig(
             intake_base_url=self.base_url,
@@ -145,22 +141,16 @@ class LaunchIntakeConfig:
 
 def build_intake_processors(
     intake: LaunchIntakeConfig | None,
-) -> tuple[list[RequestProcessor], list[ResponseProcessor]]:
+) -> tuple[list[Any], list[Any]]:
     """Return intake processor lists for launchers, or empty lists when disabled."""
     if intake is None:
         return [], []
 
-    from switchyard.lib.factories.intake_sink import IntakeSinkFactory
+    from switchyard.lib.processors.intake_request_processor import IntakeRequestProcessor
+    from switchyard.lib.processors.intake_response_processor import IntakeResponseProcessor
 
-    factory = IntakeSinkFactory()
     config = intake.to_sink_config()
-    try:
-        request_pipeline = factory.build_request_pipeline(config)
-        response_pipeline = factory.build_response_pipeline(config)
-    except RuntimeError as exc:
-        raise SystemExit(f"--intake-enabled: {exc}") from exc
-
-    return list(request_pipeline.processors), list(response_pipeline.processors)
+    return [IntakeRequestProcessor()], [IntakeResponseProcessor(config)]
 
 
 def _default_session_id(target: str) -> str:

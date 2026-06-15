@@ -4,7 +4,7 @@
 """Request processor that asks an external routing plugin which tier to use.
 
 The processor owns the :class:`PluginClient` lifecycle through the
-``startup`` / ``shutdown`` hooks on :class:`RequestProcessor`. On each
+``startup`` / ``shutdown`` hooks on the component. On each
 inbound request it builds a normalized
 :class:`RoutingRequestSummary`, asks the plugin for a tier label, and
 stamps the selected target/model on ``ProxyContext`` so the downstream
@@ -34,7 +34,6 @@ from switchyard.lib.plugin import (
     RouteRequest,
     RoutingRequestSummary,
 )
-from switchyard.lib.roles import RequestProcessor
 from switchyard_rust.components import set_stats_route_label
 
 if TYPE_CHECKING:
@@ -48,7 +47,7 @@ log = logging.getLogger(__name__)
 CTX_OSS_ROUTER_TIER = "_oss_router_tier"
 
 
-class PluginRoutingRequestProcessor(RequestProcessor):
+class PluginRoutingRequestProcessor:
     """Calls an external plugin to choose a tier per request.
 
     Args:

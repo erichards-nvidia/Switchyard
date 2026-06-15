@@ -21,7 +21,7 @@ from switchyard.cli.launchers.launcher_runtime import (
     find_free_port,
     wait_for_proxy_ready,
 )
-from switchyard.cli.route_bundle import RouteBundleConfigError, build_route_bundle_registry
+from switchyard.cli.route_bundle import RouteBundleConfigError, build_route_bundle_table
 from switchyard.cli.switchyard_cli import _build_parser
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -137,7 +137,7 @@ def test_all_yaml_blocks_in_guide_validate_as_route_bundles(
         if not isinstance(payload, dict) or "routes" not in payload:
             continue
         try:
-            build_route_bundle_registry(payload)
+            build_route_bundle_table(payload)
         except RouteBundleConfigError as exc:
             raise AssertionError(
                 f"YAML block {idx} in GETTING_STARTED.md failed to parse "
@@ -189,12 +189,15 @@ def test_step3_and_step4_serve_lifecycle_with_noop(noop_routes_yaml: Path) -> No
 
 
 def test_python_snippet_tripwire(guide_text: str) -> None:
-    assert "from switchyard import ChatRequest, SwitchyardRecipes" in guide_text, (
+    assert (
+        "from switchyard import ChatRequest, PassthroughProfileConfig, ProfileSwitchyard"
+        in guide_text
+    ), (
         "Python snippet's imports moved — update conftest.py."
     )
-    assert "SwitchyardRecipes.passthrough_recipe(" in guide_text, (
-        "Python snippet no longer calls passthrough_recipe — update the "
-        "_markdown_docs_passthrough_to_noop fixture in conftest.py."
+    assert "ProfileSwitchyard(PassthroughProfileConfig(" in guide_text, (
+        "Python snippet no longer builds a passthrough profile — update the "
+        "markdown-docs fixture in conftest.py."
     )
 
 

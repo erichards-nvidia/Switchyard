@@ -29,7 +29,7 @@ CTX_ORIGINAL_FORMAT = "_original_format"
 CTX_ORIGINAL_MODEL = "_original_model"
 
 #: Target wire format chosen by a router (e.g. random routing, RouteLLM).
-#: Written by router RequestProcessor implementations; read by
+#: Written by router request-side components; read by
 #: FormatTranslateRequestProcessor.
 CTX_TARGET_FORMAT = "_target_format"
 

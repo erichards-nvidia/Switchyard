@@ -17,8 +17,11 @@ from switchyard.lib.backends import (
     EndpointHealthStatus,
     HealthPoller,
     LatencyServiceLLMBackend,
-    NoOpLLMBackend,
     OpenAiNativeBackend,
+)
+from switchyard.lib.backends.llm_target import (
+    BackendFormat,
+    LlmTarget,
 )
 from switchyard.lib.chat_request import (
     AnthropicChatRequest,
@@ -38,78 +41,57 @@ from switchyard.lib.chat_response import (
     StreamingChatResponse,
 )
 from switchyard.lib.config import (
+    IntakeSinkConfig,
     LatencyServiceBackendConfig,
     LatencyServiceEndpoint,
 )
-from switchyard.lib.factories.deterministic_routing import (
-    DeterministicRoutingConfig,
-    DeterministicRoutingFactory,
-    DeterministicRoutingPresets,
-)
-from switchyard.lib.factories.intake_sink import (
-    IntakePayloadBuilder,
-    IntakeRequestProcessor,
-    IntakeResponseProcessor,
-    IntakeSinkConfig,
-    IntakeSinkFactory,
-)
-from switchyard.lib.factories.oss_router import (
-    OSSRouterConfig,
-    OSSRouterFactory,
-    OSSRouterTier,
-)
-from switchyard.lib.factories.passthrough import (
-    PassthroughConfig,
-    PassthroughFactory,
-)
-from switchyard.lib.factories.plan_execute import (
-    PlanExecuteConfig,
-    PlanExecuteFactory,
-    PlanExecutePresets,
-)
-from switchyard.lib.factories.random_routing import (
-    BackendFormat,
-    LlmTarget,
-    RandomRoutingConfig,
-    RandomRoutingPresets,
-)
-from switchyard.lib.factories.routellm import (
-    RouteLLMConfig,
-    RouteLLMFactory,
-)
-from switchyard.lib.middleware_bundle import MiddlewareBundle
-from switchyard.lib.middleware_registry import MiddlewareRegistry
+from switchyard.lib.processors.intake_payload_builder import IntakePayloadBuilder
+from switchyard.lib.processors.intake_request_processor import IntakeRequestProcessor
+from switchyard.lib.processors.intake_response_processor import IntakeResponseProcessor
 from switchyard.lib.processors.routellm_request_processor import (
     CTX_ROUTELLM_TIER,
     RouteLLMRequestProcessor,
 )
 from switchyard.lib.profiles import (
+    CascadeConfig,
+    CascadeProfileConfig,
+    ClassifierConfig,
+    ContextAwareProfile,
+    DeterministicRoutingConfig,
+    DeterministicRoutingPresets,
+    DeterministicRoutingProfileConfig,
+    LatencyServiceProfileConfig,
+    NoopProfile,
+    NoopProfileConfig,
+    OSSRouterConfig,
+    OSSRouterProfileConfig,
+    OSSRouterTier,
+    PassthroughProfileConfig,
+    PlanExecuteConfig,
+    PlanExecutePresets,
+    PlanExecuteProfileConfig,
     Profile,
     ProfileConfig,
     ProfileConfigError,
     ProfileHooks,
     ProfileInput,
+    ProfileLifecycle,
     ProfileRunner,
+    ProfileSwitchyard,
+    RandomRoutingConfig,
+    RandomRoutingPresets,
+    RandomRoutingProfileConfig,
+    RouteLLMConfig,
+    RouteLLMProfileConfig,
+    TranslateProfileConfig,
     build_profile,
     profile_config,
     profile_config_type,
 )
-from switchyard.lib.recipes import SwitchyardRecipes
-from switchyard.lib.registry import (
-    MiddlewareFactory,
-    lookup,
-    register,
-    registered_names,
-    unregister,
-)
-from switchyard.lib.request_pipeline import RequestPipeline
-from switchyard.lib.resource_cache import ResourceCache
-from switchyard.lib.response_pipeline import ResponsePipeline
 from switchyard.lib.roles import (
     LLMBackend,
-    RequestProcessor,
-    ResponseProcessor,
 )
+from switchyard.lib.route_table import RouteTable
 from switchyard.lib.switchyard import Switchyard
 from switchyard_rust.components import RandomRoutingProcessorConfig
 from switchyard_rust.core import (
@@ -170,40 +152,50 @@ __all__ = [
     "ResponsesChatRequest",
     # Chain infrastructure
     "Switchyard",
-    "SwitchyardRecipes",
-    "RequestProcessor",
     "LLMBackend",
-    "RequestPipeline",
-    "ResourceCache",
-    "ResponseProcessor",
-    "ResponsePipeline",
+    "NoopProfile",
+    "NoopProfileConfig",
+    "CascadeConfig",
+    "CascadeProfileConfig",
+    "ClassifierConfig",
+    "ContextAwareProfile",
+    "DeterministicRoutingConfig",
+    "DeterministicRoutingProfileConfig",
+    "DeterministicRoutingPresets",
+    "LatencyServiceProfileConfig",
+    "OSSRouterConfig",
+    "OSSRouterProfileConfig",
+    "OSSRouterTier",
+    "PassthroughProfileConfig",
+    "PlanExecuteConfig",
+    "PlanExecuteProfileConfig",
+    "PlanExecutePresets",
     "Profile",
     "ProfileConfig",
     "ProfileConfigError",
     "ProfileHooks",
     "ProfileInput",
+    "ProfileLifecycle",
     "ProfileRunner",
+    "ProfileSwitchyard",
+    "RandomRoutingConfig",
+    "RandomRoutingPresets",
+    "RandomRoutingProfileConfig",
+    "RouteLLMConfig",
+    "RouteLLMProfileConfig",
+    "TranslateProfileConfig",
     "build_profile",
     "profile_config",
     "profile_config_type",
     "AnthropicNativeBackend",
-    "NoOpLLMBackend",
     "OpenAiNativeBackend",
     "OpenAIChatEndpoint",
     "AnthropicMessagesEndpoint",
     "ResponsesEndpoint",
     "ModelsEndpoint",
     "build_switchyard_app",
-    # Middleware factory registry
-    "MiddlewareBundle",
-    "MiddlewareFactory",
-    "MiddlewareRegistry",
-    "PassthroughConfig",
-    "PassthroughFactory",
-    "lookup",
-    "register",
-    "registered_names",
-    "unregister",
+    # Route dispatch table
+    "RouteTable",
     # Latency Service usage case
     "EndpointHealth",
     "EndpointHealthStatus",
@@ -215,29 +207,15 @@ __all__ = [
     "IntakeRequestProcessor",
     "IntakeResponseProcessor",
     "IntakeSinkConfig",
-    "IntakeSinkFactory",
     # OSS Router (external-process plugin)
-    "OSSRouterConfig",
-    "OSSRouterFactory",
-    "OSSRouterTier",
     # Random Routing usage case
     "BackendFormat",
-    "RandomRoutingConfig",
     "RandomRoutingProcessorConfig",
-    "RandomRoutingPresets",
     "LlmTarget",
     # Deterministic (LLM-classifier) routing usage case
-    "DeterministicRoutingConfig",
-    "DeterministicRoutingFactory",
-    "DeterministicRoutingPresets",
     # Plan-execute (strong planner + weak executor) usage case
-    "PlanExecuteConfig",
-    "PlanExecuteFactory",
-    "PlanExecutePresets",
     # RouteLLM
     "CTX_ROUTELLM_TIER",
-    "RouteLLMConfig",
-    "RouteLLMFactory",
     "RouteLLMRequestProcessor",
     # Translation engine
     "TranslationEngine",

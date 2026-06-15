@@ -72,21 +72,21 @@ from switchyard.cli.launchers.launcher_runtime import (
 from switchyard.cli.launchers.live_stats_footer import LiveStatsFooter
 from switchyard.cli.launchers.proxy_health_monitor import ProxyHealthMonitor
 from switchyard.cli.route_bundle import (
-    load_route_bundle_registry,
+    load_route_bundle_table,
 )
 from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
-from switchyard.lib.factories.deterministic_routing import (
-    DeterministicRoutingConfig,
-)
-from switchyard.lib.middleware_registry import SwitchyardApp
 from switchyard.lib.processors.model_rewrite_request_processor import (
     ModelRewriteRequestProcessor,
 )
-from switchyard.lib.recipes import SwitchyardRecipes
-from switchyard.lib.registry_builders import build_single_model_registry
-from switchyard.lib.roles import RequestProcessor, ResponseProcessor
+from switchyard.lib.profiles import (
+    DeterministicRoutingConfig,
+)
+from switchyard.lib.route_table import ChainRuntime, SwitchyardApp
+from switchyard.lib.route_table_builders import (
+    build_single_model_table,
+    build_tier_passthrough_switchyard,
+)
 from switchyard.lib.stats_accumulator import StatsAccumulator
-from switchyard.lib.switchyard import Switchyard
 from switchyard.server.shell_tui import ShellTUI
 
 logger = logging.getLogger(__name__)
@@ -156,9 +156,9 @@ def _build_switchyard(
     base_url: str,
     timeout: float | None,
     stats: StatsAccumulator,
-    extra_request_processors: Sequence[RequestProcessor] = (),
-    extra_response_processors: Sequence[ResponseProcessor] = (),
-) -> Switchyard:
+    extra_request_processors: Sequence[Any] = (),
+    extra_response_processors: Sequence[Any] = (),
+) -> ChainRuntime:
     """OpenAI Chat Completions translation chain with live stats.
 
     OpenClaw's ``models.providers.switchyard`` block declares
@@ -168,7 +168,7 @@ def _build_switchyard(
     OpenAI Chat Completions on the way out — same shape Codex uses (no
     Anthropic ``/v1/messages`` probe is meaningful here).
     """
-    return SwitchyardRecipes.llm_target_recipe(
+    return build_tier_passthrough_switchyard(
         LlmTarget(
             id="default",
             model=model,
@@ -177,7 +177,8 @@ def _build_switchyard(
             base_url=base_url,
             timeout_secs=timeout,
         ),
-        stats_accumulator=stats,
+        stats=stats,
+        enable_stats=True,
         extra_request_processors=extra_request_processors,
         extra_response_processors=extra_response_processors,
     )
@@ -439,15 +440,15 @@ def _run_openclaw_with_switchyard(
         )
 
         if stdin_is_tty():
-            from switchyard.lib.middleware_registry import MiddlewareRegistry
-            registry = (
-                switchyard if isinstance(switchyard, MiddlewareRegistry) else None
+            from switchyard.lib.route_table import RouteTable
+            table = (
+                switchyard if isinstance(switchyard, RouteTable) else None
             )
             footer = LiveStatsFooter(
                 stats,
                 display_model,
                 ProxyHealthMonitor(resolved_port),
-                registry=registry,
+                table=table,
             )
             return ShellTUI(
                 command=_openclaw_command(openclaw_bin, openclaw_args),
@@ -504,11 +505,11 @@ def launch_openclaw(
     ``/model`` selection remains effective.
 
     When ``routing_profiles`` is given, the launcher builds a
-    :class:`MiddlewareRegistry` instead of a single chain: ``model`` is
+    :class:`RouteTable` instead of a single chain: ``model`` is
     registered as a tier passthrough, then every entry from the YAML
     file is merged on top (including each tier's ``GET /v1/models``
     catalog hydration). OpenClaw's ``/model`` picker is populated from
-    the merged registry via ``agents.defaults.models``, so YAML-declared
+    the merged table via ``agents.defaults.models``, so YAML-declared
     models appear alongside the launcher-configured one.
 
     Returns the ``openclaw`` process's exit code (or ``127`` if the
@@ -532,27 +533,27 @@ def launch_openclaw(
             f"Routed through Switchyard to {model}.",
         ),
     ]
-    app: SwitchyardApp = build_single_model_registry(model, switchyard)
+    app: SwitchyardApp = build_single_model_table(model, switchyard)
     if routing_profiles is not None:
-        # Wrap the single chain in a MiddlewareRegistry so YAML routes
+        # Wrap the single chain in a RouteTable so YAML routes
         # can merge on top. The launcher's `model` registers as a tier
         # passthrough; YAML entries land alongside (override on id
         # conflict). OpenClaw's /model picker iterates the catalog, so
         # YAML-declared models surface there automatically.
-        from switchyard.lib.middleware_registry import MiddlewareRegistry
-        registry = app
-        assert isinstance(registry, MiddlewareRegistry)
-        yaml_registry = load_route_bundle_registry(
+        from switchyard.lib.route_table import RouteTable
+        table = app
+        assert isinstance(table, RouteTable)
+        yaml_table = load_route_bundle_table(
             routing_profiles,
             stats_accumulator=stats,
         )
-        for sub_model, sub_chain, sub_metadata in yaml_registry.items():
-            registry.register(sub_model, sub_chain, metadata=sub_metadata)
-        for warning in yaml_registry.model_listing_warnings():
-            registry.add_model_listing_warning(warning)
-        app = registry
+        for sub_model, sub_chain, sub_metadata in yaml_table.items():
+            table.register(sub_model, sub_chain, metadata=sub_metadata)
+        for warning in yaml_table.model_listing_warnings():
+            table.add_model_listing_warning(warning)
+        app = table
         catalog_seen = {entry[0] for entry in catalog_entries}
-        for model_id in registry.registered_models():
+        for model_id in table.registered_models():
             if model_id in catalog_seen:
                 continue
             catalog_entries.append(_openclaw_catalog_entry_for_registered_model(
@@ -576,7 +577,7 @@ def _openclaw_catalog_entry_for_deterministic_model(
     config: DeterministicRoutingConfig,
 ) -> OpenClawModelCatalogEntry:
     """Build an OpenClaw catalog entry tailored to a deterministic config."""
-    from switchyard.lib.registry_builders import (
+    from switchyard.lib.route_table_builders import (
         deterministic_routing_virtual_model_id,
     )
 
@@ -621,9 +622,9 @@ def launch_openclaw_deterministic_routing(
 ) -> int:
     """Start a deterministic-routing proxy and run ``openclaw`` against it."""
     from switchyard.cli.model_catalog.model_discovery import fetch_model_ids
-    from switchyard.lib.registry_builders import (
-        build_deterministic_routing_registry,
+    from switchyard.lib.route_table_builders import (
         build_deterministic_routing_switchyard,
+        build_deterministic_routing_table,
         deterministic_routing_virtual_model_id,
     )
 
@@ -640,7 +641,7 @@ def launch_openclaw_deterministic_routing(
     )
     routing_model = deterministic_routing_virtual_model_id(config)
     discovery_fn = None if discovery_disabled else _discovery_fn
-    model_registry = build_deterministic_routing_registry(
+    model_table = build_deterministic_routing_table(
         config,
         stats,
         deterministic_routing_switchyard=switchyard,
@@ -660,7 +661,7 @@ def launch_openclaw_deterministic_routing(
         ),
     ]
     catalog_seen = {entry[0] for entry in catalog_entries}
-    for model_id in model_registry.registered_models():
+    for model_id in model_table.registered_models():
         if model_id in catalog_seen:
             continue
         catalog_entries.append(_openclaw_catalog_entry_for_deterministic_model(
@@ -673,7 +674,7 @@ def launch_openclaw_deterministic_routing(
     # classifier-driven pick. The catalog still exposes the tier models
     # for manual overrides, mirroring the codex deterministic UX.
     return _run_openclaw_with_switchyard(
-        model_registry,
+        model_table,
         display_model=routing_model,
         port=port,
         openclaw_args=openclaw_args,

@@ -35,7 +35,7 @@ from switchyard.cli.routing import (
     require_route_model,
 )
 from switchyard.lib.backends.llm_target import BackendFormat
-from switchyard.lib.factories.random_routing import (
+from switchyard.lib.profiles.random_routing import (
     RandomRoutingConfig,
 )
 from switchyard.server.server_util import load_secrets
@@ -463,7 +463,7 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
         + DeepSeek V4 Flash classifier). Override individual tiers with
         ``--weak-model`` / ``--classifier-model`` / ``--profile``.
       * ``--model X`` — single-tier passthrough to X.
-      * ``--routing-profiles FILE`` (global flag) — YAML-driven multi-chain registry.
+      * ``--routing-profiles FILE`` (global flag) — YAML-driven multi-chain table.
         ``--model`` is optional; falls back to the first YAML route.
 
     Random / latency-aware routing live in the YAML schema.

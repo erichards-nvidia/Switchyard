@@ -15,13 +15,17 @@ from openai.types.chat import ChatCompletion
 from openai.types.chat.chat_completion import Choice
 from openai.types.chat.chat_completion_message import ChatCompletionMessage
 
-from switchyard.lib.factories.latency_service import (
+from switchyard.lib.backends.health_poller import (
     EndpointHealth,
     EndpointHealthStatus,
     HealthPoller,
+)
+from switchyard.lib.backends.latency_service_llm_backend import (
+    LatencyServiceLLMBackend,
+)
+from switchyard.lib.config.latency_service_backend_config import (
     LatencyServiceBackendConfig,
     LatencyServiceEndpoint,
-    LatencyServiceLLMBackend,
 )
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard_rust.core import (

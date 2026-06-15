@@ -25,11 +25,15 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
-from switchyard.lib.factories.latency_service import (
+from switchyard.lib.backends.health_poller import (
     EndpointHealthStatus,
+)
+from switchyard.lib.backends.latency_service_llm_backend import (
+    LatencyServiceLLMBackend,
+)
+from switchyard.lib.config.latency_service_backend_config import (
     LatencyServiceBackendConfig,
     LatencyServiceEndpoint,
-    LatencyServiceLLMBackend,
 )
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard_rust.core import (

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""ResponseProcessor that records per-model token usage into a LiveStatsCollector.
+"""Response-side processor that records per-model token usage into a LiveStatsCollector.
 
 This is the single stats-recording mechanism for the chain when using
 LiveStatsCollector (vs StatsAccumulator). It is format-agnostic (handles
@@ -27,7 +27,6 @@ from anthropic.types import RawMessageStreamEvent
 
 from switchyard.lib.live_stats_collector import LiveStatsCollector
 from switchyard.lib.proxy_context import CTX_PROXY_ACTUAL_MODEL, ProxyContext
-from switchyard.lib.roles import ResponseProcessor
 from switchyard_rust.core import (
     ChatResponse,
     ChatResponseType,
@@ -38,7 +37,7 @@ if TYPE_CHECKING:
     from switchyard.lib.endpoints.base import Endpoint
 
 
-class StatsResponseProcessor(ResponseProcessor):
+class StatsResponseProcessor:
     """Records token usage after each LLM call into a :class:`LiveStatsCollector`.
 
     Non-streaming responses: reads usage directly from the response body.

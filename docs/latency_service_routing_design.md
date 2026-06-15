@@ -230,13 +230,13 @@ own. Precedence is **`Authorization` > `x-api-key` > YAML `api_key`**.
 
 ## Observability
 
-When `enable_stats` is `true` (the default), the `LatencyServiceFactory` wires a
+When `enable_stats` is `true` (the default), `LatencyServiceProfileConfig` wires a
 `StatsRequestProcessor` + `StatsResponseProcessor` pair sharing one `StatsAccumulator`.
-Because `LatencyServiceLLMBackend` is a Python-only backend, it can't be wrapped by the
-Rust-native `StatsLlmBackend`; instead it records success / error / call-latency in-place
-into the same accumulator the response processor records token usage into. It also sets
-`ctx.selected_model` and `ctx.backend_call_latency_ms` so per-endpoint attribution and
-routing-overhead figures land correctly on `/metrics`.
+Because `LatencyServiceLLMBackend` is a Python-only backend, profile assembly cannot wrap
+it with the Rust-native `StatsLlmBackend`; instead it records success / error /
+call-latency in-place into the same accumulator the response processor records token usage
+into. It also sets `ctx.selected_model` and `ctx.backend_call_latency_ms` so per-endpoint
+attribution and routing-overhead figures land correctly on `/metrics`.
 
 The backend publishes its in-memory health cache and poll-loop health to `/metrics`:
 
@@ -284,6 +284,6 @@ useful as a readiness gate during startup.
 | `switchyard/lib/endpoints/upstream_error_log.py` | Structured per-attempt failure log (`switchyard.upstream_errors`, Loki). |
 | `switchyard/lib/backends/health_poller.py` | `EndpointHealthStatus`, `EndpointHealth`, `HealthPoller` daemon. |
 | `switchyard/lib/config/latency_service_backend_config.py` | `LatencyServiceEndpoint`, `LatencyServiceBackendConfig`. |
-| `switchyard/lib/factories/latency_service/factory.py` | `LatencyServiceFactory` — chain assembly + stats wiring; registers `"latency_service"`. |
+| `switchyard/lib/profiles/latency_service.py` | `LatencyServiceProfileConfig` — profile assembly + stats wiring. |
 | `tests/test_latency_service_llm_backend.py` | Selection, retry, tier-preference tests. |
 | `tests/test_latency_service_health_metrics.py` | Poller and metrics tests. |

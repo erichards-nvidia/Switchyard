@@ -1,24 +1,11 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Unit tests for NoOpLLMBackend."""
+"""Unit tests for the no-op profile."""
 
-import pytest
-
-from switchyard.lib.backends.noop_llm_backend import NoOpLLMBackend
-from switchyard.lib.proxy_context import ProxyContext
-from switchyard.lib.recipes import SwitchyardRecipes
+from switchyard.lib.profiles import NoopProfile, NoopProfileConfig, ProfileSwitchyard
 from switchyard_rust.core import ChatRequest, ChatResponseType, response_type_matches
-
-
-@pytest.fixture()
-def backend() -> NoOpLLMBackend:
-    return NoOpLLMBackend()
-
-
-@pytest.fixture()
-def ctx() -> ProxyContext:
-    return ProxyContext()
+from switchyard_rust.profiles import ProfileInput
 
 
 def _openai_request(*, stream: bool = False) -> ChatRequest:
@@ -33,69 +20,48 @@ def _anthropic_request() -> ChatRequest:
     )
 
 
-class TestNoOpLLMBackendNonStreaming:
-    async def test_returns_completion_response(
-        self,
-        backend: NoOpLLMBackend,
-        ctx: ProxyContext,
-    ) -> None:
-        resp = await backend.call(ctx, _openai_request(stream=False))
+class TestNoOpProfileNonStreaming:
+    async def test_returns_completion_response(self) -> None:
+        profile = NoopProfileConfig().build()
+        resp = await profile.run(ProfileInput(_openai_request(stream=False)))
         assert response_type_matches(resp, ChatResponseType.OPENAI_COMPLETION)
 
-    async def test_completion_has_pong_content(
-        self,
-        backend: NoOpLLMBackend,
-        ctx: ProxyContext,
-    ) -> None:
-        resp = await backend.call(ctx, _openai_request(stream=False))
+    async def test_completion_has_pong_content(self) -> None:
+        profile = NoopProfileConfig().build()
+        resp = await profile.run(ProfileInput(_openai_request(stream=False)))
         assert response_type_matches(resp, ChatResponseType.OPENAI_COMPLETION)
         assert resp.body["choices"][0]["message"]["content"] == "pong"
 
-    async def test_completion_is_valid_chat_completion(
-        self,
-        backend: NoOpLLMBackend,
-        ctx: ProxyContext,
-    ) -> None:
-        resp = await backend.call(ctx, _openai_request(stream=False))
+    async def test_completion_is_valid_chat_completion(self) -> None:
+        profile = NoopProfileConfig().build()
+        resp = await profile.run(ProfileInput(_openai_request(stream=False)))
         assert response_type_matches(resp, ChatResponseType.OPENAI_COMPLETION)
         assert resp.body["object"] == "chat.completion"
         assert resp.body["choices"][0]["finish_reason"] == "stop"
 
-    async def test_accepts_anthropic_request(
-        self,
-        backend: NoOpLLMBackend,
-        ctx: ProxyContext,
-    ) -> None:
+    async def test_accepts_anthropic_request(self) -> None:
         """Translates non-OpenAI request formats before generating the response."""
-        resp = await backend.call(ctx, _anthropic_request())
+        profile = NoopProfileConfig().build()
+        resp = await profile.run(ProfileInput(_anthropic_request()))
         assert response_type_matches(resp, ChatResponseType.OPENAI_COMPLETION)
         assert resp.body["choices"][0]["message"]["content"] == "pong"
 
 
-class TestNoOpLLMBackendStreaming:
-    async def test_returns_streaming_response(
-        self,
-        backend: NoOpLLMBackend,
-        ctx: ProxyContext,
-    ) -> None:
-        resp = await backend.call(ctx, _openai_request(stream=True))
+class TestNoOpProfileStreaming:
+    async def test_returns_streaming_response(self) -> None:
+        profile = NoopProfileConfig().build()
+        resp = await profile.run(ProfileInput(_openai_request(stream=True)))
         assert response_type_matches(resp, ChatResponseType.OPENAI_STREAM)
 
-    async def test_stream_yields_chunks(
-        self,
-        backend: NoOpLLMBackend,
-        ctx: ProxyContext,
-    ) -> None:
-        resp = await backend.call(ctx, _openai_request(stream=True))
+    async def test_stream_yields_chunks(self) -> None:
+        profile = NoopProfileConfig().build()
+        resp = await profile.run(ProfileInput(_openai_request(stream=True)))
         chunks = [chunk async for chunk in resp.stream]
         assert len(chunks) >= 1
 
-    async def test_stream_contains_pong(
-        self,
-        backend: NoOpLLMBackend,
-        ctx: ProxyContext,
-    ) -> None:
-        resp = await backend.call(ctx, _openai_request(stream=True))
+    async def test_stream_contains_pong(self) -> None:
+        profile = NoopProfileConfig().build()
+        resp = await profile.run(ProfileInput(_openai_request(stream=True)))
         contents: list[str] = []
         async for chunk in resp.stream:
             for choice in chunk.choices:
@@ -105,17 +71,38 @@ class TestNoOpLLMBackendStreaming:
 
 
 class TestNoOpRecipe:
-    def test_noop_recipe_returns_switchyard(self) -> None:
-        from switchyard.lib.switchyard import Switchyard
-
-        sy = SwitchyardRecipes.noop_recipe()
-        assert isinstance(sy, Switchyard)
+    def test_noop_recipe_returns_profile_backed_switchyard_adapter(self) -> None:
+        sy = ProfileSwitchyard(NoopProfileConfig().build())
+        assert isinstance(sy, ProfileSwitchyard)
 
     async def test_noop_recipe_end_to_end(self) -> None:
-        from switchyard.lib.switchyard import Switchyard
-
-        sy = SwitchyardRecipes.noop_recipe()
-        assert isinstance(sy, Switchyard)
-        # sy.call() runs the full chain including the Rust-backed translation engine.
+        sy = ProfileSwitchyard(NoopProfileConfig().build())
+        # ``sy.call()`` preserves the serving contract while no-op construction
+        # now goes through the Profile abstraction instead of a backend pipeline.
         resp = await sy.call(_openai_request(stream=False))
         assert resp["choices"][0]["message"]["content"] == "pong"
+
+
+class TestNoOpProfile:
+    def test_config_builds_noop_profile(self) -> None:
+        profile = NoopProfileConfig().build()
+        assert isinstance(profile, NoopProfile)
+
+    async def test_profile_run_returns_completion_response(self) -> None:
+        profile = NoopProfileConfig().build()
+
+        resp = await profile.run(ProfileInput(_openai_request(stream=False)))
+
+        assert response_type_matches(resp, ChatResponseType.OPENAI_COMPLETION)
+        assert resp.body["choices"][0]["message"]["content"] == "pong"
+
+    async def test_profile_process_and_rprocess_are_explicit_hooks(self) -> None:
+        profile = NoopProfileConfig().build()
+        profile_input = ProfileInput(_openai_request(stream=False))
+        response = await profile.run(profile_input)
+
+        processed = await profile.process(profile_input)
+        processed_response = await profile.rprocess(processed, response)
+
+        assert processed.request.model == "noop"
+        assert processed_response is response

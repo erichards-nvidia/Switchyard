@@ -28,7 +28,7 @@ from switchyard.lib.endpoints.base import Endpoint as NemoSwitchyardEndpoint
 from switchyard.lib.switchyard import Switchyard
 
 if TYPE_CHECKING:
-    from switchyard.lib.middleware_registry import MiddlewareRegistry
+    from switchyard.lib.route_table import RouteTable
 
 
 class InboundFormat(Enum):
@@ -333,7 +333,7 @@ def resolve_port(default: int = 4000) -> int:
 
 def build_and_serve(
     args: argparse.Namespace,
-    switchyard: Switchyard | MiddlewareRegistry,
+    switchyard: Switchyard | RouteTable,
     *,
     inbound_default: str = "openai",
     disable_backend_streaming: bool = False,
@@ -351,7 +351,7 @@ def build_and_serve(
 
     Args:
         args: Parsed CLI namespace.
-        switchyard: Already-built chain or registry to serve.
+        switchyard: Already-built chain or table to serve.
         inbound_default: Unused — always registers all inbound formats.
         disable_backend_streaming: Unused — kept for signature compatibility.
         extra_endpoints: Additional endpoint modules to register after the defaults.

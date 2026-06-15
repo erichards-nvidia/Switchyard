@@ -9,18 +9,15 @@ from dataclasses import dataclass
 from typing import cast
 
 from switchyard.cli.config.user_config import LaunchRouteConfig
-from switchyard.lib.factories.deterministic_routing import (
+from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
+from switchyard.lib.profiles import (
     DeterministicRoutingConfig,
     DeterministicRoutingPresets,
-    ProfileName,
-)
-from switchyard.lib.factories.plan_execute import (
     PlanExecuteConfig,
     PlanExecutePresets,
 )
-from switchyard.lib.factories.random_routing import (
-    BackendFormat,
-    LlmTarget,
+from switchyard.lib.profiles.deterministic_routing_config import ProfileName
+from switchyard.lib.profiles.random_routing import (
     RandomRoutingConfig,
 )
 

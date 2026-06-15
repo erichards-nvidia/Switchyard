@@ -205,17 +205,17 @@ class TestRoutesByDefault:
         from switchyard.cli.launchers.codex_cli_launcher import (
             launch_codex_deterministic_routing,
         )
-        from switchyard.lib.factories.deterministic_routing import (
+        from switchyard.lib.profiles import (
             DeterministicRoutingPresets,
         )
-        from switchyard.lib.registry_builders import (
+        from switchyard.lib.route_table_builders import (
             deterministic_routing_virtual_model_id,
         )
 
         config = DeterministicRoutingPresets.coding_agent_default(api_key="sk-test")
         captured: dict = {}
 
-        def fake_run(_registry, **kwargs):
+        def fake_run(_table, **kwargs):
             captured.update(kwargs)
             return 0
 

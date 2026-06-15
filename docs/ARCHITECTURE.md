@@ -7,15 +7,18 @@ Switchyard is built around a composable chain that processes every request and r
 Every request flows through this shape:
 
 ```
-RequestProcessor* → LLMBackend → ResponseProcessor* → TranslationEngine
-    (0+)           (exactly 1)      (0+)             (exactly 1)
+request-side component* → LLMBackend → response-side component* → TranslationEngine
+        (0+)           (exactly 1)          (0+)             (exactly 1)
 ```
 
-Each role has a single async method. Asterisks mean "zero or more" — you can chain multiple processors.
+Request-side and response-side components are plain async objects with a
+`process(...)` method. `LLMBackend` remains the shared role abstraction for the
+upstream call. Asterisks mean "zero or more" — you can chain multiple
+components.
 
-## Roles
+## Stages
 
-### 1. RequestProcessor
+### 1. Request-side component
 
 **Method:** `async process(ctx: ProxyContext, request: ChatRequest) -> ChatRequest`
 
@@ -27,14 +30,13 @@ Runs *before* the LLM call. Examples:
 - **Authentication** — validate tokens, enrich context
 - **Request validation** — ensure required fields are present
 
-Multiple processors chain: output of one becomes input to the next.
+Multiple request-side components chain: output of one becomes input to the next.
 
 ```python
 from switchyard import ChatRequest
-from switchyard.lib.roles import RequestProcessor
 from switchyard.lib.proxy_context import ProxyContext
 
-class CustomRequestProcessor(RequestProcessor):
+class CustomRequestComponent:
     async def process(self, ctx: ProxyContext, request: ChatRequest) -> ChatRequest:
         # Store original request for logging
         ctx.metadata["original_model"] = request.body.get("model")
@@ -54,7 +56,7 @@ Runs the actual LLM API call. Always exactly one per chain. Examples:
 
 - **OpenAI backend** — calls `/v1/chat/completions`
 - **Anthropic backend** — calls Claude API
-- **Multi-backend** — picks a backend based on `ctx.metadata` from a preceding RequestProcessor
+- **Multi-backend** — picks a backend based on `ctx.metadata` from preceding request-side work
 - **Custom backend** — calls your own LLM service
 
 The backend receives a Rust-backed `ChatRequest` tagged with a `ChatRequestType` and returns a Rust-backed `ChatResponse` tagged with a `ChatResponseType`.
@@ -70,7 +72,7 @@ class CustomLLMBackend(LLMBackend):
         pass
 ```
 
-### 3. ResponseProcessor
+### 3. Response-side component
 
 **Method:** `async process(ctx: ProxyContext, response: ChatResponse) -> ChatResponse`
 
@@ -81,10 +83,10 @@ Runs *after* the LLM call. Examples:
 - **Response filtering** — redact sensitive content
 - **Usage tracking** — accumulate cost estimates
 
-Multiple processors chain: output of one becomes input to the next.
+Multiple response-side components chain: output of one becomes input to the next.
 
 ```python
-class CustomResponseProcessor(ResponseProcessor):
+class CustomResponseComponent:
     async def process(self, ctx: ProxyContext, response: ChatResponse) -> ChatResponse:
         # Log to your system
         print(f"Response took {ctx.metadata.get('latency_ms')} ms")
@@ -174,12 +176,10 @@ response = await switchyard.call(request)
 
 ## Building Custom Components
 
-### Custom RequestProcessor
+### Custom request-side component
 
 ```python
-from switchyard.lib.roles import RequestProcessor
-
-class RateLimitProcessor(RequestProcessor):
+class RateLimitComponent:
     def __init__(self, tokens_per_minute: int):
         self.tokens_per_minute = tokens_per_minute
     
@@ -206,37 +206,37 @@ class MyCustomBackend(LLMBackend):
         return ChatResponse.openai_completion(response_dict)
 ```
 
-## Recipes
+## Profiles
 
-Instead of wiring components manually, use pre-built **recipes**:
+Instead of wiring components manually, build a typed profile config and adapt
+it through `ProfileSwitchyard` when serving through the existing Python
+endpoints:
 
 ```python
-from switchyard import SwitchyardRecipes
-
-# Passthrough: single OpenAI-compatible backend
-switchyard = SwitchyardRecipes.passthrough_recipe(
-    api_key="sk-...",
-    base_url="https://api.openai.com/v1",
+from switchyard import (
+    PassthroughProfileConfig,
+    ProfileSwitchyard,
+    RandomRoutingProfileConfig,
 )
 
+# Passthrough: single OpenAI-compatible backend
+switchyard = ProfileSwitchyard(PassthroughProfileConfig(
+    api_key="sk-...",
+    base_url="https://api.openai.com/v1",
+).build())
+
 # Random routing: weighted strong/weak coin
-switchyard = SwitchyardRecipes.random_routing_recipe(random_config)        # RandomRoutingConfig
-
-# Cascade: signal-driven weak/strong escalation per request
-switchyard = SwitchyardRecipes.cascade_recipe(cascade_config)              # CascadeConfig
-
-# LLM-as-classifier: a classifier LLM picks the tier per request
-switchyard = SwitchyardRecipes.deterministic_routing_recipe(routing_config)  # DeterministicRoutingConfig
+switchyard = ProfileSwitchyard(RandomRoutingProfileConfig(random_config).build())
 ```
 
-See `switchyard/lib/recipes.py` for all available recipes.
+Route YAML and launchers use the same profile-backed construction helpers.
 
 ## Metadata Context
 
 Each request carries a `ProxyContext` with a `metadata` dict. Use it to pass data between chain stages:
 
 ```python
-class RoutingProcessor(RequestProcessor):
+class RoutingComponent:
     async def process(self, ctx, request):
         # Store routing decision
         ctx.metadata["chosen_backend"] = "anthropic"

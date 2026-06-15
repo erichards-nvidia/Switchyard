@@ -1,43 +1,67 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Python bindings for concrete response processors.
-
-use std::sync::Arc;
+//! Python bindings for concrete response-side components.
 
 use pyo3::prelude::*;
 use switchyard_components::{IntakeResponseProcessor, StatsResponseProcessor};
-use switchyard_core::ResponseProcessor;
 
 use super::config::PyIntakeSinkConfig;
 use super::stats::PyStatsAccumulator;
-use crate::core_bindings::roles::PyResponseProcessor;
+use crate::core_bindings::context::PyProxyContext;
+use crate::core_bindings::response::PyChatResponse;
 use crate::errors::py_core_error;
 
-#[pyclass(
-    name = "StatsResponseProcessor",
-    extends = PyResponseProcessor,
-    skip_from_py_object
-)]
+#[pyclass(name = "StatsResponseProcessor", skip_from_py_object)]
 #[derive(Clone, Debug)]
 pub(crate) struct PyStatsResponseProcessor {
+    inner: StatsResponseProcessor,
     accumulator: PyStatsAccumulator,
 }
 
 #[pymethods]
 impl PyStatsResponseProcessor {
     #[new]
-    fn py_new(accumulator: PyRef<'_, PyStatsAccumulator>) -> PyClassInitializer<Self> {
+    fn py_new(accumulator: PyRef<'_, PyStatsAccumulator>) -> Self {
         let accumulator = PyStatsAccumulator::from_core(accumulator.clone_core());
-        let processor: Arc<dyn ResponseProcessor> =
-            Arc::new(StatsResponseProcessor::new(accumulator.clone_core()));
-        PyClassInitializer::from(PyResponseProcessor::from_native(processor))
-            .add_subclass(Self { accumulator })
+        Self {
+            inner: StatsResponseProcessor::new(accumulator.clone_core()),
+            accumulator,
+        }
     }
 
     #[getter]
     fn accumulator(&self) -> PyStatsAccumulator {
         self.accumulator.clone()
+    }
+
+    fn startup<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        pyo3_async_runtimes::tokio::future_into_py(py, async { Ok(()) })
+    }
+
+    fn shutdown<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        pyo3_async_runtimes::tokio::future_into_py(py, async { Ok(()) })
+    }
+
+    fn process<'py>(
+        &self,
+        py: Python<'py>,
+        ctx: PyRef<'_, PyProxyContext>,
+        mut response: PyRefMut<'_, PyChatResponse>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let processor = self.inner.clone();
+        let mut lease = ctx.lease()?;
+        let response = response.take_core(py)?;
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            let result = processor.process(lease.context_mut()?, response).await;
+            let restore_result = lease.restore();
+            let response = result.map_err(py_core_error)?;
+            restore_result?;
+            Python::attach(|py| {
+                Py::new(py, PyChatResponse::from_core(py, response)?)
+                    .map(|response| response.into_any())
+            })
+        })
     }
 
     fn get_endpoint(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
@@ -53,33 +77,58 @@ impl PyStatsResponseProcessor {
     }
 }
 
-#[pyclass(
-    name = "IntakeResponseProcessor",
-    extends = PyResponseProcessor,
-    skip_from_py_object
-)]
+#[pyclass(name = "IntakeResponseProcessor", skip_from_py_object)]
 #[derive(Clone, Debug)]
 pub(crate) struct PyIntakeResponseProcessor {
+    inner: IntakeResponseProcessor,
     config: PyIntakeSinkConfig,
 }
 
 #[pymethods]
 impl PyIntakeResponseProcessor {
     #[new]
-    fn py_new(config: PyRef<'_, PyIntakeSinkConfig>) -> PyResult<PyClassInitializer<Self>> {
+    fn py_new(config: PyRef<'_, PyIntakeSinkConfig>) -> PyResult<Self> {
         let config = PyIntakeSinkConfig::from_core(config.clone_core());
-        let processor: Arc<dyn ResponseProcessor> = Arc::new(
-            IntakeResponseProcessor::with_http_sink(config.clone_core()).map_err(py_core_error)?,
-        );
-        Ok(
-            PyClassInitializer::from(PyResponseProcessor::from_native(processor))
-                .add_subclass(Self { config }),
-        )
+        let inner =
+            IntakeResponseProcessor::with_http_sink(config.clone_core()).map_err(py_core_error)?;
+        Ok(Self { inner, config })
     }
 
     #[getter]
     fn config(&self) -> PyIntakeSinkConfig {
         self.config.clone()
+    }
+
+    fn startup<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        pyo3_async_runtimes::tokio::future_into_py(py, async { Ok(()) })
+    }
+
+    fn shutdown<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let processor = self.inner.clone();
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            processor.shutdown().await.map_err(py_core_error)
+        })
+    }
+
+    fn process<'py>(
+        &self,
+        py: Python<'py>,
+        ctx: PyRef<'_, PyProxyContext>,
+        mut response: PyRefMut<'_, PyChatResponse>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let processor = self.inner.clone();
+        let mut lease = ctx.lease()?;
+        let response = response.take_core(py)?;
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            let result = processor.process(lease.context_mut()?, response).await;
+            let restore_result = lease.restore();
+            let response = result.map_err(py_core_error)?;
+            restore_result?;
+            Python::attach(|py| {
+                Py::new(py, PyChatResponse::from_core(py, response)?)
+                    .map(|response| response.into_any())
+            })
+        })
     }
 
     fn __repr__(&self) -> &'static str {

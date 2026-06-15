@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for YAML route-bundle registry construction."""
+"""Tests for YAML route-bundle table construction."""
 
 import argparse
 import sys
@@ -12,11 +12,10 @@ import pytest
 import switchyard.cli.switchyard_cli as cli
 from switchyard.cli.route_bundle import (
     RouteBundleConfigError,
-    build_route_bundle_registry,
+    build_route_bundle_table,
 )
-from switchyard.lib.middleware_registry import MiddlewareRegistry
 from switchyard.lib.proxy_context import ProxyContext
-from switchyard.lib.roles import RequestProcessor, ResponseProcessor
+from switchyard.lib.route_table import RouteTable
 from switchyard_rust.core import ChatRequest, ChatResponse
 
 
@@ -44,12 +43,12 @@ def _random_processor(chain: object) -> Any:
     )
 
 
-class _NoopRequestProcessor(RequestProcessor):
+class _NoopRequestProcessor:
     async def process(self, _ctx: ProxyContext, request: ChatRequest) -> ChatRequest:
         return request
 
 
-class _NoopResponseProcessor(ResponseProcessor):
+class _NoopResponseProcessor:
     async def process(self, _ctx: ProxyContext, response: ChatResponse) -> ChatResponse:
         return response
 
@@ -59,7 +58,7 @@ def test_random_route_bundle_registers_model_keys_and_applies_defaults(
 ) -> None:
     monkeypatch.setenv("ROUTE_BUNDLE_KEY", "sk-default")
 
-    registry = build_route_bundle_registry({
+    table = build_route_bundle_table({
         "defaults": {
             "api_key": "${ROUTE_BUNDLE_KEY}",
             "base_url": "https://example.invalid/v1",
@@ -87,7 +86,7 @@ def test_random_route_bundle_registers_model_keys_and_applies_defaults(
     # Unified ordering: YAML route key first, then tier passthroughs.
     # Catalog hydration is always attempted; the stubbed catalog is empty here,
     # so only configured tier models register.
-    assert registry.registered_models() == [
+    assert table.registered_models() == [
         "A",         # A's virtual routing-policy id (YAML key)
         "model-1",   # A's strong tier
         "model-2",   # A's weak tier
@@ -95,8 +94,9 @@ def test_random_route_bundle_registers_model_keys_and_applies_defaults(
         "model-3",   # B's strong tier
         "model-4",   # B's weak tier
     ]
+    assert table.default_model() == "A"
 
-    route_a = _random_processor(registry.lookup_switchyard("A"))
+    route_a = _random_processor(table.lookup_switchyard("A"))
     assert route_a.config.strong.model == "model-1"
     assert route_a.config.strong.api_key == "sk-default"
     assert route_a.config.strong.endpoint.base_url == "https://example.invalid/v1"
@@ -104,14 +104,14 @@ def test_random_route_bundle_registers_model_keys_and_applies_defaults(
     assert route_a.config.weak.api_key == "sk-weak"
     assert route_a.config.strong_probability == 0.7
 
-    route_b = _random_processor(registry.lookup_switchyard("B"))
+    route_b = _random_processor(table.lookup_switchyard("B"))
     assert route_b.config.strong.model == "model-3"
     assert route_b.config.weak.model == "model-4"
     assert route_b.config.strong_probability == 0.2
 
 
 def test_route_bundle_infers_routellm_when_classifier_options_are_present() -> None:
-    registry = build_route_bundle_registry({
+    table = build_route_bundle_table({
         "routes": {
             "A": {
                 "strong": {"model": "strong-a"},
@@ -139,18 +139,21 @@ def test_route_bundle_infers_routellm_when_classifier_options_are_present() -> N
 
     processors = [
         component
-        for model in registry.registered_models()
-        for component in registry.lookup_switchyard(model).iter_components()
+        for model in table.registered_models()
+        for component in table.lookup_switchyard(model).iter_components()
         if isinstance(component, RouteLLMRequestProcessor)
     ]
 
     assert len(processors) == 2
-    assert processors[0]._cache_key == processors[1]._cache_key
+    assert [processor._config.classifier_model for processor in processors] == [
+        "shared-classifier",
+        "shared-classifier",
+    ]
 
 
 def test_route_bundle_rejects_missing_environment_variable() -> None:
     with pytest.raises(RouteBundleConfigError, match="MISSING_ROUTE_KEY"):
-        build_route_bundle_registry({
+        build_route_bundle_table({
             "defaults": {"api_key": "${MISSING_ROUTE_KEY}"},
             "routes": {"A": "model-a"},
         })
@@ -180,14 +183,14 @@ def test_route_bundle_rejects_unknown_route_keys(
     match: str,
 ) -> None:
     with pytest.raises(RouteBundleConfigError, match=match):
-        build_route_bundle_registry({"routes": {"bad": route}})
+        build_route_bundle_table({"routes": {"bad": route}})
 
 
 def test_empty_route_mapping_registers_noop() -> None:
-    registry = build_route_bundle_registry({"routes": {"noop": {}}})
+    table = build_route_bundle_table({"routes": {"noop": {}}})
 
-    assert registry.registered_models() == ["noop"]
-    assert registry.registered_model_entries()[0]["switchyard"]["recipe"] == "noop"
+    assert table.registered_models() == ["noop"]
+    assert table.registered_model_entries()[0]["switchyard"]["profile"] == "noop"
 
 
 def test_random_routing_hydrates_tier_and_catalog_models(
@@ -197,7 +200,7 @@ def test_random_routing_hydrates_tier_and_catalog_models(
 
     Registers each configured tier model + each tier's catalog model + the
     virtual routing-policy id (the route's YAML key). One YAML route expands
-    into the same N+1 shape ``build_random_routing_registry`` produces for the
+    into the same N+1 shape ``build_random_routing_table`` produces for the
     Claude/Codex launchers.
     """
     monkeypatch.setattr(
@@ -209,7 +212,7 @@ def test_random_routing_hydrates_tier_and_catalog_models(
         ),
     )
 
-    registry = build_route_bundle_registry({
+    table = build_route_bundle_table({
         "routes": {
             "switchyard-route": {
                 "type": "random_routing",
@@ -230,14 +233,14 @@ def test_random_routing_hydrates_tier_and_catalog_models(
     })
 
     # Unified ordering: YAML route key first, tier passthroughs + catalog after.
-    assert registry.registered_models() == [
+    assert table.registered_models() == [
         "switchyard-route",
         "strong/model",
         "weak/model",
         "catalog/extra",
         "catalog/weak-extra",
     ]
-    assert registry.default_model() == "switchyard-route"
+    assert table.default_model() == "switchyard-route"
 
 
 def test_model_route_aliases_under_route_key(
@@ -247,14 +250,14 @@ def test_model_route_aliases_under_route_key(
 
     It registers only under the route's YAML key (the friendly alias); the
     upstream ``target.model`` is what the backend calls, not a separate
-    registry entry, and no catalog is hydrated even if the upstream has one.
+    table entry, and no catalog is hydrated even if the upstream has one.
     """
     monkeypatch.setattr(
         "switchyard.cli.route_bundle.fetch_model_ids",
         lambda base_url, api_key: ["catalog/a", "catalog/b"],
     )
 
-    registry = build_route_bundle_registry({
+    table = build_route_bundle_table({
         "routes": {
             "configured-route": {
                 "type": "model",
@@ -268,8 +271,8 @@ def test_model_route_aliases_under_route_key(
     })
 
     # Only the alias key registers — no `primary/model`, no catalog entries.
-    assert registry.registered_models() == ["configured-route"]
-    assert registry.default_model() == "configured-route"
+    assert table.registered_models() == ["configured-route"]
+    assert table.default_model() == "configured-route"
 
 
 def test_passthrough_route_hydrates_catalog(
@@ -285,7 +288,7 @@ def test_passthrough_route_hydrates_catalog(
         lambda base_url, api_key: ["catalog/x", "catalog/y"],
     )
 
-    registry = build_route_bundle_registry({
+    table = build_route_bundle_table({
         "routes": {
             "openai-passthrough": {
                 "type": "passthrough",
@@ -295,12 +298,33 @@ def test_passthrough_route_hydrates_catalog(
         },
     })
 
-    assert registry.registered_models() == [
+    assert table.registered_models() == [
         "openai-passthrough",
         "catalog/x",
         "catalog/y",
     ]
-    assert registry.default_model() == "openai-passthrough"
+    assert table.default_model() == "openai-passthrough"
+
+
+def test_route_bundle_keeps_first_passthrough_route_as_default() -> None:
+    """Later discovered-route merges must not override the advertised default."""
+    table = build_route_bundle_table({
+        "routes": {
+            "first-route": {
+                "type": "passthrough",
+                "api_key": "k-first",
+                "base_url": "https://first.example/v1",
+            },
+            "second-route": {
+                "type": "passthrough",
+                "api_key": "k-second",
+                "base_url": "https://second.example/v1",
+            },
+        },
+    })
+
+    assert table.registered_models() == ["first-route", "second-route"]
+    assert table.default_model() == "first-route"
 
 
 def test_passthrough_route_preserves_warning_when_catalog_fetch_fails(
@@ -314,7 +338,7 @@ def test_passthrough_route_preserves_warning_when_catalog_fetch_fails(
         fail_catalog,
     )
 
-    registry = build_route_bundle_registry({
+    table = build_route_bundle_table({
         "routes": {
             "configured-route": {
                 "type": "passthrough",
@@ -324,9 +348,9 @@ def test_passthrough_route_preserves_warning_when_catalog_fetch_fails(
         },
     })
 
-    assert registry.registered_models() == ["configured-route"]
-    assert registry.default_model() == "configured-route"
-    assert registry.model_listing_warnings() == [
+    assert table.registered_models() == ["configured-route"]
+    assert table.default_model() == "configured-route"
+    assert table.model_listing_warnings() == [
         "Model discovery failed for https://primary.example/v1: catalog timed out"
     ]
 
@@ -338,7 +362,7 @@ def test_random_routing_with_empty_catalog_registers_only_tier_passthroughs() ->
     weak as direct overrides for the random-routing default, even when the
     upstream ``/v1/models`` catalog is empty or unreachable.
     """
-    registry = build_route_bundle_registry({
+    table = build_route_bundle_table({
         "routes": {
             "switchyard-route": {
                 "type": "random_routing",
@@ -359,30 +383,30 @@ def test_random_routing_with_empty_catalog_registers_only_tier_passthroughs() ->
 
     # Unified ordering: YAML route key first, then tier passthroughs.
     # No catalog entries (empty catalog).
-    assert registry.registered_models() == [
+    assert table.registered_models() == [
         "switchyard-route",
         "strong/model",
         "weak/model",
     ]
-    assert registry.default_model() == "switchyard-route"
+    assert table.default_model() == "switchyard-route"
 
 
 def test_route_bundle_threads_extra_processors_through_routes() -> None:
     request_processor = _NoopRequestProcessor()
     response_processor = _NoopResponseProcessor()
 
-    registry = build_route_bundle_registry(
+    table = build_route_bundle_table(
         {"routes": {"noop": {"type": "noop"}}},
         pre_routing_request_processors=[request_processor],
         extra_response_processors=[response_processor],
     )
 
-    components = registry.lookup_switchyard("noop").iter_components()
+    components = table.lookup_switchyard("noop").iter_components()
     assert request_processor in components
     assert response_processor in components
 
 
-def test_serve_subcommand_hands_registry_to_server(
+def test_serve_subcommand_hands_table_to_server(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
 ) -> None:
@@ -408,7 +432,7 @@ def test_serve_subcommand_hands_registry_to_server(
     ])
     args.func(args)
 
-    assert isinstance(captured["switchyard"], MiddlewareRegistry)
+    assert isinstance(captured["switchyard"], RouteTable)
     assert captured["switchyard"].registered_models() == ["noop"]
     assert captured["args"].port == 4555
     assert captured["kwargs"] == {"inbound_default": "both"}
@@ -629,12 +653,12 @@ class TestDeterministicRouteType:
         }
 
     def test_registers_route_key_and_tier_passthroughs(self):
-        from switchyard.cli.route_bundle import build_route_bundle_registry
-        registry = build_route_bundle_registry(self._bundle())
+        from switchyard.cli.route_bundle import build_route_bundle_table
+        table = build_route_bundle_table(self._bundle())
         # Unified ordering: route key first as the deterministic virtual id,
         # tier models registered as direct passthroughs after. The classifier
         # tier is internal-only and never registered.
-        assert registry.registered_models() == [
+        assert table.registered_models() == [
             "myrouter/llm-classifier",
             "openai/gpt-5.2",
             "nvidia/nemotron-3-super",
@@ -646,7 +670,7 @@ class TestDeterministicRouteType:
         tier still gets ``cache_control`` breakpoints injected. OpenAI tiers
         stay bare. Distinct from the DeterministicRoutingFactory path.
         """
-        from switchyard.cli.route_bundle import build_route_bundle_registry
+        from switchyard.cli.route_bundle import build_route_bundle_table
         from switchyard.lib.backends.anthropic_cache_breakpoint_backend import (
             AnthropicCacheBreakpointBackend,
         )
@@ -661,8 +685,8 @@ class TestDeterministicRouteType:
             "base_url": "https://weak.invalid/v1",
             "format": "anthropic",
         }
-        registry = build_route_bundle_registry(bundle)
-        switchyard = registry.lookup_switchyard("myrouter/llm-classifier")
+        table = build_route_bundle_table(bundle)
+        switchyard = table.lookup_switchyard("myrouter/llm-classifier")
         backend = next(
             c for c in switchyard.iter_components()
             if isinstance(c, DeterministicRoutingLLMBackend)
@@ -678,39 +702,37 @@ class TestDeterministicRouteType:
     def test_rejects_missing_classifier_block(self):
         from switchyard.cli.route_bundle import (
             RouteBundleConfigError,
-            build_route_bundle_registry,
+            build_route_bundle_table,
         )
         bundle = self._bundle()
         del bundle["routes"]["myrouter/llm-classifier"]["classifier"]
         with pytest.raises(RouteBundleConfigError) as exc:
-            build_route_bundle_registry(bundle)
+            build_route_bundle_table(bundle)
         assert "classifier" in str(exc.value)
 
     def test_rejects_unknown_profile(self):
         from switchyard.cli.route_bundle import (
             RouteBundleConfigError,
-            build_route_bundle_registry,
+            build_route_bundle_table,
         )
         bundle = self._bundle()
         bundle["routes"]["myrouter/llm-classifier"]["profile"] = "no_such_profile"
         with pytest.raises(RouteBundleConfigError) as exc:
-            build_route_bundle_registry(bundle)
+            build_route_bundle_table(bundle)
         assert "profile" in str(exc.value).lower()
 
     def test_accepts_coding_agent_and_openclaw_profiles(self):
-        from switchyard.cli.route_bundle import build_route_bundle_registry
+        from switchyard.cli.route_bundle import build_route_bundle_table
         for profile in ("coding_agent", "openclaw"):
             bundle = self._bundle()
             bundle["routes"]["myrouter/llm-classifier"]["profile"] = profile
-            registry = build_route_bundle_registry(bundle)
-            assert "myrouter/llm-classifier" in registry.registered_models()
+            table = build_route_bundle_table(bundle)
+            assert "myrouter/llm-classifier" in table.registered_models()
 
     def test_tier_timeout_null_disables_default_timeout(
         self,
         monkeypatch: pytest.MonkeyPatch,
     ):
-        import switchyard.cli.route_bundle as route_bundle
-
         captured_timeouts = []
 
         def fake_apply_default_tier_timeout(target, timeout_s):
@@ -718,14 +740,13 @@ class TestDeterministicRouteType:
             return target
 
         monkeypatch.setattr(
-            route_bundle,
-            "_apply_default_tier_timeout",
+            "switchyard.lib.profiles.deterministic_routing_profile_config._apply_default_tier_timeout",
             fake_apply_default_tier_timeout,
         )
         bundle = self._bundle()
         bundle["routes"]["myrouter/llm-classifier"]["tier_timeout_s"] = None
 
-        build_route_bundle_registry(bundle)
+        build_route_bundle_table(bundle)
 
         assert captured_timeouts == [("strong", None), ("weak", None)]
 
@@ -738,8 +759,8 @@ class TestDeterministicRouteType:
         classifier stay on the shared endpoint. The weak model id registers as
         a direct passthrough.
         """
-        from switchyard.cli.route_bundle import build_route_bundle_registry
-        registry = build_route_bundle_registry({
+        from switchyard.cli.route_bundle import build_route_bundle_table
+        table = build_route_bundle_table({
             "defaults": {
                 "api_key": "sk-default",
                 "base_url": "https://inference-api.nvidia.com/v1",
@@ -764,19 +785,19 @@ class TestDeterministicRouteType:
                 },
             },
         })
-        assert registry.registered_models() == [
+        assert table.registered_models() == [
             "local-weak",
             "aws/anthropic/bedrock-claude-opus-4-7",
             "my-rl-qwen",
         ]
 
     def test_classifier_inherits_route_defaults(self):
-        from switchyard.cli.route_bundle import build_route_bundle_registry
+        from switchyard.cli.route_bundle import build_route_bundle_table
         from switchyard.lib.processors.llm_classifier import (
             LLMClassifierRequestProcessor,
         )
 
-        registry = build_route_bundle_registry({
+        table = build_route_bundle_table({
             "defaults": {
                 "api_key": "sk-default",
                 "base_url": "https://default.invalid/v1",
@@ -794,7 +815,7 @@ class TestDeterministicRouteType:
                 },
             },
         })
-        switchyard = registry.lookup_switchyard("defaults/classifier")
+        switchyard = table.lookup_switchyard("defaults/classifier")
         classifier = next(
             c for c in switchyard.iter_components()
             if isinstance(c, LLMClassifierRequestProcessor)
@@ -807,23 +828,23 @@ class TestDeterministicRouteType:
     def test_rejects_unknown_classifier_key(self):
         from switchyard.cli.route_bundle import (
             RouteBundleConfigError,
-            build_route_bundle_registry,
+            build_route_bundle_table,
         )
         bundle = self._bundle()
         bundle["routes"]["myrouter/llm-classifier"]["classifier"]["bogus"] = 1
         with pytest.raises(RouteBundleConfigError) as exc:
-            build_route_bundle_registry(bundle)
+            build_route_bundle_table(bundle)
         assert "bogus" in str(exc.value)
 
     def _classifier_disable_reasoning(self, classifier_model: str) -> bool:
-        from switchyard.cli.route_bundle import build_route_bundle_registry
+        from switchyard.cli.route_bundle import build_route_bundle_table
         from switchyard.lib.processors.llm_classifier import (
             LLMClassifierRequestProcessor,
         )
         bundle = self._bundle()
         bundle["routes"]["myrouter/llm-classifier"]["classifier"]["model"] = classifier_model
-        registry = build_route_bundle_registry(bundle)
-        switchyard = registry.lookup_switchyard("myrouter/llm-classifier")
+        table = build_route_bundle_table(bundle)
+        switchyard = table.lookup_switchyard("myrouter/llm-classifier")
         classifier = next(
             c for c in switchyard.iter_components()
             if isinstance(c, LLMClassifierRequestProcessor)
@@ -871,11 +892,11 @@ class TestCascadeRouteType:
         }
 
     def test_registers_route_key_and_tier_passthroughs(self):
-        from switchyard.cli.route_bundle import build_route_bundle_registry
-        registry = build_route_bundle_registry(self._bundle())
+        from switchyard.cli.route_bundle import build_route_bundle_table
+        table = build_route_bundle_table(self._bundle())
         # Unified ordering: route key first as the cascade virtual id,
         # tier models registered as direct passthroughs after.
-        assert registry.registered_models() == [
+        assert table.registered_models() == [
             "myrouter/cascade",
             "anthropic/claude-opus-4-7",
             "nvidia/nemotron-3-super",
@@ -884,116 +905,116 @@ class TestCascadeRouteType:
     def test_rejects_missing_strong(self):
         from switchyard.cli.route_bundle import (
             RouteBundleConfigError,
-            build_route_bundle_registry,
+            build_route_bundle_table,
         )
         bundle = self._bundle()
         del bundle["routes"]["myrouter/cascade"]["strong"]
         with pytest.raises(RouteBundleConfigError) as exc:
-            build_route_bundle_registry(bundle)
+            build_route_bundle_table(bundle)
         assert "strong" in str(exc.value)
 
     def test_rejects_missing_weak(self):
         from switchyard.cli.route_bundle import (
             RouteBundleConfigError,
-            build_route_bundle_registry,
+            build_route_bundle_table,
         )
         bundle = self._bundle()
         del bundle["routes"]["myrouter/cascade"]["weak"]
         with pytest.raises(RouteBundleConfigError) as exc:
-            build_route_bundle_registry(bundle)
+            build_route_bundle_table(bundle)
         assert "weak" in str(exc.value)
 
     def test_rejects_unknown_picker(self):
         from switchyard.cli.route_bundle import (
             RouteBundleConfigError,
-            build_route_bundle_registry,
+            build_route_bundle_table,
         )
         bundle = self._bundle()
         bundle["routes"]["myrouter/cascade"]["picker"] = "no-such-picker"
         with pytest.raises((RouteBundleConfigError, ValueError)) as exc:
-            build_route_bundle_registry(bundle)
+            build_route_bundle_table(bundle)
         assert "picker" in str(exc.value).lower()
 
     def test_rejects_missing_fallback_target_on_evict(self):
         from switchyard.cli.route_bundle import (
             RouteBundleConfigError,
-            build_route_bundle_registry,
+            build_route_bundle_table,
         )
         bundle = self._bundle()
         del bundle["routes"]["myrouter/cascade"]["fallback_target_on_evict"]
         # Pydantic ValidationError extends ValueError; route_bundle does not
         # additionally wrap it for missing-field cases.
         with pytest.raises((RouteBundleConfigError, ValueError)) as exc:
-            build_route_bundle_registry(bundle)
+            build_route_bundle_table(bundle)
         assert "fallback_target_on_evict" in str(exc.value)
 
     def test_rejects_fallback_target_id_not_matching(self):
         from switchyard.cli.route_bundle import (
             RouteBundleConfigError,
-            build_route_bundle_registry,
+            build_route_bundle_table,
         )
         bundle = self._bundle()
         bundle["routes"]["myrouter/cascade"]["fallback_target_on_evict"] = "nope"
         with pytest.raises((RouteBundleConfigError, ValueError)) as exc:
-            build_route_bundle_registry(bundle)
+            build_route_bundle_table(bundle)
         assert "fallback_target_on_evict" in str(exc.value)
 
     def test_rejects_unknown_route_key(self):
         from switchyard.cli.route_bundle import (
             RouteBundleConfigError,
-            build_route_bundle_registry,
+            build_route_bundle_table,
         )
         bundle = self._bundle()
         bundle["routes"]["myrouter/cascade"]["bogus_field"] = 1
         with pytest.raises(RouteBundleConfigError) as exc:
-            build_route_bundle_registry(bundle)
+            build_route_bundle_table(bundle)
         assert "bogus_field" in str(exc.value)
 
     def test_accepts_both_pickers(self):
-        from switchyard.cli.route_bundle import build_route_bundle_registry
+        from switchyard.cli.route_bundle import build_route_bundle_table
         for picker in ("cascade_strong_default", "cascade_weak_default"):
             bundle = self._bundle()
             bundle["routes"]["myrouter/cascade"]["picker"] = picker
-            registry = build_route_bundle_registry(bundle)
-            assert "myrouter/cascade" in registry.registered_models()
+            table = build_route_bundle_table(bundle)
+            assert "myrouter/cascade" in table.registered_models()
 
     def test_rejects_removed_legacy_knobs(self):
         from switchyard.cli.route_bundle import (
             RouteBundleConfigError,
-            build_route_bundle_registry,
+            build_route_bundle_table,
         )
         bundle = self._bundle()
         bundle["routes"]["myrouter/cascade"]["escalate_at"] = 0.5
         with pytest.raises(RouteBundleConfigError) as exc:
-            build_route_bundle_registry(bundle)
+            build_route_bundle_table(bundle)
         assert "escalate_at" in str(exc.value)
 
     def test_classifier_block_is_optional(self):
-        from switchyard.cli.route_bundle import build_route_bundle_registry
+        from switchyard.cli.route_bundle import build_route_bundle_table
         bundle = self._bundle()
         bundle["routes"]["myrouter/cascade"]["classifier"] = {
             "model": "nvidia/deepseek-ai/deepseek-v4-flash",
             "api_key": "sk-classifier",
             "base_url": "https://classifier.invalid/v1",
         }
-        registry = build_route_bundle_registry(bundle)
-        assert "myrouter/cascade" in registry.registered_models()
+        table = build_route_bundle_table(bundle)
+        assert "myrouter/cascade" in table.registered_models()
 
     def test_signal_recent_window_accepted(self):
-        from switchyard.cli.route_bundle import build_route_bundle_registry
+        from switchyard.cli.route_bundle import build_route_bundle_table
         bundle = self._bundle()
         bundle["routes"]["myrouter/cascade"]["signal_recent_window"] = 5
-        registry = build_route_bundle_registry(bundle)
-        assert "myrouter/cascade" in registry.registered_models()
+        table = build_route_bundle_table(bundle)
+        assert "myrouter/cascade" in table.registered_models()
 
     def test_classifier_inherits_route_defaults(self):
-        from switchyard.cli.route_bundle import build_route_bundle_registry
+        from switchyard.cli.route_bundle import build_route_bundle_table
         from switchyard.lib.processors.cascade import TierClassifier
         from switchyard.lib.processors.cascade_request_processor import (
             CascadeRequestProcessor,
         )
 
-        registry = build_route_bundle_registry({
+        table = build_route_bundle_table({
             "defaults": {
                 "api_key": "sk-default",
                 "base_url": "https://default.invalid/v1",
@@ -1011,7 +1032,7 @@ class TestCascadeRouteType:
                 },
             },
         })
-        switchyard = registry.lookup_switchyard("defaults/cascade")
+        switchyard = table.lookup_switchyard("defaults/cascade")
         processor = next(
             c for c in switchyard.iter_components()
             if isinstance(c, CascadeRequestProcessor)
@@ -1047,20 +1068,20 @@ class TestPlanExecuteRouteType:
         }
 
     def test_registers_under_route_key(self):
-        registry = build_route_bundle_registry(self._bundle())
-        assert registry.registered_models() == ["myrouter/plan-execute"]
+        table = build_route_bundle_table(self._bundle())
+        assert table.registered_models() == ["myrouter/plan-execute"]
 
-    def test_metadata_records_plan_execute_recipe(self):
-        registry = build_route_bundle_registry(self._bundle())
-        _, _, metadata = next(iter(registry.items()))
-        assert metadata["switchyard"]["recipe"] == "plan_execute"
+    def test_metadata_records_plan_execute_profile(self):
+        table = build_route_bundle_table(self._bundle())
+        _, _, metadata = next(iter(table.items()))
+        assert metadata["switchyard"]["profile"] == "plan_execute"
 
     def test_plan_alias_registers_plan_execute_route(self):
         bundle = self._bundle()
         bundle["routes"]["myrouter/plan-execute"]["type"] = "plan"
-        registry = build_route_bundle_registry(bundle)
-        _, _, metadata = next(iter(registry.items()))
-        assert metadata["switchyard"]["recipe"] == "plan_execute"
+        table = build_route_bundle_table(bundle)
+        _, _, metadata = next(iter(table.items()))
+        assert metadata["switchyard"]["profile"] == "plan_execute"
 
     def test_tiers_default_to_shipping_preset(self):
         # A minimal route (no planner/executor) reproduces the retired
@@ -1069,27 +1090,27 @@ class TestPlanExecuteRouteType:
             "defaults": {"api_key": "sk-x", "base_url": "https://x.invalid/v1"},
             "routes": {"router/pe": {"type": "plan_execute"}},
         }
-        registry = build_route_bundle_registry(bundle)
-        assert registry.registered_models() == ["router/pe"]
+        table = build_route_bundle_table(bundle)
+        assert table.registered_models() == ["router/pe"]
 
     def test_rejects_unknown_route_key(self):
         bundle = self._bundle()
         bundle["routes"]["myrouter/plan-execute"]["bogus_field"] = 1
         with pytest.raises(RouteBundleConfigError) as exc:
-            build_route_bundle_registry(bundle)
+            build_route_bundle_table(bundle)
         assert "bogus_field" in str(exc.value)
 
     def test_rejects_invalid_cadence(self):
         bundle = self._bundle()
         bundle["routes"]["myrouter/plan-execute"]["cadence_n"] = 0
         with pytest.raises((RouteBundleConfigError, ValueError)):
-            build_route_bundle_registry(bundle)
+            build_route_bundle_table(bundle)
 
     def test_string_tier_shorthand_accepted(self):
         bundle = self._bundle()
         bundle["routes"]["myrouter/plan-execute"]["executor"] = "nvidia/nvidia/nemotron-3-super-v3"
-        registry = build_route_bundle_registry(bundle)
-        assert "myrouter/plan-execute" in registry.registered_models()
+        table = build_route_bundle_table(bundle)
+        assert "myrouter/plan-execute" in table.registered_models()
 
     def test_enable_stats_false_disables_stats_processors(self):
         from switchyard.lib.processors.stats_request_processor import (
@@ -1101,8 +1122,8 @@ class TestPlanExecuteRouteType:
 
         bundle = self._bundle()
         bundle["routes"]["myrouter/plan-execute"]["enable_stats"] = False
-        registry = build_route_bundle_registry(bundle)
-        components = list(registry.iter_components())
+        table = build_route_bundle_table(bundle)
+        components = list(table.iter_components())
         assert not any(isinstance(c, StatsRequestProcessor) for c in components)
         assert not any(isinstance(c, StatsResponseProcessor) for c in components)
 
@@ -1126,7 +1147,7 @@ def test_cascade_route_hydrates_tier_catalogs(
         ),
     )
 
-    registry = build_route_bundle_registry({
+    table = build_route_bundle_table({
         "routes": {
             "opus-ds-cascade": {
                 "type": "cascade",
@@ -1150,7 +1171,7 @@ def test_cascade_route_hydrates_tier_catalogs(
 
     # Unified ordering: cascade virtual id first, then tier models + catalog.
     # The classifier tier is absent here AND would be skipped even if present.
-    assert registry.registered_models() == [
+    assert table.registered_models() == [
         "opus-ds-cascade",
         "strong/model",
         "weak/model",
@@ -1173,7 +1194,7 @@ def test_deterministic_route_hydrates_tier_catalogs(
         ),
     )
 
-    registry = build_route_bundle_registry({
+    table = build_route_bundle_table({
         "routes": {
             "opus-ds-classifier": {
                 "type": "deterministic",
@@ -1203,10 +1224,54 @@ def test_deterministic_route_hydrates_tier_catalogs(
     # Unified ordering: virtual id first, then tier models + catalog.
     # Classifier's `classifier/model` and its catalog are not in the list:
     # discovery skips internal-only tiers.
-    assert registry.registered_models() == [
+    assert table.registered_models() == [
         "opus-ds-classifier",
         "strong/model",
         "weak/model",
         "catalog/strong-extra",
         "catalog/weak-extra",
     ]
+
+
+def test_route_bundle_keeps_first_multi_target_route_as_default() -> None:
+    """Cascade/deterministic discovery merges preserve the first YAML route."""
+    table = build_route_bundle_table({
+        "routes": {
+            "first-cascade": {
+                "type": "cascade",
+                "picker": "cascade_strong_default",
+                "fallback_target_on_evict": "strong",
+                "strong": {
+                    "id": "strong",
+                    "model": "first/strong",
+                    "api_key": "k-strong",
+                    "base_url": "https://first-strong.example/v1",
+                },
+                "weak": {
+                    "id": "weak",
+                    "model": "first/weak",
+                    "api_key": "k-weak",
+                    "base_url": "https://first-weak.example/v1",
+                },
+            },
+            "second-cascade": {
+                "type": "cascade",
+                "picker": "cascade_strong_default",
+                "fallback_target_on_evict": "strong",
+                "strong": {
+                    "id": "strong",
+                    "model": "second/strong",
+                    "api_key": "k-strong",
+                    "base_url": "https://second-strong.example/v1",
+                },
+                "weak": {
+                    "id": "weak",
+                    "model": "second/weak",
+                    "api_key": "k-weak",
+                    "base_url": "https://second-weak.example/v1",
+                },
+            },
+        },
+    })
+
+    assert table.default_model() == "first-cascade"

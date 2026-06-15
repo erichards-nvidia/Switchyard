@@ -1,11 +1,11 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""The deterministic factory wraps Anthropic tiers for prompt caching.
+"""The deterministic profile wraps Anthropic tiers for prompt caching.
 
 An OpenAI-shaped harness (Codex, OpenAI SDK) routed onto a Claude tier never
 sends Anthropic ``cache_control`` markers, so without the wrapper the
-translated ``/v1/messages`` request misses caching entirely. The factory must
+translated ``/v1/messages`` request misses caching entirely. The profile must
 wrap any tier that resolves to Anthropic format in
 :class:`AnthropicCacheBreakpointBackend`, and leave OpenAI tiers bare.
 """
@@ -19,9 +19,10 @@ from switchyard.lib.backends.deterministic_routing_llm_backend import (
     DeterministicRoutingLLMBackend,
 )
 from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
-from switchyard.lib.factories.deterministic_routing import DeterministicRoutingConfig
-from switchyard.lib.factories.deterministic_routing.factory import (
-    DeterministicRoutingFactory,
+from switchyard.lib.backends.stats_llm_backend import StatsLlmBackend
+from switchyard.lib.profiles.deterministic_routing_config import DeterministicRoutingConfig
+from switchyard.lib.profiles.deterministic_routing_profile_config import (
+    DeterministicRoutingProfileConfig,
 )
 
 
@@ -67,18 +68,27 @@ def _config(
     )
 
 
-def test_anthropic_strong_tier_is_cache_wrapped() -> None:
-    backend = DeterministicRoutingFactory().build_backend(
-        _config(strong_format=BackendFormat.ANTHROPIC),
+def _backend(config: DeterministicRoutingConfig) -> DeterministicRoutingLLMBackend:
+    """Build the deterministic profile and return its dispatch backend."""
+    profile = (
+        DeterministicRoutingProfileConfig.from_config(config)
+        .build()
+        .with_runtime_components(enable_stats=config.enable_stats)
     )
-    assert isinstance(backend, DeterministicRoutingLLMBackend)
+    backend = next(
+        component for component in profile.iter_components()
+        if isinstance(component, DeterministicRoutingLLMBackend)
+    )
+    return backend
+
+
+def test_anthropic_strong_tier_is_cache_wrapped() -> None:
+    backend = _backend(_config(strong_format=BackendFormat.ANTHROPIC))
     assert isinstance(backend._backends["strong"], AnthropicCacheBreakpointBackend)
 
 
 def test_openai_weak_tier_is_not_wrapped() -> None:
-    backend = DeterministicRoutingFactory().build_backend(
-        _config(strong_format=BackendFormat.ANTHROPIC),
-    )
+    backend = _backend(_config(strong_format=BackendFormat.ANTHROPIC))
     assert not isinstance(
         backend._backends["weak"], AnthropicCacheBreakpointBackend,
     )
@@ -87,7 +97,7 @@ def test_openai_weak_tier_is_not_wrapped() -> None:
 def test_anthropic_weak_tier_is_cache_wrapped() -> None:
     # Opus as the *weak* model (format=auto/anthropic) is wrapped too — the
     # fix keys on resolved format, not the strong/weak tier role.
-    backend = DeterministicRoutingFactory().build_backend(
+    backend = _backend(
         _config(
             strong_format=BackendFormat.OPENAI,
             weak_format=BackendFormat.ANTHROPIC,
@@ -100,9 +110,7 @@ def test_anthropic_weak_tier_is_cache_wrapped() -> None:
 
 
 def test_openai_strong_tier_is_not_wrapped() -> None:
-    backend = DeterministicRoutingFactory().build_backend(
-        _config(strong_format=BackendFormat.OPENAI),
-    )
+    backend = _backend(_config(strong_format=BackendFormat.OPENAI))
     assert not isinstance(
         backend._backends["strong"], AnthropicCacheBreakpointBackend,
     )
@@ -111,7 +119,6 @@ def test_openai_strong_tier_is_not_wrapped() -> None:
 def test_cache_wrap_is_outermost_with_stats_enabled() -> None:
     # StatsLlmBackend requires a Rust-native inner, so the Python cache wrapper
     # must sit outside it — build must succeed and the wrapper be the outer.
-    backend = DeterministicRoutingFactory().build_backend(
-        _config(strong_format=BackendFormat.ANTHROPIC, enable_stats=True),
-    )
+    backend = _backend(_config(strong_format=BackendFormat.ANTHROPIC, enable_stats=True))
     assert isinstance(backend._backends["strong"], AnthropicCacheBreakpointBackend)
+    assert isinstance(backend._backends["strong"]._inner, StatsLlmBackend)

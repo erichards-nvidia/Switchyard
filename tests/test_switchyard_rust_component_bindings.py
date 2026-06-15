@@ -28,8 +28,6 @@ from switchyard_rust import (
     ProxyContext,
     RandomRoutingProcessorConfig,
     RandomRoutingRequestProcessor,
-    RequestProcessor,
-    ResponseProcessor,
     StatsAccumulator,
     StatsLlmBackend,
     StatsRequestProcessor,
@@ -51,13 +49,13 @@ def _target(
     )
 
 
-def test_component_exports_are_native_role_subclasses() -> None:
+def test_component_exports_are_callable_processors_and_native_backends() -> None:
     openai_target = _target("openai", "gpt-test", format=BackendFormat.OPENAI)
     anthropic_target = _target("anthropic", "claude-test", format=BackendFormat.ANTHROPIC)
 
-    assert isinstance(StatsRequestProcessor(), RequestProcessor)
-    assert isinstance(IntakeRequestProcessor(), RequestProcessor)
-    assert isinstance(StatsResponseProcessor(StatsAccumulator()), ResponseProcessor)
+    assert callable(StatsRequestProcessor().process)
+    assert callable(IntakeRequestProcessor().process)
+    assert callable(StatsResponseProcessor(StatsAccumulator()).process)
     assert isinstance(OpenAiNativeBackend(openai_target), LLMBackend)
     assert isinstance(AnthropicNativeBackend(anthropic_target), LLMBackend)
 
@@ -259,12 +257,10 @@ def test_wrappers_require_rust_native_backend_instances() -> None:
 
 
 def test_intake_response_processor_validates_http_sink_config() -> None:
-    assert isinstance(
-        IntakeResponseProcessor(
-            IntakeSinkConfig(intake_base_url="https://intake.example.test", api_key="key")
-        ),
-        ResponseProcessor,
+    processor = IntakeResponseProcessor(
+        IntakeSinkConfig(intake_base_url="https://intake.example.test", api_key="key")
     )
+    assert callable(processor.process)
 
     with pytest.raises(RuntimeError, match="intake_base_url"):
         IntakeResponseProcessor(IntakeSinkConfig())

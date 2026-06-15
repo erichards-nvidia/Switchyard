@@ -5,7 +5,7 @@
 
 Claude Code's gateway-discovery filter only adds models to its `/model`
 picker when the id starts with ``claude`` or ``anthropic``. The claude
-launcher exposes every registry id under both spellings so users can
+launcher exposes every table id under both spellings so users can
 pick (or save) either form. Centralized here so the rule lives in
 exactly one place — see ``claude_code_launcher._with_claude_aliases``,
 ``launch_command._alias_variants``, and ``configure_command``'s

@@ -1,22 +1,22 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Build a model-dispatch registry from a YAML route bundle.
+"""Build a model-dispatch table from a YAML route bundle.
 
-Each YAML route becomes one entry in a :class:`MiddlewareRegistry`. Chains are
-built through the shared :mod:`switchyard.lib.registry_builders` helpers — the
-same path the Claude/Codex launchers take — so the registry has uniform shape
+Each YAML route becomes one entry in a :class:`RouteTable`. Chains are
+built through the shared :mod:`switchyard.lib.route_table_builders` helpers — the
+same path the Claude/Codex launchers take — so the table has uniform shape
 no matter which front-end produced it.
 
-The pipeline is::
+The flow is::
 
     raw dict (from YAML / programmatic)
         │
         ▼  _parse_route_bundle_dict
     RouteBundle (defaults + routes + optional pre/post processors)
         │
-        ▼  build_registry_from_bundle
-    MiddlewareRegistry
+        ▼  build_table_from_bundle
+    RouteTable
 
 Launchers skip the parser and construct a :class:`RouteBundle` directly so
 argparse-driven and YAML-driven assembly share one builder.
@@ -33,24 +33,28 @@ from typing import Any, Protocol, cast, overload
 from switchyard.cli.model_catalog.model_discovery import fetch_model_ids
 from switchyard.lib.backends.llm_target import LlmTarget, coerce_llm_target
 from switchyard.lib.config import LatencyServiceBackendConfig, LatencyServiceEndpoint
-from switchyard.lib.factories.cascade import CascadeConfig
-from switchyard.lib.factories.deterministic_routing.factory import (
-    _apply_default_tier_timeout,
+from switchyard.lib.profiles import (
+    CascadeProfileConfig,
+    DeterministicRoutingProfileConfig,
+    LatencyServiceProfileConfig,
+    PlanExecuteProfileConfig,
+    ProfileSwitchyard,
+    RouteLLMProfileConfig,
 )
-from switchyard.lib.factories.plan_execute import PlanExecuteConfig, PlanExecutePresets
-from switchyard.lib.factories.random_routing import RandomRoutingConfig
-from switchyard.lib.factories.routellm import RouteLLMConfig
-from switchyard.lib.middleware_registry import MiddlewareRegistry
-from switchyard.lib.recipes import SwitchyardRecipes
-from switchyard.lib.registry_builders import (
-    build_passthrough_registry,
-    build_random_routing_registry,
+from switchyard.lib.profiles.cascade_config import CascadeConfig
+from switchyard.lib.profiles.deterministic_routing_config import DeterministicRoutingConfig
+from switchyard.lib.profiles.plan_execute_config import PlanExecuteConfig
+from switchyard.lib.profiles.plan_execute_presets import PlanExecutePresets
+from switchyard.lib.profiles.random_routing import RandomRoutingConfig
+from switchyard.lib.profiles.routellm import RouteLLMConfig
+from switchyard.lib.route_table import ChainRuntime, RouteTable
+from switchyard.lib.route_table_builders import (
+    build_passthrough_table,
     build_random_routing_switchyard,
+    build_random_routing_table,
     build_tier_passthrough_switchyard,
 )
-from switchyard.lib.roles import RequestProcessor, ResponseProcessor
 from switchyard.lib.stats_accumulator import StatsAccumulator
-from switchyard.lib.switchyard import Switchyard
 
 
 def _default_discovery_fn(base_url: str, api_key: str) -> list[str]:
@@ -58,44 +62,44 @@ def _default_discovery_fn(base_url: str, api_key: str) -> list[str]:
 
     Same wrapping pattern the Claude/Codex launchers use, so a YAML route's
     tier catalogs hydrate the same way the launchers do. Failures intentionally
-    raise so registry builders can preserve non-fatal warning metadata for
+    raise so table builders can preserve non-fatal warning metadata for
     ``/v1/models``.
     """
     return fetch_model_ids(base_url, api_key)
 
 
-def _merge_registry(
-    registry: MiddlewareRegistry,
-    sub_registry: MiddlewareRegistry,
+def _merge_table(
+    table: RouteTable,
+    sub_table: RouteTable,
 ) -> None:
-    """Merge entries, warnings, and listing defaults from *sub_registry*."""
-    was_empty = not registry.registered_models()
-    for sub_model, sub_chain, sub_metadata in sub_registry.items():
-        registry.register(sub_model, sub_chain, metadata=sub_metadata)
-    for warning in sub_registry.model_listing_warnings():
-        registry.add_model_listing_warning(warning)
+    """Merge entries, warnings, and listing defaults from *sub_table*."""
+    was_empty = not table.registered_models()
+    for sub_model, sub_chain, sub_metadata in sub_table.items():
+        table.register(sub_model, sub_chain, metadata=sub_metadata)
+    for warning in sub_table.model_listing_warnings():
+        table.add_model_listing_warning(warning)
     if was_empty:
-        default_model = sub_registry.default_model()
-        if default_model is not None and default_model in registry.registered_models():
-            registry.set_default_model(default_model)
+        default_model = sub_table.default_model()
+        if default_model is not None and default_model in table.registered_models():
+            table.set_default_model(default_model)
 
 
 @dataclass(frozen=True)
 class RouteBundle:
-    """Parsed route-bundle config — input to :func:`build_registry_from_bundle`.
+    """Parsed route-bundle config — input to :func:`build_table_from_bundle`.
 
     The YAML loader produces one of these. The ``routes`` map is keyed by
     inbound model id (the YAML route key) and each value is a ``dict``-shaped
     route description matching the YAML schema.
 
     ``stats_accumulator`` lets callers thread their own accumulator into the
-    builder so a launcher that's merging a YAML registry on top of its own
+    builder so a launcher that's merging a YAML table on top of its own
     can share the same instance with downstream readers (live stats footer,
     ``/v1/routing/stats``). ``None`` makes the builder create a fresh one.
 
     Per-chain processor injection (Intake telemetry, custom hooks) is
     call-site runtime state, not bundle data. ``serve`` and launchers may pass
-    processors through the registry builder, but route YAML never declares
+    processors through the table builder, but route YAML never declares
     those processors itself.
     """
 
@@ -351,7 +355,7 @@ def routing_profile_model_ids(
 
     Used by both the configure wizard (preview the picker) and the launchers
     (validate ``--model`` against the YAML without paying the cost of a full
-    registry build + catalog discovery).
+    table build + catalog discovery).
     """
     if not routing_profiles:
         return []
@@ -379,25 +383,25 @@ def routing_profile_model_ids(
     return ordered
 
 
-def load_route_bundle_registry(
+def load_route_bundle_table(
     path: str | Path,
     stats_accumulator: StatsAccumulator | None = None,
-    pre_routing_request_processors: Sequence[RequestProcessor] = (),
-    extra_response_processors: Sequence[ResponseProcessor] = (),
-) -> MiddlewareRegistry:
-    """Load *path* and return a registry keyed by route model id.
+    pre_routing_request_processors: Sequence[Any] = (),
+    extra_response_processors: Sequence[Any] = (),
+) -> RouteTable:
+    """Load *path* and return a table keyed by route model id.
 
     Pass ``stats_accumulator`` when a caller (typically a launcher) is merging
-    this YAML registry on top of one it already built, so YAML-declared chains
+    this YAML table on top of one it already built, so YAML-declared chains
     record into the same accumulator surfaced at ``/v1/routing/stats`` and the
     live stats footer. ``None`` (default) creates a fresh accumulator — what
     standalone ``switchyard serve`` callers want.
 
     ``pre_routing_request_processors`` / ``extra_response_processors`` let
-    callers attach process-level middleware such as Intake telemetry to every
+    callers attach process-level components such as Intake telemetry to every
     YAML-declared route.
     """
-    return build_route_bundle_registry(
+    return build_route_bundle_table(
         parse_routing_profiles_file(path),
         stats_accumulator=stats_accumulator,
         pre_routing_request_processors=pre_routing_request_processors,
@@ -405,23 +409,23 @@ def load_route_bundle_registry(
     )
 
 
-def build_route_bundle_registry(
+def build_route_bundle_table(
     raw: object,
     stats_accumulator: StatsAccumulator | None = None,
-    pre_routing_request_processors: Sequence[RequestProcessor] = (),
-    extra_response_processors: Sequence[ResponseProcessor] = (),
-) -> MiddlewareRegistry:
-    """Parse *raw* dict and build a :class:`MiddlewareRegistry`.
+    pre_routing_request_processors: Sequence[Any] = (),
+    extra_response_processors: Sequence[Any] = (),
+) -> RouteTable:
+    """Parse *raw* dict and build a :class:`RouteTable`.
 
     Thin entrypoint that the YAML loader and any other dict-driven caller
     uses. Parses + env-expands + validates the dict into a :class:`RouteBundle`,
-    then delegates to :func:`build_registry_from_bundle`. Optional
+    then delegates to :func:`build_table_from_bundle`. Optional
     ``stats_accumulator`` overrides the parsed bundle's default ``None``.
     """
     bundle = _parse_route_bundle_dict(raw)
     if stats_accumulator is not None:
         bundle = replace(bundle, stats_accumulator=stats_accumulator)
-    return build_registry_from_bundle(
+    return build_table_from_bundle(
         bundle,
         pre_routing_request_processors=pre_routing_request_processors,
         extra_response_processors=extra_response_processors,
@@ -433,7 +437,7 @@ def _parse_route_bundle_dict(raw: object) -> RouteBundle:
 
     Performs env-var expansion, top-level-key validation, and the
     "routes must contain at least one route" check. Per-route schema
-    validation runs inside :func:`build_registry_from_bundle` so callers
+    validation runs inside :func:`build_table_from_bundle` so callers
     that construct a bundle programmatically still benefit.
     """
     bundle = _require_mapping(_expand_env(raw), "route bundle")
@@ -450,12 +454,12 @@ def _parse_route_bundle_dict(raw: object) -> RouteBundle:
     return RouteBundle(defaults=defaults, routes=routes)
 
 
-def build_registry_from_bundle(
+def build_table_from_bundle(
     bundle: RouteBundle,
-    pre_routing_request_processors: Sequence[RequestProcessor] = (),
-    extra_response_processors: Sequence[ResponseProcessor] = (),
-) -> MiddlewareRegistry:
-    """Build a :class:`MiddlewareRegistry` from a :class:`RouteBundle`.
+    pre_routing_request_processors: Sequence[Any] = (),
+    extra_response_processors: Sequence[Any] = (),
+) -> RouteTable:
+    """Build a :class:`RouteTable` from a :class:`RouteBundle`.
 
     Single assembly path for both the YAML loader and the launchers.
 
@@ -468,7 +472,7 @@ def build_registry_from_bundle(
     process-level processors such as Intake here when CLI/env config enables
     them; YAML routes never declare those processors themselves.
     """
-    registry = MiddlewareRegistry()
+    table = RouteTable()
     stats = bundle.stats_accumulator or StatsAccumulator()
     for model_id, route_raw in bundle.routes.items():
         if not isinstance(model_id, str) or not model_id:
@@ -481,13 +485,13 @@ def build_registry_from_bundle(
         # `random_routing` always expands into the launcher-shaped N+1 entries:
         # each tier's configured model registered as a direct passthrough +
         # a virtual routing-policy id under the route's YAML key, plus each
-        # tier's GET /v1/models catalog hydrated into the same registry. This
+        # tier's GET /v1/models catalog hydrated into the same table. This
         # matches the Claude/Codex launcher behavior so client model pickers
         # always see strong/weak (and the rest of the catalog) as direct
         # overrides.
         if route_type == "random_routing":
             _merge_random_routing_route(
-                registry, model_id, route,
+                table, model_id, route,
                 target_defaults=route_defaults, stats=stats,
                 pre_routing_request_processors=pre_routing_request_processors,
                 extra_response_processors=extra_response_processors,
@@ -495,11 +499,11 @@ def build_registry_from_bundle(
             continue
 
         # `passthrough` routes hydrate their single tier's catalog into the
-        # registry alongside the configured target model. (`model` routes are
+        # table alongside the configured target model. (`model` routes are
         # pure aliases — they register under the route key only, no catalog.)
         if route_type == "passthrough":
             _merge_discovered_single_tier(
-                registry,
+                table,
                 model_id,
                 route,
                 route_type=route_type,
@@ -512,11 +516,11 @@ def build_registry_from_bundle(
 
         # `cascade` and `deterministic` routes register the routing-policy chain
         # at the route key AND hydrate each tier's catalog (`strong` + `weak`)
-        # into the registry as direct passthroughs — same client-facing
+        # into the table as direct passthroughs — same client-facing
         # model-picker experience as random_routing's discovery path.
         if route_type in ("cascade", "deterministic"):
             _merge_multi_target_discovery(
-                registry,
+                table,
                 model_id,
                 route,
                 route_type=route_type,
@@ -536,27 +540,27 @@ def build_registry_from_bundle(
             pre_routing_request_processors=pre_routing_request_processors,
             extra_response_processors=extra_response_processors,
         )
-        registry.register(
+        table.register(
             model_id,
             switchyard,
             metadata=_route_metadata(model_id, route, route_type),
         )
-    return registry
+    return table
 
 
 def _merge_random_routing_route(
-    registry: MiddlewareRegistry,
+    table: RouteTable,
     model_id: str,
     route: Mapping[str, object],
     target_defaults: Mapping[str, object],
     stats: StatsAccumulator,
-    pre_routing_request_processors: Sequence[RequestProcessor] = (),
-    extra_response_processors: Sequence[ResponseProcessor] = (),
+    pre_routing_request_processors: Sequence[Any] = (),
+    extra_response_processors: Sequence[Any] = (),
 ) -> None:
     """Expand a ``random_routing`` route into virtual id + tier passthroughs.
 
-    Always goes through :func:`build_random_routing_registry` from
-    :mod:`switchyard.lib.registry_builders` — the same path the Claude/Codex
+    Always goes through :func:`build_random_routing_table` from
+    :mod:`switchyard.lib.route_table_builders` — the same path the Claude/Codex
     launchers take. Registration order matches the unified rule (YAML route
     key first, discovered/tier entries after):
 
@@ -568,10 +572,11 @@ def _merge_random_routing_route(
     client model pickers see strong/weak (and the rest of the catalog) as
     direct overrides for the random-routing default.
     """
+    was_empty = not table.registered_models()
     random_config = RandomRoutingConfig.model_validate(
         _route_config(route, target_defaults, ("strong", "weak"))
     )
-    sub_registry = build_random_routing_registry(
+    sub_table = build_random_routing_table(
         config=random_config,
         stats=stats,
         random_routing_switchyard=build_random_routing_switchyard(
@@ -589,30 +594,31 @@ def _merge_random_routing_route(
     # `registered_models()[0]` matches the user's declared route key,
     # then the tier passthroughs + catalog entries the builder produced.
     for sub_model, sub_chain, sub_metadata in sorted(
-        sub_registry.items(), key=lambda item: item[0] != model_id,
+        sub_table.items(), key=lambda item: item[0] != model_id,
     ):
-        registry.register(sub_model, sub_chain, metadata=sub_metadata)
-    for warning in sub_registry.model_listing_warnings():
-        registry.add_model_listing_warning(warning)
-    default_model = sub_registry.default_model()
-    if default_model is not None and default_model in registry.registered_models():
-        registry.set_default_model(default_model)
+        table.register(sub_model, sub_chain, metadata=sub_metadata)
+    for warning in sub_table.model_listing_warnings():
+        table.add_model_listing_warning(warning)
+    if was_empty:
+        default_model = sub_table.default_model()
+        if default_model is not None and default_model in table.registered_models():
+            table.set_default_model(default_model)
 
 
 def _merge_discovered_single_tier(
-    registry: MiddlewareRegistry,
+    table: RouteTable,
     model_id: str,
     route: Mapping[str, object],
     route_type: str,
     target_defaults: Mapping[str, object],
     stats: StatsAccumulator,
-    pre_routing_request_processors: Sequence[RequestProcessor] = (),
-    extra_response_processors: Sequence[ResponseProcessor] = (),
+    pre_routing_request_processors: Sequence[Any] = (),
+    extra_response_processors: Sequence[Any] = (),
 ) -> None:
     """Expand a ``passthrough`` route with catalog discovery.
 
     Builds a single ``LlmTarget`` from the route's fields, then goes through
-    :func:`build_passthrough_registry` with the shared
+    :func:`build_passthrough_table` with the shared
     :func:`_default_discovery_fn` — the same path the launcher's per-tier
     passthrough registration takes. Follows the unified ordering rule:
 
@@ -622,7 +628,7 @@ def _merge_discovered_single_tier(
       - Every catalog entry from the tier's ``GET /v1/models`` after that.
     """
     tier = _passthrough_target(model_id, route, target_defaults, route_type)
-    sub_registry = build_passthrough_registry(
+    sub_table = build_passthrough_table(
         (tier,),
         stats,
         enable_stats=_optional_bool(route.get("enable_stats"), default=True),
@@ -630,7 +636,9 @@ def _merge_discovered_single_tier(
         pre_routing_request_processors=pre_routing_request_processors,
         extra_response_processors=extra_response_processors,
     )
-    items = list(sub_registry.items())
+    was_empty = not table.registered_models()
+    items = list(sub_table.items())
+    alias_registered = False
     if model_id != tier.model:
         tier_chain, tier_metadata = next(
             ((ch, md) for mid, ch, md in items if mid == tier.model),
@@ -639,34 +647,37 @@ def _merge_discovered_single_tier(
         if tier_chain is not None:
             # YAML key first as an alias to the tier's chain so
             # `registered_models()[0]` is always the user-declared route key.
-            registry.register(
+            table.register(
                 model_id,
                 tier_chain,
                 metadata={**dict(tier_metadata), "display_name": model_id},
             )
+            alias_registered = True
     for sub_model, sub_chain, sub_metadata in items:
         if sub_model == model_id:
+            if alias_registered:
+                continue
             # When YAML key == tier.model this entry is the route key itself;
-            # let it register here so it lands at position 0 of the registry.
-            registry.register(sub_model, sub_chain, metadata=sub_metadata)
+            # let it register here so it lands at position 0 of the table.
+            table.register(sub_model, sub_chain, metadata=sub_metadata)
             continue
-        registry.register(sub_model, sub_chain, metadata=sub_metadata)
-    for warning in sub_registry.model_listing_warnings():
-        registry.add_model_listing_warning(warning)
-    if model_id in registry.registered_models():
-        registry.set_default_model(model_id)
+        table.register(sub_model, sub_chain, metadata=sub_metadata)
+    for warning in sub_table.model_listing_warnings():
+        table.add_model_listing_warning(warning)
+    if was_empty and model_id in table.registered_models():
+        table.set_default_model(model_id)
 
 
 def _merge_multi_target_discovery(
-    registry: MiddlewareRegistry,
+    table: RouteTable,
     model_id: str,
     route: Mapping[str, object],
     *,
     route_type: str,
     target_defaults: Mapping[str, object],
     stats: StatsAccumulator,
-    pre_routing_request_processors: Sequence[RequestProcessor] = (),
-    extra_response_processors: Sequence[ResponseProcessor] = (),
+    pre_routing_request_processors: Sequence[Any] = (),
+    extra_response_processors: Sequence[Any] = (),
 ) -> None:
     """Expand a ``cascade``/``deterministic`` route with catalog discovery.
 
@@ -683,6 +694,7 @@ def _merge_multi_target_discovery(
     The ``classifier`` tier (when present on the route) is intentionally not
     discovered — it is an internal-only LLM call, not a user-facing target.
     """
+    was_empty = not table.registered_models()
     switchyard = _build_switchyard_for_route(
         model_id,
         route,
@@ -692,7 +704,7 @@ def _merge_multi_target_discovery(
         pre_routing_request_processors=pre_routing_request_processors,
         extra_response_processors=extra_response_processors,
     )
-    registry.register(
+    table.register(
         model_id,
         switchyard,
         metadata=_route_metadata(model_id, route, route_type),
@@ -704,7 +716,7 @@ def _merge_multi_target_discovery(
     weak = _target_value(
         route.get("weak"), target_defaults, default_id="weak", where="weak",
     )
-    sub_registry = build_passthrough_registry(
+    sub_table = build_passthrough_table(
         (strong, weak),
         stats,
         enable_stats=_optional_bool(route.get("enable_stats"), default=True),
@@ -712,15 +724,15 @@ def _merge_multi_target_discovery(
         pre_routing_request_processors=pre_routing_request_processors,
         extra_response_processors=extra_response_processors,
     )
-    for sub_model, sub_chain, sub_metadata in sub_registry.items():
+    for sub_model, sub_chain, sub_metadata in sub_table.items():
         # The route key wins over any discovered/configured model id collision.
         if sub_model == model_id:
             continue
-        registry.register(sub_model, sub_chain, metadata=sub_metadata)
-    for warning in sub_registry.model_listing_warnings():
-        registry.add_model_listing_warning(warning)
-    if model_id in registry.registered_models():
-        registry.set_default_model(model_id)
+        table.register(sub_model, sub_chain, metadata=sub_metadata)
+    for warning in sub_table.model_listing_warnings():
+        table.add_model_listing_warning(warning)
+    if was_empty and model_id in table.registered_models():
+        table.set_default_model(model_id)
 
 
 def _build_switchyard_for_route(
@@ -729,14 +741,14 @@ def _build_switchyard_for_route(
     route_type: str,
     target_defaults: Mapping[str, object],
     stats: StatsAccumulator,
-    pre_routing_request_processors: Sequence[RequestProcessor] = (),
-    extra_response_processors: Sequence[ResponseProcessor] = (),
-) -> Switchyard:
+    pre_routing_request_processors: Sequence[Any] = (),
+    extra_response_processors: Sequence[Any] = (),
+) -> ChainRuntime:
     if route_type in ("model", "passthrough"):
         # Both kinds resolve to a single-tier passthrough chain — same shape the
-        # launcher produces via build_passthrough_registry's per-tier registration.
+        # launcher produces via build_passthrough_table's per-tier registration.
         # The "passthrough" kind synthesizes a target whose model defaults to the
-        # route's registry key when no explicit target/model is given.
+        # route's table key when no explicit target/model is given.
         target = _passthrough_target(model_id, route, target_defaults, route_type)
         return build_tier_passthrough_switchyard(
             target,
@@ -750,11 +762,15 @@ def _build_switchyard_for_route(
         routellm_config = RouteLLMConfig.model_validate(
             _route_config(route, target_defaults, ("strong", "weak"))
         )
-        return SwitchyardRecipes.routellm_recipe(
-            routellm_config,
-            stats_accumulator=stats,
-            extra_request_processors=pre_routing_request_processors,
-            extra_response_processors=extra_response_processors,
+        return ProfileSwitchyard(
+            RouteLLMProfileConfig.from_config(routellm_config)
+            .build()
+            .with_runtime_components(
+                stats_accumulator=stats,
+                enable_stats=routellm_config.enable_stats,
+                pre_request_processors=pre_routing_request_processors,
+                response_processors=extra_response_processors,
+            )
         )
 
     if route_type == "latency_service":
@@ -767,9 +783,16 @@ def _build_switchyard_for_route(
         )
 
     if route_type == "noop":
-        return SwitchyardRecipes.noop_recipe(
-            extra_request_processors=pre_routing_request_processors,
-            extra_response_processors=extra_response_processors,
+        from switchyard.lib.profiles.noop import NoopProfileConfig
+
+        return ProfileSwitchyard(
+            NoopProfileConfig()
+            .build()
+            .with_runtime_components(
+                stats_accumulator=stats,
+                pre_request_processors=pre_routing_request_processors,
+                response_processors=extra_response_processors,
+            )
         )
 
     if route_type == "deterministic":
@@ -810,9 +833,9 @@ def _deterministic_switchyard(
     route: Mapping[str, object],
     target_defaults: Mapping[str, object],
     stats: StatsAccumulator,
-    pre_routing_request_processors: Sequence[RequestProcessor],
-    extra_response_processors: Sequence[ResponseProcessor],
-) -> Switchyard:
+    pre_routing_request_processors: Sequence[Any],
+    extra_response_processors: Sequence[Any],
+) -> ChainRuntime:
     """Build the LLM-classifier deterministic-routing chain for a route.
 
     Wires the chain assembled from the LLM-classifier router primitives:
@@ -844,29 +867,6 @@ def _deterministic_switchyard(
           api_key: ${NVIDIA_API_KEY}
           base_url: https://inference-api.nvidia.com/v1
     """
-    from switchyard.lib.backends.anthropic_cache_breakpoint_backend import (
-        maybe_wrap_anthropic_cache,
-    )
-    from switchyard.lib.backends.deterministic_routing_llm_backend import (
-        DeterministicRoutingLLMBackend,
-    )
-    from switchyard.lib.backends.multi_llm_backend import (
-        build_native_backend,
-        resolve_llm_target,
-    )
-    from switchyard.lib.backends.stats_llm_backend import StatsLlmBackend
-    from switchyard.lib.processors.llm_classifier import (
-        LLMClassifierRequestProcessor,
-        SignalTierSelectorRequestProcessor,
-    )
-    from switchyard.lib.processors.stats_request_processor import (
-        StatsRequestProcessor,
-    )
-    from switchyard.lib.processors.stats_response_processor_accumulator import (
-        StatsResponseProcessor,
-    )
-    from switchyard_rust.translation import TranslationEngine
-
     classifier_raw = route.get("classifier")
     if not isinstance(classifier_raw, Mapping):
         raise RouteBundleConfigError(
@@ -886,12 +886,6 @@ def _deterministic_switchyard(
     weak = _target_value(
         route.get("weak"), target_defaults, default_id="weak", where="weak",
     )
-    if "tier_timeout_s" in route and route["tier_timeout_s"] is None:
-        tier_timeout_s = None
-    else:
-        tier_timeout_s = _optional_float(route.get("tier_timeout_s"), default=600.0)
-    strong = _apply_default_tier_timeout(strong, tier_timeout_s)
-    weak = _apply_default_tier_timeout(weak, tier_timeout_s)
 
     fallback_target_on_evict = _required_str(
         route.get("fallback_target_on_evict"),
@@ -906,85 +900,63 @@ def _deterministic_switchyard(
         )
 
     profile_name = _optional_str(route.get("profile")) or "general"
-    profile_factory = _DETERMINISTIC_PROFILE_FACTORIES.get(profile_name)
-    if profile_factory is None:
+    if profile_name not in _DETERMINISTIC_PROFILE_FACTORIES:
         raise RouteBundleConfigError(
             f"route {model_id!r}: unknown profile {profile_name!r}; "
             f"expected one of {sorted(_DETERMINISTIC_PROFILE_FACTORIES)}",
         )
-    profile = profile_factory(weak="weak", strong="strong")
 
-    classifier_config = profile.make_classifier_config(
-        model=_required_str(classifier.get("model"), f"{model_id}.classifier.model"),
-        api_key=_required_str(classifier.get("api_key"), f"{model_id}.classifier.api_key"),
-        base_url=_required_str(classifier.get("base_url"), f"{model_id}.classifier.base_url"),
-        timeout_s=_optional_float(
-            classifier.get("timeout_secs"),
-            default=30.0,
-        ),
-        fail_open=_optional_bool(classifier.get("fail_open"), default=True),
-        recent_turn_window=_optional_int(
-            classifier.get("recent_turn_window"), default=4,
-        ),
-    )
-    tier_selector_config = profile.make_tier_selector_config(
-        min_confidence=_optional_float(
-            classifier.get("min_confidence"), default=0.6,
-        ),
-    )
-
-    # Resolve format='auto' up front so we can both build the native backend
-    # and decide whether to cache-wrap it (a second resolve on a concrete
-    # target is a no-op, so no extra endpoint probe). Cache-wrap is applied
-    # outermost — after StatsLlmBackend (which needs a Rust-native inner) — so
-    # an OpenAI-shaped harness (Codex) routed onto a Claude tier still gets
-    # Anthropic cache_control breakpoints injected.
-    strong = resolve_llm_target(strong)
-    weak = resolve_llm_target(weak)
-    backend = DeterministicRoutingLLMBackend(
-        tiers={
-            "strong": (
-                maybe_wrap_anthropic_cache(
-                    StatsLlmBackend(build_native_backend(strong), stats), strong,
-                ),
-                strong.model,
+    config_data: dict[str, object] = {
+        "strong": strong,
+        "weak": weak,
+        "classifier": {
+            "id": "classifier",
+            "model": _required_str(
+                classifier.get("model"), f"{model_id}.classifier.model"
             ),
-            "weak": (
-                maybe_wrap_anthropic_cache(
-                    StatsLlmBackend(build_native_backend(weak), stats), weak,
-                ),
-                weak.model,
+            "api_key": _required_str(
+                classifier.get("api_key"), f"{model_id}.classifier.api_key"
+            ),
+            "base_url": _required_str(
+                classifier.get("base_url"), f"{model_id}.classifier.base_url"
+            ),
+            "timeout_secs": _optional_float(
+                classifier.get("timeout_secs"),
+                default=30.0,
             ),
         },
-        default_tier="strong",
-    )
-
-    enable_stats = _optional_bool(route.get("enable_stats"), default=True)
-    request_processors: list[RequestProcessor] = list(pre_routing_request_processors)
-    if enable_stats:
-        request_processors.append(StatsRequestProcessor())
-    request_processors.append(
-        LLMClassifierRequestProcessor(
-            classifier_config,
-            signal_schema=profile.signal_schema,
-            stats_accumulator=stats,
+        "fallback_target_on_evict": fallback_target_on_evict,
+        "profile_name": profile_name,
+        "classifier_min_confidence": _optional_float(
+            classifier.get("min_confidence"), default=0.6,
         ),
-    )
-    request_processors.append(
-        SignalTierSelectorRequestProcessor(tier_selector_config),
-    )
+        "classifier_fail_open": _optional_bool(
+            classifier.get("fail_open"), default=True
+        ),
+        "classifier_recent_turn_window": _optional_int(
+            classifier.get("recent_turn_window"), default=4,
+        ),
+        "classifier_timeout_s": _optional_float(
+            classifier.get("timeout_secs"), default=30.0
+        ),
+        "enable_stats": _optional_bool(route.get("enable_stats"), default=True),
+    }
+    if "tier_timeout_s" in route:
+        config_data["tier_timeout_s"] = _optional_float(
+            route.get("tier_timeout_s"),
+            default=None,
+        )
 
-    response_processors: list[ResponseProcessor] = []
-    if enable_stats:
-        response_processors.append(StatsResponseProcessor(stats))
-    response_processors.extend(extra_response_processors)
-
-    return Switchyard(
-        request_processors=request_processors,
-        backend=backend,
-        response_processors=response_processors,
-        translator=TranslationEngine(),
-        fallback_target_on_evict=fallback_target_on_evict,
+    config = DeterministicRoutingConfig.model_validate(config_data)
+    return ProfileSwitchyard(
+        DeterministicRoutingProfileConfig.from_config(config)
+        .build()
+        .with_runtime_components(
+            stats_accumulator=stats,
+            enable_stats=config.enable_stats,
+            pre_request_processors=pre_routing_request_processors,
+            response_processors=extra_response_processors,
+        )
     )
 
 
@@ -993,9 +965,9 @@ def _cascade_switchyard(
     route: Mapping[str, object],
     target_defaults: Mapping[str, object],
     stats: StatsAccumulator,
-    pre_routing_request_processors: Sequence[RequestProcessor] = (),
-    extra_response_processors: Sequence[ResponseProcessor] = (),
-) -> Switchyard:
+    pre_routing_request_processors: Sequence[Any] = (),
+    extra_response_processors: Sequence[Any] = (),
+) -> ChainRuntime:
     """Build a cascade-routing Switchyard from a YAML ``type: cascade`` route.
 
     Schema (mapped onto :class:`CascadeConfig`)::
@@ -1035,11 +1007,15 @@ def _cascade_switchyard(
     cascade_config = CascadeConfig.model_validate(
         _route_config(route, target_defaults, ("strong", "weak"))
     )
-    return SwitchyardRecipes.cascade_recipe(
-        cascade_config,
-        stats_accumulator=stats,
-        extra_request_processors=pre_routing_request_processors,
-        extra_response_processors=extra_response_processors,
+    return ProfileSwitchyard(
+        CascadeProfileConfig.from_config(cascade_config)
+        .build()
+        .with_runtime_components(
+            stats_accumulator=stats,
+            enable_stats=cascade_config.enable_stats,
+            pre_request_processors=pre_routing_request_processors,
+            response_processors=extra_response_processors,
+        )
     )
 
 
@@ -1049,9 +1025,9 @@ def _plan_execute_switchyard(
     *,
     target_defaults: Mapping[str, object],
     stats: StatsAccumulator,
-    pre_routing_request_processors: Sequence[RequestProcessor] = (),
-    extra_response_processors: Sequence[ResponseProcessor] = (),
-) -> Switchyard:
+    pre_routing_request_processors: Sequence[Any] = (),
+    extra_response_processors: Sequence[Any] = (),
+) -> ChainRuntime:
     """Build a strong-planner / weak-executor chain from a ``type: plan_execute`` route.
 
     Mirrors :func:`_cascade_switchyard`: tiers and scalar fields go through the
@@ -1072,11 +1048,15 @@ def _plan_execute_switchyard(
         "fallback_target_on_evict", cast(LlmTarget, config_data["planner"]).id,
     )
     config = PlanExecuteConfig.model_validate(config_data)
-    return SwitchyardRecipes.plan_execute_recipe(
-        config,
-        stats_accumulator=stats,
-        pre_routing_request_processors=pre_routing_request_processors,
-        extra_response_processors=extra_response_processors,
+    return ProfileSwitchyard(
+        PlanExecuteProfileConfig.from_config(config)
+        .build()
+        .with_runtime_components(
+            stats_accumulator=stats,
+            enable_stats=config.enable_stats,
+            pre_request_processors=pre_routing_request_processors,
+            response_processors=extra_response_processors,
+        )
     )
 
 
@@ -1090,7 +1070,7 @@ def _passthrough_target(
 
     ``model`` routes require an explicit ``target`` or ``model`` field. The
     ``passthrough`` kind is permissive: if no target is given, the route's
-    registry key becomes the model name and the rest of the target is
+    table key becomes the model name and the rest of the target is
     populated from defaults plus inline route fields.
     """
     target_raw = route.get("target", route.get("model"))
@@ -1108,9 +1088,9 @@ def _latency_service_switchyard(
     route: Mapping[str, object],
     target_defaults: Mapping[str, object],
     stats: StatsAccumulator,
-    extra_request_processors: Sequence[RequestProcessor] = (),
-    extra_response_processors: Sequence[ResponseProcessor] = (),
-) -> Switchyard:
+    extra_request_processors: Sequence[Any] = (),
+    extra_response_processors: Sequence[Any] = (),
+) -> ChainRuntime:
     endpoints_raw = _require_sequence(route.get("endpoints"), "latency_service.endpoints")
     endpoints = [
         _latency_endpoint(value, target_defaults, index=index)
@@ -1128,16 +1108,15 @@ def _latency_service_switchyard(
         "max_retries": _optional_int(route.get("max_retries"), default=2),
         "enable_stats": enable_stats,
     })
-    return SwitchyardRecipes.latency_service_recipe(
-        latency_service_url=config.latency_service_url,
-        endpoints=config.endpoints,
-        poll_interval_s=config.poll_interval_s,
-        poll_timeout_s=config.poll_timeout_s,
-        max_retries=config.max_retries,
-        enable_stats=config.enable_stats,
-        stats_accumulator=stats if config.enable_stats else None,
-        extra_request_processors=extra_request_processors,
-        extra_response_processors=extra_response_processors,
+    return ProfileSwitchyard(
+        LatencyServiceProfileConfig.from_config(config)
+        .build()
+        .with_runtime_components(
+            stats_accumulator=stats,
+            enable_stats=config.enable_stats,
+            pre_request_processors=extra_request_processors,
+            response_processors=extra_response_processors,
+        )
     )
 
 
@@ -1350,7 +1329,7 @@ def _route_metadata(
 ) -> dict[str, object]:
     metadata: dict[str, object] = {
         "display_name": _optional_str(route.get("display_name")) or model_id,
-        "switchyard": {"recipe": route_type},
+        "switchyard": {"profile": route_type},
     }
     description = _optional_str(route.get("description"))
     if description is not None:
@@ -1453,8 +1432,8 @@ def _optional_bool(value: object, default: bool) -> bool:
 
 __all__ = [
     "RouteBundleConfigError",
-    "build_route_bundle_registry",
-    "load_route_bundle_registry",
+    "build_route_bundle_table",
+    "load_route_bundle_table",
     "parse_routing_profiles_file",
     "routing_profile_model_ids",
 ]

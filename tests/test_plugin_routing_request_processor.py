@@ -286,22 +286,14 @@ async def test_metadata_exposed_keys_only() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Recipe wiring
+# Profile wiring
 # ---------------------------------------------------------------------------
-
-
-def test_factory_register_attached_to_global_registry() -> None:
-    from switchyard.lib.factories.oss_router import OSSRouterFactory
-    from switchyard.lib.registry import lookup
-
-    factory = lookup("oss_router")
-    assert isinstance(factory, OSSRouterFactory)
 
 
 def test_oss_router_recipe_builds_full_chain() -> None:
     from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
-    from switchyard.lib.factories.oss_router import OSSRouterConfig, OSSRouterTier
-    from switchyard.lib.recipes import SwitchyardRecipes
+    from switchyard.lib.profiles import OSSRouterProfileConfig, ProfileSwitchyard
+    from switchyard.lib.profiles.oss_router import OSSRouterConfig, OSSRouterTier
     from switchyard_rust.translation import TranslationEngine
 
     config = OSSRouterConfig(
@@ -325,9 +317,11 @@ def test_oss_router_recipe_builds_full_chain() -> None:
         fallback_tier="weak",
         fallback_target_on_evict="strong",
     )
-    switchyard = SwitchyardRecipes.oss_router_recipe(config)
+    switchyard = ProfileSwitchyard(
+        OSSRouterProfileConfig.from_config(config).build()
+    )
 
-    # All four chain slots populated; the plugin hasn't actually been
+    # Runtime components are populated; the plugin hasn't actually been
     # spawned yet (startup() hasn't been awaited).
     components = switchyard.iter_components()
     assert any(isinstance(c, PluginRoutingRequestProcessor) for c in components)
@@ -336,7 +330,7 @@ def test_oss_router_recipe_builds_full_chain() -> None:
 
 def test_oss_router_config_rejects_duplicate_tier_labels() -> None:
     from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
-    from switchyard.lib.factories.oss_router import OSSRouterConfig, OSSRouterTier
+    from switchyard.lib.profiles.oss_router import OSSRouterConfig, OSSRouterTier
 
     tier = OSSRouterTier(label="strong", tier=LlmTarget(
         id="strong", model="m", format=BackendFormat.OPENAI, api_key="k", base_url="u",
@@ -351,7 +345,7 @@ def test_oss_router_config_rejects_duplicate_tier_labels() -> None:
 
 def test_oss_router_config_rejects_unknown_fallback_tier() -> None:
     from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
-    from switchyard.lib.factories.oss_router import OSSRouterConfig, OSSRouterTier
+    from switchyard.lib.profiles.oss_router import OSSRouterConfig, OSSRouterTier
 
     tier = OSSRouterTier(label="strong", tier=LlmTarget(
         id="strong", model="m", format=BackendFormat.OPENAI, api_key="k", base_url="u",

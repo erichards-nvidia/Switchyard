@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Process-wide registry for objects that contribute extra ``/metrics`` lines.
+"""Process-wide table for objects that contribute extra ``/metrics`` lines.
 
 The accumulator-derived exposition rendered by
 :func:`switchyard.lib.prometheus_exposition.render_prometheus` covers
@@ -10,8 +10,8 @@ is not request-derived — Latency Service verdicts, poll-loop health,
 endpoint-level live samples — register an emitter here so their lines
 appear on the same ``/metrics`` scrape rather than a sidecar URL.
 
-Single-process registry by design: a Switchyard server is one process,
-emitters are owned by component lifetimes, and the registry is
+Single-process table by design: a Switchyard server is one process,
+emitters are owned by component lifetimes, and the table is
 write-once-read-many across startup.
 """
 
@@ -22,7 +22,7 @@ from collections.abc import Callable
 PrometheusEmitter = Callable[[], list[str]]
 """A no-arg callable returning Prometheus exposition lines (no trailing newline).
 
-Each call snapshots the emitter's current state. The registry composes
+Each call snapshots the emitter's current state. The table composes
 output in registration order; emitters must not assume any ordering
 relative to other emitters or to the accumulator-derived block.
 """

@@ -1,30 +1,13 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Legacy async role traits kept for Python compatibility components.
+//! Backend trait shared by Rust-owned LLM callers.
 
 use async_trait::async_trait;
 
 use crate::context::ProxyContext;
 use crate::error::Result;
 use crate::types::{ChatRequest, ChatRequestType, ChatResponse};
-
-/// Pre-backend processor that may mutate the request and context.
-#[async_trait]
-pub trait RequestProcessor: Send + Sync {
-    /// Processes a request before it reaches the backend.
-    async fn process(&self, ctx: &mut ProxyContext, request: ChatRequest) -> Result<ChatRequest>;
-
-    /// Starts any resources owned by the processor.
-    async fn startup(&self) -> Result<()> {
-        Ok(())
-    }
-
-    /// Stops any resources owned by the processor.
-    async fn shutdown(&self) -> Result<()> {
-        Ok(())
-    }
-}
 
 /// Backend abstraction responsible for making the LLM call.
 #[async_trait]
@@ -41,24 +24,6 @@ pub trait LlmBackend: Send + Sync {
     }
 
     /// Stops any resources owned by the backend.
-    async fn shutdown(&self) -> Result<()> {
-        Ok(())
-    }
-}
-
-/// Post-backend processor that may inspect or mutate the response.
-#[async_trait]
-pub trait ResponseProcessor: Send + Sync {
-    /// Processes a response after the backend returns it.
-    async fn process(&self, ctx: &mut ProxyContext, response: ChatResponse)
-        -> Result<ChatResponse>;
-
-    /// Starts any resources owned by the response processor.
-    async fn startup(&self) -> Result<()> {
-        Ok(())
-    }
-
-    /// Stops any resources owned by the response processor.
     async fn shutdown(&self) -> Result<()> {
         Ok(())
     }

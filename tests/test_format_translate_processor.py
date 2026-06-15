@@ -13,11 +13,11 @@ from openai.types.chat import ChatCompletionChunk
 from switchyard.lib.chat_response.anthropic import AnthropicResponseStream
 from switchyard.lib.chat_response.openai_chat import ResponseStream
 from switchyard.lib.chat_response.openai_responses import ResponsesApiStream
-from switchyard.lib.factories.translate.factory import TranslateConfig
 from switchyard.lib.processors.format_translate import (
     FormatTranslateResponseProcessor,
     ModelFormatLookupProcessor,
     StampOriginalFormatProcessor,
+    TranslateConfig,
 )
 from switchyard.lib.proxy_context import (
     CTX_ORIGINAL_FORMAT,

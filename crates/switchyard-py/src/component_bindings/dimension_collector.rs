@@ -9,13 +9,11 @@
 //! * `ContextSignals` — the aggregate stamped into `ProxyContext`
 //!   (dimensions tuple + token-count estimate + agentic scalar).
 //! * `ScoringConfig` — keyword lists + token-count thresholds.
-//! * `DimensionCollector` — `RequestProcessor` subclass that runs the
-//!   15 scorers and stamps `ContextSignals` into the context.
+//! * `DimensionCollector` — request-side component that runs the 15 scorers
+//!   and stamps `ContextSignals` into the context.
 //! * `get_context_signals(ctx)` — Python-facing reader so estimators
 //!   built on top (LLM classifier, future rules estimator) can pick up
 //!   the stamped signals.
-
-use std::sync::Arc;
 
 use pyo3::prelude::*;
 use pyo3::types::PyList;
@@ -27,12 +25,13 @@ use switchyard_components::{
     },
     DimensionCollector, ResponseSignalCollector,
 };
-use switchyard_core::{ChatResponse, RequestProcessor, ResponseProcessor};
+use switchyard_core::ChatResponse;
 
 use crate::py_serde::value_from_python;
 
 use crate::core_bindings::context::PyProxyContext;
-use crate::core_bindings::roles::{PyRequestProcessor, PyResponseProcessor};
+use crate::core_bindings::request::PyChatRequest;
+use crate::core_bindings::response::PyChatResponse;
 
 /// One scorer's output as a Python-visible record.
 #[pyclass(name = "DimensionScore", frozen, skip_from_py_object)]
@@ -189,28 +188,51 @@ impl PyScoringConfig {
     }
 }
 
-/// `RequestProcessor` subclass that runs the dimension collector.
-#[pyclass(
-    name = "DimensionCollector",
-    extends = PyRequestProcessor,
-    skip_from_py_object
-)]
+/// Request-side component that runs the dimension collector.
+#[pyclass(name = "DimensionCollector", skip_from_py_object)]
 #[derive(Clone, Debug)]
-pub(crate) struct PyDimensionCollector;
+pub(crate) struct PyDimensionCollector {
+    inner: DimensionCollector,
+}
 
 #[pymethods]
 impl PyDimensionCollector {
     #[new]
     #[pyo3(signature = (config = None, *, recent_window = None))]
-    fn py_new(
-        config: Option<PyRef<'_, PyScoringConfig>>,
-        recent_window: Option<usize>,
-    ) -> PyClassInitializer<Self> {
+    fn py_new(config: Option<PyRef<'_, PyScoringConfig>>, recent_window: Option<usize>) -> Self {
         let scoring = config.map(|cfg| cfg.clone_core()).unwrap_or_default();
         let window = recent_window.unwrap_or(DEFAULT_RECENT_WINDOW);
-        let processor: Arc<dyn RequestProcessor> =
-            Arc::new(DimensionCollector::with_recent_window(scoring, window));
-        PyClassInitializer::from(PyRequestProcessor::from_native(processor)).add_subclass(Self)
+        Self {
+            inner: DimensionCollector::with_recent_window(scoring, window),
+        }
+    }
+
+    fn startup<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        pyo3_async_runtimes::tokio::future_into_py(py, async { Ok(()) })
+    }
+
+    fn shutdown<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        pyo3_async_runtimes::tokio::future_into_py(py, async { Ok(()) })
+    }
+
+    fn process<'py>(
+        &self,
+        py: Python<'py>,
+        ctx: PyRef<'_, PyProxyContext>,
+        request: PyRef<'_, PyChatRequest>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let processor = self.inner.clone();
+        let mut lease = ctx.lease()?;
+        let request = request.clone_core();
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            let result = processor.process(lease.context_mut()?, request).await;
+            let restore_result = lease.restore();
+            let request = result.map_err(crate::errors::py_core_error)?;
+            restore_result?;
+            Python::attach(|py| {
+                Py::new(py, PyChatRequest::from_core(request)).map(|request| request.into_any())
+            })
+        })
     }
 
     fn __repr__(&self) -> &'static str {
@@ -320,21 +342,46 @@ impl PyResponseSignals {
     }
 }
 
-/// `ResponseProcessor` subclass that runs response-side signal extraction.
-#[pyclass(
-    name = "ResponseSignalCollector",
-    extends = PyResponseProcessor,
-    skip_from_py_object
-)]
+/// Response-side component that runs response-side signal extraction.
+#[pyclass(name = "ResponseSignalCollector", skip_from_py_object)]
 #[derive(Clone, Debug)]
 pub(crate) struct PyResponseSignalCollector;
 
 #[pymethods]
 impl PyResponseSignalCollector {
     #[new]
-    fn py_new() -> PyClassInitializer<Self> {
-        let processor: Arc<dyn ResponseProcessor> = Arc::new(ResponseSignalCollector);
-        PyClassInitializer::from(PyResponseProcessor::from_native(processor)).add_subclass(Self)
+    fn py_new() -> Self {
+        Self
+    }
+
+    fn startup<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        pyo3_async_runtimes::tokio::future_into_py(py, async { Ok(()) })
+    }
+
+    fn shutdown<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        pyo3_async_runtimes::tokio::future_into_py(py, async { Ok(()) })
+    }
+
+    fn process<'py>(
+        &self,
+        py: Python<'py>,
+        ctx: PyRef<'_, PyProxyContext>,
+        mut response: PyRefMut<'_, PyChatResponse>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let mut lease = ctx.lease()?;
+        let response = response.take_core(py)?;
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            let result = ResponseSignalCollector
+                .process(lease.context_mut()?, response)
+                .await;
+            let restore_result = lease.restore();
+            let response = result.map_err(crate::errors::py_core_error)?;
+            restore_result?;
+            Python::attach(|py| {
+                Py::new(py, PyChatResponse::from_core(py, response)?)
+                    .map(|response| response.into_any())
+            })
+        })
     }
 
     fn __repr__(&self) -> &'static str {
@@ -358,7 +405,7 @@ fn get_response_signals(ctx: PyRef<'_, PyProxyContext>) -> PyResult<Option<PyRes
 ///
 /// Intended for the cascade router, which needs to evaluate
 /// `ResponseSignals` between attempts without going through a full
-/// `ResponseProcessor` pass. Accepts the response's `.body` Python
+/// response-side pass. Accepts the response's `.body` Python
 /// dict directly; works for any wire shape because the checks are
 /// structure-based, not variant-based (`choices[...]` vs `content[...]`
 /// dispatch happens inside the Rust checks themselves).

@@ -60,7 +60,6 @@ from switchyard.lib.processors.llm_classifier import (
     TierSelectionDecision,
 )
 from switchyard.lib.proxy_context import ProxyContext
-from switchyard.lib.roles import RequestProcessor
 from switchyard_rust.core import ChatRequest
 
 from .conftest import get_nvidia_config
@@ -108,7 +107,7 @@ def _build_chain(
     classifier_base_url: str = NVIDIA_BASE_URL,
     classifier_api_key: str | None = None,
     classifier_timeout_s: float = HTTP_TIMEOUT_S,
-) -> tuple[list[RequestProcessor], DeterministicRoutingLLMBackend]:
+) -> tuple[list[Any], DeterministicRoutingLLMBackend]:
     """Build (processors, backend) for the classifier routing chain."""
     classifier = LLMClassifierRequestProcessor(
         LLMClassifierConfig(
@@ -138,7 +137,7 @@ def _build_chain(
 
 
 async def _call_through_chain(
-    processors: list[RequestProcessor],
+    processors: list[Any],
     backend: DeterministicRoutingLLMBackend,
     request: ChatRequest,
 ) -> tuple[ProxyContext, ChatResponse]:

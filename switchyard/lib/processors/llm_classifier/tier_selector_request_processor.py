@@ -21,7 +21,6 @@ from switchyard.lib.processors.llm_classifier.signals import (
     RouteTier,
 )
 from switchyard.lib.proxy_context import ProxyContext
-from switchyard.lib.roles import RequestProcessor
 from switchyard_rust.core import ChatRequest
 
 log = logging.getLogger(__name__)
@@ -164,7 +163,7 @@ class SignalTierSelectorConfig(BaseModel):
         )
 
 
-class SignalTierSelectorRequestProcessor(RequestProcessor):
+class SignalTierSelectorRequestProcessor:
     """Convert a stamped :class:`RouteDecision` into a deterministic backend tier.
 
     This processor performs no LLM calls and does not mutate the request body.

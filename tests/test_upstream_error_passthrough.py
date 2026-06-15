@@ -27,7 +27,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from switchyard.cli.route_bundle import build_route_bundle_registry
+from switchyard.cli.route_bundle import build_route_bundle_table
 from switchyard.lib.backends.health_poller import HealthPoller
 from switchyard.lib.backends.latency_service_llm_backend import (
     LatencyServiceLLMBackend,
@@ -40,12 +40,12 @@ from switchyard.lib.endpoints.upstream_error import (
     internal_chain_error_response,
     upstream_response_from_ctx,
 )
+from switchyard.lib.profiles import LatencyServiceProfileConfig, ProfileSwitchyard
 from switchyard.lib.proxy_context import (
     CTX_UPSTREAM_HTTP_BODY,
     CTX_UPSTREAM_HTTP_STATUS,
     ProxyContext,
 )
-from switchyard.lib.recipes import SwitchyardRecipes
 from switchyard.server.switchyard_app import build_switchyard_app
 from switchyard_rust.core import ChatRequest
 from tests._chain_test_helpers import _OpenAICompatStub
@@ -67,6 +67,17 @@ def _api_status_error(status: int, body: object = None) -> openai.APIStatusError
         message=f"upstream returned {status}",
         response=response,
         body=body,
+    )
+
+
+def _latency_service_switchyard(
+    config: LatencyServiceBackendConfig,
+) -> ProfileSwitchyard:
+    """Build the latency-service profile-backed serving adapter."""
+    return ProfileSwitchyard(
+        LatencyServiceProfileConfig.from_config(config)
+        .build()
+        .with_runtime_components(enable_stats=config.enable_stats)
     )
 
 
@@ -246,10 +257,7 @@ async def latency_service_app() -> AsyncIterator[tuple[FastAPI, LatencyServiceLL
     ) as mock_cls:
         mock_cls.side_effect = lambda **kw: MagicMock(name=f"client-{kw.get('base_url')}")
         with patch.object(HealthPoller, "start"), patch.object(HealthPoller, "stop"):
-            switchyard = SwitchyardRecipes.latency_service_recipe(
-                latency_service_url=config.latency_service_url,
-                endpoints=list(config.endpoints),
-            )
+            switchyard = _latency_service_switchyard(config)
             app = build_switchyard_app(switchyard)
             # Reach into the chain to find the LatencyServiceLLMBackend
             # instance so tests can stub the upstream call.
@@ -418,7 +426,7 @@ def test_rust_openai_route_upstream_401_returns_structured_openai_error() -> Non
             {"error": {"message": "bad key", "type": "invalid_api_key"}},
             status=401,
         )
-        registry = build_route_bundle_registry({
+        table = build_route_bundle_table({
             "defaults": {
                 "api_key": "bad-key",
                 "base_url": upstream.base_url,
@@ -432,7 +440,7 @@ def test_rust_openai_route_upstream_401_returns_structured_openai_error() -> Non
             },
         })
 
-        with TestClient(build_switchyard_app(registry), raise_server_exceptions=False) as client:
+        with TestClient(build_switchyard_app(table), raise_server_exceptions=False) as client:
             response = client.post(
                 "/v1/chat/completions",
                 json={
@@ -454,7 +462,7 @@ def test_rust_openai_route_upstream_401_returns_anthropic_error_shape() -> None:
             {"error": {"message": "bad key", "type": "invalid_api_key"}},
             status=401,
         )
-        registry = build_route_bundle_registry({
+        table = build_route_bundle_table({
             "defaults": {
                 "api_key": "bad-key",
                 "base_url": upstream.base_url,
@@ -468,7 +476,7 @@ def test_rust_openai_route_upstream_401_returns_anthropic_error_shape() -> None:
             },
         })
 
-        with TestClient(build_switchyard_app(registry), raise_server_exceptions=False) as client:
+        with TestClient(build_switchyard_app(table), raise_server_exceptions=False) as client:
             response = client.post(
                 "/v1/messages",
                 json={

@@ -12,7 +12,7 @@ from switchyard.lib.backends.llm_target import (
     BackendFormat,
     LlmTarget,
 )
-from switchyard.lib.factories.routellm.factory import RouteLLMConfig
+from switchyard.lib.profiles.routellm import RouteLLMConfig
 
 
 def _tier(model: str = "gpt-4o-mini") -> LlmTarget:

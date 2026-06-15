@@ -20,7 +20,7 @@ from openai.types.chat.chat_completion_chunk import ChoiceDelta
 from openai.types.chat.chat_completion_message import ChatCompletionMessage
 from openai.types.completion_usage import CompletionUsage
 
-from switchyard.lib.factories.intake_sink import IntakeSinkConfig
+from switchyard.lib.config import IntakeSinkConfig
 from switchyard.lib.processors import (
     IntakeClient,
     IntakePayloadBuilder,

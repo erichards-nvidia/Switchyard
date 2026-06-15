@@ -22,7 +22,6 @@ from __future__ import annotations
 import logging
 
 from switchyard.lib.proxy_context import ProxyContext
-from switchyard.lib.roles import RequestProcessor
 from switchyard_rust.core import ChatRequest
 
 log = logging.getLogger(__name__)
@@ -37,7 +36,7 @@ _REASONING_EFFORT_ALIASES = {
 }
 
 
-class ReasoningEffortNormalizer(RequestProcessor):
+class ReasoningEffortNormalizer:
     """Normalize ``request.body["reasoning_effort"]`` to an upstream-valid value.
 
     No-op when the field is absent or already a valid value. Maps known

@@ -65,7 +65,7 @@ def test_rewrite_internal_dependency_adds_publish_metadata() -> None:
 def test_rewrite_internal_dependency_replaces_existing_publish_metadata() -> None:
     line = (
         'switchyard-components = { path = "../switchyard-components", '
-        'version = "0.1.0", registry = "old" }\n'
+        'version = "0.1.0", table = "old" }\n'
     )
 
     rewritten = set_internal_version.rewrite_internal_dependency(line, "0.1.1-alpha.20260601")

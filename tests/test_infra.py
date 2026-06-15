@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for switchyard.foundation.infra — role ABCs."""
+"""Tests for core role helpers and plain processor components."""
 
 import pytest
 from openai.types.chat import ChatCompletion
@@ -9,13 +9,7 @@ from openai.types.chat.chat_completion import Choice
 from openai.types.chat.chat_completion_message import ChatCompletionMessage
 
 from switchyard.lib.proxy_context import ProxyContext
-from switchyard.lib.request_pipeline import RequestPipeline
-from switchyard.lib.response_pipeline import ResponsePipeline
-from switchyard.lib.roles import (
-    LLMBackend,
-    RequestProcessor,
-    ResponseProcessor,
-)
+from switchyard.lib.roles import LLMBackend
 from switchyard_rust.core import (
     ChatRequest,
     ChatRequestType,
@@ -38,22 +32,14 @@ def make_request() -> ChatRequest:
 
 
 # ---------------------------------------------------------------------------
-# ABC instantiation guards
+# Backend instantiation guard
 # ---------------------------------------------------------------------------
 
 
 class TestABCsCannotBeInstantiated:
-    def test_request_processor(self):
-        with pytest.raises(TypeError):
-            RequestProcessor()  # type: ignore[abstract]
-
     def test_llm_backend(self):
         with pytest.raises(TypeError):
             LLMBackend()  # type: ignore[abstract]
-
-    def test_response_processor(self):
-        with pytest.raises(TypeError):
-            ResponseProcessor()  # type: ignore[abstract]
 
 
 # ---------------------------------------------------------------------------
@@ -61,12 +47,12 @@ class TestABCsCannotBeInstantiated:
 # ---------------------------------------------------------------------------
 
 
-class PassthroughProcessor(RequestProcessor):
+class PassthroughProcessor:
     async def process(self, ctx, request):
         return request
 
 
-class TaggedRequestProcessor(RequestProcessor):
+class TaggedRequestProcessor:
     def __init__(self, tag: str) -> None:
         self._tag = tag
 
@@ -81,9 +67,6 @@ class EchoBackend(LLMBackend):
         return [ChatRequestType.OPENAI_CHAT]
 
     async def call(self, ctx, request):
-        from openai.types.chat import ChatCompletion
-        from openai.types.chat.chat_completion import Choice
-        from openai.types.chat.chat_completion_message import ChatCompletionMessage
         from openai.types.completion_usage import CompletionUsage
 
         return ChatResponse.openai_completion(
@@ -104,12 +87,12 @@ class EchoBackend(LLMBackend):
         )
 
 
-class NoopResponseProcessor(ResponseProcessor):
+class NoopResponseProcessor:
     async def process(self, ctx, response):
         return response
 
 
-class TaggedResponseProcessor(ResponseProcessor):
+class TaggedResponseProcessor:
     def __init__(self, tag: str) -> None:
         self._tag = tag
 
@@ -119,7 +102,7 @@ class TaggedResponseProcessor(ResponseProcessor):
 
 
 # ---------------------------------------------------------------------------
-# RequestProcessor
+# Request-side component
 # ---------------------------------------------------------------------------
 
 
@@ -129,53 +112,6 @@ class TestRequestProcessor:
         req = make_request()
         result = await proc.process(make_ctx(), req)
         assert result is req
-
-
-# ---------------------------------------------------------------------------
-# RequestPipeline
-# ---------------------------------------------------------------------------
-
-
-class TestRequestPipeline:
-    def test_is_request_processor(self):
-        assert isinstance(RequestPipeline(), RequestProcessor)
-
-    async def test_empty_pipeline_is_identity(self):
-        pipeline = RequestPipeline()
-        req = make_request()
-        result = await pipeline.process(make_ctx(), req)
-        assert result is req
-
-    async def test_runs_processors_in_order(self):
-        pipeline = RequestPipeline([
-            TaggedRequestProcessor("first"),
-        ]).then(TaggedRequestProcessor("second"))
-        ctx = make_ctx()
-
-        await pipeline.process(ctx, make_request())
-
-        assert ctx.metadata["request_order"] == ["first", "second"]
-
-    def test_rejects_wrong_role_at_construction(self):
-        with pytest.raises(
-            TypeError,
-            match="RequestPipeline processor at index 0 must be RequestProcessor",
-        ):
-            RequestPipeline([NoopResponseProcessor()])  # type: ignore[list-item]
-
-    def test_rejects_wrong_role_in_then(self):
-        with pytest.raises(
-            TypeError,
-            match="RequestPipeline processor at index 0 must be RequestProcessor",
-        ):
-            RequestPipeline().then(NoopResponseProcessor())  # type: ignore[arg-type]
-
-    def test_iter_processors_flattens_nested_pipelines(self):
-        first = TaggedRequestProcessor("first")
-        second = TaggedRequestProcessor("second")
-        pipeline = RequestPipeline([RequestPipeline([first]), second])
-
-        assert list(pipeline.iter_processors()) == [first, second]
 
 
 # ---------------------------------------------------------------------------
@@ -192,15 +128,12 @@ class TestLLMBackend:
 
 
 # ---------------------------------------------------------------------------
-# ResponseProcessor
+# Response-side component
 # ---------------------------------------------------------------------------
 
 
 class TestResponseProcessor:
     async def test_process(self):
-        from openai.types.chat import ChatCompletion
-        from openai.types.chat.chat_completion import Choice
-        from openai.types.chat.chat_completion_message import ChatCompletionMessage
 
         resp = ChatResponse.openai_completion(
             ChatCompletion(
@@ -211,61 +144,3 @@ class TestResponseProcessor:
         proc = NoopResponseProcessor()
         result = await proc.process(make_ctx(), resp)
         assert result is resp
-
-
-# ---------------------------------------------------------------------------
-# ResponsePipeline
-# ---------------------------------------------------------------------------
-
-
-class TestResponsePipeline:
-    def test_is_response_processor(self):
-        assert isinstance(ResponsePipeline(), ResponseProcessor)
-
-    async def test_empty_pipeline_is_identity(self):
-        pipeline = ResponsePipeline()
-        resp = ChatResponse.openai_completion(
-            ChatCompletion(
-                id="test", object="chat.completion", created=0, model="m",
-                choices=[Choice(index=0, message=ChatCompletionMessage(role="assistant", content="x"), finish_reason="stop")],
-            )
-        )
-        result = await pipeline.process(make_ctx(), resp)
-        assert result is resp
-
-    async def test_runs_processors_in_order(self):
-        pipeline = ResponsePipeline([
-            TaggedResponseProcessor("first"),
-        ]).then(TaggedResponseProcessor("second"))
-        ctx = make_ctx()
-        resp = ChatResponse.openai_completion(
-            ChatCompletion(
-                id="test", object="chat.completion", created=0, model="m",
-                choices=[Choice(index=0, message=ChatCompletionMessage(role="assistant", content="x"), finish_reason="stop")],
-            )
-        )
-
-        await pipeline.process(ctx, resp)
-
-        assert ctx.metadata["response_order"] == ["first", "second"]
-
-    def test_rejects_wrong_role_at_construction(self):
-        with pytest.raises(
-            TypeError,
-            match="ResponsePipeline processor at index 0 must be ResponseProcessor",
-        ):
-            ResponsePipeline([PassthroughProcessor()])  # type: ignore[list-item]
-
-    def test_rejects_wrong_role_in_then(self):
-        with pytest.raises(
-            TypeError,
-            match="ResponsePipeline processor at index 0 must be ResponseProcessor",
-        ):
-            ResponsePipeline().then(PassthroughProcessor())  # type: ignore[arg-type]
-
-    def test_iter_processors_flattens_nested_pipelines(self):
-        first = TaggedResponseProcessor("first")
-        second = TaggedResponseProcessor("second")
-        pipeline = ResponsePipeline([ResponsePipeline([first]), second])
-
-        assert list(pipeline.iter_processors()) == [first, second]

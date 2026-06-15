@@ -4,7 +4,7 @@
 
 # Switchyard
 
-Typed, composable LLM routing and format translation for Python. Route traffic between multiple LLM providers, translate between OpenAI and Anthropic APIs, collect usage statistics, and build complex request/response pipelines — all with strong typing and minimal boilerplate.
+Typed, composable LLM routing and format translation for Python. Route traffic between multiple LLM providers, translate between OpenAI and Anthropic APIs, collect usage statistics, and build profile-backed routing flows — all with strong typing and minimal boilerplate.
 
 **Why Switchyard?** Point coding agents like **Claude Code** and **Codex** at any open-source model — Switchyard transparently translates between OpenAI Chat, Anthropic Messages, and OpenAI Responses formats, so each agent keeps speaking its native API while requests are served by vLLM, NVIDIA NIM, Ollama, or any OpenAI-compatible endpoint. The same proxy can also **route across multiple models** — random splits for A/B benchmarking, signal-driven cascade escalation, or a custom router you wire in.
 
@@ -15,7 +15,7 @@ Typed, composable LLM routing and format translation for Python. Route traffic b
 - **Protocol Translation** — convert between OpenAI Chat, Anthropic Messages, and OpenAI Responses formats
 - **Multi-Backend Routing** — random routing, LLM-as-classifier routing, signal-driven cascade, RouteLLM cost-optimized routing, plan-execute (strong planner + weak executor), or custom routers
 - **Strong Types** — typed request/response containers for OpenAI, Anthropic, and Responses APIs
-- **Composable Chain** — RequestProcessor → LLMBackend → ResponseProcessor → TranslationEngine architecture
+- **Profile-Owned Routing** — typed profiles own routing, backend calls, stats, and translation wiring
 - **One-Command Launchers** — `switchyard launch claude`, `switchyard launch codex`, and `switchyard launch openclaw` spin up a local proxy and drop you into the target CLI
 - **Statistics & Telemetry** — collect per-request stats (latency, tokens, cost) and export to observability backends
 - **Health-Aware Routing** — multi-endpoint routing with automatic fallback on failed backends
@@ -431,12 +431,12 @@ See the [Route Configuration schema](./switchyard/cli/route_bundle.py) for every
 ```python
 import asyncio
 
-from switchyard import ChatRequest, SwitchyardRecipes
+from switchyard import ChatRequest, PassthroughProfileConfig, ProfileSwitchyard
 
-switchyard = SwitchyardRecipes.passthrough_recipe(
+switchyard = ProfileSwitchyard(PassthroughProfileConfig(
     api_key="sk-...",
     base_url="https://api.openai.com/v1",
-)
+).build())
 
 async def main():
     request = ChatRequest.openai_chat({
@@ -452,24 +452,24 @@ asyncio.run(main())
 
 ## Architecture
 
-Switchyard routes requests through a **four-role chain**:
+Switchyard routes requests through a **staged chain**:
 
 ```
-RequestProcessor* → LLMBackend → ResponseProcessor* → TranslationEngine
+request-side component* → LLMBackend → response-side component* → TranslationEngine
 ```
 
-Each role has a single async method:
+Each stage has one async method shape:
 
-| Role | Method | Purpose |
+| Stage | Method | Purpose |
 |------|--------|---------|
-| `RequestProcessor` | `async process(ctx, request)` | Pre-process request (auth, routing decisions, rate-limiting) |
+| Request-side component | `async process(ctx, request)` | Pre-process request (auth, routing decisions, rate-limiting) |
 | `LLMBackend` | `async call(ctx, request)` | Make the actual LLM API call |
-| `ResponseProcessor` | `async process(ctx, response)` | Post-process response (logging, stats collection) |
+| Response-side component | `async process(ctx, response)` | Post-process response (logging, stats collection) |
 | `TranslationEngine` | `async translate(ctx, request, response)` | Convert response to client's inbound format |
 
 Request and response types are **strongly typed** (`ChatRequest`, `ChatResponse` with OpenAI/Anthropic/Responses subtypes), so you get IDE autocompletion and type checking across the chain.
 
-**Recipes** pre-wire common configurations (passthrough, random routing, etc.) — see `switchyard/lib/recipes.py`.
+**Profiles** pre-wire common configurations (passthrough, random routing, etc.) under `switchyard/lib/profiles/`.
 
 For details, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 

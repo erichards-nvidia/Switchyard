@@ -10,10 +10,10 @@ from functools import cache
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any, cast
 
-from switchyard.lib.cost_estimator import estimate_model_cost
-from switchyard.lib.factories.intake_sink.intake_sink_config import (
+from switchyard.lib.config.intake_sink_config import (
     IntakeSinkConfig,
 )
+from switchyard.lib.cost_estimator import estimate_model_cost
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.request_metadata import (
     CTX_REQUEST_METADATA,

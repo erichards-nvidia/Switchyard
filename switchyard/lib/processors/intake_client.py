@@ -12,7 +12,7 @@ from collections.abc import Callable
 from typing import Protocol, cast
 from urllib.parse import quote
 
-from switchyard.lib.factories.intake_sink.intake_sink_config import (
+from switchyard.lib.config.intake_sink_config import (
     IntakeSinkConfig,
 )
 

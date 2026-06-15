@@ -1,9 +1,11 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Unit tests for the module-level Prometheus emitter registry."""
+"""Unit tests for the module-level Prometheus emitter table."""
 
 from __future__ import annotations
+
+from collections.abc import Iterator
 
 import pytest
 
@@ -11,14 +13,14 @@ from switchyard.lib.endpoints import prometheus_emitter
 
 
 @pytest.fixture(autouse=True)
-def _clean_registry():
+def _clean_table() -> Iterator[None]:
     """Isolate every test: emitters registered here must not leak."""
     prometheus_emitter._clear_for_tests()
     yield
     prometheus_emitter._clear_for_tests()
 
 
-class TestRegistryLifecycle:
+class TestTableLifecycle:
     def test_render_empty_returns_empty_string(self) -> None:
         """No emitters → empty string so callers can concat unconditionally."""
         assert prometheus_emitter.render() == ""

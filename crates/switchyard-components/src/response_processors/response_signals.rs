@@ -9,8 +9,7 @@
 //! cascade / escalation logic can read structured response-quality
 //! flags without re-parsing the wire body.
 
-use async_trait::async_trait;
-use switchyard_core::{ChatResponse, ProxyContext, ResponseProcessor, Result};
+use switchyard_core::{ChatResponse, ProxyContext, Result};
 
 use crate::dimension_collector::response::{extract_response_signals, ResponseSignals};
 
@@ -25,9 +24,9 @@ use crate::dimension_collector::response::{extract_response_signals, ResponseSig
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ResponseSignalCollector;
 
-#[async_trait]
-impl ResponseProcessor for ResponseSignalCollector {
-    async fn process(
+impl ResponseSignalCollector {
+    /// Extracts response-side signals from buffered responses and leaves streams untouched.
+    pub async fn process(
         &self,
         ctx: &mut ProxyContext,
         response: ChatResponse,

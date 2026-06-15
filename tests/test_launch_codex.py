@@ -34,8 +34,8 @@ from switchyard.cli.launchers.codex_model_catalog import (
     _fallback_codex_model_template,
 )
 from switchyard.cli.launchers.launch_intake_config import LaunchIntakeConfig
-from switchyard.lib.middleware_registry import MiddlewareRegistry
 from switchyard.lib.proxy_context import ProxyContext
+from switchyard.lib.route_table import RouteTable
 from switchyard_rust.core import ChatRequest
 
 # ---------------------------------------------------------------------------
@@ -561,11 +561,15 @@ class TestLaunchCodex:
         captured_switchyard: dict = {}
 
         def stub_spawn(app, port):
-            assert isinstance(app, MiddlewareRegistry)
+            assert isinstance(app, RouteTable)
             chain = app.lookup_switchyard(model)
             captured_switchyard["app"] = app
             captured_switchyard["switchyard"] = chain
-            captured_switchyard["backend"] = chain._backend
+            captured_switchyard["backend"] = next(
+                component
+                for component in chain.iter_components()
+                if isinstance(component, StatsLlmBackend)
+            )
             return _make_fake_server(started=True), MagicMock()
 
         monkeypatch.setattr(
@@ -591,9 +595,9 @@ class TestLaunchCodex:
             api_key="sk-test",
             port=None, timeout=None, codex_args=[],
         )
-        registry = captured_switchyard["app"]
-        assert registry.registered_models() == [model]
-        assert registry.default_model() == model
+        table = captured_switchyard["app"]
+        assert table.registered_models() == [model]
+        assert table.default_model() == model
         assert isinstance(captured_switchyard["backend"], StatsLlmBackend)
         assert [
             item.value
@@ -667,14 +671,14 @@ class TestLaunchCodex:
         assert "switchyard" in rows[0][0]
         assert captured["env"]["OPENAI_API_KEY"] == "switchyard"
 
-    def test_routing_profiles_merges_extras_on_top_of_launcher_registry(
+    def test_routing_profiles_merges_extras_on_top_of_launcher_table(
         self, monkeypatch, tmp_path,
     ):
         """`--routing-profiles` adds YAML routes on top of the launcher's chain.
 
         The launcher registers its ``--model`` chain under ``model``; every
         YAML entry is merged on top via
-        :meth:`MiddlewareRegistry.register`. YAML wins on id conflict.
+        :meth:`RouteTable.register`. YAML wins on id conflict.
         """
         captured_switchyard: dict = {}
 
@@ -731,12 +735,12 @@ class TestLaunchCodex:
             routing_profiles=str(yaml_path),
         )
 
-        registry = captured_switchyard["app"]
-        assert isinstance(registry, MiddlewareRegistry)
-        assert registry.registered_models() == [
+        table = captured_switchyard["app"]
+        assert isinstance(table, RouteTable)
+        assert table.registered_models() == [
             "primary/model",
             "extras/yaml-only",
         ]
-        assert registry.default_model() == "primary/model"
-        registry.lookup_switchyard("extras/yaml-only")
-        registry.lookup_switchyard("primary/model")
+        assert table.default_model() == "primary/model"
+        table.lookup_switchyard("extras/yaml-only")
+        table.lookup_switchyard("primary/model")

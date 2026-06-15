@@ -92,7 +92,7 @@ See [`references/naming-and-comments.md`](references/naming-and-comments.md). Qu
 - **PyO3 FFI boundary (`crates/switchyard-py/`)**: never let a Rust panic cross into Python — convert errors to `PyErr` (e.g. `PyValueError`) at the boundary. Watch for `unwrap`/`expect`/`panic!` inside `#[pyfunction]`/`#[pymethods]`. Mind GIL hold time around `.await` and avoid blocking the executor with `Python<'_>` held.
 - **Streaming translation (`crates/switchyard-translation/`)**: SSE event ordering, stream termination (`[DONE]` / `message_stop`), and partial-chunk handling matter. Flag any codec change that drops fields, reorders events, or loses error frames.
 - **Format parity**: Rust backends/translators must stay byte-for-byte compatible with the Python implementation they shadow. If a translator is added or modified, expect parity coverage under `crates/*/tests/` and call it out when missing.
-- **Roles and chain shape**: in Rust the chain is `RequestProcessor → LlmBackend → ResponseProcessor` (traits in `crates/switchyard-core/src/roles.rs`); translation is a separate crate. Reject changes that quietly broaden a trait's responsibility, skip a stage, or smuggle translation logic into a backend/processor.
+- **Roles and chain shape**: in Rust, `LlmBackend` is the shared backend trait; request-side and response-side processors are concrete components with inherent async methods. Translation is a separate crate. Reject changes that quietly broaden a backend's responsibility, skip a stage, or smuggle translation logic into a backend/processor.
 
 ## Tests
 

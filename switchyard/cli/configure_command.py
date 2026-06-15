@@ -398,7 +398,7 @@ def cmd_configure(args: argparse.Namespace) -> None:
     routing_profile_models = routing_profile_model_ids(routing_profiles)
     # When a routing-profiles bundle is in play, its first route is the model a
     # launcher sends by default (the launcher seeds the agent with
-    # `registry.registered_models()[0]`). Make that the configured model default
+    # `table.registered_models()[0]`). Make that the configured model default
     # too so `configure` and `launch` agree; an explicit `--*-model` still wins.
     default_route_model = routing_profile_models[0] if routing_profile_models else None
     # Claude Code's gateway-discovery filter only accepts `claude-`/`anthropic-`

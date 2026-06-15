@@ -48,18 +48,12 @@ COMMON_SYMBOLS = {
     "translate",
     "validate",
     "register",
-    "build_request_pipeline",
-    "build_response_pipeline",
     "build_backend",
     "build_translator",
 }
 ROLE_BASES = {
-    "RequestProcessor",
     "LLMBackend",
-    "ResponseProcessor",
     "TranslationEngine",
-    "BaseMiddlewareFactory",
-    "MiddlewareFactory",
     "Endpoint",
     "ChatRequest",
     "ChatResponse",
@@ -72,7 +66,7 @@ AREA_ORDER = [
     "translation",
     "backends",
     "processors",
-    "factories-recipes",
+    "profiles-route-table",
     "http-endpoints",
     "server-app",
     "cli-launchers",
@@ -177,9 +171,9 @@ def classify(relative: str) -> str:
         return "examples"
     if len(parts) >= 3 and parts[0] == "switchyard" and parts[1] == "lib":
         sub = parts[2]
-        if sub in {"roles.py", "switchyard.py", "request_pipeline.py", "response_pipeline.py"}:
+        if sub in {"roles.py", "switchyard.py"}:
             return "chain-core"
-        if sub in {"chat_request", "chat_response"}:
+        if sub in {"chat_request", "chat_response", "chat_request.py", "chat_response.py"}:
             return "wire-types"
         if sub in {"translation", "translators"}:
             return "translation"
@@ -187,14 +181,13 @@ def classify(relative: str) -> str:
             return "backends"
         if sub == "processors":
             return "processors"
-        if sub in {"factories", "recipes.py", "registry.py", "middleware_bundle.py"}:
-            return "factories-recipes"
+        if sub in {"profiles", "route_table.py", "route_table_builders.py"}:
+            return "profiles-route-table"
         if sub == "endpoints":
             return "http-endpoints"
         if sub in {
             "proxy_context.py",
             "request_metadata.py",
-            "resource_cache.py",
             "stats_accumulator.py",
             "live_stats_collector.py",
             "cost_estimator.py",
@@ -407,7 +400,7 @@ def render_md(
         lines.append(f"- `{area}`: {len(area_files)} files; key symbols: {sample}")
     lines.append("")
 
-    lines.append("## Role and factory implementations")
+    lines.append("## Role and profile implementations")
     role_rows: dict[str, list[str]] = defaultdict(list)
     for info in files:
         for cls in info.role_classes:
@@ -452,7 +445,7 @@ def render_md(
     lines.append("## Dynamic follow-up commands")
     lines.append("```bash")
     lines.append("git status -sb && git diff --stat")
-    lines.append("rg -n \"class |def |async def |SwitchyardRecipes|build_switchyard_app\" switchyard tests")
+    lines.append("rg -n \"class |def |async def |ProfileSwitchyard|build_switchyard_app\" switchyard tests")
     lines.append("rg -n \"<symbol-or-path-you-will-touch>\" switchyard tests docs AGENTS.md")
     lines.append("uv run pytest tests/ -v -m \"not integration\"")
     lines.append("```")

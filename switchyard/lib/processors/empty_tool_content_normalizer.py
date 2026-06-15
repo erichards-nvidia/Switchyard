@@ -29,7 +29,6 @@ from __future__ import annotations
 import logging
 
 from switchyard.lib.proxy_context import ProxyContext
-from switchyard.lib.roles import RequestProcessor
 from switchyard_rust.core import ChatRequest
 
 log = logging.getLogger(__name__)
@@ -46,7 +45,7 @@ def _is_empty(content: object) -> bool:
     return False
 
 
-class EmptyToolContentNormalizer(RequestProcessor):
+class EmptyToolContentNormalizer:
     """Replace empty content on ``tool`` and bare-``assistant`` messages.
 
     Mutates only the shapes NIH's Nemotron adapter rejects (see module

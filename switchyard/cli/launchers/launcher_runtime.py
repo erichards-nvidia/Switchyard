@@ -17,8 +17,7 @@ from pathlib import Path
 import uvicorn
 
 from switchyard.cli.config.user_config import get_user_config_dir
-from switchyard.lib.middleware_registry import MiddlewareRegistry
-from switchyard.lib.switchyard import Switchyard
+from switchyard.lib.route_table import SwitchyardApp
 from switchyard.server.switchyard_app import build_switchyard_app
 
 _debug_file_handler: logging.FileHandler | None = None
@@ -80,7 +79,7 @@ def wait_for_proxy_ready(port: int, *, timeout_s: float) -> bool:
 
 
 def spawn_proxy_thread(
-    switchyard: Switchyard | MiddlewareRegistry,
+    switchyard: SwitchyardApp,
     port: int,
     *,
     thread_name: str,

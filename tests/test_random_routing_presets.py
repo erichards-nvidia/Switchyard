@@ -11,7 +11,7 @@ Covers three concerns:
   keyword-only API rejects unknown kwargs.
 - **Dispatch**: :meth:`RandomRoutingPresets.get` resolves valid ids,
   rejects unknown ids with a helpful message, and stays in sync with
-  :attr:`RandomRoutingPresets.RECIPES`.
+  :attr:`RandomRoutingPresets.PRESETS`.
 - **Propagation**: ``api_key`` / ``base_url`` / ``strong_probability``
   reach both tiers on every preset.
 """
@@ -20,11 +20,11 @@ from __future__ import annotations
 
 import pytest
 
-from switchyard.lib.factories.random_routing import (
-    BackendFormat,
+from switchyard.lib.backends.llm_target import BackendFormat
+from switchyard.lib.profiles.random_routing import (
     RandomRoutingConfig,
-    RandomRoutingPresets,
 )
+from switchyard.lib.profiles.random_routing_presets import RandomRoutingPresets
 
 # Keep the canonical model strings here (instead of import-reusing
 # module-private constants) so tests catch *accidental* model-string
@@ -58,24 +58,24 @@ _INFERENCE_HUB = "https://inference-api.nvidia.com/v1"
 
 
 # ---------------------------------------------------------------------------
-# RECIPES registry integrity
+# PRESETS table integrity
 # ---------------------------------------------------------------------------
 
 
-class TestRecipesRegistry:
-    """``RECIPES`` is in sync with the ``@staticmethod`` factory set."""
+class TestPresetsTable:
+    """``PRESETS`` is in sync with the ``@staticmethod`` builder set."""
 
-    def test_recipes_list_matches_staticmethods(self):
-        # Every name in ``RECIPES`` resolves to a callable factory on the
-        # class.  Inverse — every factory is in ``RECIPES`` — also holds
+    def test_presets_list_matches_staticmethods(self):
+        # Every name in ``PRESETS`` resolves to a callable builder on the
+        # class.  Inverse — every builder is in ``PRESETS`` — also holds
         # so operators can't call a preset that's missing from the CLI's
         # ``--preset`` choices list.
-        for name in RandomRoutingPresets.RECIPES:
-            factory = getattr(RandomRoutingPresets, name, None)
-            assert callable(factory), f"{name} is not a callable factory"
+        for name in RandomRoutingPresets.PRESETS:
+            builder = getattr(RandomRoutingPresets, name, None)
+            assert callable(builder), f"{name} is not a callable builder"
 
-    def test_recipes_contents(self):
-        assert set(RandomRoutingPresets.RECIPES) == {
+    def test_presets_contents(self):
+        assert set(RandomRoutingPresets.PRESETS) == {
             "opus_nemotron_super",
             "gpt5_nemotron_super",
             "opus_kimi",
@@ -93,22 +93,22 @@ class TestRecipesRegistry:
 
 
 class TestGetDispatch:
-    @pytest.mark.parametrize("recipe_id", RandomRoutingPresets.RECIPES)
-    def test_known_recipe_returns_factory(self, recipe_id):
-        factory = RandomRoutingPresets.get(recipe_id)
-        # Factory takes only kwargs; a bare invocation should produce a
+    @pytest.mark.parametrize("preset_id", RandomRoutingPresets.PRESETS)
+    def test_known_preset_returns_builder(self, preset_id):
+        builder = RandomRoutingPresets.get(preset_id)
+        # Builder takes only kwargs; a bare invocation should produce a
         # valid config with documented defaults.
-        config = factory()
+        config = builder()
         assert isinstance(config, RandomRoutingConfig)
 
-    def test_unknown_recipe_lists_available(self):
+    def test_unknown_preset_lists_available(self):
         with pytest.raises(ValueError) as exc_info:
             RandomRoutingPresets.get("does_not_exist")
         msg = str(exc_info.value)
         # Error must name the offender and enumerate valid options so
         # the caller can fix a typo without opening source.
         assert "does_not_exist" in msg
-        for name in RandomRoutingPresets.RECIPES:
+        for name in RandomRoutingPresets.PRESETS:
             assert name in msg
 
 
@@ -383,7 +383,7 @@ class TestStrictness:
     enforcement mechanism, so these tests pin the surface area.
     """
 
-    @pytest.mark.parametrize("recipe_id", RandomRoutingPresets.RECIPES)
+    @pytest.mark.parametrize("preset_id", RandomRoutingPresets.PRESETS)
     @pytest.mark.parametrize(
         "forbidden_kwarg",
         [
@@ -393,16 +393,16 @@ class TestStrictness:
             "weak_backend_format",
         ],
     )
-    def test_preset_rejects_unknown_kwarg(self, recipe_id, forbidden_kwarg):
-        factory = RandomRoutingPresets.get(recipe_id)
+    def test_preset_rejects_unknown_kwarg(self, preset_id, forbidden_kwarg):
+        builder = RandomRoutingPresets.get(preset_id)
         with pytest.raises(TypeError):
-            factory(**{forbidden_kwarg: "anything"})
+            builder(**{forbidden_kwarg: "anything"})
 
-    @pytest.mark.parametrize("recipe_id", RandomRoutingPresets.RECIPES)
-    def test_preset_rejects_positional_args(self, recipe_id):
-        factory = RandomRoutingPresets.get(recipe_id)
+    @pytest.mark.parametrize("preset_id", RandomRoutingPresets.PRESETS)
+    def test_preset_rejects_positional_args(self, preset_id):
+        builder = RandomRoutingPresets.get(preset_id)
         with pytest.raises(TypeError):
-            factory("sk-test")  # type: ignore[misc]
+            builder("sk-test")  # type: ignore[misc]
 
 
 # ---------------------------------------------------------------------------

@@ -56,7 +56,7 @@ from switchyard.lib.processors.plan_execute import (
     PlanningTriggerMode,
 )
 from switchyard.lib.proxy_context import ProxyContext
-from switchyard.lib.roles import LLMBackend, RequestProcessor
+from switchyard.lib.roles import LLMBackend
 from switchyard_rust.core import ChatRequest
 
 from .conftest import get_nvidia_config
@@ -117,7 +117,7 @@ def _build_planner_only_chain(
     planner_base_url: str = NVIDIA_BASE_URL,
     planner_api_key: str | None = None,
     planner_timeout_s: float = HTTP_TIMEOUT_S,
-) -> tuple[list[RequestProcessor], LLMBackend]:
+) -> tuple[list[Any], LLMBackend]:
     """Build (processors, backend) for the planner-only chain."""
     planner = PlanningRequestProcessor(
         PlanningConfig(
@@ -139,7 +139,7 @@ def _build_planner_only_chain(
 
 
 async def _call_through_chain(
-    processors: list[RequestProcessor],
+    processors: list[Any],
     backend: LLMBackend,
     request: ChatRequest,
 ) -> tuple[ProxyContext, ChatResponse]:

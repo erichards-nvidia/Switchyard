@@ -10,12 +10,11 @@ from switchyard.cli.routing.route_builder import (
     build_plan_execute_config,
     build_random_routing_config,
 )
-from switchyard.lib.factories.random_routing import (
-    BackendFormat,
-    LlmTarget,
+from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
+from switchyard.lib.profiles.random_routing import (
     RandomRoutingConfig,
 )
-from switchyard.lib.registry_builders import build_passthrough_registry
+from switchyard.lib.route_table_builders import build_passthrough_table
 from switchyard.lib.stats_accumulator import StatsAccumulator
 
 
@@ -44,7 +43,7 @@ def test_random_launch_routes_use_auto_backend_format_for_both_tiers() -> None:
     assert config.weak.format is BackendFormat.AUTO
 
 
-def test_passthrough_registry_dedupes_endpoints_and_registers_discovered_models() -> None:
+def test_passthrough_table_dedupes_endpoints_and_registers_discovered_models() -> None:
     calls: list[tuple[str, str]] = []
 
     def fake_discover_models(base_url: str, api_key: str) -> list[str]:
@@ -68,7 +67,7 @@ def test_passthrough_registry_dedupes_endpoints_and_registers_discovered_models(
         ),
     fallback_target_on_evict="strong")
 
-    registry = build_passthrough_registry(
+    table = build_passthrough_table(
         (config.strong, config.weak),
         StatsAccumulator(),
         discovery_fn=fake_discover_models,
@@ -81,7 +80,7 @@ def test_passthrough_registry_dedupes_endpoints_and_registers_discovered_models(
     ]
     # Configured tier models register before discovered models; identical
     # discovered ids across tiers register against the first tier that saw them.
-    assert registry.registered_models() == [
+    assert table.registered_models() == [
         "strong/model",
         "weak/model",
         "primary/extra",
@@ -90,7 +89,7 @@ def test_passthrough_registry_dedupes_endpoints_and_registers_discovered_models(
     ]
 
 
-def test_passthrough_registry_skips_discovery_when_fn_is_none() -> None:
+def test_passthrough_table_skips_discovery_when_fn_is_none() -> None:
     config = RandomRoutingConfig(
         strong=LlmTarget(
             model="strong/model",
@@ -106,14 +105,14 @@ def test_passthrough_registry_skips_discovery_when_fn_is_none() -> None:
         ),
     fallback_target_on_evict="strong")
 
-    registry = build_passthrough_registry(
+    table = build_passthrough_table(
         (config.strong, config.weak),
         StatsAccumulator(),
         # discovery_fn=None (default) — no discovery runs.
     )
 
     # Only the configured tier models register; discovery never runs.
-    assert registry.registered_models() == ["strong/model", "weak/model"]
+    assert table.registered_models() == ["strong/model", "weak/model"]
 
 
 def test_deterministic_launch_routes_use_preset_defaults() -> None:

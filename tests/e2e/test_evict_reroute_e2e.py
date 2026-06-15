@@ -103,8 +103,7 @@ def _assert_eviction_stats(snapshot: dict) -> None:
 @pytest.mark.timeout(120)
 async def test_cascade_evicts_weak_and_reroutes_to_strong(nvidia_api_key: str) -> None:
     """``type: cascade`` reroutes to ``strong`` when weak overflows."""
-    from switchyard.lib.factories.cascade import CascadeConfig
-    from switchyard.lib.recipes import SwitchyardRecipes
+    from switchyard.lib.profiles import CascadeConfig, CascadeProfileConfig, ProfileSwitchyard
 
     stats = StatsAccumulator()
     config = CascadeConfig(
@@ -114,7 +113,14 @@ async def test_cascade_evicts_weak_and_reroutes_to_strong(nvidia_api_key: str) -
         confidence_threshold=0.0,
         fallback_target_on_evict="strong",
     )
-    switchyard = SwitchyardRecipes.cascade_recipe(config, stats_accumulator=stats)
+    switchyard = ProfileSwitchyard(
+        CascadeProfileConfig.from_config(config)
+        .build()
+        .with_runtime_components(
+            stats_accumulator=stats,
+            enable_stats=config.enable_stats,
+        )
+    )
     app = build_switchyard_app(switchyard)
 
     async for client in _client_for(app):
@@ -142,8 +148,11 @@ async def test_random_routing_evicts_weak_and_reroutes_to_strong(
     ``strong_probability=0.0`` pins the first pick on weak so the test is
     deterministic; the compatibility chain then rewrites to ``strong``.
     """
-    from switchyard.lib.factories.random_routing import RandomRoutingConfig
-    from switchyard.lib.recipes import SwitchyardRecipes
+    from switchyard.lib.profiles import (
+        ProfileSwitchyard,
+        RandomRoutingConfig,
+        RandomRoutingProfileConfig,
+    )
 
     stats = StatsAccumulator()
     config = RandomRoutingConfig(
@@ -153,8 +162,13 @@ async def test_random_routing_evicts_weak_and_reroutes_to_strong(
         fallback_target_on_evict="strong",
         rng_seed=1,
     )
-    switchyard = SwitchyardRecipes.random_routing_recipe(
-        config, stats_accumulator=stats
+    switchyard = ProfileSwitchyard(
+        RandomRoutingProfileConfig.from_config(config)
+        .build()
+        .with_runtime_components(
+            stats_accumulator=stats,
+            enable_stats=config.enable_stats,
+        )
     )
     app = build_switchyard_app(switchyard)
 
@@ -185,10 +199,11 @@ async def test_deterministic_evicts_weak_and_reroutes_to_strong(
     typed exception, and the compatibility chain catches the preserved
     variant to trigger the retry.
     """
-    from switchyard.lib.factories.deterministic_routing import (
+    from switchyard.lib.profiles import (
         DeterministicRoutingConfig,
+        DeterministicRoutingProfileConfig,
+        ProfileSwitchyard,
     )
-    from switchyard.lib.recipes import SwitchyardRecipes
 
     stats = StatsAccumulator()
     classifier = LlmTarget(
@@ -207,8 +222,13 @@ async def test_deterministic_evicts_weak_and_reroutes_to_strong(
         classifier_fail_open=True,
         fallback_target_on_evict="strong",
     )
-    switchyard = SwitchyardRecipes.deterministic_routing_recipe(
-        config, stats_accumulator=stats
+    switchyard = ProfileSwitchyard(
+        DeterministicRoutingProfileConfig.from_config(config)
+        .build()
+        .with_runtime_components(
+            stats_accumulator=stats,
+            enable_stats=config.enable_stats,
+        )
     )
     app = build_switchyard_app(switchyard)
 

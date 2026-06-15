@@ -40,7 +40,7 @@ The e2e suite has multiple test files. Each spawns its own (or shared) subproces
 |------|---------------|--------------------------|
 | `test_passthrough_e2e.py` | OpenAI Chat Completions inbound → OpenAI backend → real API | Validates the most common production path. |
 | `test_passthrough_responses_e2e.py` | OpenAI Responses API inbound → translation → Chat Completions backend | Validates the Responses-to-Chat translation engine end-to-end. |
-| `test_random_routing_llm_backend.py` | Random-routing processor plus Rust `MultiLlmBackend` dispatch across OpenAI-compatible and Anthropic-native tiers | Validates the random-routing recipe used by TerminalBench / SWE-bench experiments. |
+| `test_random_routing_llm_backend.py` | Random-routing processor plus Rust `MultiLlmBackend` dispatch across OpenAI-compatible and Anthropic-native tiers | Validates the random-routing profile path used by TerminalBench / SWE-bench experiments. |
 | `test_latency_service_llm_backend.py` | `LatencyServiceLLMBackend` health-aware multi-endpoint routing | Validates the health-poller usage case. |
 | `test_verify_e2e.py` | The `switchyard verify` + `switchyard launch {claude,codex} --smoke` CLIs | Validates the user-facing post-clone smoke test. Proxy-only mode shells `switchyard verify`; harness modes shell `switchyard launch <target> --smoke`. Sub-tests skip if `claude` / `codex` CLIs aren't installed; that is expected, not a failure. |
 
@@ -115,12 +115,12 @@ Run the three checks from "Prerequisites" above in parallel via the Bash tool. R
 
 Use `uv run pytest` so the venv resolves automatically. Pipe the output through `tee` so you have both a live transcript and a file the skill can grep at the end.
 
-**Override the project's default `-x` (set in `pyproject.toml`'s `addopts`).** The pre-merge check should surface as many real failures as possible in one run, not stop at the first one — otherwise reviewers can't tell whether downstream tests regressed too. Use `--no-x --maxfail={maxfail}` to keep going up to the failure budget.
+**Override the project's default `-x` (set in `pyproject.toml`'s `addopts`).** The pre-merge check should surface as many real failures as possible in one run, not stop at the first one — otherwise reviewers can't tell whether downstream tests regressed too. Use `-o addopts= --maxfail={maxfail}` to keep going up to the failure budget.
 
 ```bash
 mkdir -p /tmp/pre-merge-checks
 LOG=/tmp/pre-merge-checks/v2-e2e-$(date +%Y%m%d-%H%M%S).log
-uv run pytest {test_path} -v --no-x --maxfail={maxfail} {extra_args} 2>&1 | tee "$LOG"
+uv run pytest {test_path} -v -o addopts= --maxfail={maxfail} {extra_args} 2>&1 | tee "$LOG"
 echo "EXIT_CODE=${PIPESTATUS[0]}"
 ```
 

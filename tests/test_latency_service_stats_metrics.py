@@ -3,10 +3,9 @@
 
 """End-to-end gate that a latency-service-routed chain exposes ``/metrics``.
 
-Pins the fix for the production 404: before the fix,
-:class:`LatencyServiceFactory` built empty pipelines and
-:func:`build_switchyard_app` had no stats response processor to call
-``get_endpoint()`` on, so Datadog / OTel scrapers saw 404 on every scrape.
+Pins the fix for the production 404: the profile-backed latency service chain
+must contribute a stats response processor so Datadog / OTel scrapers do not
+see 404 on every scrape.
 """
 
 from __future__ import annotations
@@ -15,22 +14,21 @@ from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
 
+from switchyard.lib.backends.health_poller import HealthPoller
+from switchyard.lib.backends.latency_service_llm_backend import (
+    LatencyServiceLLMBackend,
+)
 from switchyard.lib.config.latency_service_backend_config import (
     LatencyServiceBackendConfig,
     LatencyServiceEndpoint,
 )
-from switchyard.lib.factories.latency_service import (
-    HealthPoller,
-    LatencyServiceFactory,
-)
-from switchyard.lib.middleware_bundle import MiddlewareBundle
 from switchyard.lib.processors.stats_request_processor import (
     StatsRequestProcessor,
 )
 from switchyard.lib.processors.stats_response_processor_accumulator import (
     StatsResponseProcessor,
 )
-from switchyard.lib.recipes import SwitchyardRecipes
+from switchyard.lib.profiles import LatencyServiceProfileConfig, ProfileSwitchyard
 from switchyard.lib.stats_accumulator import StatsAccumulator
 from switchyard.server.switchyard_app import build_switchyard_app
 
@@ -49,43 +47,54 @@ def _config(*, enable_stats: bool = True) -> LatencyServiceBackendConfig:
     )
 
 
-def _build_bundle(config: LatencyServiceBackendConfig) -> MiddlewareBundle:
-    """Build a bundle without starting real HTTP clients or background threads."""
+def _build_switchyard(
+    config: LatencyServiceBackendConfig,
+    *,
+    stats_accumulator: StatsAccumulator | None = None,
+) -> ProfileSwitchyard:
+    """Build a latency-service profile without starting real poller threads."""
     with patch(
         "switchyard.lib.backends.latency_service_llm_backend.OpenAILLMClient",
     ) as mock_cls:
         mock_cls.side_effect = lambda **kw: MagicMock(name=f"client-{kw.get('base_url')}")
-        with patch.object(HealthPoller, "start"):
-            return MiddlewareBundle.from_factory(LatencyServiceFactory(), config)
+        with patch.object(HealthPoller, "start"), patch.object(HealthPoller, "stop"):
+            return ProfileSwitchyard(
+                LatencyServiceProfileConfig.from_config(config)
+                .build()
+                .with_runtime_components(
+                    stats_accumulator=stats_accumulator,
+                    enable_stats=config.enable_stats,
+                )
+            )
 
 
 # ---------------------------------------------------------------------------
-# Factory part-builders
+# Profile component assembly
 # ---------------------------------------------------------------------------
 
 
-def test_factory_wires_stats_processors_by_default() -> None:
-    bundle = _build_bundle(_config())
+def test_profile_wires_stats_processors_by_default() -> None:
+    switchyard = _build_switchyard(_config())
 
-    request_processors = list(bundle.request_pipeline.processors)
-    response_processors = list(bundle.response_pipeline.processors)
+    components = list(switchyard.iter_components())
 
-    assert any(isinstance(p, StatsRequestProcessor) for p in request_processors), (
-        "expected StatsRequestProcessor in the latency-service request pipeline"
+    assert any(isinstance(p, StatsRequestProcessor) for p in components), (
+        "expected StatsRequestProcessor in the latency-service profile"
     )
-    assert any(isinstance(p, StatsResponseProcessor) for p in response_processors), (
-        "expected StatsResponseProcessor in the latency-service response pipeline"
+    assert any(isinstance(p, StatsResponseProcessor) for p in components), (
+        "expected StatsResponseProcessor in the latency-service profile"
     )
 
 
-def test_factory_skips_stats_when_disabled() -> None:
-    bundle = _build_bundle(_config(enable_stats=False))
+def test_profile_skips_stats_when_disabled() -> None:
+    switchyard = _build_switchyard(_config(enable_stats=False))
+    components = list(switchyard.iter_components())
 
-    assert list(bundle.request_pipeline.processors) == []
-    assert list(bundle.response_pipeline.processors) == []
+    assert not any(isinstance(p, StatsRequestProcessor) for p in components)
+    assert not any(isinstance(p, StatsResponseProcessor) for p in components)
 
 
-async def test_factory_shares_one_accumulator_across_build_pass() -> None:
+async def test_profile_shares_one_accumulator_across_components() -> None:
     """Response processor and backend must record into the same accumulator.
 
     The shared bucket is how ``/metrics`` ends up with both per-call counts
@@ -95,24 +104,20 @@ async def test_factory_shares_one_accumulator_across_build_pass() -> None:
     we verify shared identity by writing through one surface and reading
     through the other.
     """
-    factory = LatencyServiceFactory()
-    config = _config()
-
-    with patch(
-        "switchyard.lib.backends.latency_service_llm_backend.OpenAILLMClient",
-    ) as mock_cls:
-        mock_cls.side_effect = lambda **kw: MagicMock(name=f"client-{kw.get('base_url')}")
-        with patch.object(HealthPoller, "start"):
-            response_pipeline = factory.build_response_pipeline(config)
-            backend = factory.build_backend(config)
+    switchyard = _build_switchyard(_config())
+    components = list(switchyard.iter_components())
 
     stats_processor = next(
-        p for p in response_pipeline.processors
+        p for p in components
         if isinstance(p, StatsResponseProcessor)
     )
+    backend = next(
+        p for p in components
+        if isinstance(p, LatencyServiceLLMBackend)
+    )
 
-    # Write through the backend's accumulator handle, then read through
-    # the response processor's accumulator handle. If the factory wired
+    # Write through the backend's accumulator handle, then read through the
+    # response processor's accumulator handle. If construction wired
     # two separate accumulators, the read would not see the write.
     assert backend._stats is not None
     await backend._stats.record_success("model-A", 12.5)
@@ -124,20 +129,12 @@ async def test_factory_shares_one_accumulator_across_build_pass() -> None:
     assert stats_processor.get_endpoint() is not None
 
 
-def test_factory_honors_externally_provided_stats_accumulator() -> None:
+def test_profile_honors_externally_provided_stats_accumulator() -> None:
     shared = StatsAccumulator()
-    factory = LatencyServiceFactory(stats_accumulator=shared)
-    config = _config()
-
-    with patch(
-        "switchyard.lib.backends.latency_service_llm_backend.OpenAILLMClient",
-    ) as mock_cls:
-        mock_cls.side_effect = lambda **kw: MagicMock(name=f"client-{kw.get('base_url')}")
-        with patch.object(HealthPoller, "start"):
-            response_pipeline = factory.build_response_pipeline(config)
+    switchyard = _build_switchyard(_config(), stats_accumulator=shared)
 
     stats_processor = next(
-        p for p in response_pipeline.processors
+        p for p in switchyard.iter_components()
         if isinstance(p, StatsResponseProcessor)
     )
     # The processor's stats source must be the shared accumulator so an
@@ -156,16 +153,10 @@ def _build_app(*, enable_stats: bool):
     ) as mock_cls:
         mock_cls.side_effect = lambda **kw: MagicMock(name=f"client-{kw.get('base_url')}")
         with patch.object(HealthPoller, "start"), patch.object(HealthPoller, "stop"):
-            switchyard = SwitchyardRecipes.latency_service_recipe(
-                latency_service_url="http://latency-service.test:8080",
-                endpoints=[
-                    LatencyServiceEndpoint(
-                        model="model-A",
-                        api_key="test-key",
-                        base_url="http://llm.test/v1",
-                    ),
-                ],
-                enable_stats=enable_stats,
+            switchyard = ProfileSwitchyard(
+                LatencyServiceProfileConfig.from_config(_config(enable_stats=enable_stats))
+                .build()
+                .with_runtime_components(enable_stats=enable_stats)
             )
             return build_switchyard_app(switchyard)
 
@@ -173,10 +164,9 @@ def _build_app(*, enable_stats: bool):
 def test_recipe_app_exposes_metrics_endpoint() -> None:
     """Regression: latency-service deployments must serve ``/metrics``.
 
-    Before this fix, Datadog/OTel scrapers got 404 on every poll because
-    :class:`LatencyServiceFactory` built an empty response pipeline and
-    contributed no ``StatsEndpoint`` via :func:`build_switchyard_app`'s
-    component iteration.
+    Before this fix, Datadog/OTel scrapers got 404 on every poll because the
+    latency-service chain contributed no ``StatsEndpoint`` via
+    :func:`build_switchyard_app`'s component iteration.
     """
     app = _build_app(enable_stats=True)
 
@@ -215,7 +205,7 @@ def test_recipe_app_omits_metrics_when_stats_disabled() -> None:
 
 def test_route_bundle_latency_service_exposes_metrics() -> None:
     """Deployment path (YAML bundle) must also surface ``/metrics``."""
-    from switchyard.cli.route_bundle import build_route_bundle_registry
+    from switchyard.cli.route_bundle import build_route_bundle_table
 
     bundle = {
         "routes": {
@@ -238,8 +228,8 @@ def test_route_bundle_latency_service_exposes_metrics() -> None:
     ) as mock_cls:
         mock_cls.side_effect = lambda **kw: MagicMock(name=f"client-{kw.get('base_url')}")
         with patch.object(HealthPoller, "start"), patch.object(HealthPoller, "stop"):
-            registry = build_route_bundle_registry(bundle)
-            app = build_switchyard_app(registry)
+            table = build_route_bundle_table(bundle)
+            app = build_switchyard_app(table)
 
             with TestClient(app, raise_server_exceptions=False) as client:
                 metrics = client.get("/metrics")
@@ -250,7 +240,7 @@ def test_route_bundle_latency_service_exposes_metrics() -> None:
 
 def test_route_bundle_latency_service_honors_enable_stats_false() -> None:
     """YAML ``enable_stats: false`` opts out of the metrics surface."""
-    from switchyard.cli.route_bundle import build_route_bundle_registry
+    from switchyard.cli.route_bundle import build_route_bundle_table
 
     bundle = {
         "routes": {
@@ -274,8 +264,8 @@ def test_route_bundle_latency_service_honors_enable_stats_false() -> None:
     ) as mock_cls:
         mock_cls.side_effect = lambda **kw: MagicMock(name=f"client-{kw.get('base_url')}")
         with patch.object(HealthPoller, "start"), patch.object(HealthPoller, "stop"):
-            registry = build_route_bundle_registry(bundle)
-            app = build_switchyard_app(registry)
+            table = build_route_bundle_table(bundle)
+            app = build_switchyard_app(table)
 
             with TestClient(app, raise_server_exceptions=False) as client:
                 metrics = client.get("/metrics")

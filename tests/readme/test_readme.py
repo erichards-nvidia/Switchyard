@@ -44,14 +44,17 @@ def _code_blocks(text: str, lang: str) -> list[str]:
 
 
 def test_python_snippet_tripwire(readme_text: str) -> None:
-    # Guards the shape the conftest's passthrough→noop fixture depends on, plus
+    # Guards the shape the conftest's passthrough-profile→noop fixture depends on, plus
     # the dict-access fix (call() returns a dict, not an object with `.body`).
-    assert "from switchyard import ChatRequest, SwitchyardRecipes" in readme_text, (
+    assert (
+        "from switchyard import ChatRequest, PassthroughProfileConfig, ProfileSwitchyard"
+        in readme_text
+    ), (
         "README Python snippet's imports moved — update conftest.py."
     )
-    assert "SwitchyardRecipes.passthrough_recipe(" in readme_text, (
-        "README snippet no longer calls passthrough_recipe — update the "
-        "_markdown_docs_passthrough_to_noop fixture in conftest.py."
+    assert "ProfileSwitchyard(PassthroughProfileConfig(" in readme_text, (
+        "README snippet no longer builds a passthrough profile — update the "
+        "markdown-docs fixture in conftest.py."
     )
     assert 'response["choices"][0]["message"]["content"]' in readme_text, (
         "README snippet's response access changed. `Switchyard.call()` returns "
@@ -110,7 +113,7 @@ def test_cascade_and_deterministic_yaml_blocks_in_readme_build(
             if route_type not in {"cascade", "deterministic"}:
                 continue
             try:
-                rb.build_route_bundle_registry({
+                rb.build_route_bundle_table({
                     "defaults": defaults,
                     "routes": {model_id: route_raw},
                 })

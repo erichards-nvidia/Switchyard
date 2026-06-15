@@ -1,6 +1,6 @@
 ---
 name: switchyard-codebase-exploration
-description: Use when modifying, debugging, reviewing, refactoring, renaming, restructuring, or planning any Switchyard change — even if the user only names a symptom, test failure, CLI flag, endpoint, model route, or file path. Triggers on phrases like "fix this bug", "why is X failing", "where does Y live", "add a new factory", "rename X to Y", "refactor this", "explain how X works", or any request that will touch `switchyard/`, `tests/`, or `examples/`. Forces a fresh impact map before editing so agents do not edit from stale memory, and routes the agent to the matching workstream skill (`switchyard-lib-core`, `switchyard-coding-agent-launchers`, `switchyard-testing-ci`) before reading source.
+description: Use when modifying, debugging, reviewing, refactoring, renaming, restructuring, or planning any Switchyard change — even if the user only names a symptom, test failure, CLI flag, endpoint, model route, or file path. Triggers on phrases like "fix this bug", "why is X failing", "where does Y live", "add a new profile", "rename X to Y", "refactor this", "explain how X works", or any request that will touch `switchyard/`, `tests/`, or `examples/`. Forces a fresh impact map before editing so agents do not edit from stale memory, and routes the agent to the matching workstream skill (`switchyard-lib-core`, `switchyard-coding-agent-launchers`, `switchyard-testing-ci`) before reading source.
 ---
 
 # Switchyard Codebase Exploration
@@ -16,9 +16,9 @@ description: Use when modifying, debugging, reviewing, refactoring, renaming, re
 
 ## Overview
 
-**Read the current checkout before you edit it.** Branch state, factory wiring, exports, tests, and optional-dependency boundaries drift faster than any memorized map. This skill produces a fresh impact map for the specific change, so the edit plan is grounded in what is actually there — not what was there last week.
+**Read the current checkout before you edit it.** Branch state, profile wiring, exports, tests, and optional-dependency boundaries drift faster than any memorized map. This skill produces a fresh impact map for the specific change, so the edit plan is grounded in what is actually there — not what was there last week.
 
-**Load the matching workstream skill before diving into source.** Once you have classified the change (see [§ Decompose, step 1](#1-scope-packet)), open the workstream SKILL.md — [`switchyard-lib-core`](../switchyard-lib-core/SKILL.md) for anything under `lib/`, [`switchyard-coding-agent-launchers`](../switchyard-coding-agent-launchers/SKILL.md) for `cli/launchers/` work. Skipping this step is how agents reinvent existing factories, stats collectors, and CLI flags.
+**Load the matching workstream skill before diving into source.** Once you have classified the change (see [§ Decompose, step 1](#1-scope-packet)), open the workstream SKILL.md — [`switchyard-lib-core`](../switchyard-lib-core/SKILL.md) for anything under `lib/`, [`switchyard-coding-agent-launchers`](../switchyard-coding-agent-launchers/SKILL.md) for `cli/launchers/` work. Skipping this step is how agents reinvent construction paths, stats collectors, and CLI flags.
 
 If you are about to run validation (`pytest`, `ruff`, `mypy`, CI gates), pair this skill with [`switchyard-testing-ci`](../switchyard-testing-ci/SKILL.md): explore here first, then pick the validation set there.
 
@@ -27,8 +27,8 @@ If you are about to run validation (`pytest`, `ruff`, `mypy`, CI gates), pair th
 | You need to… | Command |
 |---|---|
 | Map current diff | `python .agents/skills/switchyard-codebase-exploration/scripts/codebase_map.py --changed` |
-| Map a specific file's importers and tests | `… --path switchyard/lib/recipes.py --limit 12` |
-| Map by symbol (class/function name) | `… --symbol SwitchyardRecipes --symbol RandomRoutingPresets` |
+| Map a specific file's importers and tests | `… --path switchyard/lib/profiles/random_routing.py --limit 12` |
+| Map by symbol (class/function name) | `… --symbol ProfileSwitchyard --symbol RandomRoutingPresets` |
 | Get JSON for scripting | `… --changed --format json > /tmp/switchyard-codebase-map.json` |
 | Find class/function definitions across repo | `rg -n "class \|def \|async def " switchyard tests` |
 | Trace a symbol through the codebase | `rg -n "<symbol-or-route-or-flag>" switchyard tests docs AGENTS.md` |
@@ -36,14 +36,14 @@ If you are about to run validation (`pytest`, `ruff`, `mypy`, CI gates), pair th
 ## Operating Rule
 
 Read the current checkout before editing. Do not rely on a memorized architecture map: branch state,
-factory wiring, exports, tests, and optional dependency boundaries move often.
+profile wiring, exports, tests, and optional dependency boundaries move often.
 
 Before making a code change, be able to name:
 
-- the client ingress path: CLI, FastAPI endpoint, Python API, or factory host
-- the chain slot touched: `RequestProcessor`, `LLMBackend`, `ResponseProcessor`, `TranslationEngine`, or wiring only
+- the client ingress path: CLI, FastAPI endpoint, Python API, or route-table host
+- the chain slot touched: request-side component, `LLMBackend`, response-side component, `TranslationEngine`, or wiring only
 - the wire formats involved: OpenAI Chat, Anthropic Messages, OpenAI Responses, streaming/non-streaming
-- the factory/recipe/export path that exposes the behavior
+- the profile/route-table/export path that exposes the behavior
 - the focused tests and the broad validation gate to run
 
 ## Dynamic Map First
@@ -59,9 +59,9 @@ If there is no diff yet, pass likely owners explicitly:
 
 ```bash
 python .agents/skills/switchyard-codebase-exploration/scripts/codebase_map.py \
-  --path switchyard/lib/recipes.py \
+  --path switchyard/lib/profiles/random_routing.py \
   --path switchyard/cli/switchyard_cli.py \
-  --symbol SwitchyardRecipes \
+  --symbol ProfileSwitchyard \
   --limit 20
 ```
 
@@ -73,7 +73,7 @@ python .agents/skills/switchyard-codebase-exploration/scripts/codebase_map.py \
 ```
 
 The script scans all `switchyard/`, `tests/`, and `examples/` Python files, classifies code areas, lists role and
-factory implementations, and reports importers/symbol users/likely tests for focused paths. It
+profile implementations, and reports importers/symbol users/likely tests for focused paths. It
 ignores generated docs build artifacts so local dirty workspaces do not dominate the map.
 
 
@@ -83,16 +83,16 @@ Input: `fix the --preset help regression in launch claude`
 Output: Map with `--symbol RandomRoutingPresets`, **load [`switchyard-coding-agent-launchers`](../switchyard-coding-agent-launchers/SKILL.md)** (ingress area), then inspect CLI parser, launcher wiring, slim-smoke command, and launch/verify tests before editing.
 
 Input: `add a new routing preset opus_qwen3` (or any "add a preset" / "new shipping pair" request)
-Output: factory/recipe area → **load [`switchyard-lib-core`](../switchyard-lib-core/SKILL.md)** for the `RandomRoutingPresets` shape (model pair fixed, only connectivity + coin bias overridable) and the "no parallel stats collector" rule. Also load [`switchyard-coding-agent-launchers`](../switchyard-coding-agent-launchers/SKILL.md) — its Quick Reference has the exact "Add a new shipping preset" row pointing at `random_routing_presets.py`. Then map `--symbol RandomRoutingPresets` to confirm test/CLI/cost-estimator touch points before adding the new id.
+Output: profile/preset area → **load [`switchyard-lib-core`](../switchyard-lib-core/SKILL.md)** for the profile-owned config pattern and the "no parallel stats collector" rule. Also load [`switchyard-coding-agent-launchers`](../switchyard-coding-agent-launchers/SKILL.md) when launchers expose the preset. Then map `--symbol RandomRoutingPresets` to confirm test/CLI/cost-estimator touch points before adding the new id.
 
 Input: `this responses streaming test is failing`
 Output: Map the touched test or `ResponsesApiStreamingChatResponse`, **load [`switchyard-lib-core`](../switchyard-lib-core/SKILL.md)** (chain-core + wire-types area) and [`switchyard-testing-ci`](../switchyard-testing-ci/SKILL.md), then read response types, translation engine, SSE helpers, endpoint code, and focused streaming tests before changing shapes.
 
 Input: `rename random_routing to weighted_routing everywhere`
-Output: **Load [`switchyard-lib-core`](../switchyard-lib-core/SKILL.md) first** — it flags random routing as the golden design standard and lists the anti-patterns that block thoughtless renames of public/factory/recipe identifiers. Then map every importer and CLI flag before proposing the plan.
+Output: **Load [`switchyard-lib-core`](../switchyard-lib-core/SKILL.md) first** — it flags random routing as a reference profile and lists the anti-patterns that block thoughtless renames of public/profile identifiers. Then map every importer and CLI flag before proposing the plan.
 
 Input: `add intake telemetry that records routing decisions`
-Output: Observability/state area → **load [`switchyard-lib-core`](../switchyard-lib-core/SKILL.md)** for the "don't fork the stats stack" rule and the existing intake processor wiring, then map `processors/intake_*`, `processors/stats_*`, and the factory that owns the existing routing-decision payload.
+Output: Observability/state area → **load [`switchyard-lib-core`](../switchyard-lib-core/SKILL.md)** for the "don't fork the stats stack" rule and the existing intake processor wiring, then map `processors/intake_*`, `processors/stats_*`, and the profile that owns the existing routing-decision payload.
 
 ## Decompose the Exploration
 
@@ -108,12 +108,12 @@ python .agents/skills/switchyard-codebase-exploration/scripts/codebase_map.py --
 
 Classify the task as one or more of:
 
-- chain-core: `roles.py`, `switchyard.py`, request/response pipelines, `ProxyContext`
+- chain-core: `roles.py`, `switchyard.py`, profile runtimes, `ProxyContext`
 - wire-types/translation: `chat_request/`, `chat_response/`, `translation/`, `translators/`
-- backend/routing: `backends/`, route processors, health polling, tier config
-- factory/recipe: `factories/`, `registry.py`, `middleware_bundle.py`, `recipes.py`
+- backend/routing: `backends/`, profile routing helpers, health polling, tier config
+- profiles/route-table: `profiles/`, `route_table.py`, `route_table_builders.py`
 - ingress: `cli/`, `server/`, `lib/endpoints/`
-- observability/state: stats, live stats, intake, metadata, resource cache, cost estimator
+- observability/state: stats, live stats, intake, metadata, cost estimator
 - public/package: `switchyard/__init__.py`, `pyproject.toml`, optional extras, entry points
 - tests/docs/skills: `tests/`, `.agents/skills/`, docs, CI-only validation
 
@@ -121,8 +121,8 @@ Classify the task as one or more of:
 
 | If the area is… | Load this skill next |
 |---|---|
-| chain-core, wire-types/translation, backend/routing, factory/recipe, observability/state | [`switchyard-lib-core`](../switchyard-lib-core/SKILL.md) — golden pattern + anti-patterns (no new stats collectors, no factory reinvention, preserve chain shape) |
-| ingress (CLI launchers, server, endpoints) | [`switchyard-coding-agent-launchers`](../switchyard-coding-agent-launchers/SKILL.md) — launchers consume `SwitchyardRecipes`, never assemble the chain inline |
+| chain-core, wire-types/translation, backend/routing, profiles/route-table, observability/state | [`switchyard-lib-core`](../switchyard-lib-core/SKILL.md) — profile pattern + anti-patterns (no new stats collectors, no factory reinvention, preserve chain shape) |
+| ingress (CLI launchers, server, endpoints) | [`switchyard-coding-agent-launchers`](../switchyard-coding-agent-launchers/SKILL.md) — launchers build profile-backed apps or route tables |
 | any planned edit followed by validation | [`switchyard-testing-ci`](../switchyard-testing-ci/SKILL.md) — picks the smallest local validation set that is CI-equivalent |
 | public/package, tests/docs/skills | Use the lib-core skill if the public API touches `lib/`; otherwise testing-ci's skill/docs gate |
 
@@ -132,7 +132,7 @@ Trace the request end-to-end for the affected surface. Prefer `rg` over guessing
 
 ```bash
 rg -n "<class-or-function>|<route>|<flag>|<config-field>" switchyard tests docs AGENTS.md
-rg -n "SwitchyardRecipes|MiddlewareBundle|build_switchyard_app|app.state.switchyard" switchyard tests
+rg -n "ProfileSwitchyard|RouteTable|build_switchyard_app|app.state.switchyard" switchyard tests
 ```
 
 Read the nearest owner files plus their call sites. For runtime behavior, include at least one
@@ -144,28 +144,25 @@ When touching any chain component, reread:
 
 - `switchyard/lib/roles.py`
 - `switchyard/lib/switchyard.py`
-- `switchyard/lib/request_pipeline.py`
-- `switchyard/lib/response_pipeline.py`
 - `switchyard/lib/proxy_context.py`
 
-Keep the shape fixed: `RequestProcessor* → LLMBackend → ResponseProcessor* → TranslationEngine`.
-All role methods are async. Use `ctx.metadata` for cross-component state.
+Keep the logical shape fixed: request-side work → `LLMBackend` → response-side work → `TranslationEngine`.
+Processor components use async `process(...)`; backend and translation role methods are async. Use `ctx.metadata` for cross-component state.
 
 ### 4. Wiring Packet
 
 For behavior exposed outside a unit test, inspect each applicable wiring layer:
 
 - public API: `switchyard/__init__.py` and `__all__`
-- recipes: `switchyard/lib/recipes.py`
-- factories: `switchyard/lib/factories/*/factory.py`
-- registry bundle: `switchyard/lib/registry.py`, `switchyard/lib/middleware_bundle.py`
+- profiles: `switchyard/lib/profiles/`
+- route tables: `switchyard/lib/route_table.py`, `switchyard/lib/route_table_builders.py`
 - server: `switchyard/server/switchyard_app.py`, `switchyard/server/server_util.py`
 - endpoints: `switchyard/lib/endpoints/*.py`
 - CLI: `switchyard/cli/switchyard_cli.py`, `switchyard/cli/launch_command.py`, launcher/config modules
 - packaging: `pyproject.toml` extras and `project.scripts`
 
-Do not add a class without checking whether it needs an import/export, factory registration,
-recipe argument, CLI flag, endpoint mount, or test fixture update.
+Do not add a class without checking whether it needs an import/export, profile config,
+CLI flag, endpoint mount, or test fixture update.
 
 ### 5. Test Packet
 
@@ -179,7 +176,7 @@ rg -n "<symbol>|<module-stem>" tests switchyard
 Run focused tests first. Use hermetic broad tests by default:
 
 ```bash
-uv run pytest tests/test_<area>.py -v --no-x
+uv run pytest tests/test_<area>.py -v -o addopts=
 uv run pytest tests/ -v -m "not integration"
 ```
 
@@ -199,29 +196,29 @@ Use these rings as starting points, not replacements for dynamic search.
 - Translation: `lib/translation/request_engine.py`, `response_engine.py`, provider conversion
   modules, `lib/translators/default_response_translator.py`, translation chaos tests.
 - Routing/backends: `llm_target.py`, `backend_format_resolver.py`, concrete backend,
-  `multi_llm_backend.py`, stats wrapper, processor/factory for that router, routing tests.
-- Factories/recipes: factory config model, part-builders, `MiddlewareBundle`, registry tests,
-  recipe tests, public exports.
+  `multi_llm_backend.py`, stats wrapper, profile config for that router, routing tests.
+- Profiles/route tables: profile config/runtime module, route-table builders, YAML tests,
+  public exports.
 - Stats/intake: request processor, response processor, accumulator/live collector/client, stats
-  endpoint, intake factory, metadata tests.
+  endpoint, intake processors, metadata tests.
 - Skills/docs-only: parse frontmatter/YAML, run `git diff --check`, check SPDX on Python helper
   scripts, and remember `.agents` is gitignored so use `git add -f` when publishing.
 
 ## Common Traps
 
 - `switchyard` is the package and CLI name; do not reintroduce `nemo_switchyard` imports or docs.
-- Do not change Rust-owned role classes, chain shape, public API exports, HTTP endpoints, or dependencies without
+- Do not change Rust-owned backend role classes, chain shape, public API exports, HTTP endpoints, or dependencies without
   explicit user intent.
 - Keep optional heavy/server/CLI/intake dependencies out of top-level imports and default install
-  paths. Lazy imports in factories and `switchyard/__init__.__getattr__` are deliberate.
+  paths. Lazy imports in profile/backend helpers and `switchyard/__init__.__getattr__` are deliberate.
 - Backends should declare `supported_request_types` and normalize with the translation engine rather
   than assuming OpenAI Chat input.
-- Endpoints read `request.app.state.switchyard`; it may be a `Switchyard` or `MiddlewareRegistry`.
+- Endpoints read `request.app.state.switchyard`; it may be a single profile-backed runtime or a `RouteTable`.
 - Random routing uses `strong_probability` (`rng.random() < strong_probability`); do not revive the
   old inverted threshold semantics.
 - Stats paths often require a shared `StatsAccumulator` across request/response processors and
   `StatsLlmBackend`.
-- Pytest has `addopts = "-x"`; use `--no-x` when triaging all failures.
+- Pytest has `addopts = "-x"`; use `-o addopts=` when triaging all failures.
 - Generated docs artifacts and local virtualenvs are not CI inputs; remove them or keep them out of
   local validation.
 
@@ -231,7 +228,7 @@ Before editing, write a compact internal plan with:
 
 ```text
 Change: <one sentence>
-Ingress: <CLI/server/Python/factory>
+Ingress: <CLI/server/Python/profile/route-table>
 Chain slots: <roles touched>
 Files to read: <source + tests>
 Files to edit: <minimal set>

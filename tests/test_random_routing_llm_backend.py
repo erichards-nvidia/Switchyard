@@ -18,10 +18,12 @@ from switchyard.lib.backends.multi_llm_backend import (
     build_target_backend,
     resolve_llm_target,
 )
-from switchyard.lib.factories.random_routing import RandomRoutingConfig
-from switchyard.lib.factories.random_routing.factory import RandomRoutingFactory
 from switchyard.lib.processors.random_routing_request_processor import (
     RandomRoutingRequestProcessor,
+)
+from switchyard.lib.profiles.random_routing import (
+    RandomRoutingConfig,
+    RandomRoutingProfileConfig,
 )
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard_rust.components import (
@@ -220,7 +222,8 @@ class TestRandomRoutingProcessorContract:
             weak=_target("weak", "weak-model"),
             strong_probability=1.0,
             rng_seed=7,
-        fallback_target_on_evict="strong")
+            fallback_target_on_evict="strong",
+        )
         processor = RandomRoutingRequestProcessor(config.processor_config)
         ctx = ProxyContext()
 
@@ -240,7 +243,8 @@ class TestRandomRoutingProcessorContract:
             weak=_target("weak", "weak-model"),
             strong_probability=0.0,
             rng_seed=7,
-        fallback_target_on_evict="strong")
+            fallback_target_on_evict="strong",
+        )
         processor = RandomRoutingRequestProcessor(config.processor_config)
         ctx = ProxyContext()
         request = ChatRequest.openai_chat({
@@ -265,7 +269,8 @@ class TestRandomRoutingProcessorContract:
             strong_probability=0.75,
             rng_seed=99,
             preset="opus_47_minimax",
-        fallback_target_on_evict="strong")
+            fallback_target_on_evict="strong",
+        )
 
         processor_config = config.processor_config
 
@@ -276,7 +281,7 @@ class TestRandomRoutingProcessorContract:
         assert not hasattr(processor_config, "enable_stats")
         assert not hasattr(processor_config, "preset")
 
-    async def test_factory_stats_backend_and_response_processor_share_accumulator(self) -> None:
+    async def test_profile_stats_backend_and_response_processor_share_accumulator(self) -> None:
         from switchyard.lib.processors.stats_response_processor_accumulator import (
             StatsResponseProcessor,
         )
@@ -289,11 +294,23 @@ class TestRandomRoutingProcessorContract:
             weak=_target("weak", "weak-model"),
             strong_probability=0.5,
             enable_stats=True,
-        fallback_target_on_evict="strong")
-        factory = RandomRoutingFactory(stats_accumulator=stats)
-        backend = factory.build_backend(config)
-        response_pipeline = factory.build_response_pipeline(config)
-        response_processor = response_pipeline.processors[0]
+            fallback_target_on_evict="strong",
+        )
+        profile = (
+            RandomRoutingProfileConfig.from_config(config)
+            .build()
+            .with_runtime_components(
+                stats_accumulator=stats,
+                enable_stats=config.enable_stats,
+            )
+        )
+        components = profile.iter_components()
+        backend = next(component for component in components if isinstance(component, StatsLlmBackend))
+        response_processor = next(
+            component
+            for component in components
+            if isinstance(component, StatsResponseProcessor)
+        )
 
         assert isinstance(backend, StatsLlmBackend)
         assert isinstance(response_processor, StatsResponseProcessor)

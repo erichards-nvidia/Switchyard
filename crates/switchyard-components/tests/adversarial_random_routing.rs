@@ -10,7 +10,7 @@ use switchyard_components::{
 };
 use switchyard_core::{
     BackendFormat, ChatRequest, EndpointConfig, LlmTarget, LlmTargetId, ModelId, ProxyContext,
-    RequestProcessor, Result, SwitchyardError,
+    Result, SwitchyardError,
 };
 
 // Builds a deterministic strong/weak config for routing tests.

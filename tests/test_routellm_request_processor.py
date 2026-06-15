@@ -8,7 +8,6 @@ from __future__ import annotations
 from typing import Any
 
 from switchyard.lib.backends.llm_target import LlmTarget
-from switchyard.lib.factories.routellm.factory import RouteLLMConfig
 from switchyard.lib.processors.routellm_request_processor import (
     CTX_ROUTELLM_TIER,
     RouteLLMRequestProcessor,
@@ -18,6 +17,7 @@ from switchyard.lib.processors.stats_request_processor import StatsRequestProces
 from switchyard.lib.processors.stats_response_processor_accumulator import (
     StatsResponseProcessor,
 )
+from switchyard.lib.profiles.routellm import RouteLLMConfig
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard_rust.components import StatsAccumulator
 from switchyard_rust.core import ChatRequest, ChatResponse
@@ -180,5 +180,5 @@ class TestRouteLLMRequestProcessor:
         proc = RouteLLMRequestProcessor(_config(), classifier=FakeClassifier(0.7))
         await proc.startup()
         await proc.shutdown()
-        # No exception raised — ResourceCache.release would have raised
-        # KeyError if we'd touched it without a matching acquire.
+        # No exception raised: shutdown does not unload classifier instances
+        # injected by the caller.

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Convenience factory for serving a ``Switchyard`` or model registry.
+"""Convenience factory for serving a ``Switchyard`` or model table.
 
 The default setup registers all three inbound endpoints so the app
 can serve OpenAI Chat Completions, Anthropic Messages, and OpenAI
@@ -47,8 +47,7 @@ _LLM_ROUTES: frozenset[str] = frozenset({
 })
 
 if TYPE_CHECKING:
-    from switchyard.lib.middleware_registry import MiddlewareRegistry
-    from switchyard.lib.switchyard import Switchyard
+    from switchyard.lib.route_table import SwitchyardApp
 
 
 async def _run_lifecycle_method(component: object, method_name: str) -> None:
@@ -65,7 +64,7 @@ async def _shutdown_components(components: Iterable[object]) -> None:
         await _run_lifecycle_method(component, "shutdown")
 
 
-def build_switchyard_app(switchyard: Switchyard | MiddlewareRegistry) -> FastAPI:
+def build_switchyard_app(switchyard: SwitchyardApp) -> FastAPI:
     """Create a FastAPI app serving *switchyard* over all inbound formats.
 
     Registers three LLM endpoints plus a liveness probe:
@@ -190,7 +189,7 @@ def build_switchyard_app(switchyard: Switchyard | MiddlewareRegistry) -> FastAPI
 
 
 def _switchyard_components(
-    switchyard: Switchyard | MiddlewareRegistry,
+    switchyard: SwitchyardApp,
 ) -> list[object]:
     iter_components = getattr(switchyard, "iter_components", None)
     if not callable(iter_components):

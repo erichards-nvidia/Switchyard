@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from switchyard.cli.route_bundle import build_route_bundle_registry
+from switchyard.cli.route_bundle import build_route_bundle_table
 from switchyard.server.switchyard_app import build_switchyard_app
 from switchyard_rust.core import ChatRequest, SwitchyardUpstreamError
 from switchyard_rust.profiles import Profile, parse_profile_config_str
@@ -132,8 +132,8 @@ def _chat_payload(model: str) -> dict[str, object]:
 
 
 def _legacy_app(route_bundle: dict[str, object]) -> TestClient:
-    registry = build_route_bundle_registry(route_bundle)
-    return TestClient(build_switchyard_app(registry), raise_server_exceptions=False)
+    table = build_route_bundle_table(route_bundle)
+    return TestClient(build_switchyard_app(table), raise_server_exceptions=False)
 
 
 def _profile_runner(config: str, profile_id: str) -> Profile:

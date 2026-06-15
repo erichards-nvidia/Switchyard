@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import importlib
 import importlib.metadata
-import inspect
 import os
 from collections.abc import ItemsView, Iterable, Iterator, KeysView, Mapping, ValuesView
 from os import PathLike
@@ -133,14 +132,6 @@ class _ProxyContext(Protocol):
     evicted_targets: list[str] | None
 
 
-class _RequestProcessor(Protocol):
-    """Rust-owned request processor role exposed through PyO3."""
-
-    async def process(self, ctx: _ProxyContext, request: _ChatRequest) -> _ChatRequest: ...
-    def startup(self) -> Any: ...
-    def shutdown(self) -> Any: ...
-
-
 class _LLMBackend(Protocol):
     """Rust-owned backend role exposed through PyO3."""
 
@@ -151,55 +142,19 @@ class _LLMBackend(Protocol):
     def shutdown(self) -> Any: ...
 
 
-class _ResponseProcessor(Protocol):
-    """Rust-owned response processor role exposed through PyO3."""
-
-    async def process(self, ctx: _ProxyContext, response: _ChatResponse) -> _ChatResponse: ...
-    def startup(self) -> Any: ...
-    def shutdown(self) -> Any: ...
-
-
-class _RequestPipeline(_RequestProcessor, Protocol):
-    """Python compatibility request processor pipeline."""
-
-    processors: tuple[_RequestProcessor, ...]
-    _processors: tuple[_RequestProcessor, ...]
-
-    def __init__(self, processors: Iterable[_RequestProcessor] | None = None) -> None: ...
-    def __iter__(self) -> Iterator[_RequestProcessor]: ...
-    def __len__(self) -> int: ...
-    def iter_processors(self) -> Iterator[_RequestProcessor]: ...
-    def then(self, processor: _RequestProcessor) -> _RequestPipeline: ...
-
-
-class _ResponsePipeline(_ResponseProcessor, Protocol):
-    """Python compatibility response processor pipeline."""
-
-    processors: tuple[_ResponseProcessor, ...]
-    _processors: tuple[_ResponseProcessor, ...]
-
-    def __init__(self, processors: Iterable[_ResponseProcessor] | None = None) -> None: ...
-    def __iter__(self) -> Iterator[_ResponseProcessor]: ...
-    def __len__(self) -> int: ...
-    def iter_processors(self) -> Iterator[_ResponseProcessor]: ...
-    def then(self, processor: _ResponseProcessor) -> _ResponsePipeline: ...
-
-
 class _Switchyard(Protocol):
     """Python compatibility Switchyard chain."""
 
     state_key: ClassVar[str]
-    _request_pipeline: _RequestPipeline
     _backend: _LLMBackend
-    _response_pipeline: _ResponsePipeline
     _translator: Any
 
     def __init__(
         self,
         *,
-        request_processors: Iterable[_RequestProcessor] | None = None,
+        request_processors: Iterable[Any] | None = None,
         backend: _LLMBackend,
-        response_processors: Iterable[_ResponseProcessor] | None = None,
+        response_processors: Iterable[Any] | None = None,
         translator: Any,
     ) -> None: ...
     def iter_components(self) -> list[Any]: ...
@@ -261,8 +216,6 @@ class _NativeModule(Protocol):
     LLMBackend: type[_LLMBackend]
     ProxyMetadata: type[_ProxyMetadata]
     ProxyContext: type[_ProxyContext]
-    RequestProcessor: type[_RequestProcessor]
-    ResponseProcessor: type[_ResponseProcessor]
     SwitchyardRuntimeError: type[RuntimeError]
     SwitchyardConfigError: type[RuntimeError]
     SwitchyardInvalidIdError: type[RuntimeError]
@@ -281,21 +234,9 @@ class _NativeModule(Protocol):
     load_profile_config: _LoadProfileConfig
     parse_profile_config_path: _ParseProfileConfigPath
     parse_profile_config_str: _ParseProfileConfigStr
-    # Typed per-profile bindings re-exported through `switchyard_rust.profiles`.
-    # Precise public signatures live in `switchyard_rust/profiles.pyi`.
+    # Shared profile input bindings re-exported through `switchyard_rust.profiles`.
     ProfileRequestMetadata: type[Any]
-    PassthroughProfileConfig: type[Any]
-    PassthroughProfile: type[Any]
-    PassthroughProcessedRequest: type[Any]
-    RandomRoutingProfileConfig: type[Any]
-    RandomRoutingProfile: type[Any]
-    RandomRoutingProcessedRequest: type[Any]
-    LatencyServiceProfileConfig: type[Any]
-    LatencyServiceProfile: type[Any]
-    LatencyServiceProcessedRequest: type[Any]
-    NoopProfileConfig: type[Any]
-    NoopProfile: type[Any]
-    NoopProcessedRequest: type[Any]
+    ProfileInput: type[Any]
 
     def run_profile_server(
         self,
@@ -352,211 +293,6 @@ def _backend_error(error: BaseException) -> RuntimeError:
     return native.SwitchyardBackendError(str(error))
 
 
-async def _await_if_needed(value: object) -> object:
-    """Await async lifecycle methods while tolerating legacy sync hooks."""
-    if inspect.isawaitable(value):
-        return await value
-    return value
-
-
-def _ensure_request_processor(value: object, *, owner: str, index: int) -> None:
-    """Validate one request-pipeline slot before storing it."""
-    if not isinstance(value, _load_native().RequestProcessor):
-        actual = _role_type_name(value)
-        raise TypeError(
-            f"{owner} processor at index {index} must be RequestProcessor, got {actual}",
-        )
-
-
-def _ensure_response_processor(value: object, *, owner: str, index: int) -> None:
-    """Validate one response-pipeline slot before storing it."""
-    if not isinstance(value, _load_native().ResponseProcessor):
-        actual = _role_type_name(value)
-        raise TypeError(
-            f"{owner} processor at index {index} must be ResponseProcessor, got {actual}",
-        )
-
-
-_RequestProcessorBase: Any = _load_native().RequestProcessor
-_ResponseProcessorBase: Any = _load_native().ResponseProcessor
-
-
-class RequestPipeline(_RequestProcessorBase):  # type: ignore[misc]
-    """Ordered Python compatibility pipeline for request processors."""
-
-    def __init__(self, processors: Iterable[Any] | None = None) -> None:
-        self._items: list[Any] = []
-        if processors is None:
-            return
-        for index, processor in enumerate(processors):
-            _ensure_request_processor(processor, owner="RequestPipeline", index=index)
-            self._items.append(processor)
-
-    @property
-    def processors(self) -> tuple[Any, ...]:
-        """Return direct processors stored in this pipeline."""
-        return tuple(self._items)
-
-    @property
-    def _processors(self) -> tuple[Any, ...]:
-        """Compatibility alias for legacy tests and callers."""
-        return self.processors
-
-    def __iter__(self) -> Iterator[Any]:
-        return iter(self._items)
-
-    def __len__(self) -> int:
-        return len(self._items)
-
-    def iter_processors(self) -> Iterator[Any]:
-        """Yield processors in lifecycle order, flattening nested pipelines."""
-        for processor in self._items:
-            if isinstance(processor, RequestPipeline):
-                yield from processor.iter_processors()
-            else:
-                yield processor
-
-    def then(self, processor: Any) -> RequestPipeline:
-        """Append a processor and return this mutable pipeline."""
-        _ensure_request_processor(processor, owner="RequestPipeline", index=len(self._items))
-        self._items.append(processor)
-        return self
-
-    async def startup(self) -> None:
-        """Start processors in order and roll back already-started processors on failure."""
-        started: list[Any] = []
-        for processor in self.iter_processors():
-            try:
-                await _await_if_needed(processor.startup())
-            except Exception as error:
-                for started_processor in reversed(started):
-                    try:
-                        await _await_if_needed(started_processor.shutdown())
-                    except Exception:
-                        pass
-                raise _processor_error(error) from error
-            started.append(processor)
-
-    async def shutdown(self) -> None:
-        """Shut processors down in reverse order while preserving the first error."""
-        first_error: BaseException | None = None
-        for processor in reversed(list(self.iter_processors())):
-            try:
-                await _await_if_needed(processor.shutdown())
-            except Exception as error:
-                if first_error is None:
-                    first_error = error
-        if first_error is not None:
-            raise _processor_error(first_error) from first_error
-
-    async def process(self, ctx: Any, request: Any) -> Any:
-        """Run request processors in order."""
-        native = _load_native()
-        current = request
-        for processor in self._items:
-            try:
-                current = await processor.process(ctx, current)
-            except Exception as error:
-                raise _processor_error(error) from error
-            if not isinstance(current, native.ChatRequest):
-                actual = _role_type_name(current)
-                raise native.SwitchyardProcessorError(
-                    f"RequestPipeline processor returned {actual}, expected ChatRequest",
-                )
-        return current
-
-    def __repr__(self) -> str:
-        return f"RequestPipeline(processors={len(self._items)})"
-
-
-class ResponsePipeline(_ResponseProcessorBase):  # type: ignore[misc]
-    """Ordered Python compatibility pipeline for response processors."""
-
-    def __init__(self, processors: Iterable[Any] | None = None) -> None:
-        self._items: list[Any] = []
-        if processors is None:
-            return
-        for index, processor in enumerate(processors):
-            _ensure_response_processor(processor, owner="ResponsePipeline", index=index)
-            self._items.append(processor)
-
-    @property
-    def processors(self) -> tuple[Any, ...]:
-        """Return direct processors stored in this pipeline."""
-        return tuple(self._items)
-
-    @property
-    def _processors(self) -> tuple[Any, ...]:
-        """Compatibility alias for legacy tests and callers."""
-        return self.processors
-
-    def __iter__(self) -> Iterator[Any]:
-        return iter(self._items)
-
-    def __len__(self) -> int:
-        return len(self._items)
-
-    def iter_processors(self) -> Iterator[Any]:
-        """Yield processors in lifecycle order, flattening nested pipelines."""
-        for processor in self._items:
-            if isinstance(processor, ResponsePipeline):
-                yield from processor.iter_processors()
-            else:
-                yield processor
-
-    def then(self, processor: Any) -> ResponsePipeline:
-        """Append a processor and return this mutable pipeline."""
-        _ensure_response_processor(processor, owner="ResponsePipeline", index=len(self._items))
-        self._items.append(processor)
-        return self
-
-    async def startup(self) -> None:
-        """Start processors in order and roll back already-started processors on failure."""
-        started: list[Any] = []
-        for processor in self.iter_processors():
-            try:
-                await _await_if_needed(processor.startup())
-            except Exception as error:
-                for started_processor in reversed(started):
-                    try:
-                        await _await_if_needed(started_processor.shutdown())
-                    except Exception:
-                        pass
-                raise _processor_error(error) from error
-            started.append(processor)
-
-    async def shutdown(self) -> None:
-        """Shut processors down in reverse order while preserving the first error."""
-        first_error: BaseException | None = None
-        for processor in reversed(list(self.iter_processors())):
-            try:
-                await _await_if_needed(processor.shutdown())
-            except Exception as error:
-                if first_error is None:
-                    first_error = error
-        if first_error is not None:
-            raise _processor_error(first_error) from first_error
-
-    async def process(self, ctx: Any, response: Any) -> Any:
-        """Run response processors in order."""
-        native = _load_native()
-        current = response
-        for processor in self._items:
-            try:
-                current = await processor.process(ctx, current)
-            except Exception as error:
-                raise _processor_error(error) from error
-            if not isinstance(current, native.ChatResponse):
-                actual = _role_type_name(current)
-                raise native.SwitchyardProcessorError(
-                    f"ResponsePipeline processor returned {actual}, expected ChatResponse",
-                )
-        return current
-
-    def __repr__(self) -> str:
-        return f"ResponsePipeline(processors={len(self._items)})"
-
-
 class Switchyard:
     """Python-only compatibility chain for the current FastAPI/recipe surface."""
 
@@ -574,18 +310,18 @@ class Switchyard:
         if not isinstance(backend, _load_native().LLMBackend):
             actual = _role_type_name(backend)
             raise TypeError(f"Switchyard backend must be LLMBackend, got {actual}")
-        self._request_pipeline = RequestPipeline(request_processors)
+        self._request_components = tuple(request_processors or ())
         self._backend = backend
-        self._response_pipeline = ResponsePipeline(response_processors)
+        self._response_components = tuple(response_processors or ())
         self._translator = translator
         self._fallback_target_on_evict = fallback_target_on_evict
 
     def iter_components(self) -> list[Any]:
         """Return lifecycle components in startup order."""
         return [
-            *self._request_pipeline.iter_processors(),
+            *self._request_components,
             self._backend,
-            *self._response_pipeline.iter_processors(),
+            *self._response_components,
             self._translator,
         ]
 
@@ -597,7 +333,7 @@ class Switchyard:
     ) -> Any:
         """Run the compatibility chain and translate the final response."""
         context = ctx if ctx is not None else _load_native().ProxyContext()
-        processed_request = await self._request_pipeline.process(context, request)
+        processed_request = await self._process_request_components(context, request)
         try:
             response = await self._call_backend_stage(context, processed_request)
         except _load_native().SwitchyardContextWindowExceededError as error:
@@ -628,7 +364,51 @@ class Switchyard:
             raise native.SwitchyardBackendError(
                 f"Switchyard backend returned {actual}, expected ChatResponse",
             )
-        return await self._response_pipeline.process(ctx, response)
+        return await self._process_response_components(ctx, response)
+
+    async def _process_request_components(self, ctx: Any, request: Any) -> Any:
+        """Run request-side compatibility components in order."""
+        native = _load_native()
+        current = request
+        for component in self._request_components:
+            process = getattr(component, "process", None)
+            if not callable(process):
+                actual = _role_type_name(component)
+                raise native.SwitchyardProcessorError(
+                    f"Request component {actual} must define process(ctx, request)",
+                )
+            try:
+                current = await process(ctx, current)
+            except Exception as error:
+                raise _processor_error(error) from error
+            if not isinstance(current, native.ChatRequest):
+                actual = _role_type_name(current)
+                raise native.SwitchyardProcessorError(
+                    f"Request component returned {actual}, expected ChatRequest",
+                )
+        return current
+
+    async def _process_response_components(self, ctx: Any, response: Any) -> Any:
+        """Run response-side compatibility components in order."""
+        native = _load_native()
+        current = response
+        for component in self._response_components:
+            process = getattr(component, "process", None)
+            if not callable(process):
+                actual = _role_type_name(component)
+                raise native.SwitchyardProcessorError(
+                    f"Response component {actual} must define process(ctx, response)",
+                )
+            try:
+                current = await process(ctx, current)
+            except Exception as error:
+                raise _processor_error(error) from error
+            if not isinstance(current, native.ChatResponse):
+                actual = _role_type_name(current)
+                raise native.SwitchyardProcessorError(
+                    f"Response component returned {actual}, expected ChatResponse",
+                )
+        return current
 
     async def _retry_after_context_overflow(
         self,
@@ -775,26 +555,12 @@ if TYPE_CHECKING:
             request_id: str | None = None,
         ) -> None: ...
 
-    class RequestProcessor:
-        """Static view of the Rust-owned RequestProcessor role class."""
-
-        async def process(self, ctx: ProxyContext, request: ChatRequest) -> ChatRequest: ...
-        def startup(self) -> Any: ...
-        def shutdown(self) -> Any: ...
-
     class LLMBackend:
         """Static view of the Rust-owned LLMBackend role class."""
 
         @property
         def supported_request_types(self) -> list[ChatRequestType]: ...
         async def call(self, ctx: ProxyContext, request: ChatRequest) -> ChatResponse: ...
-        def startup(self) -> Any: ...
-        def shutdown(self) -> Any: ...
-
-    class ResponseProcessor:
-        """Static view of the Rust-owned ResponseProcessor role class."""
-
-        async def process(self, ctx: ProxyContext, response: ChatResponse) -> ChatResponse: ...
         def startup(self) -> Any: ...
         def shutdown(self) -> Any: ...
 
@@ -854,10 +620,6 @@ def __getattr__(name: str) -> object:
         return _load_native().ProxyMetadata
     if name == "ProxyContext":
         return _load_native().ProxyContext
-    if name == "RequestProcessor":
-        return _load_native().RequestProcessor
-    if name == "ResponseProcessor":
-        return _load_native().ResponseProcessor
     if name in {
         "SwitchyardRuntimeError",
         "SwitchyardConfigError",
@@ -1040,10 +802,6 @@ __all__ = [
     "LLMBackend",
     "ProxyMetadata",
     "ProxyContext",
-    "RequestPipeline",
-    "RequestProcessor",
-    "ResponsePipeline",
-    "ResponseProcessor",
     "Switchyard",
     "SwitchyardBackendError",
     "SwitchyardConfigError",

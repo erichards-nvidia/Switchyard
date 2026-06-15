@@ -9,7 +9,7 @@
 //! `ChatResponse` body.
 //!
 //! [`ResponseSignalCollector`] (in `request_processors/`) wraps this as a
-//! `ResponseProcessor` adapter; the pure logic lives here so it's
+//! response-side adapter; the pure logic lives here so it's
 //! independently unit-testable and reusable by future routers that want
 //! to inspect response quality without going through the full chain.
 

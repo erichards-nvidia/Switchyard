@@ -21,7 +21,6 @@ from switchyard.lib.processors.plan_execute.plan import (
     PlannerDecision,
 )
 from switchyard.lib.proxy_context import ProxyContext
-from switchyard.lib.roles import RequestProcessor
 from switchyard.lib.stats_accumulator import StatsAccumulator
 from switchyard_rust.core import ChatRequest, ChatRequestType
 
@@ -247,7 +246,7 @@ class PlanningConfig(BaseModel):
     #: ``None`` to omit the field entirely — required for Bedrock-hosted
     #: Anthropic models, which 400 with ``"temperature is deprecated for
     #: this model"`` when the field is present at all.
-    #: :class:`~switchyard.lib.factories.plan_execute.PlanExecuteFactory`
+    #: :class:`~switchyard.lib.profiles.PlanExecuteProfileConfig`
     #: auto-detects Anthropic-family planners (via
     #: :func:`is_anthropic_model`) and sets this to ``None`` so Opus 4.7
     #: on Bedrock can serve as the planner.
@@ -476,7 +475,7 @@ def is_anthropic_model(model: str) -> bool:
 _ANTHROPIC_CACHE_PREFIX_CHARS = 8000
 
 
-class PlanningRequestProcessor(RequestProcessor):
+class PlanningRequestProcessor:
     """Generate and optionally inject an execution plan before backend dispatch.
 
     The planner LLM returns a :class:`PlannerDecision` that either

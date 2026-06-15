@@ -31,7 +31,7 @@ use `cargo test --workspace` before calling a broad Rust MR ready.
 | Rust server crate change | `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test -p switchyard-server` |
 | Broad Rust crate change | `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace` |
 | Slim-install regression guard | see [Slim-install smoke gate](#slim-install-smoke-gate) |
-| Live e2e (only on explicit user request) | `NVIDIA_API_KEY=… uv run pytest tests/e2e/ -v -m integration --no-x --maxfail=10` |
+| Live e2e (only on explicit user request) | `NVIDIA_API_KEY=… uv run pytest tests/e2e/ -v -m integration -o addopts= --maxfail=10` |
 | Skill/docs change only | YAML frontmatter check + `git diff --check` (see [Skill/docs-only gate](#skilldocs-only-gate)) |
 
 ## Dynamic Selection First
@@ -67,7 +67,7 @@ The hard GitHub Actions gates live in `.github/workflows/ci.yml`:
 - slim-install smoke: isolated `uv run --with` default install/import checks, heavy-package
   absence, and CLI help checks with `switchyard[cli,server] @ file://...`
 - `uv run mypy switchyard` is a signal job (`continue-on-error`) but should still be run for typed
-  package code, public APIs, factories, backends, request/response models, and translation changes.
+  package code, public APIs, profiles, route bundles, backends, request/response models, and translation changes.
 
 The local pre-commit config also runs the Rust fmt/clippy gate when Rust files,
 `Cargo.toml`, or `Cargo.lock` change. Treat those hooks as hard failures; do not
@@ -95,10 +95,10 @@ uv run pytest tests/test_<area>.py::test_name -v
 uv run ruff check .
 ```
 
-Pytest uses `addopts = "-x"`; use `--no-x --maxfail=10` when finding all failures:
+Pytest uses `addopts = "-x"`; use `-o addopts= --maxfail=10` when finding all failures:
 
 ```bash
-uv run pytest tests/ -v --no-x --maxfail=10 -m "not integration"
+uv run pytest tests/ -v -o addopts= --maxfail=10 -m "not integration"
 ```
 
 ### Pre-PR package-code gate
@@ -123,7 +123,7 @@ env -u NVIDIA_API_KEY -u OPENAI_API_KEY -u ANTHROPIC_API_KEY uv run pytest tests
 Run this only when the user asked for live validation and accepts upstream API calls:
 
 ```bash
-NVIDIA_API_KEY=... uv run pytest tests/e2e/ -v -m integration --no-x --maxfail=10
+NVIDIA_API_KEY=... uv run pytest tests/e2e/ -v -m integration -o addopts= --maxfail=10
 ```
 
 `tests/e2e/conftest.py` and per-file markers/skips own credential behavior. Do not run live e2e as
@@ -146,8 +146,8 @@ uv run --isolated --no-project --python 3.12 \
 import importlib.util
 import switchyard
 print('import OK, version:', switchyard.__version__)
-from switchyard.lib.factories.random_routing import RandomRoutingPresets
-print('preset import OK:', sorted(RandomRoutingPresets.RECIPES))
+from switchyard import RandomRoutingPresets
+print('preset import OK:', sorted(RandomRoutingPresets.PRESETS))
 forbidden = [
     'torch', 'transformers', 'huggingface_hub', 'routellm', 'litellm',
     'datasets', 'tokenizers', 'safetensors', 'pyarrow', 'agents', 'mcp', 'docx',
@@ -263,10 +263,10 @@ Classify before editing:
 Useful focused groups:
 
 ```bash
-uv run pytest tests/test_anthropic_openai_translation.py tests/test_responses_openai_translation.py tests/test_translation_engine_chaos.py -v --no-x
-uv run pytest tests/test_launch_claude.py tests/test_launch_codex.py tests/test_launch_route_builder.py tests/test_user_config.py tests/test_model_discovery.py tests/test_verify.py -v --no-x
-uv run pytest tests/test_random_routing_config.py tests/test_random_routing_llm_backend.py tests/test_random_routing_presets.py tests/test_random_routing_recipe.py -v --no-x
-uv run pytest tests/test_routellm_config.py tests/test_routellm_factory.py tests/test_routellm_llm_backend.py tests/test_routellm_request_processor.py tests/test_routellm_resource_cache_integration.py -v --no-x
+uv run pytest tests/test_anthropic_openai_translation.py tests/test_responses_openai_translation.py tests/test_translation_engine_chaos.py -v -o addopts=
+uv run pytest tests/test_launch_claude.py tests/test_launch_codex.py tests/test_launch_route_builder.py tests/test_user_config.py tests/test_model_discovery.py tests/test_verify.py -v -o addopts=
+uv run pytest tests/test_random_routing_config.py tests/test_random_routing_llm_backend.py tests/test_random_routing_presets.py tests/test_random_routing_profile.py -v -o addopts=
+uv run pytest tests/test_routellm_config.py tests/test_routellm_llm_backend.py tests/test_routellm_request_processor.py -v -o addopts=
 ```
 
 ### Mypy
@@ -292,7 +292,7 @@ The package and CLI are `switchyard`. Do not reintroduce `nemo_switchyard` impor
 unless a test explicitly preserves legacy context. Check:
 
 ```bash
-uv run pytest tests/test_cli_stale_names.py tests/test_no_stale_module_paths.py tests/test_version_package_name.py -v --no-x
+uv run pytest tests/test_cli_stale_names.py tests/test_no_stale_module_paths.py tests/test_version_package_name.py -v -o addopts=
 ```
 
 ## Common Mistakes
@@ -301,7 +301,7 @@ uv run pytest tests/test_cli_stale_names.py tests/test_no_stale_module_paths.py 
 |---|---|
 | Running `uv run ruff check . --exclude docs/.venv-docs --exclude docs/_build` and calling it CI-equivalent | That is a dirty-workspace workaround, not the CI command. Either remove the generated artifacts (`rm -rf docs/.venv-docs docs/_build site/_build`) or run from a clean checkout. |
 | Running `uv run pytest tests/ -v` with `NVIDIA_API_KEY`/`OPENAI_API_KEY`/`ANTHROPIC_API_KEY` set in your shell | Tests that mock providers can accidentally hit live endpoints. Default to `-m "not integration"`, or strip credentials with `env -u`. |
-| Treating mypy as optional because CI marks it `continue-on-error` | Mypy still catches real bugs in `switchyard/` typed code. Run it for any change to factories, backends, request/response models, or translation. |
+| Treating mypy as optional because CI marks it `continue-on-error` | Mypy still catches real bugs in `switchyard/` typed code. Run it for any change to profiles, route bundles, backends, request/response models, or translation. |
 | Skipping the slim-install smoke gate after a dependency or top-level import change | This is the *actual* hard CI gate that catches `torch`/`transformers`/`routellm` accidentally landing in the default install. |
 | Claiming validation from `scripts/select_validation.py` without rerunning it after committing changes | The script diffs against `HEAD` plus untracked files; if your changes are already committed, `--changed` returns "no diff". Pass `--path` explicitly, or diff against the branch base. |
 | Adding `# noqa` or per-line ignores to make ruff green | Ruff is a hard CI gate. Fix the code or, if the rule is wrong here, lift the ignore to the file or project level with a one-line justification. |
@@ -322,4 +322,4 @@ Validation:
 
 ## Related Skills
 
-- [`switchyard-codebase-exploration`](../switchyard-codebase-exploration/SKILL.md) — run this **before** the testing-ci skill on any non-trivial change, so the validation set you pick covers every file the change actually touches (importers, factories, tests), not just the diff surface.
+- [`switchyard-codebase-exploration`](../switchyard-codebase-exploration/SKILL.md) — run this **before** the testing-ci skill on any non-trivial change, so the validation set you pick covers every file the change actually touches (importers, profile builders, tests), not just the diff surface.

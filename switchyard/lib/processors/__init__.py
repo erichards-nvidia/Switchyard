@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Concrete :class:`RequestProcessor` / :class:`ResponseProcessor` implementations."""
+"""Concrete request-side and response-side processor implementations."""
 
 from typing import TYPE_CHECKING, Any
 

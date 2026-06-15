@@ -8,9 +8,9 @@ from typing import Any, cast
 
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from switchyard.lib.middleware_registry import MiddlewareRegistry
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.roles import TranslatedResponse
+from switchyard.lib.route_table import RouteTable
 from switchyard_rust.core import ChatRequest
 
 _MISSING_MODEL_LABEL = "<missing>"
@@ -59,35 +59,35 @@ async def dispatch_chat_request(
     Single-chain apps return already-translated Python payloads because
     ``Switchyard`` still owns its terminal translator.
     """
-    if isinstance(app_state, MiddlewareRegistry):
+    if isinstance(app_state, RouteTable):
         model = _model_label(chat_request.model)
         try:
-            registry_chain = app_state.lookup_switchyard(model)
+            table_chain = app_state.lookup_switchyard(model)
         except KeyError:
             return model_not_found_response(model)
-        return cast(TranslatedResponse, await registry_chain.call(chat_request, ctx=ctx))
+        return await table_chain.call(chat_request, ctx=ctx)
 
     chain: Any = app_state
     return cast(TranslatedResponse, await chain.call(chat_request, ctx=ctx))
 
 
 def model_entries(app_state: object) -> list[dict[str, Any]]:
-    """Return OpenAI-compatible model entries for registry app state."""
-    if isinstance(app_state, MiddlewareRegistry):
+    """Return OpenAI-compatible model entries for table app state."""
+    if isinstance(app_state, RouteTable):
         return app_state.registered_model_entries()
     return []
 
 
 def model_listing_warnings(app_state: object) -> list[str]:
-    """Return non-fatal model listing warnings for registry-backed apps."""
-    if isinstance(app_state, MiddlewareRegistry):
+    """Return non-fatal model listing warnings for table-backed apps."""
+    if isinstance(app_state, RouteTable):
         return app_state.model_listing_warnings()
     return []
 
 
 def model_listing_default(app_state: object) -> str | None:
     """Return the default model id advertised by ``GET /v1/models``."""
-    if isinstance(app_state, MiddlewareRegistry):
+    if isinstance(app_state, RouteTable):
         return app_state.default_model()
     return None
 

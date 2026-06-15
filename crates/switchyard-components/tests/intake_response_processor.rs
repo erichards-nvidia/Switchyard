@@ -10,8 +10,7 @@ use std::sync::Arc;
 use serde_json::json;
 use switchyard_components::{IntakeRequestState, IntakeResponseProcessor, IntakeSinkConfig};
 use switchyard_core::{
-    ChatRequestType, ChatResponse, ModelId, ProxyContext, ResponseProcessor, Result, StreamEvent,
-    SwitchyardError,
+    ChatRequestType, ChatResponse, ModelId, ProxyContext, Result, StreamEvent, SwitchyardError,
 };
 
 use support::intake::{

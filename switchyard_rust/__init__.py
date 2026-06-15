@@ -45,8 +45,6 @@ if TYPE_CHECKING:
     from switchyard_rust.core import LLMBackend as LLMBackend
     from switchyard_rust.core import ProxyContext as ProxyContext
     from switchyard_rust.core import ProxyMetadata as ProxyMetadata
-    from switchyard_rust.core import RequestProcessor as RequestProcessor
-    from switchyard_rust.core import ResponseProcessor as ResponseProcessor
     from switchyard_rust.core import SwitchyardBackendError as SwitchyardBackendError
     from switchyard_rust.core import SwitchyardConfigError as SwitchyardConfigError
     from switchyard_rust.core import (
@@ -120,14 +118,6 @@ def __getattr__(name: str) -> object:
         from switchyard_rust.core import ProxyContext
 
         return ProxyContext
-    if name == "RequestProcessor":
-        from switchyard_rust.core import RequestProcessor
-
-        return RequestProcessor
-    if name == "ResponseProcessor":
-        from switchyard_rust.core import ResponseProcessor
-
-        return ResponseProcessor
     if name in {
         "SwitchyardRuntimeError",
         "SwitchyardConfigError",
@@ -169,9 +159,7 @@ __all__ = [
     "ProxyContext",
     "RandomRoutingProcessorConfig",
     "RandomRoutingRequestProcessor",
-    "RequestProcessor",
     "RequestMetadata",
-    "ResponseProcessor",
     "StatsAccumulator",
     "StatsLlmBackend",
     "StatsRequestProcessor",

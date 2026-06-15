@@ -13,7 +13,7 @@ from collections.abc import Callable, Mapping
 from typing import cast
 
 from switchyard.cli.launchers.proxy_health_monitor import ProxyHealthMonitor
-from switchyard.lib.middleware_registry import MiddlewareRegistry
+from switchyard.lib.route_table import RouteTable
 from switchyard.lib.stats_accumulator import StatsAccumulator
 
 FOOTER_ROWS = 2
@@ -28,12 +28,12 @@ class LiveStatsFooter:
         model: str,
         health: ProxyHealthMonitor,
         *,
-        registry: MiddlewareRegistry | None = None,
+        table: RouteTable | None = None,
     ) -> None:
         self._stats = stats
         self._default_model_short = model.rsplit("/", 1)[-1]
         self._health = health
-        self._registry = registry
+        self._table = table
         # Ordered list of models seen in traffic so far. Grows as new tiers
         # receive their first request; order is first-seen, which keeps the
         # display stable across renders.
@@ -83,14 +83,14 @@ class LiveStatsFooter:
         """Return one row per model tier that has received traffic.
 
         Before any traffic lands, returns a single placeholder row using the
-        registry's last-looked-up id or the launch default.  Once traffic
+        table's last-looked-up id or the launch default.  Once traffic
         arrives, the list grows to match the number of distinct models seen,
         in first-seen order, and never shrinks.
         """
         models = _mapping(snapshot, "models")
         if not models:
             fallback = (
-                (self._registry.last_looked_up if self._registry else None)
+                (self._table.last_looked_up if self._table else None)
                 or self._default_model_short
             )
             return [_model_row(fallback, calls=0, errors=0, prompt=0, completion=0, cached=0)]

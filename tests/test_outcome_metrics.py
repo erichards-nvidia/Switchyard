@@ -16,14 +16,18 @@ from openai.types.chat import ChatCompletion
 from openai.types.chat.chat_completion import Choice
 from openai.types.chat.chat_completion_message import ChatCompletionMessage
 
-from switchyard.lib.backends.health_poller import HealthPoller
+from switchyard.lib.backends.health_poller import (
+    EndpointHealth,
+    EndpointHealthStatus,
+    HealthPoller,
+)
 from switchyard.lib.config.latency_service_backend_config import (
     LatencyServiceBackendConfig,
     LatencyServiceEndpoint,
 )
 from switchyard.lib.endpoints import outcome_metrics
+from switchyard.lib.profiles import LatencyServiceProfileConfig, ProfileSwitchyard
 from switchyard.lib.proxy_context import ProxyContext
-from switchyard.lib.recipes import SwitchyardRecipes
 from switchyard.server.switchyard_app import build_switchyard_app
 from switchyard_rust.core import ChatRequest
 
@@ -33,6 +37,17 @@ def _reset_counters():
     outcome_metrics._reset_for_tests()
     yield
     outcome_metrics._reset_for_tests()
+
+
+def _latency_service_switchyard(
+    config: LatencyServiceBackendConfig,
+) -> ProfileSwitchyard:
+    """Build the latency-service profile-backed serving adapter."""
+    return ProfileSwitchyard(
+        LatencyServiceProfileConfig.from_config(config)
+        .build()
+        .with_runtime_components(enable_stats=config.enable_stats)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -267,6 +282,15 @@ class TestBackendCounters:
         backend._clients["model-B"].acompletion = AsyncMock(
             return_value=_make_completion(),
         )
+        with backend._cache_lock:
+            backend._health_cache["model-A"] = EndpointHealth(
+                EndpointHealthStatus.HEALTHY,
+                10.0,
+            )
+            backend._health_cache["model-B"] = EndpointHealth(
+                EndpointHealthStatus.DEGRADED,
+                100.0,
+            )
 
         await backend.call(ProxyContext(), ChatRequest.openai_chat({
             "model": "x",
@@ -373,15 +397,17 @@ class TestClientResponseMiddleware:
         ) as mock_cls:
             mock_cls.side_effect = lambda **kw: MagicMock(name=f"client-{kw.get('base_url')}")
             with patch.object(HealthPoller, "start"), patch.object(HealthPoller, "stop"):
-                switchyard = SwitchyardRecipes.latency_service_recipe(
-                    latency_service_url="http://latency.test:8080",
-                    endpoints=[
-                        LatencyServiceEndpoint(
-                            model="model-A",
-                            api_key="test-key",
-                            base_url="http://llm.test/v1",
-                        ),
-                    ],
+                switchyard = _latency_service_switchyard(
+                    LatencyServiceBackendConfig(
+                        latency_service_url="http://latency.test:8080",
+                        endpoints=[
+                            LatencyServiceEndpoint(
+                                model="model-A",
+                                api_key="test-key",
+                                base_url="http://llm.test/v1",
+                            ),
+                        ],
+                    )
                 )
                 backend = next(
                     component for component in switchyard.iter_components()
@@ -414,15 +440,17 @@ class TestClientResponseMiddleware:
         ) as mock_cls:
             mock_cls.side_effect = lambda **kw: MagicMock(name=f"client-{kw.get('base_url')}")
             with patch.object(HealthPoller, "start"), patch.object(HealthPoller, "stop"):
-                switchyard = SwitchyardRecipes.latency_service_recipe(
-                    latency_service_url="http://latency.test:8080",
-                    endpoints=[
-                        LatencyServiceEndpoint(
-                            model="model-A",
-                            api_key="test-key",
-                            base_url="http://llm.test/v1",
-                        ),
-                    ],
+                switchyard = _latency_service_switchyard(
+                    LatencyServiceBackendConfig(
+                        latency_service_url="http://latency.test:8080",
+                        endpoints=[
+                            LatencyServiceEndpoint(
+                                model="model-A",
+                                api_key="test-key",
+                                base_url="http://llm.test/v1",
+                            ),
+                        ],
+                    )
                 )
                 app = build_switchyard_app(switchyard)
                 with TestClient(app, raise_server_exceptions=False) as client:

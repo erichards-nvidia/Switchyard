@@ -203,14 +203,14 @@ curl -s http://localhost:4000/v1/stats > routing_stats_final.json
 ## When *not* to use cascade
 
 - **Single-model deployments.** Use
-  `SwitchyardRecipes.passthrough_recipe` (in `switchyard/lib/recipes.py`).
-- **Probabilistic A/B splits.** Use `random_routing_recipe`
-  (in `switchyard/lib/factories/random_routing/factory.py`) —
+  `PassthroughProfileConfig(...).build()` wrapped by `ProfileSwitchyard`.
+- **Probabilistic A/B splits.** Use `RandomRoutingProfileConfig`
+  (in `switchyard/lib/profiles/random_routing.py`) —
   the cascade's signals are wasted on a fixed traffic ratio.
 - **No tool-result history.** Cascade needs `DimensionCollector` upstream
   and meaningful tool-call traffic to populate `ToolResultSignal`. For
   pure chat-completion workloads every request lands on the picker's
-  default tier — no value over a single-model recipe.
+  default tier — no value over a single-model profile.
 
 ---
 

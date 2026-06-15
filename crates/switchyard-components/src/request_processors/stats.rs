@@ -3,8 +3,7 @@
 
 //! Request-side stats processor.
 
-use async_trait::async_trait;
-use switchyard_core::{ChatRequest, ProxyContext, RequestProcessor, Result};
+use switchyard_core::{ChatRequest, ProxyContext, Result};
 
 use crate::stats::{prefix_probe, StatsRequestStart};
 
@@ -23,11 +22,13 @@ impl StatsRequestProcessor {
             track_cache_eligibility,
         }
     }
-}
 
-#[async_trait]
-impl RequestProcessor for StatsRequestProcessor {
-    async fn process(&self, ctx: &mut ProxyContext, request: ChatRequest) -> Result<ChatRequest> {
+    /// Records request-start metadata and returns the request unchanged.
+    pub async fn process(
+        &self,
+        ctx: &mut ProxyContext,
+        request: ChatRequest,
+    ) -> Result<ChatRequest> {
         ctx.insert(StatsRequestStart::now());
         if self.track_cache_eligibility {
             ctx.insert(prefix_probe(request.body()));

@@ -1,19 +1,20 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Configuration models for usage cases.
+"""Configuration models shared by profile and processor implementations."""
 
-Note: IntakeSinkConfig has moved to switchyard.lib.factories.intake_sink
-for consistency with other factory configurations. It is still re-exported
-from switchyard.lib.factories.intake_sink for backwards compatibility.
-"""
-
+from switchyard.lib.config.intake_sink_config import (
+    IntakeQueueFullPolicy,
+    IntakeSinkConfig,
+)
 from switchyard.lib.config.latency_service_backend_config import (
     LatencyServiceBackendConfig,
     LatencyServiceEndpoint,
 )
 
 __all__ = [
+    "IntakeQueueFullPolicy",
+    "IntakeSinkConfig",
     "LatencyServiceBackendConfig",
     "LatencyServiceEndpoint",
 ]

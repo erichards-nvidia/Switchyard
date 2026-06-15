@@ -44,6 +44,8 @@ from collections.abc import Mapping
 from copy import deepcopy
 from typing import TYPE_CHECKING, cast
 
+from pydantic import BaseModel, ConfigDict
+
 from switchyard.lib.backends.llm_target import BackendFormat
 from switchyard.lib.proxy_context import (
     CTX_ORIGINAL_FORMAT,
@@ -51,7 +53,6 @@ from switchyard.lib.proxy_context import (
     CTX_PROXY_ACTUAL_MODEL,
     CTX_TARGET_FORMAT,
 )
-from switchyard.lib.roles import RequestProcessor, ResponseProcessor
 from switchyard_rust.core import (
     ChatRequest,
     ChatRequestType,
@@ -69,13 +70,20 @@ if TYPE_CHECKING:
     from openai.types.chat.completion_create_params import CompletionCreateParamsBase
     from openai.types.responses.response_create_params import ResponseCreateParamsBase
 
-    from switchyard.lib.factories.translate.factory import TranslateConfig
     from switchyard.lib.proxy_context import ProxyContext
 
 log = logging.getLogger(__name__)
 
 
-class ModelFormatLookupProcessor(RequestProcessor):
+class TranslateConfig(BaseModel):
+    """Model-to-format map used by IGW-owned translation processors."""
+
+    model_config = ConfigDict(frozen=True)
+
+    models: list[dict[str, str]] = []
+
+
+class ModelFormatLookupProcessor:
     """Look up the selected model's target format from the translate config.
 
     After a router picks a tier and stamps its model name into
@@ -129,7 +137,7 @@ class ModelFormatLookupProcessor(RequestProcessor):
         return request
 
 
-class StampOriginalFormatProcessor(RequestProcessor):
+class StampOriginalFormatProcessor:
     """Capture the inbound request type into ``ctx.metadata``.
 
     Place at the head of any IGW chain that may rewrite the request
@@ -147,7 +155,7 @@ class StampOriginalFormatProcessor(RequestProcessor):
         return request
 
 
-class FormatTranslateRequestProcessor(RequestProcessor):
+class FormatTranslateRequestProcessor:
     """Translate the request to the target wire format chosen by a router.
 
     Reads ``ctx.metadata[CTX_TARGET_FORMAT]`` (a
@@ -177,7 +185,7 @@ class FormatTranslateRequestProcessor(RequestProcessor):
         return TranslationEngine().request_to_any_of(request, [target])
 
 
-class FormatTranslateResponseProcessor(ResponseProcessor):
+class FormatTranslateResponseProcessor:
     """Translate the response back to the inbound format the client expects.
 
     Reads ``ctx.metadata[CTX_ORIGINAL_FORMAT]`` (stamped by

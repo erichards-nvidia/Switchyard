@@ -17,7 +17,7 @@ use switchyard_components::{
 };
 use switchyard_core::{
     ChatRequest, ChatRequestType, ChatResponse, LlmBackend, LlmTargetId, ModelId, ProxyContext,
-    RequestProcessor, ResponseProcessor, Result, StreamEvent, SwitchyardError,
+    Result, StreamEvent, SwitchyardError,
 };
 
 static SUPPORTED_OPENAI_CHAT: [ChatRequestType; 1] = [ChatRequestType::OpenAiChat];

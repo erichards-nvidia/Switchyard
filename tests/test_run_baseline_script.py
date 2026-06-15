@@ -465,17 +465,17 @@ def test_dry_run_routing_profile_honors_explicit_harbor_model(tmp_path: Path) ->
 def test_checked_in_routing_profiles_load(monkeypatch) -> None:
     monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-test")
 
-    from switchyard.cli.route_bundle import load_route_bundle_registry
+    from switchyard.cli.route_bundle import load_route_bundle_table
 
     profiles = {
         "tb-lite-single-opus-4-7.yaml": "tb-lite-single-opus-4-7",
         "tb-lite-single-gpt-5-5.yaml": "tb-lite-single-gpt-5-5",
     }
     for filename, model in profiles.items():
-        registry = load_route_bundle_registry(
+        table = load_route_bundle_table(
             REPO / "benchmark" / "routing-profiles" / filename
         )
-        assert model in registry.registered_models()
+        assert model in table.registered_models()
 
 
 def test_dry_run_harbor_extra(tmp_path: Path) -> None:

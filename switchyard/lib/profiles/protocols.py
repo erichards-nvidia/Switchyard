@@ -5,6 +5,7 @@
 
 from typing import Any, ClassVar, Protocol, TypeVar, runtime_checkable
 
+from switchyard.lib.proxy_context import ProxyContext
 from switchyard_rust.core import ChatResponse
 from switchyard_rust.profiles import ProfileInput
 
@@ -52,9 +53,44 @@ class Profile(ProfileRunner, ProfileHooks[ProcessedRequestT], Protocol[Processed
 
     A profile config must build this complete surface, not just a run-only
     wrapper. The split remains useful because callers may either execute the
-    whole profile through ``run`` or embed Switchyard as middleware by invoking
-    ``process`` and ``rprocess`` around their own backend call.
+    whole profile through ``run`` or embed Switchyard around their own backend
+    call by invoking ``process`` and ``rprocess`` directly.
     """
+
+
+@runtime_checkable
+class ProfileLifecycle(Protocol):
+    """Optional lifecycle surface for profiles built from reusable components."""
+
+    def iter_components(self) -> list[object]:
+        """Return startup/shutdown components in order."""
+        ...
+
+
+@runtime_checkable
+class ContextAwareProfile(Profile[ProcessedRequestT], Protocol[ProcessedRequestT]):
+    """Optional legacy bridge surface for profiles that need ``ProxyContext``.
+
+    Pure v2 profiles can implement only ``run`` / ``process`` / ``rprocess``.
+    Compatibility profiles that still compose existing Python components also
+    expose these methods so endpoint adapters can reuse the caller's context.
+    """
+
+    async def process_with_context(
+        self,
+        input: ProfileInput,
+        ctx: ProxyContext,
+    ) -> ProcessedRequestT:
+        """Prepare a request using the caller-owned compatibility context."""
+        ...
+
+    async def run_with_context(
+        self,
+        input: ProfileInput,
+        ctx: ProxyContext,
+    ) -> ChatResponse:
+        """Execute the complete lifecycle using the caller-owned context."""
+        ...
 
 
 class ProfileConfig(Protocol[ProfileT_co]):
@@ -69,10 +105,12 @@ class ProfileConfig(Protocol[ProfileT_co]):
 
 __all__ = [
     "ProcessedRequestT",
+    "ContextAwareProfile",
     "Profile",
     "ProfileConfig",
     "ProfileHooks",
     "ProfileInput",
+    "ProfileLifecycle",
     "ProfileRunner",
     "ProfileT_co",
 ]

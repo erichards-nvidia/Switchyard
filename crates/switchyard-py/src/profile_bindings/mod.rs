@@ -3,19 +3,19 @@
 
 //! Python bindings for the components-v2 profile API.
 //!
-//! Two surfaces are exposed, mirroring the Rust trait split:
+//! Two surfaces are exposed:
 //!
 //! - The erased serving surface — [`PyProfileConfigDocument`], [`PyProfileConfigPlan`],
 //!   and [`PyProfile`] — loads config files and runs any profile through the
 //!   object-safe `Profile` contract. It is the right default for servers,
 //!   launchers, and generic profile tables that only need `run()`.
-//! - The typed per-profile surface (see [`typed`]) exposes each concrete profile's
-//!   config, runtime, and processed-request type so Python can drive the full
-//!   `build`/`run`/`process`/`rprocess` lifecycle and read profile-owned state such
-//!   as a routing decision.
+//! - The typed request-input surface (see [`typed`]) exposes `ProfileInput` and
+//!   `ProfileRequestMetadata` so Python-authored profiles can share the same
+//!   request envelope as Rust-authored profiles.
 //!
-//! In both surfaces the processed-request value stays strongly typed and
-//! profile-owned; Python never receives a generic metadata dictionary in its place.
+//! Concrete profile authoring now belongs to `switchyard.lib.profiles` on the
+//! Python side or `switchyard-components-v2` on the Rust side; this module only
+//! bridges config-file execution and the shared input value.
 
 mod typed;
 

@@ -10,9 +10,8 @@
 //! resulting [`ContextSignals`] into `ProxyContext` via the typed
 //! extensions bag.
 
-use async_trait::async_trait;
 use serde_json::Value;
-use switchyard_core::{ChatRequest, ProxyContext, RequestProcessor, Result};
+use switchyard_core::{ChatRequest, ProxyContext, Result};
 
 use crate::dimension_collector::{
     extract_signals, extract_tool_signals_with_window, ContextSignals, ScoringConfig,
@@ -65,11 +64,13 @@ impl DimensionCollector {
     pub fn recent_window(&self) -> usize {
         self.recent_window
     }
-}
 
-#[async_trait]
-impl RequestProcessor for DimensionCollector {
-    async fn process(&self, ctx: &mut ProxyContext, request: ChatRequest) -> Result<ChatRequest> {
+    /// Extracts request-side signals and stores them on the request context.
+    pub async fn process(
+        &self,
+        ctx: &mut ProxyContext,
+        request: ChatRequest,
+    ) -> Result<ChatRequest> {
         // Text-dimension pass (existing 15 scorers).
         let prompt = extract_user_prompt(&request).unwrap_or_default();
         let lower = prompt.to_lowercase();

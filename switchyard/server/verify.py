@@ -72,8 +72,8 @@ from switchyard.cli.launchers.openclaw_launcher import (
 from switchyard.lib.backends.backend_format_resolver import (
     probe_anthropic_messages_support,
 )
+from switchyard.lib.route_table import SwitchyardApp
 from switchyard.lib.stats_accumulator import StatsAccumulator
-from switchyard.lib.switchyard import Switchyard
 from switchyard.server.switchyard_app import build_switchyard_app
 
 logger = logging.getLogger(__name__)
@@ -277,7 +277,7 @@ def _wait_ready(server: uvicorn.Server, timeout_s: float = _READY_TIMEOUT_S) -> 
 
 
 def _spawn_proxy_thread(
-    switchyard: Switchyard,
+    switchyard: SwitchyardApp,
     port: int,
 ) -> tuple[uvicorn.Server, threading.Thread]:
     """Run uvicorn in a background daemon thread, return (server, thread).
@@ -425,7 +425,7 @@ async def _check_anthropic_probe(base_url: str, api_key: str) -> str:
 
 
 def _start_proxy(
-    switchyard: Switchyard, port: int | None,
+    switchyard: SwitchyardApp, port: int | None,
 ) -> tuple[uvicorn.Server, threading.Thread, int]:
     """Step helper: spin up a proxy and wait for ``server.started``.
 

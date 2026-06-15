@@ -8,11 +8,11 @@ from __future__ import annotations
 import pytest
 
 from switchyard.lib.backends.llm_target import BackendFormat, LlmTarget
-from switchyard.lib.factories.routellm.factory import RouteLLMConfig, RouteLLMFactory
 from switchyard.lib.processors.routellm_request_processor import (
     CTX_ROUTELLM_TIER,
     RouteLLMRequestProcessor,
 )
+from switchyard.lib.profiles.routellm import RouteLLMConfig, RouteLLMProfileConfig
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard_rust.components import MultiLlmBackend, StatsLlmBackend
 from switchyard_rust.core import ChatRequest
@@ -43,7 +43,8 @@ def _config(*, enable_stats: bool = False) -> RouteLLMConfig:
         threshold=0.5,
         router_type="bert",
         enable_stats=enable_stats,
-    fallback_target_on_evict="strong")
+        fallback_target_on_evict="strong",
+    )
 
 
 def _request(model: str = "client-model") -> ChatRequest:
@@ -53,8 +54,9 @@ def _request(model: str = "client-model") -> ChatRequest:
     })
 
 
-def test_factory_builds_multi_llm_backend_without_stats() -> None:
-    backend = RouteLLMFactory().build_backend(_config(enable_stats=False))
+def test_profile_builds_multi_llm_backend_without_stats() -> None:
+    profile = RouteLLMProfileConfig.from_config(_config(enable_stats=False)).build()
+    backend = next(component for component in profile.iter_components() if isinstance(component, MultiLlmBackend))
 
     assert isinstance(backend, MultiLlmBackend)
     assert backend.target_ids() == ["strong", "weak"]
@@ -65,8 +67,14 @@ def test_factory_builds_multi_llm_backend_without_stats() -> None:
     ]
 
 
-def test_factory_wraps_multi_llm_backend_with_stats_when_enabled() -> None:
-    backend = RouteLLMFactory().build_backend(_config(enable_stats=True))
+def test_profile_wraps_multi_llm_backend_with_stats_when_enabled() -> None:
+    config = _config(enable_stats=True)
+    profile = (
+        RouteLLMProfileConfig.from_config(config)
+        .build()
+        .with_runtime_components(enable_stats=config.enable_stats)
+    )
+    backend = next(component for component in profile.iter_components() if isinstance(component, StatsLlmBackend))
 
     assert isinstance(backend, StatsLlmBackend)
     assert [item.value for item in backend.supported_request_types] == [
@@ -99,7 +107,8 @@ async def test_low_score_stamps_weak_target_for_multi_backend() -> None:
 
 
 async def test_multi_backend_rejects_unknown_selected_target_before_network() -> None:
-    backend = RouteLLMFactory().build_backend(_config(enable_stats=False))
+    profile = RouteLLMProfileConfig.from_config(_config(enable_stats=False)).build()
+    backend = next(component for component in profile.iter_components() if isinstance(component, MultiLlmBackend))
     ctx = ProxyContext()
     ctx.selected_target = "missing"
 
@@ -107,8 +116,9 @@ async def test_multi_backend_rejects_unknown_selected_target_before_network() ->
         await backend.call(ctx, _request())
 
 
-def test_factory_configures_strong_default_target_for_missing_route_selection() -> None:
-    backend = RouteLLMFactory().build_backend(_config(enable_stats=False))
+def test_profile_configures_strong_default_target_for_missing_route_selection() -> None:
+    profile = RouteLLMProfileConfig.from_config(_config(enable_stats=False)).build()
+    backend = next(component for component in profile.iter_components() if isinstance(component, MultiLlmBackend))
 
     assert isinstance(backend, MultiLlmBackend)
     assert backend.default_target_id() == "strong"

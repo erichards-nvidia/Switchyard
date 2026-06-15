@@ -12,7 +12,7 @@ every request.
 
 Chain integration::
 
-    [RequestProcessor*] → LatencyServiceLLMBackend → [ResponseProcessor*] → TranslationEngine
+    request-side work → LatencyServiceLLMBackend → response-side work → TranslationEngine
 
 Request-format translation (Anthropic / Responses → OpenAI Chat) is
 delegated to :class:`switchyard_rust.translation.TranslationEngine`, mirroring

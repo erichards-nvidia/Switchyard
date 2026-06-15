@@ -38,6 +38,7 @@ import subprocess
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 import uvicorn
 
@@ -61,24 +62,24 @@ from switchyard.cli.launchers.launcher_runtime import (
 from switchyard.cli.launchers.live_stats_footer import LiveStatsFooter
 from switchyard.cli.launchers.proxy_health_monitor import ProxyHealthMonitor
 from switchyard.cli.route_bundle import (
-    load_route_bundle_registry,
+    load_route_bundle_table,
 )
 from switchyard.lib.backends.llm_target import (
     BackendFormat,
     LlmTarget,
 )
-from switchyard.lib.factories.deterministic_routing import (
-    DeterministicRoutingConfig,
-)
-from switchyard.lib.middleware_registry import SwitchyardApp
 from switchyard.lib.processors.model_rewrite_request_processor import (
     ModelRewriteRequestProcessor,
 )
-from switchyard.lib.recipes import SwitchyardRecipes
-from switchyard.lib.registry_builders import build_single_model_registry
-from switchyard.lib.roles import RequestProcessor, ResponseProcessor
+from switchyard.lib.profiles import (
+    DeterministicRoutingConfig,
+)
+from switchyard.lib.route_table import ChainRuntime, SwitchyardApp
+from switchyard.lib.route_table_builders import (
+    build_single_model_table,
+    build_tier_passthrough_switchyard,
+)
 from switchyard.lib.stats_accumulator import StatsAccumulator
-from switchyard.lib.switchyard import Switchyard
 from switchyard.server.shell_tui import ShellTUI
 
 logger = logging.getLogger(__name__)
@@ -128,11 +129,11 @@ def _build_claude_switchyard(
     base_url: str,
     timeout: float | None,
     stats: StatsAccumulator,
-    extra_request_processors: Sequence[RequestProcessor] = (),
-    extra_response_processors: Sequence[ResponseProcessor] = (),
-) -> Switchyard:
-    """Build Claude's single-tier chain through the generic tier recipe."""
-    return SwitchyardRecipes.llm_target_recipe(
+    extra_request_processors: Sequence[Any] = (),
+    extra_response_processors: Sequence[Any] = (),
+) -> ChainRuntime:
+    """Build Claude's single-tier profile-backed chain."""
+    return build_tier_passthrough_switchyard(
         LlmTarget(
             id="default",
             model=model,
@@ -141,7 +142,8 @@ def _build_claude_switchyard(
             base_url=base_url,
             timeout_secs=timeout,
         ),
-        stats_accumulator=stats,
+        stats=stats,
+        enable_stats=True,
         extra_request_processors=extra_request_processors,
         extra_response_processors=extra_response_processors,
     )
@@ -245,12 +247,12 @@ def _with_claude_aliases(src: SwitchyardApp) -> SwitchyardApp:
 
     Existing entries win on collision (a YAML that declares both `foo` and
     `claude-foo` keeps both untouched). Single-chain inputs pass through
-    unchanged — there's no registry to alias into.
+    unchanged — there's no table to alias into.
     """
-    from switchyard.lib.middleware_registry import MiddlewareRegistry
-    if not isinstance(src, MiddlewareRegistry):
+    from switchyard.lib.route_table import RouteTable
+    if not isinstance(src, RouteTable):
         return src
-    out = MiddlewareRegistry()
+    out = RouteTable()
     seen: set[str] = set()
 
     def _put(name: str, chain: object, metadata: Mapping[str, object]) -> None:
@@ -261,7 +263,7 @@ def _with_claude_aliases(src: SwitchyardApp) -> SwitchyardApp:
 
     for model_id, chain, metadata in src.items():
         # Insert the claude-prefixed alias BEFORE the original so the
-        # registry's first id (which becomes ANTHROPIC_CUSTOM_MODEL_OPTION)
+        # table's first id (which becomes ANTHROPIC_CUSTOM_MODEL_OPTION)
         # is always the prefixed view.
         alias = claude_alias_for(model_id)
         if alias is not None:
@@ -298,7 +300,7 @@ def _run_claude_with_switchyard(
     ``ANTHROPIC_SMALL_FAST_MODEL`` so Claude Code's ``/model`` picker
     and status line show something sensible. For random-routing chains
     this is a virtual model registered in Switchyard's local model
-    registry.
+    table.
 
     When stdin is a TTY, ``claude`` runs inside a ``ShellTUI`` that
     draws a live token-usage footer at the bottom of the terminal.
@@ -308,7 +310,7 @@ def _run_claude_with_switchyard(
     Returns the ``claude`` process's exit code (or ``127`` if the
     binary wasn't found, ``130`` on Ctrl-C).
     """
-    # Expose every registry entry under a `claude-` prefixed alias so Claude
+    # Expose every table entry under a `claude-` prefixed alias so Claude
     # Code's gateway-discovery filter accepts the full listing. Originals stay
     # registered for direct-id callers; aliases share the same chain object.
     switchyard = _with_claude_aliases(switchyard)
@@ -373,12 +375,12 @@ def _run_claude_with_switchyard(
             env_overrides.get("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"),
         )
         if stdin_is_tty():
-            from switchyard.lib.middleware_registry import MiddlewareRegistry
-            registry = (
-                switchyard if isinstance(switchyard, MiddlewareRegistry) else None
+            from switchyard.lib.route_table import RouteTable
+            table = (
+                switchyard if isinstance(switchyard, RouteTable) else None
             )
             footer = LiveStatsFooter(
-                stats, display_model, health, registry=registry,
+                stats, display_model, health, table=table,
             )
             tui = ShellTUI(
                 command=[claude_bin, *claude_args],
@@ -413,9 +415,9 @@ def launch_claude(
     selections remain effective.
 
     When ``routing_profiles`` is given, the launcher builds a
-    :class:`MiddlewareRegistry` instead of a single chain: ``model`` is
+    :class:`RouteTable` instead of a single chain: ``model`` is
     registered as a tier passthrough, then every entry from the YAML file
-    is merged on top via :meth:`MiddlewareRegistry.register`. YAML routes
+    is merged on top via :meth:`RouteTable.register`. YAML routes
     win on id conflict. The launcher's stats accumulator is threaded into
     both the launcher's chain and the YAML loader so all traffic records
     into the same accumulator.
@@ -435,23 +437,23 @@ def launch_claude(
         extra_request_processors=intake_request,
         extra_response_processors=intake_response,
     )
-    app: SwitchyardApp = build_single_model_registry(model, switchyard)
+    app: SwitchyardApp = build_single_model_table(model, switchyard)
     if routing_profiles is not None:
-        # Wrap the single chain in a MiddlewareRegistry so YAML routes can
+        # Wrap the single chain in a RouteTable so YAML routes can
         # merge on top. The launcher's chain registers under `model`; YAML
         # entries land alongside (and override on id conflict).
-        from switchyard.lib.middleware_registry import MiddlewareRegistry
-        registry = app
-        assert isinstance(registry, MiddlewareRegistry)
-        yaml_registry = load_route_bundle_registry(
+        from switchyard.lib.route_table import RouteTable
+        table = app
+        assert isinstance(table, RouteTable)
+        yaml_table = load_route_bundle_table(
             routing_profiles,
             stats_accumulator=stats,
         )
-        for sub_model, sub_chain, sub_metadata in yaml_registry.items():
-            registry.register(sub_model, sub_chain, metadata=sub_metadata)
-        for warning in yaml_registry.model_listing_warnings():
-            registry.add_model_listing_warning(warning)
-        app = registry
+        for sub_model, sub_chain, sub_metadata in yaml_table.items():
+            table.register(sub_model, sub_chain, metadata=sub_metadata)
+        for warning in yaml_table.model_listing_warnings():
+            table.add_model_listing_warning(warning)
+        app = table
     return _run_claude_with_switchyard(
         app,
         display_model=model,
@@ -474,15 +476,15 @@ def launch_claude_deterministic_routing(
     """Start a deterministic-routing proxy and run ``claude`` against it.
 
     The LLM-classifier chain (classifier → tier selector → per-tier dispatch)
-    is wrapped in a :class:`MiddlewareRegistry` whose virtual model is the
+    is wrapped in a :class:`RouteTable` whose virtual model is the
     deterministic routing target. Configured strong + weak models register
     as direct passthrough chains so the Claude Code ``/model`` picker can
     override the routing policy. The classifier is not user-selectable.
     """
     from switchyard.cli.model_catalog.model_discovery import fetch_model_ids
-    from switchyard.lib.registry_builders import (
-        build_deterministic_routing_registry,
+    from switchyard.lib.route_table_builders import (
         build_deterministic_routing_switchyard,
+        build_deterministic_routing_table,
         deterministic_routing_virtual_model_id,
     )
 
@@ -500,7 +502,7 @@ def launch_claude_deterministic_routing(
     )
     routing_model = deterministic_routing_virtual_model_id(config)
     discovery_fn = None if discovery_disabled else _discovery_fn
-    model_registry = build_deterministic_routing_registry(
+    model_table = build_deterministic_routing_table(
         config,
         stats,
         deterministic_routing_switchyard=switchyard,
@@ -510,7 +512,7 @@ def launch_claude_deterministic_routing(
         extra_response_processors=intake_response,
     )
     return _run_claude_with_switchyard(
-        model_registry,
+        model_table,
         display_model=routing_model,
         port=port,
         claude_args=claude_args,

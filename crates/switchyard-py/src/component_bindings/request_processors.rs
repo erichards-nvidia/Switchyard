@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Python bindings for concrete request processors.
+//! Python bindings for concrete request-side components.
 
 use std::sync::Arc;
 
@@ -12,28 +12,54 @@ use switchyard_components::{
     tracking_enabled_from_env, IntakeRequestProcessor, RandomRoutingRequestProcessor,
     StatsRequestProcessor,
 };
-use switchyard_core::RequestProcessor;
 
 use super::config::PyRandomRoutingProcessorConfig;
-use crate::core_bindings::roles::PyRequestProcessor;
+use crate::core_bindings::context::PyProxyContext;
+use crate::core_bindings::request::PyChatRequest;
 use crate::errors::py_core_error;
 use crate::py_serde::value_to_python;
 
-#[pyclass(
-    name = "StatsRequestProcessor",
-    extends = PyRequestProcessor,
-    skip_from_py_object
-)]
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct PyStatsRequestProcessor;
+#[pyclass(name = "StatsRequestProcessor", skip_from_py_object)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PyStatsRequestProcessor {
+    inner: StatsRequestProcessor,
+}
 
 #[pymethods]
 impl PyStatsRequestProcessor {
     #[new]
-    fn py_new() -> (Self, PyRequestProcessor) {
-        let processor: Arc<dyn RequestProcessor> =
-            Arc::new(StatsRequestProcessor::new(tracking_enabled_from_env()));
-        (Self, PyRequestProcessor::from_native(processor))
+    fn py_new() -> Self {
+        Self {
+            inner: StatsRequestProcessor::new(tracking_enabled_from_env()),
+        }
+    }
+
+    fn startup<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        pyo3_async_runtimes::tokio::future_into_py(py, async { Ok(()) })
+    }
+
+    fn shutdown<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        pyo3_async_runtimes::tokio::future_into_py(py, async { Ok(()) })
+    }
+
+    fn process<'py>(
+        &self,
+        py: Python<'py>,
+        ctx: PyRef<'_, PyProxyContext>,
+        request: PyRef<'_, PyChatRequest>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let processor = self.inner;
+        let mut lease = ctx.lease()?;
+        let request = request.clone_core();
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            let result = processor.process(lease.context_mut()?, request).await;
+            let restore_result = lease.restore();
+            let request = result.map_err(py_core_error)?;
+            restore_result?;
+            Python::attach(|py| {
+                Py::new(py, PyChatRequest::from_core(request)).map(|request| request.into_any())
+            })
+        })
     }
 
     fn __repr__(&self) -> &'static str {
@@ -41,20 +67,44 @@ impl PyStatsRequestProcessor {
     }
 }
 
-#[pyclass(
-    name = "IntakeRequestProcessor",
-    extends = PyRequestProcessor,
-    skip_from_py_object
-)]
+#[pyclass(name = "IntakeRequestProcessor", skip_from_py_object)]
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct PyIntakeRequestProcessor;
 
 #[pymethods]
 impl PyIntakeRequestProcessor {
     #[new]
-    fn py_new() -> (Self, PyRequestProcessor) {
-        let processor: Arc<dyn RequestProcessor> = Arc::new(IntakeRequestProcessor);
-        (Self, PyRequestProcessor::from_native(processor))
+    fn py_new() -> Self {
+        Self
+    }
+
+    fn startup<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        pyo3_async_runtimes::tokio::future_into_py(py, async { Ok(()) })
+    }
+
+    fn shutdown<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        pyo3_async_runtimes::tokio::future_into_py(py, async { Ok(()) })
+    }
+
+    fn process<'py>(
+        &self,
+        py: Python<'py>,
+        ctx: PyRef<'_, PyProxyContext>,
+        request: PyRef<'_, PyChatRequest>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let mut lease = ctx.lease()?;
+        let request = request.clone_core();
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            let result = IntakeRequestProcessor
+                .process(lease.context_mut()?, request)
+                .await;
+            let restore_result = lease.restore();
+            let request = result.map_err(py_core_error)?;
+            restore_result?;
+            Python::attach(|py| {
+                Py::new(py, PyChatRequest::from_core(request)).map(|request| request.into_any())
+            })
+        })
     }
 
     fn __repr__(&self) -> &'static str {
@@ -62,11 +112,7 @@ impl PyIntakeRequestProcessor {
     }
 }
 
-#[pyclass(
-    name = "RandomRoutingRequestProcessor",
-    extends = PyRequestProcessor,
-    skip_from_py_object
-)]
+#[pyclass(name = "RandomRoutingRequestProcessor", skip_from_py_object)]
 #[derive(Clone, Debug)]
 pub(crate) struct PyRandomRoutingRequestProcessor {
     inner: Arc<RandomRoutingRequestProcessor>,
@@ -75,22 +121,44 @@ pub(crate) struct PyRandomRoutingRequestProcessor {
 #[pymethods]
 impl PyRandomRoutingRequestProcessor {
     #[new]
-    fn py_new(
-        config: PyRef<'_, PyRandomRoutingProcessorConfig>,
-    ) -> PyResult<PyClassInitializer<Self>> {
+    fn py_new(config: PyRef<'_, PyRandomRoutingProcessorConfig>) -> PyResult<Self> {
         let processor = Arc::new(
             RandomRoutingRequestProcessor::new(config.clone_core()).map_err(py_core_error)?,
         );
-        let base: Arc<dyn RequestProcessor> = processor.clone();
-        Ok(
-            PyClassInitializer::from(PyRequestProcessor::from_native(base))
-                .add_subclass(Self { inner: processor }),
-        )
+        Ok(Self { inner: processor })
     }
 
     #[getter]
     fn config(&self) -> PyRandomRoutingProcessorConfig {
         PyRandomRoutingProcessorConfig::from_core(self.inner.config().clone())
+    }
+
+    fn startup<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        pyo3_async_runtimes::tokio::future_into_py(py, async { Ok(()) })
+    }
+
+    fn shutdown<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        pyo3_async_runtimes::tokio::future_into_py(py, async { Ok(()) })
+    }
+
+    fn process<'py>(
+        &self,
+        py: Python<'py>,
+        ctx: PyRef<'_, PyProxyContext>,
+        request: PyRef<'_, PyChatRequest>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let processor = self.inner.clone();
+        let mut lease = ctx.lease()?;
+        let request = request.clone_core();
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            let result = processor.process(lease.context_mut()?, request).await;
+            let restore_result = lease.restore();
+            let request = result.map_err(py_core_error)?;
+            restore_result?;
+            Python::attach(|py| {
+                Py::new(py, PyChatRequest::from_core(request)).map(|request| request.into_any())
+            })
+        })
     }
 
     #[pyo3(signature = (original_model=None))]

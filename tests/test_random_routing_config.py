@@ -12,7 +12,7 @@ from switchyard.lib.backends.llm_target import (
     BackendFormat,
     LlmTarget,
 )
-from switchyard.lib.factories.random_routing import RandomRoutingConfig
+from switchyard.lib.profiles.random_routing import RandomRoutingConfig
 
 # ---------------------------------------------------------------------------
 # BackendFormat enum

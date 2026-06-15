@@ -6,13 +6,11 @@
 use std::fmt;
 use std::sync::Mutex;
 
-use async_trait::async_trait;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use serde::{Deserialize, Serialize};
 use switchyard_core::{
-    ChatRequest, LlmTarget, LlmTargetId, ModelId, ProxyContext, RequestProcessor, Result,
-    SwitchyardError,
+    ChatRequest, LlmTarget, LlmTargetId, ModelId, ProxyContext, Result, SwitchyardError,
 };
 
 const DEFAULT_STRONG_PROBABILITY: f64 = 0.5;
@@ -199,12 +197,9 @@ impl RandomRoutingRequestProcessor {
     pub fn select(&self, original_model: Option<String>) -> Result<RandomRoutingDecision> {
         self.engine.select(original_model)
     }
-}
 
-#[async_trait]
-impl RequestProcessor for RandomRoutingRequestProcessor {
-    // Rewrites the model field and stamps typed routing metadata into context.
-    async fn process(
+    /// Rewrites the model field and stamps typed routing metadata into context.
+    pub async fn process(
         &self,
         ctx: &mut ProxyContext,
         mut request: ChatRequest,

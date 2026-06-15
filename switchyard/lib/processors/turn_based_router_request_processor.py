@@ -17,7 +17,7 @@ hurting solve rate.  Random routing tests this with a coin flip;
 turn-based routing tests it deterministically so the cadence is
 predictable, transparent, and the same on every benchmark replay.
 
-Mirrors :class:`switchyard.lib.factories.random_routing.RandomRoutingConfig`'s
+Mirrors :class:`switchyard.lib.profiles.random_routing.RandomRoutingConfig`'s
 API exactly: same ``strong_probability`` knob, same long-run
 distribution, just no randomness.  Drop-in replacement for benchmark
 sweeps where reproducibility matters.
@@ -117,7 +117,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from switchyard.lib.backends.deterministic_routing_llm_backend import (
     CTX_DETERMINISTIC_ROUTING_TIER,
 )
-from switchyard.lib.roles import RequestProcessor
 
 if TYPE_CHECKING:
     from switchyard.lib.proxy_context import ProxyContext
@@ -134,7 +133,7 @@ class TurnBasedRoutingConfig(BaseModel):
     """Configuration for :class:`TurnBasedRouterRequestProcessor`.
 
     Mirrors
-    :class:`switchyard.lib.factories.random_routing.RandomRoutingConfig`'s
+    :class:`switchyard.lib.profiles.random_routing.RandomRoutingConfig`'s
     surface so the two router primitives are drop-in interchangeable
     for benchmark sweeps that vary the routing *strategy* against the
     same upstream tier targets.
@@ -161,7 +160,7 @@ class TurnBasedRoutingConfig(BaseModel):
     ``RandomRoutingConfig`` default."""
 
 
-class TurnBasedRouterRequestProcessor(RequestProcessor):
+class TurnBasedRouterRequestProcessor:
     """Stamp a strong/weak tier label based on a deterministic per-turn cadence.
 
     Reads the inbound conversation history to compute the current

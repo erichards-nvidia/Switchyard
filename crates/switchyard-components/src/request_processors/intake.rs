@@ -3,9 +3,8 @@
 
 //! Request-side intake processor.
 
-use async_trait::async_trait;
 use serde_json::Value;
-use switchyard_core::{ChatRequest, ProxyContext, RequestProcessor, Result};
+use switchyard_core::{ChatRequest, ProxyContext, Result};
 
 use crate::intake::context::{IntakeRequestState, RequestMetadata};
 use crate::intake::payload::now_millis;
@@ -14,9 +13,13 @@ use crate::intake::payload::now_millis;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct IntakeRequestProcessor;
 
-#[async_trait]
-impl RequestProcessor for IntakeRequestProcessor {
-    async fn process(&self, ctx: &mut ProxyContext, request: ChatRequest) -> Result<ChatRequest> {
+impl IntakeRequestProcessor {
+    /// Captures request metadata needed for response-side intake emission.
+    pub async fn process(
+        &self,
+        ctx: &mut ProxyContext,
+        request: ChatRequest,
+    ) -> Result<ChatRequest> {
         let metadata = ctx.get::<RequestMetadata>().cloned().unwrap_or_default();
         let client_opt_in = metadata
             .intake

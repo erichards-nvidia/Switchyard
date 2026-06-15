@@ -119,25 +119,25 @@ A skill that points at stale `file:line` references, removed flags, or a renamed
 
 The skill files are part of the codebase. Treat them like tests or docs — drift is a real defect, caught only by the next person who consults the skill.
 
-## Architecture: four-role chain
+## Architecture: staged chain
 
 Everything flows through a fixed-shape chain enforced at construction time:
 
 ```
-[RequestProcessor*] → LLMBackend → [ResponseProcessor*] → TranslationEngine
+request-side component* → LLMBackend → response-side component* → TranslationEngine
 ```
 
-The chain executor is `Switchyard` (`switchyard/lib/switchyard.py`). Core role classes are
-Rust-owned PyO3 bindings re-exported from `switchyard/lib/roles.py`; concrete Python subclasses
-remain as migration compatibility until their implementations move to Rust.
+The chain executor is `Switchyard` (`switchyard/lib/switchyard.py`). `LLMBackend` remains the
+shared role class re-exported from `switchyard/lib/roles.py`; request-side and response-side
+processors are plain async components with `process(...)` methods.
 Direct Rust bindings for migrated concrete processors/backends are exposed from
 `switchyard_rust.components` and implemented under `crates/switchyard-py/src/component_bindings/`.
 
-| Role | Binding | Method | Purpose |
+| Stage | Binding | Method | Purpose |
 |------|-----|--------|---------|
-| `RequestProcessor` | `switchyard.lib.roles` | `async process(ctx, request) -> ChatRequest` | Pre-process (routing, buffering, auth) |
+| Request component | Plain Python/Rust object | `async process(ctx, request) -> ChatRequest` | Pre-process (routing, buffering, auth) |
 | `LLMBackend` | `switchyard.lib.roles` | `async call(ctx, request) -> ChatResponse` | Make the LLM call. Exactly one per chain. |
-| `ResponseProcessor` | `switchyard.lib.roles` | `async process(ctx, response) -> ChatResponse` | Post-process (logging, stats) |
+| Response component | Plain Python/Rust object | `async process(ctx, response) -> ChatResponse` | Post-process (logging, stats) |
 | `TranslationEngine` | `switchyard_rust.translation` | `async translate(ctx, request, response) -> Any` | Convert to client's wire format |
 
 ## Project Structure
@@ -146,15 +146,12 @@ Direct Rust bindings for migrated concrete processors/backends are exposed from
 switchyard/
 ├── __init__.py                     # Public API — all exports live here
 ├── lib/                            # Core library
-│   ├── roles.py                    # Rust-owned RequestProcessor, LLMBackend, ResponseProcessor re-exports
+│   ├── roles.py                    # Rust-owned LLMBackend re-export and translation aliases
 │   ├── switchyard.py               # Switchyard — chain executor
 │   ├── proxy_context.py            # ProxyContext — per-request state carrier
-│   ├── recipes.py                  # SwitchyardRecipes — pre-built chains
-│   ├── registry.py                 # MiddlewareFactory registry (discover / register / lookup)
-│   ├── middleware_bundle.py        # MiddlewareBundle — factory output type
-│   ├── request_pipeline.py         # RequestPipeline
-│   ├── response_pipeline.py        # ResponsePipeline
-│   ├── resource_cache.py           # ResourceCache — shared resource lifecycle
+│   ├── profiles/                   # Profile configs/runtimes for pre-built routing behavior
+│   ├── route_table.py              # RouteTable — model-id dispatch to runnable chains
+│   ├── route_table_builders.py     # Shared profile-backed table builders
 │   ├── llm_client.py               # OpenAILLMClient
 │   ├── cost_estimator.py           # Token-cost bookkeeping
 │   ├── live_stats_collector.py     # Live request stats
@@ -175,7 +172,7 @@ switchyard/
 │   │   ├── stats_llm_backend.py            # StatsLlmBackend
 │   │   ├── backend_format_resolver.py      # BackendFormatResolver
 │   │   └── health_poller.py                # HealthPoller, EndpointHealthStatus
-│   ├── processors/                 # RequestProcessor / ResponseProcessor implementations
+│   ├── processors/                 # Request-side / response-side component implementations
 │   │   ├── format_translate.py
 │   │   ├── routellm_request_processor.py
 │   │   ├── random_routing_request_processor.py
@@ -193,14 +190,8 @@ switchyard/
 │   │   ├── stats_endpoint.py               # StatsEndpoint
 │   │   ├── sse_helpers.py
 │   │   └── base.py
-│   ├── factories/                  # MiddlewareFactory implementations
-│   │   ├── passthrough/            # PassthroughFactory, PassthroughConfig
-│   │   ├── routellm/               # RouteLLMFactory, RouteLLMConfig
-│   │   ├── random_routing/         # RandomRoutingConfig, RandomRoutingPresets, LlmTarget
-│   │   ├── latency_service/        # LatencyServiceBackendConfig, LatencyServiceEndpoint
-│   │   ├── plan_execute/           # PlanExecuteFactory, PlanExecuteConfig, PlanExecutePresets
-│   │   └── intake_sink/            # IntakeSinkFactory, IntakeSinkConfig
 │   └── config/
+│       ├── intake_sink_config.py
 │       └── latency_service_backend_config.py
 ├── cli/                            # CLI (requires `switchyard[cli]`)
 │   ├── switchyard_cli.py           # `switchyard` entry point
@@ -302,37 +293,36 @@ uv run mypy switchyard
 
 ### Adding a new component
 
-1. Pick the right role: `RequestProcessor` (pre-call), `ResponseProcessor` (post-call), `LLMBackend` (rare), or Rust translation codec work.
+1. Pick the right stage: request component (pre-call), response component (post-call), `LLMBackend` (rare), or Rust translation codec work.
 2. Create a file with the explicit name (`snake_case` of the class name), one class per file.
-3. Subclass the Rust-owned role from `switchyard.lib.roles`.
-4. Wire into a recipe in `switchyard/lib/recipes.py`.
+3. Implement the async method for that stage (`process` for components, `call` for backends).
+4. Wire into the owning profile config.
 5. Add tests under `tests/`.
 6. Export from the relevant `__init__.py` and from `switchyard/__init__.py`'s `__all__`.
 
-### Example: custom RequestProcessor
+### Example: custom request component
 
 ```python
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard import ChatRequest
-from switchyard.lib.roles import RequestProcessor
 
 
-class MyRequestProcessor(RequestProcessor):
+class MyRequestComponent:
     async def process(self, ctx: ProxyContext, request: ChatRequest) -> ChatRequest:
         ctx.metadata["my_key"] = "my_value"
         return request
 ```
 
-### Recipes and app factory
+### Profiles and app factory
 
 ```python
-from switchyard import SwitchyardRecipes, build_switchyard_app
+from switchyard import PassthroughProfileConfig, ProfileSwitchyard, build_switchyard_app
 import uvicorn
 
-switchyard = SwitchyardRecipes.passthrough_recipe(
+switchyard = ProfileSwitchyard(PassthroughProfileConfig(
     api_key="sk-...",
     base_url="https://api.openai.com/v1",
-)
+).build())
 uvicorn.run(build_switchyard_app(switchyard), port=4000)
 ```
 

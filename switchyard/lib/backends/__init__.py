@@ -19,9 +19,6 @@ from switchyard.lib.backends.health_poller import (
 from switchyard.lib.backends.latency_service_llm_backend import (
     LatencyServiceLLMBackend,
 )
-from switchyard.lib.backends.noop_llm_backend import (
-    NoOpLLMBackend,
-)
 from switchyard.lib.backends.stats_llm_backend import (
     StatsLlmBackend,
 )
@@ -39,7 +36,6 @@ __all__ = [
     "EndpointHealthStatus",
     "HealthPoller",
     "LatencyServiceLLMBackend",
-    "NoOpLLMBackend",
     "OpenAiPassthroughBackend",
     "OpenAiNativeBackend",
     "StatsLlmBackend",

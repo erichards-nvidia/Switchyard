@@ -46,9 +46,8 @@ Examples::
 Routing policies that used to be top-level CLI verbs (``passthrough``,
 ``random-routing``, ``routellm``, ``latency-service``) and launcher flags
 (``--routing``, ``--weak-model``, ``--strong-probability``, ``--preset``)
-are now expressed in routing-profile YAML files. The recipes
-(:class:`SwitchyardRecipes`) and factories still own chain assembly;
-``serve``/launch parses the YAML and instantiates the matching recipe.
+are now expressed in routing-profile YAML files. ``serve`` and launchers
+parse the YAML into profile-backed runtimes.
 """
 
 from __future__ import annotations
@@ -80,13 +79,11 @@ from switchyard.cli.launch_command import (
 )
 from switchyard.cli.route_bundle import (
     RouteBundleConfigError,
-    load_route_bundle_registry,
+    load_route_bundle_table,
 )
-from switchyard.lib.factories.intake_sink import (
-    IntakeSinkConfig,
-    IntakeSinkFactory,
-)
-from switchyard.lib.roles import RequestProcessor, ResponseProcessor
+from switchyard.lib.config import IntakeSinkConfig
+from switchyard.lib.processors.intake_request_processor import IntakeRequestProcessor
+from switchyard.lib.processors.intake_response_processor import IntakeResponseProcessor
 from switchyard.server.server_util import (
     DEFAULT_SECRETS_FILE,
     add_transport_args,
@@ -150,17 +147,11 @@ def _resolve_intake_config(args: argparse.Namespace) -> IntakeSinkConfig | None:
 
 def _resolve_intake_processors(
     args: argparse.Namespace,
-) -> tuple[list[RequestProcessor], list[ResponseProcessor]]:
+) -> tuple[list[Any], list[Any]]:
     intake = _resolve_intake_config(args)
     if intake is None:
         return [], []
-    factory = IntakeSinkFactory()
-    try:
-        request_pipeline = factory.build_request_pipeline(intake)
-        response_pipeline = factory.build_response_pipeline(intake)
-    except RuntimeError as exc:
-        raise SystemExit(f"--intake-enabled: {exc}") from exc
-    return list(request_pipeline.processors), list(response_pipeline.processors)
+    return [IntakeRequestProcessor()], [IntakeResponseProcessor(intake)]
 
 
 def _add_intake_args(parser: argparse.ArgumentParser) -> None:
@@ -333,7 +324,7 @@ def _cmd_launch_openclaw(args: argparse.Namespace) -> None:
 def _cmd_serve(args: argparse.Namespace) -> None:
     """Serve a Python YAML route bundle."""
     from switchyard.cli.config.user_config import load_user_config
-    from switchyard.cli.route_bundle import build_route_bundle_registry
+    from switchyard.cli.route_bundle import build_route_bundle_table
 
     routing_profiles = args.routing_profiles
     if args.config:
@@ -342,7 +333,7 @@ def _cmd_serve(args: argparse.Namespace) -> None:
 
     request_processors, response_processors = _resolve_intake_processors(args)
     if routing_profiles:
-        registry = load_route_bundle_registry(
+        table = load_route_bundle_table(
             routing_profiles,
             pre_routing_request_processors=request_processors,
             extra_response_processors=response_processors,
@@ -359,19 +350,19 @@ def _cmd_serve(args: argparse.Namespace) -> None:
         # Saved bundles are stored as parsed dicts, so we can skip the
         # YAML parse step and feed them straight into the dict-driven
         # entrypoint. Env-var references inside the dict expand inside
-        # build_route_bundle_registry on each run.
-        registry = build_route_bundle_registry(
+        # build_route_bundle_table on each run.
+        table = build_route_bundle_table(
             saved,
             pre_routing_request_processors=request_processors,
             extra_response_processors=response_processors,
         )
-        source = f"<saved bundle, {len(registry.registered_models())} route(s)>"
+        source = f"<saved bundle, {len(table.registered_models())} route(s)>"
     logger.info(
         "Switchyard route bundle loaded %d route(s) from %s",
-        len(registry.registered_models()),
+        len(table.registered_models()),
         source,
     )
-    build_and_serve(args, registry, inbound_default="both")
+    build_and_serve(args, table, inbound_default="both")
 
 
 def _cmd_serve_profile_config(args: argparse.Namespace) -> None:

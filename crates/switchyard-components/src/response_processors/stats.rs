@@ -4,9 +4,8 @@
 //! Response-side stats processor.
 
 use async_stream::try_stream;
-use async_trait::async_trait;
 use futures_util::StreamExt;
-use switchyard_core::{BoxResponseStream, ChatResponse, ProxyContext, ResponseProcessor, Result};
+use switchyard_core::{BoxResponseStream, ChatResponse, ProxyContext, Result};
 
 use crate::stats::{
     openai_chat_usage_from_stream_event, openai_responses_usage_from_stream_event,
@@ -30,11 +29,9 @@ impl StatsResponseProcessor {
     pub fn accumulator(&self) -> &StatsAccumulator {
         &self.accumulator
     }
-}
 
-#[async_trait]
-impl ResponseProcessor for StatsResponseProcessor {
-    async fn process(
+    /// Records response usage and wraps streams so usage is captured on completion.
+    pub async fn process(
         &self,
         ctx: &mut ProxyContext,
         response: ChatResponse,

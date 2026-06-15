@@ -6,7 +6,7 @@
 //! This module owns the pure logic for turning a request's text content
 //! into a tuple of scored dimensions plus a token-count estimate and an
 //! agentic scalar. The [`crate::request_processors::dimension_collector`]
-//! module wraps it as a Switchyard [`RequestProcessor`].
+//! module wraps it as a request-side Switchyard component.
 //!
 //! Port of `switchyard.experimental.rules_routing.dimension_collector`
 //! (deleted in e5f88be2). See SWITCH-475 for the broader context-signal

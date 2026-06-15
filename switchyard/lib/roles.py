@@ -1,15 +1,11 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Rust-owned role classes for the strategy chain.
+"""Rust-owned backend role class and translated-response aliases.
 
-The executable chain shape stays fixed::
-
-    [RequestProcessor*] → LLMBackend → [ResponseProcessor*] → TranslationEngine
-
-The role objects themselves are PyO3 classes backed by ``switchyard-core``. Python
-subclasses remain possible during the migration, but the public role surface now
-comes from Rust instead of Python ``ABC`` definitions.
+Request-side and response-side components are now plain objects with async
+``process(...)`` methods. The backend remains nominal because it owns upstream
+transport behavior and request-format support.
 """
 
 from __future__ import annotations
@@ -23,7 +19,7 @@ from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from openai.types.responses import Response as OpenAIResponse
 from openai.types.responses import ResponseStreamEvent
 
-from switchyard_rust.core import LLMBackend, RequestProcessor, ResponseProcessor
+from switchyard_rust.core import LLMBackend
 
 # The final translated response surfaced by TranslationEngine.translate().
 # Union covers all three formats x (non-streaming | streaming) plus the
@@ -46,8 +42,6 @@ TranslatedResponse: TypeAlias = (
 
 __all__ = [
     "LLMBackend",
-    "RequestProcessor",
-    "ResponseProcessor",
     "TranslatedResponse",
     "TranslatedStream",
 ]

@@ -6,9 +6,8 @@
 use std::sync::Arc;
 
 use async_stream::try_stream;
-use async_trait::async_trait;
 use futures_util::StreamExt;
-use switchyard_core::{BoxResponseStream, ChatResponse, ProxyContext, ResponseProcessor, Result};
+use switchyard_core::{BoxResponseStream, ChatResponse, ProxyContext, Result};
 
 use crate::intake::{
     now_millis, HttpIntakeSink, IntakePayloadBuilder, IntakePayloadContext, IntakeRequestState,
@@ -43,11 +42,9 @@ impl IntakeResponseProcessor {
     pub fn builder(&self) -> &IntakePayloadBuilder {
         &self.builder
     }
-}
 
-#[async_trait]
-impl ResponseProcessor for IntakeResponseProcessor {
-    async fn process(
+    /// Emits intake payloads for buffered responses or wraps streams for deferred emission.
+    pub async fn process(
         &self,
         ctx: &mut ProxyContext,
         response: ChatResponse,
@@ -96,7 +93,8 @@ impl ResponseProcessor for IntakeResponseProcessor {
         }
     }
 
-    async fn shutdown(&self) -> Result<()> {
+    /// Flushes and shuts down the configured intake sink.
+    pub async fn shutdown(&self) -> Result<()> {
         self.sink.shutdown().await
     }
 }

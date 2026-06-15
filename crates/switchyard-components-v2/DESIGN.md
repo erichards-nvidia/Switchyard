@@ -37,7 +37,7 @@ made behavior hard to type, validate, compose, and review. The Python chain was 
 split the untyped strategy chain into explicit request, backend, and response roles:
 
 ```text
-RequestProcessor* -> LLMBackend -> ResponseProcessor*
+request-side work -> LLMBackend -> response-side work
 ```
 
 That shape fixed real problems and made incremental porting possible, but it also carried Python

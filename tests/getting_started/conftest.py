@@ -3,18 +3,44 @@
 
 """Markdown-docs fixtures for executing the guide's Python snippets safely.
 
-Aliases ``passthrough_recipe`` → ``noop_recipe`` (no live backend) and stubs
-``uvicorn.run`` to a no-op — the "host as HTTP server" snippet would otherwise
-block the test session forever. Both are gated on the ``--markdown-docs`` flag
-so regular runs are untouched.
+Aliases passthrough profile builds to no-op profiles (no live backend) and
+stubs ``uvicorn.run`` to a no-op — the "host as HTTP server" snippet would
+otherwise block the test session forever. Both are gated on the
+``--markdown-docs`` flag so regular runs are untouched.
 """
 
 from __future__ import annotations
 
-import inspect
 from collections.abc import Iterator
+from typing import Any
 
 import pytest
+
+
+class _NoopProfileFixture:
+    """No-op profile that preserves optional route-table decoration hooks."""
+
+    def __init__(self) -> None:
+        """Build the real no-op runtime used by guide snippet execution."""
+        from switchyard import NoopProfileConfig
+
+        self._inner = NoopProfileConfig().build()
+
+    def with_runtime_components(self, **_kwargs: Any) -> _NoopProfileFixture:
+        """Accept route-table runtime components while staying hermetic."""
+        return self
+
+    async def process(self, input: Any) -> Any:
+        """Delegate request-side profile work to the no-op runtime."""
+        return await self._inner.process(input)
+
+    async def rprocess(self, processed: Any, response: Any) -> Any:
+        """Delegate response-side profile work to the no-op runtime."""
+        return await self._inner.rprocess(processed, response)
+
+    async def run(self, input: Any) -> Any:
+        """Run the no-op runtime instead of making a real backend call."""
+        return await self._inner.run(input)
 
 
 def _markdown_docs_active(config: pytest.Config) -> bool:
@@ -32,24 +58,15 @@ def _markdown_docs_passthrough_to_noop(
         yield
         return
 
-    from switchyard import SwitchyardRecipes
-
-    # Guard against silent drift: the guide passes `api_key=` + `base_url=` and
-    # the stub below must keep accepting those even if the real signature grows.
-    sig = inspect.signature(SwitchyardRecipes.passthrough_recipe)
-    for kwarg in ("api_key", "base_url"):
-        assert kwarg in sig.parameters, (
-            f"passthrough_recipe lost the `{kwarg}` kwarg — update the snippet "
-            f"in docs/GETTING_STARTED.md and this fixture."
-        )
-
     import uvicorn
+
+    from switchyard import PassthroughProfileConfig
 
     monkeypatch = pytest.MonkeyPatch()
     monkeypatch.setattr(
-        SwitchyardRecipes,
-        "passthrough_recipe",
-        staticmethod(lambda **_kwargs: SwitchyardRecipes.noop_recipe()),
+        PassthroughProfileConfig,
+        "build",
+        lambda _self: _NoopProfileFixture(),
     )
     # The "host as HTTP server" snippet ends in a blocking uvicorn.run(); stub it
     # so the snippet still exercises build_switchyard_app() without serving.

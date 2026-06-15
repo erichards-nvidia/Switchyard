@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tier picker RequestProcessor — stamps ``ctx.selected_target``/``selected_model``.
+"""Tier picker component — stamps ``ctx.selected_target``/``selected_model``.
 Fails open to the weak tier on picker exceptions."""
 
 from __future__ import annotations
@@ -18,7 +18,6 @@ from switchyard.lib.processors.cascade import (
     pick_weak_default,
 )
 from switchyard.lib.processors.cascade.classifier import RECENT_MESSAGES_KEY
-from switchyard.lib.roles import RequestProcessor
 
 if TYPE_CHECKING:
     from switchyard.lib.backends.llm_target import LlmTarget
@@ -37,7 +36,7 @@ BUILTIN_PICKERS: dict[str, Callable[..., Awaitable[int]]] = {
 }
 
 
-class CascadeRequestProcessor(RequestProcessor):
+class CascadeRequestProcessor:
     """Picks a tier and stamps it on the context. Policy lives in the picker."""
 
     def __init__(

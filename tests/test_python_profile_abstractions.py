@@ -17,12 +17,21 @@ from switchyard import (
     profile_config,
     profile_config_type,
 )
-from switchyard.lib.profiles.registry import (
+from switchyard.lib.profiles._chain import ComponentChainProfile
+from switchyard.lib.profiles.table import (
     lookup_profile_config,
     register_profile_config,
     registered_profile_config_types,
 )
-from switchyard_rust.core import ChatRequest, ChatResponse
+from switchyard.lib.proxy_context import ProxyContext
+from switchyard.lib.roles import LLMBackend
+from switchyard_rust.core import (
+    ChatRequest,
+    ChatRequestType,
+    ChatResponse,
+    SwitchyardContextPoolExhaustedError,
+    SwitchyardContextWindowExceededError,
+)
 from switchyard_rust.profiles import ProfileRequestMetadata
 
 
@@ -66,6 +75,57 @@ class _StaticProfile:
         )
 
 
+class _MetadataCapturingProcessor:
+    def __init__(self) -> None:
+        self.metadata: dict[str, object] = {}
+
+    async def process(self, ctx: ProxyContext, request: ChatRequest) -> ChatRequest:
+        self.metadata = dict(ctx.metadata)
+        return request
+
+
+class _StaticBackend(LLMBackend):
+    @property
+    def supported_request_types(self) -> list[ChatRequestType]:
+        return [ChatRequestType.OPENAI_CHAT]
+
+    async def call(self, _ctx: ProxyContext, request: ChatRequest) -> ChatResponse:
+        return ChatResponse.openai_completion({
+            "id": "python-profile-chain",
+            "object": "chat.completion",
+            "model": request.model,
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "ok"},
+                    "finish_reason": "stop",
+                }
+            ],
+        })
+
+
+class _PickWeakProcessor:
+    async def process(self, ctx: ProxyContext, request: ChatRequest) -> ChatRequest:
+        ctx.selected_target = "weak"
+        return request
+
+
+class _AlwaysOverflowBackend(LLMBackend):
+    def __init__(self) -> None:
+        self.calls: list[str | None] = []
+
+    @property
+    def supported_request_types(self) -> list[ChatRequestType]:
+        return [ChatRequestType.OPENAI_CHAT]
+
+    async def call(self, ctx: ProxyContext, request: ChatRequest) -> ChatResponse:
+        _ = request
+        self.calls.append(ctx.selected_target)
+        error = SwitchyardContextWindowExceededError("target overflowed")
+        error.target_id = ctx.selected_target
+        raise error
+
+
 def _request() -> ChatRequest:
     return ChatRequest.openai_chat({
         "model": "client/model",
@@ -99,6 +159,40 @@ async def test_profile_config_decorator_builds_dataclass_and_profile_runtime() -
     assert response.body["id"] == "python-profile-test"
     assert response.body["model"] == "client/model"
     assert response.body["choices"][0]["message"]["content"] == "ok"
+
+
+async def test_component_chain_profile_preserves_input_headers_in_context() -> None:
+    processor = _MetadataCapturingProcessor()
+    profile = ComponentChainProfile(
+        request_processors=[processor],
+        backend=_StaticBackend(),
+    )
+    metadata = ProfileRequestMetadata.from_headers({
+        "X-Switchyard-Trace": ["trace-a", "trace-b"],
+        "X-Request-Id": "request-1",
+    })
+
+    await profile.run(ProfileInput(_request(), metadata=metadata))
+
+    assert processor.metadata["x-switchyard-trace"] == ["trace-a", "trace-b"]
+    assert processor.metadata["x-request-id"] == ["request-1"]
+
+
+async def test_component_chain_raises_pool_exhausted_when_fallback_overflows() -> None:
+    """A second context-window overflow reports the final attempted target."""
+    backend = _AlwaysOverflowBackend()
+    profile = ComponentChainProfile(
+        request_processors=[_PickWeakProcessor()],
+        backend=backend,
+        fallback_target_on_evict="strong",
+    )
+
+    with pytest.raises(SwitchyardContextPoolExhaustedError) as excinfo:
+        await profile.run(ProfileInput(_request()))
+
+    assert backend.calls == ["weak", "strong"]
+    assert excinfo.value.last_target_id == "strong"
+    assert excinfo.value.reason == "all attempted targets returned context-window overflow"
 
 
 def test_profile_config_decorator_accepts_existing_dataclass() -> None:
@@ -163,7 +257,7 @@ def test_register_profile_config_validates_direct_callers() -> None:
         )
 
 
-def test_registry_helpers_stay_out_of_top_level_namespace() -> None:
+def test_table_helpers_stay_out_of_top_level_namespace() -> None:
     import switchyard
     import switchyard.lib.profiles as profiles
 

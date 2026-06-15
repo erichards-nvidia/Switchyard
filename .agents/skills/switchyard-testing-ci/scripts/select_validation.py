@@ -60,37 +60,34 @@ FOCUSED_TESTS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
     ),
     (
         "random-routing",
-        ("random_routing", "RandomRouting", "switchyard/lib/factories/random_routing/"),
+        ("random_routing", "RandomRouting", "switchyard/lib/profiles/random_routing"),
         (
             "tests/test_random_routing_config.py",
             "tests/test_random_routing_llm_backend.py",
             "tests/test_random_routing_presets.py",
-            "tests/test_random_routing_recipe.py",
+            "tests/test_random_routing_profile.py",
         ),
     ),
     (
         "routellm",
-        ("routellm", "RouteLLM", "switchyard/lib/factories/routellm/"),
+        ("routellm", "RouteLLM", "switchyard/lib/profiles/routellm.py"),
         (
             "tests/test_routellm_config.py",
-            "tests/test_routellm_factory.py",
             "tests/test_routellm_llm_backend.py",
             "tests/test_routellm_request_processor.py",
-            "tests/test_routellm_resource_cache_integration.py",
         ),
     ),
     (
-        "factories/registry/recipes",
+        "profiles/route-table",
         (
-            "switchyard/lib/factories/",
-            "switchyard/lib/recipes.py",
-            "switchyard/lib/registry.py",
-            "switchyard/lib/middleware_bundle.py",
+            "switchyard/lib/profiles/",
+            "switchyard/lib/route_table.py",
+            "switchyard/lib/route_table_builders.py",
         ),
         (
-            "tests/test_middleware_factory_registry.py",
-            "tests/test_random_routing_recipe.py",
-            "tests/test_recipes_e2e.py",
+            "tests/test_random_routing_profile.py",
+            "tests/test_passthrough_profile_e2e.py",
+            "tests/test_route_table.py",
         ),
     ),
     (
@@ -205,7 +202,7 @@ def add_commands(selection: Selection, root: Path) -> None:
         if selection.focused_tests:
             focused = " ".join(sorted(test for test in selection.focused_tests if (root / test).exists()))
             if focused:
-                selection.commands.append(f"uv run pytest {focused} -v --no-x")
+                selection.commands.append(f"uv run pytest {focused} -v -o addopts=")
         if "tests" in selection.categories or "package code" in selection.categories:
             selection.commands.append('uv run pytest tests/ -v -m "not integration"')
         if "packaging/dependencies" in selection.categories or "public exports/import boundaries" in selection.categories:

@@ -30,12 +30,12 @@ from switchyard.lib.config.latency_service_backend_config import (
     LatencyServiceEndpoint,
 )
 from switchyard.lib.endpoints import prometheus_emitter
-from switchyard.lib.recipes import SwitchyardRecipes
+from switchyard.lib.profiles import LatencyServiceProfileConfig, ProfileSwitchyard
 from switchyard.server.switchyard_app import build_switchyard_app
 
 
 @pytest.fixture(autouse=True)
-def _clean_registry():
+def _clean_table():
     prometheus_emitter._clear_for_tests()
     yield
     prometheus_emitter._clear_for_tests()
@@ -52,6 +52,17 @@ def _config(*models: str) -> LatencyServiceBackendConfig:
             )
             for model in models
         ],
+    )
+
+
+def _latency_service_switchyard(
+    config: LatencyServiceBackendConfig,
+) -> ProfileSwitchyard:
+    """Build the latency-service profile-backed serving adapter."""
+    return ProfileSwitchyard(
+        LatencyServiceProfileConfig.from_config(config)
+        .build()
+        .with_runtime_components(enable_stats=config.enable_stats)
     )
 
 
@@ -178,7 +189,7 @@ class TestEmitterLifecycle:
         assert prometheus_emitter._EMITTERS == []
         backend = _make_backend(_config("model-A"))
         assert len(prometheus_emitter._EMITTERS) == 1
-        # Confirm registry output includes this backend's lines.
+        # Confirm table output includes this backend's lines.
         assert "switchyard_endpoint_status" in prometheus_emitter.render()
         backend.shutdown()
         assert prometheus_emitter._EMITTERS == []
@@ -206,7 +217,6 @@ class TestRoutingOverhead:
         from openai.types.chat.chat_completion import Choice
         from openai.types.chat.chat_completion_message import ChatCompletionMessage
 
-        from switchyard.lib.recipes import SwitchyardRecipes
         from switchyard_rust.core import ChatRequest
 
         with patch(
@@ -214,15 +224,17 @@ class TestRoutingOverhead:
         ) as mock_cls:
             mock_cls.side_effect = lambda **kw: MagicMock(name=f"client-{kw.get('base_url')}")
             with patch.object(HealthPoller, "start"), patch.object(HealthPoller, "stop"):
-                switchyard = SwitchyardRecipes.latency_service_recipe(
-                    latency_service_url="http://latency.test:8080",
-                    endpoints=[
-                        LatencyServiceEndpoint(
-                            model="model-A",
-                            api_key="test-key",
-                            base_url="http://llm.test/v1",
-                        ),
-                    ],
+                switchyard = _latency_service_switchyard(
+                    LatencyServiceBackendConfig(
+                        latency_service_url="http://latency.test:8080",
+                        endpoints=[
+                            LatencyServiceEndpoint(
+                                model="model-A",
+                                api_key="test-key",
+                                base_url="http://llm.test/v1",
+                            ),
+                        ],
+                    )
                 )
 
                 backend = next(
@@ -273,15 +285,17 @@ class TestEndToEnd:
         ) as mock_cls:
             mock_cls.side_effect = lambda **kw: MagicMock(name=f"client-{kw.get('base_url')}")
             with patch.object(HealthPoller, "start"), patch.object(HealthPoller, "stop"):
-                switchyard = SwitchyardRecipes.latency_service_recipe(
-                    latency_service_url="http://latency.test:8080",
-                    endpoints=[
-                        LatencyServiceEndpoint(
-                            model="model-A",
-                            api_key="test-key",
-                            base_url="http://llm.test/v1",
-                        ),
-                    ],
+                switchyard = _latency_service_switchyard(
+                    LatencyServiceBackendConfig(
+                        latency_service_url="http://latency.test:8080",
+                        endpoints=[
+                            LatencyServiceEndpoint(
+                                model="model-A",
+                                api_key="test-key",
+                                base_url="http://llm.test/v1",
+                            ),
+                        ],
+                    )
                 )
                 app = build_switchyard_app(switchyard)
 

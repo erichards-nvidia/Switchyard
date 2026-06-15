@@ -9,11 +9,9 @@ and ``ctx.selected_target`` for downstream ``MultiLlmBackend`` dispatch. Mirrors
 :class:`RandomRoutingRequestProcessor`'s shape; the only difference
 is the picking logic (classifier score vs. weighted coin).
 
-Classifier weights are loaded once per process via
-:class:`ResourceCache` so two processors configured with the same
-``router_type`` + ``classifier_model`` share one in-memory copy. The
-cache is refcounted: ``startup()`` acquires, ``shutdown()`` releases,
-the model unloads when the last referent goes away.
+Classifier weights are owned by the processor instance. Shared model
+lifecycle belongs in a profile or explicit runtime owner, not in a
+process-wide cache hidden behind the processor API.
 
 The classifier object is duck-typed — anything exposing
 ``calculate_strong_win_rate(prompt: str) -> float`` works. In production
@@ -26,13 +24,11 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any, Protocol
 
-from switchyard.lib.resource_cache import ResourceCache
-from switchyard.lib.roles import RequestProcessor
 from switchyard_rust.components import set_stats_route_label
 from switchyard_rust.core import ChatRequestType, request_type_matches
 
 if TYPE_CHECKING:
-    from switchyard.lib.factories.routellm.factory import RouteLLMConfig
+    from switchyard.lib.profiles.routellm import RouteLLMConfig
     from switchyard.lib.proxy_context import ProxyContext
     from switchyard_rust.core import ChatRequest
 
@@ -42,28 +38,21 @@ log = logging.getLogger(__name__)
 # ``ProxyContext.selected_target``.
 CTX_ROUTELLM_TIER = "_routellm_tier"
 
-# Process-wide cache so multiple processors with the same classifier
-# share one loaded copy. Refcounted; an entry evicts on the last release.
-_classifier_cache: ResourceCache = ResourceCache()
-
-
 class _ClassifierProtocol(Protocol):
     """Duck type for the routellm router objects we score with."""
 
     def calculate_strong_win_rate(self, prompt: str) -> float: ...
 
 
-class RouteLLMRequestProcessor(RequestProcessor):
+class RouteLLMRequestProcessor:
     """Score the request and pick a tier; stamp the choice into ``ctx.metadata``.
 
     Args:
         config: The full :class:`RouteLLMConfig` — both tiers, threshold,
             router type, classifier model.
         classifier: Pre-built classifier (Python escape hatch for
-            tests / non-routellm classifiers). When supplied, the
-            processor skips :class:`ResourceCache` entirely and uses
-            this object directly. Production callers leave this
-            ``None`` and let ``startup()`` load via the cache.
+            tests / non-routellm classifiers). Production callers leave this
+            ``None`` and let ``startup()`` load the configured classifier.
     """
 
     def __init__(
@@ -73,26 +62,19 @@ class RouteLLMRequestProcessor(RequestProcessor):
         classifier: _ClassifierProtocol | None = None,
     ) -> None:
         self._config = config
-        self._cache_key = (
-            f"routellm-classifier:{config.router_type}:{config.classifier_model}"
-        )
-        # When a pre-built classifier is injected, ResourceCache is
-        # bypassed (tests + custom classifiers). The instance still
-        # owns its reference and skips acquire/release on lifecycle.
         self._injected = classifier is not None
         self._classifier: _ClassifierProtocol | None = classifier
 
     async def startup(self) -> None:
         if self._injected:
             return
-        self._classifier = await _classifier_cache.acquire(
-            self._cache_key, self._load_classifier,
-        )
+        self._classifier = await self._load_classifier()
 
     async def shutdown(self) -> None:
         if self._injected:
             return
-        await _classifier_cache.release(self._cache_key, self._unload_classifier)
+        if self._classifier is not None:
+            await self._unload_classifier(self._classifier)
         self._classifier = None
 
     async def process(self, ctx: ProxyContext, request: ChatRequest) -> ChatRequest:

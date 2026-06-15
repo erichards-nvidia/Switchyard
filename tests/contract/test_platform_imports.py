@@ -23,9 +23,8 @@ import pytest
 # Platform side easily:
 #   _format.py    — chat_request.{anthropic,base,openai_chat,openai_responses}
 #   _bridge.py    — chat_request.base, chat_response.*, proxy_context.ProxyContext
-#   _factory.py   — factories (auto-register), factories.translate, registry, request_pipeline
-#   _processors.py — proxy_context.CTX_TARGET_FORMAT, roles.RequestProcessor
-#   middleware.py — proxy_context, registry, request_pipeline, roles
+#   _processors.py — proxy_context.CTX_TARGET_FORMAT
+#   middleware.py — proxy_context
 PLATFORM_IMPORT_SURFACE: list[tuple[str, list[str]]] = [
     ("switchyard.lib.chat_request.anthropic", ["AnthropicChatRequest"]),
     ("switchyard.lib.chat_request.base", ["ChatRequest"]),
@@ -45,11 +44,7 @@ PLATFORM_IMPORT_SURFACE: list[tuple[str, list[str]]] = [
         ["ResponsesApiChatResponse", "ResponsesApiStreamingChatResponse", "ResponsesApiStream"],
     ),
     ("switchyard.lib.proxy_context", ["CTX_TARGET_FORMAT", "ProxyContext"]),
-    ("switchyard.lib.registry", ["lookup", "register", "unregister"]),
-    ("switchyard.lib.request_pipeline", ["RequestPipeline"]),
-    ("switchyard.lib.response_pipeline", ["ResponsePipeline"]),
-    ("switchyard.lib.roles", ["RequestProcessor", "ResponseProcessor"]),
-    ("switchyard.lib.factories.translate", ["TranslateFactory"]),
+    ("switchyard.lib.processors.format_translate", ["TranslateConfig"]),
 ]
 
 
@@ -70,23 +65,4 @@ def test_platform_import_resolves(module_path: str, attr: str) -> None:
         f"Platform's nemo-switchyard plugin imports `{attr}` from `{module_path}`, "
         f"but it is no longer exported. Coordinate the migration with the Platform team "
         f"before merging (see SWITCH-391)."
-    )
-
-
-def test_factories_auto_register_on_import() -> None:
-    """Importing ``switchyard.lib.factories`` must auto-register the public set.
-
-    The plugin's ``_factory.py`` relies on ``from switchyard.lib import factories``
-    as a side-effect import to populate the registry. The minimum set Platform's
-    config map references is ``random_routing`` and ``translate``.
-    """
-    import switchyard.lib.factories  # noqa: F401 — import-for-side-effect is the test
-    from switchyard.lib.registry import registered_names
-
-    names = set(registered_names())
-    required = {"random_routing", "translate"}
-    missing = required - names
-    assert not missing, (
-        f"After `import switchyard.lib.factories`, the registry is missing "
-        f"factories Platform requires: {sorted(missing)}. Registered: {sorted(names)}."
     )
