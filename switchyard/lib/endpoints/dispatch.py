@@ -3,9 +3,10 @@
 
 """Shared endpoint dispatch for Python chains and model registries."""
 
+from collections.abc import AsyncIterator, Callable
 from typing import Any, cast
 
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from switchyard.lib.middleware_registry import MiddlewareRegistry
 from switchyard.lib.proxy_context import ProxyContext
@@ -89,3 +90,23 @@ def model_listing_default(app_state: object) -> str | None:
     if isinstance(app_state, MiddlewareRegistry):
         return app_state.default_model()
     return None
+
+
+def serialize_chain_result(
+    result: Any,
+    *,
+    stream: bool,
+    sse_iter: Callable[[Any], AsyncIterator[str]],
+) -> Response:
+    """Serialize a chain result to the appropriate HTTP response.
+
+    Returns the result as-is if it is already a ``Response``, wraps it in a
+    ``StreamingResponse`` when streaming is requested, or JSON-serializes it.
+    """
+    if isinstance(result, Response):
+        return result
+    if stream and hasattr(result, "__aiter__"):
+        return StreamingResponse(sse_iter(result), media_type="text/event-stream")
+    if hasattr(result, "model_dump"):
+        return JSONResponse(content=result.model_dump())
+    return JSONResponse(content=result)

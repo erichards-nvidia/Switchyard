@@ -94,8 +94,9 @@ async def iter_chat_completion_sse(
         log.error("Error during chat completions streaming: %s: %s", type(e).__name__, e)
         error_data = {
             "error": {
-                "message": str(e),
-                "type": type(e).__name__,
+                "message": repr(e)[:200],
+                "type": "internal_error",
+                "code": "internal_chain_error",
             }
         }
         yield f"data: {json.dumps(error_data)}\n\n"
@@ -149,8 +150,8 @@ async def iter_anthropic_sse(
         error_data = {
             "type": "error",
             "error": {
-                "message": str(e),
-                "type": type(e).__name__,
+                "message": repr(e)[:200],
+                "type": "internal_error",
             },
         }
         yield f"event: error\ndata: {json.dumps(error_data)}\n\n"
@@ -183,8 +184,9 @@ async def iter_preframed_sse(
         error_data = {
             "type": "error",
             "error": {
-                "message": str(e),
-                "type": type(e).__name__,
+                "message": repr(e)[:200],
+                "type": "internal_error",
+                "code": "internal_chain_error",
             },
         }
         yield f"event: error\ndata: {json.dumps(error_data)}\n\n"

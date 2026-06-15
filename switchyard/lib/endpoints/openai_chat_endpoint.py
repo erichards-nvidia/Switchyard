@@ -26,15 +26,14 @@ import logging
 from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import APIRouter, Body, Request
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import Response
 
 from switchyard.lib.endpoints.base import Endpoint as NemoSwitchyardEndpoint
-from switchyard.lib.endpoints.dispatch import dispatch_chat_request
+from switchyard.lib.endpoints.dispatch import dispatch_chat_request, serialize_chain_result
 from switchyard.lib.endpoints.sse_helpers import iter_chat_completion_sse
 from switchyard.lib.endpoints.upstream_error import (
     context_exhausted_response,
-    runtime_error_response,
-    upstream_response_from_ctx,
+    handle_chain_exception,
 )
 from switchyard.lib.proxy_context import CTX_CALLER_API_KEY, ProxyContext
 from switchyard.lib.request_metadata import (
@@ -86,28 +85,13 @@ class OpenAIChatEndpoint(NemoSwitchyardEndpoint):
             caller_key = extract_caller_api_key(request.headers)
             if caller_key is not None:
                 ctx.metadata[CTX_CALLER_API_KEY] = caller_key
+            stream = bool(body.get("stream"))
             try:
                 result: Any = await dispatch_chat_request(obj, chat_request, ctx)
+                return serialize_chain_result(result, stream=stream, sse_iter=iter_chat_completion_sse)
             except SwitchyardContextPoolExhaustedError as exc:
                 return context_exhausted_response(exc, inbound="openai")
             except Exception as exc:
-                upstream = upstream_response_from_ctx(ctx, inbound="openai", exc=exc)
-                if upstream is not None:
-                    return upstream
-                log.exception("POST /v1/chat/completions chain raised")
-                return runtime_error_response(exc, inbound="openai")
-
-            if isinstance(result, Response):
-                return result
-
-            if body.get("stream"):
-                return StreamingResponse(
-                    iter_chat_completion_sse(result),
-                    media_type="text/event-stream",
-                )
-
-            if hasattr(result, "model_dump"):
-                return JSONResponse(content=result.model_dump())
-            return JSONResponse(content=result)
+                return handle_chain_exception(exc, ctx, inbound="openai", log_msg="POST /v1/chat/completions chain raised")
 
         app.include_router(router, tags=["OpenAI Compatible"])

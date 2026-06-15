@@ -23,15 +23,14 @@ import logging
 from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import APIRouter, Body, Request
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import Response
 
 from switchyard.lib.endpoints.base import Endpoint as NemoSwitchyardEndpoint
-from switchyard.lib.endpoints.dispatch import dispatch_chat_request
+from switchyard.lib.endpoints.dispatch import dispatch_chat_request, serialize_chain_result
 from switchyard.lib.endpoints.sse_helpers import iter_preframed_sse
 from switchyard.lib.endpoints.upstream_error import (
     context_exhausted_response,
-    runtime_error_response,
-    upstream_response_from_ctx,
+    handle_chain_exception,
 )
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.request_metadata import (
@@ -71,31 +70,15 @@ class ResponsesEndpoint(NemoSwitchyardEndpoint):
             attach_request_metadata(ctx, RequestMetadata.from_headers(request.headers))
             try:
                 result: Any = await dispatch_chat_request(obj, chat_request, ctx)
+                if not isinstance(result, Response):
+                    log.debug(
+                        "POST /v1/responses chain returned model=%s stream=%s result=%s",
+                        model, stream, type(result).__name__,
+                    )
+                return serialize_chain_result(result, stream=stream, sse_iter=iter_preframed_sse)
             except SwitchyardContextPoolExhaustedError as exc:
                 return context_exhausted_response(exc, inbound="openai-responses")
             except Exception as exc:
-                upstream = upstream_response_from_ctx(ctx, inbound="openai-responses", exc=exc)
-                if upstream is not None:
-                    return upstream
-                log.exception("POST /v1/responses chain raised model=%s", model)
-                return runtime_error_response(exc, inbound="openai-responses")
-
-            if isinstance(result, Response):
-                return result
-
-            log.debug(
-                "POST /v1/responses chain returned model=%s stream=%s result=%s",
-                model, stream, type(result).__name__,
-            )
-
-            if stream and hasattr(result, "__aiter__"):
-                return StreamingResponse(
-                    iter_preframed_sse(result),
-                    media_type="text/event-stream",
-                )
-
-            if hasattr(result, "model_dump"):
-                return JSONResponse(content=result.model_dump())
-            return JSONResponse(content=result)
+                return handle_chain_exception(exc, ctx, inbound="openai-responses", log_msg=f"POST /v1/responses chain raised model={model}")
 
         app.include_router(router, tags=["OpenAI Responses"])

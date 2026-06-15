@@ -37,7 +37,7 @@ from switchyard.lib.config.latency_service_backend_config import (
     LatencyServiceEndpoint,
 )
 from switchyard.lib.endpoints.upstream_error import (
-    runtime_error_response,
+    internal_chain_error_response,
     upstream_response_from_ctx,
 )
 from switchyard.lib.proxy_context import (
@@ -144,26 +144,31 @@ class TestUpstreamResponseFromCtx:
 
         assert upstream_response_from_ctx(ctx) is None
 
-    def test_runtime_error_uses_openai_error_envelope(self) -> None:
-        response = runtime_error_response(RuntimeError("connection refused"), "openai")
+    def test_internal_chain_error_uses_openai_error_envelope(self) -> None:
+        response = internal_chain_error_response(RuntimeError("connection refused"), "openai")
 
         assert response.status_code == 500
         assert response.headers["content-type"].startswith("application/json")
         body = json.loads(response.body)
-        assert body["error"]["message"] == "connection refused"
-        assert body["error"]["type"] == "upstream_error"
-        assert body["error"]["code"] == "upstream_runtime_error"
+        assert "connection refused" in body["error"]["message"]
+        assert body["error"]["type"] == "internal_error"
+        assert body["error"]["code"] == "internal_chain_error"
 
-    def test_runtime_error_uses_anthropic_error_envelope(self) -> None:
-        response = runtime_error_response(RuntimeError("connection refused"), "anthropic")
+    def test_internal_chain_error_uses_anthropic_error_envelope(self) -> None:
+        response = internal_chain_error_response(RuntimeError("connection refused"), "anthropic")
 
         assert response.status_code == 500
         assert response.headers["content-type"].startswith("application/json")
         body = json.loads(response.body)
-        assert body == {
-            "type": "error",
-            "error": {"type": "upstream_error", "message": "connection refused"},
-        }
+        assert body["type"] == "error"
+        assert body["error"]["type"] == "internal_error"
+        assert "connection refused" in body["error"]["message"]
+
+    def test_internal_chain_error_truncates_long_repr(self) -> None:
+        long_msg = "x" * 500
+        response = internal_chain_error_response(RuntimeError(long_msg), "openai")
+        body = json.loads(response.body)
+        assert len(body["error"]["message"]) <= 200
 
 
 # ---------------------------------------------------------------------------
@@ -328,9 +333,39 @@ def test_non_http_error_returns_wrapped_500(
     assert response.status_code == 500
     assert response.headers["content-type"].startswith("application/json")
     body = response.json()
-    assert body["error"]["type"] == "upstream_error"
-    assert body["error"]["code"] == "upstream_runtime_error"
+    assert body["error"]["type"] == "internal_error"
+    assert body["error"]["code"] == "internal_chain_error"
     assert "connection refused" in body["error"]["message"]
+
+
+def test_post_dispatch_exception_returns_json_500(
+    latency_service_app: tuple[FastAPI, LatencyServiceLLMBackend],
+) -> None:
+    """Exception raised after dispatch (e.g. during result serialization) must not
+    fall through to FastAPI's plain-text 500 handler."""
+    app, _ = latency_service_app
+
+    class _UnserializableResult:
+        def model_dump(self) -> None:
+            raise RuntimeError("serialization exploded")
+
+    with patch(
+        "switchyard.lib.endpoints.openai_chat_endpoint.dispatch_chat_request",
+        new_callable=AsyncMock,
+        return_value=_UnserializableResult(),
+    ):
+        with TestClient(app, raise_server_exceptions=False) as client:
+            response = client.post(
+                "/v1/chat/completions",
+                json={"model": "model-A", "messages": [{"role": "user", "content": "ping"}]},
+            )
+
+    assert response.status_code == 500
+    assert response.headers["content-type"].startswith("application/json")
+    body = response.json()
+    assert body["error"]["type"] == "internal_error"
+    assert body["error"]["code"] == "internal_chain_error"
+    assert "serialization exploded" in body["error"]["message"]
 
 
 # ---------------------------------------------------------------------------

@@ -25,15 +25,14 @@ import logging
 from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import APIRouter, Body, Request
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import Response
 
 from switchyard.lib.endpoints.base import Endpoint as NemoSwitchyardEndpoint
-from switchyard.lib.endpoints.dispatch import dispatch_chat_request
+from switchyard.lib.endpoints.dispatch import dispatch_chat_request, serialize_chain_result
 from switchyard.lib.endpoints.sse_helpers import iter_anthropic_sse
 from switchyard.lib.endpoints.upstream_error import (
     context_exhausted_response,
-    runtime_error_response,
-    upstream_response_from_ctx,
+    handle_chain_exception,
 )
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.request_metadata import (
@@ -93,31 +92,15 @@ class AnthropicMessagesEndpoint(NemoSwitchyardEndpoint):
 
             try:
                 result: Any = await dispatch_chat_request(obj, chat_request, ctx)
+                if not isinstance(result, Response):
+                    log.debug(
+                        "POST /v1/messages chain returned model=%s stream=%s result=%s",
+                        model, stream, type(result).__name__,
+                    )
+                return serialize_chain_result(result, stream=stream, sse_iter=iter_anthropic_sse)
             except SwitchyardContextPoolExhaustedError as exc:
                 return context_exhausted_response(exc, inbound="anthropic")
             except Exception as exc:
-                upstream = upstream_response_from_ctx(ctx, inbound="anthropic", exc=exc)
-                if upstream is not None:
-                    return upstream
-                log.exception("POST /v1/messages chain raised model=%s", model)
-                return runtime_error_response(exc, inbound="anthropic")
-
-            if isinstance(result, Response):
-                return result
-
-            log.debug(
-                "POST /v1/messages chain returned model=%s stream=%s result=%s",
-                model, stream, type(result).__name__,
-            )
-
-            if stream and hasattr(result, "__aiter__"):
-                return StreamingResponse(
-                    iter_anthropic_sse(result),
-                    media_type="text/event-stream",
-                )
-
-            if hasattr(result, "model_dump"):
-                return JSONResponse(content=result.model_dump())
-            return JSONResponse(content=result)
+                return handle_chain_exception(exc, ctx, inbound="anthropic", log_msg=f"POST /v1/messages chain raised model={model}")
 
         app.include_router(router, tags=["Anthropic Compatible"])

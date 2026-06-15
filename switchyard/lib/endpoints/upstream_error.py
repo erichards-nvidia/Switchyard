@@ -13,6 +13,7 @@ endpoints can preserve provider failures without parsing exception text.
 from __future__ import annotations
 
 import json
+import logging
 from typing import TYPE_CHECKING, Literal
 
 from fastapi.responses import JSONResponse
@@ -27,6 +28,8 @@ if TYPE_CHECKING:
     from switchyard.lib.proxy_context import ProxyContext
 
 Inbound = Literal["anthropic", "openai", "openai-responses"]
+
+_log = logging.getLogger(__name__)
 
 
 def upstream_response_from_ctx(
@@ -117,20 +120,22 @@ def _anthropic_error_content(status: int, body: object) -> dict[str, object]:
     }
 
 
-def runtime_error_response(exc: BaseException, inbound: Inbound) -> JSONResponse:
-    """Translate an unhandled chain/runtime failure into the client error envelope.
+def internal_chain_error_response(exc: BaseException, inbound: Inbound) -> JSONResponse:
+    """Translate an unexpected chain failure into the client error envelope.
 
-    Upstream non-HTTP failures (for example SDK/network ``RuntimeError``s)
-    do not carry a provider status/body to pass through, but LLM clients still
-    expect a JSON error object rather than FastAPI's plain-text 500.
+    Used when an exception escapes dispatch or response-processing that is not
+    a known upstream HTTP error (no status stashed in ctx) and not a
+    ``SwitchyardUpstreamError``. LLM clients expect a JSON error object rather
+    than FastAPI's plain-text 500; callers must log the traceback before calling
+    this helper so the full context is preserved server-side.
     """
-    message = str(exc) or type(exc).__name__
+    message = repr(exc)[:200]
     if inbound == "anthropic":
         return JSONResponse(
             status_code=500,
             content={
                 "type": "error",
-                "error": {"type": "upstream_error", "message": message},
+                "error": {"type": "internal_error", "message": message},
             },
         )
     return JSONResponse(
@@ -138,11 +143,26 @@ def runtime_error_response(exc: BaseException, inbound: Inbound) -> JSONResponse
         content={
             "error": {
                 "message": message,
-                "type": "upstream_error",
-                "code": "upstream_runtime_error",
+                "type": "internal_error",
+                "code": "internal_chain_error",
             }
         },
     )
+
+
+def handle_chain_exception(
+    exc: BaseException,
+    ctx: ProxyContext,
+    *,
+    inbound: Inbound,
+    log_msg: str,
+) -> JSONResponse:
+    """Handle an unexpected chain exception: check for upstream status, log, and return envelope."""
+    upstream = upstream_response_from_ctx(ctx, inbound=inbound, exc=exc)
+    if upstream is not None:
+        return upstream
+    _log.error(log_msg, exc_info=exc)
+    return internal_chain_error_response(exc, inbound=inbound)
 
 
 def context_exhausted_response(exc: BaseException, inbound: Inbound) -> JSONResponse:

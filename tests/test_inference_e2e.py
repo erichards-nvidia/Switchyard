@@ -433,8 +433,8 @@ class TestInferenceE2E:
         assert resp.status_code == 500
         assert resp.headers["content-type"].startswith("application/json")
         body = resp.json()
-        assert body["error"]["type"] == "upstream_error"
-        assert body["error"]["code"] == "upstream_runtime_error"
+        assert body["error"]["type"] == "internal_error"
+        assert body["error"]["code"] == "internal_chain_error"
         assert "backend boom" in body["error"]["message"]
 
 
