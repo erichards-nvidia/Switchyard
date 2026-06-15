@@ -69,7 +69,9 @@ def from_signal(signal: ToolResultSignal) -> CodingAgentDimensions:
         pure_bash_intensity=_saturating(signal.pure_bash_streak, scale=_PURE_BASH_NORM),
         stuck_exploring=1.0 if stuck else 0.0,
         no_progress=1.0 if no_progress else 0.0,
-        tests_passed=1.0 if signal.tests_passed else 0.0,
+        # Only treat tests_passed as a signal once the agent has made real changes;
+        # early test runs against the unmodified codebase are exploratory, not confirmatory.
+        tests_passed=1.0 if signal.tests_passed and signal.write_count >= 3 else 0.0,
     )
 
 
