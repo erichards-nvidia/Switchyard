@@ -484,6 +484,8 @@ def launch_codex(
         yaml_table = load_route_bundle_table(
             routing_profiles,
             stats_accumulator=stats,
+            pre_routing_request_processors=intake_request,
+            extra_response_processors=intake_response,
         )
         for sub_model, sub_chain, sub_metadata in yaml_table.items():
             table.register(sub_model, sub_chain, metadata=sub_metadata)

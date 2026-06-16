@@ -93,7 +93,6 @@ class IntakePayloadBuilder:
             payload["evaluation_context"] = evaluation_context
         if session_id is not None:
             payload["session_id"] = session_id
-        payload["user_id"] = self._config.user_id
         return payload
 
     def request_from_snapshot(self, ctx: ProxyContext) -> ChatRequest:
@@ -152,24 +151,16 @@ class IntakePayloadBuilder:
         request_entry["switchyard"] = switchyard_metadata
         return request_entry
 
-    def _context_app(self, ctx: ProxyContext) -> str:
-        app_id = _request_metadata(ctx).intake.app or "switchyard"
-        if "/" in app_id:
-            return app_id
-        return f"{self._config.workspace or 'default'}/{app_id}"
-
     def _task_name(self, ctx: ProxyContext) -> str:
         return _request_metadata(ctx).intake.task or "chat"
 
     def _evaluation_context(self, ctx: ProxyContext) -> JsonObject | None:
         session_id_raw = ctx.metadata.get(INTAKE_SESSION_ID_KEY)
-        if not isinstance(session_id_raw, str) or not session_id_raw:
+        evaluation_run_id = session_id_raw if isinstance(session_id_raw, str) and session_id_raw else None
+        if not evaluation_run_id:
             return None
-        dataset_id = self._context_app(ctx)
         return {
-            "evaluation_run_id": session_id_raw,
-            "dataset_id": dataset_id,
-            "dataset_name": dataset_id,
+            "evaluation_run_id": evaluation_run_id,
             "test_case_id": self._task_name(ctx),
         }
 

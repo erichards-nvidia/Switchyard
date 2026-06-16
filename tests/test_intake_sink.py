@@ -306,7 +306,7 @@ class TestIntakePayloadBuilder:
         assert "task" not in payload["request"]["switchyard"]
         assert payload["response"]["id"] == "chatcmpl-test"
         assert payload["provider"] == "switchyard"
-        assert payload["user_id"] == "switchyard"
+        assert "user_id" not in payload
         assert "switchyard" not in payload["response"]
         _assert_chat_completions_ingest_shape(payload)
 
@@ -406,8 +406,6 @@ class TestIntakePayloadBuilder:
         request_switchyard = payload["request"]["switchyard"]
         assert payload["evaluation_context"] == {
             "evaluation_run_id": "session-123",
-            "dataset_id": "default/codex",
-            "dataset_name": "default/codex",
             "test_case_id": "developer-session",
         }
         assert "served_model" not in request_switchyard

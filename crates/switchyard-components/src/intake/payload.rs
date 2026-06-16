@@ -175,10 +175,6 @@ impl IntakePayloadBuilder {
             payload.insert("session_id".to_string(), Value::String(session_id));
         }
         payload.insert(
-            "user_id".to_string(),
-            Value::String(self.config.user_id.clone()),
-        );
-        payload.insert(
             "provider".to_string(),
             Value::String("switchyard".to_string()),
         );
@@ -307,21 +303,6 @@ impl IntakePayloadBuilder {
         metadata
     }
 
-    /// Returns the fully-qualified intake app label.
-    fn context_app(&self, ctx: &IntakePayloadContext) -> String {
-        let app = ctx
-            .request_metadata
-            .intake
-            .app
-            .as_deref()
-            .unwrap_or("switchyard");
-        if app.contains('/') {
-            app.to_string()
-        } else {
-            format!("{}/{}", self.config.workspace_or_default(), app)
-        }
-    }
-
     /// Returns the intake task name, defaulting to chat.
     fn task_name(&self, ctx: &IntakePayloadContext) -> String {
         ctx.request_metadata
@@ -333,20 +314,17 @@ impl IntakePayloadBuilder {
 
     /// Builds top-level Intake evaluation context from request labels.
     fn evaluation_context(&self, ctx: &IntakePayloadContext) -> Option<Map<String, Value>> {
-        let session_id = ctx
+        let evaluation_run_id = ctx
             .session_id
             .as_deref()
-            .filter(|session_id| !session_id.is_empty())?;
-        let dataset_id = self.context_app(ctx);
-        let dataset_name = dataset_id.clone();
+            .filter(|s| !s.is_empty())?
+            .to_string();
         let test_case_id = self.task_name(ctx);
         let mut evaluation_context = Map::new();
         evaluation_context.insert(
             "evaluation_run_id".to_string(),
-            Value::String(session_id.to_string()),
+            Value::String(evaluation_run_id),
         );
-        evaluation_context.insert("dataset_id".to_string(), Value::String(dataset_id));
-        evaluation_context.insert("dataset_name".to_string(), Value::String(dataset_name));
         evaluation_context.insert("test_case_id".to_string(), Value::String(test_case_id));
         Some(evaluation_context)
     }
