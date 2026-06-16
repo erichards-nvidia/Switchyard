@@ -13,7 +13,7 @@ Typed, composable LLM routing and format translation for Python. Route traffic b
 ## Features
 
 - **Protocol Translation** — convert between OpenAI Chat, Anthropic Messages, and OpenAI Responses formats
-- **Multi-Backend Routing** — random routing, LLM-as-classifier routing, signal-driven cascade, RouteLLM cost-optimized routing, plan-execute (strong planner + weak executor), or custom routers
+- **Multi-Backend Routing** — random routing, LLM-as-classifier routing, signal-driven cascade, RouteLLM cost-optimized routing (requires `switchyard[gpu]`), plan-execute (strong planner + weak executor), or custom routers
 - **Strong Types** — typed request/response containers for OpenAI, Anthropic, and Responses APIs
 - **Profile-Owned Routing** — typed profiles own routing, backend calls, stats, and translation wiring
 - **One-Command Launchers** — `switchyard launch claude`, `switchyard launch codex`, and `switchyard launch openclaw` spin up a local proxy and drop you into the target CLI

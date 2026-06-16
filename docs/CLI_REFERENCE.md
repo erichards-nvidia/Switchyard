@@ -41,7 +41,9 @@ Routing policies that used to be standalone CLI verbs (`passthrough`, `random-ro
 | Flag | Purpose |
 |---|---|
 | `--model ID` | Single-model passthrough. Every request is rewritten to `model=ID` and forwarded to `--base-url`. |
-| `--routing-profiles PATH` | Path to a routing-profile YAML bundle. Each entry under `routes:` builds its own chain (`model`, `passthrough`, `random_routing`, `routellm`, `cascade`, `deterministic`, `plan_execute`, `latency_service`, or `noop`). Falls back to the path persisted by `switchyard --routing-profiles PATH -- configure` when omitted. |
+| `--routing-profiles PATH` | Path to a routing-profile YAML bundle. Each entry under `routes:` builds its own chain (`model`, `passthrough`, `random_routing`, `routellm`†, `cascade`, `deterministic`, `plan_execute`, `latency_service`, or `noop`). Falls back to the path persisted by `switchyard --routing-profiles PATH -- configure` when omitted. |
+
+† `routellm` requires `pip install switchyard[gpu]` (pulls in the RouteLLM library and its ML dependencies).
 
 On the launchers, the two flags are mutually exclusive: pass one or the other, not both.
 
