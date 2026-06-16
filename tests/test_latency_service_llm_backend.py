@@ -827,6 +827,93 @@ class TestCallerApiKey:
         assert call_kwargs["api_key"] is None
 
 
+class TestEndpointApiKeyReachesUpstream:
+    """End-to-end auth: which credential the upstream HTTP call carries.
+
+    The seam test above only asserts the ``api_key`` value handed to
+    ``acompletion``; it cannot catch a regression where a blank caller key
+    clobbers the configured endpoint key and the upstream call goes out
+    unauthenticated (SWITCH-690 / NVBug 6301935). These tests run the real
+    ``OpenAILLMClient`` against a mocked HTTP transport and inspect the
+    ``Authorization`` header that actually reaches the wire.
+    """
+
+    @staticmethod
+    def _backend_with_captured_auth(
+        captured: dict[str, str | None],
+    ) -> LatencyServiceLLMBackend:
+        """Real-client backend whose upstream auth header is captured."""
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured["authorization"] = request.headers.get("authorization")
+            return httpx.Response(
+                200,
+                json={
+                    "id": "chatcmpl-test",
+                    "object": "chat.completion",
+                    "created": 1700000000,
+                    "model": "model-A",
+                    "choices": [{
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "ok"},
+                        "finish_reason": "stop",
+                    }],
+                },
+            )
+
+        config = LatencyServiceBackendConfig(
+            latency_service_url=LATENCY_SERVICE_URL,
+            endpoints=[LatencyServiceEndpoint(
+                model="model-A",
+                base_url="http://llm.test/v1",
+                api_key="ENDPOINT-CONFIGURED-KEY",
+            )],
+        )
+        with patch.object(HealthPoller, "start"):
+            backend = LatencyServiceLLMBackend(config)
+        backend._clients["model-A"].async_client._client = httpx.AsyncClient(
+            transport=httpx.MockTransport(handler)
+        )
+        _set_health(backend, {"model-A": EndpointHealthStatus.HEALTHY})
+        return backend
+
+    async def test_no_caller_key_uses_configured_endpoint_key(self):
+        """No caller key → the endpoint's configured key authenticates upstream."""
+        captured: dict[str, str | None] = {}
+        backend = self._backend_with_captured_auth(captured)
+
+        await backend.call(ProxyContext(), _openai_request())
+
+        assert captured["authorization"] == "Bearer ENDPOINT-CONFIGURED-KEY"
+
+    async def test_caller_key_overrides_endpoint_key(self):
+        """A caller-supplied key still wins, preserving multi-tenant BYO-key."""
+        from switchyard.lib.proxy_context import CTX_CALLER_API_KEY
+
+        captured: dict[str, str | None] = {}
+        backend = self._backend_with_captured_auth(captured)
+
+        ctx = ProxyContext()
+        ctx.metadata[CTX_CALLER_API_KEY] = "CALLER-BYO-KEY"
+        await backend.call(ctx, _openai_request())
+
+        assert captured["authorization"] == "Bearer CALLER-BYO-KEY"
+
+    async def test_blank_caller_key_does_not_clobber_endpoint_key(self):
+        """A blank/whitespace caller key falls back to the configured key
+        rather than overriding it with nothing (which would 401 upstream)."""
+        from switchyard.lib.proxy_context import CTX_CALLER_API_KEY
+
+        captured: dict[str, str | None] = {}
+        backend = self._backend_with_captured_auth(captured)
+
+        ctx = ProxyContext()
+        ctx.metadata[CTX_CALLER_API_KEY] = "   "
+        await backend.call(ctx, _openai_request())
+
+        assert captured["authorization"] == "Bearer ENDPOINT-CONFIGURED-KEY"
+
+
 # ---------------------------------------------------------------------------
 # Readiness and shutdown
 # ---------------------------------------------------------------------------

@@ -88,12 +88,19 @@ class OpenAILLMClient:
     ) -> Any:
         """Async wrapper for chat completions.
 
-        When ``api_key`` is supplied, the call uses that credential via the
-        SDK's ``with_options`` override instead of the client's
+        When a non-blank ``api_key`` is supplied, the call uses that credential
+        via the SDK's ``with_options`` override instead of the client's
         construction-time key. Used by backends that forward a per-request
         caller credential (BYO-key multi-tenant deployments).
+
+        When ``api_key`` is ``None`` or blank (no caller key, or a
+        whitespace-only header), the override is skipped so the call falls
+        back to the construction-time key — the per-endpoint ``api_key`` an
+        operator configured. A blank value must not override a real configured
+        key with nothing, which would unauthenticate the upstream call (a 401
+        even though a valid key was configured).
         """
-        if api_key:
+        if api_key and api_key.strip():
             client = self.async_client.with_options(api_key=api_key)
             return await client.chat.completions.create(**kwargs)
         return await self.async_client.chat.completions.create(**kwargs)
