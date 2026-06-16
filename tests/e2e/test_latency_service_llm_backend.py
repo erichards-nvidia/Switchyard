@@ -371,3 +371,52 @@ class TestLatencyServiceBackendReadiness:
             assert backend.is_ready()
         finally:
             backend.shutdown()
+
+
+# ================================================================== #
+# Session affinity (sticky routing)
+# ================================================================== #
+
+
+@pytest.mark.skipif(not _nvidia["api_key"], reason=_skip_reason)
+class TestLatencyServiceBackendStickiness:
+    """Verify session affinity pins a multi-turn conversation to one endpoint."""
+
+    async def test_conversation_sticks_to_one_endpoint(self, mock_latency_service):
+        """With ``session_affinity`` on, every turn of one conversation routes
+        to the same endpoint — even though both endpoints are HEALTHY with no
+        latency sample and would otherwise be picked at random (the foil is
+        ``test_unknown_falls_back_to_random``, which spreads without affinity)."""
+        mock_latency_service.set_health(MODEL_A, "healthy")
+        mock_latency_service.set_health(MODEL_B, "healthy")
+        backend = _make_backend(
+            mock_latency_service.url, [MODEL_A, MODEL_B], session_affinity=True,
+        )
+        try:
+            _wait_for_first_poll(backend)
+
+            # One conversation that grows each turn but keeps a stable prefix
+            # (same system + first user message → same session key).
+            messages = list(SIMPLE_MESSAGES)
+            selected: list[str] = []
+            for turn in range(6):
+                ctx = ProxyContext()
+                request = ChatRequest.openai_chat(
+                    {"messages": messages, "max_tokens": 128},  # type: ignore[arg-type]
+                )
+                response = await backend.call(ctx, request)
+                assert response_type_matches(
+                    response, ChatResponseType.OPENAI_COMPLETION
+                )
+                selected.append(ctx.selected_model)
+                messages = messages + [
+                    {"role": "assistant", "content": "Sure."},
+                    {"role": "user", "content": f"Follow-up {turn + 1}?"},
+                ]
+
+            assert len(set(selected)) == 1, (
+                f"affinity should pin the conversation to one endpoint, got {selected}"
+            )
+            assert selected[0] in {MODEL_A, MODEL_B}
+        finally:
+            backend.shutdown()
