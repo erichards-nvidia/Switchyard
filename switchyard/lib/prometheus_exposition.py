@@ -142,7 +142,7 @@ def _emit_gauge(
     lines.append(f"# HELP {name} {help_text}")
     lines.append(f"# TYPE {name} gauge")
     for labels, value in samples:
-        lines.append(f"{name}{_render_labels(labels)} {_format_number(value)}")
+        lines.append(f"{name}{render_labels(labels)} {format_number(value)}")
 
 
 def _emit_counter(
@@ -154,7 +154,7 @@ def _emit_counter(
     lines.append(f"# HELP {name} {help_text}")
     lines.append(f"# TYPE {name} counter")
     for labels, value in samples:
-        lines.append(f"{name}{_render_labels(labels)} {_format_number(value)}")
+        lines.append(f"{name}{render_labels(labels)} {format_number(value)}")
 
 
 def _emit_summary(
@@ -171,17 +171,17 @@ def _emit_summary(
             q_labels["quantile"] = quantile
             field = "p50_ms" if quantile == "0.5" else "p99_ms"
             lines.append(
-                f"{name}{_render_labels(q_labels)} {_format_number(hist.get(field, 0.0))}"
+                f"{name}{render_labels(q_labels)} {format_number(hist.get(field, 0.0))}"
             )
         lines.append(
-            f"{name}_sum{_render_labels(labels)} {_format_number(hist.get('total_ms', 0.0))}"
+            f"{name}_sum{render_labels(labels)} {format_number(hist.get('total_ms', 0.0))}"
         )
         lines.append(
-            f"{name}_count{_render_labels(labels)} {_format_number(hist.get('count', 0))}"
+            f"{name}_count{render_labels(labels)} {format_number(hist.get('count', 0))}"
         )
 
 
-def _render_labels(labels: dict[str, str]) -> str:
+def render_labels(labels: dict[str, str]) -> str:
     if not labels:
         return ""
     parts = [f'{k}="{_escape_label_value(v)}"' for k, v in labels.items()]
@@ -193,7 +193,7 @@ def _escape_label_value(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
 
 
-def _format_number(value: float | int) -> str:
+def format_number(value: float | int) -> str:
     if isinstance(value, int):
         return str(value)
     if value != value or value in (float("inf"), float("-inf")):  # NaN / inf

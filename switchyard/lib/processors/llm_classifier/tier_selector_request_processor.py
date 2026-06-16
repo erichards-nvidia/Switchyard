@@ -21,6 +21,7 @@ from switchyard.lib.processors.llm_classifier.signals import (
     RouteTier,
 )
 from switchyard.lib.proxy_context import ProxyContext
+from switchyard.lib.session_affinity import SessionAffinity
 from switchyard_rust.core import ChatRequest
 
 log = logging.getLogger(__name__)
@@ -36,7 +37,15 @@ DecisionSource = Literal[
     "unknown_policy_tier",
     "tool_planning_escalation",
     "llm_alignment_bump",
+    "sticky",
 ]
+
+#: Confident classifier verdicts — the only decisions pinned for affinity.
+#: An allowlist, so a newly added (possibly fallback) source is non-sticky by
+#: default and can't silently lock a task to the default tier.
+_STICKY_SOURCES: frozenset[str] = frozenset(
+    {"policy_tier", "tool_planning_escalation", "llm_alignment_bump"}
+)
 
 
 class TierSelectionDecision(BaseModel):
@@ -178,12 +187,21 @@ class SignalTierSelectorRequestProcessor:
     LLM and the policy are observable.
     """
 
-    def __init__(self, config: SignalTierSelectorConfig | None = None) -> None:
+    def __init__(
+        self,
+        config: SignalTierSelectorConfig | None = None,
+        *,
+        affinity: SessionAffinity | None = None,
+    ) -> None:
         self._config = config or SignalTierSelectorConfig()
+        # Shared per-conversation tier pin. When set and enabled, the first
+        # turn's tier is recorded and every later turn reuses it; the same
+        # coordinator gates the classifier's LLM call (classify once per task).
+        self._affinity = affinity
 
     async def process(self, ctx: ProxyContext, request: ChatRequest) -> ChatRequest:
         signals = _read_signals(ctx)
-        decision = self._select(signals)
+        decision = self._decide(ctx, request, signals)
 
         ctx.metadata[CTX_DETERMINISTIC_ROUTING_TIER] = decision.tier
         ctx.metadata[CTX_DETERMINISTIC_TIER_DECISION] = decision
@@ -198,6 +216,27 @@ class SignalTierSelectorRequestProcessor:
             decision.reason,
         )
         return request
+
+    def _decide(
+        self, ctx: ProxyContext, request: ChatRequest, signals: RouteDecision | None
+    ) -> TierSelectionDecision:
+        """Select a tier, reusing a per-conversation pin when affinity is on.
+
+        On a reused pin the classifier was skipped upstream, so ``signals`` may
+        be absent — the pin alone decides the tier."""
+        pinned = self._affinity.pinned(ctx, request) if self._affinity else None
+        if pinned is not None:
+            return TierSelectionDecision(
+                tier=pinned,
+                source="sticky",
+                reason="reusing pinned tier for this conversation",
+            )
+        decision = self._select(signals)
+        # Pin only a confident verdict — pinning a fail-open fallback would lock
+        # the task to the default tier and the classifier would never re-run.
+        if self._affinity is not None and decision.source in _STICKY_SOURCES:
+            self._affinity.pin(ctx, request, decision.tier)
+        return decision
 
     def _select(self, signals: RouteDecision | None) -> TierSelectionDecision:
         if signals is None:

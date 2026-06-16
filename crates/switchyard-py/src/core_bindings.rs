@@ -9,11 +9,13 @@ pub(crate) mod context;
 pub(crate) mod request;
 pub(crate) mod response;
 pub(crate) mod roles;
+pub(crate) mod session;
 
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     context::register(module)?;
     request::register(module)?;
     response::register(module)?;
     roles::register(module)?;
+    session::register(module)?;
     Ok(())
 }

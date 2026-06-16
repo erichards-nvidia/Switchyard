@@ -483,7 +483,7 @@ class TestSessionAffinity:
             )
 
         await backend.call(ProxyContext(), _conv_request("task"))
-        assert backend._affinity == {}
+        assert len(backend._affinity) == 0
 
     async def test_first_turn_latency_aware_then_sticks(self):
         """Turn 1 uses the latency-aware pick; later turns reuse that endpoint
@@ -527,8 +527,9 @@ class TestSessionAffinity:
             "model-A": EndpointHealthStatus.HEALTHY,
             "model-B": EndpointHealthStatus.DEGRADED,
         })
+        req_a = _conv_request("conversation one")
         ctx_a = ProxyContext()
-        await backend.call(ctx_a, _conv_request("conversation one"))
+        await backend.call(ctx_a, req_a)
         assert ctx_a.selected_model == "model-A"
 
         # Conversation 2 pins to model-B (only B selectable).
@@ -536,12 +537,15 @@ class TestSessionAffinity:
             "model-A": EndpointHealthStatus.DEGRADED,
             "model-B": EndpointHealthStatus.HEALTHY,
         })
+        req_b = _conv_request("conversation two")
         ctx_b = ProxyContext()
-        await backend.call(ctx_b, _conv_request("conversation two"))
+        await backend.call(ctx_b, req_b)
         assert ctx_b.selected_model == "model-B"
 
+        # Independent pins: each conversation resolves to its own endpoint.
         assert len(backend._affinity) == 2
-        assert set(backend._affinity.values()) == {"model-A", "model-B"}
+        assert backend._affinity.pinned(ProxyContext(), req_a) == "model-A"
+        assert backend._affinity.pinned(ProxyContext(), req_b) == "model-B"
 
     async def test_degraded_pin_reroutes_and_repins(self):
         """When the pinned endpoint degrades, the next turn re-routes to a
@@ -557,7 +561,7 @@ class TestSessionAffinity:
         })
         req = _conv_request("task")
         await backend.call(ProxyContext(), req)
-        assert set(backend._affinity.values()) == {"model-A"}
+        assert backend._affinity.pinned(ProxyContext(), req) == "model-A"
 
         # model-A degrades; model-B becomes the only healthy endpoint.
         _set_health(backend, {
@@ -567,7 +571,7 @@ class TestSessionAffinity:
         ctx2 = ProxyContext()
         await backend.call(ctx2, req)
         assert ctx2.selected_model == "model-B"
-        assert set(backend._affinity.values()) == {"model-B"}
+        assert backend._affinity.pinned(ProxyContext(), req) == "model-B"
 
     async def test_pin_follows_recovery_after_call_failure(self):
         """If the first-turn endpoint fails the call, the pin records the
@@ -586,11 +590,12 @@ class TestSessionAffinity:
             return_value=_make_completion()
         )
 
+        req = _conv_request("task")
         ctx = ProxyContext()
-        await backend.call(ctx, _conv_request("task"))
+        await backend.call(ctx, req)
         # Regardless of which endpoint was tried first, only model-B succeeds.
         assert ctx.selected_model == "model-B"
-        assert set(backend._affinity.values()) == {"model-B"}
+        assert backend._affinity.pinned(ProxyContext(), req) == "model-B"
 
     async def test_lru_eviction_bounds_map(self):
         """The affinity map never exceeds affinity_max_sessions."""
@@ -619,7 +624,7 @@ class TestSessionAffinity:
         assert config.affinity_max_sessions == 5
 
         backend = _make_backend(config)
-        assert backend._affinity_max == 5
+        assert backend._affinity.max_sessions == 5
 
     async def test_affinity_counters_rendered_on_metrics(self):
         """hits/misses counters appear on /metrics when affinity is enabled."""
@@ -654,7 +659,7 @@ class TestSessionAffinity:
 
     def test_negative_affinity_max_rejected_at_construction(self):
         """A negative cap is rejected when the config is built — otherwise the
-        LRU eviction loop in _affinity_put would pop past an empty map."""
+        LRU eviction loop in SessionCache.put would pop past an empty map."""
         from pydantic import ValidationError
 
         with pytest.raises(ValidationError):
@@ -663,6 +668,18 @@ class TestSessionAffinity:
                 endpoints=[_ep("model-A")],
                 session_affinity=True,
                 affinity_max_sessions=-1,
+            )
+
+    def test_zero_affinity_max_rejected_when_enabled(self):
+        """A zero cap with affinity on is rejected — it would retain nothing."""
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError):
+            LatencyServiceBackendConfig(
+                latency_service_url=LATENCY_SERVICE_URL,
+                endpoints=[_ep("model-A")],
+                session_affinity=True,
+                affinity_max_sessions=0,
             )
 
 

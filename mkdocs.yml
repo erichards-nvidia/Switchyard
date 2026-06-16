@@ -17,6 +17,7 @@ nav:
   - CLI Reference: CLI_REFERENCE.md
   - Architecture: ARCHITECTURE.md
   - Latency Service Routing: latency_service_routing_design.md
+  - Session Affinity (Sticky Routing): session_affinity.md
   - Datadog Routing Spans: datadog_routing_spans.md
   - Cascade Routing: cascade_routing.md
   - Context-Window Handling: context_window.md

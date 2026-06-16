@@ -13,6 +13,7 @@ pub mod context;
 pub mod error;
 pub mod ids;
 pub mod roles;
+pub mod session;
 pub mod types;
 
 pub use backend::*;
@@ -20,4 +21,5 @@ pub use context::*;
 pub use error::*;
 pub use ids::*;
 pub use roles::*;
+pub use session::*;
 pub use types::*;

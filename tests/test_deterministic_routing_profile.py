@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from switchyard.lib.backends.deterministic_routing_llm_backend import (
     DeterministicRoutingLLMBackend,
@@ -43,6 +44,8 @@ def _config(
     enable_stats: bool = True,
     classifier_min_confidence: float = 0.0,
     classifier_model: str = "nvidia/deepseek-ai/deepseek-v4-flash",
+    session_affinity: bool = False,
+    affinity_max_sessions: int = 10_000,
 ) -> DeterministicRoutingConfig:
     return DeterministicRoutingConfig(
         strong=LlmTarget(
@@ -70,6 +73,8 @@ def _config(
         classifier_min_confidence=classifier_min_confidence,
         enable_stats=enable_stats,
         fallback_target_on_evict="strong",
+        session_affinity=session_affinity,
+        affinity_max_sessions=affinity_max_sessions,
     )
 
 
@@ -416,3 +421,12 @@ class TestPresetIntegration:
         assert config.strong.format is BackendFormat.ANTHROPIC
         assert config.weak.format is BackendFormat.OPENAI
         assert config.classifier.format is BackendFormat.OPENAI
+
+
+def test_session_affinity_requires_nonzero_capacity() -> None:
+    """Enabling affinity with a zero-capacity store is rejected as a footgun."""
+    with pytest.raises(ValidationError):
+        _config(session_affinity=True, affinity_max_sessions=0)
+    # Enabled with capacity, or disabled with zero, are both fine.
+    _config(session_affinity=True, affinity_max_sessions=1)
+    _config(session_affinity=False, affinity_max_sessions=0)

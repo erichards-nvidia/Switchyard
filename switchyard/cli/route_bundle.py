@@ -208,6 +208,8 @@ _LATENCY_SERVICE_ROUTE_KEYS = _ROUTE_METADATA_KEYS | frozenset({
     "poll_timeout_s",
     "max_retries",
     "enable_stats",
+    "session_affinity",
+    "affinity_max_sessions",
 }) | _LATENCY_ENDPOINT_DEFAULT_KEYS
 _NOOP_ROUTE_KEYS = _ROUTE_METADATA_KEYS
 _DETERMINISTIC_ROUTE_KEYS = (
@@ -221,6 +223,8 @@ _DETERMINISTIC_ROUTE_KEYS = (
         "enable_stats",
         "fallback_target_on_evict",
         "tier_timeout_s",
+        "session_affinity",
+        "affinity_max_sessions",
     })
 )
 _CASCADE_ROUTE_KEYS = (
@@ -946,6 +950,14 @@ def _deterministic_switchyard(
             route.get("tier_timeout_s"),
             default=None,
         )
+    if "session_affinity" in route:
+        config_data["session_affinity"] = _optional_bool(
+            route.get("session_affinity"), default=False
+        )
+    if "affinity_max_sessions" in route:
+        config_data["affinity_max_sessions"] = _optional_int(
+            route.get("affinity_max_sessions"), default=10_000
+        )
 
     config = DeterministicRoutingConfig.model_validate(config_data)
     return ProfileSwitchyard(
@@ -1107,6 +1119,10 @@ def _latency_service_switchyard(
         "poll_timeout_s": _optional_float(route.get("poll_timeout_s"), default=5.0),
         "max_retries": _optional_int(route.get("max_retries"), default=2),
         "enable_stats": enable_stats,
+        "session_affinity": _optional_bool(route.get("session_affinity"), default=False),
+        "affinity_max_sessions": _optional_int(
+            route.get("affinity_max_sessions"), default=10_000
+        ),
     })
     return ProfileSwitchyard(
         LatencyServiceProfileConfig.from_config(config)

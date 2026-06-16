@@ -1275,3 +1275,41 @@ def test_route_bundle_keeps_first_multi_target_route_as_default() -> None:
     })
 
     assert table.default_model() == "first-cascade"
+
+
+_AFFINITY_DET_ROUTE = {
+    "type": "deterministic",
+    "profile": "coding_agent",
+    "fallback_target_on_evict": "strong",
+    "session_affinity": True,
+    "affinity_max_sessions": 50,
+    "classifier": {"model": "m", "api_key": "k", "base_url": "https://ls.test/v1"},
+    "strong": {"model": "s", "api_key": "k", "base_url": "https://ls.test/v1"},
+    "weak": {"model": "w", "api_key": "k", "base_url": "https://ls.test/v1"},
+}
+_AFFINITY_LAT_ROUTE = {
+    "type": "latency_service",
+    "latency_service_url": "http://ls.test:8080",
+    "session_affinity": True,
+    "affinity_max_sessions": 50,
+    "endpoints": [
+        {"model": "s", "api_key": "k", "base_url": "https://ls.test/v1"},
+        {"model": "w", "api_key": "k", "base_url": "https://ls.test/v1"},
+    ],
+}
+
+
+@pytest.mark.parametrize("route", [_AFFINITY_DET_ROUTE, _AFFINITY_LAT_ROUTE])
+def test_session_affinity_keys_accepted_by_route_bundle(route: dict[str, Any]) -> None:
+    """session_affinity / affinity_max_sessions are valid keys on both route types."""
+    table = build_route_bundle_table({"routes": {"r": route}})
+    assert isinstance(table, RouteTable)
+
+
+@pytest.mark.parametrize("route", [_AFFINITY_DET_ROUTE, _AFFINITY_LAT_ROUTE])
+def test_zero_capacity_affinity_rejected_via_bundle(route: dict[str, Any]) -> None:
+    """A zero cap with affinity on is rejected — proving the keys reach the config."""
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        build_route_bundle_table({"routes": {"r": {**route, "affinity_max_sessions": 0}}})

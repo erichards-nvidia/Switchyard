@@ -7,7 +7,14 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from switchyard.lib.backends.llm_target import LlmTarget, coerce_llm_target
 
@@ -86,6 +93,8 @@ class DeterministicRoutingConfig(BaseModel):
         gt=0.0,
     )
     enable_stats: bool = True
+    session_affinity: bool = False
+    affinity_max_sessions: int = Field(default=10_000, ge=0)
     preset: str | None = None
 
     @field_validator("strong", "weak", "classifier", mode="before")
@@ -111,6 +120,16 @@ class DeterministicRoutingConfig(BaseModel):
                 f"the classifier target is not a routing candidate)"
             )
         return value
+
+    @model_validator(mode="after")
+    def _affinity_capacity_nonzero_when_enabled(self) -> DeterministicRoutingConfig:
+        # A zero-capacity affinity store retains nothing, which would silently
+        # disable stickiness while still paying the per-request key cost.
+        if self.session_affinity and self.affinity_max_sessions == 0:
+            raise ValueError(
+                "affinity_max_sessions must be > 0 when session_affinity is enabled"
+            )
+        return self
 
 
 __all__ = [

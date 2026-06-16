@@ -50,6 +50,7 @@ class DeterministicRoutingProfileConfig:
         from switchyard.lib.processors.reasoning_effort_normalizer import (
             ReasoningEffortNormalizer,
         )
+        from switchyard.lib.session_affinity import SessionAffinity
 
         profile_factories = {
             "general": LLMClassifierPresets.general_2_tier,
@@ -64,6 +65,14 @@ class DeterministicRoutingProfileConfig:
 
         request_processors: list[Any] = [ReasoningEffortNormalizer()]
 
+        # One affinity coordinator shared by the classifier and tier selector:
+        # the classifier gates its LLM call on it (classify once per task) and
+        # the tier selector records / reuses the per-conversation tier pin.
+        affinity = SessionAffinity(
+            enabled=config.session_affinity,
+            max_sessions=config.affinity_max_sessions,
+        )
+
         classifier_config = profile.make_classifier_config(
             model=config.classifier.model,
             api_key=config.classifier.api_key,
@@ -76,13 +85,15 @@ class DeterministicRoutingProfileConfig:
             LLMClassifierRequestProcessor(
                 classifier_config,
                 signal_schema=profile.signal_schema,
+                affinity=affinity,
             )
         )
         request_processors.append(
             SignalTierSelectorRequestProcessor(
                 profile.make_tier_selector_config(
                     min_confidence=config.classifier_min_confidence,
-                )
+                ),
+                affinity=affinity,
             )
         )
 

@@ -37,6 +37,7 @@ from switchyard.lib.processors.llm_classifier import (
 )
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.roles import LLMBackend
+from switchyard.lib.session_affinity import SessionAffinity
 from switchyard_rust.core import ChatRequest, ChatRequestType, ChatResponse
 
 
@@ -61,11 +62,25 @@ class _RecordingBackend(LLMBackend):
         return _stub_response()
 
 
-def _request() -> ChatRequest:
+def _request(content: str = "hello") -> ChatRequest:
     return ChatRequest.openai_chat(cast(Any, {
         "model": "client-model",
-        "messages": [{"role": "user", "content": "hello"}],
+        "messages": [{"role": "user", "content": content}],
     }))
+
+
+def _two_tier_config() -> SignalTierSelectorConfig:
+    """Config mapping COMPLEX/REASONING→strong, SIMPLE/MEDIUM/default→weak."""
+    return SignalTierSelectorConfig(
+        tier_mapping={
+            RouteTier.SIMPLE: "weak",
+            RouteTier.MEDIUM: "weak",
+            RouteTier.COMPLEX: "strong",
+            RouteTier.REASONING: "strong",
+        },
+        default_tier="weak",
+        min_confidence=0.5,
+    )
 
 
 def _signals(
@@ -719,5 +734,97 @@ async def test_coding_agent_preset_enables_alignment_bump() -> None:
     assert openclaw.align_with_llm_recommendation is True
     general = LLMClassifierPresets.general_2_tier(weak="weak", strong="strong")
     assert general.align_with_llm_recommendation is False
+
+
+async def test_session_affinity_pins_confident_verdict() -> None:
+    """A confident verdict is pinned and holds even when later signals flip."""
+    processor = SignalTierSelectorRequestProcessor(
+        _two_tier_config(),
+        affinity=SessionAffinity(enabled=True),
+    )
+    req = _request()  # identical body across turns → same session key
+
+    # Turn 1: confident COMPLEX → "strong"; pin it.
+    ctx1 = ProxyContext(metadata={
+        CTX_DETERMINISTIC_ROUTE_SIGNALS: _signals(confidence=0.9),
+    })
+    await processor.process(ctx1, req)
+    assert ctx1.metadata[CTX_DETERMINISTIC_ROUTING_TIER] == "strong"
+
+    # Turn 2: low confidence *would* fall back to "weak" — the pin overrides.
+    ctx2 = ProxyContext(metadata={
+        CTX_DETERMINISTIC_ROUTE_SIGNALS: _signals(confidence=0.2),
+    })
+    await processor.process(ctx2, req)
+    assert ctx2.metadata[CTX_DETERMINISTIC_ROUTING_TIER] == "strong"
+    assert ctx2.metadata[CTX_DETERMINISTIC_TIER_DECISION].source == "sticky"
+
+
+async def test_session_affinity_does_not_pin_fallback_decision() -> None:
+    """A fail-open/abstain fallback is NOT pinned, so the next turn re-classifies.
+
+    A single transient turn-1 classifier failure must not lock the whole task to
+    the default tier."""
+    processor = SignalTierSelectorRequestProcessor(
+        _two_tier_config(),
+        affinity=SessionAffinity(enabled=True),
+    )
+    req = _request()
+
+    # Turn 1: classifier abstained → default "weak", but this must NOT pin.
+    ctx1 = ProxyContext(metadata={
+        CTX_DETERMINISTIC_ROUTE_SIGNALS: _signals(abstain=True),
+    })
+    await processor.process(ctx1, req)
+    assert ctx1.metadata[CTX_DETERMINISTIC_ROUTING_TIER] == "weak"
+    assert ctx1.metadata[CTX_DETERMINISTIC_TIER_DECISION].source == "abstain"
+
+    # Turn 2: a confident verdict re-classifies — the task is NOT locked to weak.
+    ctx2 = ProxyContext(metadata={
+        CTX_DETERMINISTIC_ROUTE_SIGNALS: _signals(confidence=0.9),
+    })
+    await processor.process(ctx2, req)
+    assert ctx2.metadata[CTX_DETERMINISTIC_ROUTING_TIER] == "strong"
+
+
+async def test_session_affinity_off_routes_per_turn() -> None:
+    """Without affinity, each turn follows its own signals (no pinning)."""
+    processor = SignalTierSelectorRequestProcessor(_two_tier_config())
+    req = _request()
+
+    ctx1 = ProxyContext(metadata={
+        CTX_DETERMINISTIC_ROUTE_SIGNALS: _signals(confidence=0.2),
+    })
+    await processor.process(ctx1, req)
+    assert ctx1.metadata[CTX_DETERMINISTIC_ROUTING_TIER] == "weak"
+
+    ctx2 = ProxyContext(metadata={
+        CTX_DETERMINISTIC_ROUTE_SIGNALS: _signals(confidence=0.9),
+    })
+    await processor.process(ctx2, req)
+    assert ctx2.metadata[CTX_DETERMINISTIC_ROUTING_TIER] == "strong"
+
+
+async def test_session_affinity_distinct_conversations_independent() -> None:
+    """A pin for one conversation does not leak into another (distinct key)."""
+    processor = SignalTierSelectorRequestProcessor(
+        _two_tier_config(),
+        affinity=SessionAffinity(enabled=True),
+    )
+
+    # Conversation A: confident → "strong"; pinned.
+    await processor.process(
+        ProxyContext(metadata={
+            CTX_DETERMINISTIC_ROUTE_SIGNALS: _signals(confidence=0.9),
+        }),
+        _request("question A"),
+    )
+    # Conversation B (distinct first-user) decides on its own signals → "weak",
+    # proving A's strong pin did not leak across the key boundary.
+    ctx_b = ProxyContext(metadata={
+        CTX_DETERMINISTIC_ROUTE_SIGNALS: _signals(confidence=0.2),
+    })
+    await processor.process(ctx_b, _request("question B"))
+    assert ctx_b.metadata[CTX_DETERMINISTIC_ROUTING_TIER] == "weak"
 
 

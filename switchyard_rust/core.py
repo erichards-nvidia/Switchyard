@@ -237,6 +237,9 @@ class _NativeModule(Protocol):
     # Shared profile input bindings re-exported through `switchyard_rust.profiles`.
     ProfileRequestMetadata: type[Any]
     ProfileInput: type[Any]
+    # Session-affinity primitives.
+    SessionCache: type[Any]
+    session_key_from_body: Any
 
     def run_profile_server(
         self,
@@ -602,8 +605,25 @@ if TYPE_CHECKING:
     class SwitchyardContextPoolExhaustedError(SwitchyardBackendError):
         """Raised when every attempted routing target was evicted."""
 
+    class SessionCache:
+        """Static view of the Rust-owned bounded-LRU session cache."""
+
+        def __init__(self, max_sessions: int) -> None: ...
+        def get(self, key: str) -> Any | None: ...
+        def put(self, key: str, value: Any) -> None: ...
+        def values(self) -> list[Any]: ...
+        @property
+        def max_sessions(self) -> int: ...
+        def __len__(self) -> int: ...
+
+    def session_key_from_body(body: Mapping[str, Any] | JsonValue) -> str: ...
+
 
 def __getattr__(name: str) -> object:
+    if name == "SessionCache":
+        return _load_native().SessionCache
+    if name == "session_key_from_body":
+        return _load_native().session_key_from_body
     if name == "ChatRequest":
         return _load_native().ChatRequest
     if name == "ChatRequestType":
@@ -802,7 +822,9 @@ __all__ = [
     "LLMBackend",
     "ProxyMetadata",
     "ProxyContext",
+    "SessionCache",
     "Switchyard",
+    "session_key_from_body",
     "SwitchyardBackendError",
     "SwitchyardConfigError",
     "SwitchyardContextPoolExhaustedError",

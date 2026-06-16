@@ -23,6 +23,7 @@ from switchyard.lib.processors.llm_classifier import (
     parse_route_signals,
 )
 from switchyard.lib.proxy_context import ProxyContext
+from switchyard.lib.session_affinity import SessionAffinity
 from switchyard_rust.core import ChatRequest
 
 
@@ -115,6 +116,49 @@ async def test_request_processor_stamps_classifier_signals() -> None:
     assert fake.calls[0]["model"] == "router-model"
     assert '"request_type": "openai_chat"' in fake.calls[0]["request_summary"]
     assert "debug this traceback" in fake.calls[0]["request_summary"]
+
+
+async def test_classifier_skips_llm_call_when_session_pinned() -> None:
+    """Once a conversation is pinned, the classifier runs once per task, not per turn."""
+    fake = _FakeClassifierClient(_signals_json())
+    affinity = SessionAffinity(enabled=True)
+    processor = LLMClassifierRequestProcessor(
+        LLMClassifierConfig(model="router-model"),
+        client=fake,
+        affinity=affinity,
+    )
+    req = _request()
+
+    # First turn: not yet pinned → the classifier makes its LLM call.
+    await processor.process(ProxyContext(), req)
+    assert len(fake.calls) == 1
+
+    # The tier selector would pin the conversation after the first turn.
+    affinity.pin(ProxyContext(), req, "weak")
+
+    # Later turns of the same conversation skip the LLM call entirely.
+    ctx2 = ProxyContext()
+    returned = await processor.process(ctx2, req)
+    assert returned is req
+    assert len(fake.calls) == 1  # unchanged — classified exactly once
+    assert CTX_DETERMINISTIC_ROUTE_SIGNALS not in ctx2.metadata
+
+
+async def test_classifier_runs_when_affinity_disabled() -> None:
+    """A disabled affinity coordinator never gates the classifier."""
+    fake = _FakeClassifierClient(_signals_json())
+    affinity = SessionAffinity(enabled=False)
+    processor = LLMClassifierRequestProcessor(
+        LLMClassifierConfig(model="router-model"),
+        client=fake,
+        affinity=affinity,
+    )
+    req = _request()
+    affinity.pin(ProxyContext(), req, "weak")  # no-op while disabled
+
+    await processor.process(ProxyContext(), req)
+    await processor.process(ProxyContext(), req)
+    assert len(fake.calls) == 2  # classifier runs every turn
 
 
 def test_parse_route_signals_accepts_json_fence() -> None:

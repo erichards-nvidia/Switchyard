@@ -23,6 +23,7 @@ from switchyard.lib.processors.llm_classifier.signals import (
     RouteTier,
 )
 from switchyard.lib.proxy_context import ProxyContext
+from switchyard.lib.session_affinity import SessionAffinity
 from switchyard.lib.stats_accumulator import StatsAccumulator
 from switchyard_rust.core import ChatRequest
 
@@ -308,10 +309,14 @@ class LLMClassifierRequestProcessor:
         client: LLMClassifierClient | None = None,
         signal_schema: type[RouteDecision] = RouteSignals,
         stats_accumulator: StatsAccumulator | None = None,
+        affinity: SessionAffinity | None = None,
     ) -> None:
         self._config = config
         self._signal_schema = signal_schema
         self._stats_accumulator = stats_accumulator
+        # Shared tier-pin store. Once a conversation is pinned, its tier is
+        # fixed, so the classifier verdict would be ignored — skip the LLM call.
+        self._affinity = affinity
         self._client = client or OpenAIChatLLMClassifierClient(
             OpenAILLMClient(
                 api_key=config.api_key,
@@ -334,6 +339,11 @@ class LLMClassifierRequestProcessor:
         )
 
     async def process(self, ctx: ProxyContext, request: ChatRequest) -> ChatRequest:
+        if self._affinity is not None and self._affinity.pinned(ctx, request) is not None:
+            # Already pinned: the selector reuses the pin and ignores any
+            # verdict, so skip the LLM call — classify once per task, not per turn.
+            return request
+
         request_summary = _summarize_request(
             request,
             max_chars=self._config.max_request_chars,

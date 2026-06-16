@@ -26,7 +26,6 @@ import logging
 import random
 import threading
 import time
-from collections import OrderedDict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -44,6 +43,7 @@ from switchyard.lib.config.latency_service_backend_config import (
 from switchyard.lib.endpoints import outcome_metrics, prometheus_emitter
 from switchyard.lib.endpoints.upstream_error_log import log_upstream_attempt_failure
 from switchyard.lib.llm_client import OpenAILLMClient
+from switchyard.lib.prometheus_exposition import format_number, render_labels
 from switchyard.lib.proxy_context import (
     CTX_CALLER_API_KEY,
     CTX_UPSTREAM_ATTEMPTS_RECORDED,
@@ -51,7 +51,7 @@ from switchyard.lib.proxy_context import (
     CTX_UPSTREAM_HTTP_STATUS,
 )
 from switchyard.lib.roles import LLMBackend
-from switchyard.lib.session_key import session_key_from_body
+from switchyard.lib.session_affinity import SessionAffinity
 from switchyard.lib.tracing import routing_span, set_tags
 from switchyard_rust.core import ChatRequestType, ChatResponse, request_type_matches
 from switchyard_rust.translation import TranslationEngine
@@ -129,15 +129,14 @@ class LatencyServiceLLMBackend(LLMBackend):
         # in-place to keep ``/metrics`` populated.
         self._stats = stats_accumulator
 
-        # Session-affinity pins (only used when ``config.session_affinity``).
-        # Maps a stable conversation key to the endpoint that last served it, so
-        # every turn of one conversation reuses one endpoint and its upstream
-        # prompt/KV cache stays warm. Bounded LRU — a long-running server must
-        # not grow this without limit. Touched only from the asyncio event loop
-        # in ``call()``, never the poller thread, so no lock is needed (unlike
-        # ``_health_cache``).
-        self._affinity: OrderedDict[str, str] = OrderedDict()
-        self._affinity_max = config.affinity_max_sessions
+        # Session affinity: pins a conversation to the endpoint that last served
+        # it so its upstream prompt/KV cache stays warm. Shared coordinator with
+        # the classifier router; the latency-specific reuse policy (health-gated,
+        # failover-aware) lives in ``_select_endpoint_decision``.
+        self._affinity = SessionAffinity(
+            enabled=config.session_affinity,
+            max_sessions=config.affinity_max_sessions,
+        )
         # Cumulative warm-reuse counters, published on /metrics when affinity is
         # enabled. A "hit" is a turn served by an existing pin; a "miss" is a
         # first/unpinnable turn routed by the latency-aware picker. Counted once
@@ -204,30 +203,16 @@ class LatencyServiceLLMBackend(LLMBackend):
         """Pick a model ID — see :meth:`_select_endpoint_decision`."""
         return self._select_endpoint_decision().selected
 
-    def _affinity_get(self, session_key: str) -> str | None:
-        """Return the endpoint pinned to ``session_key``, refreshing LRU order."""
-        model_id = self._affinity.get(session_key)
-        if model_id is not None:
-            self._affinity.move_to_end(session_key)
-        return model_id
-
-    def _affinity_put(self, session_key: str, model_id: str) -> None:
-        """Pin ``session_key`` to ``model_id``; evict the LRU pin past the cap."""
-        self._affinity[session_key] = model_id
-        self._affinity.move_to_end(session_key)
-        while len(self._affinity) > self._affinity_max:
-            self._affinity.popitem(last=False)
-
     def _select_endpoint_decision(
         self,
-        session_key: str | None = None,
+        pinned_endpoint: str | None = None,
         tried: frozenset[str] = frozenset(),
     ) -> _RouteDecision:
         """Pick a model ID and report the candidate set it chose among.
 
-        When ``session_key`` is set and that conversation is already pinned to
-        a usable endpoint (HEALTHY/UNKNOWN and not already failed this request),
-        the pin is reused directly — this bypasses the latency-aware pick so a
+        When ``pinned_endpoint`` is set (this conversation's session-affinity
+        pin) and still usable — HEALTHY/UNKNOWN and not already failed this
+        request — it is reused directly, bypassing the latency-aware pick so the
         conversation sticks to one endpoint and its upstream cache stays warm.
 
         Otherwise tier priority is HEALTHY > UNKNOWN > DEGRADED.  Within the
@@ -249,19 +234,17 @@ class LatencyServiceLLMBackend(LLMBackend):
         # healthy and hasn't already failed this request. Skips latency
         # weighting entirely — the whole point is to not chase a marginally
         # faster endpoint at the cost of cache locality.
-        if session_key is not None:
-            pinned = self._affinity_get(session_key)
-            if (
-                pinned is not None
-                and pinned not in tried
-                and _affinity_usable(snapshot.get(pinned))
-            ):
-                return _RouteDecision(
-                    selected=pinned,
-                    candidates=(pinned,),
-                    was_fastest=False,
-                    affinity=True,
-                )
+        if (
+            pinned_endpoint is not None
+            and pinned_endpoint not in tried
+            and _affinity_usable(snapshot.get(pinned_endpoint))
+        ):
+            return _RouteDecision(
+                selected=pinned_endpoint,
+                candidates=(pinned_endpoint,),
+                was_fastest=False,
+                affinity=True,
+            )
 
         by_health: dict[EndpointHealthStatus, list[str]] = {
             h: [] for h in EndpointHealthStatus
@@ -366,12 +349,10 @@ class LatencyServiceLLMBackend(LLMBackend):
         # Captured before the per-attempt ``body["model"]`` override so the span
         # records the model the client asked for, not the selected endpoint.
         incoming_model = body.get("model")
-        # Computed once: the conversation prefix it hashes is stable across
-        # attempts (only ``body["model"]`` changes below). ``None`` disables
-        # affinity, so every attempt routes purely by health + latency.
-        session_key = (
-            session_key_from_body(body) if self._config.session_affinity else None
-        )
+        # Resolve the session-affinity pin once (keyed on the stable conversation
+        # prefix). ``None`` when affinity is disabled or the conversation isn't
+        # pinned yet, so every attempt routes purely by health + latency.
+        pinned_endpoint = self._affinity.pinned(ctx, request)
 
         last_exc: Exception | None = None
         tried: set[str] = set()
@@ -380,7 +361,7 @@ class LatencyServiceLLMBackend(LLMBackend):
         for attempt in range(1 + self._config.max_retries):
             # -- Route decision span: which endpoint, out of which candidates --
             with routing_span("switchyard.route_decision") as route_span:
-                decision = self._select_endpoint_decision(session_key, frozenset(tried))
+                decision = self._select_endpoint_decision(pinned_endpoint, frozenset(tried))
                 model_id = decision.selected
                 candidates = decision.candidates
                 was_fastest = decision.was_fastest
@@ -393,7 +374,7 @@ class LatencyServiceLLMBackend(LLMBackend):
                 tried.add(model_id)
                 # Count the warm-reuse outcome once per request (the first
                 # decision); later attempts are failover, not an affinity signal.
-                if session_key is not None and attempt == 0:
+                if self._affinity.enabled and attempt == 0:
                     if decision.affinity:
                         self._affinity_hits += 1
                     else:
@@ -503,8 +484,8 @@ class LatencyServiceLLMBackend(LLMBackend):
                 # turns reuse it (warm cache). Re-pinning on every success also
                 # follows a recovery: if the previous pin degraded and we
                 # re-routed, the endpoint that worked becomes the new pin.
-                if session_key is not None:
-                    self._affinity_put(session_key, model_id)
+                # (No-op when affinity is disabled.)
+                self._affinity.pin(ctx, request, model_id)
 
                 if isinstance(result, AsyncStream):
                     return ChatResponse.openai_stream(ResponseStream(result))
@@ -564,10 +545,8 @@ class LatencyServiceLLMBackend(LLMBackend):
             current = health.status.value
             for status in EndpointHealthStatus:
                 value = 1 if status.value == current else 0
-                lines.append(
-                    f'switchyard_endpoint_status{{model="{model_id}",'
-                    f'status="{status.value}"}} {value}'
-                )
+                labels = render_labels({"model": model_id, "status": status.value})
+                lines.append(f"switchyard_endpoint_status{labels} {value}")
 
         lines.append(
             "# HELP switchyard_endpoint_last_latency_ms "
@@ -578,9 +557,10 @@ class LatencyServiceLLMBackend(LLMBackend):
         for model_id, health in sorted(snapshot.items()):
             if health.last_latency_ms is None:
                 continue
+            labels = render_labels({"model": model_id})
             lines.append(
-                f'switchyard_endpoint_last_latency_ms{{model="{model_id}"}} '
-                f"{_format_float(health.last_latency_ms)}"
+                f"switchyard_endpoint_last_latency_ms{labels} "
+                f"{format_number(health.last_latency_ms)}"
             )
 
         lines.append(
@@ -604,7 +584,7 @@ class LatencyServiceLLMBackend(LLMBackend):
         if last_age is not None:
             lines.append(
                 "switchyard_latency_service_poll_age_seconds "
-                f"{_format_float(last_age)}"
+                f"{format_number(last_age)}"
             )
 
         lines.append(
@@ -650,17 +630,12 @@ class LatencyServiceLLMBackend(LLMBackend):
 
 
 def _is_retryable_status(status_code: int) -> bool:
-    """Whether an upstream HTTP status warrants retrying on a *different* endpoint.
+    """Whether an upstream status warrants failing over to a different endpoint.
 
-    Retry transient / capacity / server-side failures — `429` (rate limit),
-    `408` (request timeout), and any `5xx`: a different healthy endpoint may
-    succeed, which is exactly what a health-aware router should route around.
-
-    Do **not** retry other `4xx` client errors (`400`, `401`, `403`, `404`,
-    `409`, `413`, `415`, `422`, …): the request itself is the problem, so every
-    replica rejects the same payload identically. Retrying only adds latency
-    before surfacing the same status, so the loop fails fast and passes the
-    upstream status straight through to the client.
+    Retries 5xx + 408 + 429 (transient/capacity/server-side); other 4xx are the
+    client's payload, which every replica rejects identically, so fail fast.
+    Deliberately broader than ``outcome_metrics.RETRYABLE_STATUSES`` (metrics
+    bucketing) — e.g. 502/503 must fail over but aren't metrics-retryable.
     """
     return status_code >= 500 or status_code in (408, 429)
 
@@ -678,13 +653,6 @@ def _affinity_usable(health: EndpointHealth | None) -> bool:
         EndpointHealthStatus.HEALTHY,
         EndpointHealthStatus.UNKNOWN,
     )
-
-
-def _format_float(value: float) -> str:
-    """Render a float for Prometheus exposition with integer collapse."""
-    if value.is_integer():
-        return str(int(value))
-    return f"{value:g}"
 
 
 # Prefix of the stringified translation error for a client-invalid payload.
