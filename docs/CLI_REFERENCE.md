@@ -21,6 +21,8 @@ These apply to the top-level `switchyard` command, before any verb.
 |---|---|
 | `--version` | Print the installed Switchyard version (`switchyard X.Y.Z`) and exit. Reads the version from the installed package metadata. |
 | `--routing-profiles PATH` / `-c PATH` | [Routing](#routing) bundle applied to `serve`, `launch`, and `configure`. Pass before the verb; separate with `--` for clarity. |
+| `--enable-rl-logging` | Write local [RL trace logs](#rl-trace-logging) (one `message_history` JSON file per turn) for `launch` and `serve` route-bundle sessions. Pass before the verb: `switchyard --enable-rl-logging launch claude`. Rejected by `serve --config` (the Rust profile server has no Python processor chain). |
+| `--rl-log-dir DIR` | Output directory for `--enable-rl-logging` traces (default: `./rl_data`). No effect without `--enable-rl-logging`. |
 
 ## Cross-cutting flag families
 
@@ -54,6 +56,8 @@ On the launchers, the two flags are mutually exclusive: pass one or the other, n
 
 `serve` and launchers share the same Intake sink connection flags. `serve` wires intake processors into every route in the loaded bundle; requests still opt in with `store=true` or `x-switchyard-intake-enabled=true`. Launchers also inject those opt-in headers into the spawned client.
 
+> **Note:** Switchyard has two independent ways to capture training data. The **Intake sink** (this section) posts live captures to nemo-platform. **`--enable-rl-logging`** (a [global flag](#global-flags)) writes local `message_history` JSON traces for `launch` and `serve` route-bundle sessions — see [RL trace logging](#rl-trace-logging). Either, both, or neither may be enabled.
+
 | Flag | Purpose |
 |---|---|
 | `--intake-enabled` / `--enable-intake` | Enable the Intake sink. `--enable-intake` is a deprecated alias. Defaults to NMP SDK credentials (`nmp auth login` once). |
@@ -81,6 +85,29 @@ for aggregate routing/model cost estimates. When a session ID is present,
 Switchyard also maps the Intake app/task labels into top-level
 `evaluation_context.dataset_*` and `evaluation_context.test_case_id` for span
 queries while keeping the original labels under `request.switchyard`.
+
+### RL trace logging
+
+`--enable-rl-logging` attaches a response-side logger to the proxy chain of any
+`launch` session or `serve --routing-profiles` bundle. Each completed turn
+(streaming or not) is written to its own JSON file under `--rl-log-dir`
+(default `./rl_data`), named `{timestamp}_trace_{id}_{id}.json`. The schema
+matches the pre-1.0 trace format:
+
+```json
+{
+  "uuid": "…",
+  "messages": [ … full request history …, {"role": "assistant", "content": "…", "tool_calls": […]} ],
+  "tools": [ {"id": "…", "description": "…", "inputSchema": {"jsonSchema": { … }}} ],
+  "tool_choice": "auto",
+  "token_count": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+  "is_valid": true
+}
+```
+
+Turns without an assistant choice (e.g. upstream errors) are skipped. The flag
+works on `launch` and on `serve` with a route bundle; `serve --config` (the Rust
+profile server) rejects it, since it has no Python processor chain to attach to.
 
 ### Transport (server verbs)
 
@@ -159,7 +186,7 @@ switchyard [--routing-profiles PATH] serve [--config PATH]
 
 - `serve` always registers `POST /v1/chat/completions`, `POST /v1/messages`, `POST /v1/responses`, `GET /v1/models`, and `GET /health` — there is no flag to expose a single inbound format only.
 - The route-bundle path accepts `--inbound` for compatibility but ignores it; all three inbound formats are always on.
-- The `serve --config` path runs the Rust components-v2 profile server. It does not support `--reload`, `--workers > 1`, Intake options, or any explicit `--inbound` value.
+- The `serve --config` path runs the Rust components-v2 profile server. It does not support `--reload`, `--workers > 1`, Intake options, `--enable-rl-logging`, or any explicit `--inbound` value.
 
 **Examples**
 

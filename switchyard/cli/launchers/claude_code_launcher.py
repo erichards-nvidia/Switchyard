@@ -45,7 +45,7 @@ import uvicorn
 from switchyard.cli.launchers.claude_alias import claude_alias_for, de_claude_alias
 from switchyard.cli.launchers.launch_intake_config import (
     LaunchIntakeConfig,
-    build_intake_processors,
+    build_launch_capture_processors,
     print_intake_warning,
 )
 from switchyard.cli.launchers.launcher_runtime import (
@@ -407,6 +407,7 @@ def launch_claude(
     claude_args: list[str],
     intake: LaunchIntakeConfig | None = None,
     routing_profiles: str | None = None,
+    rl_log_dir: Path | None = None,
 ) -> int:
     """Start a passthrough proxy and run ``claude`` against it.
 
@@ -427,7 +428,7 @@ def launch_claude(
     """
     _quiet_launch_loggers()
     stats = StatsAccumulator()
-    intake_request, intake_response = build_intake_processors(intake)
+    intake_request, intake_response = build_launch_capture_processors(intake, rl_log_dir)
     switchyard = _build_claude_switchyard(
         model=model,
         api_key=api_key,
@@ -474,6 +475,7 @@ def launch_claude_deterministic_routing(
     claude_args: list[str],
     intake: LaunchIntakeConfig | None = None,
     discovery_disabled: bool = False,
+    rl_log_dir: Path | None = None,
 ) -> int:
     """Start a deterministic-routing proxy and run ``claude`` against it.
 
@@ -495,7 +497,7 @@ def launch_claude_deterministic_routing(
 
     _quiet_launch_loggers()
     stats = StatsAccumulator()
-    intake_request, intake_response = build_intake_processors(intake)
+    intake_request, intake_response = build_launch_capture_processors(intake, rl_log_dir)
     switchyard = build_deterministic_routing_switchyard(
         config,
         stats,

@@ -84,6 +84,7 @@ from switchyard.cli.route_bundle import (
 from switchyard.lib.config import IntakeSinkConfig
 from switchyard.lib.processors.intake_request_processor import IntakeRequestProcessor
 from switchyard.lib.processors.intake_response_processor import IntakeResponseProcessor
+from switchyard.lib.processors.rl_logging_response_processor import build_rl_logging_processors
 from switchyard.server.server_util import (
     DEFAULT_SECRETS_FILE,
     add_transport_args,
@@ -91,6 +92,7 @@ from switchyard.server.server_util import (
     load_secrets,
     resolve_config_with_secrets,
     resolve_port,
+    resolve_rl_log_dir,
 )
 
 logger = logging.getLogger(__name__)
@@ -331,7 +333,12 @@ def _cmd_serve(args: argparse.Namespace) -> None:
         _cmd_serve_profile_config(args)
         return
 
-    request_processors, response_processors = _resolve_intake_processors(args)
+    # Intake sink + local RL trace logging both attach as chain processors;
+    # combine them so a single serve invocation can run either or both.
+    intake_request, intake_response = _resolve_intake_processors(args)
+    rl_request, rl_response = build_rl_logging_processors(resolve_rl_log_dir(args))
+    request_processors = [*intake_request, *rl_request]
+    response_processors = [*intake_response, *rl_response]
     if routing_profiles:
         table = load_route_bundle_table(
             routing_profiles,
@@ -390,6 +397,12 @@ def _cmd_serve_profile_config(args: argparse.Namespace) -> None:
     ))
     if unsupported_intake:
         raise SystemExit("serve --config does not support Intake options yet.")
+    if getattr(args, "enable_rl_logging", False):
+        raise SystemExit(
+            "serve --config does not support --enable-rl-logging: the Rust "
+            "profile server has no Python processor chain to attach the trace "
+            "logger to. Use serve --routing-profiles for local RL trace logging."
+        )
 
     from switchyard_rust.server import run_profile_server
 
@@ -691,6 +704,27 @@ def _build_parser() -> argparse.ArgumentParser:
             "and configure (saves it as the default). Separate from the "
             "subcommand with -- for clarity: "
             "switchyard --routing-profiles dev.yaml -- launch claude"
+        ),
+    )
+    parser.add_argument(
+        "--enable-rl-logging",
+        dest="enable_rl_logging",
+        action="store_true",
+        help=(
+            "Write per-turn RL training traces (message_history JSON, one "
+            "file per request/response pair) for `launch` sessions. Global "
+            "flag — place it before the subcommand, e.g. "
+            "switchyard --enable-rl-logging launch claude."
+        ),
+    )
+    parser.add_argument(
+        "--rl-log-dir",
+        dest="rl_log_dir",
+        default="./rl_data",
+        metavar="DIR",
+        help=(
+            "Directory for RL trace logs (default: ./rl_data). Only takes "
+            "effect with --enable-rl-logging."
         ),
     )
     subparsers = parser.add_subparsers(dest="command", help="Server mode")

@@ -38,7 +38,7 @@ from switchyard.lib.backends.llm_target import BackendFormat
 from switchyard.lib.profiles.random_routing import (
     RandomRoutingConfig,
 )
-from switchyard.server.server_util import load_secrets
+from switchyard.server.server_util import load_secrets, resolve_rl_log_dir
 
 logger = logging.getLogger(__name__)
 
@@ -621,6 +621,7 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
             claude_args=claude_args,
             intake=intake,
             discovery_disabled=bool(getattr(args, "no_model_discovery", False)),
+            rl_log_dir=resolve_rl_log_dir(args),
         ))
 
     if routing_profiles:
@@ -644,6 +645,7 @@ def cmd_launch_claude(args: argparse.Namespace) -> None:
         claude_args=claude_args,
         intake=intake,
         routing_profiles=routing_profiles,
+        rl_log_dir=resolve_rl_log_dir(args),
     ))
 
 
@@ -795,6 +797,7 @@ def cmd_launch_codex(args: argparse.Namespace) -> None:
             codex_args=codex_args,
             intake=intake,
             discovery_disabled=bool(getattr(args, "no_model_discovery", False)),
+            rl_log_dir=resolve_rl_log_dir(args),
         ))
 
     if routing_profiles:
@@ -818,6 +821,7 @@ def cmd_launch_codex(args: argparse.Namespace) -> None:
         codex_args=codex_args,
         intake=intake,
         routing_profiles=routing_profiles,
+        rl_log_dir=resolve_rl_log_dir(args),
     ))
 
 
@@ -980,6 +984,7 @@ def cmd_launch_openclaw(args: argparse.Namespace) -> None:
             openclaw_args=openclaw_args,
             intake=intake,
             discovery_disabled=bool(getattr(args, "no_model_discovery", False)),
+            rl_log_dir=resolve_rl_log_dir(args),
         ))
 
     if routing_profiles:
@@ -1003,6 +1008,7 @@ def cmd_launch_openclaw(args: argparse.Namespace) -> None:
         openclaw_args=openclaw_args,
         intake=intake,
         routing_profiles=routing_profiles,
+        rl_log_dir=resolve_rl_log_dir(args),
     ))
 
 

@@ -153,6 +153,25 @@ def build_intake_processors(
     return [IntakeRequestProcessor()], [IntakeResponseProcessor(config)]
 
 
+def build_launch_capture_processors(
+    intake: LaunchIntakeConfig | None,
+    rl_log_dir: Path | None,
+) -> tuple[list[Any], list[Any]]:
+    """Combine intake + RL-logging request/response processor lists for launchers.
+
+    The intake sink (``intake``) and the local RL trace logger (``rl_log_dir``)
+    are independent: either, both, or neither may be active. Returns
+    ``([], [])`` when neither is.
+    """
+    from switchyard.lib.processors.rl_logging_response_processor import (
+        build_rl_logging_processors,
+    )
+
+    intake_request, intake_response = build_intake_processors(intake)
+    rl_request, rl_response = build_rl_logging_processors(rl_log_dir)
+    return [*intake_request, *rl_request], [*intake_response, *rl_response]
+
+
 def _default_session_id(target: str) -> str:
     return f"{target}-{int(time.time() * 1000)}-{uuid.uuid4().hex[:8]}"
 

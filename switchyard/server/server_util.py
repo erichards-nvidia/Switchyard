@@ -133,29 +133,16 @@ def add_common_args(
     )
 
 
-def add_rl_logging_args(parser: argparse.ArgumentParser) -> None:
-    """Register RL / trace logging arguments."""
-    parser.add_argument(
-        "--enable-rl-logging", action="store_true",
-        help="Enable RL data logging for training data collection",
-    )
-    parser.add_argument(
-        "--rl-log-dir", type=str, default="./rl_data",
-        help="Directory for RL data logs (default: ./rl_data)",
-    )
-    parser.add_argument(
-        "--processor-type", type=str, default="pair",
-        choices=["message_history", "pair"],
-        help="Log processor type (default: pair)",
-    )
-    parser.add_argument(
-        "--provider-id", type=str, default="openai",
-        help="Provider ID for pair processor (default: openai)",
-    )
-    parser.add_argument(
-        "--agent", type=str, default="assistant",
-        help="Agent name for pair processor (default: assistant)",
-    )
+def resolve_rl_log_dir(args: argparse.Namespace) -> Path | None:
+    """Resolve the RL trace-log directory from the global rl-logging flags.
+
+    Returns ``None`` unless the global ``--enable-rl-logging`` flag is set, in
+    which case the directory is ``--rl-log-dir`` (default ``./rl_data``). Shared
+    by the ``launch`` and ``serve`` entry points.
+    """
+    if not getattr(args, "enable_rl_logging", False):
+        return None
+    return Path(getattr(args, "rl_log_dir", None) or "./rl_data").expanduser()
 
 
 # ---------------------------------------------------------------------------

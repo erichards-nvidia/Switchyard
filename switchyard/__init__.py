@@ -48,6 +48,8 @@ from switchyard.lib.config import (
 from switchyard.lib.processors.intake_payload_builder import IntakePayloadBuilder
 from switchyard.lib.processors.intake_request_processor import IntakeRequestProcessor
 from switchyard.lib.processors.intake_response_processor import IntakeResponseProcessor
+from switchyard.lib.processors.rl_logging_request_processor import RlLoggingRequestProcessor
+from switchyard.lib.processors.rl_logging_response_processor import RlLoggingResponseProcessor
 from switchyard.lib.processors.routellm_request_processor import (
     CTX_ROUTELLM_TIER,
     RouteLLMRequestProcessor,
@@ -207,6 +209,8 @@ __all__ = [
     "IntakeRequestProcessor",
     "IntakeResponseProcessor",
     "IntakeSinkConfig",
+    "RlLoggingRequestProcessor",
+    "RlLoggingResponseProcessor",
     # OSS Router (external-process plugin)
     # Random Routing usage case
     "BackendFormat",

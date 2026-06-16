@@ -46,7 +46,7 @@ from switchyard.cli.launchers.codex_model_catalog import (
 )
 from switchyard.cli.launchers.launch_intake_config import (
     LaunchIntakeConfig,
-    build_intake_processors,
+    build_launch_capture_processors,
     print_intake_warning,
 )
 from switchyard.cli.launchers.launcher_runtime import (
@@ -435,6 +435,7 @@ def launch_codex(
     codex_args: list[str],
     intake: LaunchIntakeConfig | None = None,
     routing_profiles: str | None = None,
+    rl_log_dir: Path | None = None,
 ) -> int:
     """Start a passthrough proxy and run ``codex`` against it.
 
@@ -454,7 +455,7 @@ def launch_codex(
     binary wasn't found, ``130`` on Ctrl-C).
     """
     stats = StatsAccumulator()
-    intake_request, intake_response = build_intake_processors(intake)
+    intake_request, intake_response = build_launch_capture_processors(intake, rl_log_dir)
     switchyard = _build_switchyard(
         model,
         api_key,
@@ -562,6 +563,7 @@ def launch_codex_deterministic_routing(
     codex_args: list[str],
     intake: LaunchIntakeConfig | None = None,
     discovery_disabled: bool = False,
+    rl_log_dir: Path | None = None,
 ) -> int:
     """Start a deterministic-routing proxy and run ``codex`` against it."""
     from switchyard.cli.model_catalog.model_discovery import fetch_model_ids
@@ -575,7 +577,7 @@ def launch_codex_deterministic_routing(
         return fetch_model_ids(base_url, api_key)
 
     stats = StatsAccumulator()
-    intake_request, intake_response = build_intake_processors(intake)
+    intake_request, intake_response = build_launch_capture_processors(intake, rl_log_dir)
     switchyard = build_deterministic_routing_switchyard(
         config,
         stats,
