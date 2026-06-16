@@ -35,6 +35,7 @@ import httpx
 import pytest
 
 from switchyard import PassthroughProfileConfig, ProfileSwitchyard
+from switchyard.lib.endpoints import outcome_metrics
 from switchyard.server.switchyard_app import build_switchyard_app
 
 # ---------------------------------------------------------------------------
@@ -390,3 +391,94 @@ class TestPassthroughProfileBackendErrors:
 
         assert resp.status_code != 200
         assert resp.status_code >= 400
+
+
+# ---------------------------------------------------------------------------
+# Upstream-attempt outcome counters are wired for the Rust passthrough backend
+# ---------------------------------------------------------------------------
+
+
+class TestPassthroughProfileUpstreamAttemptCounters:
+    """`switchyard_upstream_attempts_total` must populate for non-latency chains.
+
+    The endpoint-layer fallback records one upstream attempt per request for
+    backends (here the Rust ``OpenAiPassthroughBackend``) that issue exactly
+    one upstream call and have no Python retry loop — they cannot, by
+    themselves, reach the Python-only ``outcome_metrics`` counters.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _reset_counters(self) -> Iterator[None]:
+        outcome_metrics._reset_for_tests()
+        yield
+        outcome_metrics._reset_for_tests()
+
+    async def test_success_records_one_200_attempt(
+        self,
+        passthrough_client: httpx.AsyncClient,
+        passthrough_upstream: _OpenAICompatStub,
+    ) -> None:
+        passthrough_upstream.respond_json(200, _completion_payload(content="ok"))
+
+        resp = await passthrough_client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "any-model",
+                "messages": [{"role": "user", "content": "ping"}],
+            },
+        )
+        assert resp.status_code == 200, resp.text
+
+        out = "\n".join(outcome_metrics.render_lines())
+        assert 'switchyard_upstream_attempts_total{outcome="success",code="200"} 1' in out
+        assert "switchyard_router_retry_recovered_total 0" in out
+
+    async def test_upstream_500_records_one_retryable_attempt(
+        self,
+        passthrough_client: httpx.AsyncClient,
+        passthrough_upstream: _OpenAICompatStub,
+    ) -> None:
+        passthrough_upstream.respond_json(500, {"error": {"message": "boom"}})
+
+        resp = await passthrough_client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "any-model",
+                "messages": [{"role": "user", "content": "ping"}],
+            },
+        )
+        assert resp.status_code >= 400
+
+        out = "\n".join(outcome_metrics.render_lines())
+        assert (
+            'switchyard_upstream_attempts_total{outcome="retryable_error",code="500"} 1'
+            in out
+        )
+        assert 'switchyard_upstream_attempts_total{outcome="success",code="200"} 0' in out
+
+    async def test_upstream_401_records_one_other_error_attempt(
+        self,
+        passthrough_client: httpx.AsyncClient,
+        passthrough_upstream: _OpenAICompatStub,
+    ) -> None:
+        passthrough_upstream.respond_json(
+            401,
+            {"error": {"message": "bad key", "type": "invalid_api_key"}},
+        )
+
+        resp = await passthrough_client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "any-model",
+                "messages": [{"role": "user", "content": "ping"}],
+            },
+        )
+        assert resp.status_code >= 400
+
+        out = "\n".join(outcome_metrics.render_lines())
+        assert (
+            'switchyard_upstream_attempts_total{outcome="other_error",code="401"} 1'
+            in out
+        )
+        # A 4xx client error is not retryable and never recovers.
+        assert "switchyard_router_retry_recovered_total 0" in out

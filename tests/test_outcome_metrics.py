@@ -26,10 +26,18 @@ from switchyard.lib.config.latency_service_backend_config import (
     LatencyServiceEndpoint,
 )
 from switchyard.lib.endpoints import outcome_metrics
+from switchyard.lib.endpoints.upstream_error import (
+    record_upstream_attempt_failure,
+    record_upstream_attempt_success,
+)
 from switchyard.lib.profiles import LatencyServiceProfileConfig, ProfileSwitchyard
-from switchyard.lib.proxy_context import ProxyContext
+from switchyard.lib.proxy_context import (
+    CTX_UPSTREAM_ATTEMPTS_RECORDED,
+    CTX_UPSTREAM_HTTP_STATUS,
+    ProxyContext,
+)
 from switchyard.server.switchyard_app import build_switchyard_app
-from switchyard_rust.core import ChatRequest
+from switchyard_rust.core import ChatRequest, SwitchyardUpstreamError
 
 
 @pytest.fixture(autouse=True)
@@ -473,3 +481,76 @@ class TestClientResponseMiddleware:
                     metrics = client.get("/metrics").text
 
         assert 'switchyard_client_responses_total{outcome="success"} 0' in metrics
+
+
+# ---------------------------------------------------------------------------
+# Endpoint-layer fallback — wires the upstream-attempt counter for backends
+# (Rust native / passthrough / multi) that issue one attempt and can't reach
+# the Python-only outcome_metrics themselves.
+# ---------------------------------------------------------------------------
+
+
+def _upstream_count(out: str, outcome: str, code: str) -> str:
+    return f'switchyard_upstream_attempts_total{{outcome="{outcome}",code="{code}"}}'
+
+
+class TestEndpointUpstreamAttemptFallback:
+    def test_success_records_one_200(self) -> None:
+        record_upstream_attempt_success(ProxyContext())
+        out = "\n".join(outcome_metrics.render_lines())
+        assert f"{_upstream_count(out, 'success', '200')} 1" in out
+
+    def test_rust_upstream_http_error_records_its_status(self) -> None:
+        """A Rust backend's typed ``SwitchyardUpstreamError.status_code`` is used."""
+        exc = SwitchyardUpstreamError("boom")
+        exc.status_code = 500
+        record_upstream_attempt_failure(ProxyContext(), exc)
+        out = "\n".join(outcome_metrics.render_lines())
+        assert f"{_upstream_count(out, 'retryable_error', '500')} 1" in out
+
+    def test_python_backend_ctx_status_takes_priority(self) -> None:
+        """A Python backend's stashed ctx status is recorded even without a typed exc."""
+        ctx = ProxyContext()
+        ctx.metadata[CTX_UPSTREAM_HTTP_STATUS] = 401
+        record_upstream_attempt_failure(ctx, RuntimeError("opaque"))
+        out = "\n".join(outcome_metrics.render_lines())
+        assert f"{_upstream_count(out, 'other_error', '401')} 1" in out
+
+    def test_status_less_upstream_error_is_retryable_none(self) -> None:
+        """An upstream failure with no HTTP status (network) maps to code=none."""
+        record_upstream_attempt_failure(ProxyContext(), SwitchyardUpstreamError("conn reset"))
+        out = "\n".join(outcome_metrics.render_lines())
+        assert f"{_upstream_count(out, 'retryable_error', 'none')} 1" in out
+
+    def test_internal_error_is_not_an_upstream_attempt(self) -> None:
+        """A non-upstream chain failure (e.g. translation/processor) records nothing."""
+        record_upstream_attempt_failure(ProxyContext(), ValueError("internal bug"))
+        out = "\n".join(outcome_metrics.render_lines())
+        # Every seeded series stays at 0 — no attempt was attributed.
+        assert f"{_upstream_count(out, 'success', '200')} 0" in out
+        assert f"{_upstream_count(out, 'retryable_error', 'none')} 0" in out
+
+    def test_dedup_flag_suppresses_fallback(self) -> None:
+        """A backend that records its own attempts opts the endpoint out."""
+        ctx = ProxyContext()
+        ctx.metadata[CTX_UPSTREAM_ATTEMPTS_RECORDED] = True
+        record_upstream_attempt_success(ctx)
+        record_upstream_attempt_failure(ctx, SwitchyardUpstreamError("boom"))
+        out = "\n".join(outcome_metrics.render_lines())
+        assert f"{_upstream_count(out, 'success', '200')} 0" in out
+        assert f"{_upstream_count(out, 'retryable_error', 'none')} 0" in out
+
+    async def test_latency_service_backend_sets_dedup_flag(self) -> None:
+        """The latency-service backend claims attempt accounting on its ctx."""
+        backend = _build_backend(_config("model-A"))
+        backend._clients["model-A"].acompletion = AsyncMock(return_value=_make_completion())
+        ctx = ProxyContext()
+        await backend.call(ctx, ChatRequest.openai_chat({
+            "model": "model-A",
+            "messages": [{"role": "user", "content": "hi"}],
+        }))
+        assert ctx.metadata.get(CTX_UPSTREAM_ATTEMPTS_RECORDED) is True
+        # It recorded exactly one attempt itself — and the flag would stop the
+        # endpoint fallback from adding a second.
+        out = "\n".join(outcome_metrics.render_lines())
+        assert f"{_upstream_count(out, 'success', '200')} 1" in out

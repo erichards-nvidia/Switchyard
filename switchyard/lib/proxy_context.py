@@ -55,6 +55,16 @@ CTX_UPSTREAM_HTTP_STATUS = "_upstream_http_status"
 #: dict — endpoints pass it through to the caller verbatim.
 CTX_UPSTREAM_HTTP_BODY = "_upstream_http_body"
 
+#: Set truthy by a backend that records its own per-attempt
+#: ``switchyard.lib.endpoints.outcome_metrics`` upstream-attempt counters
+#: (e.g. :class:`LatencyServiceLLMBackend`, which retries across endpoints and
+#: must count each attempt). When present, the endpoint layer skips its
+#: single-attempt fallback recording for this request so retry fan-out is not
+#: double-counted. Absent for the Rust native / passthrough / multi backends,
+#: which issue exactly one upstream attempt per call and have no Python retry
+#: loop — those rely on the endpoint fallback.
+CTX_UPSTREAM_ATTEMPTS_RECORDED = "_upstream_attempts_recorded"
+
 
 __all__ = [
     "CTX_CALLER_API_KEY",
@@ -64,6 +74,7 @@ __all__ = [
     "CTX_PROXY_ACTUAL_MODEL",
     "CTX_ROUTING",
     "CTX_TARGET_FORMAT",
+    "CTX_UPSTREAM_ATTEMPTS_RECORDED",
     "CTX_UPSTREAM_HTTP_BODY",
     "CTX_UPSTREAM_HTTP_STATUS",
     "ProxyContext",

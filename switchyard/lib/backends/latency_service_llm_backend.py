@@ -46,6 +46,7 @@ from switchyard.lib.endpoints.upstream_error_log import log_upstream_attempt_fai
 from switchyard.lib.llm_client import OpenAILLMClient
 from switchyard.lib.proxy_context import (
     CTX_CALLER_API_KEY,
+    CTX_UPSTREAM_ATTEMPTS_RECORDED,
     CTX_UPSTREAM_HTTP_BODY,
     CTX_UPSTREAM_HTTP_STATUS,
 )
@@ -339,6 +340,11 @@ class LatencyServiceLLMBackend(LLMBackend):
     # -- Request processing (hot path — no Latency Service call) ------------
 
     async def call(self, ctx: ProxyContext, request: ChatRequest) -> ChatResponse:
+        # This backend records its own per-attempt ``outcome_metrics`` counters
+        # below (one per failover attempt). Claim attempt accounting for this
+        # request so the endpoint-layer fallback in ``dispatch`` /
+        # ``handle_chain_exception`` does not double-count the retry fan-out.
+        ctx.metadata[CTX_UPSTREAM_ATTEMPTS_RECORDED] = True
         try:
             normalized = self._translation.request_to_any_of(
                 request, self.supported_request_types,

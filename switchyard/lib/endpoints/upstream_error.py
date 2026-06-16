@@ -18,7 +18,9 @@ from typing import TYPE_CHECKING, Literal
 
 from fastapi.responses import JSONResponse
 
+from switchyard.lib.endpoints import outcome_metrics
 from switchyard.lib.proxy_context import (
+    CTX_UPSTREAM_ATTEMPTS_RECORDED,
     CTX_UPSTREAM_HTTP_BODY,
     CTX_UPSTREAM_HTTP_STATUS,
 )
@@ -30,6 +32,51 @@ if TYPE_CHECKING:
 Inbound = Literal["anthropic", "openai", "openai-responses"]
 
 _log = logging.getLogger(__name__)
+
+
+def record_upstream_attempt_success(ctx: ProxyContext) -> None:
+    """Record one successful (HTTP 200) ``switchyard_upstream_attempts_total``.
+
+    The endpoint-layer fallback that wires the upstream-attempt counter for
+    every chain whose backend does not record per-attempt itself: the Rust
+    native / passthrough / multi backends issue exactly one upstream attempt
+    per call and have no Python retry loop, so one served client request maps
+    to one successful attempt observable here.
+
+    No-op when a backend already counted its own attempts
+    (:data:`CTX_UPSTREAM_ATTEMPTS_RECORDED` set) — e.g.
+    :class:`LatencyServiceLLMBackend`, whose retry fan-out must not be
+    double-counted here.
+    """
+    if ctx.metadata.get(CTX_UPSTREAM_ATTEMPTS_RECORDED):
+        return
+    outcome_metrics.record_upstream_attempt(200)
+
+
+def record_upstream_attempt_failure(ctx: ProxyContext, exc: BaseException) -> None:
+    """Record one failed ``switchyard_upstream_attempts_total`` when attributable.
+
+    Counts an attempt only for failures attributable to the upstream call — a
+    Python backend that stashed :data:`CTX_UPSTREAM_HTTP_STATUS`, or a Rust
+    backend's :class:`SwitchyardUpstreamError` (HTTP status carried verbatim;
+    a status-less upstream error is a network / pre-status failure recorded as
+    ``None`` → ``retryable_error``). Internal chain failures (translation,
+    processor, validation) are not upstream attempts and are skipped.
+
+    No-op when a backend already counted its own attempts
+    (:data:`CTX_UPSTREAM_ATTEMPTS_RECORDED` set).
+    """
+    if ctx.metadata.get(CTX_UPSTREAM_ATTEMPTS_RECORDED):
+        return
+    status = ctx.metadata.get(CTX_UPSTREAM_HTTP_STATUS)
+    if isinstance(status, int):
+        outcome_metrics.record_upstream_attempt(status)
+        return
+    if isinstance(exc, SwitchyardUpstreamError):
+        rust_status = getattr(exc, "status_code", None)
+        outcome_metrics.record_upstream_attempt(
+            rust_status if isinstance(rust_status, int) else None
+        )
 
 
 def upstream_response_from_ctx(
@@ -158,6 +205,7 @@ def handle_chain_exception(
     log_msg: str,
 ) -> JSONResponse:
     """Handle an unexpected chain exception: check for upstream status, log, and return envelope."""
+    record_upstream_attempt_failure(ctx, exc)
     upstream = upstream_response_from_ctx(ctx, inbound=inbound, exc=exc)
     if upstream is not None:
         return upstream

@@ -8,6 +8,7 @@ from typing import Any, cast
 
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
+from switchyard.lib.endpoints.upstream_error import record_upstream_attempt_success
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.roles import TranslatedResponse
 from switchyard.lib.route_table import RouteTable
@@ -64,11 +65,16 @@ async def dispatch_chat_request(
         try:
             table_chain = app_state.lookup_switchyard(model)
         except KeyError:
+            # No upstream call happened — a 404 is not an upstream attempt.
             return model_not_found_response(model)
-        return await table_chain.call(chat_request, ctx=ctx)
+        result = await table_chain.call(chat_request, ctx=ctx)
+        record_upstream_attempt_success(ctx)
+        return result
 
     chain: Any = app_state
-    return cast(TranslatedResponse, await chain.call(chat_request, ctx=ctx))
+    result = cast(TranslatedResponse, await chain.call(chat_request, ctx=ctx))
+    record_upstream_attempt_success(ctx)
+    return result
 
 
 def model_entries(app_state: object) -> list[dict[str, Any]]:
