@@ -87,6 +87,27 @@ uv run --no-sync python benchmark/prepare_harbor_dataset.py \
 The pinned versions live in `benchmark/agent-versions.env`. To prepare a different Harbor dataset,
 see [Benchmark Datasets](DATASETS.md).
 
+Terminal-Bench 2.0 is supported through the same generated local proxy dataset path. The
+TB2 export keeps model/tool egress on the closed-book path while allowlisting the package and data
+sources required by the official Oracle solutions.
+
+```bash
+uv run --no-sync python benchmark/prepare_harbor_dataset.py \
+  --source-dataset terminal-bench/terminal-bench-2 \
+  --output-dir benchmark/datasets/terminal-bench-2-closed-book \
+  --overwrite
+```
+
+SWE-Bench Pro is supported with the Harbor dataset `cais/swebenchpro`. The generated dataset uses
+the same pinned-agent and closed-book proxy path without opening dataset-specific agent egress.
+
+```bash
+uv run --no-sync python benchmark/prepare_harbor_dataset.py \
+  --source-dataset cais/swebenchpro \
+  --output-dir benchmark/datasets/swebenchpro-closed-book \
+  --overwrite
+```
+
 ## Run Without Switchyard
 
 Omit `--routing-profiles` to fully disable Switchyard. The runner still creates the benchmark

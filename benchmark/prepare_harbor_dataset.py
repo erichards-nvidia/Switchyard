@@ -30,6 +30,44 @@ DEFAULT_OUTPUT_DIR = SCRIPT_DIR / "datasets" / "openthoughts-tblite-closed-book"
 AGENT_VERSIONS_FILE = SCRIPT_DIR / "agent-versions.env"
 PROXY_ASSET_DIR = SCRIPT_DIR / "closed_book_proxy" / "proxy"
 AGENT_ENTRYPOINT = "switchyard-agent-entrypoint.sh"
+TERMINAL_BENCH_2_SOURCE_DATASET = "terminal-bench/terminal-bench-2"
+TERMINAL_BENCH_2_PROXY_ALLOWLIST_HOSTS = (
+    "api.github.com",
+    "api.launchpad.net",
+    "archive.ubuntu.com",
+    "cloud.r-project.org",
+    "coq.inria.fr",
+    "codeload.github.com",
+    "data.rcsb.org",
+    "deb.debian.org",
+    "download.pytorch.org",
+    "download-r2.pytorch.org",
+    "download.qemu.org",
+    "files.pythonhosted.org",
+    "github.com",
+    "githubusercontent.com",
+    "gitlab.inria.fr",
+    "hf.co",
+    "hf.space",
+    "huggingface.co",
+    "keyserver.ubuntu.com",
+    "objects.githubusercontent.com",
+    "ocaml.org",
+    "opam.ocaml.org",
+    "ports.ubuntu.com",
+    "ppa.launchpadcontent.net",
+    "pubchem.ncbi.nlm.nih.gov",
+    "pypi.org",
+    "pypi.python.org",
+    "release-assets.githubusercontent.com",
+    "security.ubuntu.com",
+    "storage.googleapis.com",
+    "transfer.xethub.hf.co",
+    "www.cs.toronto.edu",
+    "www.fpbase.org",
+    "www.povray.org",
+    "www.rcsb.org",
+)
 
 
 def _iso_timestamp() -> str:
@@ -74,10 +112,30 @@ def _task_dirs(dataset_root: Path) -> list[Path]:
     return sorted(path.parent for path in dataset_root.rglob("task.toml"))
 
 
+def _exported_dataset_candidates(download_root: Path, source_dataset: str) -> list[Path]:
+    source_name = source_dataset.split("@", 1)[0]
+    names = [
+        source_name.split("/")[-1],
+        source_name.replace("/", "__"),
+        source_name,
+    ]
+    candidates: list[Path] = []
+    for name in names:
+        candidate = download_root / name
+        if candidate not in candidates:
+            candidates.append(candidate)
+    return candidates
+
+
+def _proxy_allowlist_hosts_for_dataset(source_dataset: str) -> tuple[str, ...]:
+    source_name = source_dataset.split("@", 1)[0]
+    if source_name == TERMINAL_BENCH_2_SOURCE_DATASET:
+        return TERMINAL_BENCH_2_PROXY_ALLOWLIST_HOSTS
+    return ()
+
+
 def _find_exported_dataset_root(download_root: Path, source_dataset: str) -> Path:
-    expected = source_dataset.split("@", 1)[0].replace("/", "__")
-    candidates = [download_root / expected, download_root / source_dataset.split("@", 1)[0]]
-    for candidate in candidates:
+    for candidate in _exported_dataset_candidates(download_root, source_dataset):
         if candidate.is_dir() and _task_dirs(candidate):
             return candidate
 
@@ -150,6 +208,14 @@ RUN set -eux; \\
         aarch64|arm64) node_arch="arm64" ;; \\
         *) echo "Unsupported Node.js architecture: $arch" >&2; exit 1 ;; \\
     esac; \\
+    rm -rf \\
+        /usr/local/bin/node \\
+        /usr/local/bin/npm \\
+        /usr/local/bin/npx \\
+        /usr/local/bin/corepack \\
+        /usr/local/include/node \\
+        /usr/local/lib/node_modules/npm \\
+        /usr/local/lib/node_modules/corepack; \\
     curl -fsSL "https://nodejs.org/dist/v{node_version}/node-v{node_version}-linux-$node_arch.tar.gz" -o /tmp/node.tgz; \\
     tar -xzf /tmp/node.tgz -C /usr/local --strip-components=1; \\
     rm -f /tmp/node.tgz; \\
@@ -264,7 +330,16 @@ def _merge_networks(existing: Any, network: str) -> list[str]:
     return networks
 
 
-def _merge_compose(task_dir: Path) -> dict[str, Any]:
+def _append_proxy_allowlist(proxy_assets: Path, hosts: tuple[str, ...]) -> None:
+    if not hosts:
+        return
+    allowlist_path = proxy_assets / "allowlist-base.txt"
+    base = allowlist_path.read_text().rstrip()
+    additions = "\n".join(dict.fromkeys(hosts))
+    allowlist_path.write_text(f"{base}\n\n# Dataset-required package and data sources.\n{additions}\n")
+
+
+def _merge_compose(task_dir: Path, proxy_allowlist_hosts: tuple[str, ...]) -> dict[str, Any]:
     if yaml is None:
         raise RuntimeError("PyYAML is required to generate closed-book docker-compose overrides")
 
@@ -286,6 +361,7 @@ def _merge_compose(task_dir: Path) -> dict[str, Any]:
     if proxy_assets.exists():
         shutil.rmtree(proxy_assets)
     shutil.copytree(PROXY_ASSET_DIR, proxy_assets)
+    _append_proxy_allowlist(proxy_assets, proxy_allowlist_hosts)
 
     main = services.setdefault("main", {})
     if not isinstance(main, dict):
@@ -402,9 +478,10 @@ def prepare_dataset(
 
     tasks = []
     proxy_digest = _path_digest(PROXY_ASSET_DIR)
+    proxy_allowlist_hosts = _proxy_allowlist_hosts_for_dataset(source_dataset)
     for task_dir in _task_dirs(output_dir):
         image = _rewrite_task_image(task_dir, pins)
-        compose = _merge_compose(task_dir)
+        compose = _merge_compose(task_dir, proxy_allowlist_hosts)
         tasks.append(
             {
                 "name": task_dir.name,
@@ -426,6 +503,7 @@ def prepare_dataset(
             "gateway_enforcement": "docker-compose sidecar proxy",
             "verifier_egress": "open-via-authenticated-proxy",
             "proxy_asset_digest": proxy_digest,
+            "proxy_allowlist_hosts": list(proxy_allowlist_hosts),
             "proxy_strip_log_path": "/etc/proxy-public/strip.jsonl",
             "agent_internal_network": "agent-internal",
             "proxy_egress_network": "proxy-egress",

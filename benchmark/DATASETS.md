@@ -26,12 +26,24 @@ that file before launch.
 
 ## Generate Another Dataset
 
-Download and rewrite another registry dataset:
+Download and rewrite Terminal-Bench 2.0 from Harbor. The generated proxy allowlist includes
+the package and data sources needed by the official Oracle solutions:
 
 ```bash
 uv run --no-sync python benchmark/prepare_harbor_dataset.py \
-  --source-dataset terminal-bench@2.0 \
-  --output-dir benchmark/datasets/terminal-bench-closed-book \
+  --source-dataset terminal-bench/terminal-bench-2 \
+  --output-dir benchmark/datasets/terminal-bench-2-closed-book \
+  --overwrite
+```
+
+Download and rewrite SWE-Bench Pro from Harbor. The Harbor dataset id is `cais/swebenchpro`; the
+generated dataset keeps the closed-book proxy topology without opening dataset-specific agent
+egress:
+
+```bash
+uv run --no-sync python benchmark/prepare_harbor_dataset.py \
+  --source-dataset cais/swebenchpro \
+  --output-dir benchmark/datasets/swebenchpro-closed-book \
   --overwrite
 ```
 
@@ -39,9 +51,9 @@ Rewrite an already exported dataset:
 
 ```bash
 uv run --no-sync python benchmark/prepare_harbor_dataset.py \
-  --source-dataset terminal-bench@2.0 \
-  --source-dir /path/to/exported/terminal-bench \
-  --output-dir benchmark/datasets/terminal-bench-closed-book \
+  --source-dataset terminal-bench/terminal-bench-2 \
+  --source-dir /path/to/exported/terminal-bench-2 \
+  --output-dir benchmark/datasets/terminal-bench-2-closed-book \
   --overwrite
 ```
 
@@ -59,7 +71,7 @@ Pass the generated directory to the runner:
 
 ```bash
 bash benchmark/run-baseline.sh \
-  --harbor-path benchmark/datasets/terminal-bench-closed-book \
+  --harbor-path benchmark/datasets/terminal-bench-2-closed-book \
   --routing-profiles benchmark/routing-profiles/tb-lite-llm-classifier-opus-nemotron-gemini.yaml \
   --model switchyard \
   --agent codex \
@@ -101,7 +113,7 @@ For non-TB datasets, inspect generated Dockerfiles before a full run:
 
 ```bash
 rg -n "SWITCHYARD_PREBAKED_AGENT_VERSIONS|npm install -g|USER " \
-  benchmark/datasets/terminal-bench-closed-book
+  benchmark/datasets/terminal-bench-2-closed-book
 ```
 
 If an original Dockerfile switches to a non-root user before the end, the appended install layer may

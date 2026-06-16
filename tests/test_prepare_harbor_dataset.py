@@ -33,16 +33,121 @@ def _write_task(root: Path, name: str, task_toml: str, dockerfile: str | None = 
     return task
 
 
-def _prepare(tmp_path: Path, source: Path) -> Path:
+def _prepare(
+    tmp_path: Path,
+    source: Path,
+    *,
+    source_dataset: str = "openthoughts-tblite@2.0",
+) -> Path:
     module = _load_generator_module()
     output = tmp_path / "prepared"
     return module.prepare_dataset(
-        source_dataset="openthoughts-tblite@2.0",
+        source_dataset=source_dataset,
         source_dir=source,
         output_dir=output,
         harbor_command="harbor",
         overwrite=False,
     )
+
+
+def test_find_exported_dataset_root_uses_harbor_package_short_name(tmp_path: Path) -> None:
+    module = _load_generator_module()
+    download_root = tmp_path / "_downloads"
+    _write_task(download_root / "terminal-bench-2", "example-task", "[environment]\n")
+
+    found = module._find_exported_dataset_root(
+        download_root,
+        "terminal-bench/terminal-bench-2",
+    )
+
+    assert found == download_root / "terminal-bench-2"
+
+
+def test_find_exported_dataset_root_keeps_legacy_dataset_name(tmp_path: Path) -> None:
+    module = _load_generator_module()
+    download_root = tmp_path / "_downloads"
+    _write_task(download_root / "openthoughts-tblite", "example-task", "[environment]\n")
+
+    found = module._find_exported_dataset_root(download_root, "openthoughts-tblite@2.0")
+
+    assert found == download_root / "openthoughts-tblite"
+
+
+def test_find_exported_dataset_root_ignores_other_exported_datasets(tmp_path: Path) -> None:
+    module = _load_generator_module()
+    download_root = tmp_path / "_downloads"
+    _write_task(download_root / "openthoughts-tblite", "lite-task", "[environment]\n")
+    _write_task(download_root / "terminal-bench-2", "tb2-task", "[environment]\n")
+
+    found = module._find_exported_dataset_root(
+        download_root,
+        "terminal-bench/terminal-bench-2",
+    )
+
+    assert found == download_root / "terminal-bench-2"
+
+
+def test_terminal_bench_2_dataset_adds_proxy_allowlist_hosts(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    _write_task(source, "tb2-task", "[environment]\n", "FROM ubuntu:22.04\n")
+
+    output = _prepare(
+        tmp_path,
+        source,
+        source_dataset="terminal-bench/terminal-bench-2",
+    )
+    allowlist = (output / "tb2-task" / "environment" / "proxy" / "allowlist-base.txt").read_text()
+    manifest = json.loads((output / "switchyard_dataset_manifest.json").read_text())
+
+    for host in (
+        "archive.ubuntu.com",
+        "deb.debian.org",
+        "pypi.org",
+        "files.pythonhosted.org",
+        "github.com",
+        "huggingface.co",
+        "download.pytorch.org",
+        "download-r2.pytorch.org",
+        "cloud.r-project.org",
+        "www.cs.toronto.edu",
+        "www.rcsb.org",
+    ):
+        assert host in allowlist
+        assert host in manifest["closed_book"]["proxy_allowlist_hosts"]
+
+
+def test_swe_bench_pro_dataset_keeps_agent_proxy_allowlist_empty(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    _write_task(source, "swe-task", "[environment]\n", "FROM ubuntu:22.04\n")
+
+    output = _prepare(
+        tmp_path,
+        source,
+        source_dataset="cais/swebenchpro",
+    )
+    allowlist = (output / "swe-task" / "environment" / "proxy" / "allowlist-base.txt").read_text()
+    manifest = json.loads((output / "switchyard_dataset_manifest.json").read_text())
+
+    for host in (
+        "pypi.org",
+        "github.com",
+        "registry.npmjs.org",
+    ):
+        assert host not in allowlist
+    assert manifest["closed_book"]["proxy_allowlist_hosts"] == []
+
+
+def test_legacy_dataset_keeps_proxy_allowlist_empty(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    _write_task(source, "lite-task", "[environment]\n", "FROM ubuntu:22.04\n")
+
+    output = _prepare(tmp_path, source)
+    allowlist = (output / "lite-task" / "environment" / "proxy" / "allowlist-base.txt").read_text()
+    manifest = json.loads((output / "switchyard_dataset_manifest.json").read_text())
+
+    assert "pypi.org" not in allowlist
+    assert "archive.ubuntu.com" not in allowlist
+    assert manifest["closed_book"]["proxy_allowlist_hosts"] == []
 
 
 def test_prebuilt_docker_image_task_becomes_derived_dockerfile(tmp_path: Path) -> None:
@@ -78,6 +183,7 @@ def test_dockerfile_only_task_gets_prebake_layer(tmp_path: Path) -> None:
 
     assert dockerfile.startswith("FROM ubuntu:22.04\nRUN echo task\n")
     assert "SWITCHYARD_PREBAKED_AGENT_VERSIONS" in dockerfile
+    assert "/usr/local/lib/node_modules/npm" in dockerfile
     assert "node-v20.11.1-linux-$node_arch.tar.gz" in dockerfile
 
 
