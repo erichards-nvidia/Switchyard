@@ -27,13 +27,15 @@ Typed, composable LLM routing and format translation for Python. Route traffic b
 ### Install from source local user (requires uv)
 
 ```bash
-git clone git@github.com/NVIDIA-dev/switchyard.git
+git clone git@github.com:NVIDIA-dev/switchyard.git
+cd switchyard
 uv tool install --editable '.[server,cli]'
 ```
 
 ### Install from source contributors (requires uv)
 ```bash
-git clone git@github.com/NVIDIA-dev/switchyard.git
+git clone git@github.com:NVIDIA-dev/switchyard.git
+cd switchyard
 uv sync
 uv run switchyard ...
 ```
