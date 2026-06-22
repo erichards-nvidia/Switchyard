@@ -61,6 +61,7 @@ from switchyard.cli.launchers.launcher_runtime import (
 )
 from switchyard.cli.launchers.live_stats_footer import LiveStatsFooter
 from switchyard.cli.launchers.proxy_health_monitor import ProxyHealthMonitor
+from switchyard.cli.launchers.session_summary import print_session_summary
 from switchyard.cli.route_bundle import (
     load_route_bundle_table,
 )
@@ -394,6 +395,7 @@ def _run_claude_with_switchyard(
             intake=intake,
         )
     finally:
+        print_session_summary(stats)
         server.should_exit = True
         thread.join(timeout=_SHUTDOWN_JOIN_S)
 
