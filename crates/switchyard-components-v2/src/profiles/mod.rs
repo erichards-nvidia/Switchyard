@@ -3,6 +3,7 @@
 
 //! Profile implementations in the flatter components-v2 design.
 
+mod cascade;
 mod latency_service;
 mod macros;
 mod noop;
@@ -10,6 +11,10 @@ mod passthrough;
 mod profile_types;
 mod random_routing;
 
+pub use cascade::{
+    CascadeClassifierConfig, CascadeDecision, CascadeDecisionSource, CascadePickerMode,
+    CascadeProcessedRequest, CascadeProfile, CascadeProfileConfig, CascadeTier,
+};
 pub use latency_service::{
     EndpointHealth, EndpointHealthStatus, LatencyServiceProcessedRequest, LatencyServiceProfile,
     LatencyServiceProfileConfig, SelectedTarget,

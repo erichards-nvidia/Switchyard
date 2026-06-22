@@ -7,7 +7,8 @@
 Exposed as the ``switchyard`` console script.
 
 Subcommands:
-    serve           Serve a routing-profile YAML bundle as model-keyed chains.
+    serve           Serve a v2 profile config (--config) as model-keyed
+                    profiles.
     launch claude   Spawn Claude Code against a proxy. Single model
                     (``--model``) or full routing via ``--routing-profiles``.
                     Pair with ``--smoke`` to run a one-shot harness round-trip
@@ -25,7 +26,12 @@ Subcommands:
 
 Examples::
 
-    # --routing-profiles is a global flag (use -- to separate from the subcommand)
+    # v2 profile config (primary serve path): each profile id + target id
+    # becomes a model on GET /v1/models, selectable with --model <id>.
+    switchyard serve --config profiles.yaml --port 4000
+
+    # Deprecated: --routing-profiles is a global flag
+    # (use -- to separate from the subcommand)
     switchyard --routing-profiles routes.yaml -- serve --port 4000
     switchyard --routing-profiles dev.yaml -- serve --port 4001
     switchyard --routing-profiles profiles.yaml -- launch claude
@@ -43,14 +49,12 @@ Examples::
     # Forwarding args to the launched tool (second -- after the subcommand)
     switchyard --routing-profiles profiles.yaml -- launch claude -- --no-auto-approve
 
-Routing policies that used to be top-level CLI verbs (``passthrough``,
+Legacy routing policies that used to be top-level CLI verbs (``passthrough``,
 ``random-routing``, ``routellm``, ``latency-service``) and launcher flags
 (``--routing``, ``--weak-model``, ``--strong-probability``, ``--preset``)
-are now expressed in routing-profile YAML files. ``serve`` and launchers
-parse the YAML into profile-backed runtimes.
+are expressed in deprecated routing-profile YAML files. ``serve`` and
+launchers still parse the YAML into profile-backed runtimes.
 """
-
-from __future__ import annotations
 
 import argparse
 import logging
@@ -59,7 +63,8 @@ import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
-from typing import Any
+from inspect import signature
+from typing import Any, cast
 
 from switchyard.cli.command_utils import (
     quiet_dependency_loggers as _quiet_dependency_loggers,
@@ -100,13 +105,86 @@ logger = logging.getLogger(__name__)
 _DEFAULT_INFERENCE_HUB_BASE_URL = DEFAULT_INFERENCE_HUB_BASE_URL
 _CANONICAL_INTAKE_ENABLE_FLAG = "--intake-enabled"
 _DEPRECATED_INTAKE_ENABLE_FLAG = "--enable-intake"
+_DEPRECATED_ROUTING_PROFILES_FLAG = "--routing-profiles"
+_ARGPARSE_ACTION_SUPPORTS_DEPRECATED = (
+    "deprecated" in signature(argparse.Action.__init__).parameters
+)
+
+
+def _print_deprecation_warning(
+    subject: str,
+    details: tuple[str, ...] = (),
+) -> None:
+    """Print a concise, readable CLI deprecation warning to stderr."""
+    print(f"warning: {subject} is deprecated.", file=sys.stderr)
+    for detail in details:
+        print(f"  {detail}", file=sys.stderr)
+
+
+def _warn_deprecated_routing_profiles() -> None:
+    _print_deprecation_warning(
+        _DEPRECATED_ROUTING_PROFILES_FLAG,
+        details=(
+            "Prefer v2 profile configs with `switchyard serve --config PATH`.",
+            "Legacy route bundles still run for now, but this flag will be removed in a future release.",
+        ),
+    )
+
+
+def _warn_deprecated_saved_route_bundle() -> None:
+    _print_deprecation_warning(
+        "saved routing-profile bundle",
+        details=(
+            "Prefer v2 profile configs with `switchyard serve --config PATH`.",
+            "Clear the saved bundle with `switchyard --routing-profiles '' -- configure`.",
+        ),
+    )
+
+
+def _warn_deprecated_python_profile_server(python_profiles: Sequence[str]) -> None:
+    _print_deprecation_warning(
+        "Python-defined profile serving",
+        details=(
+            "This config is using the Python FastAPI adapter.",
+            f"Python profile(s): {', '.join(python_profiles)}.",
+            "Prefer Rust-defined components-v2 profiles for new serve configs.",
+        ),
+    )
 
 
 class _IntakeEnabledAction(argparse.Action):
     """Store the normalized Intake enable flag and warn on the deprecated alias."""
 
-    def __init__(self, option_strings: Sequence[str], dest: str, **kwargs: Any) -> None:
-        super().__init__(option_strings, dest, nargs=0, **kwargs)
+    def __init__(
+        self,
+        option_strings: Sequence[str],
+        dest: str,
+        nargs: int | str | None = None,
+        const: Any = None,
+        default: Any = None,
+        type: Any = None,
+        choices: Any = None,
+        required: bool = False,
+        help: str | None = None,
+        metavar: str | tuple[str, ...] | None = None,
+        deprecated: bool = False,
+    ) -> None:
+        del nargs
+        action_kwargs: dict[str, Any] = {
+            "option_strings": option_strings,
+            "dest": dest,
+            "nargs": 0,
+            "const": const,
+            "default": default,
+            "type": type,
+            "choices": choices,
+            "required": required,
+            "help": help,
+            "metavar": metavar,
+        }
+        if _ARGPARSE_ACTION_SUPPORTS_DEPRECATED:
+            action_kwargs["deprecated"] = deprecated
+        super().__init__(**action_kwargs)
 
     def __call__(
         self,
@@ -124,7 +202,7 @@ class _IntakeEnabledAction(argparse.Action):
         setattr(namespace, self.dest, True)
 
 
-def _add_intake_enabled_arg(parser: argparse.ArgumentParser, *, help_text: str) -> None:
+def _add_intake_enabled_arg(parser: argparse.ArgumentParser, help_text: str) -> None:
     parser.add_argument(
         _CANONICAL_INTAKE_ENABLE_FLAG,
         _DEPRECATED_INTAKE_ENABLE_FLAG,
@@ -324,7 +402,7 @@ def _cmd_launch_openclaw(args: argparse.Namespace) -> None:
 
 
 def _cmd_serve(args: argparse.Namespace) -> None:
-    """Serve a Python YAML route bundle."""
+    """Serve a v2 profile config or a legacy route bundle."""
     from switchyard.cli.config.user_config import load_user_config
     from switchyard.cli.route_bundle import build_route_bundle_table
 
@@ -358,6 +436,7 @@ def _cmd_serve(args: argparse.Namespace) -> None:
         # YAML parse step and feed them straight into the dict-driven
         # entrypoint. Env-var references inside the dict expand inside
         # build_route_bundle_table on each run.
+        _warn_deprecated_saved_route_bundle()
         table = build_route_bundle_table(
             saved,
             pre_routing_request_processors=request_processors,
@@ -373,7 +452,7 @@ def _cmd_serve(args: argparse.Namespace) -> None:
 
 
 def _cmd_serve_profile_config(args: argparse.Namespace) -> None:
-    """Serve a components-v2 profile config through the Rust server."""
+    """Serve a components-v2 profile config."""
     if args.routing_profiles:
         raise SystemExit(
             "serve --config cannot be combined with --routing-profiles; "
@@ -381,7 +460,7 @@ def _cmd_serve_profile_config(args: argparse.Namespace) -> None:
         )
     if args.inbound is not None:
         raise SystemExit(
-            "serve --config uses the Rust profile server and always exposes "
+            "serve --config always exposes "
             "OpenAI, Anthropic, and Responses endpoints; omit --inbound."
         )
     if args.reload:
@@ -404,6 +483,21 @@ def _cmd_serve_profile_config(args: argparse.Namespace) -> None:
             "logger to. Use serve --routing-profiles for local RL trace logging."
         )
 
+    # Inspect first so files containing only Rust-defined profiles can use the
+    # Rust server path, while files with Python-defined profiles use FastAPI.
+    from switchyard.lib.profiles.loader import python_profile_ids
+
+    try:
+        python_profiles = python_profile_ids(args.config)
+    except Exception as exc:
+        raise SystemExit(
+            "serve --config: failed to inspect profile config for "
+            f"Python-defined profiles: {exc}"
+        ) from exc
+    if python_profiles:
+        _cmd_serve_mixed_profile_config(args, python_profiles)
+        return
+
     from switchyard_rust.server import run_profile_server
 
     port = args.port if isinstance(args.port, int) else resolve_port()
@@ -412,6 +506,71 @@ def _cmd_serve_profile_config(args: argparse.Namespace) -> None:
         args.config,
     )
     run_profile_server(args.config, args.host, port)
+
+
+def _cmd_serve_mixed_profile_config(
+    args: argparse.Namespace,
+    python_profiles: list[str],
+) -> None:
+    """Serve a config containing Python-defined profiles through FastAPI."""
+    _warn_deprecated_python_profile_server(python_profiles)
+    table = _profile_config_route_table(args.config)
+    logger.info(
+        "Switchyard profile config loaded from %s with Python-defined profile(s): %s",
+        args.config,
+        ", ".join(python_profiles),
+    )
+    build_and_serve(args, table, inbound_default="both")
+
+
+def _profile_config_route_table(config_path: str) -> Any:
+    from switchyard.lib.profiles import PassthroughProfileConfig, ProfileSwitchyard
+    from switchyard.lib.profiles.loader import load_profiles_and_targets
+    from switchyard.lib.route_table import RouteTable
+
+    profiles, targets = load_profiles_and_targets(config_path)
+    table = RouteTable()
+    for profile_id, profile in profiles.items():
+        _register_profile_config_model(
+            table,
+            profile_id,
+            ProfileSwitchyard(cast(Any, profile)),
+            kind="profile",
+        )
+    for target_id, target in targets.items():
+        target_switchyard = ProfileSwitchyard(PassthroughProfileConfig(target=target).build())
+        _register_profile_config_model(
+            table,
+            target_id,
+            target_switchyard,
+            kind="target",
+        )
+        if target.model != target_id:
+            _register_profile_config_model(
+                table,
+                target.model,
+                target_switchyard,
+                kind="target-model",
+            )
+    return table
+
+
+def _register_profile_config_model(
+    table: Any,
+    model_id: str,
+    switchyard: Any,
+    kind: str,
+) -> None:
+    if model_id in table.registered_models():
+        raise SystemExit(
+            f"serve --config: duplicate public model id {model_id!r} while "
+            "registering profile config routes."
+        )
+    table.register(
+        model_id,
+        switchyard,
+        metadata={"switchyard": {"source": "profile-config", "kind": kind}},
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -700,9 +859,9 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="PATH",
         help=(
-            "Path to a routing-profiles YAML file. Applies to serve, launch, "
-            "and configure (saves it as the default). Separate from the "
-            "subcommand with -- for clarity: "
+            "Deprecated path to a routing-profiles YAML file. Applies to "
+            "serve, launch, and configure (saves it as the default). Separate "
+            "from the subcommand with -- for clarity: "
             "switchyard --routing-profiles dev.yaml -- launch claude"
         ),
     )
@@ -732,10 +891,11 @@ def _build_parser() -> argparse.ArgumentParser:
     # -- serve --
     serve = subparsers.add_parser(
         "serve",
-        help="Serve a route bundle or components-v2 profile config",
+        help="Serve a v2 profile config (--config)",
         description=(
-            "Serve a Python route-bundle YAML via --routing-profiles, or a "
-            "components-v2 profile config via serve --config."
+            "Serve a Switchyard v2 profile config via serve --config: one "
+            "YAML/JSON/TOML file of endpoints, targets, and profiles; each "
+            "profile id and target id is exposed on GET /v1/models."
         ),
     )
     add_transport_args(serve)
@@ -745,7 +905,12 @@ def _build_parser() -> argparse.ArgumentParser:
         dest="config",
         default=None,
         metavar="PATH",
-        help="Path to a Switchyard profile config file (YAML, JSON, or TOML).",
+        help=(
+            "Path to a Switchyard v2 profile config (YAML, JSON, or TOML). "
+            "Files containing only Rust-defined profiles use the Rust profile "
+            "server; files with Python-defined profiles use the Python FastAPI "
+            "adapter."
+        ),
     )
     serve.add_argument(
         "--workers", "-w", type=int,
@@ -1246,6 +1411,9 @@ def main() -> None:
     except ValueError:
         pass
     args = parser.parse_args(argv)
+
+    if args.routing_profiles is not None:
+        _warn_deprecated_routing_profiles()
 
     if not hasattr(args, "func"):
         parser.print_help()

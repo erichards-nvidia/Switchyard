@@ -3,8 +3,6 @@
 
 """Tests for CLI reference documentation drift."""
 
-from __future__ import annotations
-
 import argparse
 from collections.abc import Callable
 from pathlib import Path
@@ -63,6 +61,18 @@ def test_cli_reference_documents_every_serve_flag() -> None:
     assert not missing, (
         "docs/CLI_REFERENCE.md serve section missing flags: " + ", ".join(missing)
     )
+
+
+def test_cli_reference_serve_overview_points_to_config_path() -> None:
+    serve_row = next(
+        line
+        for line in CLI_REFERENCE.read_text().splitlines()
+        if line.startswith("| [`serve`](#switchyard-serve)")
+    )
+
+    assert "`serve --config`" in serve_row
+    assert "--routing-profiles" not in serve_row
+    assert "inbound format" not in serve_row.lower()
 
 
 def test_cli_reference_marks_serve_inbound_as_noop() -> None:

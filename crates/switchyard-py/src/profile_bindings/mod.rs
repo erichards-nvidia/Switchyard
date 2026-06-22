@@ -28,7 +28,7 @@ use pyo3::types::PyDict;
 use switchyard_components_v2::{
     parse_profile_config_path as parse_v2_profile_config_path,
     parse_profile_config_str as parse_v2_profile_config_str, Profile, ProfileConfigDocument,
-    ProfileConfigFormat, ProfileConfigPlan, ProfileInput, RequestMetadata,
+    ProfileConfigFormat, ProfileConfigPlan, ProfileInput,
 };
 use switchyard_core::{LlmTargetId, ProfileId, SwitchyardError};
 
@@ -36,6 +36,9 @@ use crate::component_bindings::config::PyLlmTarget;
 use crate::core_bindings::request::PyChatRequest;
 use crate::core_bindings::response::PyChatResponse;
 use crate::errors::py_core_error;
+use crate::py_serde::value_to_python;
+
+use self::typed::PyProfileRequestMetadata;
 
 /// Parsed components-v2 profile config document.
 #[pyclass(name = "ProfileConfigDocument", frozen, skip_from_py_object)]
@@ -46,6 +49,43 @@ struct PyProfileConfigDocument {
 
 #[pymethods]
 impl PyProfileConfigDocument {
+    /// Return parsed profile IDs in deterministic order.
+    fn profile_ids(&self) -> Vec<String> {
+        self.inner
+            .profile_ids()
+            .map(|profile_id| profile_id.as_str().to_string())
+            .collect()
+    }
+
+    /// Return a parsed profile's type discriminator, or `None`.
+    fn profile_type(&self, profile_id: &str) -> PyResult<Option<String>> {
+        let profile_id = parse_profile_id(profile_id)?;
+        Ok(self
+            .inner
+            .profile_type(&profile_id)
+            .map(std::borrow::ToOwned::to_owned))
+    }
+
+    /// Return a parsed profile's body without the `type` discriminator.
+    fn profile_body(&self, py: Python<'_>, profile_id: &str) -> PyResult<Option<Py<PyAny>>> {
+        let profile_id = parse_profile_id(profile_id)?;
+        self.inner
+            .profile_body(&profile_id)
+            .map(|body| value_to_python(py, body))
+            .transpose()
+    }
+
+    /// Return a copy with selected profiles removed before resolution.
+    fn without_profiles(&self, profile_ids: Vec<String>) -> PyResult<Self> {
+        let profile_ids = profile_ids
+            .iter()
+            .map(|profile_id| parse_profile_id(profile_id))
+            .collect::<PyResult<Vec<_>>>()?;
+        Ok(Self {
+            inner: self.inner.without_profiles(&profile_ids),
+        })
+    }
+
     /// Resolve endpoint/target references and validate profile-owned configs.
     fn resolve(&self) -> PyResult<PyProfileConfigPlan> {
         self.inner
@@ -173,23 +213,21 @@ impl PyProfile {
     }
 
     /// Execute the full profile-owned request lifecycle.
+    #[pyo3(signature = (request, metadata=None))]
     fn run<'py>(
         &self,
         py: Python<'py>,
         request: PyRef<'_, PyChatRequest>,
+        metadata: Option<PyRef<'_, PyProfileRequestMetadata>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let profile = Arc::clone(&self.inner);
         let request = request.clone_core();
+        let metadata = metadata
+            .map(|metadata| metadata.clone_core())
+            .unwrap_or_default();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            // The erased profile is the metadata-free generic entry point used by
-            // config plans and servers; callers that need to supply endpoint
-            // metadata use the typed per-profile runtimes, whose `run`/`process`
-            // accept a `metadata` argument.
             let response = profile
-                .run(ProfileInput {
-                    request,
-                    metadata: RequestMetadata::default(),
-                })
+                .run(ProfileInput { request, metadata })
                 .await
                 .map_err(py_core_error)?;
             Python::attach(|py| {

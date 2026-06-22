@@ -4,8 +4,9 @@
 //! Typed request input bindings shared by Rust and Python profile runtimes.
 //!
 //! Concrete profile config/runtime bindings intentionally live outside this
-//! module now. Python owns its profile authoring API, while the Rust config-file
-//! path exposes profiles through the erased `Profile` runtime in `mod.rs`.
+//! module now. Python owns its profile authoring API, while the profile-config
+//! loader exposes Rust-defined profiles through the erased `Profile` runtime in
+//! `mod.rs`.
 
 use std::collections::BTreeMap;
 
@@ -30,7 +31,7 @@ impl PyProfileRequestMetadata {
         Self { inner }
     }
 
-    fn clone_core(&self) -> RequestMetadata {
+    pub(crate) fn clone_core(&self) -> RequestMetadata {
         self.inner.clone()
     }
 }

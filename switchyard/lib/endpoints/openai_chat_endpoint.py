@@ -20,12 +20,10 @@ Streaming contract:
   :func:`iter_chat_completion_sse`.
 """
 
-from __future__ import annotations
-
 import logging
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Body, Request
+from fastapi import APIRouter, Body, FastAPI, Request
 from fastapi.responses import Response
 
 from switchyard.lib.endpoints.base import Endpoint as NemoSwitchyardEndpoint
@@ -42,10 +40,6 @@ from switchyard.lib.request_metadata import (
     attach_request_metadata,
 )
 from switchyard_rust.core import ChatRequest, SwitchyardContextPoolExhaustedError
-
-if TYPE_CHECKING:
-    from fastapi import FastAPI
-
 
 log = logging.getLogger(__name__)
 
@@ -81,15 +75,23 @@ class OpenAIChatEndpoint(NemoSwitchyardEndpoint):
             # inbound boundary; raises SwitchyardInvalidRequestError -> 400.
             chat_request.validate()
             ctx = ProxyContext()
-            attach_request_metadata(ctx, RequestMetadata.from_headers(request.headers))
+            attach_request_metadata(
+                ctx,
+                RequestMetadata.from_headers(request.headers),
+                request.headers,
+            )
             attach_caller_api_key(ctx, request.headers)
             stream = bool(body.get("stream"))
             try:
                 result: Any = await dispatch_chat_request(obj, chat_request, ctx)
-                return serialize_chain_result(result, stream=stream, sse_iter=iter_chat_completion_sse)
+                return serialize_chain_result(
+                    result, stream=stream, sse_iter=iter_chat_completion_sse
+                )
             except SwitchyardContextPoolExhaustedError as exc:
                 return context_exhausted_response(exc, inbound="openai")
             except Exception as exc:
-                return handle_chain_exception(exc, ctx, inbound="openai", log_msg="POST /v1/chat/completions chain raised")
+                return handle_chain_exception(
+                    exc, ctx, inbound="openai", log_msg="POST /v1/chat/completions chain raised"
+                )
 
         app.include_router(router, tags=["OpenAI Compatible"])

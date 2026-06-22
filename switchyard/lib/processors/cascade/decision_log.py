@@ -3,16 +3,14 @@
 
 """Thread-safe per-source decision counter for the cascade picker."""
 
-from __future__ import annotations
-
 from dataclasses import dataclass, field
 from threading import Lock
 from typing import Literal
 
 DecisionSource = Literal[
     "override",         # _apply_overrides short-circuited (severity ≥ 1.0, large prompt, tests_passed)
-    "deterministic",    # scorer confidence ≥ confidence_threshold
-    "classifier",       # classifier consulted and returned a tier
+    "dimensions",       # scorer confidence ≥ confidence_threshold
+    "llm-classifier",   # classifier consulted and returned a tier
     "fall_open",        # classifier configured but returned None, OR not configured at all
     "no_signal",        # ToolResultSignal not present (first turn)
 ]

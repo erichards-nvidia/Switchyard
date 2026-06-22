@@ -206,6 +206,170 @@ profiles:
 }
 
 #[tokio::test]
+async fn cascade_profile_threshold_zero_uses_dimensions_signal_path() -> TestResult {
+    reset_stats()?;
+    let Some(stub) = HttpStub::start(vec![StubResponse::ok()])? else {
+        log_loopback_bind_skip();
+        return Ok(());
+    };
+    let app = build_switchyard_router(state_from_yaml(&format!(
+        r#"
+targets:
+  strong:
+    model: provider/strong
+    format: openai
+    base_url: {base_url}
+  weak:
+    model: provider/weak
+    format: openai
+    base_url: {base_url}
+profiles:
+  smart-cascade:
+    type: cascade
+    strong: strong
+    weak: weak
+    fallback_target_on_evict: strong
+    picker: cascade_strong_default
+    confidence_threshold: 0.0
+"#,
+        base_url = stub.base_url
+    ))?);
+
+    let response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            "/v1/chat/completions",
+            Some(chat_body("smart-cascade")),
+        )?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let seen = stub.requests()?;
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0]["body"]["model"], "provider/weak");
+
+    let stats = app.oneshot(request("GET", "/v1/stats", None)?).await?;
+    let stats = json_body(stats).await?;
+    assert_eq!(stats["routing_decisions"]["cascade"]["dimensions"], 1);
+    assert_eq!(stats["classifier"]["total_requests"], 0);
+    assert_eq!(stats["models"]["provider/weak"]["tier"], "weak");
+    Ok(())
+}
+
+#[tokio::test]
+async fn cascade_profile_threshold_one_uses_llm_classifier_path() -> TestResult {
+    reset_stats()?;
+    let Some(stub) = HttpStub::start(vec![StubResponse::classifier("strong"), StubResponse::ok()])?
+    else {
+        log_loopback_bind_skip();
+        return Ok(());
+    };
+    let app = build_switchyard_router(state_from_yaml(&format!(
+        r#"
+targets:
+  strong:
+    model: provider/strong
+    format: openai
+    base_url: {base_url}
+  weak:
+    model: provider/weak
+    format: openai
+    base_url: {base_url}
+profiles:
+  smart-cascade:
+    type: cascade
+    strong: strong
+    weak: weak
+    fallback_target_on_evict: strong
+    picker: cascade_strong_default
+    confidence_threshold: 1.0
+    classifier:
+      model: classifier/model
+      api_key: test-key
+      base_url: {base_url}
+      timeout_secs: 5.0
+"#,
+        base_url = stub.base_url
+    ))?);
+
+    let response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            "/v1/chat/completions",
+            Some(chat_body("smart-cascade")),
+        )?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let seen = stub.requests()?;
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0]["body"]["model"], "classifier/model");
+    assert_eq!(seen[1]["body"]["model"], "provider/strong");
+
+    let stats = app.oneshot(request("GET", "/v1/stats", None)?).await?;
+    let stats = json_body(stats).await?;
+    assert_eq!(stats["routing_decisions"]["cascade"]["llm-classifier"], 1);
+    assert_eq!(stats["classifier"]["total_requests"], 1);
+    assert_eq!(stats["models"]["provider/strong"]["tier"], "strong");
+    Ok(())
+}
+
+#[tokio::test]
+async fn cascade_profile_retries_fallback_after_context_overflow() -> TestResult {
+    reset_stats()?;
+    let Some(stub) = HttpStub::start(vec![StubResponse::context_overflow(), StubResponse::ok()])?
+    else {
+        log_loopback_bind_skip();
+        return Ok(());
+    };
+    let app = build_switchyard_router(state_from_yaml(&format!(
+        r#"
+targets:
+  strong:
+    model: provider/strong
+    format: openai
+    base_url: {base_url}
+  weak:
+    model: provider/weak
+    format: openai
+    base_url: {base_url}
+profiles:
+  smart-cascade:
+    type: cascade
+    strong: strong
+    weak: weak
+    fallback_target_on_evict: strong
+    picker: cascade_weak_default
+    confidence_threshold: 0.7
+"#,
+        base_url = stub.base_url
+    ))?);
+
+    let response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            "/v1/chat/completions",
+            Some(chat_body("smart-cascade")),
+        )?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let seen = stub.requests()?;
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0]["body"]["model"], "provider/weak");
+    assert_eq!(seen[1]["body"]["model"], "provider/strong");
+
+    let stats = app.oneshot(request("GET", "/v1/stats", None)?).await?;
+    let stats = json_body(stats).await?;
+    assert_eq!(stats["routing_decisions"]["cascade"]["fall_open"], 1);
+    assert_eq!(stats["models"]["provider/strong"]["tier"], "strong");
+    Ok(())
+}
+
+#[tokio::test]
 async fn latency_service_profile_uses_health_selection_and_retries_failed_target() -> TestResult {
     reset_stats()?;
     let Some(stub) = HttpStub::start(vec![
@@ -411,6 +575,39 @@ impl StubResponse {
 
     fn error(status: u16, body: Value) -> Self {
         Self { status, body }
+    }
+
+    fn classifier(tier: &str) -> Self {
+        Self {
+            status: 200,
+            body: json!({
+                "id": "chatcmpl-classifier",
+                "object": "chat.completion",
+                "model": "classifier/model",
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": json!({"tier": tier}).to_string()},
+                    "finish_reason": "stop",
+                }],
+                "usage": {
+                    "prompt_tokens": 3,
+                    "completion_tokens": 1,
+                    "total_tokens": 4,
+                },
+            }),
+        }
+    }
+
+    fn context_overflow() -> Self {
+        Self {
+            status: 400,
+            body: json!({
+                "error": {
+                    "code": "context_length_exceeded",
+                    "message": "maximum context length exceeded",
+                },
+            }),
+        }
     }
 }
 

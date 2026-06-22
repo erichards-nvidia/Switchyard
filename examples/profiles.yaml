@@ -1,0 +1,46 @@
+# Switchyard v2 profile config — the primary serve surface.
+#
+#   switchyard serve --config examples/profiles.yaml
+#
+# Each profile id and each target id is exposed as a model on GET /v1/models, so
+# a client (or `switchyard launch claude --model <id>`) selects a profile by id:
+#   fast            passthrough to the weak target
+#   smart-cascade   signal-based cascade routing between weak and strong
+#   weak / strong   the targets, addressable directly
+#
+# All profile types here are Rust-defined, so this file is served by the Rust
+# profile server. Files that include Python-defined profiles (see
+# examples/python_profile.yaml) use the Python FastAPI adapter.
+
+endpoints:
+  nvidia:
+    base_url: https://inference-api.nvidia.com/v1
+    api_key: ${NVIDIA_API_KEY}
+
+targets:
+  strong:
+    endpoint: nvidia
+    model: nvidia/moonshotai/kimi-k2.6
+    format: openai
+  weak:
+    endpoint: nvidia
+    model: nvidia/nvidia/nemotron-nano-9b-v2
+    format: openai
+
+profiles:
+  fast:
+    type: passthrough
+    target: weak
+
+  smart-cascade:
+    type: cascade
+    strong: strong
+    weak: weak
+    fallback_target_on_evict: strong
+    picker: cascade_strong_default
+    confidence_threshold: 0.7
+    signal_recent_window: 3
+    classifier:
+      model: nvidia/nvidia/nemotron-nano-9b-v2
+      api_key: ${NVIDIA_API_KEY}
+      base_url: https://inference-api.nvidia.com/v1

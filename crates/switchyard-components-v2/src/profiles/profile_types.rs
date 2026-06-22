@@ -5,11 +5,12 @@
 
 use super::macros::profile_types;
 use super::{
-    LatencyServiceProfileConfig, NoopProfileConfig, PassthroughProfileConfig,
+    CascadeProfileConfig, LatencyServiceProfileConfig, NoopProfileConfig, PassthroughProfileConfig,
     RandomRoutingProfileConfig,
 };
 
 profile_types! {
+    CascadeProfileConfig,
     PassthroughProfileConfig,
     RandomRoutingProfileConfig,
     LatencyServiceProfileConfig,

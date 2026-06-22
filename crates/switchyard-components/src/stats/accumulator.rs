@@ -275,6 +275,27 @@ impl StatsAccumulator {
         Ok(())
     }
 
+    /// Records one routing decision source for a profile family.
+    ///
+    /// This is intentionally separate from model/tier accounting: a cascade can
+    /// choose `weak` because of an override, a dimensions score, an LLM-classifier
+    /// verdict, or a fail-open default, and those explanations are useful even
+    /// when they all land on the same backend model.
+    pub fn record_routing_decision(
+        &self,
+        profile_type: impl Into<String>,
+        source: impl Into<String>,
+    ) -> Result<()> {
+        let mut inner = self.lock();
+        let sources = inner
+            .routing_decisions
+            .entry(profile_type.into())
+            .or_default();
+        let count = sources.entry(source.into()).or_insert(0);
+        *count = count.saturating_add(1);
+        Ok(())
+    }
+
     /// Records one planner-overhead call's token usage.
     ///
     /// Parallel to :meth:`record_classifier_usage`: the planner runs
@@ -369,6 +390,7 @@ struct StatsAccumulatorInner {
     planner_model_order: Vec<String>,
     planner_requests: u64,
     planner_errors: u64,
+    routing_decisions: BTreeMap<String, BTreeMap<String, u64>>,
 }
 
 impl StatsAccumulatorInner {
@@ -469,6 +491,7 @@ impl StatsAccumulatorInner {
             routing_overhead: self.routing_overhead.snapshot(),
             classifier,
             planner,
+            routing_decisions: self.routing_decisions.clone(),
         }
     }
 }
@@ -725,6 +748,7 @@ pub struct StatsSnapshot {
     pub cost_estimate: CostEstimate,
     pub classifier: ClassifierStatsSnapshot,
     pub planner: PlannerStatsSnapshot,
+    pub routing_decisions: BTreeMap<String, BTreeMap<String, u64>>,
 }
 
 /// LLM-classifier overhead stats, recorded out-of-band from routed-backend

@@ -17,12 +17,10 @@ Streaming contract:
 - Non-streaming requests return the Responses ``Response`` body as JSON.
 """
 
-from __future__ import annotations
-
 import logging
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Body, Request
+from fastapi import APIRouter, Body, FastAPI, Request
 from fastapi.responses import Response
 
 from switchyard.lib.endpoints.base import Endpoint as NemoSwitchyardEndpoint
@@ -39,9 +37,6 @@ from switchyard.lib.request_metadata import (
     attach_request_metadata,
 )
 from switchyard_rust.core import ChatRequest, SwitchyardContextPoolExhaustedError
-
-if TYPE_CHECKING:
-    from fastapi import FastAPI
 
 log = logging.getLogger(__name__)
 
@@ -63,24 +58,37 @@ class ResponsesEndpoint(NemoSwitchyardEndpoint):
             stream = bool(body.get("stream"))
             log.debug(
                 "POST /v1/responses model=%s stream=%s keys=%s",
-                model, stream, list(body.keys()),
+                model,
+                stream,
+                list(body.keys()),
             )
 
             chat_request = ChatRequest.openai_responses(body)
             ctx = ProxyContext()
-            attach_request_metadata(ctx, RequestMetadata.from_headers(request.headers))
+            attach_request_metadata(
+                ctx,
+                RequestMetadata.from_headers(request.headers),
+                request.headers,
+            )
             attach_caller_api_key(ctx, request.headers)
             try:
                 result: Any = await dispatch_chat_request(obj, chat_request, ctx)
                 if not isinstance(result, Response):
                     log.debug(
                         "POST /v1/responses chain returned model=%s stream=%s result=%s",
-                        model, stream, type(result).__name__,
+                        model,
+                        stream,
+                        type(result).__name__,
                     )
                 return serialize_chain_result(result, stream=stream, sse_iter=iter_preframed_sse)
             except SwitchyardContextPoolExhaustedError as exc:
                 return context_exhausted_response(exc, inbound="openai-responses")
             except Exception as exc:
-                return handle_chain_exception(exc, ctx, inbound="openai-responses", log_msg=f"POST /v1/responses chain raised model={model}")
+                return handle_chain_exception(
+                    exc,
+                    ctx,
+                    inbound="openai-responses",
+                    log_msg=f"POST /v1/responses chain raised model={model}",
+                )
 
         app.include_router(router, tags=["OpenAI Responses"])

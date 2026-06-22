@@ -3,10 +3,12 @@
 
 """Compatibility adapter that serves a Profile through the legacy endpoint contract."""
 
+from collections.abc import Mapping
 from typing import Any
 
 from switchyard.lib.profiles.protocols import ContextAwareProfile, Profile, ProfileLifecycle
 from switchyard.lib.proxy_context import ProxyContext
+from switchyard.lib.request_metadata import CTX_PROFILE_REQUEST_HEADERS
 from switchyard.lib.roles import TranslatedResponse
 from switchyard_rust.core import ChatRequest, request_type_value
 from switchyard_rust.profiles import ProfileInput, ProfileRequestMetadata
@@ -28,7 +30,6 @@ class ProfileSwitchyard:
     def __init__(
         self,
         profile: Profile[Any],
-        *,
         translator: TranslationEngine | None = None,
     ) -> None:
         """Create an adapter around one concrete Profile runtime."""
@@ -46,27 +47,41 @@ class ProfileSwitchyard:
     async def call(
         self,
         request: ChatRequest,
-        *,
         ctx: ProxyContext | None = None,
     ) -> TranslatedResponse:
         """Run the wrapped Profile and translate its response for the caller."""
         context = ctx if ctx is not None else ProxyContext()
         profile_input = ProfileInput(
             request,
-            metadata=ProfileRequestMetadata(
-                request_id=context.request_id,
-                inbound_format=(
-                    request_type_value(context.inbound_format)
-                    if context.inbound_format is not None
-                    else None
-                ),
-            ),
+            metadata=_profile_metadata_from_context(context),
         )
         if isinstance(self._profile, ContextAwareProfile):
             response = await self._profile.run_with_context(profile_input, context)
         else:
             response = await self._profile.run(profile_input)
         return await self._translator.translate(context, request, response)
+
+
+def _profile_metadata_from_context(context: ProxyContext) -> ProfileRequestMetadata:
+    inbound_format = (
+        request_type_value(context.inbound_format) if context.inbound_format is not None else None
+    )
+    headers = context.metadata.get(CTX_PROFILE_REQUEST_HEADERS)
+    if isinstance(headers, Mapping):
+        profile_headers: dict[str, str | list[str]] = {}
+        for name, value in headers.items():
+            if isinstance(value, list):
+                profile_headers[str(name)] = [str(item) for item in value]
+            else:
+                profile_headers[str(name)] = str(value)
+        return ProfileRequestMetadata.from_headers(
+            profile_headers,
+            inbound_format=inbound_format,
+        )
+    return ProfileRequestMetadata(
+        request_id=context.request_id,
+        inbound_format=inbound_format,
+    )
 
 
 __all__ = ["ProfileSwitchyard"]

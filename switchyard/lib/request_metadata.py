@@ -3,8 +3,6 @@
 
 """request metadata helpers for HTTP endpoint context."""
 
-from __future__ import annotations
-
 from collections.abc import Mapping
 from typing import Any
 
@@ -12,6 +10,7 @@ from switchyard.lib.proxy_context import CTX_CALLER_API_KEY
 from switchyard_rust.components import IntakeRequestMetadata, RequestMetadata
 
 CTX_REQUEST_METADATA = "_request_metadata"
+CTX_PROFILE_REQUEST_HEADERS = "_profile_request_headers"
 
 # Existing Switchyard session header. Do not add aliases here unless a
 # concrete client requires one; keeping one spelling avoids ambiguity.
@@ -27,9 +26,15 @@ INTAKE_TASK_HEADER = "x-switchyard-intake-task"
 _CALLER_KEY_SENTINELS = frozenset({"switchyard", ""})
 
 
-def attach_request_metadata(ctx: Any, metadata: RequestMetadata) -> None:
+def attach_request_metadata(
+    ctx: Any,
+    metadata: RequestMetadata,
+    headers: Mapping[str, str] | None = None,
+) -> None:
     """Attach request metadata to both Python and Rust-owned context storage."""
     ctx.metadata[CTX_REQUEST_METADATA] = metadata
+    if headers is not None:
+        ctx.metadata[CTX_PROFILE_REQUEST_HEADERS] = dict(headers)
     metadata.apply_to_context(ctx)
 
 
@@ -65,6 +70,7 @@ def extract_caller_api_key(headers: Mapping[str, str]) -> str | None:
 
 __all__ = [
     "CTX_REQUEST_METADATA",
+    "CTX_PROFILE_REQUEST_HEADERS",
     "INTAKE_APP_HEADER",
     "INTAKE_ENABLED_HEADER",
     "INTAKE_TASK_HEADER",

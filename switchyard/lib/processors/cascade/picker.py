@@ -4,8 +4,6 @@
 """Two pickers (strong-default / weak-default) that share override + scorer
 logic; differ only in their fallback tier on low-confidence turns."""
 
-from __future__ import annotations
-
 import logging
 from typing import TYPE_CHECKING
 
@@ -40,11 +38,10 @@ CLEAN_TESTS_MAX_WRITES: int = 1
 
 
 async def pick_strong_default(
-    ctx: ProxyContext,
-    *,
+    ctx: "ProxyContext",
     confidence_threshold: float,
-    classifier: TierClassifier | None = None,
-    weights: Mapping[str, float] = DEFAULT_WEIGHTS,
+    classifier: "TierClassifier | None" = None,
+    weights: "Mapping[str, float]" = DEFAULT_WEIGHTS,
     decision_log: CascadeDecisionLog | None = None,
 ) -> int:
     """STRONG default. WEAK only when the scorer is confidently negative."""
@@ -59,11 +56,10 @@ async def pick_strong_default(
 
 
 async def pick_weak_default(
-    ctx: ProxyContext,
-    *,
+    ctx: "ProxyContext",
     confidence_threshold: float,
-    classifier: TierClassifier | None = None,
-    weights: Mapping[str, float] = DEFAULT_WEIGHTS,
+    classifier: "TierClassifier | None" = None,
+    weights: "Mapping[str, float]" = DEFAULT_WEIGHTS,
     decision_log: CascadeDecisionLog | None = None,
 ) -> int:
     """WEAK default. STRONG only when the scorer is confidently positive."""
@@ -78,12 +74,11 @@ async def pick_weak_default(
 
 
 async def _pick(
-    ctx: ProxyContext,
-    *,
+    ctx: "ProxyContext",
     default_tier: int,
     confidence_threshold: float,
-    classifier: TierClassifier | None,
-    weights: Mapping[str, float],
+    classifier: "TierClassifier | None",
+    weights: "Mapping[str, float]",
     decision_log: CascadeDecisionLog | None,
 ) -> int:
     from switchyard_rust.components import (
@@ -102,20 +97,20 @@ async def _pick(
     result = score(dimensions, weights=weights)
     if result.confidence >= confidence_threshold:
         tier = STRONG if result.score > 0 else WEAK
-        return _record(ctx, decision_log, "deterministic", tier)
+        return _record(ctx, decision_log, "dimensions", tier)
 
     if classifier is None:
         return _record(ctx, decision_log, "fall_open", default_tier)
     verdict = await classifier.classify(ctx, signal)
     if verdict == "strong":
-        return _record(ctx, decision_log, "classifier", STRONG)
+        return _record(ctx, decision_log, "llm-classifier", STRONG)
     if verdict == "weak":
-        return _record(ctx, decision_log, "classifier", WEAK)
+        return _record(ctx, decision_log, "llm-classifier", WEAK)
     return _record(ctx, decision_log, "fall_open", default_tier)
 
 
 def _record(
-    ctx: ProxyContext,
+    ctx: "ProxyContext",
     decision_log: CascadeDecisionLog | None,
     source: DecisionSource,
     tier: int,
@@ -131,7 +126,7 @@ def _record(
     return tier
 
 
-def _apply_overrides(signal: ToolResultSignal) -> int | None:
+def _apply_overrides(signal: "ToolResultSignal") -> int | None:
     """Non-negotiable, signal-derived shortcuts that bypass the scorer."""
     if signal.severity >= SEVERITY_CRITICAL:
         return STRONG

@@ -6,7 +6,7 @@ This page is the canonical reference for every `switchyard` subcommand. It mirro
 
 | Verb | Audience | What it does |
 |---|---|---|
-| [`serve`](#switchyard-serve) | Ops | Long-running proxy server. Loads either a Python route-bundle YAML via `--routing-profiles` or a components-v2 profile config via `serve --config`, and exposes all three inbound formats on one port. |
+| [`serve`](#switchyard-serve) | Ops | Long-running proxy server. Serve a v2 profile config with `serve --config`; each profile id and target id appears on `GET /v1/models`, and clients select one by setting the request `model`. |
 | [`launch claude`](#switchyard-launch-claude) | Dev | Spawns Claude Code against a local proxy. Auto-picks a free port, sets `ANTHROPIC_*` env vars, tears the proxy down when Claude exits. `--smoke` runs a one-shot harness round-trip and exits. |
 | [`launch codex`](#switchyard-launch-codex) | Dev | Same shape for OpenAI Codex CLI; injects a transient `switchyard` provider via repeated `-c` flags. `--smoke` is also supported. |
 | [`launch openclaw`](#switchyard-launch-openclaw) | Dev | Same shape for OpenClaw; writes a transient `openclaw.json` and points OpenClaw at it via `OPENCLAW_STATE_DIR` / `OPENCLAW_CONFIG_PATH`. `--smoke` is also supported. |
@@ -20,7 +20,7 @@ These apply to the top-level `switchyard` command, before any verb.
 | Flag | Purpose |
 |---|---|
 | `--version` | Print the installed Switchyard version (`switchyard X.Y.Z`) and exit. Reads the version from the installed package metadata. |
-| `--routing-profiles PATH` / `-c PATH` | [Routing](#routing) bundle applied to `serve`, `launch`, and `configure`. Pass before the verb; separate with `--` for clarity. |
+| `--routing-profiles PATH` / `-c PATH` | Deprecated legacy [Routing](#routing) bundle applied to `serve`, `launch`, and `configure`. Pass before the verb; separate with `--` for clarity. |
 | `--enable-rl-logging` | Write local [RL trace logs](#rl-trace-logging) (one `message_history` JSON file per turn) for `launch` and `serve` route-bundle sessions. Pass before the verb: `switchyard --enable-rl-logging launch claude`. Rejected by `serve --config` (the Rust profile server has no Python processor chain). |
 | `--rl-log-dir DIR` | Output directory for `--enable-rl-logging` traces (default: `./rl_data`). No effect without `--enable-rl-logging`. |
 
@@ -38,12 +38,12 @@ Most flags appear on more than one verb. Definitions live here so the per-verb s
 
 ### Routing
 
-Routing policies that used to be standalone CLI verbs (`passthrough`, `random-routing`, `latency-service`) live in routing-profile YAML files. Two flags drive routing on `serve` and the launchers:
+Legacy routing policies that used to be standalone CLI verbs (`passthrough`, `random-routing`, `latency-service`) live in routing-profile YAML files. Route bundles are deprecated; use v2 profile configs for new `serve` setups. Two flags drive routing on `serve` and the launchers:
 
 | Flag | Purpose |
 |---|---|
 | `--model ID` | Single-model passthrough. Every request is rewritten to `model=ID` and forwarded to `--base-url`. |
-| `--routing-profiles PATH` | Path to a routing-profile YAML bundle. Each entry under `routes:` builds its own chain (`model`, `passthrough`, `random_routing`, `routellm`†, `cascade`, `deterministic`, `plan_execute`, `latency_service`, or `noop`). Falls back to the path persisted by `switchyard --routing-profiles PATH -- configure` when omitted. |
+| `--routing-profiles PATH` | Deprecated path to a routing-profile YAML bundle. Each entry under `routes:` builds its own chain (`model`, `passthrough`, `random_routing`, `routellm`†, `cascade`, `deterministic`, `plan_execute`, `latency_service`, or `noop`). Falls back to the path persisted by `switchyard --routing-profiles PATH -- configure` when omitted. |
 
 † `routellm` requires `pip install switchyard[gpu]` (pulls in the RouteLLM library and its ML dependencies).
 
@@ -51,6 +51,8 @@ On the launchers, the two flags are mutually exclusive: pass one or the other, n
 
 - `--model ID` — single-model passthrough. Any model id from `GET /v1/models` is accepted; every request is rewritten to `model=ID` and forwarded upstream.
 - `--routing-profiles PATH` — loads a multi-chain YAML bundle; the first declared route becomes the initial model.
+
+**Selecting a v2 profile by id.** A `serve --config` proxy exposes every profile id (and every target id) as a model on `GET /v1/models`. There is no separate "profile" flag: a client — or a launcher via `--model <profile-id>` — selects a profile simply by naming its id as the model. This is the v2 counterpart to picking a route from a bundle. This selection pattern is specific to v2 profile configs; legacy route-bundle configs still use route names as model IDs.
 
 ### Intake sink (serve and launchers)
 
@@ -160,7 +162,9 @@ Most verbs resolve the API key in this order, stopping at the first non-empty va
 
 ## `switchyard serve`
 
-Serve a long-running proxy from exactly one config surface: a Python route-bundle YAML via global `--routing-profiles`, or a components-v2 profile config via `serve --config`. All three inbound formats are registered simultaneously; protocol translation happens inside the serving path.
+Serve a long-running proxy from a Switchyard v2 **profile config**: one YAML/JSON/TOML file declaring `endpoints`, `targets`, and `profiles`. Files whose profiles are all Rust-defined use the Rust profile server. Files that include Python-defined profiles use the Python FastAPI adapter, while keeping the same endpoint paths. Each profile id and each target id is exposed as a model on `GET /v1/models`, so a client selects a profile by setting the request `model` to that id.
+
+The server exposes the OpenAI Chat Completions (`/v1/chat/completions`), Anthropic Messages (`/v1/messages`), and OpenAI Responses (`/v1/responses`) APIs on the same host and port.
 
 **Synopsis**
 
@@ -175,33 +179,44 @@ switchyard [--routing-profiles PATH] serve [--config PATH]
 
 | Flag | Source |
 |---|---|
-| `--routing-profiles PATH` / `-c PATH` | [Routing](#routing). Global flag; pass before `serve`. Falls back to the saved path from `switchyard --routing-profiles PATH -- configure`. |
-| `--config PATH` | Components-v2 profile-config YAML/JSON/TOML entrypoint. Mutually exclusive with `--routing-profiles`. |
+| `--routing-profiles PATH` / `-c PATH` | Deprecated legacy [Routing](#routing) path. Global flag; pass before `serve`. Falls back to the saved path from `switchyard --routing-profiles PATH -- configure`. |
+| `--config PATH` | Switchyard v2 profile-config YAML/JSON/TOML entrypoint — the primary serve path. Mutually exclusive with `--routing-profiles`. |
 | `--host`, `--port`/`-p`, `--reload` | [Transport](#transport-server-verbs). |
-| `--inbound FORMAT` | No-op on `serve`; accepted for backwards compatibility. All inbound formats are always registered. |
+| `--inbound FORMAT` | No-op on `serve`; accepted for backwards compatibility. All supported request APIs are always registered. |
 | `--workers` / `-w` | uvicorn worker count. |
 | `--intake-enabled` / `--enable-intake`, `--intake-base-url`, `--intake-workspace`, `--intake-api-key`, `--intake-nvdataflow-project` | [Intake sink](#intake-sink-serve-and-launchers). |
 
 **Notes**
 
-- `serve` always registers `POST /v1/chat/completions`, `POST /v1/messages`, `POST /v1/responses`, `GET /v1/models`, and `GET /health` — there is no flag to expose a single inbound format only.
-- The route-bundle path accepts `--inbound` for compatibility but ignores it; all three inbound formats are always on.
-- The `serve --config` path runs the Rust components-v2 profile server. It does not support `--reload`, `--workers > 1`, Intake options, `--enable-rl-logging`, or any explicit `--inbound` value.
+- `serve` always registers `POST /v1/chat/completions`, `POST /v1/messages`, `POST /v1/responses`, `GET /v1/models`, and `GET /health` — there is no flag to expose just one request API.
+- The deprecated route-bundle path accepts `--inbound` for compatibility but ignores it; all supported request APIs are always registered.
+- `serve --config` does not support `--reload`, `--workers > 1`, Intake options, `--enable-rl-logging`, or any explicit `--inbound` value.
+- Rust-defined and Python-defined profiles use the same profile-config schema. The profile `type` decides which implementation builds that profile.
+- Python-defined profiles are registered via `@profile_config`; the shipped `header-routing` profile is an example. A config can mix a Rust-defined profile and a Python-defined profile, and both profile ids are routable on the same served host and port.
 
 **Examples**
 
 ```bash
-# Run a YAML bundle on port 4000
-switchyard --routing-profiles routes.yaml -- serve --port 4000
+# v2 profile config (primary): each profile id + target id is a model on /v1/models
+switchyard serve --config examples/profiles.yaml --port 4000
+# select a profile by id (the `model` field):
+curl localhost:4000/v1/chat/completions \
+  -d '{"model": "smart-cascade", "messages": [{"role": "user", "content": "hi"}]}'
 
-# Run a components-v2 profile config on port 4000
-switchyard serve --config profiles.yaml --port 4000
+# mixed Rust/Python profile config on the same request APIs
+switchyard serve --config examples/python_profile.yaml --port 4000
+curl localhost:4000/v1/chat/completions \
+  -H 'x-switchyard-tier: strong' \
+  -d '{"model": "smart", "messages": [{"role": "user", "content": "hi"}]}'
+
+# Legacy route bundle on port 4000
+switchyard --routing-profiles routes.yaml -- serve --port 4000
 
 # Use the bundle previously persisted by `switchyard --routing-profiles ... -- configure`
 switchyard --routing-profiles routes.yaml -- configure
 switchyard serve --port 4000
 
-# Multi-worker uvicorn
+# Multi-worker uvicorn (route-bundle path)
 SWITCHYARD_WORKERS=4 switchyard --routing-profiles routes.yaml -- serve
 ```
 

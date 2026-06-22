@@ -36,11 +36,12 @@ profiles:
     type: passthrough
     target: direct-weak
   smart-cascade:
-    type: random-routing
+    type: cascade
     strong: strong
     weak: weak
-    strong_probability: 0.3
-    rng_seed: 42
+    fallback_target_on_evict: strong
+    picker: cascade_strong_default
+    confidence_threshold: 0.7
   health-aware:
     type: latency-service
     latency_service_url: http://latency.local
@@ -90,7 +91,7 @@ fn yaml_config_resolves_endpoints_targets_and_profile_owned_configs() -> Result<
     );
     assert_eq!(
         plan.profile_type(&ProfileId::new("smart-cascade")?),
-        Some("random-routing")
+        Some("cascade")
     );
     assert_eq!(
         plan.profile_type(&ProfileId::new("health-aware")?),

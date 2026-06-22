@@ -14,7 +14,13 @@ from switchyard.lib.profiles.deterministic_routing_presets import (
 from switchyard.lib.profiles.deterministic_routing_profile_config import (
     DeterministicRoutingProfileConfig,
 )
+from switchyard.lib.profiles.header_routing import (
+    HeaderRoutingConfig,
+    HeaderRoutingDecision,
+    HeaderRoutingProfile,
+)
 from switchyard.lib.profiles.latency_service import LatencyServiceProfileConfig
+from switchyard.lib.profiles.loader import load_profiles
 from switchyard.lib.profiles.noop import NoopProfile, NoopProfileConfig
 from switchyard.lib.profiles.oss_router import (
     OSSRouterConfig,
@@ -56,6 +62,9 @@ __all__ = [
     "DeterministicRoutingConfig",
     "DeterministicRoutingProfileConfig",
     "DeterministicRoutingPresets",
+    "HeaderRoutingConfig",
+    "HeaderRoutingDecision",
+    "HeaderRoutingProfile",
     "LatencyServiceProfileConfig",
     "NoopProfile",
     "NoopProfileConfig",
@@ -82,6 +91,7 @@ __all__ = [
     "RouteLLMProfileConfig",
     "TranslateProfileConfig",
     "build_profile",
+    "load_profiles",
     "profile_config",
     "profile_config_type",
 ]

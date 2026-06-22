@@ -3,8 +3,6 @@
 
 """Behavioural tests for the cascade pickers."""
 
-from __future__ import annotations
-
 from dataclasses import dataclass
 from typing import Any
 
@@ -55,11 +53,19 @@ class _StubClassifierResponse:
 class _StubLLMClient:
     """In-memory classifier client; one canned response per call."""
 
-    def __init__(self, *, tier: str | None) -> None:
+    def __init__(self, tier: str | None) -> None:
         self._tier = tier
         self.calls = 0
 
-    async def acompletion(self, **_kwargs: object) -> _StubClassifierResponse:
+    async def acompletion(
+        self,
+        model: str,
+        messages: list[dict[str, Any]],
+        temperature: int,
+        response_format: dict[str, str],
+        max_tokens: int,
+        extra_body: dict[str, Any] | None,
+    ) -> _StubClassifierResponse:
         self.calls += 1
         return _StubClassifierResponse(tier=self._tier)
 
@@ -68,7 +74,7 @@ def _stub_classifier(tier: str | None) -> TierClassifier:
     return TierClassifier(
         model="stub",
         api_key="stub",
-        client=_StubLLMClient(tier=tier),
+        client=_StubLLMClient(tier),
     )
 
 
@@ -140,12 +146,12 @@ async def test_threshold_zero_skips_classifier_entirely():
 
 
 @pytest.mark.asyncio
-async def test_deterministic_branch_routes_by_scorer_sign():
+async def test_dimensions_branch_routes_by_scorer_sign():
     """Confident scorer verdict (≥ threshold) bypasses the classifier.
 
     A single TodoWrite in the recent window pushes ``planning_active`` to
     1.0 (weight -0.70) — that alone clears the 0.7 confidence threshold,
-    so ``_pick`` takes the deterministic branch and returns WEAK by sign
+    so ``_pick`` takes the dimensions branch and returns WEAK by sign
     without consulting the classifier.
     """
     log = CascadeDecisionLog()
@@ -158,10 +164,10 @@ async def test_deterministic_branch_routes_by_scorer_sign():
     tier = await pick_strong_default(
         ctx, confidence_threshold=0.7, classifier=classifier, decision_log=log,
     )
-    assert ctx.metadata[CONTEXT_KEY] == "deterministic"
+    assert ctx.metadata[CONTEXT_KEY] == "dimensions"
     assert tier == WEAK  # negative score → WEAK regardless of strong-default fallback
     assert classifier._client.calls == 0  # type: ignore[attr-defined]
-    assert log.snapshot()["deterministic"] == 1
+    assert log.snapshot()["dimensions"] == 1
 
 
 @pytest.mark.asyncio
@@ -187,10 +193,10 @@ async def test_decision_log_counts_sources():
     await pick_strong_default(
         ctx_class, confidence_threshold=0.99, classifier=classifier, decision_log=log,
     )
-    assert ctx_class.metadata[CONTEXT_KEY] == "classifier"
+    assert ctx_class.metadata[CONTEXT_KEY] == "llm-classifier"
 
     snapshot = log.snapshot()
     assert snapshot["override"] == 1
     assert snapshot["fall_open"] == 1
-    assert snapshot["classifier"] == 1
+    assert snapshot["llm-classifier"] == 1
     assert log.total() == 3

@@ -3,7 +3,7 @@
 
 //! String parsing and file-facing schema for profile configs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{de, ser, Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -36,6 +36,35 @@ impl ProfileConfigDocument {
     /// Parses a profile config string and interpolates `${VAR}` environment values.
     pub fn from_str(input: &str, format: ProfileConfigFormat) -> Result<Self> {
         parse_profile_config_str_with_env_lookup(input, format, |name| std::env::var(name).ok())
+    }
+
+    /// Iterates parsed profile IDs before profile-owned validation.
+    pub fn profile_ids(&self) -> impl Iterator<Item = &ProfileId> {
+        self.profiles.keys()
+    }
+
+    /// Returns the serialized type discriminator for one parsed profile.
+    pub fn profile_type(&self, profile_id: &ProfileId) -> Option<&str> {
+        self.profiles
+            .get(profile_id)
+            .map(SerializedProfileConfig::profile_type)
+    }
+
+    /// Returns the profile-owned config body without the `type` discriminator.
+    pub fn profile_body(&self, profile_id: &ProfileId) -> Option<&Value> {
+        self.profiles
+            .get(profile_id)
+            .map(SerializedProfileConfig::body)
+    }
+
+    /// Returns a copy of this document with the selected profiles removed.
+    pub fn without_profiles(&self, profile_ids: &[ProfileId]) -> Self {
+        let omitted = profile_ids.iter().collect::<BTreeSet<_>>();
+        let mut document = self.clone();
+        document
+            .profiles
+            .retain(|profile_id, _profile| !omitted.contains(profile_id));
+        document
     }
 }
 

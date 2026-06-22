@@ -20,7 +20,9 @@ pub use config::{
 };
 pub use profile::{Profile, ProfileHooks, ProfileInput, RequestMetadata};
 pub use profiles::{
-    EndpointHealth, EndpointHealthStatus, LatencyServiceProcessedRequest, LatencyServiceProfile,
+    CascadeClassifierConfig, CascadeDecision, CascadeDecisionSource, CascadePickerMode,
+    CascadeProcessedRequest, CascadeProfile, CascadeProfileConfig, CascadeTier, EndpointHealth,
+    EndpointHealthStatus, LatencyServiceProcessedRequest, LatencyServiceProfile,
     LatencyServiceProfileConfig, NoopProfile, NoopProfileConfig, PassthroughProfile,
     PassthroughProfileConfig, RandomRoutingProcessedRequest, RandomRoutingProfile,
     RandomRoutingProfileConfig, SelectedTarget,

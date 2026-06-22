@@ -271,7 +271,7 @@ Use to expose the upstream's whole catalog through Switchyard without listing ea
 
 ```yaml
 routes:
-  smart-cascade:
+  random-router:
     type: random_routing
     fallback_target_on_evict: strong   # required; reroutes on context-window overflow
     strong:
@@ -286,7 +286,7 @@ routes:
 ```bash
 curl -X POST http://localhost:4000/v1/chat/completions \
   -H "Authorization: Bearer dummy" -H "Content-Type: application/json" \
-  -d '{"model":"smart-cascade","messages":[{"role":"user","content":"explain entropy"}]}'
+  -d '{"model":"random-router","messages":[{"role":"user","content":"explain entropy"}]}'
 ```
 Use for A/B traffic splits or strong/weak cost-vs-quality sweeps in benchmarks.
 </details>

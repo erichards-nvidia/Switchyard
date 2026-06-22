@@ -87,6 +87,7 @@ from switchyard.lib.profiles import (
     RouteLLMProfileConfig,
     TranslateProfileConfig,
     build_profile,
+    load_profiles,
     profile_config,
     profile_config_type,
 )
@@ -187,6 +188,7 @@ __all__ = [
     "RouteLLMProfileConfig",
     "TranslateProfileConfig",
     "build_profile",
+    "load_profiles",
     "profile_config",
     "profile_config_type",
     "AnthropicNativeBackend",

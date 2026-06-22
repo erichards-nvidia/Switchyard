@@ -416,10 +416,14 @@ def test_serve_subcommand_hands_table_to_server(
     yaml_path.write_text("routes:\n  noop:\n    type: noop\n")
     captured: dict[str, Any] = {}
 
-    def _fake_serve(args: Any, switchyard: object, **kwargs: object) -> None:
+    def _fake_serve(
+        args: Any,
+        switchyard: object,
+        inbound_default: str,
+    ) -> None:
         captured["args"] = args
         captured["switchyard"] = switchyard
-        captured["kwargs"] = kwargs
+        captured["inbound_default"] = inbound_default
 
     monkeypatch.setattr(cli, "build_and_serve", _fake_serve)
 
@@ -435,7 +439,7 @@ def test_serve_subcommand_hands_table_to_server(
     assert isinstance(captured["switchyard"], RouteTable)
     assert captured["switchyard"].registered_models() == ["noop"]
     assert captured["args"].port == 4555
-    assert captured["kwargs"] == {"inbound_default": "both"}
+    assert captured["inbound_default"] == "both"
 
 
 def test_serve_config_delegates_to_rust_profile_server(
@@ -577,6 +581,63 @@ def test_main_reports_route_bundle_config_error_without_traceback(
     )
 
 
+def test_main_warns_when_routing_profiles_flag_is_used(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    yaml_path = tmp_path / "routes.yaml"
+    yaml_path.write_text("routes:\n  noop:\n    type: noop\n")
+
+    monkeypatch.setattr(
+        sys, "argv", ["switchyard", "--routing-profiles", str(yaml_path), "serve"]
+    )
+
+    def _fake_serve(
+        args: argparse.Namespace,
+        switchyard: object,
+        inbound_default: str,
+    ) -> None:
+        return
+
+    monkeypatch.setattr(cli, "build_and_serve", _fake_serve)
+
+    cli.main()
+
+    stderr = capsys.readouterr().err
+    assert "warning: --routing-profiles is deprecated." in stderr
+    assert "switchyard serve --config PATH" in stderr
+    assert "removed in a future release" in stderr
+
+
+def test_serve_warns_when_saved_route_bundle_is_used(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from switchyard.cli.config.user_config import UserConfig, save_user_config
+
+    monkeypatch.setenv("SWITCHYARD_CONFIG_DIR", str(tmp_path))
+    save_user_config(UserConfig(routing_profiles={"routes": {"noop": {"type": "noop"}}}))
+
+    def _fake_serve(
+        args: argparse.Namespace,
+        switchyard: object,
+        inbound_default: str,
+    ) -> None:
+        return
+
+    monkeypatch.setattr(cli, "build_and_serve", _fake_serve)
+    args = cli._build_parser().parse_args(["serve", "--port", "4000"])
+
+    cli._cmd_serve(args)
+
+    stderr = capsys.readouterr().err
+    assert "warning: saved routing-profile bundle is deprecated." in stderr
+    assert "switchyard serve --config PATH" in stderr
+    assert "Clear the saved bundle" in stderr
+
+
 def test_serve_subcommand_enables_intake_from_cli_args(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
@@ -595,7 +656,11 @@ def test_serve_subcommand_enables_intake_from_cli_args(
     )
     captured: dict[str, Any] = {}
 
-    def _fake_serve(args: Any, switchyard: object, **kwargs: object) -> None:
+    def _fake_serve(
+        args: Any,
+        switchyard: object,
+        inbound_default: str,
+    ) -> None:
         captured["switchyard"] = switchyard
 
     monkeypatch.setattr(cli, "build_and_serve", _fake_serve)

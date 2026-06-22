@@ -401,11 +401,12 @@ profiles:
     target: weak
 
   smart-cascade:
-    type: random-routing
+    type: cascade
     strong: strong
     weak: weak
-    strong_probability: 0.3
-    rng_seed: 42
+    fallback_target_on_evict: strong
+    picker: cascade_strong_default
+    confidence_threshold: 0.7
 ```
 
 The intended load path is:

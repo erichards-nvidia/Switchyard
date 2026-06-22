@@ -707,6 +707,42 @@ fn reset_clears_classifier_bucket() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn routing_decision_counts_are_grouped_by_profile_type() -> Result<()> {
+    let accumulator = StatsAccumulator::new();
+    accumulator.record_routing_decision("cascade", "dimensions")?;
+    accumulator.record_routing_decision("cascade", "dimensions")?;
+    accumulator.record_routing_decision("cascade", "llm-classifier")?;
+    accumulator.record_routing_decision("latency-service", "health")?;
+
+    let snapshot = accumulator.snapshot()?;
+    assert_eq!(
+        snapshot
+            .routing_decisions
+            .get("cascade")
+            .and_then(|sources| sources.get("dimensions")),
+        Some(&2)
+    );
+    assert_eq!(
+        snapshot
+            .routing_decisions
+            .get("cascade")
+            .and_then(|sources| sources.get("llm-classifier")),
+        Some(&1)
+    );
+    assert_eq!(
+        snapshot
+            .routing_decisions
+            .get("latency-service")
+            .and_then(|sources| sources.get("health")),
+        Some(&1)
+    );
+
+    accumulator.reset()?;
+    assert!(accumulator.snapshot()?.routing_decisions.is_empty());
+    Ok(())
+}
+
 fn model_stats<'a>(snapshot: &'a StatsSnapshot, model: &str) -> Result<&'a ModelStatsSnapshot> {
     snapshot
         .models

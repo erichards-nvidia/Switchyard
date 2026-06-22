@@ -12,7 +12,7 @@ routes:
     type: passthrough
     discover: true
 
-  smart-cascade:                    # `type: random_routing` — weighted coin
+  random-router:                    # `type: random_routing` — weighted coin
     type: random_routing
     strong: nvidia/moonshotai/kimi-k2.5
     weak: nvidia/nvidia/nemotron-nano-9b-v2

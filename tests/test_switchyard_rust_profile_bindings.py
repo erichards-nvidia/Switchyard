@@ -156,7 +156,20 @@ def _request(model: str) -> ChatRequest:
 
 
 def test_profile_config_plan_is_inspectable() -> None:
-    plan = _offline_plan()
+    document = parse_profile_config_str(_profile_config("http://127.0.0.1:9"))
+
+    assert document.profile_ids() == ["bench", "direct", "latency", "random"]
+    assert document.profile_type("direct") == "passthrough"
+    assert document.profile_body("random") == {
+        "strong": "strong",
+        "weak": "weak",
+        "strong_probability": 1.0,
+        "rng_seed": 7,
+    }
+    rust_document = document.without_profiles(["random"])
+    assert rust_document.profile_ids() == ["bench", "direct", "latency"]
+
+    plan = document.resolve()
 
     assert isinstance(plan, ProfileConfigPlan)
     assert plan.profile_ids() == ["bench", "direct", "latency", "random"]
