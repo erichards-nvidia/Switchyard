@@ -15,6 +15,7 @@ from switchyard.lib.endpoints.anthropic_messages_endpoint import (
 )
 from switchyard.lib.endpoints.openai_chat_endpoint import OpenAIChatEndpoint
 from switchyard.lib.endpoints.responses_endpoint import ResponsesEndpoint
+from switchyard.lib.proxy_context import CTX_CALLER_API_KEY
 from switchyard.lib.route_table import RouteTable
 from switchyard.lib.route_table_builders import build_passthrough_table
 from switchyard.lib.stats_accumulator import StatsAccumulator
@@ -265,6 +266,34 @@ def test_http_dispatch_uses_registered_chain(path: str, body: dict[str, object])
     assert response.status_code == 200
     assert response.json() == {"chain": "registered"}
     registered.call.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/v1/chat/completions", {"model": "registered", "messages": [{"role": "user", "content": "hi"}]}),
+        ("/v1/messages", {"model": "registered", "max_tokens": 1, "messages": [{"role": "user", "content": "hi"}]}),
+        ("/v1/responses", {"model": "registered", "input": "hi"}),
+    ],
+)
+def test_http_dispatch_attaches_caller_api_key_to_context(
+    path: str,
+    body: dict[str, object],
+) -> None:
+    registered = _make_chain("registered")
+    table = RouteTable()
+    table.register("registered", registered)
+
+    with _make_app(table) as client:
+        response = client.post(
+            path,
+            json=body,
+            headers={"Authorization": "Bearer caller-key"},
+        )
+
+    assert response.status_code == 200
+    ctx = registered.call.await_args.kwargs["ctx"]
+    assert ctx.metadata[CTX_CALLER_API_KEY] == "caller-key"
 
 
 @pytest.mark.parametrize(

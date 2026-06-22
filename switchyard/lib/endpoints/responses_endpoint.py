@@ -35,6 +35,7 @@ from switchyard.lib.endpoints.upstream_error import (
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.request_metadata import (
     RequestMetadata,
+    attach_caller_api_key,
     attach_request_metadata,
 )
 from switchyard_rust.core import ChatRequest, SwitchyardContextPoolExhaustedError
@@ -68,6 +69,7 @@ class ResponsesEndpoint(NemoSwitchyardEndpoint):
             chat_request = ChatRequest.openai_responses(body)
             ctx = ProxyContext()
             attach_request_metadata(ctx, RequestMetadata.from_headers(request.headers))
+            attach_caller_api_key(ctx, request.headers)
             try:
                 result: Any = await dispatch_chat_request(obj, chat_request, ctx)
                 if not isinstance(result, Response):

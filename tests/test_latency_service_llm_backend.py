@@ -28,12 +28,15 @@ from switchyard.lib.config.latency_service_backend_config import (
     LatencyServiceEndpoint,
 )
 from switchyard.lib.proxy_context import ProxyContext
+from switchyard.lib.switchyard import Switchyard
+from switchyard.server.switchyard_app import build_switchyard_app
 from switchyard_rust.core import (
     ChatRequest,
     ChatRequestType,
     ChatResponseType,
     response_type_matches,
 )
+from switchyard_rust.translation import TranslationEngine
 
 LATENCY_SERVICE_URL = "http://latency-service.test:8080"
 
@@ -842,6 +845,40 @@ class TestCallerApiKey:
 
         call_kwargs = backend._clients["model-A"].acompletion.call_args.kwargs
         assert call_kwargs["api_key"] is None
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/v1/messages", {"model": "incoming-model", "max_tokens": 1, "messages": [{"role": "user", "content": "hi"}]}),
+        ("/v1/responses", {"model": "incoming-model", "input": "hi"}),
+    ],
+)
+async def test_non_chat_http_endpoints_forward_caller_key_to_latency_backend(
+    path: str,
+    body: dict[str, object],
+) -> None:
+    """HTTP ingress for Messages/Responses preserves BYO-key backend overrides."""
+    backend = _make_backend(_config("model-A"))
+    _set_health(backend, {"model-A": EndpointHealthStatus.HEALTHY})
+    backend._clients["model-A"].acompletion = AsyncMock(
+        return_value=_make_completion(model="model-A")
+    )
+    app = build_switchyard_app(Switchyard(backend=backend, translator=TranslationEngine()))
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+        base_url="http://test",
+    ) as client:
+        response = await client.post(
+            path,
+            json=body,
+            headers={"Authorization": "Bearer CALLER-BYO-KEY"},
+        )
+
+    assert response.status_code == 200, response.text
+    call_kwargs = backend._clients["model-A"].acompletion.call_args.kwargs
+    assert call_kwargs["api_key"] == "CALLER-BYO-KEY"
 
 
 class TestEndpointApiKeyReachesUpstream:

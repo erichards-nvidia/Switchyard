@@ -37,6 +37,7 @@ from switchyard.lib.endpoints.upstream_error import (
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.request_metadata import (
     RequestMetadata,
+    attach_caller_api_key,
     attach_request_metadata,
 )
 from switchyard_rust.core import ChatRequest, SwitchyardContextPoolExhaustedError
@@ -84,6 +85,7 @@ class AnthropicMessagesEndpoint(NemoSwitchyardEndpoint):
             )
             ctx = ProxyContext()
             attach_request_metadata(ctx, RequestMetadata.from_headers(request.headers))
+            attach_caller_api_key(ctx, request.headers)
 
             chat_request = ChatRequest.anthropic(body)
             # Reject semantically invalid input (e.g. empty messages) at the

@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from switchyard.lib.proxy_context import CTX_CALLER_API_KEY
 from switchyard_rust.components import IntakeRequestMetadata, RequestMetadata
 
 CTX_REQUEST_METADATA = "_request_metadata"
@@ -30,6 +31,13 @@ def attach_request_metadata(ctx: Any, metadata: RequestMetadata) -> None:
     """Attach request metadata to both Python and Rust-owned context storage."""
     ctx.metadata[CTX_REQUEST_METADATA] = metadata
     metadata.apply_to_context(ctx)
+
+
+def attach_caller_api_key(ctx: Any, headers: Mapping[str, str]) -> None:
+    """Attach the caller-supplied API key to *ctx* when the request carries one."""
+    caller_key = extract_caller_api_key(headers)
+    if caller_key is not None:
+        ctx.metadata[CTX_CALLER_API_KEY] = caller_key
 
 
 def extract_caller_api_key(headers: Mapping[str, str]) -> str | None:
@@ -63,6 +71,7 @@ __all__ = [
     "PROXY_SESSION_ID_HEADER",
     "IntakeRequestMetadata",
     "RequestMetadata",
+    "attach_caller_api_key",
     "attach_request_metadata",
     "extract_caller_api_key",
 ]

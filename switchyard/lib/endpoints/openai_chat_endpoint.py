@@ -35,11 +35,11 @@ from switchyard.lib.endpoints.upstream_error import (
     context_exhausted_response,
     handle_chain_exception,
 )
-from switchyard.lib.proxy_context import CTX_CALLER_API_KEY, ProxyContext
+from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.request_metadata import (
     RequestMetadata,
+    attach_caller_api_key,
     attach_request_metadata,
-    extract_caller_api_key,
 )
 from switchyard_rust.core import ChatRequest, SwitchyardContextPoolExhaustedError
 
@@ -82,9 +82,7 @@ class OpenAIChatEndpoint(NemoSwitchyardEndpoint):
             chat_request.validate()
             ctx = ProxyContext()
             attach_request_metadata(ctx, RequestMetadata.from_headers(request.headers))
-            caller_key = extract_caller_api_key(request.headers)
-            if caller_key is not None:
-                ctx.metadata[CTX_CALLER_API_KEY] = caller_key
+            attach_caller_api_key(ctx, request.headers)
             stream = bool(body.get("stream"))
             try:
                 result: Any = await dispatch_chat_request(obj, chat_request, ctx)
