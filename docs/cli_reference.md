@@ -1,6 +1,6 @@
 # CLI Reference
 
-This page is the canonical reference for every `switchyard` subcommand. It mirrors the output of `switchyard --help` and `switchyard <verb> --help` — if you spot drift, file a docs ticket. Tutorials and recipes live in [Getting Started](GETTING_STARTED.md); this page is reference material only.
+This page is the canonical reference for every `switchyard` subcommand. It mirrors the output of `switchyard --help` and `switchyard <verb> --help` — if you spot drift, file a docs ticket. Tutorials and recipes live in [Getting Started](getting_started.md); this page is reference material only.
 
 ## Verbs at a glance
 
@@ -489,5 +489,5 @@ switchyard verify --api-key sk-... --base-url https://api.openai.com/v1
 
 ## See also
 
-- [Getting Started](GETTING_STARTED.md) — install Switchyard and run your first request.
-- [Architecture](ARCHITECTURE.md) — the four-role chain and how protocol translation works internally.
+- [Getting Started](getting_started.md) — install Switchyard and run your first request.
+- [Architecture](architecture.md) — the four-role chain and how protocol translation works internally.

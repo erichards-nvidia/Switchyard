@@ -8,7 +8,7 @@ hand-off for whoever wires those events into Loki and builds the Grafana panels.
 
 See also the observability section of the
 [Latency Service Routing design](latency_service_routing_design.md) and the
-[Metrics Reference](METRICS_REFERENCE.md) for the aggregate counter this log joins to.
+[Metrics Reference](metrics_reference.md) for the aggregate counter this log joins to.
 
 ## The data contract
 
@@ -105,6 +105,6 @@ sum by (code) (count_over_time({job="switchyard"} | json | event="upstream_attem
    metadata). Only `timestamp` needs handling in the ingestion pipeline.
 2. **For rates and distributions, prefer the Prometheus counter** —
    `sum by (code) (rate(switchyard_upstream_attempts_total{code!="200"}[5m]))` is cheaper
-   and purpose-built (see the [Metrics Reference](METRICS_REFERENCE.md)). Use this Loki log
+   and purpose-built (see the [Metrics Reference](metrics_reference.md)). Use this Loki log
    for *per-event detail* — exact timestamp, error message, audit/replay — not as the
    primary rate source.

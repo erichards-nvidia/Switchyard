@@ -12,7 +12,7 @@ from markdown_it import MarkdownIt
 from switchyard.cli.switchyard_cli import _build_parser
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-CLI_REFERENCE = REPO_ROOT / "docs" / "CLI_REFERENCE.md"
+CLI_REFERENCE = REPO_ROOT / "docs" / "cli_reference.md"
 _MARKDOWN = MarkdownIt()
 
 
@@ -37,7 +37,7 @@ def _markdown_section(text: str, heading: str) -> str:
                 end = next_token.map[0]
                 break
         return "\n".join(lines[start:end])
-    raise AssertionError(f"docs/CLI_REFERENCE.md missing section {heading!r}")
+    raise AssertionError(f"docs/cli_reference.md missing section {heading!r}")
 
 
 def _long_options(parser: argparse.ArgumentParser) -> set[str]:
@@ -59,7 +59,7 @@ def test_cli_reference_documents_every_serve_flag() -> None:
     missing = sorted(flag for flag in expected if flag not in serve_section)
 
     assert not missing, (
-        "docs/CLI_REFERENCE.md serve section missing flags: " + ", ".join(missing)
+        "docs/cli_reference.md serve section missing flags: " + ", ".join(missing)
     )
 
 

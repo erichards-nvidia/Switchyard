@@ -4,7 +4,7 @@ Switchyard's latency-aware router (`LatencyServiceLLMBackend`) emits custom
 **Datadog APM spans** around the two hot-path decisions a proxy operator cares
 about: *which endpoint did we route to*, and *what happened on the upstream
 call*. They make per-request routing behaviour visible in APM — complementing
-the aggregate Prometheus counters (see [METRICS_REFERENCE.md](METRICS_REFERENCE.md))
+the aggregate Prometheus counters (see [metrics_reference.md](metrics_reference.md))
 and the per-event Loki failure log (see [error_events_loki.md](error_events_loki.md)).
 
 This page is the integration guide for the proxy that embeds Switchyard.

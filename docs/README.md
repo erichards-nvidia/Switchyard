@@ -24,8 +24,8 @@ make live    # live-reload server at http://127.0.0.1:8000
 
 The published nav is the mature starter set:
 
-- `GETTING_STARTED.md`
-- `ARCHITECTURE.md`
+- `getting_started.md`
+- `architecture.md`
 - `claude_code_routing.md`
 
 `mkdocs.yml` controls navigation and excludes the remaining design notes from the public site.

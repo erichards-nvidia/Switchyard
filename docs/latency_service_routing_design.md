@@ -292,7 +292,7 @@ The backend publishes its in-memory health cache and poll-loop health to `/metri
 | `switchyard_affinity_hits_total` | counter | Turns served by an existing session-affinity pin (warm reuse). **Emitted only when `session_affinity` is on.** |
 | `switchyard_affinity_misses_total` | counter | First/unpinnable turns routed by the latency-aware picker while affinity was on. Reuse rate = `hits / (hits + misses)`. **Emitted only when `session_affinity` is on.** |
 
-See the [Metrics Reference](METRICS_REFERENCE.md) for full label semantics, PromQL recipes
+See the [Metrics Reference](metrics_reference.md) for full label semantics, PromQL recipes
 (traffic share per endpoint, retry-rescue rate), and a triage cheatsheet.
 
 ### Per-event error log (Loki)

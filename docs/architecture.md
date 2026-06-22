@@ -281,6 +281,6 @@ See `switchyard/lib/endpoints/` for the implementations.
 
 ## Next Steps
 
-- **[GETTING_STARTED.md](GETTING_STARTED.md)** — try it out
+- **[getting_started.md](getting_started.md)** — try it out
 - **[README.md](https://github.com/NVIDIA-dev/switchyard/blob/main/README.md)** — use cases and recipes
 - **[CONTRIBUTING.md](https://github.com/NVIDIA-dev/switchyard/blob/main/CONTRIBUTING.md)** — add your own component

@@ -213,7 +213,7 @@ curl -s http://localhost:4000/v1/stats > routing_stats_final.json
 
 ## Related
 
-- [Architecture](ARCHITECTURE.md) — the four-role chain and where
+- [Architecture](architecture.md) — the four-role chain and where
   `CascadeRequestProcessor` slots in.
-- [Metrics Reference](METRICS_REFERENCE.md) — Prometheus labels for
+- [Metrics Reference](metrics_reference.md) — Prometheus labels for
   per-tier request and token rates.

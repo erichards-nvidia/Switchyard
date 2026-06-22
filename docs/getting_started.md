@@ -358,6 +358,6 @@ uv run mypy switchyard
 
 ## Next steps
 
-- [CLI Reference](CLI_REFERENCE.md) — full flag reference for every verb
-- [Architecture](ARCHITECTURE.md) — the four-role chain and protocol translation
+- [CLI Reference](cli_reference.md) — full flag reference for every verb
+- [Architecture](architecture.md) — the four-role chain and protocol translation
 - [Cascade Routing](cascade_routing.md) — picker layers, signal dimensions, calibration
