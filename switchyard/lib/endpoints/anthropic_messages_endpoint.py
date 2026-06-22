@@ -38,7 +38,11 @@ from switchyard.lib.request_metadata import (
     attach_caller_api_key,
     attach_request_metadata,
 )
-from switchyard_rust.core import ChatRequest, SwitchyardContextPoolExhaustedError
+from switchyard_rust.core import (
+    ChatRequest,
+    SwitchyardContextPoolExhaustedError,
+    SwitchyardContextWindowExceededError,
+)
 
 log = logging.getLogger(__name__)
 
@@ -103,7 +107,7 @@ class AnthropicMessagesEndpoint(NemoSwitchyardEndpoint):
                         type(result).__name__,
                     )
                 return serialize_chain_result(result, stream=stream, sse_iter=iter_anthropic_sse)
-            except SwitchyardContextPoolExhaustedError as exc:
+            except (SwitchyardContextPoolExhaustedError, SwitchyardContextWindowExceededError) as exc:
                 return context_exhausted_response(exc, inbound="anthropic")
             except Exception as exc:
                 return handle_chain_exception(
