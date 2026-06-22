@@ -192,14 +192,15 @@ class TestConvertResponsesRequestToChatCompletions:
         assert len(result["tools"]) == 1
         assert result["tools"][0]["function"]["name"] == "exec_command"
 
-    def test_tool_choice_passthrough(self):
+    def test_tool_choice_dropped_when_no_tools(self):
+        # tool_choice without tools is invalid for OpenAI — must not be forwarded
         body = {
             "model": "gpt-4",
             "input": "Hi",
             "tool_choice": "required",
         }
         result = _responses_request_to_chat(body)
-        assert result["tool_choice"] == "required"
+        assert "tool_choice" not in result
 
     def test_function_tool_choice_maps_to_chat_shape(self):
         body = {

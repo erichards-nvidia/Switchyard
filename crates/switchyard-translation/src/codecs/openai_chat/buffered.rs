@@ -208,9 +208,9 @@ impl FormatCodec for OpenAiChatCodec {
 
         if !request.tools.is_empty() {
             body.insert("tools".to_string(), encode_openai_tools(&request.tools));
-        }
-        if let Some(choice) = &request.tool_choice {
-            body.insert("tool_choice".to_string(), encode_openai_tool_choice(choice));
+            if let Some(choice) = &request.tool_choice {
+                body.insert("tool_choice".to_string(), encode_openai_tool_choice(choice));
+            }
         }
         if let Some(value) = request.output.max_output_tokens {
             body.insert("max_completion_tokens".to_string(), json!(value));

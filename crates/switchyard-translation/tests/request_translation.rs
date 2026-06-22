@@ -1033,3 +1033,71 @@ fn openai_chat_request_accepts_legacy_function_role() {
         Err(err) => panic!("known legacy role must be accepted, got error: {err}"),
     }
 }
+
+// When all tools are dropped during Responses→Chat translation, tool_choice must
+// also be omitted — emitting tool_choice without tools causes upstream 400s.
+#[test]
+fn responses_to_chat_drops_tool_choice_when_all_tools_unsupported() -> TestResult {
+    let engine = TranslationEngine::default();
+    // Only anonymous Anthropic-style tools, which Chat Completions cannot represent.
+    let body = json!({
+        "model": "gpt-4",
+        "input": "do something",
+        "tools": [{"description": "mystery", "input_schema": {}}],
+        "tool_choice": "required"
+    });
+    let output = engine
+        .translate_request(
+            WireFormat::OpenAiResponses,
+            WireFormat::OpenAiChat,
+            &body,
+            &TranslationPolicy::default(),
+        )?
+        .body;
+    assert!(
+        output.get("tools").is_none(),
+        "tools must be absent when all tools are dropped"
+    );
+    assert!(
+        output.get("tool_choice").is_none(),
+        "tool_choice must be absent when tools are dropped"
+    );
+    Ok(())
+}
+
+// When supported tools survive translation, tool_choice must be preserved alongside them.
+#[test]
+fn responses_to_chat_preserves_tool_choice_when_tools_survive() -> TestResult {
+    let engine = TranslationEngine::default();
+    let body = json!({
+        "model": "gpt-4",
+        "input": "run it",
+        "tools": [{
+            "type": "function",
+            "id": "exec",
+            "description": "Run a command.",
+            "inputSchema": {
+                "jsonSchema": {
+                    "type": "object",
+                    "properties": {"cmd": {"type": "string"}},
+                    "required": ["cmd"]
+                }
+            }
+        }],
+        "tool_choice": "required"
+    });
+    let output = engine
+        .translate_request(
+            WireFormat::OpenAiResponses,
+            WireFormat::OpenAiChat,
+            &body,
+            &TranslationPolicy::default(),
+        )?
+        .body;
+    assert!(output.get("tools").is_some(), "tools must be present");
+    assert_eq!(
+        output["tool_choice"], "required",
+        "tool_choice must be preserved with tools"
+    );
+    Ok(())
+}
