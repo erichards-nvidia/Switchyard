@@ -29,8 +29,7 @@ pub use intake::{
 };
 pub use request_processors::{
     DimensionCollector, IntakeRequestProcessor, RandomRoutingDecision, RandomRoutingEngine,
-    RandomRoutingProcessorConfig, RandomRoutingRequestProcessor, RandomRoutingTier,
-    StatsRequestProcessor,
+    RandomRoutingProcessorConfig, RandomRoutingTier, StatsRequestProcessor,
 };
 pub use response_processors::{
     IntakeResponseProcessor, ResponseSignalCollector, StatsResponseProcessor,

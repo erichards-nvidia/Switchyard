@@ -27,7 +27,6 @@ from switchyard_rust import (
     OpenAiNativeBackend,
     ProxyContext,
     RandomRoutingProcessorConfig,
-    RandomRoutingRequestProcessor,
     StatsAccumulator,
     StatsLlmBackend,
     StatsRequestProcessor,
@@ -173,28 +172,6 @@ async def test_stream_callbacks_survive_handoff_to_rust_response_processor() -> 
     assert len(mapped) == 2
     assert completed is True
     assert stats.snapshot_sync()["models"]["served-model"]["prompt_tokens"] == 1
-
-
-async def test_random_routing_processor_stamps_target_and_rewrites_model() -> None:
-    config = RandomRoutingProcessorConfig(
-        _target("strong", "strong-model"),
-        _target("weak", "weak-model"),
-        strong_probability=1.0,
-        rng_seed=123,
-    )
-    processor = RandomRoutingRequestProcessor(config)
-    ctx = ProxyContext()
-
-    decision = processor.select("client-model")
-    request = await processor.process(
-        ctx,
-        ChatRequest.openai_chat({"model": "client-model", "messages": []}),
-    )
-
-    assert decision["tier"] == "strong"
-    assert decision["original_model"] == "client-model"
-    assert request.model == "strong-model"
-    assert ctx.selected_target == "strong"
 
 
 def test_backend_bindings_construct_without_provider_sdks_or_network() -> None:

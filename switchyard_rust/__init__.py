@@ -29,9 +29,6 @@ if TYPE_CHECKING:
     from switchyard_rust.components import (
         RandomRoutingProcessorConfig as RandomRoutingProcessorConfig,
     )
-    from switchyard_rust.components import (
-        RandomRoutingRequestProcessor as RandomRoutingRequestProcessor,
-    )
     from switchyard_rust.components import RequestMetadata as RequestMetadata
     from switchyard_rust.components import StatsAccumulator as StatsAccumulator
     from switchyard_rust.components import StatsLlmBackend as StatsLlmBackend
@@ -76,7 +73,6 @@ def __getattr__(name: str) -> object:
         "OpenAiNativeBackend",
         "OpenAiPassthroughBackend",
         "RandomRoutingProcessorConfig",
-        "RandomRoutingRequestProcessor",
         "RequestMetadata",
         "StatsAccumulator",
         "StatsLlmBackend",
@@ -158,7 +154,6 @@ __all__ = [
     "ProxyMetadata",
     "ProxyContext",
     "RandomRoutingProcessorConfig",
-    "RandomRoutingRequestProcessor",
     "RequestMetadata",
     "StatsAccumulator",
     "StatsLlmBackend",

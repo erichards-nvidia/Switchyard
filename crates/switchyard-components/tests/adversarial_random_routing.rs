@@ -1,16 +1,13 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Adversarial tests for the random routing request processor.
+//! Adversarial tests for the random routing engine.
 
 use serde_json::json;
-use switchyard_components::{
-    RandomRoutingDecision, RandomRoutingProcessorConfig, RandomRoutingRequestProcessor,
-    RandomRoutingTier,
-};
+use switchyard_components::{RandomRoutingEngine, RandomRoutingProcessorConfig, RandomRoutingTier};
 use switchyard_core::{
-    BackendFormat, ChatRequest, EndpointConfig, LlmTarget, LlmTargetId, ModelId, ProxyContext,
-    Result, SwitchyardError,
+    BackendFormat, ChatRequest, EndpointConfig, LlmTarget, LlmTargetId, ModelId, Result,
+    SwitchyardError,
 };
 
 // Builds a deterministic strong/weak config for routing tests.
@@ -38,41 +35,23 @@ fn openai_request(model: &str) -> ChatRequest {
     }))
 }
 
-// Runs one request through a processor and returns the resulting context.
-async fn route_once(
-    processor: &RandomRoutingRequestProcessor,
-    request: ChatRequest,
-) -> Result<(ProxyContext, ChatRequest)> {
-    let mut ctx = ProxyContext::new();
-    let request = processor.process(&mut ctx, request).await?;
-    Ok((ctx, request))
-}
-
-// Fetches the typed routing decision with a clear test error when missing.
-fn decision(ctx: &ProxyContext) -> Result<&RandomRoutingDecision> {
-    match ctx.get::<RandomRoutingDecision>() {
-        Some(decision) => Ok(decision),
-        None => Err(SwitchyardError::Other(
-            "routing decision should be recorded".to_string(),
-        )),
-    }
+// Runs one request through the engine and applies the profile-local model rewrite.
+fn route_once(engine: &RandomRoutingEngine, mut request: ChatRequest) -> Result<ChatRequest> {
+    let decision = engine.select(request.model().map(str::to_owned))?;
+    request.set_model(decision.selected_model.as_str());
+    Ok(request)
 }
 
 // Probability zero is a hard weak route and should preserve request payload fields.
-#[tokio::test]
-async fn probability_zero_always_routes_to_weak_and_preserves_body_fields() -> Result<()> {
-    let processor = RandomRoutingRequestProcessor::new(config(0.0, 7)?)?;
-    let (ctx, request) = route_once(&processor, openai_request("client-model")).await?;
+#[test]
+fn probability_zero_always_routes_to_weak_and_preserves_body_fields() -> Result<()> {
+    let engine = RandomRoutingEngine::new(config(0.0, 7)?)?;
+    let request = route_once(&engine, openai_request("client-model"))?;
+    let decision = engine.select(Some("client-model".to_string()))?;
 
     assert_eq!(request.model(), Some("weak-model"));
     assert_eq!(request.body()["messages"][0]["content"], "keep me");
     assert_eq!(request.body()["temperature"], 0.3);
-    assert_eq!(
-        ctx.selected_target(),
-        Some(&LlmTargetId::from_static("weak-target"))
-    );
-
-    let decision = decision(&ctx)?;
     assert_eq!(decision.tier, RandomRoutingTier::Weak);
     assert_eq!(decision.selected_model, ModelId::from_static("weak-model"));
     assert_eq!(decision.original_model.as_deref(), Some("client-model"));
@@ -82,33 +61,32 @@ async fn probability_zero_always_routes_to_weak_and_preserves_body_fields() -> R
 }
 
 // Probability one is a hard strong route.
-#[tokio::test]
-async fn probability_one_always_routes_to_strong() -> Result<()> {
-    let processor = RandomRoutingRequestProcessor::new(config(1.0, 7)?)?;
-    let (ctx, request) = route_once(&processor, openai_request("client-model")).await?;
+#[test]
+fn probability_one_always_routes_to_strong() -> Result<()> {
+    let engine = RandomRoutingEngine::new(config(1.0, 7)?)?;
+    let request = route_once(&engine, openai_request("client-model"))?;
+    let decision = engine.select(Some("client-model".to_string()))?;
 
     assert_eq!(request.model(), Some("strong-model"));
     assert_eq!(
-        ctx.selected_target(),
-        Some(&LlmTargetId::from_static("strong-target"))
+        decision.selected_target,
+        LlmTargetId::from_static("strong-target")
     );
-    assert_eq!(decision(&ctx)?.tier, RandomRoutingTier::Strong);
+    assert_eq!(decision.tier, RandomRoutingTier::Strong);
     Ok(())
 }
 
 // Equal seeds should produce identical routing sequences across processors.
-#[tokio::test]
-async fn seeded_processors_produce_the_same_routing_sequence() -> Result<()> {
-    let left = RandomRoutingRequestProcessor::new(config(0.5, 42)?)?;
-    let right = RandomRoutingRequestProcessor::new(config(0.5, 42)?)?;
+#[test]
+fn seeded_engines_produce_the_same_routing_sequence() -> Result<()> {
+    let left = RandomRoutingEngine::new(config(0.5, 42)?)?;
+    let right = RandomRoutingEngine::new(config(0.5, 42)?)?;
 
     let mut left_sequence = Vec::new();
     let mut right_sequence = Vec::new();
     for _ in 0..32 {
-        let (left_ctx, _) = route_once(&left, openai_request("client-model")).await?;
-        let (right_ctx, _) = route_once(&right, openai_request("client-model")).await?;
-        left_sequence.push(decision(&left_ctx)?.tier);
-        right_sequence.push(decision(&right_ctx)?.tier);
+        left_sequence.push(left.select(Some("client-model".to_string()))?.tier);
+        right_sequence.push(right.select(Some("client-model".to_string()))?.tier);
     }
 
     assert_eq!(left_sequence, right_sequence);
@@ -118,20 +96,20 @@ async fn seeded_processors_produce_the_same_routing_sequence() -> Result<()> {
 }
 
 // Malformed request bodies should be repaired into an object with the selected model.
-#[tokio::test]
-async fn malformed_non_object_request_body_is_recovered_with_selected_model() -> Result<()> {
-    let processor = RandomRoutingRequestProcessor::new(config(1.0, 11)?)?;
-    let (_ctx, request) = route_once(&processor, ChatRequest::openai_chat(json!("bad"))).await?;
+#[test]
+fn malformed_non_object_request_body_is_recovered_with_selected_model() -> Result<()> {
+    let engine = RandomRoutingEngine::new(config(1.0, 11)?)?;
+    let request = route_once(&engine, ChatRequest::openai_chat(json!("bad")))?;
 
     assert_eq!(request.body(), &json!({"model": "strong-model"}));
     Ok(())
 }
 
-// Invalid probabilities must fail during processor construction, not at call time.
+// Invalid probabilities must fail during engine construction, not at call time.
 #[test]
-fn invalid_probability_is_rejected_before_processing_requests() -> Result<()> {
+fn invalid_probability_is_rejected_before_routing_requests() -> Result<()> {
     for value in [-0.1, 1.1, f64::NAN, f64::INFINITY] {
-        let Err(error) = RandomRoutingRequestProcessor::new(RandomRoutingProcessorConfig {
+        let Err(error) = RandomRoutingEngine::new(RandomRoutingProcessorConfig {
             strong: LlmTarget::new(
                 LlmTargetId::from_static("strong"),
                 ModelId::from_static("strong-model"),

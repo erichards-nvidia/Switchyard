@@ -397,16 +397,6 @@ pub(crate) struct PyRandomRoutingProcessorConfig {
     inner: RandomRoutingProcessorConfig,
 }
 
-impl PyRandomRoutingProcessorConfig {
-    pub(crate) fn from_core(inner: RandomRoutingProcessorConfig) -> Self {
-        Self { inner }
-    }
-
-    pub(crate) fn clone_core(&self) -> RandomRoutingProcessorConfig {
-        self.inner.clone()
-    }
-}
-
 #[pymethods]
 impl PyRandomRoutingProcessorConfig {
     #[new]

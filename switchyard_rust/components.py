@@ -28,7 +28,6 @@ _COMPONENT_EXPORTS = frozenset(
         "OpenAiNativeBackend",
         "OpenAiPassthroughBackend",
         "RandomRoutingProcessorConfig",
-        "RandomRoutingRequestProcessor",
         "RequestMetadata",
         "ResponseFlag",
         "ResponseSignalCollector",
@@ -65,7 +64,6 @@ if TYPE_CHECKING:
     OpenAiNativeBackend: type[Any]
     OpenAiPassthroughBackend: type[Any]
     RandomRoutingProcessorConfig: type[Any]
-    RandomRoutingRequestProcessor: type[Any]
     RequestMetadata: type[Any]
     ResponseFlag: type[Any]
     ResponseSignalCollector: type[Any]

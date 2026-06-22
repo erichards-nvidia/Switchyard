@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Request processor and runtime support for random routing.
+//! Runtime support for random routing.
 
 use std::fmt;
 use std::sync::Mutex;
@@ -9,9 +9,7 @@ use std::sync::Mutex;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use serde::{Deserialize, Serialize};
-use switchyard_core::{
-    ChatRequest, LlmTarget, LlmTargetId, ModelId, ProxyContext, Result, SwitchyardError,
-};
+use switchyard_core::{LlmTarget, LlmTargetId, ModelId, Result, SwitchyardError};
 
 const DEFAULT_STRONG_PROBABILITY: f64 = 0.5;
 
@@ -164,51 +162,6 @@ impl RandomRoutingEngine {
             .lock()
             .map_err(|_| SwitchyardError::Other("random routing rng mutex poisoned".to_string()))?;
         Ok(rng.gen())
-    }
-}
-
-/// Request processor that rewrites the request model using a random-routing engine.
-pub struct RandomRoutingRequestProcessor {
-    engine: RandomRoutingEngine,
-}
-
-impl fmt::Debug for RandomRoutingRequestProcessor {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RandomRoutingRequestProcessor")
-            .field("engine", &self.engine)
-            .finish()
-    }
-}
-
-impl RandomRoutingRequestProcessor {
-    /// Creates a processor from random-routing config.
-    pub fn new(config: RandomRoutingProcessorConfig) -> Result<Self> {
-        Ok(Self {
-            engine: RandomRoutingEngine::new(config)?,
-        })
-    }
-
-    /// Returns the immutable routing configuration.
-    pub fn config(&self) -> &RandomRoutingProcessorConfig {
-        self.engine.config()
-    }
-
-    /// Selects a target without mutating a request.
-    pub fn select(&self, original_model: Option<String>) -> Result<RandomRoutingDecision> {
-        self.engine.select(original_model)
-    }
-
-    /// Rewrites the model field and stamps typed routing metadata into context.
-    pub async fn process(
-        &self,
-        ctx: &mut ProxyContext,
-        mut request: ChatRequest,
-    ) -> Result<ChatRequest> {
-        let decision = self.select(request.model().map(str::to_owned))?;
-        request.set_model(decision.selected_model.as_str());
-        ctx.set_selected_target(decision.selected_target.clone());
-        ctx.insert(decision);
-        Ok(request)
     }
 }
 
