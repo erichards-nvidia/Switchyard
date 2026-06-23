@@ -29,6 +29,9 @@ class TestBackendFormat:
     def test_anthropic_value(self):
         assert BackendFormat.ANTHROPIC.value == "anthropic"
 
+    def test_responses_value(self):
+        assert BackendFormat.RESPONSES.value == "responses"
+
     def test_is_rust_value_object(self):
         assert not isinstance(BackendFormat.OPENAI, str)
         assert str(BackendFormat.OPENAI) == "openai"
@@ -36,11 +39,13 @@ class TestBackendFormat:
     def test_equals_string(self):
         assert BackendFormat.AUTO == "auto"
         assert BackendFormat.OPENAI == "openai"
+        assert BackendFormat.RESPONSES == "responses"
         assert BackendFormat.ANTHROPIC == "anthropic"
 
     def test_constructible_from_string(self):
         assert BackendFormat("auto") == BackendFormat.AUTO
         assert BackendFormat("openai") == BackendFormat.OPENAI
+        assert BackendFormat("responses") == BackendFormat.RESPONSES
         assert BackendFormat("anthropic") == BackendFormat.ANTHROPIC
 
     def test_unknown_value_rejected(self):

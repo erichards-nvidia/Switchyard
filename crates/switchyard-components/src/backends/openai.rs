@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-//! OpenAI-compatible Chat Completions backend.
+//! OpenAI-compatible backend for Chat Completions or Responses targets.
 
 use std::collections::BTreeMap;
 use std::env;
@@ -30,9 +30,10 @@ use crate::telemetry::{telemetry_header_value, SWITCHYARD_VERSION_HEADER};
 const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
 const OPENAI_API_KEY_ENV: &str = "OPENAI_API_KEY";
 static OPENAI_CHAT_ONLY: [ChatRequestType; 1] = [ChatRequestType::OpenAiChat];
+static OPENAI_RESPONSES_ONLY: [ChatRequestType; 1] = [ChatRequestType::OpenAiResponses];
 static OPENAI_PASSTHROUGH_TARGET_ID: &str = "passthrough";
 
-/// Backend that calls an OpenAI-compatible Chat Completions API.
+/// Backend that calls an OpenAI-compatible Chat Completions or Responses API.
 pub struct OpenAiNativeBackend {
     /// Resolved target used for endpoint credentials and model rewriting.
     target: LlmTarget,
@@ -75,27 +76,51 @@ impl OpenAiNativeBackend {
         })
     }
 
+    fn target_request_type(&self) -> ChatRequestType {
+        match self.target.format {
+            BackendFormat::OpenAi => ChatRequestType::OpenAiChat,
+            BackendFormat::Responses => ChatRequestType::OpenAiResponses,
+            BackendFormat::Auto | BackendFormat::Anthropic => {
+                unreachable!("OpenAiNativeBackend target format is validated at construction")
+            }
+        }
+    }
+
+    fn target_wire_format(&self) -> WireFormat {
+        match self.target_request_type() {
+            ChatRequestType::OpenAiChat => WireFormat::OpenAiChat,
+            ChatRequestType::OpenAiResponses => WireFormat::OpenAiResponses,
+            ChatRequestType::Anthropic => {
+                unreachable!("OpenAiNativeBackend only targets OpenAI wire formats")
+            }
+        }
+    }
+
     fn outbound_body(&self, request: &ChatRequest) -> Result<Value> {
+        let target_request_type = self.target_request_type();
         let mut body = match request.request_type() {
-            ChatRequestType::OpenAiChat => request.body().clone(),
+            source if source == target_request_type => request.body().clone(),
             source => {
                 self.translation
                     .translate_request(
                         request_wire_format(source),
-                        WireFormat::OpenAiChat,
+                        self.target_wire_format(),
                         request.body(),
                         &self.translation_policy,
                     )
                     .map_err(|error| {
                         SwitchyardError::Backend(format!(
-                            "failed to translate {source:?} request to OpenAI Chat: {error}"
+                            "failed to translate {source:?} request to {:?}: {error}",
+                            self.target.format
                         ))
                     })?
                     .body
             }
         };
         set_json_model(&mut body, self.target.model.as_str());
-        ensure_stream_usage(&mut body);
+        if self.target.format == BackendFormat::OpenAi {
+            ensure_stream_usage(&mut body);
+        }
         // Merge per-target ``extra_body`` last so e.g. DeepSeek V4's
         // ``chat_template_kwargs.enable_thinking=False`` reaches the
         // upstream.  Caller wins on key conflicts (see
@@ -114,21 +139,30 @@ impl OpenAiNativeBackend {
     fn http_request(&self, request: &ChatRequest) -> Result<OpenAiHttpRequest> {
         let body = self.outbound_body(request)?;
         let stream = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
+        let endpoint = endpoint_for_backend_format(self.target.format)?;
         Ok(OpenAiHttpRequest {
             target_id: self.target.id.clone(),
-            url: chat_completions_url(self.target.endpoint.base_url.as_deref()),
+            url: openai_url(self.target.endpoint.base_url.as_deref(), endpoint),
             api_key: openai_api_key(self.target.endpoint.api_key.as_deref()),
             body,
             stream,
             extra_headers: self.target.extra_headers.clone(),
+            endpoint,
         })
     }
 
     // Sends an already-normalized upstream request.
     async fn send_http_request(&self, request: OpenAiHttpRequest) -> Result<ChatResponse> {
+        let endpoint = request.endpoint;
         match self.transport.send(request).await? {
-            OpenAiHttpResponse::Buffered(body) => Ok(ChatResponse::openai_completion(body)),
-            OpenAiHttpResponse::Stream(stream) => Ok(ChatResponse::OpenAiStream(stream)),
+            OpenAiHttpResponse::Buffered(body) => match endpoint {
+                OpenAiEndpoint::ChatCompletions => Ok(ChatResponse::openai_completion(body)),
+                OpenAiEndpoint::Responses => Ok(ChatResponse::openai_responses_completion(body)),
+            },
+            OpenAiHttpResponse::Stream(stream) => match endpoint {
+                OpenAiEndpoint::ChatCompletions => Ok(ChatResponse::OpenAiStream(stream)),
+                OpenAiEndpoint::Responses => Ok(ChatResponse::OpenAiResponsesStream(stream)),
+            },
         }
     }
 }
@@ -206,7 +240,13 @@ impl OpenAiPassthroughBackend {
 #[async_trait]
 impl LlmBackend for OpenAiNativeBackend {
     fn supported_request_types(&self) -> &[ChatRequestType] {
-        &OPENAI_CHAT_ONLY
+        match self.target.format {
+            BackendFormat::OpenAi => &OPENAI_CHAT_ONLY,
+            BackendFormat::Responses => &OPENAI_RESPONSES_ONLY,
+            BackendFormat::Auto | BackendFormat::Anthropic => {
+                unreachable!("OpenAiNativeBackend target format is validated at construction")
+            }
+        }
     }
 
     async fn call(&self, ctx: &mut ProxyContext, request: &ChatRequest) -> Result<ChatResponse> {
@@ -236,11 +276,15 @@ impl LlmBackend for OpenAiPassthroughBackend {
         let stream = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
         let http_request = OpenAiHttpRequest {
             target_id: LlmTargetId::from_static(OPENAI_PASSTHROUGH_TARGET_ID),
-            url: chat_completions_url(self.endpoint.base_url.as_deref()),
+            url: openai_url(
+                self.endpoint.base_url.as_deref(),
+                OpenAiEndpoint::ChatCompletions,
+            ),
             api_key: openai_api_key(self.endpoint.api_key.as_deref()),
             body,
             stream,
             extra_headers: BTreeMap::new(),
+            endpoint: OpenAiEndpoint::ChatCompletions,
         };
 
         ctx.inbound_format = ctx.inbound_format.or(Some(request.request_type()));
@@ -268,11 +312,11 @@ impl LlmBackend for OpenAiPassthroughBackend {
 struct OpenAiHttpRequest {
     /// Target ID used only for logging and diagnostics.
     target_id: LlmTargetId,
-    /// Fully resolved Chat Completions URL.
+    /// Fully resolved OpenAI-compatible endpoint URL.
     url: String,
     /// Per-target API key or process environment fallback.
     api_key: Option<String>,
-    /// Already-normalized OpenAI Chat Completions request body.
+    /// Already-normalized OpenAI-compatible request body.
     body: Value,
     /// Whether the upstream call should be treated as SSE.
     stream: bool,
@@ -280,6 +324,25 @@ struct OpenAiHttpRequest {
     /// for NIH evals gateway routing on DeepSeek V4).  Empty for the
     /// passthrough backend, which has no LlmTarget.
     extra_headers: BTreeMap<String, String>,
+    /// Upstream endpoint family used for response wrapping and diagnostics.
+    endpoint: OpenAiEndpoint,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum OpenAiEndpoint {
+    /// OpenAI Chat Completions API.
+    ChatCompletions,
+    /// OpenAI Responses API.
+    Responses,
+}
+
+impl OpenAiEndpoint {
+    fn label(self) -> &'static str {
+        match self {
+            Self::ChatCompletions => "OpenAI chat completions",
+            Self::Responses => "OpenAI responses",
+        }
+    }
 }
 
 enum OpenAiHttpResponse {
@@ -291,7 +354,7 @@ enum OpenAiHttpResponse {
 
 #[async_trait]
 trait OpenAiTransport: Send + Sync {
-    /// Sends one already-normalized OpenAI Chat Completions request.
+    /// Sends one already-normalized OpenAI-compatible request.
     async fn send(&self, request: OpenAiHttpRequest) -> Result<OpenAiHttpResponse>;
 }
 
@@ -311,6 +374,7 @@ impl ReqwestOpenAiTransport {
 impl OpenAiTransport for ReqwestOpenAiTransport {
     async fn send(&self, request: OpenAiHttpRequest) -> Result<OpenAiHttpResponse> {
         let target_id = request.target_id.clone();
+        let endpoint = request.endpoint;
         let mut builder = self.client.post(&request.url).json(&request.body);
         if let Some(api_key) = request.api_key {
             builder = builder.bearer_auth(api_key);
@@ -326,9 +390,10 @@ impl OpenAiTransport for ReqwestOpenAiTransport {
             tracing::warn!(
                 target_id = %target_id,
                 error = %error,
-                "OpenAI chat completions request failed"
+                endpoint = endpoint.label(),
+                "OpenAI request failed"
             );
-            SwitchyardError::Upstream(format!("OpenAI chat completions request failed: {error}"))
+            SwitchyardError::Upstream(format!("{} request failed: {error}", endpoint.label()))
         })?;
         let status = response.status();
         if !status.is_success() {
@@ -339,7 +404,8 @@ impl OpenAiTransport for ReqwestOpenAiTransport {
             tracing::warn!(
                 target_id = %target_id,
                 status = %status,
-                "OpenAI chat completions returned error status"
+                endpoint = endpoint.label(),
+                "OpenAI request returned error status"
             );
             if status == reqwest::StatusCode::BAD_REQUEST && is_context_overflow(&body) {
                 let model = request
@@ -355,7 +421,7 @@ impl OpenAiTransport for ReqwestOpenAiTransport {
                 });
             }
             return Err(SwitchyardError::UpstreamHttp {
-                provider: "OpenAI chat completions".to_string(),
+                provider: endpoint.label().to_string(),
                 status_code: status.as_u16(),
                 body,
             });
@@ -367,7 +433,8 @@ impl OpenAiTransport for ReqwestOpenAiTransport {
 
         let body = response.json::<Value>().await.map_err(|error| {
             SwitchyardError::Upstream(format!(
-                "OpenAI chat completions returned invalid JSON: {error}"
+                "{} returned invalid JSON: {error}",
+                endpoint.label()
             ))
         })?;
         Ok(OpenAiHttpResponse::Buffered(body))
@@ -376,13 +443,23 @@ impl OpenAiTransport for ReqwestOpenAiTransport {
 
 fn validate_target_format(target: &LlmTarget) -> Result<()> {
     match target.format {
-        BackendFormat::OpenAi => Ok(()),
+        BackendFormat::OpenAi | BackendFormat::Responses => Ok(()),
         BackendFormat::Auto | BackendFormat::Anthropic => {
             Err(SwitchyardError::InvalidConfig(format!(
                 "OpenAiNativeBackend requires a target with resolved OpenAI format, got {:?} for {}",
                 target.format, target.id
             )))
         }
+    }
+}
+
+fn endpoint_for_backend_format(format: BackendFormat) -> Result<OpenAiEndpoint> {
+    match format {
+        BackendFormat::OpenAi => Ok(OpenAiEndpoint::ChatCompletions),
+        BackendFormat::Responses => Ok(OpenAiEndpoint::Responses),
+        BackendFormat::Auto | BackendFormat::Anthropic => Err(SwitchyardError::InvalidConfig(
+            format!("OpenAiNativeBackend cannot dispatch target format {format:?}"),
+        )),
     }
 }
 
@@ -413,16 +490,20 @@ fn ensure_stream_usage(body: &mut Value) {
     }
 }
 
-// Accept either a root `/v1` URL or an already-specific chat completions URL.
-fn chat_completions_url(base_url: Option<&str>) -> String {
+// Accept either a root `/v1` URL or an already-specific OpenAI endpoint URL.
+fn openai_url(base_url: Option<&str>, endpoint: OpenAiEndpoint) -> String {
     let base_url = base_url
         .unwrap_or(DEFAULT_OPENAI_BASE_URL)
         .trim_end_matches('/');
-    if base_url.ends_with("/chat/completions") {
-        base_url.to_string()
-    } else {
-        format!("{base_url}/chat/completions")
-    }
+    let base_root = base_url
+        .strip_suffix("/chat/completions")
+        .or_else(|| base_url.strip_suffix("/responses"))
+        .unwrap_or(base_url);
+    let suffix = match endpoint {
+        OpenAiEndpoint::ChatCompletions => "/chat/completions",
+        OpenAiEndpoint::Responses => "/responses",
+    };
+    format!("{base_root}{suffix}")
 }
 
 fn openai_api_key(configured: Option<&str>) -> Option<String> {

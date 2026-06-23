@@ -8,7 +8,7 @@ spawns the OpenAI Codex CLI instead of Claude Code:
 
 * ``switchyard launch codex --model <name>`` — single-model
   passthrough.  Spin up an in-process V2 passthrough proxy on a free
-  local port, wire up an OpenAI Chat backend through the generic
+  local port, wire up a Responses-native OpenAI backend through the generic
   ``LlmTarget`` recipe, then spawn ``codex`` against the proxy.
 
 Codex is OpenAI-Responses-API-only (the inbound request hits
@@ -140,21 +140,18 @@ def _build_switchyard(
     extra_request_processors: Sequence[Any] = (),
     extra_response_processors: Sequence[Any] = (),
 ) -> ChainRuntime:
-    """OpenAI translation chain with live stats.
+    """OpenAI Responses-native chain with live stats.
 
     Codex always speaks ``POST /v1/responses``; ``OpenAiNativeBackend``
-    translates that to Chat Completions on the way to the upstream via
-    :class:`TranslationEngine`, and
-    :class:`TranslationEngine` dispatches on the original
-    request type so Responses-API inbound stays Responses-API outbound.
-    No backend probe is needed — unlike ``launch_claude``, codex doesn't
-    have a "native passthrough" path to fall through to.
+    is configured with :class:`BackendFormat.RESPONSES` so that inbound
+    Responses requests stay on ``/v1/responses`` upstream instead of
+    passing through Chat Completions first.
     """
     return build_tier_passthrough_switchyard(
         LlmTarget(
             id="default",
             model=model,
-            format=BackendFormat.OPENAI,
+            format=BackendFormat.RESPONSES,
             api_key=api_key,
             base_url=base_url,
             timeout_secs=timeout,

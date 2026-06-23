@@ -45,6 +45,9 @@ impl PyBackendFormat {
     const OPENAI: Self = Self::new_inner(BackendFormat::OpenAi);
 
     #[classattr]
+    const RESPONSES: Self = Self::new_inner(BackendFormat::Responses);
+
+    #[classattr]
     const ANTHROPIC: Self = Self::new_inner(BackendFormat::Anthropic);
 
     #[getter]
@@ -64,7 +67,8 @@ impl PyBackendFormat {
         match self.inner {
             BackendFormat::Auto => 1,
             BackendFormat::OpenAi => 2,
-            BackendFormat::Anthropic => 3,
+            BackendFormat::Responses => 3,
+            BackendFormat::Anthropic => 4,
         }
     }
 
@@ -664,6 +668,7 @@ fn backend_format_from_str(value: &str) -> PyResult<BackendFormat> {
     match value {
         "auto" => Ok(BackendFormat::Auto),
         "openai" => Ok(BackendFormat::OpenAi),
+        "responses" => Ok(BackendFormat::Responses),
         "anthropic" => Ok(BackendFormat::Anthropic),
         _ => Err(PyValueError::new_err(format!(
             "Unknown backend format: {value:?}"
@@ -675,6 +680,7 @@ fn backend_format_name(format: BackendFormat) -> &'static str {
     match format {
         BackendFormat::Auto => "auto",
         BackendFormat::OpenAi => "openai",
+        BackendFormat::Responses => "responses",
         BackendFormat::Anthropic => "anthropic",
     }
 }
@@ -683,6 +689,7 @@ fn backend_format_variant_name(format: BackendFormat) -> &'static str {
     match format {
         BackendFormat::Auto => "AUTO",
         BackendFormat::OpenAi => "OPENAI",
+        BackendFormat::Responses => "RESPONSES",
         BackendFormat::Anthropic => "ANTHROPIC",
     }
 }

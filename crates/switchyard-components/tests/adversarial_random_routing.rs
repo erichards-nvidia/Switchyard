@@ -145,6 +145,11 @@ fn llm_target_format_wire_values_match_python_config_contract() -> Result<()> {
         json!("openai")
     );
     assert_eq!(
+        serde_json::to_value(BackendFormat::Responses)
+            .map_err(|error| SwitchyardError::Other(error.to_string()))?,
+        json!("responses")
+    );
+    assert_eq!(
         serde_json::to_value(BackendFormat::Anthropic)
             .map_err(|error| SwitchyardError::Other(error.to_string()))?,
         json!("anthropic")

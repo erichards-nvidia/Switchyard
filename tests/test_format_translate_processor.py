@@ -245,6 +245,7 @@ async def test_model_format_lookup_prefers_rust_selected_model() -> None:
         TranslateConfig(models=[
             {"model": "rust-selected", "backend_format": "anthropic"},
             {"model": "legacy-selected", "backend_format": "openai"},
+            {"model": "responses-selected", "backend_format": "responses"},
         ])
     )
     ctx = ProxyContext(metadata={CTX_PROXY_ACTUAL_MODEL: "legacy-selected"})
@@ -256,6 +257,21 @@ async def test_model_format_lookup_prefers_rust_selected_model() -> None:
     )
 
     assert ctx.metadata[CTX_TARGET_FORMAT] == ChatRequestType.ANTHROPIC
+
+
+async def test_model_format_lookup_preserves_responses_target() -> None:
+    processor = ModelFormatLookupProcessor(
+        TranslateConfig(models=[{"model": "responses-selected", "backend_format": "responses"}])
+    )
+    ctx = ProxyContext()
+    ctx.selected_model = "responses-selected"
+
+    await processor.process(
+        ctx,
+        ChatRequest.openai_responses({"model": "client-model", "input": "hi"}),
+    )
+
+    assert ctx.metadata[CTX_TARGET_FORMAT] == ChatRequestType.OPENAI_RESPONSES
 
 
 async def test_model_format_lookup_falls_back_to_legacy_metadata() -> None:

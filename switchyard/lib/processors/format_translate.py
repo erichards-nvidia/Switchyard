@@ -296,11 +296,13 @@ def _target_request_type_for_backend_format(
     * Anthropic inbound remains Anthropic, preserving native Claude
       fields instead of translating them away.
     * OpenAI Chat inbound remains OpenAI Chat.
-    * Responses inbound normalizes to OpenAI Chat because there is no
-      Responses-native backend format in :class:`BackendFormat`.
+    * Responses-capable targets preserve OpenAI Responses instead of
+      normalizing through Chat.
     """
     if backend_format == BackendFormat.OPENAI:
         return ChatRequestType.OPENAI_CHAT
+    if backend_format == BackendFormat.RESPONSES:
+        return ChatRequestType.OPENAI_RESPONSES
     if backend_format == BackendFormat.ANTHROPIC:
         return ChatRequestType.ANTHROPIC
     if backend_format == BackendFormat.AUTO:

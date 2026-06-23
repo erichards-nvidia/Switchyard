@@ -14,10 +14,10 @@ Chain integration::
 
     request-side work → LatencyServiceLLMBackend → response-side work → TranslationEngine
 
-Request-format translation (Anthropic / Responses → OpenAI Chat) is
-delegated to :class:`switchyard_rust.translation.TranslationEngine`, mirroring
-:class:`OpenAiNativeBackend`.  Non-OpenAI inbound formats therefore flow
-through transparently.
+Request-format translation is delegated to
+:class:`switchyard_rust.translation.TranslationEngine` after an endpoint is
+selected, so Chat endpoints keep receiving Chat Completions while
+Responses-mode endpoints receive the OpenAI Responses API natively.
 """
 
 from __future__ import annotations
@@ -37,6 +37,7 @@ from switchyard.lib.backends.health_poller import (
     HealthPoller,
 )
 from switchyard.lib.chat_response.openai_chat import ResponseStream
+from switchyard.lib.chat_response.openai_responses import ResponsesApiStream
 from switchyard.lib.config.latency_service_backend_config import (
     LatencyServiceBackendConfig,
 )
@@ -90,21 +91,20 @@ class LatencyServiceLLMBackend(LLMBackend):
 
     On each ``call()``:
 
-    1. Convert the request to OpenAI Chat format via
-       :class:`switchyard_rust.translation.TranslationEngine`.
-    2. Pick an endpoint from the health cache — ``HEALTHY`` preferred,
+    1. Pick an endpoint from the health cache — ``HEALTHY`` preferred,
        then ``UNKNOWN``, then ``DEGRADED``.  Within the chosen tier,
        selection is weighted by inverse ``last_latency_ms`` when every
        candidate has a known sample; otherwise it falls back to uniform
        random.
-    3. Override the body's ``model`` with the selected endpoint ID.
-    4. Call ``OpenAILLMClient.acompletion``.  On a transient error
+    2. Translate the request to that endpoint's configured OpenAI API
+       surface and override the body's ``model`` with the selected endpoint ID.
+    3. Call ``OpenAILLMClient`` on the configured API surface. On a transient error
        (429 / 408 / 5xx / network), retry with a different endpoint
        (dedup prevents re-selecting the same one within a single
        request).  On a 4xx client error the request is rejected
        identically by every replica, so the loop fails fast and passes
        the upstream status through.
-    5. Wrap the response into a Rust-owned ``ChatResponse``.
+    4. Wrap the response into a Rust-owned ``ChatResponse``.
     """
 
     def __init__(
@@ -120,6 +120,7 @@ class LatencyServiceLLMBackend(LLMBackend):
         self._translation = TranslationEngine()
         self._clients: dict[str, OpenAILLMClient] = {}
         self._upstream_models: dict[str, str] = {}
+        self._request_types: dict[str, ChatRequestType] = {}
         self._health_cache: dict[str, EndpointHealth] = {}
         self._cache_lock = threading.Lock()
         # When provided, the backend records success/error/latency directly
@@ -169,12 +170,19 @@ class LatencyServiceLLMBackend(LLMBackend):
                 max_retries=0,
             )
             self._upstream_models[model_id] = ep_cfg.upstream_model or model_id
+            self._request_types[model_id] = _latency_endpoint_request_type(
+                ep_cfg.request_type
+            )
             self._health_cache[model_id] = EndpointHealth(
                 status=EndpointHealthStatus.UNKNOWN,
             )
             log.info(
-                "LatencyServiceLLMBackend endpoint: model=%s upstream_model=%s base_url=%s",
-                model_id, self._upstream_models[model_id], ep_cfg.base_url,
+                "LatencyServiceLLMBackend endpoint: model=%s upstream_model=%s "
+                "request_type=%s base_url=%s",
+                model_id,
+                self._upstream_models[model_id],
+                ep_cfg.request_type,
+                ep_cfg.base_url,
             )
 
         self._poller = HealthPoller(
@@ -194,8 +202,10 @@ class LatencyServiceLLMBackend(LLMBackend):
 
     @property
     def supported_request_types(self) -> list[ChatRequestType]:
-        """All inner clients speak OpenAI Chat Completions today."""
-        return [ChatRequestType.OPENAI_CHAT]
+        """OpenAI request types accepted by the configured endpoints."""
+        ordered = [ChatRequestType.OPENAI_CHAT, ChatRequestType.OPENAI_RESPONSES]
+        configured = set(self._request_types.values())
+        return [request_type for request_type in ordered if request_type in configured]
 
     # -- Endpoint selection (reads from cache, never blocks on network) -----
 
@@ -328,27 +338,9 @@ class LatencyServiceLLMBackend(LLMBackend):
         # request so the endpoint-layer fallback in ``dispatch`` /
         # ``handle_chain_exception`` does not double-count the retry fan-out.
         ctx.metadata[CTX_UPSTREAM_ATTEMPTS_RECORDED] = True
-        try:
-            normalized = self._translation.request_to_any_of(
-                request, self.supported_request_types,
-            )
-        except ValueError as exc:
-            # Transparent-router contract: a payload the upstream provider would
-            # reject (e.g. an unsupported message role like "api") must surface
-            # as a provider-compatible 400, not a generic 500. The Rust
-            # translation layer raises a ``ValueError`` whose message is
-            # prefixed with the stable error kind; an invalid-value rejection is
-            # recorded as an upstream 400 so the endpoint passes it through.
-            _stash_invalid_request_error(ctx, exc)
-            raise
-        if not request_type_matches(normalized, ChatRequestType.OPENAI_CHAT):
-            raise TypeError(
-                "LatencyServiceLLMBackend expected an OpenAI Chat request after translation"
-            )
-        body = dict(normalized.body)
         # Captured before the per-attempt ``body["model"]`` override so the span
         # records the model the client asked for, not the selected endpoint.
-        incoming_model = body.get("model")
+        incoming_model = request.model
         # Resolve the session-affinity pin once (keyed on the stable conversation
         # prefix). ``None`` when affinity is disabled or the conversation isn't
         # pinned yet, so every attempt routes purely by health + latency.
@@ -389,10 +381,17 @@ class LatencyServiceLLMBackend(LLMBackend):
                 })
 
             upstream_model = self._upstream_models[model_id]
+            target_request_type = self._request_types[model_id]
+            body = self._body_for_endpoint_request_type(ctx, request, target_request_type)
             body["model"] = upstream_model
             log.debug(
-                "LatencyServiceLLMBackend: attempt=%d model=%s upstream=%s stream=%s",
-                attempt + 1, model_id, upstream_model, body.get("stream"),
+                "LatencyServiceLLMBackend: attempt=%d model=%s upstream=%s "
+                "request_type=%s stream=%s",
+                attempt + 1,
+                model_id,
+                upstream_model,
+                target_request_type.value,
+                body.get("stream"),
             )
 
             # -- Upstream attempt span: outcome of this one upstream call -----
@@ -404,8 +403,11 @@ class LatencyServiceLLMBackend(LLMBackend):
                 })
                 started_at = time.monotonic()
                 try:
-                    result = await self._clients[model_id].acompletion(
-                        api_key=caller_api_key, **body,
+                    result = await self._call_endpoint(
+                        model_id,
+                        target_request_type,
+                        api_key=caller_api_key,
+                        body=body,
                     )
                 except APIStatusError as exc:
                     set_tags(attempt_span, {
@@ -487,9 +489,7 @@ class LatencyServiceLLMBackend(LLMBackend):
                 # (No-op when affinity is disabled.)
                 self._affinity.pin(ctx, request, model_id)
 
-                if isinstance(result, AsyncStream):
-                    return ChatResponse.openai_stream(ResponseStream(result))
-                return ChatResponse.openai_completion(result)
+                return _chat_response_for_request_type(target_request_type, result)
 
         # All attempts failed. If the last failure was an upstream HTTP
         # error (e.g. 401 from a bad API key), record the status code and
@@ -504,6 +504,50 @@ class LatencyServiceLLMBackend(LLMBackend):
                 ctx.metadata[CTX_UPSTREAM_HTTP_BODY] = upstream_body
 
         raise last_exc  # type: ignore[misc]
+
+    def _body_for_endpoint_request_type(
+        self,
+        ctx: ProxyContext,
+        request: ChatRequest,
+        target_request_type: ChatRequestType,
+    ) -> dict[str, object]:
+        try:
+            normalized = self._translation.request_to_any_of(
+                request, [target_request_type],
+            )
+        except ValueError as exc:
+            # Transparent-router contract: a payload the upstream provider would
+            # reject (e.g. an unsupported message role like "api") must surface
+            # as a provider-compatible 400, not a generic 500. The Rust
+            # translation layer raises a ``ValueError`` whose message is
+            # prefixed with the stable error kind; an invalid-value rejection is
+            # recorded as an upstream 400 so the endpoint passes it through.
+            _stash_invalid_request_error(ctx, exc)
+            raise
+        if not request_type_matches(normalized, target_request_type):
+            raise TypeError(
+                "LatencyServiceLLMBackend expected request type "
+                f"{target_request_type.value} after translation"
+            )
+        return dict(normalized.body)
+
+    async def _call_endpoint(
+        self,
+        model_id: str,
+        target_request_type: ChatRequestType,
+        *,
+        api_key: object,
+        body: dict[str, object],
+    ) -> object:
+        if target_request_type == ChatRequestType.OPENAI_RESPONSES:
+            return await self._clients[model_id].aresponses(
+                api_key=api_key if isinstance(api_key, str) else None,
+                **body,
+            )
+        return await self._clients[model_id].acompletion(
+            api_key=api_key if isinstance(api_key, str) else None,
+            **body,
+        )
 
     # -- Lifecycle ----------------------------------------------------------
 
@@ -627,6 +671,25 @@ class LatencyServiceLLMBackend(LLMBackend):
             lines.append("# TYPE switchyard_affinity_misses_total counter")
             lines.append(f"switchyard_affinity_misses_total {self._affinity_misses}")
         return lines
+
+
+def _latency_endpoint_request_type(value: str) -> ChatRequestType:
+    if value == "openai_responses":
+        return ChatRequestType.OPENAI_RESPONSES
+    return ChatRequestType.OPENAI_CHAT
+
+
+def _chat_response_for_request_type(
+    request_type: ChatRequestType,
+    result: object,
+) -> ChatResponse:
+    if request_type == ChatRequestType.OPENAI_RESPONSES:
+        if isinstance(result, AsyncStream):
+            return ChatResponse.openai_responses_stream(ResponsesApiStream(result))
+        return ChatResponse.openai_responses_completion(result)
+    if isinstance(result, AsyncStream):
+        return ChatResponse.openai_stream(ResponseStream(result))
+    return ChatResponse.openai_completion(result)
 
 
 def _is_retryable_status(status_code: int) -> bool:

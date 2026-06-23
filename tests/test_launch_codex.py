@@ -602,7 +602,7 @@ class TestLaunchCodex:
         assert [
             item.value
             for item in captured_switchyard["backend"].supported_request_types
-        ] == ["openai_chat"]
+        ] == ["openai_responses"]
         assert not any(
             isinstance(component, _ModelRewriteRequestProcessor)
             for component in captured_switchyard["switchyard"].iter_components()

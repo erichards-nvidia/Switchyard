@@ -123,8 +123,16 @@ fn backend_format_stays_wire_compatible_with_python_configs() -> TestResult {
         json!("openai")
     );
     assert_eq!(
+        serde_json::to_value(BackendFormat::Responses)?,
+        json!("responses")
+    );
+    assert_eq!(
         serde_json::from_value::<BackendFormat>(json!("openai"))?,
         BackendFormat::OpenAi
+    );
+    assert_eq!(
+        serde_json::from_value::<BackendFormat>(json!("responses"))?,
+        BackendFormat::Responses
     );
     assert!(serde_json::from_value::<BackendFormat>(json!("open_ai")).is_err());
     Ok(())

@@ -72,6 +72,8 @@ def test_config_bindings_validate_and_own_values() -> None:
 
     assert BackendFormat("openai") == BackendFormat.OPENAI
     assert BackendFormat.OPENAI == "openai"
+    assert BackendFormat("responses") == BackendFormat.RESPONSES
+    assert BackendFormat.RESPONSES == "responses"
     assert target.id == "target-a"
     assert target.model == "model-a"
     assert target.format == BackendFormat.OPENAI
@@ -176,8 +178,10 @@ async def test_stream_callbacks_survive_handoff_to_rust_response_processor() -> 
 
 def test_backend_bindings_construct_without_provider_sdks_or_network() -> None:
     openai_target = _target("openai", "gpt-test", format=BackendFormat.OPENAI)
+    responses_target = _target("responses", "gpt-responses", format=BackendFormat.RESPONSES)
     anthropic_target = _target("anthropic", "claude-test", format=BackendFormat.ANTHROPIC)
     openai = OpenAiNativeBackend(openai_target)
+    responses = OpenAiNativeBackend(responses_target)
     anthropic = AnthropicNativeBackend(anthropic_target)
     stats = StatsAccumulator()
 
@@ -189,6 +193,9 @@ def test_backend_bindings_construct_without_provider_sdks_or_network() -> None:
 
     assert [request_type.value for request_type in openai.supported_request_types] == [
         "openai_chat"
+    ]
+    assert [request_type.value for request_type in responses.supported_request_types] == [
+        "openai_responses"
     ]
     assert [request_type.value for request_type in anthropic.supported_request_types] == [
         "anthropic"

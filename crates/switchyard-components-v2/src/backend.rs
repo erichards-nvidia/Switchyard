@@ -45,7 +45,9 @@ impl TargetBackend {
 /// Builds the existing native backend for one fully-resolved target.
 pub(crate) fn native_target_backend(target: LlmTarget) -> Result<TargetBackend> {
     let backend: Arc<dyn ProfileBackend> = match target.format {
-        BackendFormat::OpenAi => Arc::new(OpenAiNativeBackend::new(target.clone())?),
+        BackendFormat::OpenAi | BackendFormat::Responses => {
+            Arc::new(OpenAiNativeBackend::new(target.clone())?)
+        }
         BackendFormat::Anthropic => Arc::new(AnthropicNativeBackend::new(target.clone())?),
         BackendFormat::Auto => {
             return Err(SwitchyardError::InvalidConfig(format!(

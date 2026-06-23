@@ -15,6 +15,7 @@ from switchyard_rust.core import (
 class BackendFormat:
     AUTO: ClassVar[BackendFormat]
     OPENAI: ClassVar[BackendFormat]
+    RESPONSES: ClassVar[BackendFormat]
     ANTHROPIC: ClassVar[BackendFormat]
 
     value: str

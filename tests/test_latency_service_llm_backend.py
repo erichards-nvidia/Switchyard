@@ -14,6 +14,7 @@ import pytest
 from openai.types.chat import ChatCompletion
 from openai.types.chat.chat_completion import Choice
 from openai.types.chat.chat_completion_message import ChatCompletionMessage
+from pydantic import ValidationError
 
 from switchyard.lib.backends.health_poller import (
     EndpointHealth,
@@ -46,18 +47,24 @@ LATENCY_SERVICE_URL = "http://latency-service.test:8080"
 # ---------------------------------------------------------------------------
 
 
-def _ep(model: str, base_url: str | None = None) -> LatencyServiceEndpoint:
+def _ep(
+    model: str,
+    base_url: str | None = None,
+    request_type: str = "openai_chat",
+) -> LatencyServiceEndpoint:
     return LatencyServiceEndpoint(
         model=model,
         base_url=base_url or f"http://llm-{model}.test",
         api_key="test-key",
+        request_type=request_type,  # type: ignore[arg-type]
     )
 
 
 def _config(*models: str, **kwargs) -> LatencyServiceBackendConfig:
+    request_type = str(kwargs.pop("request_type", "openai_chat"))
     return LatencyServiceBackendConfig(
         latency_service_url=LATENCY_SERVICE_URL,
-        endpoints=[_ep(m) for m in models],
+        endpoints=[_ep(m, request_type=request_type) for m in models],
         **kwargs,
     )
 
@@ -191,6 +198,35 @@ class TestConfigValidation:
     def test_supported_request_types(self):
         backend = _make_backend(_config("model-A"))
         assert backend.supported_request_types == [ChatRequestType.OPENAI_CHAT]
+
+    def test_responses_endpoint_supported_request_types(self):
+        backend = _make_backend(_config("model-A", request_type="openai_responses"))
+        assert backend.supported_request_types == [ChatRequestType.OPENAI_RESPONSES]
+
+    def test_mixed_endpoint_supported_request_types_are_stable(self):
+        config = LatencyServiceBackendConfig(
+            latency_service_url=LATENCY_SERVICE_URL,
+            endpoints=[
+                _ep("chat-model"),
+                _ep("responses-model", request_type="openai_responses"),
+            ],
+        )
+        backend = _make_backend(config)
+        assert backend.supported_request_types == [
+            ChatRequestType.OPENAI_CHAT,
+            ChatRequestType.OPENAI_RESPONSES,
+        ]
+
+    def test_request_type_aliases_normalize(self):
+        assert LatencyServiceEndpoint(model="m", request_type="chat").request_type == "openai_chat"
+        assert (
+            LatencyServiceEndpoint(model="m", request_type="responses").request_type
+            == "openai_responses"
+        )
+
+    def test_unknown_request_type_raises(self):
+        with pytest.raises(ValidationError):
+            LatencyServiceEndpoint(model="m", request_type="anthropic")  # type: ignore[arg-type]
 
     def test_no_endpoints_raises(self):
         with pytest.raises(ValueError, match="At least one endpoint"):
@@ -712,6 +748,52 @@ class TestCall:
         assert ctx.backend_call_latency_ms is not None
         assert ctx.backend_call_latency_ms >= 0.0
 
+    async def test_responses_endpoint_dispatches_responses_natively(self):
+        backend = _make_backend(_config("model-A", request_type="openai_responses"))
+        backend._clients["model-A"].aresponses = AsyncMock(
+            return_value={
+                "id": "resp-test",
+                "object": "response",
+                "model": "model-A",
+                "output": [],
+            }
+        )
+        backend._clients["model-A"].acompletion = AsyncMock()
+
+        ctx = ProxyContext()
+        result = await backend.call(
+            ctx,
+            ChatRequest.openai_responses({"model": "incoming-model", "input": "hi"}),
+        )
+
+        assert response_type_matches(result, ChatResponseType.OPENAI_RESPONSES_COMPLETION)
+        backend._clients["model-A"].aresponses.assert_awaited_once()
+        backend._clients["model-A"].acompletion.assert_not_called()
+        call_kwargs = backend._clients["model-A"].aresponses.call_args.kwargs
+        assert call_kwargs["model"] == "model-A"
+        assert call_kwargs["input"] == "hi"
+        assert "messages" not in call_kwargs
+        assert ctx.selected_model == "model-A"
+
+    async def test_chat_endpoint_translates_responses_to_chat_fallback(self):
+        backend = _make_backend(_config("model-A"))
+        backend._clients["model-A"].acompletion = AsyncMock(
+            return_value=_make_completion()
+        )
+        backend._clients["model-A"].aresponses = AsyncMock()
+
+        result = await backend.call(
+            ProxyContext(),
+            ChatRequest.openai_responses({"model": "incoming-model", "input": "hi"}),
+        )
+
+        assert response_type_matches(result, ChatResponseType.OPENAI_COMPLETION)
+        backend._clients["model-A"].acompletion.assert_awaited_once()
+        backend._clients["model-A"].aresponses.assert_not_called()
+        call_kwargs = backend._clients["model-A"].acompletion.call_args.kwargs
+        assert call_kwargs["model"] == "model-A"
+        assert call_kwargs["messages"][0]["content"] == "hi"
+
     async def test_streaming_wraps_into_streaming_chat_response(self):
         backend = _make_backend(_config("model-A"))
         stream_mock = MagicMock(spec=openai.AsyncStream)
@@ -719,6 +801,22 @@ class TestCall:
 
         result = await backend.call(ProxyContext(), _openai_request(stream=True))
         assert response_type_matches(result, ChatResponseType.OPENAI_STREAM)
+
+    async def test_responses_streaming_wraps_into_responses_stream(self):
+        backend = _make_backend(_config("model-A", request_type="openai_responses"))
+        stream_mock = MagicMock(spec=openai.AsyncStream)
+        backend._clients["model-A"].aresponses = AsyncMock(return_value=stream_mock)
+
+        result = await backend.call(
+            ProxyContext(),
+            ChatRequest.openai_responses({
+                "model": "incoming-model",
+                "input": "hi",
+                "stream": True,
+            }),
+        )
+
+        assert response_type_matches(result, ChatResponseType.OPENAI_RESPONSES_STREAM)
 
     async def test_model_id_overrides_incoming_model(self):
         """The selected endpoint model ID should replace the request body's model."""
@@ -828,6 +926,24 @@ class TestCallerApiKey:
         call_kwargs = backend._clients["model-A"].acompletion.call_args.kwargs
         assert call_kwargs["api_key"] == "nvapi-caller-supplied"
 
+    async def test_caller_key_passed_to_responses_sdk(self):
+        from switchyard.lib.proxy_context import CTX_CALLER_API_KEY
+
+        backend = _make_backend(_config("model-A", request_type="openai_responses"))
+        backend._clients["model-A"].aresponses = AsyncMock(
+            return_value={"id": "resp-test", "output": []}
+        )
+
+        ctx = ProxyContext()
+        ctx.metadata[CTX_CALLER_API_KEY] = "nvapi-caller-supplied"
+        await backend.call(
+            ctx,
+            ChatRequest.openai_responses({"model": "incoming-model", "input": "hi"}),
+        )
+
+        call_kwargs = backend._clients["model-A"].aresponses.call_args.kwargs
+        assert call_kwargs["api_key"] == "nvapi-caller-supplied"
+
     async def test_missing_caller_key_falls_back_to_config(self):
         """ctx without a caller key sends api_key=None to OpenAILLMClient.
 
@@ -844,6 +960,20 @@ class TestCallerApiKey:
         await backend.call(ProxyContext(), _openai_request())
 
         call_kwargs = backend._clients["model-A"].acompletion.call_args.kwargs
+        assert call_kwargs["api_key"] is None
+
+    async def test_missing_caller_key_falls_back_to_config_for_responses(self):
+        backend = _make_backend(_config("model-A", request_type="openai_responses"))
+        backend._clients["model-A"].aresponses = AsyncMock(
+            return_value={"id": "resp-test", "output": []}
+        )
+
+        await backend.call(
+            ProxyContext(),
+            ChatRequest.openai_responses({"model": "incoming-model", "input": "hi"}),
+        )
+
+        call_kwargs = backend._clients["model-A"].aresponses.call_args.kwargs
         assert call_kwargs["api_key"] is None
 
 
@@ -879,6 +1009,38 @@ async def test_non_chat_http_endpoints_forward_caller_key_to_latency_backend(
     assert response.status_code == 200, response.text
     call_kwargs = backend._clients["model-A"].acompletion.call_args.kwargs
     assert call_kwargs["api_key"] == "CALLER-BYO-KEY"
+
+
+async def test_responses_http_endpoint_can_use_native_latency_responses_mode() -> None:
+    backend = _make_backend(_config("model-A", request_type="openai_responses"))
+    _set_health(backend, {"model-A": EndpointHealthStatus.HEALTHY})
+    backend._clients["model-A"].aresponses = AsyncMock(
+        return_value={
+            "id": "resp-test",
+            "object": "response",
+            "model": "model-A",
+            "output": [],
+        }
+    )
+    backend._clients["model-A"].acompletion = AsyncMock()
+    app = build_switchyard_app(Switchyard(backend=backend, translator=TranslationEngine()))
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+        base_url="http://test",
+    ) as client:
+        response = await client.post(
+            "/v1/responses",
+            json={"model": "incoming-model", "input": "hi"},
+            headers={"Authorization": "Bearer CALLER-BYO-KEY"},
+        )
+
+    assert response.status_code == 200, response.text
+    backend._clients["model-A"].aresponses.assert_awaited_once()
+    backend._clients["model-A"].acompletion.assert_not_called()
+    call_kwargs = backend._clients["model-A"].aresponses.call_args.kwargs
+    assert call_kwargs["api_key"] == "CALLER-BYO-KEY"
+    assert call_kwargs["input"] == "hi"
 
 
 class TestEndpointApiKeyReachesUpstream:

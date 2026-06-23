@@ -93,6 +93,16 @@ fn openai_target(base_url: String) -> Result<LlmTarget> {
     )
 }
 
+// Builds an OpenAI Responses target fixture.
+fn responses_target(base_url: String) -> Result<LlmTarget> {
+    target(
+        BackendFormat::Responses,
+        base_url,
+        "openai-secret",
+        "target-responses",
+    )
+}
+
 // Builds an Anthropic target fixture.
 fn anthropic_target(base_url: String) -> Result<LlmTarget> {
     target(
@@ -133,7 +143,9 @@ async fn openai_call(body: Value) -> Result<(ChatResponse, CapturedRequest, Prox
 // Drains JSON stream events and rejects unexpected text frames.
 async fn collect_json_events(response: ChatResponse) -> Result<Vec<Value>> {
     let mut stream = match response {
-        ChatResponse::OpenAiStream(stream) | ChatResponse::AnthropicStream(stream) => stream,
+        ChatResponse::OpenAiStream(stream)
+        | ChatResponse::OpenAiResponsesStream(stream)
+        | ChatResponse::AnthropicStream(stream) => stream,
         other => {
             return Err(SwitchyardError::Other(format!(
                 "expected streaming response, got {:?}",
@@ -163,6 +175,18 @@ fn openai_backend_is_openai_chat_only() -> Result<()> {
     assert_eq!(
         backend.supported_request_types(),
         &[ChatRequestType::OpenAiChat]
+    );
+    Ok(())
+}
+
+// Responses-format OpenAI targets should advertise OpenAI Responses input.
+#[test]
+fn openai_backend_can_be_responses_only() -> Result<()> {
+    let backend = OpenAiNativeBackend::new(responses_target("http://127.0.0.1:1/v1".to_string())?)?;
+
+    assert_eq!(
+        backend.supported_request_types(),
+        &[ChatRequestType::OpenAiResponses]
     );
     Ok(())
 }
@@ -225,6 +249,117 @@ async fn openai_non_streaming_posts_configured_body_and_records_context() -> Res
     assert_eq!(request.body["temperature"], 0.2);
     assert_eq!(request.body["made_up_beta_field"], json!({"kept": true}));
     assert!(request.body.get("stream_options").is_none());
+    Ok(())
+}
+
+// Responses-format OpenAI targets should call /v1/responses without translating through Chat.
+#[tokio::test]
+async fn openai_responses_target_posts_responses_body_and_records_context() -> Result<()> {
+    let server = OneShotServer::json(
+        200,
+        json!({
+            "id": "resp-test",
+            "object": "response",
+            "output": []
+        }),
+    )?;
+    let backend = OpenAiNativeBackend::new(responses_target(format!("{}/v1", server.base_url()))?)?;
+    let mut ctx = ProxyContext::new();
+
+    let response = backend
+        .call(
+            &mut ctx,
+            &ChatRequest::openai_responses(json!({
+                "model": "client-gpt",
+                "input": "hello",
+                "stream": false
+            })),
+        )
+        .await?;
+    let request = server.captured()?;
+
+    assert_eq!(
+        response.response_type(),
+        ChatResponseType::OpenAiResponsesCompletion
+    );
+    assert_eq!(ctx.inbound_format, Some(ChatRequestType::OpenAiResponses));
+    assert_eq!(
+        selected_model(&ctx),
+        Some(&ModelId::from_static("target-responses"))
+    );
+    assert_eq!(request.method, "POST");
+    assert_eq!(request.path, "/v1/responses");
+    assert_eq!(request.body["model"], "target-responses");
+    assert_eq!(request.body["input"], "hello");
+    assert!(request.body.get("messages").is_none());
+    assert!(request.body.get("stream_options").is_none());
+    Ok(())
+}
+
+// Endpoint-specific base URLs should normalize to the endpoint selected by target format.
+#[tokio::test]
+async fn openai_specific_base_url_uses_selected_endpoint() -> Result<()> {
+    let chat_server = OneShotServer::json(200, json!({"id": "chatcmpl-test", "choices": []}))?;
+    let chat_backend = OpenAiNativeBackend::new(openai_target(format!(
+        "{}/v1/responses",
+        chat_server.base_url()
+    ))?)?;
+    let mut chat_ctx = ProxyContext::new();
+
+    chat_backend
+        .call(
+            &mut chat_ctx,
+            &ChatRequest::openai_chat(json!({
+                "model": "client-gpt",
+                "messages": [{"role": "user", "content": "hello"}]
+            })),
+        )
+        .await?;
+    assert_eq!(chat_server.captured()?.path, "/v1/chat/completions");
+
+    let responses_server = OneShotServer::json(200, json!({"id": "resp-test", "output": []}))?;
+    let responses_backend = OpenAiNativeBackend::new(responses_target(format!(
+        "{}/v1/chat/completions",
+        responses_server.base_url()
+    ))?)?;
+    let mut responses_ctx = ProxyContext::new();
+
+    responses_backend
+        .call(
+            &mut responses_ctx,
+            &ChatRequest::openai_responses(json!({
+                "model": "client-gpt",
+                "input": "hello"
+            })),
+        )
+        .await?;
+    assert_eq!(responses_server.captured()?.path, "/v1/responses");
+    Ok(())
+}
+
+// Chat-format OpenAI targets should keep translating Responses requests to Chat fallback.
+#[tokio::test]
+async fn openai_chat_target_translates_responses_to_chat_fallback() -> Result<()> {
+    let server = OneShotServer::json(200, json!({"id": "chatcmpl-test", "choices": []}))?;
+    let backend = OpenAiNativeBackend::new(openai_target(format!("{}/v1", server.base_url()))?)?;
+    let mut ctx = ProxyContext::new();
+
+    let response = backend
+        .call(
+            &mut ctx,
+            &ChatRequest::openai_responses(json!({
+                "model": "client-gpt",
+                "input": "translate me"
+            })),
+        )
+        .await?;
+    let request = server.captured()?;
+
+    assert_eq!(response.response_type(), ChatResponseType::OpenAiCompletion);
+    assert_eq!(ctx.inbound_format, Some(ChatRequestType::OpenAiResponses));
+    assert_eq!(request.path, "/v1/chat/completions");
+    assert_eq!(request.body["model"], "target-gpt");
+    assert_eq!(request.body["messages"][0]["content"], "translate me");
     Ok(())
 }
 
@@ -435,6 +570,39 @@ async fn openai_passthrough_translates_anthropic_without_rewriting_model() -> Re
     );
     assert_eq!(request.body["model"], "client-claude");
     assert_eq!(request.body["messages"][0]["content"], "translate me");
+    Ok(())
+}
+
+// Responses streams should call /responses and return Responses stream variants.
+#[tokio::test]
+async fn openai_responses_streaming_uses_responses_stream_variant() -> Result<()> {
+    let server = OneShotServer::sse(
+        "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp-stream\"}}\n\n",
+    )?;
+    let backend = OpenAiNativeBackend::new(responses_target(format!("{}/v1", server.base_url()))?)?;
+    let mut ctx = ProxyContext::new();
+
+    let response = backend
+        .call(
+            &mut ctx,
+            &ChatRequest::openai_responses(json!({
+                "model": "client-gpt",
+                "input": "stream",
+                "stream": true
+            })),
+        )
+        .await?;
+    assert_eq!(
+        response.response_type(),
+        ChatResponseType::OpenAiResponsesStream
+    );
+    let events = collect_json_events(response).await?;
+    let request = server.captured()?;
+
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["type"], "response.created");
+    assert_eq!(request.path, "/v1/responses");
+    assert!(request.body.get("stream_options").is_none());
     Ok(())
 }
 

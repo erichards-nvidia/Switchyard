@@ -80,6 +80,11 @@ class OpenAILLMClient:
         # intentionally not constructed.
         self.async_client = AsyncOpenAI(**client_kwargs)
 
+    def _client_for_api_key(self, api_key: str | None) -> AsyncOpenAI:
+        if api_key and api_key.strip():
+            return self.async_client.with_options(api_key=api_key)
+        return self.async_client
+
     async def acompletion(
         self,
         *,
@@ -100,7 +105,20 @@ class OpenAILLMClient:
         key with nothing, which would unauthenticate the upstream call (a 401
         even though a valid key was configured).
         """
-        if api_key and api_key.strip():
-            client = self.async_client.with_options(api_key=api_key)
-            return await client.chat.completions.create(**kwargs)
-        return await self.async_client.chat.completions.create(**kwargs)
+        return await self._client_for_api_key(api_key).chat.completions.create(**kwargs)
+
+    async def aresponses(
+        self,
+        *,
+        api_key: str | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        """Async wrapper for the OpenAI Responses API.
+
+        When a non-blank ``api_key`` is supplied, the call uses that
+        per-request credential via the SDK's ``with_options`` override. When
+        ``api_key`` is ``None`` or blank, no override is applied and the
+        construction-time key configured on the client is used. SDK validation
+        and upstream errors are intentionally propagated unchanged.
+        """
+        return await self._client_for_api_key(api_key).responses.create(**kwargs)

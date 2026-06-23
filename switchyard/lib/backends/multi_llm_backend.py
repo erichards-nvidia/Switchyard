@@ -45,7 +45,7 @@ def resolve_llm_target(target: LlmTarget) -> LlmTarget:
 def build_native_backend(target: LlmTarget) -> LLMBackend:
     """Build the native Rust backend for one resolved or auto ``LlmTarget``."""
     target = llm_target_with_runtime_defaults(resolve_llm_target(target))
-    if target.format == BackendFormat.OPENAI:
+    if target.format in (BackendFormat.OPENAI, BackendFormat.RESPONSES):
         return OpenAiNativeBackend(target)
     if target.format == BackendFormat.ANTHROPIC:
         return AnthropicNativeBackend(target)

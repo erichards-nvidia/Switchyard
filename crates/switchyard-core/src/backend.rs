@@ -17,9 +17,11 @@ pub enum BackendFormat {
     /// Format has not been resolved yet and must not reach native backend build.
     #[default]
     Auto,
-    /// OpenAI-compatible chat/responses wire format.
+    /// OpenAI-compatible Chat Completions fallback wire format.
     #[serde(rename = "openai")]
     OpenAi,
+    /// OpenAI Responses API wire format for native `/v1/responses` targets.
+    Responses,
     /// Anthropic Messages wire format.
     Anthropic,
 }

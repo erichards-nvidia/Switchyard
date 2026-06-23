@@ -15,7 +15,11 @@ convention the rest of the library already follows.
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+LatencyServiceRequestType = Literal["openai_chat", "openai_responses"]
 
 
 class LatencyServiceEndpoint(BaseModel):
@@ -39,6 +43,9 @@ class LatencyServiceEndpoint(BaseModel):
         base_url: Base URL for the backing LLM API (include ``/v1``).
         timeout: Request timeout in seconds, forwarded to the underlying
             ``OpenAILLMClient``.  ``None`` uses the client default.
+        request_type: Upstream OpenAI API surface used for this endpoint.
+            ``"openai_chat"`` sends ``/v1/chat/completions``; ``"openai_responses"``
+            sends ``/v1/responses`` for Responses-only upstream models.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -48,6 +55,16 @@ class LatencyServiceEndpoint(BaseModel):
     api_key: str | None = None
     base_url: str | None = None
     timeout: float | None = None
+    request_type: LatencyServiceRequestType = "openai_chat"
+
+    @field_validator("request_type", mode="before")
+    @classmethod
+    def _normalize_request_type(cls, value: object) -> object:
+        if value == "chat":
+            return "openai_chat"
+        if value == "responses":
+            return "openai_responses"
+        return value
 
 
 class LatencyServiceBackendConfig(BaseModel):

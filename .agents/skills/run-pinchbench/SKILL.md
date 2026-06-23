@@ -296,7 +296,7 @@ async def native_responses(request: Request):
         return JSONResponse(content=response)
     return JSONResponse(content=response.to_dict() if hasattr(response, "to_dict") else str(response))
 
-class NativeResponsesEndpoint(NemoSwitchyardEndpoint):
+class PinchBenchResponsesEndpoint(NemoSwitchyardEndpoint):
     def register(self, app: "FastAPI") -> None:
         app.include_router(_native_routes, tags=["OpenAI Responses API (native)"])
 
@@ -385,7 +385,7 @@ def main() -> None:
     switchyard = NemoSwitchyard([strategy])
     server = NemoSwitchyardServer(
         switchyard=switchyard,
-        endpoints=[HealthEndpoint(), OpenAIChatEndpoint(), NativeResponsesEndpoint()],
+        endpoints=[HealthEndpoint(), OpenAIChatEndpoint(), PinchBenchResponsesEndpoint()],
         config=NemoSwitchyardServerConfig(host="0.0.0.0", port=args.port),
     )
     logger.info("Starting responses-router on port %d, threshold=%.2f", args.port, args.threshold)
@@ -607,7 +607,7 @@ Use the chart-maker skill for visualization if the user requests plots.
 | `uv cache permission denied` | Cache dir owned by another user | `UV_CACHE_DIR=/tmp/uv-cache-local` |
 | `benchmark.log PermissionError` | CWD not writable | `cd /tmp` before running benchmark |
 | Server port in use | Stale process | `lsof -i :4000 -t \| xargs kill -9` |
-| `litellm.aresponses()` empty messages | Using old endpoint path | Use `NativeResponsesEndpoint` + `ResponsesAwareRouteLLMStrategy` |
+| `litellm.aresponses()` empty messages | Using old endpoint path | Use `PinchBenchResponsesEndpoint` + `ResponsesAwareRouteLLMStrategy` |
 | High variance on task_22_second_brain | Non-deterministic agent file writing | Normal — need 10+ runs for stable average |
 | Scores ~50% (much lower than expected) | Judge not running or failing silently | Check judge agent config + `PINCHBENCH_MAX_MSG_CHARS` |
 
@@ -627,11 +627,17 @@ Use the chart-maker skill for visualization if the user requests plots.
 
 ## Architecture Notes
 
-### Why NativeResponsesEndpoint is needed
+### Native Responses routing in Switchyard
 
-The existing `OpenAIResponsesEndpoint` in switchyard translates Responses API requests into Chat Completions format and calls `proxy.acompletion()`. This means `aprocess_responses()` on the strategy is **never called**, so the `ResponsesAwareRouteLLMStrategy` can't route Responses API requests natively.
+Switchyard now has a first-class `BackendFormat.RESPONSES` target mode. Use
+that when a model/upstream must receive `/v1/responses` natively; regular
+`BackendFormat.OPENAI` targets remain Chat Completions fallback targets.
 
-`NativeResponsesEndpoint` calls `proxy.aresponses()` directly, which invokes `aprocess_responses()` on the strategy chain, enabling native v1/responses routing.
+Older temporary PinchBench harnesses used a local
+`PinchBenchResponsesEndpoint` with custom routing glue to bypass forced
+Responses-to-Chat translation and call `proxy.aresponses()` directly. Prefer the
+first-class backend format in repo code; keep that temporary glue only for
+legacy local harnesses that predate this support.
 
 ### Why api_format="openai-responses" was added
 
