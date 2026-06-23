@@ -448,7 +448,16 @@ def _cmd_serve(args: argparse.Namespace) -> None:
         len(table.registered_models()),
         source,
     )
-    build_and_serve(args, table, inbound_default="both")
+    strategy_summary: str | None = None
+    if routing_profiles and table.default_model():
+        from switchyard.cli.launchers.launcher_runtime import routing_profiles_strategy_summary
+        try:
+            strategy_summary = routing_profiles_strategy_summary(
+                routing_profiles[0], table.default_model(),
+            )
+        except Exception:
+            pass
+    build_and_serve(args, table, inbound_default="both", strategy_summary=strategy_summary)
 
 
 def _cmd_serve_profile_config(args: argparse.Namespace) -> None:

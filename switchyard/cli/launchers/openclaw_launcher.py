@@ -59,6 +59,7 @@ from switchyard.cli.launchers.launch_intake_config import (
     print_intake_warning,
 )
 from switchyard.cli.launchers.launcher_runtime import (
+    banner_pause,
     configure_debug_file_logging,
     deterministic_strategy_summary,
     find_free_port,
@@ -445,6 +446,8 @@ def _run_openclaw_with_switchyard(
             profile_routes=table.registered_models() if table is not None else None,
             default_route=table.default_model() if table is not None else None,
         )
+        if stdin_is_tty():
+            banner_pause()
 
         if stdin_is_tty():
             footer = LiveStatsFooter(

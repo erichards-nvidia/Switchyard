@@ -292,6 +292,17 @@ def deterministic_strategy_summary(config: DeterministicRoutingConfig) -> str:
     )
 
 
+# Keys that are abbreviated in the banner display.
+_KEY_ABBREV: dict[str, str] = {
+    "confidence_threshold": "conf",
+    "llm-classifier": "classifier",
+}
+
+
+def _c(code: str, text: str, enabled: bool) -> str:
+    return f"\x1b[{code}m{text}\x1b[0m" if enabled else text
+
+
 def _format_strategy_lines(summary: str) -> list[str]:
     """Expand a strategy summary string into one or more banner lines.
 
@@ -307,6 +318,33 @@ def _format_strategy_lines(summary: str) -> list[str]:
     return [f"{col}{route_type}", *(f"{pad}{p}" for p in pairs)]
 
 
+def _format_strategy_indented(
+    summary: str, indent: str, *, color: bool = False,
+) -> list[str]:
+    """Expand a strategy summary as aligned key→value rows under *indent*."""
+    def dim(t: str) -> str: return _c("2", t, color)
+    def bold(t: str) -> str: return _c("1", t, color)
+
+    if ": " not in summary:
+        return [f"{indent}{summary}"]
+
+    route_type, rest = summary.split(": ", 1)
+    raw_pairs = [p.strip() for p in rest.split(", ") if p.strip()]
+
+    kvs: list[tuple[str, str]] = []
+    for p in raw_pairs:
+        k, _, v = p.partition("=")
+        kvs.append((_KEY_ABBREV.get(k, k), v if _ else p))
+
+    max_key = max((len(k) for k, _ in kvs if _), default=0)
+
+    out = [f"{indent}{dim(route_type)}"]
+    for k, v in kvs:
+        pad = " " * (max_key - len(k) + 2)
+        out.append(f"{indent}{dim(k)}{pad}{bold(v)}")
+    return out
+
+
 def print_ready_banner(
     *,
     port: int,
@@ -317,37 +355,82 @@ def print_ready_banner(
     default_route: str | None = None,
 ) -> None:
     """Write proxy/stats/routing details to stderr before the child takes over."""
+    clr = sys.stderr.isatty()
+
+    def dim(t: str) -> str:   return _c("2", t, clr)
+    def bold(t: str) -> str:  return _c("1", t, clr)
+    def green(t: str) -> str: return _c("32", t, clr)
+    def cyan(t: str) -> str:  return _c("36", t, clr)
+    def amber(t: str) -> str: return _c("33", t, clr)
+
     base = f"http://127.0.0.1:{port}"
-    sep = "  " + "─" * 58
+    sep = "  " + dim("─" * 58)
 
-    lines: list[str] = ["", sep, f"  switchyard ready → {display_model}"]
-
-    if strategy_summary:
-        lines.append("")
-        lines.extend(_format_strategy_lines(strategy_summary))
+    lines: list[str] = [
+        "",
+        sep,
+        f"  {bold('switchyard')}  {green('ready')}  →  {bold(display_model)}",
+    ]
 
     if profile_routes:
+        col = "  profiles  "
+        pad = " " * len(col)
         lines.append("")
         shown, rest = profile_routes[:5], profile_routes[5:]
         for i, route in enumerate(shown):
-            marker = "* " if route == default_route else "  "
-            default_tag = "  (default)" if route == default_route else ""
-            prefix = "  routes    " if i == 0 else " " * len("  routes    ")
-            lines.append(f"{prefix}{marker}{route}{default_tag}")
+            is_default = route == default_route
+            marker = amber("▶") + " " if is_default else dim("○") + " "
+            default_tag = dim("  (default)") if is_default else ""
+            prefix = col if i == 0 else pad
+            name = bold(route) if is_default else dim(route)
+            lines.append(f"{prefix}{marker}{name}{default_tag}")
+            if is_default and strategy_summary:
+                lines.extend(
+                    _format_strategy_indented(strategy_summary, pad + "    ", color=clr)
+                )
         if rest:
-            lines.append(f"{' ' * len('  routes    ')}  … +{len(rest)} more")
+            lines.append(f"{pad}  {dim(f'… +{len(rest)} more')}")
+    elif strategy_summary:
+        lines.append("")
+        lines.extend(_format_strategy_lines(strategy_summary))
 
     lines += [
         "",
-        f"  proxy     {base}",
-        f"  models    curl -s {base}/v1/models",
-        f"  stats     curl -s {base}/v1/routing/stats | python3 -m json.tool",
+        f"  {dim('proxy')}     {cyan(base)}",
+        f"  {dim('models')}    {dim(f'curl -s {base}/v1/models')}",
+        f"  {dim('stats')}     {dim(f'curl -s {base}/v1/routing/stats | python3 -m json.tool')}",
     ]
     if log_path is not None:
-        lines.append(f"  debug     {log_path}")
+        lines.append(f"  {dim('debug')}     {dim(str(log_path))}")
     lines += [sep, ""]
 
     sys.stderr.write("\n".join(lines) + "\n")
+    sys.stderr.flush()
+
+
+def banner_pause(timeout: float = 10.0) -> None:
+    """Hold the banner on screen for up to *timeout* seconds.
+
+    Returns early if the user presses any key. Only call when stdin is a TTY.
+    """
+    import os
+    import select
+    import termios
+    import tty
+    if not sys.stdin.isatty():
+        return
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    sys.stderr.write(f"  [press any key to start, or waiting {int(timeout)}s…]\n")
+    sys.stderr.flush()
+    try:
+        tty.setraw(fd)
+        ready, _, _ = select.select([sys.stdin], [], [], timeout)
+        if ready:
+            os.read(fd, 1)
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+    sys.stderr.write("\r\x1b[2K")
     sys.stderr.flush()
 
 

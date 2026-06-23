@@ -325,6 +325,7 @@ def build_and_serve(
     inbound_default: str = "openai",
     disable_backend_streaming: bool = False,
     extra_endpoints: list[NemoSwitchyardEndpoint] | None = None,
+    strategy_summary: str | None = None,
 ) -> None:
     """Wire a Switchyard runtime object into a FastAPI app and serve it.
 
@@ -345,6 +346,8 @@ def build_and_serve(
     """
     del inbound_default, disable_backend_streaming
 
+    import threading
+
     import uvicorn
 
     from switchyard.server.switchyard_app import build_switchyard_app
@@ -355,6 +358,26 @@ def build_and_serve(
             endpoint.register(app)
 
     port = args.port if isinstance(args.port, int) else resolve_port()
+
+    def _print_banner() -> None:
+        from switchyard.cli.launchers.launcher_runtime import (
+            print_ready_banner,
+            wait_for_proxy_ready,
+        )
+        from switchyard.lib.route_table import RouteTable as _RT
+        if not wait_for_proxy_ready(port, timeout_s=15.0):
+            return
+        table = switchyard if isinstance(switchyard, _RT) else None
+        print_ready_banner(
+            port=port,
+            display_model=table.default_model() if table else "switchyard",
+            strategy_summary=strategy_summary,
+            profile_routes=table.registered_models() if table else None,
+            default_route=table.default_model() if table else None,
+        )
+
+    threading.Thread(target=_print_banner, daemon=True).start()
+
     workers = getattr(args, "workers", 1)
     uvicorn.run(
         app,

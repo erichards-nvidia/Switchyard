@@ -49,6 +49,7 @@ from switchyard.cli.launchers.launch_intake_config import (
     print_intake_warning,
 )
 from switchyard.cli.launchers.launcher_runtime import (
+    banner_pause,
     configure_debug_file_logging,
     deterministic_strategy_summary,
     find_free_port,
@@ -228,6 +229,7 @@ def _print_ready_banner(port: int, display_model: str) -> None:
     print_ready_banner(port=port, display_model=display_model)
 
 
+
 def _make_footer_fn(
     stats: StatsAccumulator,
     model: str,
@@ -367,6 +369,8 @@ def _run_claude_with_switchyard(
             profile_routes=table.registered_models() if table is not None else None,
             default_route=table.default_model() if table is not None else None,
         )
+        if stdin_is_tty():
+            banner_pause()
 
         health = ProxyHealthMonitor(resolved_port)
         env_overrides = _claude_env(

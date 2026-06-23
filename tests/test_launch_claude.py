@@ -730,7 +730,7 @@ class TestPrintReadyBanner:
         _print_ready_banner(4000, "m")
         captured = capsys.readouterr()
         assert captured.out == ""
-        assert "switchyard ready" in captured.err
+        assert "switchyard" in captured.err and "ready" in captured.err
 
     def test_survives_logger_silencing(self, capsys):
         logging.getLogger("switchyard").setLevel(logging.WARNING)
@@ -1004,7 +1004,7 @@ class TestServeRoutingProfilesFallback:
 
         captured: dict = {}
 
-        def fake_build_and_serve(args, table, inbound_default):
+        def fake_build_and_serve(args, table, inbound_default, **_kwargs):
             captured["registered_models"] = table.registered_models()
             captured["inbound_default"] = inbound_default
 
@@ -1030,7 +1030,7 @@ class TestServeRoutingProfilesFallback:
 
         captured: dict = {}
 
-        def fake_build_and_serve(args, table, inbound_default):
+        def fake_build_and_serve(args, table, inbound_default, **_kwargs):
             captured["routing_profiles"] = args.routing_profiles
 
         monkeypatch.setattr(

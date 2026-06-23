@@ -420,6 +420,7 @@ def test_serve_subcommand_hands_table_to_server(
         args: Any,
         switchyard: object,
         inbound_default: str,
+        **_kwargs: object,
     ) -> None:
         captured["args"] = args
         captured["switchyard"] = switchyard
@@ -478,6 +479,7 @@ def test_serve_config_delegates_to_rust_profile_server(
         *,
         inbound_default: str = "openai",
         disable_backend_streaming: bool = False,
+        **_kwargs: object,
     ) -> None:
         _ = (args, switchyard, inbound_default, disable_backend_streaming)
         pytest.fail("route-bundle server should not run")
@@ -597,6 +599,7 @@ def test_main_warns_when_routing_profiles_flag_is_used(
         args: argparse.Namespace,
         switchyard: object,
         inbound_default: str,
+        **_kwargs: object,
     ) -> None:
         return
 
@@ -624,6 +627,7 @@ def test_serve_warns_when_saved_route_bundle_is_used(
         args: argparse.Namespace,
         switchyard: object,
         inbound_default: str,
+        **_kwargs: object,
     ) -> None:
         return
 
@@ -660,6 +664,7 @@ def test_serve_subcommand_enables_intake_from_cli_args(
         args: Any,
         switchyard: object,
         inbound_default: str,
+        **_kwargs: object,
     ) -> None:
         captured["switchyard"] = switchyard
 

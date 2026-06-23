@@ -326,6 +326,9 @@ def test_serve_attaches_rl_logging_processors(monkeypatch, tmp_path: Path) -> No
         def registered_models(self) -> list[str]:
             return ["m"]
 
+        def default_model(self) -> str | None:
+            return None
+
     def _fake_load(routing_profiles, *, pre_routing_request_processors=(),
                    extra_response_processors=(), **_kwargs):
         captured["request"] = list(pre_routing_request_processors)
