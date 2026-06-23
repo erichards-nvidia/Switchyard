@@ -225,6 +225,7 @@ _DETERMINISTIC_ROUTE_KEYS = (
         "tier_timeout_s",
         "session_affinity",
         "affinity_max_sessions",
+        "affinity_warmup_turns",
     })
 )
 _CASCADE_ROUTE_KEYS = (
@@ -957,6 +958,10 @@ def _deterministic_switchyard(
     if "affinity_max_sessions" in route:
         config_data["affinity_max_sessions"] = _optional_int(
             route.get("affinity_max_sessions"), default=10_000
+        )
+    if "affinity_warmup_turns" in route:
+        config_data["affinity_warmup_turns"] = _optional_int(
+            route.get("affinity_warmup_turns"), default=0
         )
 
     config = DeterministicRoutingConfig.model_validate(config_data)

@@ -146,6 +146,7 @@ third party/**/*.*
 # Scratch / local working files
 scratch/
 plans/
+.experiments/
 
 # Benchmark result directories
 bench_results*/

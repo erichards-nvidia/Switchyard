@@ -110,13 +110,14 @@ from __future__ import annotations
 import json
 import math
 import sys
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from switchyard.lib.backends.deterministic_routing_llm_backend import (
     CTX_DETERMINISTIC_ROUTING_TIER,
 )
+from switchyard.lib.conversation_turn import conversation_turn_number
 
 if TYPE_CHECKING:
     from switchyard.lib.proxy_context import ProxyContext
@@ -177,7 +178,7 @@ class TurnBasedRouterRequestProcessor:
         self._config = config
 
     async def process(self, ctx: ProxyContext, request: ChatRequest) -> ChatRequest:
-        turn = _compute_turn_number(request)
+        turn = conversation_turn_number(request)
         tier = _select_tier(
             turn=turn,
             strong_probability=self._config.strong_probability,
@@ -228,107 +229,6 @@ def _select_tier(
     cur = math.ceil(turn * strong_probability)
     prev = math.ceil((turn - 1) * strong_probability)
     return strong_tier if cur > prev else weak_tier
-
-
-def _compute_turn_number(request: ChatRequest) -> int:
-    """Return the 1-indexed turn number for this LLM invocation.
-
-    Turn 1 = first call (no prior assistant turns in history).
-    Turn N = (N-1) prior LLM responses have been emitted in this task.
-
-    Defined for each inbound format switchyard accepts; see module
-    docstring for the per-format counting rules.
-    """
-    # Lazy-import the enum to avoid pulling switchyard_rust at import
-    # time (the type is only used in dispatch here).
-    from switchyard_rust.core import ChatRequestType
-
-    body = getattr(request, "body", None)
-    if not isinstance(body, dict):
-        return 1
-
-    request_type = request.request_type
-
-    if request_type is ChatRequestType.OPENAI_CHAT:
-        return _count_assistant_messages(body.get("messages")) + 1
-    if request_type is ChatRequestType.ANTHROPIC:
-        return _count_assistant_messages(body.get("messages")) + 1
-    if request_type is ChatRequestType.OPENAI_RESPONSES:
-        return _count_responses_turn(body)
-
-    # Unknown format — default to turn 1 (safe: always-strong on
-    # first call, matches the user's stated invariant).
-    return 1
-
-
-def _count_assistant_messages(messages: Any) -> int:
-    """Count ``role == "assistant"`` entries in a messages list.
-
-    Tolerant: returns 0 for non-list, malformed-item, or missing-role
-    inputs.  Each LLM round produces exactly one assistant message in
-    OpenAI Chat and Anthropic Messages, so this directly counts
-    "prior LLM rounds in history".
-    """
-    if not isinstance(messages, list):
-        return 0
-    return sum(
-        1
-        for msg in messages
-        if isinstance(msg, dict) and msg.get("role") == "assistant"
-    )
-
-
-def _count_responses_turn(body: dict[str, Any]) -> int:
-    """Approximate turn number for an OpenAI Responses API request.
-
-    With ``input: <string>`` there's no history → turn 1.
-
-    With ``input: <list>`` the exact "count of completed LLM rounds"
-    would require segmentation of the list into contiguous LLM-side
-    vs agent-side blocks (the model can emit multiple items per
-    round: text + parallel tool calls).  Skipping that complexity
-    for the V0 implementation, we approximate by counting "agent
-    acknowledgements" — items that signal the end of a prior LLM
-    round.  These are:
-
-    * ``role == "user"`` items (user-side prompts / mid-conversation
-      questions in conversational agents).
-    * ``type == "function_call_output"`` items (tool-result acks
-      that follow an LLM-emitted ``function_call``).
-
-    Each ack approximately marks the boundary after a completed LLM
-    round, so ``(count_acks) + 1`` ≈ turn number, minus 1 if the most
-    recent ack is the user's initial prompt (turn 1 hasn't happened
-    yet — but turn 1 is always strong anyway, so this edge is
-    self-correcting).
-
-    For TB-Lite / terminus-2 over OpenAI Chat Completions this branch
-    is never hit; documented but not heavily exercised.
-    """
-    input_val = body.get("input")
-    if isinstance(input_val, str):
-        return 1  # no history, first call
-    if not isinstance(input_val, list):
-        return 1  # unknown / malformed shape — default to first call
-
-    acks = 0
-    for item in input_val:
-        if not isinstance(item, dict):
-            continue
-        if item.get("role") == "user":
-            acks += 1
-        elif item.get("type") == "function_call_output":
-            acks += 1
-
-    # ``acks`` counts agent-side history items.  ``turn`` is the
-    # 1-indexed position of the current LLM invocation.  With
-    # ``input`` carrying the initial user prompt as one ack, the
-    # first call sees acks=1 → turn=1.  Subsequent calls add tool
-    # results (function_call_output) or new user prompts as acks,
-    # each bumping turn by one.  The simple identity is
-    # ``turn = acks`` when the initial user prompt is in the list.
-    # If acks=0 (degenerate empty input), still return 1 (first call).
-    return max(acks, 1)
 
 
 __all__ = [

@@ -46,6 +46,7 @@ def _config(
     classifier_model: str = "nvidia/deepseek-ai/deepseek-v4-flash",
     session_affinity: bool = False,
     affinity_max_sessions: int = 10_000,
+    affinity_warmup_turns: int = 0,
 ) -> DeterministicRoutingConfig:
     return DeterministicRoutingConfig(
         strong=LlmTarget(
@@ -75,6 +76,7 @@ def _config(
         fallback_target_on_evict="strong",
         session_affinity=session_affinity,
         affinity_max_sessions=affinity_max_sessions,
+        affinity_warmup_turns=affinity_warmup_turns,
     )
 
 
@@ -138,6 +140,22 @@ class TestProfileStructure:
             if isinstance(c, SignalTierSelectorRequestProcessor)
         ]
         assert len(selectors) == 1
+
+    def test_affinity_warmup_reaches_shared_processors(self) -> None:
+        switchyard = _deterministic_routing_switchyard(
+            _config(session_affinity=True, affinity_warmup_turns=2),
+        )
+        classifier = next(
+            c for c in switchyard.iter_components()
+            if isinstance(c, LLMClassifierRequestProcessor)
+        )
+        selector = next(
+            c for c in switchyard.iter_components()
+            if isinstance(c, SignalTierSelectorRequestProcessor)
+        )
+        assert classifier._affinity is selector._affinity
+        assert classifier._affinity is not None
+        assert classifier._affinity.warmup_turns == 2
 
     def test_translator_present(self) -> None:
         switchyard = _deterministic_routing_switchyard(_config())
@@ -430,3 +448,8 @@ def test_session_affinity_requires_nonzero_capacity() -> None:
     # Enabled with capacity, or disabled with zero, are both fine.
     _config(session_affinity=True, affinity_max_sessions=1)
     _config(session_affinity=False, affinity_max_sessions=0)
+
+
+def test_affinity_warmup_turns_must_be_non_negative() -> None:
+    with pytest.raises(ValidationError):
+        _config(session_affinity=True, affinity_warmup_turns=-1)

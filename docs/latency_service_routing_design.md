@@ -159,6 +159,11 @@ The `switchyard.route_decision` span tags each pick with `switchyard.affinity_hi
 can measure the warm-reuse rate. Affinity is **off by default**: existing per-turn latency
 routing is unchanged unless opted in.
 
+The deterministic LLM-classifier route also supports `affinity_warmup_turns` to delay
+when a tier becomes sticky. Latency-service routing does **not** use that knob: its
+affinity objective is endpoint cache reuse, so it pins after the first successful
+endpoint selection.
+
 ## Retry and failover
 
 A single client request may try up to `1 + max_retries` endpoints (default `max_retries`

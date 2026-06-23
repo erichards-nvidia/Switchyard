@@ -1371,6 +1371,14 @@ def test_session_affinity_keys_accepted_by_route_bundle(route: dict[str, Any]) -
     assert isinstance(table, RouteTable)
 
 
+def test_deterministic_affinity_warmup_turns_accepted_by_route_bundle() -> None:
+    """affinity_warmup_turns is a deterministic-route knob."""
+    table = build_route_bundle_table({
+        "routes": {"r": {**_AFFINITY_DET_ROUTE, "affinity_warmup_turns": 2}},
+    })
+    assert isinstance(table, RouteTable)
+
+
 @pytest.mark.parametrize("route", [_AFFINITY_DET_ROUTE, _AFFINITY_LAT_ROUTE])
 def test_zero_capacity_affinity_rejected_via_bundle(route: dict[str, Any]) -> None:
     """A zero cap with affinity on is rejected — proving the keys reach the config."""
@@ -1378,3 +1386,12 @@ def test_zero_capacity_affinity_rejected_via_bundle(route: dict[str, Any]) -> No
 
     with pytest.raises(ValidationError):
         build_route_bundle_table({"routes": {"r": {**route, "affinity_max_sessions": 0}}})
+
+
+def test_negative_affinity_warmup_turns_rejected_via_bundle() -> None:
+    """The deterministic config validates affinity_warmup_turns as non-negative."""
+    from pydantic import ValidationError
+
+    route = {**_AFFINITY_DET_ROUTE, "affinity_warmup_turns": -1}
+    with pytest.raises(ValidationError):
+        build_route_bundle_table({"routes": {"r": route}})

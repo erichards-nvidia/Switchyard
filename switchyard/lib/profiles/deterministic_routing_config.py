@@ -71,6 +71,9 @@ class DeterministicRoutingConfig(BaseModel):
             this config — surfaced via ``GET /v1/routing/stats`` so
             saved stats files self-document which shipping bundle was
             used.
+        affinity_warmup_turns: Initial conversation turns that remain
+            non-sticky even when ``session_affinity`` is enabled. The first
+            confident verdict after this warmup can pin the session.
     """
 
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
@@ -95,6 +98,7 @@ class DeterministicRoutingConfig(BaseModel):
     enable_stats: bool = True
     session_affinity: bool = False
     affinity_max_sessions: int = Field(default=10_000, ge=0)
+    affinity_warmup_turns: int = Field(default=0, ge=0)
     preset: str | None = None
 
     @field_validator("strong", "weak", "classifier", mode="before")

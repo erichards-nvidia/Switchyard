@@ -69,6 +69,13 @@ class _FakeClassifierClient:
         return ClassifierCompletion(content=self.response, usage=self.usage)
 
 
+def _messages_with_prior_assistant_turns(n: int) -> list[dict[str, str]]:
+    messages = [{"role": "user", "content": "debug this traceback"}]
+    for i in range(n):
+        messages.append({"role": "assistant", "content": f"turn {i + 1}"})
+    return messages
+
+
 def _request(**body_overrides: Any) -> ChatRequest:
     body: dict[str, Any] = {
         "model": "client-model",
@@ -142,6 +149,38 @@ async def test_classifier_skips_llm_call_when_session_pinned() -> None:
     assert returned is req
     assert len(fake.calls) == 1  # unchanged — classified exactly once
     assert CTX_DETERMINISTIC_ROUTE_SIGNALS not in ctx2.metadata
+
+
+async def test_classifier_runs_until_warmup_pin_exists() -> None:
+    """Warmup keeps the classifier live until the selector can commit a pin."""
+    fake = _FakeClassifierClient(_signals_json())
+    affinity = SessionAffinity(enabled=True, warmup_turns=2)
+    processor = LLMClassifierRequestProcessor(
+        LLMClassifierConfig(model="router-model"),
+        client=fake,
+        affinity=affinity,
+    )
+
+    req1 = _request()
+    await processor.process(ProxyContext(), req1)
+    affinity.pin(ProxyContext(), req1, "weak")
+
+    req2 = _request(messages=_messages_with_prior_assistant_turns(1))
+    await processor.process(ProxyContext(), req2)
+    affinity.pin(ProxyContext(), req2, "weak")
+
+    req3 = _request(messages=_messages_with_prior_assistant_turns(2))
+    await processor.process(ProxyContext(), req3)
+    affinity.pin(ProxyContext(), req3, "weak")
+
+    assert len(fake.calls) == 3
+
+    req4 = _request(messages=_messages_with_prior_assistant_turns(3))
+    ctx4 = ProxyContext()
+    returned = await processor.process(ctx4, req4)
+    assert returned is req4
+    assert len(fake.calls) == 3
+    assert CTX_DETERMINISTIC_ROUTE_SIGNALS not in ctx4.metadata
 
 
 async def test_classifier_runs_when_affinity_disabled() -> None:

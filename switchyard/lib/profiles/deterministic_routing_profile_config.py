@@ -71,6 +71,7 @@ class DeterministicRoutingProfileConfig:
         affinity = SessionAffinity(
             enabled=config.session_affinity,
             max_sessions=config.affinity_max_sessions,
+            warmup_turns=config.affinity_warmup_turns,
         )
 
         classifier_config = profile.make_classifier_config(

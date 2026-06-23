@@ -62,10 +62,13 @@ class _RecordingBackend(LLMBackend):
         return _stub_response()
 
 
-def _request(content: str = "hello") -> ChatRequest:
+def _request(content: str = "hello", *, prior_assistant_turns: int = 0) -> ChatRequest:
+    messages: list[dict[str, str]] = [{"role": "user", "content": content}]
+    for i in range(prior_assistant_turns):
+        messages.append({"role": "assistant", "content": f"turn {i + 1}"})
     return ChatRequest.openai_chat(cast(Any, {
         "model": "client-model",
-        "messages": [{"role": "user", "content": content}],
+        "messages": messages,
     }))
 
 
@@ -760,6 +763,69 @@ async def test_session_affinity_pins_confident_verdict() -> None:
     assert ctx2.metadata[CTX_DETERMINISTIC_TIER_DECISION].source == "sticky"
 
 
+async def test_session_affinity_warmup_delays_pinning_until_after_threshold() -> None:
+    """Warmup turns route normally, then the first confident post-warmup verdict pins."""
+    processor = SignalTierSelectorRequestProcessor(
+        _two_tier_config(),
+        affinity=SessionAffinity(enabled=True, warmup_turns=2),
+    )
+
+    ctx1 = ProxyContext(metadata={
+        CTX_DETERMINISTIC_ROUTE_SIGNALS: _signals(confidence=0.9),
+    })
+    await processor.process(ctx1, _request("same task"))
+    assert ctx1.metadata[CTX_DETERMINISTIC_ROUTING_TIER] == "strong"
+
+    ctx2 = ProxyContext(metadata={
+        CTX_DETERMINISTIC_ROUTE_SIGNALS: _signals(confidence=0.2),
+    })
+    await processor.process(ctx2, _request("same task", prior_assistant_turns=1))
+    assert ctx2.metadata[CTX_DETERMINISTIC_ROUTING_TIER] == "weak"
+    assert ctx2.metadata[CTX_DETERMINISTIC_TIER_DECISION].source == "low_confidence"
+
+    ctx3 = ProxyContext(metadata={
+        CTX_DETERMINISTIC_ROUTE_SIGNALS: _signals(confidence=0.9),
+    })
+    await processor.process(ctx3, _request("same task", prior_assistant_turns=2))
+    assert ctx3.metadata[CTX_DETERMINISTIC_ROUTING_TIER] == "strong"
+    assert ctx3.metadata[CTX_DETERMINISTIC_TIER_DECISION].source == "policy_tier"
+
+    ctx4 = ProxyContext(metadata={
+        CTX_DETERMINISTIC_ROUTE_SIGNALS: _signals(confidence=0.2),
+    })
+    await processor.process(ctx4, _request("same task", prior_assistant_turns=3))
+    assert ctx4.metadata[CTX_DETERMINISTIC_ROUTING_TIER] == "strong"
+    assert ctx4.metadata[CTX_DETERMINISTIC_TIER_DECISION].source == "sticky"
+
+
+async def test_session_affinity_warmup_does_not_pin_fallback_after_threshold() -> None:
+    """Fallback decisions remain non-sticky even after the warmup period ends."""
+    processor = SignalTierSelectorRequestProcessor(
+        _two_tier_config(),
+        affinity=SessionAffinity(enabled=True, warmup_turns=1),
+    )
+
+    ctx1 = ProxyContext(metadata={
+        CTX_DETERMINISTIC_ROUTE_SIGNALS: _signals(confidence=0.9),
+    })
+    await processor.process(ctx1, _request("same task"))
+    assert ctx1.metadata[CTX_DETERMINISTIC_ROUTING_TIER] == "strong"
+
+    ctx2 = ProxyContext(metadata={
+        CTX_DETERMINISTIC_ROUTE_SIGNALS: _signals(abstain=True),
+    })
+    await processor.process(ctx2, _request("same task", prior_assistant_turns=1))
+    assert ctx2.metadata[CTX_DETERMINISTIC_ROUTING_TIER] == "weak"
+    assert ctx2.metadata[CTX_DETERMINISTIC_TIER_DECISION].source == "abstain"
+
+    ctx3 = ProxyContext(metadata={
+        CTX_DETERMINISTIC_ROUTE_SIGNALS: _signals(confidence=0.9),
+    })
+    await processor.process(ctx3, _request("same task", prior_assistant_turns=2))
+    assert ctx3.metadata[CTX_DETERMINISTIC_ROUTING_TIER] == "strong"
+    assert ctx3.metadata[CTX_DETERMINISTIC_TIER_DECISION].source == "policy_tier"
+
+
 async def test_session_affinity_does_not_pin_fallback_decision() -> None:
     """A fail-open/abstain fallback is NOT pinned, so the next turn re-classifies.
 
@@ -826,5 +892,4 @@ async def test_session_affinity_distinct_conversations_independent() -> None:
     })
     await processor.process(ctx_b, _request("question B"))
     assert ctx_b.metadata[CTX_DETERMINISTIC_ROUTING_TIER] == "weak"
-
 

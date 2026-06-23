@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from switchyard.lib.conversation_turn import conversation_turn_number
 from switchyard.lib.proxy_context import ProxyContext
 from switchyard.lib.session_cache import SessionCache
 from switchyard.lib.session_key import session_key_from_body
@@ -30,8 +31,17 @@ class SessionAffinity:
     touched only on the request path.
     """
 
-    def __init__(self, *, enabled: bool = False, max_sessions: int = 10_000) -> None:
+    def __init__(
+        self,
+        *,
+        enabled: bool = False,
+        max_sessions: int = 10_000,
+        warmup_turns: int = 0,
+    ) -> None:
+        if warmup_turns < 0:
+            raise ValueError("warmup_turns must be >= 0")
         self._enabled = enabled
+        self._warmup_turns = warmup_turns
         self._pins: SessionCache = SessionCache(max_sessions)
 
     @property
@@ -43,15 +53,20 @@ class SessionAffinity:
         """Configured maximum number of pinned conversations."""
         return self._pins.max_sessions
 
+    @property
+    def warmup_turns(self) -> int:
+        """Number of initial turns that cannot read or write affinity pins."""
+        return self._warmup_turns
+
     def pinned(self, ctx: ProxyContext, request: ChatRequest) -> str | None:
         """Return the value pinned to ``request``'s conversation, or ``None``."""
-        if not self._enabled:
+        if not self._enabled or self._is_warmup_turn(request):
             return None
         return self._pins.get(self._session_key(ctx, request))
 
     def pin(self, ctx: ProxyContext, request: ChatRequest, value: str) -> None:
         """Pin ``request``'s conversation to ``value`` (no-op when disabled)."""
-        if not self._enabled:
+        if not self._enabled or self._is_warmup_turn(request):
             return
         self._pins.put(self._session_key(ctx, request), value)
 
@@ -67,6 +82,10 @@ class SessionAffinity:
         key = session_key_from_body(request.body)
         ctx.metadata[CTX_SESSION_KEY] = key
         return key
+
+    def _is_warmup_turn(self, request: ChatRequest) -> bool:
+        """Return whether this request is still inside the no-stick warmup."""
+        return conversation_turn_number(request) <= self._warmup_turns
 
 
 __all__ = ["CTX_SESSION_KEY", "SessionAffinity"]
